@@ -16,6 +16,55 @@ export type ActiveNodeState = {
 	active_count: number,
 };
 
+/**
+ *  `GET /api/activity/calendar?months=N&offset_minutes=M`: whole weeks from Monday to Sunday
+ *  covering the first day of the month `N - 1` months back up to today.
+ */
+export type ActivityCalendarResponse = {
+	months: number,
+	offset_minutes: number,
+	from_day_iso: string,
+	to_day_iso: string,
+	days: ActivityDay[],
+};
+
+/**
+ *  One calendar day (local to the offset asked for). Days before the window's first day or
+ *  after its last only fill the grid's first and last weeks (`in_range: false`, all zero).
+ */
+export type ActivityDay = {
+	/**  `YYYY-MM-DD`. */
+	day_iso: string,
+	in_range: boolean,
+	/**  Sessions started that day. */
+	sessions: number,
+	/**  Cards delivered that day (taken-back deliveries count too: they were delivered). */
+	delivered_cards: number,
+	/**  Tokens of the runs started that day. */
+	tokens: number,
+	/**  The share of a plan's window the CLIs reported using; none when no CLI reported one. */
+	plan_share_used?: number | null,
+	levels: ActivityLevels,
+};
+
+/**  `GET /api/activity/calendar/{day_iso}`: the day and the sessions its numbers come from. */
+export type ActivityDayDetail = {
+	day: ActivityDay,
+	sessions: ActivityDaySession[],
+};
+
+/**  One session behind a calendar day's numbers. */
+export type ActivityDaySession = {
+	session_id: SessionId,
+	title: string,
+	project_name: string,
+	status: SessionStatus,
+	/**  Whether the session started that day (it counts in `sessions`). */
+	started: boolean,
+	delivered_cards: number,
+	tokens: number,
+};
+
 /**  One row of "What happened". Derived from one stored event and never stored itself. */
 export type ActivityFeedItem = {
 	/**  Stable for the event it comes from, and unique across every workspace. */
@@ -49,6 +98,17 @@ export type ActivityKind =
  *  or a question answered by an agent or by its default.
  */
 "decided_for_you";
+
+/**  A day's shading for each metric, 0 (nothing) to 4 (among the busiest days of the window). */
+export type ActivityLevels = {
+	sessions: number,
+	delivered_cards: number,
+	tokens: number,
+	plan_share: number,
+};
+
+/**  What the Home activity calendar shades its days by. */
+export type ActivityMetric = "sessions" | "delivered_cards" | "tokens" | "plan_share";
 
 /**  Who did something. */
 export type Actor = { kind: "user" } | { kind: "agent"; agent_id: AgentId } | 
@@ -440,6 +500,19 @@ asset_worker?: AssetWorkerConfig | null } |
 /**  Reserved for SPEC-003+ (`uv run` Python custom agents; hidden in SPEC-002 form) */
 { runtime_kind: "custom_program"; source_path: string; approved_hash?: string | null; recognized_framework?: string | null; enabled: boolean; library_item_id?: LibraryItemId | null; entry_rel_path?: string | null; declared_env_names?: string[] | null; declared_timeout_secs?: number | null; model_hint?: string | null; declaration_hash?: string | null; declared_inputs?: CustomAgentContractInput[] | null; declared_outputs?: CustomAgentContractOutput[] | null };
 
+/**  One agent of a flow as it was resolved when the session launched. */
+export type AgentSettingsSnapshot = {
+	node_id: NodeId,
+	/**  The agent's name as shown. */
+	label: string,
+	agent_id?: AgentId | null,
+	harness?: string | null,
+	model?: string | null,
+	effort?: string | null,
+	/**  The agent's instructions after this session's changes. */
+	prompt?: string | null,
+};
+
 /**  One call an agent makes. */
 export type AgentToolCall = 
 /**  Consult another agent of the flow and wait for its answer. */
@@ -699,6 +772,23 @@ export type AppearancePreferences = {
  *  flow's `FlowAppetitePolicy`; `Auto` takes the size the specification's first line names.
  */
 export type AppetiteChoice = "auto" | "small" | "medium" | "large";
+
+/**  `POST /api/flows/{id}/archive`. */
+export type ArchiveFlowRequest = {
+	/**  `true` archives the flow; `false` brings it back. */
+	archived: boolean,
+};
+
+/**
+ *  What an archive did. A flow that others use is archived all the same: they keep running it,
+ *  and `used_by` names them so the person is told.
+ */
+export type ArchiveFlowResponse = {
+	flow_id: FlowId,
+	/**  When it was archived; missing once it is back. */
+	archived_at_utc_ms?: number | null,
+	used_by: FlowConsumerRef[],
+};
 
 /**  Query for listing artifacts; at least one field must be set. */
 export type ArtifactFilter = {
@@ -1048,6 +1138,17 @@ export type AttentionItem = {
 	harness_id?: HarnessId | null,
 	/**  The flow to open for `UnreadCodeNode`. */
 	flow_id?: FlowId | null,
+	/**
+	 *  For a row of a session inside another (`Session.child_of`): the top session of its
+	 *  tree. Missing for a top session and for a row of no session.
+	 */
+	top_session_id?: SessionId | null,
+	/**
+	 *  For a row of a session inside another: the titles of the sessions above it, the top
+	 *  first and its parent last (`ChildSessionLink::session_path`), so "Needs you" names the
+	 *  path to it. A session above that the list was not given (it ended) reads `…`.
+	 */
+	session_path_titles?: string[] | null,
 };
 
 /**
@@ -1383,6 +1484,38 @@ export type BuilderToolCallSummary = {
 	succeeded: boolean,
 };
 
+/**  One flow a bundled import wrote. */
+export type BundledFlowImportEntry = {
+	/**  The id and name it was written under. */
+	flow_id: FlowId,
+	name: string,
+	/**  Missing when its own id and name were free. */
+	remap?: BundledFlowRemap | null,
+	quarantine: ImportQuarantineReport,
+};
+
+/**
+ *  What `POST /api/flows/import` answers for a bundle: every flow was checked before any was
+ *  written.
+ */
+export type BundledFlowImportResponse = {
+	/**  The root, as written. */
+	flow: FlowGraph,
+	/**  In the bundle's order, the root last. */
+	flows: BundledFlowImportEntry[],
+};
+
+/**
+ *  A flow of a bundle written under another id or name, since its own was taken. The flow steps
+ *  of the bundle that ran it run it under its new id.
+ */
+export type BundledFlowRemap = {
+	from_flow_id: FlowId,
+	to_flow_id: FlowId,
+	from_name: string,
+	to_name: string,
+};
+
 export type CancelRunResponse = {
 	run_id: RunId,
 	cancelled: boolean,
@@ -1605,6 +1738,36 @@ export type CardReviewEntry = {
 
 export type CardSize = "S" | "M" | "L";
 
+/**  One thing that happened to a card. */
+export type CardTimelineEntry = {
+	seq: number,
+	at_utc_ms: number,
+	kind: CardTimelineEntryKind,
+	label: string,
+	agent_name?: string | null,
+	invocation_id?: string | null,
+	artifact_id?: string | null,
+	/**  The column a move went to. */
+	column?: BoardColumn | null,
+	succeeded?: boolean | null,
+	duration_ms?: number | null,
+	tokens?: number | null,
+};
+
+export type CardTimelineEntryKind = "Moved" | "Invocation" | "Consult" | "Brief" | "OutputCheck" | "Artifact" | "HumanAction" | "Integration" | "Error";
+
+/**  The entries of one iteration of a card, oldest first. */
+export type CardTimelineIteration = {
+	iteration: number,
+	entries: CardTimelineEntry[],
+};
+
+/**  The answer to `GET /api/cards/{id}/timeline`. */
+export type CardTimelineResponse = {
+	card_id: CardId,
+	iterations: CardTimelineIteration[],
+};
+
 /**
  *  The isolated checkout where one card is implemented, on the branch [`card_branch_name`]
  *  names, at `WorkspacePaths::card_worktree`.
@@ -1661,6 +1824,85 @@ export type CatalogRefreshDiff = {
 	added: CatalogDiffModelEntry[],
 	changed: CatalogModelChange[],
 	removed: CatalogDiffModelEntry[],
+};
+
+/**  One commit of a change set. */
+export type ChangeSetCommit = {
+	sha: string,
+	/**  One line, masked, at most [`CHANGE_SET_TEXT_MAX_CHARS`]. */
+	subject: string,
+	/**  The author's name only, masked, at most [`CHANGE_SET_TEXT_MAX_CHARS`]. */
+	author: string,
+	committed_at_utc_ms: number,
+};
+
+/**  Whether the change set's diff was stored. */
+export type ChangeSetDiffState = 
+/**  Stored whole. */
+"stored" | 
+/**  Stored, but too large to keep whole: some files are listed without their lines. */
+"cut" | 
+/**  Not stored: Git failed or took too long. The work is on the branch all the same. */
+"unavailable";
+
+/**  A change set as a session's list shows it, with what became of it. */
+export type ChangeSetEntry = {
+	record: ChangeSetRecord,
+	/**  The delivery that brought it to the target branch. */
+	delivery_id?: DeliveryId | null,
+	/**  That delivery was taken back. */
+	taken_back?: boolean | null,
+};
+
+/**  `chs_<ulid>`. Also the name of the change set's stored diff file. */
+export type ChangeSetId = string;
+
+/**  What one run of a step without a card put on the session branch in one folder. */
+export type ChangeSetRecord = {
+	id: ChangeSetId,
+	session_id: SessionId,
+	turn_id: TurnId,
+	round: number,
+	attempt: number,
+	/**  The text of the unit's `RunKeyScope`. */
+	run_scope?: string | null,
+	run_id: RunId,
+	/**  The linked folder (`LinkedFolder::id`). */
+	folder_id: string,
+	/**  The session branch, `prometheon/session-<8hex>`. */
+	branch: string,
+	/**  The branch before this run's work. */
+	base_sha: string,
+	/**  The branch after it. */
+	head_sha: string,
+	/**
+	 *  Where the stored diff starts: the branch before the step's first work of this round, as
+	 *  long as nothing else moved the branch between the step's runs.
+	 */
+	review_base_sha: string,
+	/**  The nodes whose work was combined, in run order. */
+	node_ids: NodeId[],
+	/**  The node that gives the step's value. */
+	last_node_id?: NodeId | null,
+	/**  `review_base_sha..head_sha`, newest first, at most [`CHANGE_SET_MAX_COMMITS`]. */
+	commits: ChangeSetCommit[],
+	/**  Every commit of `review_base_sha..head_sha`, listed or not. */
+	commit_count: number,
+	/**  Files cut at [`CHANGE_SET_MAX_FILES`]; the totals are whole. */
+	summary: DiffSummary,
+	/**  Files changed but not listed in `summary`. */
+	files_left_out?: number | null,
+	diff: ChangeSetDiffState,
+	/**  One sentence when `diff` is not `stored`. */
+	diff_note?: string | null,
+	/**  How many secrets were masked in the stored diff and the commits. */
+	secrets_removed?: number | null,
+	recorded_at_utc_ms: number,
+};
+
+/**  A session's change sets, oldest first. */
+export type ChangeSetsResponse = {
+	change_sets: ChangeSetEntry[],
 };
 
 /**
@@ -1845,6 +2087,53 @@ export type CheckDirectoryResponse = {
 	git_branch?: string | null,
 };
 
+/**  How the child session of a handover ended. */
+export type ChildHandoverStatus = 
+/**  It reached the end of its flow. */
+"completed" | 
+/**  It was stopped first; what it did so far is handed over with the reason. */
+"stopped";
+
+/**
+ *  A child session's link to the session whose flow step started it (`Session.child_of`). The
+ *  store repeats it in columns of `sessions`, so a tree and the one child of a step's work are
+ *  found without reading JSON.
+ */
+export type ChildSessionLink = {
+	parent_session_id: SessionId,
+	top_session_id: SessionId,
+	/**  The flow step of the parent that started this session. */
+	parent_node_id: NodeId,
+	/**
+	 *  The text of the flow step's [`RunKey`] (`RunKey::to_string()`), unchanged: with the
+	 *  parent and the attempt it names the one child of that work.
+	 */
+	parent_run_key: string,
+	/**  1 at first; each "Start it again" of the step adds one. */
+	attempt: number,
+	/**  1 for a child of the top session, at most [`MAX_CHILD_DEPTH`]. */
+	depth: number,
+	/**  The sessions above this one: the top first, the parent last. */
+	session_path: SessionId[],
+	/**
+	 *  Per folder (`LinkedFolder::id`), the commit this session's branch starts at: the work
+	 *  the flow step was handed. A restart makes the same branch again from it.
+	 */
+	start_commits: { [key in string]: string },
+	/**  The card whose work the step does, when it runs once per card. */
+	card_code?: string | null,
+	/**
+	 *  The session was paused or stopped because its parent was; only such a pause is lifted
+	 *  when the parent resumes.
+	 */
+	paused_with_parent?: boolean | null,
+	/**
+	 *  The values the flow step handed this session, by name (`given.<name>`), read when it
+	 *  started.
+	 */
+	given_values?: { [key in string]: string } | null,
+};
+
 /**
  *  The clean-code check of one change. The daemon runs it before a card merge; the agent's
  *  one retry is told the exact paths to remove.
@@ -1911,6 +2200,45 @@ export type CodeNodeTestRunResponse = {
 };
 
 export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
+
+/**  One side of a comparison: the session's totals. */
+export type CompareSessionSide = {
+	session_id: SessionId,
+	title: string,
+	status: SessionStatus,
+	created_at_utc_ms: number,
+	duration_ms: number,
+	tokens: number,
+	turns: number,
+	cards_done: number,
+};
+
+/**  A turn on one side of a comparison. */
+export type CompareTurnSide = {
+	turn_id: TurnId,
+	title: string,
+	status: TurnStatus,
+	duration_ms: number,
+	tokens: number,
+	/**  The summaries of the turn's verdict outputs, in order. */
+	verdicts: string[],
+	/**  `label: summary` of the turn's other outputs, in order. */
+	outputs: string[],
+};
+
+/**
+ *  The same turn of the flow in both sessions, side by side; a side is missing when that
+ *  session never reached it.
+ */
+export type ComparedTurn = {
+	/**  The step (or the title, without one) and round the two sides were matched on. */
+	key: string,
+	round: number,
+	left?: CompareTurnSide | null,
+	right?: CompareTurnSide | null,
+	/**  Status, verdicts or outputs differ, or a side is missing. */
+	differs: boolean,
+};
 
 /**  The system and main prompts of one invocation, each kept as source-attributed parts. */
 export type ComposedPromptBundle = {
@@ -1979,13 +2307,23 @@ export type ContextNodeValue =
 /**  `verdict` reads as `pass` or `fail`; `findings` as the reasons, one per line. */
 { kind: "verdict"; passed: boolean; findings: string[] } | 
 /**  Any other kind: what the node said. */
-{ kind: "text"; text: string };
+{ kind: "text"; text: string } | 
+/**
+ *  Code: what the node's newest change set put on the session branch. `summary` is the
+ *  subject of its newest commit, `files` the paths it lists (at most
+ *  `CHANGE_SET_MAX_FILES`), `lines` the lines added plus removed, `commit` the commit it
+ *  ended at. A node that changed nothing has no value. `text` is what the node said, so
+ *  `<node>.text` still reads it; `None` when it said nothing.
+ */
+{ kind: "changes"; summary: string; files: string[]; lines: number; commit: string; text?: string | null };
 
 /**
  *  One name of the flow context, parsed. A flow file stores its text: `input`, `round`,
- *  `<node id>.<part>` or `previous.<node id>.<part>`. The part is what follows the last dot.
+ *  `<node id>.<part>`, `previous.<node id>.<part>` or `given.<name>`. The part is what follows
+ *  the last dot.
  *  Which parts a node has follows from the kind it returns: data has its fields, a verdict
- *  has `verdict` and `findings`, every other kind has `text`.
+ *  has `verdict` and `findings`, code has `text`, `summary`, `files`, `lines` and `commit`,
+ *  every other kind has `text`.
  */
 export type ContextRef = 
 /**  What the session was asked. */
@@ -1998,7 +2336,12 @@ export type ContextRef =
  */
 { root: "node"; node_id: NodeId; part: string } | 
 /**  The same part as the node returned it in the round before. No value in round 1. */
-{ root: "previous"; node_id: NodeId; part: string };
+{ root: "previous"; node_id: NodeId; part: string } | 
+/**
+ *  A value the flow takes (`FlowInterfaceDef::takes`): `given.<name>`. No value when the
+ *  session was not given one.
+ */
+{ root: "given"; name: string };
 
 /**  How an invocation relates to earlier conversations of the same harness. */
 export type ConversationMode = 
@@ -2328,6 +2671,8 @@ export type CreateSessionRequest = {
 	folder_target_branches?: { [key in string]: string } | null,
 	/**  How much work the session is held to; missing means `Auto` (the team sizes it). */
 	appetite?: AppetiteChoice | null,
+	/**  Values for what the flow takes (`FlowInterfaceDef::takes`), by name (`given.<name>`). */
+	given_values?: { [key in string]: string } | null,
 };
 
 export type CreateSessionTurnInput = {
@@ -2440,6 +2785,15 @@ export type DailyBackupSchedule = {
 	last_backup_at_utc_ms?: number | null,
 };
 
+/**  How long one time bucket of the Dashboard is. */
+export type DashboardBucket = "day" | "week";
+
+/**  A flow or trigger the filters can choose. */
+export type DashboardFilterOption = {
+	id: string,
+	label: string,
+};
+
 /**  Where a declarative flow pin reads its value each round. */
 export type DashboardPinSource = 
 /**  A KPI reported by an agent via the `report_kpi` tool. */
@@ -2459,6 +2813,26 @@ export type DashboardPointRecord = {
 	unit?: string | null,
 	flow_version_id?: string | null,
 	recorded_at_utc_ms: number,
+};
+
+/**
+ *  One line of a tile. Points with the same name are split into separate series when their
+ *  value kind, unit or flow version differ.
+ */
+export type DashboardSeries = {
+	name: string,
+	value_kind: DashboardValueKind,
+	unit?: string | null,
+	flow_version_id?: string | null,
+	/**  One point per bucket of the response, in the same order. */
+	points: DashboardSeriesPoint[],
+};
+
+/**  One bucket of a series; `value: null` is a gap (no session in that bucket), never a zero. */
+export type DashboardSeriesPoint = {
+	bucket_start_utc_ms: number,
+	value?: number | null,
+	sessions: number,
 };
 
 /**  Kind of value stored in a round dashboard point. */
@@ -2617,6 +2991,8 @@ export type DeliveryRecord = {
 	folder_id?: string | null,
 	/**  The Done cards whose work this delivery brought. */
 	cards?: CardId[] | null,
+	/**  The change sets of steps without a card whose work this delivery brought. */
+	change_sets?: ChangeSetId[] | null,
 	/**
 	 *  Where the identity the delivery was committed as came from, read fresh just before
 	 *  it. Never the name or address: the commit records those.
@@ -2641,7 +3017,9 @@ export type DeliveryWaitInfo =
 /**  Waits for the session's last turn. */
 { wait: "final_turn" } | 
 /**  Waits for the user to deliver. */
-{ wait: "you" };
+{ wait: "you" } | 
+/**  Waits while a step with a change in this folder and round waits for the user's review. */
+{ wait: "review"; turn_id: TurnId };
 
 export type DensityPreference = "comfortable" | "compact";
 
@@ -3208,6 +3586,8 @@ export type FlowConfigFile = {
 	loops: FlowLoopBindingDef[],
 	routers?: FlowRouterBindingDef[] | null,
 	code_nodes?: FlowCodeBindingDef[] | null,
+	/**  Step nodes that run another flow (`NodeKind::SubFlow`). */
+	subflow_nodes?: FlowSubFlowBindingDef[] | null,
 	connections: FlowConnectionDef[],
 	talk_lines?: FlowTalkLineDef[] | null,
 	prerequisites?: string[] | null,
@@ -3242,6 +3622,16 @@ export type FlowConfigFile = {
 	max_questions_per_asking?: number | null,
 	/**  How a session of this flow repeats its steps; missing means once. */
 	repeat?: FlowRepeat | null,
+	/**
+	 *  What the flow takes (`given.<name>`) and returns to a flow step that runs it; missing
+	 *  means it takes nothing and returns what its last step's last nodes return.
+	 */
+	interface?: FlowInterfaceDef | null,
+	/**
+	 *  When the flow was archived; missing means it is not. An archived flow is left out of
+	 *  lists to start from, and the flow steps that run it keep running it.
+	 */
+	archived_at_utc_ms?: number | null,
 	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
 	definition_version?: number | null,
 };
@@ -3281,6 +3671,15 @@ export type FlowConnectionDef = {
 	handoff_mode?: HandoffMode | null,
 };
 
+/**  A flow on the other side of a use: one that a flow runs, or one that runs it. */
+export type FlowConsumerRef = {
+	flow_id: FlowId,
+	name: string,
+	is_template: boolean,
+	/**  A flow step of the one flow names the other; `false` when only a flow in between does. */
+	direct: boolean,
+};
+
 /**
  *  The values of one round of a session that a name can read. Built from the session's own
  *  records (what it was asked, its round number, the outputs its runs recorded) and from
@@ -3293,6 +3692,11 @@ export type FlowContextSnapshot = {
 	nodes: { [key in NodeId]: ContextNodeValue },
 	/**  The same for the round before. Empty in round 1. */
 	previous: { [key in NodeId]: ContextNodeValue },
+	/**
+	 *  The values the session was given, by name: by its flow step in a child session, at the
+	 *  start in a top one. Missing when it was given none.
+	 */
+	given?: { [key in string]: string } | null,
 };
 
 /**  One default pin declared on a flow so sessions chart or list it across rounds. */
@@ -3370,6 +3774,10 @@ export type FlowGraphUiMeta = {
 	 *  editor saves it.
 	 */
 	repeat?: FlowRepeat | null,
+	/**  What the flow takes and returns (`FlowConfigFile::interface`), carried both ways. */
+	interface?: FlowInterfaceDef | null,
+	/**  When the flow was archived (`FlowConfigFile::archived_at_utc_ms`), carried both ways. */
+	archived_at_utc_ms?: number | null,
 };
 
 export type FlowId = string;
@@ -3384,6 +3792,29 @@ export type FlowInputBindingDef = {
 };
 
 export type FlowInputMediaKind = "Workspace" | "Text" | "Code" | "Image" | "Video";
+
+/**  One use of a flow that a change of its interface breaks. */
+export type FlowInterfaceBreakage = {
+	usage: FlowUsageRef,
+	/**
+	 *  `subflow_missing_required_given`, `subflow_broken_return_ref` or
+	 *  `subflow_incompatible_return_kind`.
+	 */
+	code: string,
+	/**  The value taken or returned that breaks it. */
+	name: string,
+};
+
+/**
+ *  What a flow takes and returns (`FlowConfigFile::interface`). A flow with neither takes
+ *  nothing and returns what the last nodes of its last step return.
+ */
+export type FlowInterfaceDef = {
+	/**  The values the flow takes, read as `given.<name>`; checked like a data output's fields. */
+	takes?: DataFieldDef[],
+	/**  The values the flow returns; a flow step reads each as `<step node id>.<name>`. */
+	returns?: FlowReturnDef[],
+};
 
 export type FlowLoopBindingDef = {
 	node_id: NodeId,
@@ -3450,6 +3881,26 @@ export type FlowOverviewResponse = {
 	loop_node_ids: NodeId[],
 	router_node_ids: NodeId[],
 	talk_lines: FlowTalkLineDef[],
+	/**
+	 *  The flow's flow steps and what the flows they run take and return; missing when it has
+	 *  none.
+	 */
+	subflow_nodes?: FlowOverviewSubFlowSummary[] | null,
+};
+
+/**
+ *  A flow step of a flow, in `FlowOverviewResponse::subflow_nodes`: the flow it runs, and what
+ *  that flow takes and returns.
+ */
+export type FlowOverviewSubFlowSummary = {
+	node_id: NodeId,
+	label: string,
+	flow_id: FlowId,
+	pinned_version?: number | null,
+	turn_id?: StepId | null,
+	output_kind: OutputKind,
+	/**  Missing when the flow it runs declares none or is not found. */
+	interface?: FlowInterfaceDef | null,
 };
 
 /**  Per-turn summary returned inside `FlowOverviewResponse`. */
@@ -3478,6 +3929,17 @@ export type FlowRepeat = {
 	max_duration_ms?: number | null,
 	/**  Input and output tokens of every step so far; missing means no limit. */
 	max_tokens?: number | null,
+};
+
+/**  One value a flow returns. */
+export type FlowReturnDef = {
+	/**  Small letters, digits and `_`; never one of [`RESERVED_HANDOVER_FIELDS`]. */
+	name: string,
+	/**  The text of the name of this flow's context ([`crate::ContextRef`]) whose value it is. */
+	source: string,
+	field_type: DataFieldType,
+	/**  One line, as a data field's. */
+	description?: string | null,
 };
 
 export type FlowRoleSlot = {
@@ -3544,6 +4006,29 @@ export type FlowSlotLoopBack = {
 	label: string,
 };
 
+/**
+ *  Declarative binding for a `SubFlow` node in a `FlowConfigFile` (`subflow_nodes`): the fields
+ *  of [`crate::NodeKind::SubFlow`] and where the node sits.
+ */
+export type FlowSubFlowBindingDef = {
+	node_id: NodeId,
+	label: string,
+	flow_id: FlowId,
+	pinned_version?: number | null,
+	output_kind: OutputKind,
+	input_template?: string | null,
+	given_bindings?: SubFlowGiven[] | null,
+	folder_access?: SubFlowFolderAccess[] | null,
+	yolo?: SubFlowYolo | null,
+	limits?: SessionGuardLimits | null,
+	skip_spec_if_card_is_spec?: boolean | null,
+	turn_id?: StepId | null,
+	round_id?: string | null,
+	parent_loop_id?: NodeId | null,
+	position: NodePosition,
+	enabled?: boolean | null,
+};
+
 export type FlowSummary = {
 	id: FlowId,
 	name: string,
@@ -3554,6 +4039,8 @@ export type FlowSummary = {
 	current_version_id?: string | null,
 	session_count?: number | null,
 	last_run_at_utc_ms?: number | null,
+	/**  `FlowConfigFile::archived_at_utc_ms`. */
+	archived_at_utc_ms?: number | null,
 };
 
 /**  Declarative talk-line connection between two nodes: who may consult whom, and how often. */
@@ -3591,6 +4078,20 @@ export type FlowTemplateId = string;
 export type FlowTemplateListEntry = {
 	source_plugin_id?: PluginId | null,
 } & FlowGraph;
+
+/**
+ *  `GET /api/flows/{id}/export?bundle=true`: a flow with every flow it runs, at any depth, each
+ *  once. `POST /api/flows/import` takes it as well as a single flow file.
+ */
+export type FlowTreeBundle = {
+	/**  [`FLOW_TREE_BUNDLE_SCHEMA_VERSION`]. */
+	schema_version: number,
+	root_flow_id: FlowId,
+	/**  Each flow before the flows that run it; the root last. At most [`MAX_BUNDLE_FLOWS`]. */
+	flows: FlowConfigFile[],
+	/**  What the export masked, each location starting with its flow's id. */
+	secret_warnings?: ExportSecretWarning[],
+};
 
 export type FlowTurnDef = {
 	id: StepId,
@@ -3665,6 +4166,26 @@ export type FlowTurnDef = {
 	question_policy?: QuestionAskingPolicy | null,
 };
 
+/**  A flow step of another flow that runs a flow: where the flow is used. */
+export type FlowUsageRef = {
+	flow_id: FlowId,
+	flow_name: string,
+	node_id: NodeId,
+	node_label: string,
+	/**  The version the step is pinned to; it keeps that version, so no edit breaks it. */
+	pinned_version?: number | null,
+};
+
+/**
+ *  One row of `GET /api/flows/use-counts`: the flows a flow or template runs and those that run
+ *  it, at any depth, each once. A flow that uses none and is used by none has no row.
+ */
+export type FlowUseCountsEntry = {
+	flow_id: FlowId,
+	uses: FlowConsumerRef[],
+	used_by: FlowConsumerRef[],
+};
+
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
 
 export type FolderAccessMode = "ReadWrite" | "ReadOnly";
@@ -3701,6 +4222,8 @@ export type FolderDeliveryStatus = {
 	folder_id: string,
 	delivered: CardId[],
 	undelivered: CardId[],
+	/**  The change sets of steps without a card that have not reached the target branch. */
+	undelivered_change_sets?: ChangeSetId[] | null,
 	/**  Why the undelivered cards wait; absent when every card is delivered. */
 	waiting?: DeliveryWaitInfo | null,
 	/**  Some delivered work has not been through a clean Integration pass yet. */
@@ -3758,6 +4281,18 @@ export type FoundAssetFile = {
 	/**  The scene this file belongs to, when it lies in one. */
 	scene_root?: string | null,
 	in_lfs: boolean,
+};
+
+/**
+ *  One flow of a session tree as it was when the top session started
+ *  (`SessionLaunchSnapshot.tree_flows`). A later edit or delete of the definition changes no
+ *  running tree.
+ */
+export type FrozenTreeFlow = {
+	flow_id: FlowId,
+	/**  The version a flow step pinned; `None` is the latest at the top session's start. */
+	pinned_version?: number | null,
+	flow: FlowConfigFile,
 };
 
 export type FsDirectoryEntry = {
@@ -3946,6 +4481,68 @@ export type GuardWarningEvent = {
  *  hands off a brief (`Brief`); `PassThrough` forwards the upstream output unchanged.
  */
 export type HandoffMode = "brief" | "pass_through" | "full" | "summary" | "workspace_only" | "data_only";
+
+/**  One asset a child session made outside its branches, put beside the code for its parent. */
+export type HandoverAssetItem = {
+	asset: AssetHandle,
+	/**
+	 *  Where the file was put, relative to the workspace folder: inside
+	 *  `WorkspacePaths::session_handover_assets_dir`.
+	 */
+	path: string,
+};
+
+/**
+ *  One Git folder's work of a child session: its commits stay on its session branch, and the
+ *  parent's work takes them from there.
+ */
+export type HandoverBranchDelivery = {
+	/**  `LinkedFolder::id` (`fld_...`). */
+	folder_id: string,
+	/**  The child's session branch (`prometheon/session-<8 hex>`). */
+	branch: string,
+	/**  The commit the child started at: the work its flow step handed it. */
+	start_commit: string,
+	/**  The child's last commit on that branch. */
+	head_commit: string,
+};
+
+/**
+ *  What one child session handed the flow step that started it. One per child session: a
+ *  restart is a new child, and each loop pass of the step starts its own.
+ */
+export type HandoverRecord = {
+	child_session_id: SessionId,
+	parent_session_id: SessionId,
+	top_session_id: SessionId,
+	/**  The flow step of the parent that started the child. */
+	parent_node_id: NodeId,
+	/**  The parent's round and the step's loop pass, as its run key counts them (`r=`, `i=`). */
+	parent_round: number,
+	parent_iteration: number,
+	attempt: number,
+	/**  The flow the child ran. */
+	flow_id: FlowId,
+	status: ChildHandoverStatus,
+	/**  Why it stopped. */
+	reason?: string | null,
+	/**  The values the flow returned, by name. */
+	values: { [key in string]: Value },
+	/**  The branches that hold its commits, one per Git folder. */
+	deliveries: HandoverBranchDelivery[],
+	assets: HandoverAssetItem[],
+	/**
+	 *  The note the app writes from the child's records, secrets masked: the same records give
+	 *  the same note.
+	 */
+	deterministic_note: string,
+	/**  What the child left open: decisions not agreed, cards not done. */
+	open_items: string[],
+	/**  The note written as prose by an agent, and who wrote it; the app's note stays as it was. */
+	note_text?: string | null,
+	note_attribution?: AgentAttribution | null,
+	created_at_utc_ms: number,
+};
 
 /**
  *  What a harness class can do. Declared by the class in code, because each flag promises that
@@ -4347,6 +4944,31 @@ export type HeldBreakpointState = {
 	held_at_utc_ms: number,
 };
 
+/**  One day of the Home strip. */
+export type HomeStripDay = {
+	day_start_utc_ms: number,
+	sessions: number,
+	tokens: number,
+};
+
+/**
+ *  `GET /api/dashboard/home-strip`: the last 30 days across the known workspaces, from the
+ *  stored session measures.
+ */
+export type HomeStripResponse = {
+	from_utc_ms: number,
+	to_utc_ms: number,
+	sessions: number,
+	succeeded: number,
+	failed: number,
+	cards_done: number,
+	tokens: number,
+	duration_ms: number,
+	/**  The sum of reported costs; none when no CLI reported one. */
+	reported_cost_usd?: number | null,
+	days: HomeStripDay[],
+};
+
 /**  `system` follows the operating system's or the browser's locale. */
 export type HourCycle = "system" | "h24" | "h12";
 
@@ -4395,6 +5017,11 @@ export type ImportCustomAgentRequest = {
 export type ImportFlowResponse = {
 	flow: FlowGraph,
 	quarantine: ImportQuarantineReport,
+	/**
+	 *  The flow's name in the imported file when another flow already had it: the flow was
+	 *  saved as `Name 2` (or the next free number) instead (EPC-012 FTR-EXPORT).
+	 */
+	renamed_from?: string | null,
 };
 
 export type ImportProjectSpecRequest = {
@@ -5349,6 +5976,12 @@ export type LinkedFolder = {
 	description: string,
 	default_target_branch?: string | null,
 	check_command?: string | null,
+	junit_report_path?: string | null,
+	preview_command?: string | null,
+	preview_path?: string | null,
+	proposed_preview_command?: string | null,
+	preview_command_read_at_utc_ms?: number | null,
+	preview_first_start_warned_at_utc_ms?: number | null,
 	hooks_enabled?: boolean | null,
 	allow_submodule_commits?: boolean | null,
 	ignored_files_to_copy?: string[] | null,
@@ -5367,6 +6000,12 @@ export type LinkedFolderInput = {
 	description: string,
 	default_target_branch?: string | null,
 	check_command?: string | null,
+	junit_report_path?: string | null,
+	preview_command?: string | null,
+	preview_path?: string | null,
+	proposed_preview_command?: string | null,
+	preview_command_read_at_utc_ms?: number | null,
+	preview_first_start_warned_at_utc_ms?: number | null,
 	hooks_enabled?: boolean | null,
 	allow_submodule_commits?: boolean | null,
 	ignored_files_to_copy?: string[] | null,
@@ -5646,14 +6285,14 @@ export type NodeExecutionSnapshot = {
 
 export type NodeId = string;
 
-export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never } | ({ End: Record<string, never> }) & { Agent?: never; Code?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Input: {
+export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; SubFlow?: never } | ({ End: Record<string, never> }) & { Agent?: never; Code?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never; SubFlow?: never } | ({ Input: {
 	value: FlowValue,
-} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; LoopController?: never; Router?: never; Start?: never } | ({ Agent: {
+} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; LoopController?: never; Router?: never; Start?: never; SubFlow?: never } | ({ Agent: {
 	agent_id?: AgentId | null,
 	overrides?: AgentOverride | null,
 	output_globs: string[],
 	required_output?: OutputKind | null,
-} }) & { Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Code: {
+} }) & { Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never; SubFlow?: never } | ({ Code: {
 	language: CodeLanguage,
 	script: string,
 	output_kind: OutputKind,
@@ -5667,7 +6306,7 @@ export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; Cod
 	 *  type fails the node. Fields beyond the list are kept.
 	 */
 	data_fields?: DataFieldDef[] | null,
-} }) & { Agent?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ Harness: {
+} }) & { Agent?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never; SubFlow?: never } | ({ Harness: {
 	cli_bin: string,
 	args_template: string[],
 	prompt_template: string,
@@ -5678,12 +6317,35 @@ export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; Cod
 	scratch_files?: ScratchFile[] | null,
 	stdin?: string | null,
 	static_vars?: { [key in string]: string } | null,
-} }) & { Agent?: never; Code?: never; End?: never; Input?: never; LoopController?: never; Router?: never; Start?: never } | ({ LoopController: {
+} }) & { Agent?: never; Code?: never; End?: never; Input?: never; LoopController?: never; Router?: never; Start?: never; SubFlow?: never } | ({ LoopController: {
 	policy: LoopPolicy,
-} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; Router?: never; Start?: never } | ({ Router: {
+} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; Router?: never; Start?: never; SubFlow?: never } | ({ Router: {
 	route_field?: string | null,
 	routes?: RouterBranchRule[],
-} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Start?: never };
+} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Start?: never; SubFlow?: never } | 
+/**
+ *  A step node that runs another flow as a child session and returns what it returned
+ *  (`child_sessions`). Not runnable until its executor is registered.
+ */
+({ SubFlow: {
+	flow_id: FlowId,
+	/**
+	 *  The saved version of `flow_id` to run; `None` means the version at the top
+	 *  session's start.
+	 */
+	pinned_version?: number | null,
+	output_kind: OutputKind,
+	/**  What the child is asked; its `{...}` places are names of the flow context. */
+	input_template?: string | null,
+	given_bindings?: SubFlowGiven[] | null,
+	/**  The parent's folders the child may use; `None` means all of them, as they are. */
+	folder_access?: SubFlowFolderAccess[] | null,
+	/**  `None` means `SubFlowYolo::AsSession`. */
+	yolo?: SubFlowYolo | null,
+	limits?: SessionGuardLimits | null,
+	/**  In a per-card step: leave out the child's spec step when the card is a spec. */
+	skip_spec_if_card_is_spec?: boolean | null,
+} }) & { Agent?: never; Code?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never };
 
 export type NodePosition = {
 	x: number,
@@ -6512,9 +7174,38 @@ export type PrepareCustomAgentResponse = {
 	duration_ms: number,
 };
 
+/**  A live or recently stopped preview instance for a linked folder worktree. */
+export type PreviewInstance = {
+	id: string,
+	folder_id: string,
+	session_id?: SessionId | null,
+	card_id?: CardId | null,
+	worktree_key: string,
+	url: string,
+	port?: number | null,
+	mode: PreviewMode,
+	started_at_utc_ms: number,
+	last_active_utc_ms: number,
+	status: PreviewStatus,
+	exit_code?: number | null,
+	error?: string | null,
+};
+
 export type PreviewLibrarySourceRequest = {
 	location: string,
 };
+
+/**  Preview instance metadata paired with its buffered stdout/stderr logs. */
+export type PreviewLogResponse = {
+	preview: PreviewInstance,
+	logs: string,
+};
+
+/**  How a linked folder's preview is served. */
+export type PreviewMode = "command" | "static_files";
+
+/**  Lifecycle state of a running or recently ended preview instance. */
+export type PreviewStatus = "starting" | "running" | "stopped" | "failed";
 
 /**
  *  The body of `POST /api/invocations/{id}/processes/command`: one kept process of that run,
@@ -6613,6 +7304,29 @@ export type ProjectAgentOverridesResponse = {
 	resolved_agents?: ResolvedAgentSettings[],
 };
 
+/**
+ *  The Dashboard's filters (query of `GET /api/projects/{id}/dashboard` and `/dashboard/csv`);
+ *  none set means every session of the last 30 days, by day.
+ */
+export type ProjectDashboardFilter = {
+	flow_id?: FlowId | null,
+	trigger_id?: TriggerId | null,
+	from_utc_ms?: number | null,
+	to_utc_ms?: number | null,
+	bucket?: DashboardBucket | null,
+};
+
+/**  `GET /api/projects/{id}/dashboard`. */
+export type ProjectDashboardResponse = {
+	project_id: ProjectId,
+	filter: ProjectDashboardFilter,
+	bucket: DashboardBucket,
+	bucket_starts_utc_ms: number[],
+	tiles: ProjectTileView[],
+	flows: DashboardFilterOption[],
+	triggers: DashboardFilterOption[],
+};
+
 /**  A project's document settings with their defaults applied ([`ProjectSettings::documents`]). */
 export type ProjectDocumentsSettings = {
 	/**
@@ -6695,6 +7409,20 @@ export type ProjectFlowView = {
 };
 
 export type ProjectId = string;
+
+/**
+ *  A number the daemon keeps for every finished session of a project, read from the output
+ *  contracts and the event log (never from an agent's or a flow's name).
+ */
+export type ProjectMeasure = 
+/**  1 when the session completed, 0 when it failed or stopped; a bucket shows the share. */
+"succeeded" | "duration_ms" | "tokens" | 
+/**  Only what the CLIs reported; a session with no report has no point. */
+"reported_cost_usd" | "fallback_moves" | "stuck_runs" | 
+/**  The card measures exist only for sessions whose flow has a `Cards` output contract. */
+"cards_done" | "cards_sent_back" | "first_try_qa_passes" | 
+/**  The code measures exist only for sessions whose flow has a `Code` output contract. */
+"commits" | "lines_changed";
 
 /**
  *  What a project changes of the user's preferences (`ProjectSettings::preferences`), kept in
@@ -6823,6 +7551,53 @@ export type ProjectSpecVersion = {
 	author_label: string,
 	created_at_utc_ms: number,
 	documents?: SpecDocument[] | null,
+};
+
+/**  One tile the person placed on a project's Dashboard (workspace store `project_tiles`). */
+export type ProjectTileDef = {
+	id: ProjectTileId,
+	project_id: ProjectId,
+	title: string,
+	source: ProjectTileSource,
+	mode: ProjectTileMode,
+	/**  Order on the Dashboard, smallest first. */
+	position: number,
+};
+
+export type ProjectTileId = string;
+
+/**  `POST /api/projects/{id}/dashboard/tiles`. */
+export type ProjectTileInput = {
+	title: string,
+	source: ProjectTileSource,
+	mode: ProjectTileMode,
+	position?: number | null,
+};
+
+/**  How a tile draws its series. */
+export type ProjectTileMode = 
+/**  The latest bucket's value with its change from the bucket before. */
+"big_number" | "line" | "bars" | "table";
+
+/**  `PATCH /api/projects/{id}/dashboard/tiles/{tile_id}`: only the fields given change. */
+export type ProjectTilePatch = {
+	title?: string | null,
+	mode?: ProjectTileMode | null,
+	position?: number | null,
+};
+
+/**  What a tile shows: one built-in measure, or a pin by name (kept even after it is unpinned). */
+export type ProjectTileSource = { kind: "measure"; measure: ProjectMeasure } | { kind: "pin"; pin_name: string };
+
+/**
+ *  A tile with its series. Every series shares `unit` (one scale per tile); series in other
+ *  units are not drawn and are named in `other_units`.
+ */
+export type ProjectTileView = {
+	tile: ProjectTileDef,
+	unit?: string | null,
+	series: DashboardSeries[],
+	other_units?: string[],
 };
 
 export type PrometheonPluginManifest = {
@@ -7187,6 +7962,25 @@ export type RepeatedToolCall = {
 	count: number,
 };
 
+/**  One step of a replay, in the order it happened. */
+export type ReplayFrame = {
+	seq: number,
+	at_utc_ms: number,
+	kind: ReplayFrameKind,
+	round: number,
+	label: string,
+	node_id?: NodeId | null,
+	node_status?: NodeRunStatus | null,
+	card_id?: CardId | null,
+	column?: BoardColumn | null,
+	turn_id?: TurnId | null,
+	round_summary?: RoundSummary | null,
+};
+
+export type ReplayFrameKind = "NodeState" | "CardMoved" | "ValueEmitted" | "TurnStarted" | "TurnFinished" | 
+/**  The one line left of a round whose details were removed. */
+"RoundLine";
+
 /**  One labelled value of a command report (`Version` / `2.1.0`). */
 export type ReportFact = {
 	label: string,
@@ -7329,13 +8123,17 @@ export type ReturnCardRequest = {
 };
 
 /**
- *  A line-anchored comment left on a card's diff during review, stored per workspace in
- *  `review_comments`.
+ *  A line-anchored comment left during review on a card's diff, or on the change a step made
+ *  in a round, stored per workspace in `review_comments`. It has exactly one subject: a card
+ *  (`card_id`), or a step in a round (`turn_id` and `round`).
  */
 export type ReviewComment = {
 	id: ReviewCommentId,
 	session_id: SessionId,
-	card_id: CardId,
+	card_id?: CardId | null,
+	/**  The step whose change in `round` the comment is on, for a comment without a card. */
+	turn_id?: TurnId | null,
+	round?: number | null,
 	folder_id: string,
 	commit_sha: string,
 	path: string,
@@ -7743,6 +8541,11 @@ export type Session = {
 	 *  snapshots existed.
 	 */
 	launch_snapshot?: SessionLaunchSnapshot | null,
+	/**
+	 *  The agents' prompts, models and efforts and the flow's settings as they were resolved at
+	 *  launch, kept so two sessions of a flow can be compared after later edits.
+	 */
+	settings_snapshot?: SessionSettingsSnapshot | null,
 	/**  Why the session is `Pausing` or `Paused`; cleared when it resumes. */
 	pause_reason?: PauseReason | null,
 	paused_at_utc_ms?: number | null,
@@ -7804,6 +8607,8 @@ export type Session = {
 	repeat_state?: SessionRepeatState | null,
 	/**  Why and where the session stopped: set with `Stopped` and `StoppedAtLimit`. */
 	stop?: SessionStop | null,
+	/**  The session whose flow step started this one; missing on a top session. */
+	child_of?: ChildSessionLink | null,
 	/**  The flow's nodes that work on cards now. Filled when the session is read, never stored. */
 	active_nodes?: ActiveNodeState[] | null,
 	turns: SessionTurn[],
@@ -8007,6 +8812,11 @@ export type SessionCheckpoint = {
 	ended_by?: AttemptEnd | null,
 	/**  The session round the attempt ran in. */
 	round?: number | null,
+	/**
+	 *  While its run goes on a branch: the commit id that branch stood at when the run started,
+	 *  so a rebuilt driver can still put the run's work on it. Nothing else of the run.
+	 */
+	base_sha?: string | null,
 	updated_at_utc_ms: number,
 };
 
@@ -8113,6 +8923,20 @@ invocation_id: string; question_ids: QuestionId[] } |
  *  in the store. A paused or ended session starts nothing for it.
  */
 { type: "resume_after_questions"; turn_id: TurnId; card_id?: CardId | null; node_id: NodeId };
+
+/**  `GET /api/sessions/compare?left=&right=`: two sessions of one flow, settings that differ first. */
+export type SessionCompareResponse = {
+	flow_id: FlowId,
+	left: CompareSessionSide,
+	right: CompareSessionSide,
+	setting_differences: SettingDifference[],
+	turns: ComparedTurn[],
+	/**
+	 *  A session kept no settings snapshot (it launched before snapshots existed), so the
+	 *  settings cannot be told apart.
+	 */
+	settings_unknown?: boolean,
+};
 
 /**
  *  One active pin displayed on a session's Round Dashboard (from the flow's `default_pins`
@@ -8299,7 +9123,13 @@ question?: UserQuestion | null } |
  *  The question as stored after the answer: who answered, how and why. `None` in
  *  events written before FTR-QUESTIONS; always set since.
  */
-question?: UserQuestion | null } | { type: "delivery_started"; delivery_id: DeliveryId; 
+question?: UserQuestion | null } | 
+/**
+ *  A step without a card moved the session branch of a folder: its change set is kept in
+ *  the workspace store, its diff beside it. The counts are those of the change set's
+ *  summary.
+ */
+{ type: "change_set_recorded"; change_set_id: ChangeSetId; turn_id: TurnId; folder_id: string; files: number; insertions: number; deletions: number } | { type: "delivery_started"; delivery_id: DeliveryId; 
 /**  The linked folder being delivered to (`LinkedFolder::id`). */
 folder_id: string; target_branch: string } | 
 /**
@@ -8439,6 +9269,22 @@ sub_run?: SubRunRecord | null } |
 { type: "subagent_ended"; parent_invocation_id: string; subagent_id: string; succeeded: boolean; duration_ms?: number | null; 
 /**  The sub-agent as it ended, without prompt and result. */
 sub_run?: SubRunRecord | null } | 
+/**
+ *  A flow step of this session started its child session, or found the one of its work
+ *  (`Session.child_of` links them). Logged in the parent.
+ */
+{ type: "child_session_started"; node_id: NodeId; child_session_id: SessionId; 
+/**  The text of the flow step's `RunKey`. */
+run_key: string; attempt: number } | 
+/**  The child session of a flow step ended; logged in the parent. */
+{ type: "child_session_ended"; node_id: NodeId; child_session_id: SessionId; status: SessionStatus; 
+/**  Why it stopped or failed. */
+reason?: string | null } | 
+/**
+ *  The child session of a flow step handed its work over ([`crate::HandoverRecord`]);
+ *  logged in the parent, in the transaction that stores the record.
+ */
+{ type: "handover_made"; node_id: NodeId; child_session_id: SessionId; status: ChildHandoverStatus } | 
 /**  A process that ran below the invocation's CLI was still alive when the run ended. */
 { type: "process_left_running"; invocation_id: string; process: RunProcessRecord } | { type: "error_occurred"; scope: string; message: string; details?: string | null } | 
 /**
@@ -8466,7 +9312,19 @@ revision?: number | null } |
  *  an agent or the app. Carries the message as the API gives it and is stored in the same
  *  transaction as the message's row. The session engine does not act on it.
  */
-{ type: "chat_message"; message: ChatMessage };
+{ type: "chat_message"; message: ChatMessage } | 
+/**
+ *  The texts a workspace stored before masking were cleaned at its store's upgrade
+ *  (FTR-MASKING): key-shaped values replaced by the mark in its records and run logs, and the
+ *  raw logs and stored blobs that held one removed. Logged once, in the workspace's system
+ *  session; it gives numbers only, never a value, a path or a pattern.
+ */
+{ type: "old_texts_cleaned"; records_changed: number; logs_changed: number; logs_removed: number; blobs_removed: number; 
+/**
+ *  `false` while the cleaning is not finished (a file could not be written): the next
+ *  write open goes on with it and the copies of the store taken before the upgrade stay.
+ */
+finished: boolean };
 
 /**
  *  One linked folder of a session and where its work goes: the session folder target, kept in
@@ -8533,7 +9391,38 @@ export type SessionLaunchSnapshot = {
 	 *  later with none logged uses these. Absent on sessions launched before it was stored.
 	 */
 	resolved_yolo?: YoloConfig | null,
+	/**
+	 *  Every flow the top session's flow steps run, at any depth, as it was when the top session
+	 *  started. Set on the top session only; a child takes its flow from its top's list.
+	 */
+	tree_flows?: FrozenTreeFlow[] | null,
+	/**  The values the flow takes, by name (`given.<name>`), as the session was given them. */
+	given_values?: { [key in string]: string } | null,
 	launched_at_utc_ms: number,
+};
+
+/**
+ *  One number kept for a finished session: a built-in measure (its wire name) or a pin's
+ *  session aggregate (workspace store `session_measures`).
+ */
+export type SessionMeasureRecord = {
+	session_id: SessionId,
+	name: string,
+	/**  A pin's value rather than a built-in measure: the two never share a name's numbers. */
+	from_pin?: boolean,
+	value_kind: DashboardValueKind,
+	unit?: string | null,
+	flow_id?: FlowId | null,
+	flow_version_id?: string | null,
+	trigger_id?: TriggerId | null,
+	value: number | null,
+	ended_at_utc_ms: number,
+	/**
+	 *  The top session of the tree this session ran inside; `None` for a top session. A session
+	 *  inside counts as no session: its tokens, time and cost add into the totals, kept under
+	 *  its own flow.
+	 */
+	top_session_id?: SessionId | null,
 };
 
 /**  A change to one node's agent for this session only. */
@@ -8544,6 +9433,44 @@ export type SessionNodeOverride = {
 
 export type SessionPictureRequestsResponse = {
 	requests: PictureRequest[],
+};
+
+/**
+ *  One session of a tree as its pipeline draws it, inside the frame of its parent's flow step:
+ *  its own numbers, where its work stands and what it handed back.
+ */
+export type SessionPipelineNodeSummary = {
+	session: SessionTreeRow,
+	/**
+	 *  The version its parent's flow step pinned; with `session.flow_id` it names its flow in
+	 *  `SessionPipelineResponse::tree_flows`.
+	 */
+	pinned_version?: number | null,
+	/**  The card whose work it does, when its flow step runs once per card. */
+	card_code?: string | null,
+	/**  The step of its flow it is in. */
+	current_turn_id?: StepId | null,
+	/**  Its nodes running now. */
+	active_node_ids: NodeId[],
+	/**  Its nodes waiting for the person: open gates, questions and held breakpoints. */
+	waiting_node_ids: NodeId[],
+	/**  One line on where it stands; the same records give the same line. */
+	summary: string,
+	/**  What it handed back, once it ended. */
+	handover?: HandoverRecord | null,
+	started_at_utc_ms: number,
+	ended_at_utc_ms?: number | null,
+};
+
+/**
+ *  `GET /api/sessions/{id}/pipeline`: the tree the session is in, with the flows its top session
+ *  froze when it started, so the pipeline is drawn as it runs, whatever was edited since.
+ */
+export type SessionPipelineResponse = {
+	top_session_id: SessionId,
+	tree_flows: FrozenTreeFlow[],
+	/**  The top session first, then each child after its parent, in the order they started. */
+	nodes: SessionPipelineNodeSummary[],
 };
 
 /**
@@ -8635,6 +9562,11 @@ export type SessionRepeatState = {
 	stop_after_round?: number | null,
 };
 
+/**  The answer to `GET /api/sessions/{id}/replay`: it reads stored events and starts nothing. */
+export type SessionReplayResponse = {
+	frames: ReplayFrame[],
+};
+
 /**  One round of a session, as the workspace store keeps it (`session_rounds`). */
 export type SessionRoundRecord = {
 	number: number,
@@ -8652,6 +9584,14 @@ export type SessionRoundsResponse = {
 	rounds: SessionRoundRecord[],
 	/**  How many rounds keep their details. */
 	kept_rounds: number,
+};
+
+/**  What a session's agents and flow were set to at launch. Written once, never changed. */
+export type SessionSettingsSnapshot = {
+	agents: AgentSettingsSnapshot[],
+	/**  The flow's own settings by name (rounds, repeat, YOLO, cards, parallel cards, version). */
+	flow_settings: { [key in string]: string },
+	taken_at_utc_ms: number,
 };
 
 export type SessionStatus = "Running" | "NeedsYou" | 
@@ -8686,6 +9626,38 @@ export type SessionStop = {
 	/**  The sentence shown, at most [`STOP_REASON_MAX_CHARS`] characters. */
 	reason: string,
 	at_utc_ms: number,
+};
+
+/**
+ *  What a session did, computed the same way from the same records every time
+ *  (`GET /api/sessions/{id}/summary`).
+ */
+export type SessionSummaryReport = {
+	session_id: SessionId,
+	title: string,
+	brief: string,
+	status: SessionStatus,
+	completed_cards: SummaryCardLine[],
+	outputs: SummaryOutputLine[],
+	changes: SummaryChanges,
+	disagreements: SummaryDisagreement[],
+	send_backs: SummarySendBack[],
+	fallbacks: SummaryFallback[],
+	agents: SummaryAgentUsage[],
+	unfinished: SummaryCardLine[],
+	deliveries: SummaryDelivery[],
+	images: SummaryImage[],
+};
+
+/**  The summary with its Markdown, both sanitized. */
+export type SessionSummaryResponse = {
+	report: SessionSummaryReport,
+	markdown: string,
+	/**
+	 *  The runs that started sub-agents or left a process running, in the order they started;
+	 *  absent when none did, sanitized like the rest.
+	 */
+	inside?: SummaryRunInside[] | null,
 };
 
 export type SessionTemplateConfigFile = {
@@ -8724,6 +9696,13 @@ export type SessionTemplateTurnDef = {
 	agent_ids?: AgentId[],
 };
 
+/**  The answer to `GET /api/sessions/{id}/timeline`. */
+export type SessionTimelineResponse = {
+	lanes: TimelineLane[],
+	arrows: TimelineArrow[],
+	marks: TimelineMark[],
+};
+
 export type SessionTimelineSpan = {
 	id: string,
 	agent_name: string,
@@ -8746,6 +9725,43 @@ export type SessionToTriggerRequest = {
 	kind: TriggerKind,
 	daily_ceiling: number,
 	overlap?: TriggerOverlapPolicy | null,
+};
+
+/**
+ *  `GET /api/sessions/{id}/tree`: every session of the tree the session is in, and the sums
+ *  over them, each session counted once.
+ */
+export type SessionTreeResponse = {
+	top_session_id: SessionId,
+	/**  The top session first, then each child after its parent, in the order they started. */
+	rows: SessionTreeRow[],
+	waiting_count: number,
+	cards_count: number,
+	tokens: TokenUsage,
+	active_ms: number,
+};
+
+/**  One session of a tree: its own numbers only, never its children's. */
+export type SessionTreeRow = {
+	session_id: SessionId,
+	parent_session_id?: SessionId | null,
+	/**  The parent's flow step that started it. */
+	parent_node_id?: NodeId | null,
+	attempt?: number | null,
+	/**  The round of the parent's work that started it (the round its flow step ran in). */
+	round?: number | null,
+	/**  The card it ran for, when its flow step runs once per card. */
+	card_code?: string | null,
+	/**  0 for the top session. */
+	depth: number,
+	title: string,
+	flow_id?: FlowId | null,
+	status: SessionStatus,
+	/**  Open gates, questions and held breakpoints of this session. */
+	waiting_count: number,
+	cards_count: number,
+	tokens: TokenUsage,
+	active_ms: number,
 };
 
 export type SessionTurn = {
@@ -8810,6 +9826,16 @@ export type SetPluginSettingsRequest = {
 	settings: { [key in string]: Value },
 };
 
+/**  A setting that was not the same in the two sessions; `None` when a side had none. */
+export type SettingDifference = {
+	/**  Stable id: `agent.<node_id>.<model|effort|harness|prompt|agent>` or `flow.<name>`. */
+	key: string,
+	/**  Words for the setting: "Reviewer · Model", "Max rounds". */
+	label: string,
+	left?: string | null,
+	right?: string | null,
+};
+
 /**
  *  The layer each setting of a resolved agent came from. One field per setting an
  *  [`AgentOverride`] can change, so adding a setting cannot leave its origin out.
@@ -8858,6 +9884,26 @@ export type ShapeStyle = {
 	stroke?: Paint | null,
 	stroke_width?: number | null,
 	opacity?: number | null,
+};
+
+/**  A part of the shareable report that the person may leave out. */
+export type ShareableReportPart = "summary" | "documents" | "diffs" | "timeline" | "replay" | "screenshots";
+
+/**  `POST /api/sessions/{id}/shareable-report/preview`: the parts the report can hold. */
+export type ShareableReportPreview = {
+	sections: ShareableReportSection[],
+};
+
+/**  `POST /api/sessions/{id}/shareable-report`: the parts to leave out. */
+export type ShareableReportRequest = {
+	exclude?: ShareableReportPart[],
+};
+
+/**  One part of the shareable report with how much it holds. */
+export type ShareableReportSection = {
+	part: ShareableReportPart,
+	items: number,
+	bytes: number,
 };
 
 /**  What one piece of work of a size takes before the workspace has history of its own. */
@@ -8952,6 +9998,15 @@ export type SpecVersionDiff = {
 
 /**  The screen the app opens on. */
 export type StartPage = "home" | "flows" | "builder" | "agents" | "library" | "watch" | "dashboard";
+
+/**  Request body to start a preview for a linked folder. */
+export type StartPreviewRequest = {
+	folder_id: string,
+	session_id?: SessionId | null,
+	card_id?: CardId | null,
+	acknowledge_first_start_warning?: boolean | null,
+	open_on_start?: boolean | null,
+};
 
 export type StartRunRequest = {
 	workspace_root?: string | null,
@@ -9227,6 +10282,41 @@ export type SubAgentTokenAccounting =
 "not_reported";
 
 /**
+ *  One folder of the parent session the child may use, and how. A child's folders are a subset
+ *  of its parent's, and a read-only folder of the parent stays read-only in the child.
+ */
+export type SubFlowFolderAccess = {
+	/**  `LinkedFolder::id` (`fld_...`). */
+	folder_id: string,
+	access: FolderAccessMode,
+};
+
+/**  One value a flow step hands to the flow it runs, which reads it as `given.<name>`. */
+export type SubFlowGiven = {
+	name: string,
+	value: SubFlowGivenValue,
+};
+
+/**  Where a value a flow step hands to its child comes from. */
+export type SubFlowGivenValue = 
+/**
+ *  The text of a name of the parent's flow context (`input`, `round`, `<node id>.<part>`,
+ *  `previous.<node id>.<part>`), read when the step starts.
+ */
+{ from: "context"; source: string } | 
+/**  A fixed text, written in the flow file. */
+{ from: "text"; text: string };
+
+/**  What YOLO does in the child session of a flow step. */
+export type SubFlowYolo = 
+/**  The child takes the parent session's switches. */
+"AsSession" | 
+/**  On in the child, whatever the parent does. */
+"On" | 
+/**  Off in the child, whatever the parent does. */
+"Off";
+
+/**
  *  One sub-agent in full (`GET /api/sub-runs/{id}`). A text over the inline size is cut in
  *  place and comes whole through its blob, as on the invocation inspector.
  */
@@ -9354,6 +10444,110 @@ export type SubmittedOutput = { kind: "text"; text: string } | { kind: "cards"; 
 { kind: "asset"; paths: string[]; 
 /**  One line about a file, by its path. */
 descriptions?: { [key in string]: string } | null };
+
+/**  One agent's share of the work. */
+export type SummaryAgentUsage = {
+	agent_name: string,
+	runs: number,
+	tokens: number,
+	duration_ms: number,
+	/**  The cost the CLI reported, `None` when no run of the agent reported one. */
+	reported_cost_usd?: number | null,
+};
+
+/**  A card as the summary names it. */
+export type SummaryCardLine = {
+	card_id: CardId,
+	code: string,
+	title: string,
+	column: BoardColumn,
+};
+
+/**  The files the session's work changed, from the git diff stats. */
+export type SummaryChanges = {
+	files: DiffFileStat[],
+	insertions: number,
+	deletions: number,
+};
+
+/**  Where the work was delivered. */
+export type SummaryDelivery = {
+	target_branch: string,
+	folder_id?: string | null,
+	delivered_head: string,
+	delivered_at_utc_ms: number,
+	taken_back: boolean,
+};
+
+/**  A card whose review advisers did not agree. */
+export type SummaryDisagreement = {
+	card_code: string,
+	approved_by: string[],
+	/**  Each adviser that did not approve, with its finding when it gave one. */
+	objections: SummaryObjection[],
+};
+
+/**  A run that moved to another harness or model after its own failed. */
+export type SummaryFallback = {
+	agent_name: string,
+	meant_harness_id: HarnessId,
+	meant_model: string,
+	harness_id: HarnessId,
+	model: string,
+	reason: AdapterErrorClass,
+};
+
+/**  A picture the last integration made ("What it looks like"). */
+export type SummaryImage = {
+	artifact_id: string,
+	name: string,
+	card_id?: CardId | null,
+	mime: string,
+};
+
+/**  A process a run left running that nothing ended, named by its kind and program name only. */
+export type SummaryLeftRunningProcess = {
+	kind: ProcessKind,
+	program: string,
+};
+
+export type SummaryObjection = {
+	agent_label: string,
+	finding?: string | null,
+};
+
+/**  One output a turn handed on. */
+export type SummaryOutputLine = {
+	turn_title: string,
+	label: string,
+	kind: OutputKind,
+	summary: string,
+};
+
+/**  What ran inside one run of the session that started sub-agents or left a process running. */
+export type SummaryRunInside = {
+	invocation_id: string,
+	agent_name: string,
+	/**  In the order of the tree: a sub-agent, then the ones it started. */
+	sub_agents: SummarySubAgentLine[],
+	left_running: SummaryLeftRunningProcess[],
+};
+
+/**  A card sent back at its gate, with the reason given. */
+export type SummarySendBack = {
+	card_code: string,
+	round: number,
+	note: string,
+};
+
+/**
+ *  One sub-agent of a run as the summary names it: the names from the top sub-agent down to it
+ *  (`…` first when its starter was not kept) and where it ended.
+ */
+export type SummarySubAgentLine = {
+	path: string[],
+	state: SubRunState,
+};
 
 export type SyncTurnCardsRequest = {
 	author_name: string,
@@ -9509,6 +10703,50 @@ export type TemplateShape = { shape: "rect"; x: number; y: number; width: number
 /**  The words of a text shape: `{"literal":"OK"}` or `{"param":"label"}`. */
 export type TemplateText = ({ literal: string }) & { param?: never } | ({ param: string }) & { literal?: never };
 
+export type TestCaseEntry = {
+	name: string,
+	state: TestCaseState,
+	duration_ms?: number | null,
+	message?: string | null,
+};
+
+export type TestCaseState = "failed" | "passed" | "skipped";
+
+export type TestIterationDelta = {
+	fixed: number,
+	broken: number,
+};
+
+export type TestResultsResponse = {
+	runs: TestRunReport[],
+};
+
+export type TestRunReport = {
+	id: string,
+	session_id: SessionId,
+	run_id: RunId,
+	card_id?: CardId | null,
+	turn_id: TurnId,
+	folder_id: string,
+	iteration: number,
+	command: string,
+	runner_format?: TestRunnerFormat | null,
+	exit_code?: number | null,
+	passed: boolean,
+	parsed: boolean,
+	total_count: number,
+	passed_count: number,
+	failed_count: number,
+	skipped_count: number,
+	delta?: TestIterationDelta | null,
+	raw_output_hash?: Blake3Hash | null,
+	raw_output?: string | null,
+	entries: TestCaseEntry[],
+	recorded_at_utc_ms: number,
+};
+
+export type TestRunnerFormat = "junit_xml" | "pytest" | "vitest" | "jest" | "go_test" | "cargo_test";
+
 export type TextAnchor = "start" | "middle" | "end";
 
 export type TextWeight = "normal" | "bold";
@@ -9523,6 +10761,48 @@ export type TightestPlanHealth = {
 	remaining_percent?: number | null,
 	resets_at_label?: string | null,
 };
+
+/**  A question one agent asked another: an arrow between two lanes. */
+export type TimelineArrow = {
+	thread_id: string,
+	from_lane: string,
+	to_lane: string,
+	asked_at_utc_ms: number,
+	answered_at_utc_ms?: number | null,
+	preview: string,
+};
+
+/**  One agent's lane, or the person's lane for gates. */
+export type TimelineLane = {
+	name: string,
+	spans: TimelineLaneSpan[],
+};
+
+/**  One bar on a lane of the session timeline. */
+export type TimelineLaneSpan = {
+	kind: TimelineSpanKind,
+	label: string,
+	start_utc_ms: number,
+	end_utc_ms: number,
+	/**  Still going when the timeline was read: `end_utc_ms` is the time of the read. */
+	open: boolean,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	card_code?: string | null,
+	/**  The run a click opens (`GET /api/invocations/{id}`). */
+	invocation_id?: string | null,
+};
+
+/**  A moment on the timeline: a delivery, a limit, the start of a round. */
+export type TimelineMark = {
+	kind: TimelineMarkKind,
+	at_utc_ms: number,
+	label: string,
+	/**  Whether the moment succeeded, where that applies (a delivery). */
+	succeeded?: boolean | null,
+};
+
+export type TimelineMarkKind = "Delivery" | "Limit" | "Round";
 
 export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated" | 
 /**  Waiting in line for a place to run; not counted as working time. */
@@ -9827,6 +11107,39 @@ export type TurnConversationItem = {
 
 export type TurnId = string;
 
+/**  One circle of the turn line. */
+export type TurnLineEntry = {
+	turn_id: TurnId,
+	order_index: number,
+	round: number,
+	title: string,
+	status: TurnStatus,
+	human_gate: boolean,
+	/**  The session waits at this turn's gate now (the diamond shows amber). */
+	gate_waiting: boolean,
+	progress: TurnProgressFigure,
+	/**
+	 *  Short facts made by the server ("3 cards", "1 failed"). Duration and tokens are the
+	 *  numbers below, formatted by the web app.
+	 */
+	facts: string[],
+	started_at_utc_ms?: number | null,
+	ended_at_utc_ms?: number | null,
+	duration_ms: number,
+	tokens: number,
+};
+
+/**  The answer to `GET /api/sessions/{id}/turn-line`. */
+export type TurnLineResponse = {
+	turns: TurnLineEntry[],
+	/**  The turn that is live now; "Back to live" returns to it. */
+	live_turn_id?: TurnId | null,
+	/**  The last event the line was computed from. */
+	last_seq: number,
+	/**  Node id to agent name. */
+	agent_names: { [key in NodeId]: string },
+};
+
 export type TurnOutputRecord = {
 	id: string,
 	label: string,
@@ -9849,6 +11162,12 @@ export type TurnOutputSpec = {
 	requirement: TurnOutputRequirement,
 	expected_kind?: OutputKind | null,
 	description: string,
+};
+
+/**  A turn's progress: `done` of `total` (`flow_engine::progress_of`, the one definition). */
+export type TurnProgressFigure = {
+	done: number,
+	total: number,
 };
 
 export type TurnStatus = "Pending" | "Running" | "WaitingForYou" | "Done" | "Skipped" | "Failed";
@@ -10222,6 +11541,39 @@ export type ViewedFile = {
 	/**  The patch the user saw, so a mark does not survive a changed patch. */
 	patch_hash: Blake3Hash,
 	viewed: boolean,
+};
+
+/**
+ *  One agent at work now, in any session: an entry of `GET /api/watch/active`, the Watch wall.
+ *  Read from what the daemon holds in memory for the invocations it runs; nothing is stored.
+ */
+export type WatchActiveInvocation = {
+	session_id: SessionId,
+	session_title: string,
+	project_name: string,
+	running: LiveRunningInvocation,
+	/**  The agent's name as shown; its id when the agent is gone. */
+	agent_name: string,
+	harness_id?: string | null,
+	/**  The card it works on now (the live frame's, else the run's), with its code and title. */
+	active_card_id?: CardId | null,
+	active_card_code?: string | null,
+	active_card_title?: string | null,
+	/**  What it is doing; `None` before its first live frame. */
+	state?: LiveWorkerState | null,
+	last_action?: string | null,
+	/**  Milliseconds since it started, when the answer was made. */
+	elapsed_ms: number,
+	tightest_limit_ratio?: number | null,
+	tightest_limit?: LiveLimitKind | null,
+};
+
+/**
+ *  `GET /api/watch/active`: every agent at work now across the known workspaces, the longest
+ *  running first.
+ */
+export type WatchActiveResponse = {
+	invocations: WatchActiveInvocation[],
 };
 
 /**  One picture in the watched folder. */

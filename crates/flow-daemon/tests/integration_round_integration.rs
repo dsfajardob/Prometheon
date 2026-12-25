@@ -1107,7 +1107,11 @@ async fn unfixed_integration_leaves_regression_card_survives_restart_builds_in_r
             !serde_json::to_string(&s_blk)?.contains("sk-ant-"),
             "secret finding must never be stored on the session"
         );
-        assert!(blk_reg.brief.contains("withheld because it looked like a secret"));
+        assert!(
+            blk_reg
+                .brief
+                .contains(flow_engine::secret_mask::SECRET_REMOVED_MARK)
+        );
         let log2 = session_events(b.d()?, &b.ws, &sid2).await?;
         for ev in &log2 {
             assert!(
@@ -1118,7 +1122,8 @@ async fn unfixed_integration_leaves_regression_card_survives_restart_builds_in_r
         assert!(log2.iter().any(|e| matches!(
             e,
             SessionEvent::CardBecameRegression { card_id, finding, .. }
-                if card_id == &blk_reg.id && finding.contains("withheld because it looked like a secret")
+                if card_id == &blk_reg.id
+                    && finding.contains(flow_engine::secret_mask::SECRET_REMOVED_MARK)
         )));
         assert!(log2.iter().any(|e| matches!(
             e,

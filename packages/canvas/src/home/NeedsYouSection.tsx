@@ -26,6 +26,7 @@ import {
 import type { AttentionResolutionDecision, AttentionRow, LimitsApiClient } from '@prometheon/domain';
 import { Button, SectionHeading } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
+import { rememberSession } from '../session/SessionTreeBreadcrumb';
 
 const MAX_ROWS = 50;
 
@@ -196,6 +197,23 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
       });
   };
 
+  // A row of a session inside opens that session, read first when the session list does not hold it.
+  const openSession = (item: AttentionRow, tab?: SessionViewTab): void => {
+    const open = (): void => {
+      if (tab === undefined) onOpenSession(item.session_id);
+      else onOpenSession(item.session_id, tab);
+    };
+    const { client, sessions: known } = useSessionStore.getState();
+    if ((item.top_session_id ?? null) === null || client === null || known.some((s) => s.id === item.session_id)) {
+      open();
+      return;
+    }
+    run(item, async () => {
+      rememberSession(await client.getSession(item.session_id));
+      open();
+    });
+  };
+
   const press = (item: AttentionRow, action: RowAction): void => {
     const sessionId = item.session_id;
     switch (action.kind) {
@@ -209,12 +227,11 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
         return;
       case 'open-session':
         if (action.cardId !== null) useSessionStore.getState().openCardDiff(sessionId, action.cardId);
-        if (action.tab === null) onOpenSession(sessionId);
-        else onOpenSession(sessionId, action.tab);
+        openSession(item, action.tab ?? undefined);
         return;
       case 'inspect-breakpoint':
         useSessionStore.getState().focusBreakpoint(action.breakpointId);
-        onOpenSession(sessionId, 'graph');
+        openSession(item, 'graph');
         return;
       case 'open-trigger':
         if (action.triggerId !== null) useProjectStore.getState().focusTrigger(action.triggerId);
@@ -292,7 +309,10 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
     const busy = working.has(item.id);
     const failure = failures.get(item.id);
     const reason = item.reason ?? '';
-    const where = [item.project_name, item.session_title].filter((part) => part.length > 0);
+    // A session inside is named by its path, the top first: `Top › Parent › Child`.
+    const path = item.session_path_titles ?? [];
+    const sessionName = path.length > 0 ? [...path, item.session_title].join(' › ') : item.session_title;
+    const where = [item.project_name, sessionName].filter((part) => part.length > 0);
     return (
       <li
         key={item.id}

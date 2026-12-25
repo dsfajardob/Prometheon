@@ -1,17 +1,24 @@
 import type {
   AgentProfile,
+  BoardColumn,
+  HandoverRecord,
   InvocationRecord,
   ModelPrice,
   NodeId,
+  NodeRunStatus,
+  ReplayFrame,
   Session,
   SessionCard,
   SessionId,
+  SessionPipelineNodeSummary,
+  SessionPipelineResponse,
   SessionStatus,
   SessionTimelineSpan,
+  SessionTreeRow,
   SessionTurn,
 } from '@prometheon/contracts';
 import { loadBuiltInStarterAgents } from './definitionRegistry';
-import { recomputeSessionStatus } from './kanbanRules';
+import { flowConfigMakesCards, recomputeSessionStatus } from './kanbanRules';
 import { NO_RUN_PRICES } from './modelPrices';
 import type { RunPriceLookup } from './modelPrices';
 
@@ -1121,4 +1128,207 @@ export function isWaitingToResume(
   work: Pick<SessionTurn, 'stopped_by'> | Pick<SessionCard, 'stopped_by'>,
 ): boolean {
   return session.status === 'Paused' && work.stopped_by !== undefined && work.stopped_by !== null;
+}
+
+// ── Replay of stored events ─────────────────────────────────────────────────────────────
+// The Replay view plays the session's stored frames back; nothing runs again.
+
+/** How much faster than real time a replay may play. */
+export const REPLAY_SPEEDS: readonly number[] = [1, 5, 20, 100];
+
+/** Where the session stood at one moment of a replay. */
+export interface ReplayFrameState {
+  /** How many frames had happened by then. */
+  readonly shown: number;
+  /** Each node's last state by then, by node id. */
+  readonly nodes: ReadonlyMap<string, NodeRunStatus>;
+  /** Each card's column by then, by card id. */
+  readonly cards: ReadonlyMap<string, BoardColumn>;
+  /** The values emitted by then, newest first. */
+  readonly values: readonly ReplayFrame[];
+  /** The one-line summaries of rounds whose events were pruned, reached by then. */
+  readonly roundLines: readonly ReplayFrame[];
+}
+
+/** The first and last moments of `frames`, `null` with no frame. */
+export function replayRange(frames: readonly ReplayFrame[]): { readonly startMs: number; readonly endMs: number } | null {
+  if (frames.length === 0) return null;
+  let startMs = Number.POSITIVE_INFINITY;
+  let endMs = Number.NEGATIVE_INFINITY;
+  for (const frame of frames) {
+    startMs = Math.min(startMs, frame.at_utc_ms);
+    endMs = Math.max(endMs, frame.at_utc_ms);
+  }
+  return { startMs, endMs };
+}
+
+/** The state after every frame up to `atMs`, in the order the frames were stored. */
+export function replayStateAt(frames: readonly ReplayFrame[], atMs: number): ReplayFrameState {
+  const nodes = new Map<string, NodeRunStatus>();
+  const cards = new Map<string, BoardColumn>();
+  const values: ReplayFrame[] = [];
+  const roundLines: ReplayFrame[] = [];
+  let shown = 0;
+  for (const frame of frames) {
+    if (frame.at_utc_ms > atMs) continue;
+    shown += 1;
+    switch (frame.kind) {
+      case 'NodeState':
+        if (frame.node_id != null && frame.node_status != null) nodes.set(frame.node_id, frame.node_status);
+        break;
+      case 'CardMoved':
+        if (frame.card_id != null && frame.column != null) cards.set(frame.card_id, frame.column);
+        break;
+      case 'ValueEmitted':
+        values.unshift(frame);
+        break;
+      case 'RoundLine':
+        roundLines.push(frame);
+        break;
+      case 'TurnStarted':
+      case 'TurnFinished':
+        break;
+      default:
+        frame.kind satisfies never;
+    }
+  }
+  return { shown, nodes, cards, values, roundLines };
+}
+
+/** The replay clock after `elapsedMs` of real time at `speed`, held at `endMs`. */
+export function advanceReplayClock(currentMs: number, elapsedMs: number, speed: number, endMs: number): number {
+  return Math.min(endMs, currentMs + Math.max(0, elapsedMs) * Math.max(1, speed));
+}
+
+/** A session a flow step started, with what it handed back once it ended. */
+export interface ChildFlowRun {
+  readonly row: SessionTreeRow;
+  readonly handover: HandoverRecord | undefined;
+}
+
+/** One run of a flow step: the attempt that counts now and the attempts it took the place of, newest first. */
+export interface ChildFlowWork {
+  readonly nodeId: NodeId;
+  /** The card it worked, when its flow step runs once per card. */
+  readonly cardCode: string | null;
+  readonly round: number;
+  readonly active: ChildFlowRun;
+  readonly earlier: readonly ChildFlowRun[];
+}
+
+export interface ChildFlowRound {
+  readonly round: number;
+  readonly work: readonly ChildFlowWork[];
+}
+
+/**
+ * The sessions `session`'s flow steps started, by round, the newest round first. A child at
+ * attempt 1 is a new run of its step; a later attempt takes the place of the step's run (of the
+ * same card and round, when its row says them) at the attempt before it (the tree lists sessions
+ * in the order they started). A run's round is the one its row says, else the one its handover
+ * names, else that of the step's newest turn.
+ */
+export function groupChildFlowRuns(
+  session: Session,
+  rows: readonly SessionTreeRow[],
+  handovers: ReadonlyMap<SessionId, HandoverRecord>,
+): readonly ChildFlowRound[] {
+  const runs: { readonly nodeId: NodeId; readonly list: ChildFlowRun[] }[] = [];
+  for (const row of rows) {
+    const nodeId = row.parent_node_id;
+    if (row.parent_session_id !== session.id || nodeId == null) continue;
+    const run: ChildFlowRun = { row, handover: handovers.get(row.session_id) };
+    const attempt = row.attempt ?? 1;
+    const same = (other: SessionTreeRow): boolean => (row.card_code == null || other.card_code === row.card_code) && (row.round == null || other.round == null || other.round === row.round);
+    const retried = attempt > 1 ? runs.findLast((r) => {
+      const last = r.list.at(-1)?.row;
+      return r.nodeId === nodeId && last !== undefined && same(last) && (last.attempt ?? 1) === attempt - 1;
+    }) : undefined;
+    if (retried !== undefined) retried.list.push(run);
+    else runs.push({ nodeId, list: [run] });
+  }
+  const steps = session.launch_snapshot?.flow.subflow_nodes ?? [];
+  const stepRound = (nodeId: NodeId): number => {
+    const stepId = steps.find((s) => s.node_id === nodeId)?.turn_id;
+    const rounds = session.turns.filter((t) => stepId != null && t.step_id === stepId).map((t) => t.round);
+    return rounds.length > 0 ? Math.max(...rounds) : session.current_round;
+  };
+  const byRound = new Map<number, ChildFlowWork[]>();
+  for (const { nodeId, list } of runs) {
+    const active = list.at(-1);
+    if (active === undefined) continue;
+    const round = list.find((r) => r.row.round != null)?.row.round ?? list.find((r) => r.handover !== undefined)?.handover?.parent_round ?? stepRound(nodeId);
+    const cardCode = list.find((r) => r.row.card_code != null)?.row.card_code ?? null;
+    byRound.set(round, [...(byRound.get(round) ?? []), { nodeId, cardCode, round, active, earlier: list.slice(0, -1).reverse() }]);
+  }
+  return [...byRound.entries()].sort(([a], [b]) => b - a).map(([round, work]) => ({ round, work }));
+}
+
+/** The sessions below `sessionId` in its pipeline, each child right after its parent, with its depth below `sessionId` (1 for a child). */
+function pipelineBelow(pipeline: SessionPipelineResponse, sessionId: SessionId): readonly (readonly [SessionPipelineNodeSummary, number])[] {
+  const kids = new Map<SessionId, SessionPipelineNodeSummary[]>();
+  for (const node of pipeline.nodes) {
+    const parent = node.session.parent_session_id;
+    if (parent != null) kids.set(parent, [...(kids.get(parent) ?? []), node]);
+  }
+  const out: (readonly [SessionPipelineNodeSummary, number])[] = [];
+  const seen = new Set<SessionId>([sessionId]);
+  const walk = (id: SessionId, depth: number): void => {
+    for (const node of kids.get(id) ?? []) {
+      if (seen.has(node.session.session_id)) continue;
+      seen.add(node.session.session_id);
+      out.push([node, depth]);
+      walk(node.session.session_id, depth + 1);
+    }
+  };
+  walk(sessionId, 1);
+  return out;
+}
+
+/** Text from records as one line of Markdown, its marks escaped as the daemon's summary escapes them. */
+function markdownLine(text: string): string {
+  return text.replace(/[\\`*_[\]#|!~<>]/g, '\\$&').split(/\s+/).filter((w) => w.length > 0).join(' ');
+}
+
+/**
+ * `markdown` with the sessions below `sessionId` folded in as its last section: each one's summary
+ * line under its parent, then what it handed back (the note, and what it left open).
+ */
+export function foldNestedSummary(markdown: string, pipeline: SessionPipelineResponse | null, sessionId: SessionId): string {
+  const lines = (pipeline === null ? [] : pipelineBelow(pipeline, sessionId)).flatMap(([node, depth]) => {
+    const pad = '  '.repeat(depth - 1);
+    const attempt = (node.session.attempt ?? 1) > 1 ? ` (attempt ${String(node.session.attempt)})` : '';
+    const out = [`${pad}- **${markdownLine(node.session.title)}**${attempt}: ${markdownLine(node.summary)}`];
+    const handover = node.handover;
+    if (handover != null) {
+      const note = (handover.note_text ?? '').trim() || handover.deterministic_note;
+      if (note.trim().length > 0) out.push(`${pad}  - Handed back: ${markdownLine(note)}`);
+      if (handover.open_items.length > 0) out.push(`${pad}  - Left open: ${handover.open_items.map(markdownLine).join('; ')}`);
+    }
+    return out;
+  });
+  return lines.length === 0 ? markdown : `${markdown.trimEnd()}\n\n## Sessions inside\n\n${lines.join('\n')}\n`;
+}
+
+/** The sessions below `sessionId` with a board: their frozen flow makes cards, or they hold cards. */
+export function nestedCardBoards(pipeline: SessionPipelineResponse, sessionId: SessionId, agents?: readonly AgentProfile[]): readonly SessionPipelineNodeSummary[] {
+  const makesCards = (node: SessionPipelineNodeSummary): boolean => pipeline.tree_flows.some((f) =>
+    f.flow_id === node.session.flow_id && (f.pinned_version ?? null) === (node.pinned_version ?? null) && flowConfigMakesCards(f.flow, agents));
+  return pipelineBelow(pipeline, sessionId).map(([node]) => node).filter((node) => node.session.cards_count > 0 || makesCards(node));
+}
+
+/**
+ * The sessions `sessionId`'s flow steps started to work each of its cards, by the card code their
+ * row says (else the pipeline's), the newest round (when the rows say it) and attempt first.
+ */
+export function childRunsByCard(pipeline: SessionPipelineResponse, sessionId: SessionId): ReadonlyMap<string, readonly SessionPipelineNodeSummary[]> {
+  const out = new Map<string, SessionPipelineNodeSummary[]>();
+  const newer = (a: SessionPipelineNodeSummary, b: SessionPipelineNodeSummary): number =>
+    (b.session.round ?? 0) - (a.session.round ?? 0) || (b.session.attempt ?? 1) - (a.session.attempt ?? 1);
+  for (const node of pipeline.nodes) {
+    const code = node.session.card_code ?? node.card_code;
+    if (node.session.parent_session_id !== sessionId || code == null) continue;
+    out.set(code, [...(out.get(code) ?? []), node].sort(newer));
+  }
+  return out;
 }

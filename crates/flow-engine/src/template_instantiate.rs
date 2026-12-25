@@ -476,6 +476,8 @@ mod tests {
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
+            archived_at_utc_ms: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -587,6 +589,7 @@ mod tests {
             loops: Vec::new(),
             routers: None,
             code_nodes: None,
+            subflow_nodes: None,
             connections: vec![FlowConnectionDef {
                 id: "edge-1".to_owned(),
                 from_node: NodeId::from("agent-a"),

@@ -1616,7 +1616,7 @@ mod tests {
             NodeKind::Input { .. } => (204.0, 84.0),
             NodeKind::LoopController { .. } => (240.0, 112.0),
             NodeKind::Router { .. } => (180.0, 88.0),
-            NodeKind::Code { .. } => (212.0, 96.0),
+            NodeKind::Code { .. } | NodeKind::SubFlow { .. } => (212.0, 96.0),
             NodeKind::Agent { .. } | NodeKind::Harness { .. } => {
                 match node.ui_meta.as_ref().and_then(|meta| meta.gate_role) {
                     Some(FlowGateRole::AutoDecision | FlowGateRole::LoopRouter) => (132.0, 64.0),

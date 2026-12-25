@@ -179,11 +179,29 @@ async fn run_check_command(
     env: &[String],
     timeout: Duration,
 ) -> CheckCommandEvidence {
-    let failed = |why: String| CheckCommandEvidence {
-        command: command.to_owned(),
-        exit_code: None,
-        timed_out: false,
-        output_tail: why,
+    run_check_command_captured(folder, command, env, timeout, 0)
+        .await
+        .0
+}
+
+/// Runs `command` like [`run_check_command`], also returning up to `max_capture_bytes` of
+/// combined output alongside the trailing [`OUTPUT_TAIL_BYTES`] in [`CheckCommandEvidence`].
+pub(crate) async fn run_check_command_captured(
+    folder: &Path,
+    command: &str,
+    env: &[String],
+    timeout: Duration,
+    max_capture_bytes: usize,
+) -> (CheckCommandEvidence, Vec<u8>) {
+    let failed = |why: String| {
+        let raw = why.as_bytes().to_vec();
+        let ev = CheckCommandEvidence {
+            command: command.to_owned(),
+            exit_code: None,
+            timed_out: false,
+            output_tail: why,
+        };
+        (ev, raw)
     };
     #[cfg(unix)]
     let mut cmd = {
@@ -222,44 +240,54 @@ async fn run_check_command(
         Ok(guard) => guard,
         Err(err) => return failed(format!("The check command could not be guarded: {err}")),
     };
-    let reader: Option<JoinHandle<Vec<u8>>> =
-        child.stdout.take().map(|out| tokio::spawn(tail(out)));
+    let reader: Option<JoinHandle<(Vec<u8>, Vec<u8>)>> = child
+        .stdout
+        .take()
+        .map(|out| tokio::spawn(tail(out, max_capture_bytes)));
     let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(Ok(status)) => (status.code(), false),
         Ok(Err(_)) => (None, false),
         Err(_) => (None, true),
     };
     terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
-    let bytes = match reader {
+    let (captured, bytes) = match reader {
         Some(mut task) => match tokio::time::timeout(DRAIN_TIMEOUT, &mut task).await {
             Ok(res) => res.unwrap_or_default(),
             Err(_) => {
                 task.abort();
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
         },
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
-    CheckCommandEvidence {
+    let ev = CheckCommandEvidence {
         command: command.to_owned(),
         exit_code,
         timed_out,
         output_tail: String::from_utf8_lossy(&bytes).into_owned(),
-    }
+    };
+    (ev, captured)
 }
 
-/// Reads `reader` to its end, keeping only the last [`OUTPUT_TAIL_BYTES`].
-async fn tail<R: AsyncRead + Unpin>(mut reader: R) -> Vec<u8> {
-    let (mut out, mut buf) = (Vec::new(), [0_u8; 4096]);
+/// Reads `reader` to its end, capturing up to `max_capture_bytes` from the start and keeping only
+/// the last [`OUTPUT_TAIL_BYTES`].
+async fn tail<R: AsyncRead + Unpin>(mut reader: R, max_capture_bytes: usize) -> (Vec<u8>, Vec<u8>) {
+    let (mut captured, mut out, mut buf) = (Vec::new(), Vec::new(), [0_u8; 4096]);
     while let Ok(n) = reader.read(&mut buf).await {
         let Some(chunk) = buf.get(..n).filter(|c| !c.is_empty()) else {
             break;
         };
+        if captured.len() < max_capture_bytes {
+            let take = (max_capture_bytes - captured.len()).min(chunk.len());
+            if let Some(part) = chunk.get(..take) {
+                captured.extend_from_slice(part);
+            }
+        }
         out.extend_from_slice(chunk);
         let excess = out.len().saturating_sub(OUTPUT_TAIL_BYTES);
         out.drain(..excess);
     }
-    out
+    (captured, out)
 }
 
 #[cfg(all(test, unix))]

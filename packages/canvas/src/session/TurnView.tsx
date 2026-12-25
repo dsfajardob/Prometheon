@@ -3,6 +3,8 @@ import type { FormEvent, ReactElement } from 'react';
 import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  FlowSubFlowBindingDef,
+  LinkedFolder,
   InvocationRecord,
   OpenGate,
   OutputKind,
@@ -10,8 +12,10 @@ import type {
   RunId,
   Session,
   SessionCard,
+  SessionTreeRow,
   SessionTurn,
   SessionViewProps,
+  TestRunReport,
   TurnActivityItem,
   TurnId,
   TurnOutputRecord,
@@ -23,28 +27,37 @@ import {
   runningInvocationOf,
   selectSessionQuestions,
   useAppSettingsStore,
+  useProjectStore,
   useQuestionStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
+import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isEditableElementFocused } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
+import { ChildFlowsPanel } from './ChildFlowsPanel';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
+import { ChangeSetReviewPanel } from './ChangeSetReviewPanel';
 import { AnswerGatePanel, invocationAsked } from './AnswerGatePanel';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
+import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { SessionInvocationContext, useRunInvocations } from './SessionWorkspace';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
+import { childSessionState, openTreeSession, rememberSession, useSessionTree } from './SessionTreeBreadcrumb';
 import {
   formatDateTimeStamp,
   formatDurationCompact,
+  formatSessionStatusDotClass,
   formatRelativeTime,
   formatTokensCompact,
   formatTurnOutputExpectation,
   formatTurnStatusLabel,
 } from './sessionFormatters';
+
+const NO_FOLDERS: readonly LinkedFolder[] = [];
 
 /** The user's display name when one is set, else You. Recorded in the session only, never passed to Git. */
 function recordedName(): string {
@@ -194,6 +207,61 @@ function buildDraftCardsJsonFromBrief(
   return JSON.stringify(draftPayload, null, 2);
 }
 
+/** The latest session inside each flow step of the turn: how it stands, its attempt, and the way on. */
+function FlowStepChildren(props: { readonly session: Session; readonly steps: readonly FlowSubFlowBindingDef[] }): ReactElement | null {
+  const { session, steps } = props;
+  const client = useSessionStore((state) => state.client);
+  const known = useSessionStore((state) => state.sessions);
+  const [restarts, setRestarts] = useState<number>(0);
+  const [busyNode, setBusyNode] = useState<string | null>(null);
+  const [restartError, setRestartError] = useState<string | null>(null);
+  const tree = useSessionTree(client, session.id, true, session.updated_at_utc_ms + restarts);
+  const latest = (nodeId: string): SessionTreeRow | undefined => {
+    let found: SessionTreeRow | undefined;
+    for (const row of tree?.rows ?? []) {
+      if (row.parent_session_id === session.id && row.parent_node_id === nodeId && (found === undefined || (row.attempt ?? 1) >= (found.attempt ?? 1))) found = row;
+    }
+    return found;
+  };
+  const restart = (nodeId: string): void => {
+    if (client === null) return;
+    setBusyNode(nodeId);
+    setRestartError(null);
+    client.restartSubFlow(session.id, nodeId).then((child) => { rememberSession(child); setRestarts((n) => n + 1); }, (error: unknown) => {
+      setRestartError(error instanceof Error ? error.message : 'The flow step could not start again.');
+    }).finally(() => { setBusyNode(null); });
+  };
+  const started = steps.flatMap((step) => { const row = latest(step.node_id); return row === undefined ? [] : [{ step, row }]; });
+  if (started.length === 0) return null;
+  return (
+    <section data-testid="turn-flow-steps" aria-label="Sessions inside" className="space-y-1.5 text-xs">
+      {started.map(({ step, row }) => {
+        const state = childSessionState(row, known.find((s) => s.id === row.session_id));
+        const open = (): void => { openTreeSession(client, row.session_id); };
+        return (
+          <div key={step.node_id} data-testid={`turn-flow-step-${step.node_id}`} className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className={`size-2 shrink-0 rounded-full ${formatSessionStatusDotClass(row.status)}${row.status === 'Running' ? ' animate-pulse' : ''}`} aria-hidden="true" />
+            <span className="truncate font-medium text-foreground">{step.label}</span>
+            <span data-testid={`turn-flow-step-state-${step.node_id}`} className={state.tone}>{state.text}</span>
+            {row.attempt != null ? <span className="tabular-nums text-muted-foreground">{`Attempt ${String(row.attempt)}`}</span> : null}
+            {state.action === 'open' ? <Button variant="secondary" size="xs" testId={`turn-flow-step-open-${step.node_id}`} onClick={open}>Open session inside</Button> : null}
+            {state.action === 'failed' ? (
+              <>
+                <Button variant="secondary" size="xs" testId={`turn-flow-step-go-on-${step.node_id}`} onClick={open}>Go on inside</Button>
+                <Button variant="ghost" size="xs" testId={`turn-flow-step-restart-${step.node_id}`} disabled={busyNode !== null} onClick={() => { restart(step.node_id); }}>
+                  <RotateCcw />
+                  Start it again
+                </Button>
+              </>
+            ) : null}
+          </div>
+        );
+      })}
+      {restartError !== null ? <p role="alert" data-testid="turn-flow-step-error" className="text-status-error">{restartError}</p> : null}
+    </section>
+  );
+}
+
 export interface TurnViewProps extends SessionViewProps {
   readonly invocations?: readonly InvocationRecord[] | undefined;
   readonly loadRunInvocations?: ((runId: RunId) => Promise<readonly InvocationRecord[]>) | undefined;
@@ -259,9 +327,38 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const [renderClockMs] = useState<number>(() => Date.now());
   const [retryError, setRetryError] = useState<string | null>(null);
   const allGates = useSessionStore((state) => state.gates);
+  const client = useSessionStore((state) => state.client);
+  const projectFolders = useProjectStore((state) =>
+    session.project_id == null
+      ? NO_FOLDERS
+      : (state.projects.find((p) => p.id === session.project_id)?.linked_folders ?? NO_FOLDERS),
+  );
+  const showPreview = projectFolders.length > 0 && client?.startPreview !== undefined && turn.status !== 'Pending';
+  const [sessionTestRunsState, setSessionTestRunsState] = useState<{ readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ updatedAt: 0, runs: [] });
+  useEffect(() => {
+    const getTests = client?.getSessionTestResults;
+    if (getTests === undefined) return undefined;
+    let cancelled = false;
+    void getTests(session.id).then((res) => {
+      if (!cancelled) setSessionTestRunsState({ updatedAt: session.updated_at_utc_ms, runs: res.runs });
+    }).catch(() => undefined);
+    return (): void => { cancelled = true; };
+  }, [client, session.id, session.updated_at_utc_ms]);
+  const turnTestRuns = useMemo(() => {
+    const linkedIntegrationCardIds = new Set(
+      session.cards
+        .filter((c) => c.kind === 'integration' && turn.outputs.some((o) => o.card_code === c.code))
+        .map((c) => c.id),
+    );
+    return sessionTestRunsState.runs.filter(
+      (run) => run.turn_id === turn.id || (run.card_id != null && linkedIntegrationCardIds.has(run.card_id)),
+    );
+  }, [sessionTestRunsState.runs, turn.id, turn.outputs, session.cards]);
   const gatesRead = allGates !== null;
   const gatesReadFailed = useSessionStore((state) => state.gatesReadFailed);
   const [rereading, setRereading] = useState<boolean>(false);
+  // The step's draft comments, counted by its change panel, go with the gate's Send back.
+  const [stepDrafts, setStepDrafts] = useState<number>(0);
   const gate = allGates?.find((g) => g.session_id === session.id && g.turn_id === turn.id && (g.card_id ?? null) === null && (g.closed_note ?? null) === null) ?? null;
   const reviewQueue = useMemo(() => {
     const items: { readonly gate: OpenGate; readonly card: SessionCard }[] = [];
@@ -440,6 +537,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     } finally { setReviseSubmitting(false); }
   };
 
+  const flowSteps = (session.launch_snapshot?.flow.subflow_nodes ?? []).filter((step) => turn.step_id != null && step.turn_id === turn.step_id && step.enabled !== false);
+
   const hasStateAction =
     turn.status === 'Pending' ||
     turn.status === 'WaitingForYou' ||
@@ -564,10 +663,11 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             </Button>
           </p>
         ) : null}
-        {gate !== null ? <TurnGateBanner key={`${gate.gate_id}:${String(gate.version)}`} gate={gate} onOpenBoard={onOpenBoard} /> : null}
+        {gate !== null ? <TurnGateBanner key={`${gate.gate_id}:${String(gate.version)}`} gate={gate} onOpenBoard={onOpenBoard} drafts={stepDrafts} /> : null}
         {gate !== null && gateNotice?.gateId === gate.gate_id ? (
           <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
         ) : null}
+        <ChangeSetReviewPanel session={session} turn={turn} onDraftsChange={setStepDrafts} />
         <AnswerGatePanel sessionId={session.id} scope={{ kind: 'turn', turnId: turn.id }} />
         {reviewQueue.length > 0 ? (
           <section data-testid="turn-review-queue" aria-label="Waiting for your review" className="space-y-2">
@@ -597,6 +697,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         ) : null}
 
         <SpecChecksPanel turn={turn} />
+        {flowSteps.length > 0 ? <FlowStepChildren session={session} steps={flowSteps} /> : null}
 
         {retryError !== null ? (
           <p role="alert" data-testid="turn-retry-error" className="text-xs text-status-error">
@@ -858,6 +959,29 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         )}
       </section>
 
+      {/* Test results */}
+      {turnTestRuns.length > 0 ? (
+        <section data-testid="turn-test-results" className="space-y-2">
+          <SectionHeading title="Test results" count={turnTestRuns.length} />
+          <TestResultsPanel runs={turnTestRuns} testIdPrefix="turn-tests" />
+        </section>
+      ) : null}
+
+      {showPreview ? (
+        <section data-testid="turn-preview-section" className="space-y-2">
+          <SectionHeading title="Preview" />
+          <PreviewControlsPanel
+            folders={projectFolders} sessionId={session.id} client={client} testIdPrefix="turn-preview"
+            onSubmitComment={async (body) => {
+              await onUpdateTurn(turn.id, {
+                add_conversation: { id: `conv_${String(Date.now())}`, speaker: recordedName(), role: 'Reviewer', text: body, timestamp_utc_ms: Date.now() },
+                add_activity: `Reviewer posted preview note in ${turn.title}`,
+              });
+            }}
+          />
+        </section>
+      ) : null}
+
       {/* Agents, or for a per-card turn how far its selected cards got */}
       {turn.card_progress != null ? (
         <section className="space-y-1">
@@ -921,6 +1045,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         )}
       </section>
       )}
+
+      <ChildFlowsPanel session={session} turn={turn} />
 
       {invocations.length > 0 ? (
         <section data-testid="turn-invocations-section" className="space-y-1">

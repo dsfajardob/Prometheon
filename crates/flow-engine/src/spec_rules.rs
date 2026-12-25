@@ -536,7 +536,8 @@ fn node_agent_id(kind: &NodeKind) -> Option<&flow_contracts::AgentId> {
         | NodeKind::Input { .. }
         | NodeKind::Code { .. }
         | NodeKind::LoopController { .. }
-        | NodeKind::Router { .. } => None,
+        | NodeKind::Router { .. }
+        | NodeKind::SubFlow { .. } => None,
     }
 }
 
@@ -621,7 +622,9 @@ fn resolve_turn_output_kind(
                             .and_then(|id| agents_by_id.get(id.as_str()))
                             .map(|p| p.output_contract.kind())
                     }),
-                NodeKind::Code { output_kind, .. } => Some(*output_kind),
+                NodeKind::Code { output_kind, .. } | NodeKind::SubFlow { output_kind, .. } => {
+                    Some(*output_kind)
+                }
                 NodeKind::Harness { agent_id, .. } => agent_id
                     .as_ref()
                     .and_then(|id| agents_by_id.get(id.as_str()))
@@ -902,6 +905,7 @@ mod tests {
         updated_at_utc_ms: i64,
     ) -> Session {
         Session {
+            child_of: None,
             round_team: None,
             first_estimate: None,
             current_estimate: None,
@@ -938,6 +942,7 @@ mod tests {
             skip_optional_steps: None,
             folder_bindings: None,
             launch_snapshot: None,
+            settings_snapshot: None,
             pause_reason: None,
             paused_at_utc_ms: None,
             finishing_runs_count: None,

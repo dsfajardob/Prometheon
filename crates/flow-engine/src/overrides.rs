@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
-    AgentOverride, AgentProfile, AgentRuntimeConfig, ContextMode, FieldProvenance,
-    HarnessDescriptor, HarnessId, LibraryItemId, OverrideLayer, ResolvedAgentSettings,
+    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, ContextMode, FieldProvenance,
+    HarnessDescriptor, HarnessId, LibraryItemId, NodeId, OverrideLayer, ResolvedAgentSettings,
     ToolPermissions,
 };
 
@@ -219,6 +219,62 @@ fn base_settings(profile: &AgentProfile) -> (ResolvedAgentSettings, bool) {
         }
     };
     (s, is_custom)
+}
+
+/// What a project changes in its agents (`settings.json` `agent_overrides`): its change for
+/// every agent and its change for each one.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProjectAgentChanges<'a> {
+    pub all_agents: Option<&'a AgentOverride>,
+    pub by_agent: &'a [(AgentId, AgentOverride)],
+}
+
+/// The override layers the agent `agent_id` of a flow node runs with, in the order OVERRIDES-02
+/// applies them: the node's own changes (`flow_node`, in order), the project's change for every
+/// agent, the project's change for `agent_id`, then the session's change for the node. A run
+/// and the coordinator take an agent's layers from here alone, so both resolve it alike.
+#[must_use]
+pub fn node_agent_layers<'a>(
+    agent_id: Option<&AgentId>,
+    flow_node: &[&'a AgentOverride],
+    project: ProjectAgentChanges<'a>,
+    session: Option<&'a AgentOverride>,
+) -> Vec<(OverrideLayer, &'a AgentOverride)> {
+    let node = flow_node.iter().map(|ov| (OverrideLayer::FlowNode, *ov));
+    let all = (project.all_agents).map(|ov| (OverrideLayer::ProjectAllAgents, ov));
+    let own = (project.by_agent.iter())
+        .filter(|(id, _)| agent_id == Some(id))
+        .map(|(_, ov)| (OverrideLayer::Project, ov));
+    let session = session.map(|ov| (OverrideLayer::Session, ov));
+    node.chain(all).chain(own).chain(session).collect()
+}
+
+/// What a run lays over each flow node's own change: the project's changes and, in a session's
+/// run, the session's change for each node.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RunAgentChanges<'a> {
+    pub project: ProjectAgentChanges<'a>,
+    pub session: Option<&'a BTreeMap<NodeId, AgentOverride>>,
+}
+
+impl<'a> RunAgentChanges<'a> {
+    /// [`node_agent_layers`] for the node `node_id` running `agent_id` with its own change
+    /// `flow_node`. A session's change may already be laid into `flow_node`; laid again on top
+    /// it gives the same fields, now above the project's.
+    #[must_use]
+    pub fn layers<'b>(
+        &self,
+        node_id: &NodeId,
+        agent_id: Option<&AgentId>,
+        flow_node: Option<&'b AgentOverride>,
+    ) -> Vec<(OverrideLayer, &'b AgentOverride)>
+    where
+        'a: 'b,
+    {
+        let own: Vec<&AgentOverride> = flow_node.into_iter().collect();
+        let session = self.session.and_then(|by_node| by_node.get(node_id));
+        node_agent_layers(agent_id, &own, self.project, session)
+    }
 }
 
 /// Folds scoped [`AgentOverride`] layers in canonical [`OverrideLayer`] order

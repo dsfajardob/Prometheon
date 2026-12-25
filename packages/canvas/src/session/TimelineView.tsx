@@ -1,14 +1,23 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  InsideChangedEvent,
+  RunOverrideAudit,
   RunOverrideKind,
   Session,
   SessionEvent,
-  SessionTimelineSpan,
+  SessionId,
+  SessionTimelineResponse,
   SessionViewProps,
+  SubRunState,
+  TimelineMark,
   TimelineSpanKind,
 } from '@prometheon/contracts';
-import { Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
+import {
+  buildSubRunTree, insideNotices, isActiveSubRunState, subRunModeLabel, subRunStatusWords, subRunTitle, useRunTelemetryStore, useSessionStore,
+} from '@prometheon/domain';
+import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
+import { ChevronDown, Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
 import { Badge, Button } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import {
@@ -16,6 +25,48 @@ import {
   formatDateTimeStamp,
   formatDurationCompact,
 } from './sessionFormatters';
+import { SessionInvocationContext } from './SessionWorkspace';
+import { FlowStepLanes } from './NestedFlowSteps';
+
+/** One bar of the timeline, from the server's lanes or, before they are read, the stored spans. */
+interface DisplaySpan {
+  readonly id: string;
+  readonly agent_name: string;
+  readonly kind: TimelineSpanKind;
+  readonly label: string;
+  readonly start_utc_ms: number;
+  readonly end_utc_ms: number;
+  readonly turn_id?: string | null | undefined;
+  readonly card_code?: string | null | undefined;
+  readonly invocation_id?: string | null | undefined;
+  readonly override_audit?: RunOverrideAudit | null | undefined;
+}
+
+/** Waiting for a person is hatched: no agent works while it lasts. */
+const GATE_HATCH = 'bg-[image:repeating-linear-gradient(135deg,var(--border-strong)_0_2px,transparent_2px_6px)]';
+/** The height of one lane row, the arrows' unit. */
+const LANE_ROW_PX = 41;
+
+function markClass(mark: TimelineMark): string {
+  switch (mark.kind) {
+    case 'Delivery': return mark.succeeded === false ? 'bg-status-error' : 'bg-status-success';
+    case 'Limit': return 'bg-status-warning';
+    case 'Round': return 'bg-border-strong';
+    default: return mark.kind satisfies never;
+  }
+}
+
+/** The bars to draw: the server's lanes when read (stored overrides kept), else the session's spans. */
+function displaySpans(session: Session, server: SessionTimelineResponse | null): readonly DisplaySpan[] {
+  if (server === null) return session.timeline;
+  const stored = new Map(session.timeline.map((s) => [`${s.agent_name}|${s.kind}|${String(s.start_utc_ms)}`, s]));
+  return server.lanes.flatMap((lane) => lane.spans.map((span, i) => ({
+    ...span,
+    id: `${lane.name}:${String(i)}`,
+    agent_name: lane.name,
+    override_audit: stored.get(`${lane.name}|${span.kind}|${String(span.start_utc_ms)}`)?.override_audit ?? null,
+  })));
+}
 
 const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
 
@@ -115,7 +166,7 @@ function getSpanPresentation(kind: TimelineSpanKind): {
     case 'CodeNode':
       return { label: 'Code node', tone: 'neutral', swatchClass: 'bg-status-idle/75', barClass: 'bg-status-idle/75 hover:bg-status-idle/90' };
     case 'GateWait':
-      return { label: 'Gate, Wait between rounds', tone: 'neutral', swatchClass: 'bg-border-strong', barClass: 'bg-border-strong hover:bg-accent' };
+      return { label: 'Gate, Wait between rounds', tone: 'neutral', swatchClass: `bg-muted ${GATE_HATCH}`, barClass: `bg-muted ${GATE_HATCH} ring-1 ring-inset ring-border-strong hover:bg-accent` };
     case 'InstructionUpdated':
       return { label: 'Instruction updated', tone: 'accent', swatchClass: 'bg-status-accent/80', barClass: 'bg-status-accent/80 hover:bg-status-accent' };
     case 'QueueWait':
@@ -126,12 +177,200 @@ function getSpanPresentation(kind: TimelineSpanKind): {
   }
 }
 
+/** The least time between two reads of the timeline while the session keeps changing. */
+const TIMELINE_REREAD_GAP_MS = 1_000;
+
+/**
+ * The server's timeline of a session, read again whenever `version` changes. The session is
+ * saved often, so the reads are coalesced: one at a time, at most one more waiting behind it,
+ * and no more than one a second.
+ */
+function useServerTimeline(
+  load: ((sessionId: SessionId) => Promise<SessionTimelineResponse>) | undefined,
+  sessionId: SessionId,
+  version: number,
+): SessionTimelineResponse | null {
+  const [server, setServer] = useState<{ readonly sessionId: SessionId; readonly timeline: SessionTimelineResponse } | null>(null);
+  const ask = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (load === undefined) return undefined;
+    let live = true;
+    let inFlight = false;
+    let waiting = false;
+    let lastReadAt = Number.NEGATIVE_INFINITY;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const read = (): void => {
+      inFlight = true;
+      lastReadAt = Date.now();
+      load(sessionId)
+        .then(
+          (timeline) => { if (live) setServer({ sessionId, timeline }); },
+          () => { /* The stored spans stay on screen. */ },
+        )
+        .finally(() => {
+          inFlight = false;
+          if (live && waiting) {
+            waiting = false;
+            request();
+          }
+        });
+    };
+    const request = (): void => {
+      if (inFlight) {
+        waiting = true;
+        return;
+      }
+      if (timer !== null) return;
+      const wait = lastReadAt + TIMELINE_REREAD_GAP_MS - Date.now();
+      if (wait <= 0) {
+        read();
+        return;
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        request();
+      }, wait);
+    };
+    ask.current = request;
+    return (): void => {
+      live = false;
+      ask.current = null;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [load, sessionId]);
+  useEffect(() => {
+    ask.current?.();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again whenever the session changes
+  }, [load, sessionId, version]);
+  return server?.sessionId === sessionId ? server.timeline : null;
+}
+
+/** Levels of sub-agents a run's bar unfolds into; deeper ones are counted on the last level. */
+const SUB_LANE_LEVELS = 2;
+
+/** One lane under an unfolded run's bar: a sub-agent, or one sentence about them. */
+type SubLaneRow =
+  | { readonly kind: 'note'; readonly key: string; readonly invocationId: string; readonly text: string }
+  | { readonly kind: 'sub'; readonly key: string; readonly node: SubRunTreeNode; readonly level: number; readonly runEndMs: number };
+
+/** The lanes of one unfolded run: each sub-agent two levels deep, or why there are none. */
+function subLaneRows(
+  invocationId: string,
+  read: InsideReadState | undefined,
+  live: InsideChangedEvent | undefined,
+  runEndMs: number,
+): readonly SubLaneRow[] {
+  const note = (text: string): SubLaneRow => ({ kind: 'note', key: `${invocationId}:${text}`, invocationId, text });
+  if (read === undefined || read.status === 'loading') return [note('Reading the sub-agents…')];
+  if (read.status === 'failed') return [note('The sub-agents could not be read.')];
+  const tree = buildSubRunTree(read.inside.sub_runs ?? [], live?.working ?? [], SUB_LANE_LEVELS);
+  const notices = insideNotices(read.inside);
+  const rows = (notices.length === 0 && tree.length === 0 ? ['It started no sub-agents'] : notices).map(note);
+  const add = (node: SubRunTreeNode, level: number): void => {
+    rows.push({ kind: 'sub', key: node.subRun.id, node, level, runEndMs });
+    for (const child of node.children) add(child, level + 1);
+  };
+  for (const node of tree) add(node, 1);
+  return rows;
+}
+
+/** A sub-agent's bar by where it stands: stopped with its run or with no reported end it is hollow, never a failure's colour. */
+function subBarClass(state: SubRunState | null, atWork: boolean): string {
+  if (atWork) return 'bg-status-running/70';
+  switch (state) {
+    case null:
+    case 'stopped_with_run':
+    case 'end_not_reported':
+      return 'bg-status-idle/15 ring-1 ring-inset ring-status-idle';
+    case 'starting':
+    case 'working':
+      return 'bg-status-running/70';
+    case 'done':
+      return 'bg-status-success/60';
+    case 'failed':
+      return 'bg-status-error/70';
+    default:
+      return state satisfies never;
+  }
+}
+
+function SubAgentLane(props: { readonly row: SubLaneRow; readonly minMs: number; readonly totalRangeMs: number }): ReactElement {
+  const { row, minMs, totalRangeMs } = props;
+  if (row.kind === 'note') {
+    return (
+      <div data-testid={`timeline-sub-note-${row.invocationId}`} className="grid grid-cols-12 items-center border-t border-border px-1 py-2">
+        <p className="col-span-10 col-start-3 h-6 truncate text-[11px] leading-6 text-muted-foreground">{row.text}</p>
+      </div>
+    );
+  }
+  const { node, level, runEndMs } = row;
+  const subRun = node.subRun;
+  const ended = subRun.ended_at_utc_ms ?? null;
+  const words = subRunStatusWords(subRun, node.live);
+  const atWork = node.live !== null || (subRun.state !== null && isActiveSubRunState(subRun.state));
+  const pct = (ms: number): number => ((ms - minMs) / totalRangeMs) * 100;
+  const leftPct = Math.max(0, Math.min(98, pct(subRun.started_at_utc_ms)));
+  const widthPct = Math.max(1.5, Math.min(100 - leftPct, pct(ended ?? runEndMs) - pct(subRun.started_at_utc_ms)));
+  const endPct = leftPct + widthPct;
+  const title = subRunTitle(subRun);
+  const mode = subRun.mode === 'background' ? subRunModeLabel(subRun.mode) : null;
+  const meta = [
+    words.state,
+    words.doing,
+    `${formatClockTime(subRun.started_at_utc_ms)}–${ended === null ? '…' : formatClockTime(ended)}`,
+    node.hiddenBelow > 0 ? `${String(node.hiddenBelow)} more inside` : null,
+  ].filter((part): part is string => part !== null).join(' · ');
+  // The words sit after the bar, else before it, else on it.
+  const metaPlace = endPct <= 70 ? { left: `${endPct.toFixed(2)}%` } : leftPct >= 30 ? { right: `${(100 - leftPct).toFixed(2)}%` } : { left: `${leftPct.toFixed(2)}%` };
+  return (
+    <div data-testid={`timeline-sub-${subRun.id}`} data-level={level} className="grid grid-cols-12 items-center border-t border-border px-1 py-2">
+      <div className={`col-span-2 flex min-w-0 items-baseline gap-1.5 pr-2 text-xs text-secondary-foreground ${level > 1 ? 'pl-6' : 'pl-3'}`}>
+        <span className="truncate">{title}</span>
+        {mode !== null ? <span data-testid={`timeline-sub-mode-${subRun.id}`} className="shrink-0 text-[11px] text-muted-foreground">{mode}</span> : null}
+      </div>
+      <div className="relative col-span-10 h-6 rounded-sm bg-muted/30">
+        <span
+          role="img"
+          data-testid={`timeline-sub-bar-${subRun.id}`}
+          aria-label={`${title} · ${meta}`}
+          title={`${title}: ${meta}`}
+          style={{ left: `${leftPct.toFixed(2)}%`, width: `${widthPct.toFixed(2)}%` }}
+          className={`absolute top-1 h-4 rounded-sm ${subBarClass(subRun.state, atWork)}`}
+        />
+        <span
+          data-testid={`timeline-sub-meta-${subRun.id}`}
+          style={metaPlace}
+          className={`absolute top-1 h-4 whitespace-nowrap px-1 text-[10px] leading-4 tabular-nums ${endPct > 70 && leftPct < 30 ? 'text-foreground' : 'text-muted-foreground'}`}
+        >
+          {meta}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** An unfolded run's sub-agents are watched while its lanes show: one read, then the session's events keep it current. */
+function InsideWatch(props: { readonly sessionId: SessionId; readonly invocationId: string }): null {
+  const { sessionId, invocationId } = props;
+  useEffect(() => useRunTelemetryStore.getState().watchInvocationInside(sessionId, invocationId), [sessionId, invocationId]);
+  return null;
+}
+
 export function TimelineView(props: SessionViewProps): ReactElement {
   const { session, onSelectTurn, onOpenView } = props;
   const [zoomIndex, setZoomIndex] = useState<number>(1);
-  const [selectedSpan, setSelectedSpan] = useState<SessionTimelineSpan | null>(
+  const [selectedSpan, setSelectedSpan] = useState<DisplaySpan | null>(
     null,
   );
+  const [hoveredSpanId, setHoveredSpanId] = useState<string | null>(null);
+  const invocations = useContext(SessionInvocationContext);
+  const loadTimeline = useSessionStore((s) => s.client)?.getSessionTimeline;
+  const serverTimeline = useServerTimeline(loadTimeline, session.id, session.updated_at_utc_ms);
+  const spans = useMemo(() => displaySpans(session, serverTimeline), [session, serverTimeline]);
+  const openSpan = (span: DisplaySpan): void => {
+    setSelectedSpan(span);
+    if (span.invocation_id != null && invocations !== null) invocations.onInspectInvocation(span.invocation_id);
+  };
 
   const zoomFactor = ZOOM_LEVELS[zoomIndex] ?? 1;
 
@@ -153,10 +392,14 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       min = Math.min(min, firstVersionAt);
       max = Math.max(max, firstVersionAt);
     }
-    for (const span of session.timeline) {
+    for (const span of spans) {
       min = Math.min(min, span.start_utc_ms);
       max = Math.max(max, span.end_utc_ms);
       registerAgent(span.agent_name);
+    }
+    for (const mark of serverTimeline?.marks ?? []) {
+      min = Math.min(min, mark.at_utc_ms);
+      max = Math.max(max, mark.at_utc_ms);
     }
     for (const turn of session.turns) {
       for (const exec of turn.agents) {
@@ -177,7 +420,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       agentNames: order,
       ticks: computedTicks,
     };
-  }, [session]);
+  }, [session, spans, serverTimeline]);
 
   const totalRangeMs = Math.max(1, maxMs - minMs);
   // The milestone sits at the stored first-version date (a backfilled event carries a later stamp).
@@ -188,12 +431,48 @@ export function TimelineView(props: SessionViewProps): ReactElement {
     () => new Set(session.cards.filter((c) => c.auto_approved === true).map((c) => c.code)),
     [session.cards],
   );
-  const isAutoApproved = (span: SessionTimelineSpan): boolean =>
+  const isAutoApproved = (span: DisplaySpan): boolean =>
     span.kind === 'GateWait' && span.card_code !== null && span.card_code !== undefined && autoApprovedCodes.has(span.card_code);
   const activityEntries = useMemo(
     () => collectTimelineActivityEntries(session),
     [session],
   );
+
+  // A run that recorded sub-agents (or has some at work) unfolds into one lane per sub-agent.
+  const records = useMemo(() => new Map((invocations?.invocations ?? []).map((r) => [r.id, r])), [invocations]);
+  const insideReads = useRunTelemetryStore((s) => s.insideByInvocationId);
+  const liveInside = useRunTelemetryStore((s) => s.liveInsideByInvocationId);
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
+  const subAgentCount = (invocationId: string): number =>
+    records.get(invocationId)?.sub_agent_count ?? liveInside[invocationId]?.active_subagents ?? 0;
+  const toggleUnfold = (invocationId: string): void => {
+    setUnfolded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(invocationId)) next.add(invocationId);
+      return next;
+    });
+  };
+  const subRowsByAgent = useMemo(() => {
+    const byAgent = new Map<string, readonly SubLaneRow[]>();
+    for (const name of agentNames) {
+      const runEnds = new Map<string, number>();
+      for (const span of spans) {
+        const id = span.invocation_id;
+        if (span.agent_name === name && id != null && unfolded.has(id)) runEnds.set(id, Math.max(runEnds.get(id) ?? 0, span.end_utc_ms));
+      }
+      byAgent.set(name, [...runEnds].flatMap(([id, end]) => subLaneRows(id, insideReads[id], liveInside[id], end)));
+    }
+    return byAgent;
+  }, [agentNames, spans, unfolded, insideReads, liveInside]);
+  // An agent's row among all rows, its sub-agents' lanes counted: the arrows' unit.
+  const rowIndex = (name: string): number => {
+    let row = 0;
+    for (const other of agentNames) {
+      if (other === name) return row;
+      row += 1 + (subRowsByAgent.get(other)?.length ?? 0);
+    }
+    return -1;
+  };
 
   return (
     <div
@@ -282,18 +561,22 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             </div>
           ) : null}
 
-          {agentNames.length === 0 ? (
+          {agentNames.length === 0 && (session.launch_snapshot?.flow.subflow_nodes ?? []).length === 0 ? (
             <p className="border-t border-border px-1 py-4 text-[13px] text-muted-foreground">
               No timeline spans recorded for this session yet.
             </p>
           ) : (
-            agentNames.map((agentName) => {
-              const agentSpans = session.timeline.filter(
+            <div className="relative">
+            {agentNames.map((agentName) => {
+              const agentSpans = spans.filter(
                 (span) => span.agent_name === agentName,
               );
+              // One unfold control per run, after its last bar.
+              const lastSpanOfRun = new Map<string, DisplaySpan>();
+              for (const span of agentSpans) if (span.invocation_id != null) lastSpanOfRun.set(span.invocation_id, span);
               return (
+                <Fragment key={agentName}>
                 <div
-                  key={agentName}
                   className="grid grid-cols-12 items-center border-t border-border px-1 py-2"
                 >
                   <div className="col-span-2 truncate pr-2 text-xs font-medium text-foreground">
@@ -329,8 +612,12 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                           aria-label={`${span.agent_name} · ${pres.label} · ${span.label}${auto ? ' · Auto-approved' : ''}`}
                           title={`${span.agent_name}: ${span.label} (${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)})`}
                           onClick={() => {
-                            setSelectedSpan(span);
+                            openSpan(span);
                           }}
+                          onMouseEnter={() => { setHoveredSpanId(span.id); }}
+                          onMouseLeave={() => { setHoveredSpanId(null); }}
+                          onFocus={() => { setHoveredSpanId(span.id); }}
+                          onBlur={() => { setHoveredSpanId(null); }}
                           style={{
                             left: `${leftPct.toFixed(2)}%`,
                             width: `${widthPct.toFixed(2)}%`,
@@ -341,11 +628,93 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                         </button>
                       );
                     })}
+                    {[...lastSpanOfRun].map(([invocationId, span]) => {
+                      const count = subAgentCount(invocationId);
+                      if (count <= 0) return null;
+                      const open = unfolded.has(invocationId);
+                      const endPct = Math.max(0, Math.min(100, ((span.end_utc_ms - minMs) / totalRangeMs) * 100));
+                      return (
+                        <button
+                          key={`sub-${span.id}`}
+                          type="button"
+                          data-testid={`timeline-sub-open-${span.id}`}
+                          aria-expanded={open}
+                          aria-label={`${open ? 'Hide' : 'Show'} the ${count === 1 ? 'sub-agent' : `${String(count)} sub-agents`} of ${span.agent_name} · ${span.label}`}
+                          onClick={() => { toggleUnfold(invocationId); }}
+                          style={endPct > 95 ? { right: `${(100 - endPct).toFixed(2)}%` } : { left: `${endPct.toFixed(2)}%` }}
+                          className="absolute top-1 z-10 inline-flex h-4 cursor-pointer items-center gap-0.5 rounded-sm px-0.5 text-[10px] tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                        >
+                          {String(count)}
+                          <ChevronDown aria-hidden="true" className={`size-2.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+                        </button>
+                      );
+                    })}
+                    {agentSpans.filter((span) => span.id === hoveredSpanId).map((span) => (
+                      <div
+                        key={`tip-${span.id}`}
+                        role="tooltip"
+                        data-testid="timeline-tooltip"
+                        style={{ left: `${Math.max(0, Math.min(80, ((span.start_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%` }}
+                        className="pointer-events-none absolute bottom-full z-20 mb-1 w-max max-w-64 rounded-md bg-popover px-2 py-1 text-[11px] text-popover-foreground shadow-pop"
+                      >
+                        <span className="block font-medium">{`${span.agent_name} · ${getSpanPresentation(span.kind).label}`}</span>
+                        <span className="block">{span.label}</span>
+                        <span className="block tabular-nums text-muted-foreground">
+                          {`${formatClockTime(span.start_utc_ms, false)} · ${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)}`}
+                          {span.invocation_id != null ? ' · click to open the run' : ''}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 </div>
+                {(subRowsByAgent.get(agentName) ?? []).map((row) => (
+                  <SubAgentLane key={row.key} row={row} minMs={minMs} totalRangeMs={totalRangeMs} />
+                ))}
+                </Fragment>
               );
-            })
+            })}
+            {[...unfolded].map((id) => <InsideWatch key={id} sessionId={session.id} invocationId={id} />)}
+            {/* Questions between lanes and the moments work was delivered, over the bars. */}
+            <div className="pointer-events-none absolute inset-y-0 right-1 left-[calc(0.25rem+(100%-0.5rem)*2/12)]">
+              {(serverTimeline?.marks ?? []).map((mark, i) => (
+                <span
+                  key={`mark-${String(i)}`}
+                  role="img"
+                  data-testid={`timeline-mark-${mark.kind.toLowerCase()}-${String(i)}`}
+                  aria-label={mark.label}
+                  title={`${mark.label} · ${formatClockTime(mark.at_utc_ms, false)}`}
+                  style={{ left: `${Math.max(0, Math.min(100, ((mark.at_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%` }}
+                  className={`pointer-events-auto absolute inset-y-0 ${mark.kind === 'Delivery' ? 'w-0.5' : 'w-px opacity-70'} ${markClass(mark)}`}
+                />
+              ))}
+              {(serverTimeline?.arrows ?? []).map((arrow) => {
+                const from = rowIndex(arrow.from_lane);
+                const to = rowIndex(arrow.to_lane);
+                if (from < 0 || to < 0 || from === to) return null;
+                const top = Math.min(from, to) * LANE_ROW_PX + LANE_ROW_PX / 2;
+                const height = Math.abs(to - from) * LANE_ROW_PX;
+                const answered = arrow.answered_at_utc_ms != null;
+                return (
+                  <span
+                    key={arrow.thread_id}
+                    role="img"
+                    data-testid={`timeline-arrow-${arrow.thread_id}`}
+                    data-direction={to > from ? 'down' : 'up'}
+                    data-answered={answered ? 'true' : 'false'}
+                    aria-label={`${arrow.from_lane} asked ${arrow.to_lane}: ${arrow.preview}`}
+                    title={`${arrow.from_lane} asked ${arrow.to_lane}: ${arrow.preview}`}
+                    style={{ left: `${Math.max(0, Math.min(100, ((arrow.asked_at_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%`, top: `${String(top)}px`, height: `${String(height)}px` }}
+                    className={`pointer-events-auto absolute w-0 border-l ${answered ? 'border-status-accent' : 'border-dashed border-status-accent'}`}
+                  >
+                    <span aria-hidden="true" className={`absolute -left-1 size-2 rotate-45 border-status-accent ${to > from ? 'bottom-0 border-r border-b' : 'top-0 border-t border-l'}`} />
+                  </span>
+                );
+              })}
+            </div>
+            </div>
           )}
+          {/* Each flow step on its own lane, unfolding into the sessions it started. */}
+          <FlowStepLanes session={session} minMs={minMs} totalRangeMs={totalRangeMs} present={getSpanPresentation} />
         </div>
       </div>
 
@@ -422,23 +791,24 @@ export function TimelineView(props: SessionViewProps): ReactElement {
           As a table
         </summary>
         <div className="mt-3 overflow-x-auto">
-          <table className="w-full border-collapse text-left text-[11px]">
+          <table data-testid="timeline-table" className="w-full border-collapse text-left text-[11px]">
+            <caption className="sr-only">Every bar of the timeline: agent, kind, what it was, card, start and duration</caption>
             <thead>
               <tr className="text-muted-foreground">
-                <th className="py-2 pr-3 font-medium">Agent</th>
-                <th className="py-2 pr-3 font-medium">Kind</th>
-                <th className="py-2 pr-3 font-medium">Label</th>
-                <th className="py-2 pr-3 font-medium">Card</th>
-                <th className="py-2 pr-3 font-medium">Start</th>
-                <th className="py-2 text-right font-medium">Duration</th>
+                <th scope="col" className="py-2 pr-3 font-medium">Agent</th>
+                <th scope="col" className="py-2 pr-3 font-medium">Kind</th>
+                <th scope="col" className="py-2 pr-3 font-medium">Label</th>
+                <th scope="col" className="py-2 pr-3 font-medium">Card</th>
+                <th scope="col" className="py-2 pr-3 font-medium">Start</th>
+                <th scope="col" className="py-2 text-right font-medium">Duration</th>
               </tr>
             </thead>
             <tbody className="text-secondary-foreground">
-              {session.timeline.map((span) => (
+              {spans.map((span) => (
                 <tr key={span.id} className="border-t border-border">
-                  <td className="py-1.5 pr-3 font-medium text-foreground">
+                  <th scope="row" className="py-1.5 pr-3 font-medium text-foreground">
                     {span.agent_name}
-                  </td>
+                  </th>
                   <td className="py-1.5 pr-3">
                     <Badge tone={getSpanPresentation(span.kind).tone} testId={`timeline-table-kind-${span.id}`}>
                       {getSpanPresentation(span.kind).label}

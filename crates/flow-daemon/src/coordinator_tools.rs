@@ -31,19 +31,19 @@ use axum::{
     routing::post,
 };
 use flow_contracts::{
-    AgentInvocation, AgentRuntimeConfig, AgentToolName, AgentToolResult, ArtifactFilter,
-    ArtifactRecord, AssetStore, BoardColumn, ChatId, ChatMessageId, ChatRole, ComposedPromptPart,
-    ConversationMode, CoordinatorCommand, CoordinatorCommandKind as Kind,
+    AgentId, AgentInvocation, AgentOverride, AgentRuntimeConfig, AgentToolName, AgentToolResult,
+    ArtifactFilter, ArtifactRecord, AssetStore, BoardColumn, ChatId, ChatMessageId, ChatRole,
+    ComposedPromptPart, ConversationMode, CoordinatorCommand, CoordinatorCommandKind as Kind,
     CoordinatorForbiddenAction, CreateSessionCardRequest, FlowConfigFile, OutputContract,
-    OverrideLayer, ProjectId, PromptPartOrigin, RunId, Session, SessionId, SessionNodeOverride,
-    StructuredCardDraft, ToolGrantSet, TurnStatus, generate_prefixed_ulid,
+    ProjectId, PromptPartOrigin, RunId, Session, SessionId, SessionNodeOverride,
+    SessionPipelineResponse, StructuredCardDraft, ToolGrantSet, TurnStatus, generate_prefixed_ulid,
     harness::AdapterErrorClass as Class,
     session_runtime::{InvocationKind, InvocationPlan},
 };
 use flow_engine::{
-    InvocationPromptInput, chat_rules::scrub_agent_chat_text, compose_invocation_prompt,
-    coordinator_rules::forbidden_action_direction, find_cards_producing_step,
-    resolve_agent_fallbacks, resolve_agent_settings,
+    InvocationPromptInput, ProjectAgentChanges, chat_rules::scrub_agent_chat_text,
+    compose_invocation_prompt, coordinator_rules::forbidden_action_direction,
+    find_cards_producing_step, node_agent_layers, resolve_agent_fallbacks, resolve_agent_settings,
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -60,6 +60,7 @@ use crate::{
     projects_routes::{build_project_from_parts, default_workspace_record},
     routes::AppState,
     session_driver::ReturnCardOutcome,
+    session_pipeline_routes::read_session_pipeline,
     sessions_routes::{
         MAX_CARD_COMMENT_CHARS, RequestedCardsError, add_requested_card_drafts, add_session_card,
         cards_step_session_eligible, check_card_text, find_session_store_for_write,
@@ -179,6 +180,10 @@ pub(crate) fn served(kind: Kind) -> bool {
 /// The most artifacts `session_state` lists: the newest ones.
 const STATE_ARTIFACTS_MAX: usize = 100;
 
+/// The most sessions inside the session `session_state` lists: the first ones, each after its
+/// parent.
+const STATE_INSIDE_MAX: usize = 100;
+
 /// The most changes one ticket's commands make; a read counts none.
 pub const CHANGES_MAX: u32 = 20;
 
@@ -248,7 +253,9 @@ pub fn coordinator_tools_router() -> Router<AppState> {
 /// What a command does, as its tool says.
 const fn description(kind: Kind) -> &'static str {
     match kind {
-        Kind::SessionState => "Read the session: status, turns, cards, what waits, artifacts.",
+        Kind::SessionState => {
+            "Read the session: status, turns, cards, what waits, artifacts, the sessions inside it."
+        }
         Kind::ReadArtifact => "Read one text artifact of this session by its session_state id.",
         Kind::PauseSession => "Pause the session as the user's Pause does.",
         Kind::ResumeSession => "Resume the paused session as the user's Resume does.",
@@ -492,13 +499,23 @@ async fn run(
     match command {
         CoordinatorCommand::SessionState => {
             let (store, session) = read_session(state, sid).await?;
+            let db = store.db();
             let filter = ArtifactFilter {
                 session_id: Some(sid.clone()),
                 ..ArtifactFilter::default()
             };
-            let artifacts = store.db().list_artifacts(&filter).await.map_err(in_words)?;
-            let state = session_state_json(&session, &artifacts);
-            Ok(Done::Read(reply(&state, false)))
+            let artifacts = db.list_artifacts(&filter).await.map_err(in_words)?;
+            let mut read = session_state_json(&session, &artifacts);
+            let children = db.child_session_ids(sid, false).await.map_err(in_words)?;
+            if !children.is_empty() {
+                let holds = state.session_drivers.held.undecided();
+                let pipeline = read_session_pipeline(db, &session, None, &holds).await;
+                let inside = inside_json(sid, &pipeline.map_err(in_words)?);
+                if let Some(map) = read.as_object_mut() {
+                    map.insert("inside".to_owned(), Value::Array(inside));
+                }
+            }
+            Ok(Done::Read(reply(&read, false)))
         }
         CoordinatorCommand::ReadArtifact { artifact_id } => read_artifact(state, sid, &artifact_id)
             .await
@@ -793,16 +810,25 @@ async fn start_cards_step(
             inst.insert(d.harness_id);
         }
     }
-    let mut layers = Vec::new();
-    if let Some(o) = node.overrides.as_ref().or(node.override_patch.as_ref()) {
-        layers.push((OverrideLayer::FlowNode, o));
-    }
-    for o in &session_ov {
-        if o.node_id == node.node_id {
-            layers.push((OverrideLayer::Session, &o.changes));
-            break;
-        }
-    }
+    // The layers a run of this node takes ([`node_agent_layers`]): the node's own changes, the
+    // project's, then the session's last change for the node.
+    let (proj_all, proj_rows) =
+        (store.db().list_project_agent_overrides().await).unwrap_or_default();
+    let by_agent: Vec<(AgentId, AgentOverride)> = (proj_rows.into_iter())
+        .filter_map(|r| r.agent_id.map(|id| (id, r.override_patch)))
+        .collect();
+    let project = ProjectAgentChanges {
+        all_agents: proj_all.as_ref().map(|r| &r.override_patch),
+        by_agent: &by_agent,
+    };
+    let own: Vec<&AgentOverride> = [node.overrides.as_ref(), node.override_patch.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let session_change = (session_ov.iter())
+        .rfind(|o| o.node_id == node.node_id)
+        .map(|o| &o.changes);
+    let layers = node_agent_layers(Some(agent_id), &own, project, session_change);
     // What the layers explicitly set for the CLI's own sub-agents, the later layer winning.
     let sub_agents = layers.iter().rev().find_map(|(_, o)| o.sub_agents);
     let resolved = resolve_agent_settings(profile, &layers, &hs, &inst);
@@ -1072,6 +1098,39 @@ pub(crate) fn session_state_json(session: &Session, artifacts: &[ArtifactRecord]
     })
 }
 
+/// The sessions inside `asked` of its tree's `pipeline`, each after its parent, at most
+/// [`STATE_INSIDE_MAX`]: the flow step that started it, where it stands in one line and what
+/// it handed back (its note fenced as data).
+fn inside_json(asked: &SessionId, pipeline: &SessionPipelineResponse) -> Vec<Value> {
+    let mut below = BTreeSet::from([asked]);
+    let mut inside = Vec::new();
+    for node in &pipeline.nodes {
+        let row = &node.session;
+        if !(row.parent_session_id.as_ref()).is_some_and(|parent| below.contains(parent)) {
+            continue;
+        }
+        below.insert(&row.session_id);
+        let handover = node.handover.as_ref().map(|h| {
+            json!({ "status": h.status, "reason": h.reason, "note": h.deterministic_note,
+                "open_items": h.open_items })
+        });
+        inside.push(json!({
+            "session_id": row.session_id,
+            "parent_session_id": row.parent_session_id,
+            "flow_step": row.parent_node_id,
+            "attempt": row.attempt,
+            "card_code": node.card_code,
+            "title": row.title,
+            "status": row.status,
+            "summary": node.summary,
+            "waiting_for_you": row.waiting_count,
+            "handover": handover,
+        }));
+    }
+    inside.truncate(STATE_INSIDE_MAX);
+    inside
+}
+
 /// The stored text of artifact `id` of session `sid` (no other session's), up to
 /// [`GET_ARTIFACT_MAX_BYTES`], answered as `get_artifact` answers a file; an `.env` file is
 /// never read.
@@ -1146,6 +1205,25 @@ mod tests {
                 &["C-2".to_owned(), "C-3".to_owned()]
             )),
             "Added 2 draft cards from Planner Bot to the Backlog (accept them on the Board to run): C-2, C-3."
+        );
+        // A sentence with "Bearer" is kept whole; a token after it is masked in place.
+        let title = "Add Bearer authentication to the API";
+        let added =
+            "Added draft card C-1 to the Backlog from the chat (accept it on the Board to run)";
+        assert_eq!(
+            stored(note_card_added("C-1", title)),
+            format!("{added}: {title}")
+        );
+        let token = format!("{}{}", "abcdefghijklmnop", 7 * 11);
+        assert_eq!(
+            stored(note_card_added(
+                "C-1",
+                &format!("{title} with Bearer {token}")
+            )),
+            format!(
+                "{added}: {title} with Bearer {}",
+                flow_engine::SECRET_REMOVED_MARK
+            )
         );
     }
 

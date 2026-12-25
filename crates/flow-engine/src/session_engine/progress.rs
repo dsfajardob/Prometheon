@@ -42,7 +42,8 @@ pub const fn works_on_cards(kind: &NodeKind) -> bool {
         | NodeKind::Code { .. }
         | NodeKind::Harness { .. }
         | NodeKind::LoopController { .. }
-        | NodeKind::Router { .. } => true,
+        | NodeKind::Router { .. }
+        | NodeKind::SubFlow { .. } => true,
     }
 }
 

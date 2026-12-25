@@ -156,6 +156,11 @@ function getNodeKindBadgeInfo(
         label: 'Code',
         className: 'bg-secondary text-secondary-foreground',
       };
+    case 'SubFlow':
+      return {
+        label: 'Flow',
+        className: 'bg-secondary text-secondary-foreground',
+      };
     default:
       return tag satisfies never;
   }

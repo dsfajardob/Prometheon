@@ -86,6 +86,7 @@ import { pluginDisplayName, pluginIsListedOff, sessionTemplatePluginName } from 
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, isRepeatField, launchRepeat, setNodeEnabled } from './launchFormHelpers';
 import { RepeatLaunchSection } from './RepeatLaunchSection';
+import { SubFlowLaunchPreview } from './SubFlowLaunchPreview';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { EstimateRanges } from './EstimateRanges';
 import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatAppetiteMinutes } from './estimateFormat';
@@ -1204,6 +1205,7 @@ function NewSessionModalBody(
                     {c.remediation != null ? <AlertDescription>{c.remediation}</AlertDescription> : null}
                   </Alert>
                 ))}
+                {selectedFlow !== undefined ? <SubFlowLaunchPreview flow={selectedFlow} flows={resolvedFlows} /> : null}
                 <div className="flex items-start justify-between gap-3">
                   <p data-testid="new-session-launch-summary" className="text-xs text-muted-foreground">{launchSummary.join(' ')}</p>
                   <Button variant="ghost" size="sm" testId="new-session-change-toggle" ariaPressed={showChange} onClick={() => setShowChange((prev) => !prev)}>

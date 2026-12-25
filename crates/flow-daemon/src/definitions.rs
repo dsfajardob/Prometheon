@@ -999,7 +999,8 @@ pub fn ensure_flow_graph_cli_ids(graph: &FlowGraph) -> Result<(), Vec<FieldValid
             }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => Vec::new(),
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => Vec::new(),
         })
         .collect();
     if errors.is_empty() {

@@ -3,7 +3,13 @@ import { parseFlowValue } from './apiClient';
 import { createEstimateApiClient } from './estimateApiClient';
 import { computeContinueSessions } from './sessionRules';
 import { createSpec002ApiClient } from './spec002ApiClient';
-import { createSpec003ApiClient, parseSession, parseSessionPreflightResponse } from './spec003ApiClient';
+import {
+  createSpec003ApiClient,
+  parseReviewComment,
+  parseSession,
+  parseSessionPreflightResponse,
+} from './spec003ApiClient';
+import { CHILD_SESSION_EVENT_TYPES } from './sessionStore';
 import { makeSession } from './testing';
 
 /** A wire session whose round team has one member of `role`. */
@@ -145,5 +151,60 @@ describe('spec003ApiClient repeating rounds', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(report), { status: 200 })));
     const progress = await createSpec002ApiClient('http://127.0.0.1:1').getSpecProgress?.('spc_1');
     expect(progress?.linked_sessions[0]?.status).toBe('BetweenRounds');
+  });
+});
+
+describe('spec003ApiClient child sessions', () => {
+  it('keeps the parent link and the frozen flows of a tree, and leaves them out on an old session', () => {
+    const endpoint = (node_id: string) => ({ node_id, label: node_id, position: { x: 0, y: 0 } });
+    const flow = {
+      schema_version: 1, flow_id: 'flw_art', name: 'Art', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
+      start_node: endpoint('node-start'), end_node: endpoint('node-end'), turns: [], inputs: [], agents: [], loops: [], connections: [],
+    };
+    const link = {
+      parent_session_id: 'ses_p', top_session_id: 'ses_top', parent_node_id: 'art', parent_run_key: 's=ses_p/r=1/t=trn_1/v=1/n=art/i=0',
+      attempt: 2, depth: 2, session_path: ['ses_top', 'ses_p'], start_commits: { fld_1: 'a'.repeat(40) }, paused_with_parent: true,
+    };
+    const launch_snapshot = { flow, skipped_step_ids: [], tree_flows: [{ flow_id: 'flw_art', pinned_version: 3, flow }, { flow_id: 'flw_art', flow }], launched_at_utc_ms: 1 };
+    const parsed = parseSession({ ...makeSession({ id: 'ses_kid' }), child_of: link, launch_snapshot });
+    expect(parsed.child_of).toEqual(link);
+    expect(parsed.launch_snapshot?.tree_flows?.map((f) => [f.flow_id, f.pinned_version, f.flow.name])).toEqual([['flw_art', 3, 'Art'], ['flw_art', undefined, 'Art']]);
+    const old = parseSession({ ...makeSession({ id: 'ses_old' }), launch_snapshot: { flow, skipped_step_ids: [], launched_at_utc_ms: 1 } });
+    expect(['child_of' in old, 'tree_flows' in (old.launch_snapshot ?? {})]).toEqual([false, false]);
+    expect(() => parseSession({ ...makeSession({ id: 'ses_bad' }), child_of: { ...link, session_path: 'ses_top' } })).toThrow(/child_of\.session_path/);
+    expect([...CHILD_SESSION_EVENT_TYPES]).toEqual(['child_session_started', 'child_session_ended']);
+  });
+});
+
+describe('spec003ApiClient review comments', () => {
+  it('reads a comment on a card or on a step in a round, and refuses one with neither', () => {
+    const base = { id: 'cmt_1', session_id: 'ses_1', folder_id: 'fld_1', commit_sha: 'abc', path: 'src/a.rs', side: 'New', start_line: 1, end_line: 1, line_text: 'x', body: 'Fix', state: 'Draft', anchor_status: 'Anchored', created_at_ms: 1, updated_at_ms: 1 };
+    const onCard = parseReviewComment({ ...base, card_id: 'crd_1' }, 'ReviewComment');
+    expect([onCard.card_id, 'turn_id' in onCard, 'round' in onCard]).toEqual(['crd_1', false, false]);
+    const onStep = parseReviewComment({ ...base, turn_id: 'trn_1', round: 2 }, 'ReviewComment');
+    expect([onStep.turn_id, onStep.round, 'card_id' in onStep]).toEqual(['trn_1', 2, false]);
+    for (const bad of [base, { ...base, card_id: null }, { ...base, turn_id: 'trn_1' }, { ...base, card_id: 'crd_1', turn_id: 'trn_1', round: 2 }]) {
+      expect(() => parseReviewComment(bad, 'ReviewComment')).toThrow('ReviewComment must name a card, or a turn and a round');
+    }
+  });
+});
+
+describe('spec003ApiClient card diffs', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('reads a stored diff by GET, makes one not kept yet by POST once, and reads lines and one file by POST', async () => {
+    const diff = { base_sha: 'b', head_sha: 'h', since_last_review: false, from_saved_artifact: false, summary: { files: [], insertions: 0, deletions: 0 }, files: [] };
+    const notKept = { status: 409, title: 'Conflict', detail: "This card's diff is not kept yet: it is made with the card's next change.", fields: [{ field: 'diff', code: 'diff_not_kept', message: 'x' }] };
+    const asked: string[] = [];
+    const answers = [new Response(JSON.stringify(notKept), { status: 409 }), new Response(JSON.stringify(diff)), new Response(JSON.stringify(diff)), new Response(JSON.stringify({ path: 'a.txt', start_line: 1, lines: [] }))];
+    vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit) => {
+      asked.push(`${init.method ?? ''} ${url.replace('http://127.0.0.1:1/api/sessions/ses_1/cards/crd_1', '')}`);
+      return Promise.resolve(answers.shift());
+    }));
+    const client = createSpec003ApiClient('http://127.0.0.1:1');
+    expect((await client.getCardDiff?.('ses_1', 'crd_1', { folder: null, sinceLastReview: false }))?.head_sha).toBe('h');
+    expect((await client.getCardDiff?.('ses_1', 'crd_1', { folder: null, sinceLastReview: true }))?.head_sha).toBe('h');
+    await client.getCardDiffLines?.('ses_1', 'crd_1', { folder: null, path: 'a.txt', commit: 'h' }, 1, 2);
+    expect(asked).toEqual(['GET /diff', 'POST /diff', 'GET /diff?since=last_review', 'POST /diff/lines?path=a.txt&commit=h&start=1&count=2']);
   });
 });

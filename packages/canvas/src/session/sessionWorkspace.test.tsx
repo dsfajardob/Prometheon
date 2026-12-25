@@ -1406,6 +1406,17 @@ describe('Session delivery status bar', () => {
     expect((await screen.findByTestId('delivery-status-notice')).textContent).toBe('The target is in the session now. Try again to deliver.');
   });
 
+  it('a step waiting for review is worded on the line; a recorded change set reads the status again', async () => {
+    let status = folder({ wait: 'review', turn_id: 'trn_build' });
+    stubDaemon({ 'GET /delivery-status': () => json(status) });
+    render(<Harness initialSessionId="ses_dlv" />);
+    const line = await screen.findByTestId('delivery-folder-fld_starter_primary');
+    expect(line.textContent).toContain('1 waiting: waits for your review');
+    status = folder(null, ['crd_a']);
+    onEvent?.({ seq: 3, stream: 'session', type: 'change_set_recorded' });
+    await waitFor(() => { expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered'); });
+  });
+
   it('reads the status one at a time, so an older answer never replaces a newer one', async () => {
     let status = folder({ wait: 'you' });
     const pending: (() => void)[] = [];
@@ -1948,7 +1959,7 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     const held = new Promise<Response>(() => undefined);
     const spy = stubDaemon({
       'GET diff': [() => json(diffOf('head1')), () => json(diffOf('head2')), () => json(diffOf('head3')), () => held],
-      'GET diff/lines': [changed, changed, changed],
+      'POST diff/lines': [changed, changed, changed],
       'PUT viewed-files': [changed],
     });
     useSessionStore.getState().setSessions([sessionWith(['fld_api'])]);
@@ -1982,7 +1993,7 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     const spy = stubDaemon({
       'GET diff': [() => json(diffOf('head1')), () => json(diffOf('head1'))],
       'PUT viewed-files': [() => new Response(null, { status: 204 }), () => refusal(404, null, "Card 'crd_a' not found")],
-      'GET diff/lines': [() => refusal(409, 'diff_unavailable', 'Git refused to show it.')],
+      'POST diff/lines': [() => refusal(409, 'diff_unavailable', 'Git refused to show it.')],
     });
     useSessionStore.getState().setSessions([sessionWith(['fld_api', 'fld_web'])]);
     render(<Harness initialSessionId="ses_diff" initialTab="board" />);
@@ -2017,11 +2028,9 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     const loaded = [{ old_start: 0, old_lines: 0, new_start: 1, new_lines: 1, header: '@@ -0,0 +1 @@', lines: [{ kind: 'added', text: 'generated line', old_line: null, new_line: 1 }] }];
     const tooLarge = "This file's changes are too large to show here.";
     const spy = stubDaemon({
-      'GET diff': [
-        () => json(diffOf('head1', [large('gen/b.ts'), large('gen/c.ts')])),
-        () => json(diffOf('head1', [large('gen/b.ts', loaded)])),
-        () => refusal(409, 'diff_unavailable', tooLarge),
-      ],
+      'GET diff': [() => json(diffOf('head1', [large('gen/b.ts'), large('gen/c.ts')]))],
+      // One file with its hunks is read from Git, by a POST (CHANGES-06).
+      'POST diff': [() => json(diffOf('head1', [large('gen/b.ts', loaded)])), () => refusal(409, 'diff_unavailable', tooLarge)],
     });
     useSessionStore.getState().setSessions([sessionWith(['fld_api'])]);
     render(<Harness initialSessionId="ses_diff" initialTab="board" />);
@@ -2031,7 +2040,7 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     // The file's hunks replace the button in place (its lines draw once scrolled near).
     expect(await region('gen/b.ts').findByText('@@ -0,0 +1 @@')).toBeTruthy();
     expect(region('gen/b.ts').queryByRole('button', { name: 'Load diff' })).toBeNull();
-    expect(sent(spy, 'path=')).toEqual(['GET http://127.0.0.1:4310/api/sessions/ses_diff/cards/crd_a/diff?path=gen%2Fb.ts&commit=head1']);
+    expect(sent(spy, 'path=')).toEqual(['POST http://127.0.0.1:4310/api/sessions/ses_diff/cards/crd_a/diff?path=gen%2Fb.ts&commit=head1']);
     expect(screen.queryByTestId('card-diff-notice')).toBeNull();
     fireEvent.click(region('gen/c.ts').getByRole('button', { name: 'Load diff' }));
     expect((await screen.findByTestId('card-diff-notice')).textContent).toBe(tooLarge);

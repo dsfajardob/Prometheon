@@ -666,6 +666,7 @@ fn trial_flow_validates_binds_brief_and_reports_typed_binder_errors() {
         &installed,
         &reg,
         None,
+        flow_engine::RunAgentChanges::default(),
     );
     assert!(bound.as_ref().is_ok_and(|g| {
         validate_flow(g).is_ok()
@@ -686,7 +687,8 @@ fn trial_flow_validates_binds_brief_and_reports_typed_binder_errors() {
             &std::collections::BTreeMap::new(),
             &installed,
             &reg,
-            None
+            None,
+            flow_engine::RunAgentChanges::default(),
         ),
         Err(vec![ValidationError::UnknownAgent {
             node_id: NodeId::from(TRIAL_AGENT_NODE_ID),
@@ -702,7 +704,8 @@ fn trial_flow_validates_binds_brief_and_reports_typed_binder_errors() {
             &agents,
             &[],
             &reg,
-            None
+            None,
+            flow_engine::RunAgentChanges::default(),
         ),
         Err(vec![ValidationError::AgentNotRunnable {
             node_id: NodeId::from(TRIAL_AGENT_NODE_ID),

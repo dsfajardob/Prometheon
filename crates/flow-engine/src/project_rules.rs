@@ -18,9 +18,10 @@ use flow_contracts::{
 
 use crate::{
     TurnRoundFlowEngine,
-    agent_binding::bind_agent_nodes,
+    agent_binding::bind_agent_nodes_under,
     custom_program::is_valid_env_var_name,
     flow_portability::collect_secret_pattern_hits,
+    overrides::RunAgentChanges,
     prompt_composer::{InvocationPromptInput, compose_invocation_prompt},
     session_engine::routing::describe_routes,
 };
@@ -468,7 +469,7 @@ pub fn node_prompt_variables<'a>(
 /// back on ([`crate::agent_binding::with_handed_back_slots`]).
 pub(crate) const HANDED_BACK_SLOT: &str = "handed_back.";
 /// The heading a handed-back value is shown under.
-pub(crate) const HANDED_BACK_HEADING: &str = "## What the check of the last round found";
+pub const HANDED_BACK_HEADING: &str = "## What the check of the last round found";
 
 /// A node's prompt from its template, without the line breaks an empty value leaves at its
 /// ends (indents and spaces stay); an empty render falls back to the prompt input. A slot for
@@ -1143,7 +1144,8 @@ pub fn apply_slot_assignments<'a>(
 
 /// Shared pure binder applying optional project slot assignments, project system prompt (naming the
 /// node's runtime working directory rather than the user's checkout), static variables, and cached
-/// CLI provider binaries to an authored [`FlowGraph`] in one [`bind_agent_nodes`] pass.
+/// CLI provider binaries to an authored [`FlowGraph`] in one [`bind_agent_nodes_under`] pass, each
+/// agent under the run's project and session `changes`.
 #[allow(clippy::too_many_arguments)]
 pub fn bind_flow_graph(
     mut graph: FlowGraph,
@@ -1154,6 +1156,7 @@ pub fn bind_flow_graph(
     detections: &[HarnessDetection],
     registry: &dyn HarnessRegistry,
     brief: Option<&str>,
+    changes: RunAgentChanges<'_>,
 ) -> Result<FlowGraph, Vec<ValidationError>> {
     if let Some(b) = binding {
         for node in &mut graph.nodes {
@@ -1224,19 +1227,21 @@ pub fn bind_flow_graph(
     }
 
     let project_sys = project.map(compose_run_project_system_prompt);
-    bind_agent_nodes(
+    bind_agent_nodes_under(
         &graph,
         agents,
         registry,
         &binaries,
         project_sys.as_deref(),
         &static_vars,
+        changes,
     )
 }
 
 /// Pure binder rewriting a [`FlowConfigFile`] with a project's assigned slot agents, composed
 /// 3-layer system prompts, brief text, and workspace root, then delegating agent CLI invocation
 /// binding to [`bind_flow_graph`] while preserving agent-to-agent handoff edges.
+#[allow(clippy::too_many_arguments)]
 pub fn bind_flow_config(
     config: &FlowConfigFile,
     binding: &ProjectFlowBinding,
@@ -1245,6 +1250,7 @@ pub fn bind_flow_config(
     registry: &dyn HarnessRegistry,
     project: &Project,
     brief: &str,
+    changes: RunAgentChanges<'_>,
 ) -> Result<FlowGraph, Vec<FieldValidationError>> {
     let template = flow_template_from_config(config, agents);
     let evaluation = evaluate_flow_binding(
@@ -1318,6 +1324,7 @@ pub fn bind_flow_config(
         &detections,
         registry,
         Some(brief),
+        changes,
     )
     .map_err(|errs| {
         errs.into_iter()
@@ -1536,6 +1543,7 @@ pub fn flow_outputs_code(
                 writes_code,
                 ..
             } => *output_kind == OutputKind::Code || *writes_code,
+            NodeKind::SubFlow { output_kind, .. } => *output_kind == OutputKind::Code,
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
@@ -1666,6 +1674,12 @@ mod tests {
                     description: "Primary repository".to_owned(),
                     default_target_branch: None,
                     check_command: None,
+                    junit_report_path: None,
+                    preview_command: None,
+                    preview_path: None,
+                    proposed_preview_command: None,
+                    preview_command_read_at_utc_ms: None,
+                    preview_first_start_warned_at_utc_ms: None,
                     hooks_enabled: None,
                     allow_submodule_commits: None,
                     ignored_files_to_copy: None,
@@ -1684,6 +1698,12 @@ mod tests {
                     description: String::new(),
                     default_target_branch: None,
                     check_command: None,
+                    junit_report_path: None,
+                    preview_command: None,
+                    preview_path: None,
+                    proposed_preview_command: None,
+                    preview_command_read_at_utc_ms: None,
+                    preview_first_start_warned_at_utc_ms: None,
                     hooks_enabled: None,
                     allow_submodule_commits: None,
                     ignored_files_to_copy: None,
@@ -2872,6 +2892,7 @@ mod tests {
             &StubRegistry,
             &git_project,
             "Ship clean flow engine",
+            RunAgentChanges::default(),
         );
         assert!(bound_git.is_ok(), "unexpected error: {bound_git:?}");
         if let Ok(bound) = bound_git {
@@ -2913,6 +2934,7 @@ mod tests {
             &StubRegistry,
             &plain_project,
             "Ship clean flow engine",
+            RunAgentChanges::default(),
         );
         assert!(bound_plain.is_ok());
         if let Ok(bound) = bound_plain {

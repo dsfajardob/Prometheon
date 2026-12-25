@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { gateCanSendBack } from '@prometheon/contracts';
-import type { Actor, CardAdvice, CardReviewEntry, GateDecision, IdentityOverview, LinkedFolder, ReviewComment, Session, SessionCard } from '@prometheon/contracts';
+import type { Actor, CardAdvice, CardReviewEntry, GateDecision, IdentityOverview, LinkedFolder, ReviewComment, Session, SessionCard, TestRunReport } from '@prometheon/contracts';
 import { useSessionStore } from '@prometheon/domain';
-import type { Spec003ApiClient } from '@prometheon/domain';
-import { ReviewAdvicePanel } from '@prometheon/inspectors';
+import type { PreviewApiClient, Spec003ApiClient } from '@prometheon/domain';
+import { ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
 import {
   AlertDialog,
   AlertDialogContent,
@@ -17,6 +17,7 @@ import {
 } from '@prometheon/ui';
 import { ChevronDown } from 'lucide-react';
 import { CardDiffPage } from './CardDiffPage';
+import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { AnswerGatePanel } from './AnswerGatePanel';
 import { formatDateTimeStamp } from './sessionFormatters';
 
@@ -25,6 +26,7 @@ export interface CardReviewPanelProps {
   readonly card: SessionCard;
   readonly folders: readonly LinkedFolder[];
   readonly client: Spec003ApiClient | null;
+  readonly previewClient?: PreviewApiClient | null | undefined;
   readonly expanded: boolean;
 }
 
@@ -89,6 +91,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
   const [identity, setIdentity] = useState<{ readonly key: string; readonly name: string | null } | null>(null);
   const [reviews, setReviews] = useState<readonly CardReviewEntry[]>([]);
   const [adviceState, setAdviceState] = useState<{ readonly key: string; readonly items: readonly CardAdvice[] }>({ key: '', items: [] });
+  const [testRunsState, setTestRunsState] = useState<{ readonly key: string; readonly runs: readonly TestRunReport[] }>({ key: '', runs: [] });
   const [comments, setComments] = useState<readonly ReviewComment[]>([]);
   const [commentsVersion, setCommentsVersion] = useState<number>(0);
   const [openCommentsDialog, setOpenCommentsDialog] = useState<MergeCommentsDialog | null>(null);
@@ -101,6 +104,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
   const adviceReq = useRef(0);
   const adviceKey = `${session.id}:${card.id}`;
   const advice = adviceState.key === adviceKey ? adviceState.items : [];
+  const testRuns = testRunsState.key === adviceKey ? testRunsState.runs : [];
 
   const draftCount = comments.filter((c) => c.state === 'Draft').length;
   const openCount = comments.filter((c) => c.state === 'Open').length;
@@ -143,6 +147,16 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
       adviceReq.current += 1;
     };
   }, [fetchReviews, fetchAdvice]);
+
+  useEffect(() => {
+    const getTests = client?.getCardTestResults;
+    if (getTests === undefined) return undefined;
+    let cancelled = false;
+    void getTests(session.id, card.id).then((res) => {
+      if (!cancelled) setTestRunsState({ key: adviceKey, runs: res.runs });
+    }).catch(() => undefined);
+    return (): void => { cancelled = true; };
+  }, [client, session.id, card.id, adviceKey]);
 
   useEffect(() => {
     const getIdentity = client?.getGitIdentity;
@@ -205,7 +219,14 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
       : card.column === 'InProgress' && card.conflict_retry_used === true ? 'Being reworked after a refused merge.'
         : null;
 
-  const hasBar = openGate !== null || waitingSentence !== null || notices.length > 0 || refusal !== null || advice.length > 0 || reviews.length > 0;
+  const effectivePreviewClient = props.previewClient ?? client;
+  const showPreview = folders.length > 0 && effectivePreviewClient?.startPreview !== undefined;
+  const handlePreviewComment = useCallback((body: string): void => {
+    setNote((prev) => (prev.trim().length > 0 ? `${prev.trim()}\n\n${body}` : body));
+    if (openGate !== null && gateCanSendBack(openGate)) setSendBackOpen(true);
+  }, [openGate]);
+
+  const hasBar = openGate !== null || waitingSentence !== null || notices.length > 0 || refusal !== null || advice.length > 0 || testRuns.length > 0 || reviews.length > 0 || showPreview;
   const showHistory = historyExpanded ?? reviews.length <= 3;
 
   const topBar = hasBar ? (
@@ -260,6 +281,16 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
       ) : null}
 
       <ReviewAdvicePanel advice={advice} />
+
+      {testRuns.length > 0 ? (
+        <div className={advice.length > 0 ? 'border-t border-border pt-2' : undefined}>
+          <TestResultsPanel runs={testRuns} testIdPrefix="card-review-tests" />
+        </div>
+      ) : null}
+
+      {showPreview ? (
+        <PreviewControlsPanel folders={folders} defaultFolderId={cardFolderId} sessionId={session.id} cardId={card.id} client={effectivePreviewClient} testIdPrefix="card-preview" embedded onSubmitComment={handlePreviewComment} />
+      ) : null}
 
       {reviews.length > 0 ? (
         <div data-testid="card-review-history" className="border-t border-border pt-2">

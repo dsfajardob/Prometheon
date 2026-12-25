@@ -127,7 +127,8 @@ pub fn lookup_reusable_output<'a>(
 /// `feedback` ports, and [`lookup_reusable_output`] finds a row for its key (iteration 1) and
 /// the hash of what it would be handed now (`asked_with` as in [`handoff_hash`]). Never taken,
 /// nor anything after them: the step's last nodes (read by no other node: the attempt failed,
-/// so what they recorded was refused), a loop and the nodes inside it, a router. `Start` and
+/// so what they recorded was refused), a loop and the nodes inside it, a router, a flow step
+/// (its child session is found by its own key, never from `node_runs`). `Start` and
 /// `Input` nodes are taken as their executors leave them, so a taken node they feed is not
 /// started again; nothing is returned when no recorded node is taken.
 #[must_use]
@@ -217,7 +218,8 @@ impl Walk<'_> {
             | NodeKind::Harness { .. }
             | NodeKind::End {}
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => return None,
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => return None,
         };
         Some((source_snapshot(node, port, &value), false))
     }
@@ -342,7 +344,8 @@ pub fn hand_long_texts_as_files(
 }
 
 /// `.flow-inputs` in a node's run scratch folder, where the files it is handed are put.
-pub(crate) fn inputs_dir(scratch_dir: &Path) -> PathBuf {
+#[must_use]
+pub fn inputs_dir(scratch_dir: &Path) -> PathBuf {
     scratch_dir.join(".flow-inputs")
 }
 
@@ -662,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn a_disabled_node_a_router_or_a_condition_takes_nothing_from_there_on() {
+    fn a_disabled_node_a_router_a_flow_step_or_a_condition_takes_nothing_from_there_on() {
         let (mut slice, rows) = chain("v1");
         slice.nodes[2].ui_meta = Some(FlowNodeUiMeta {
             enabled: Some(false),
@@ -676,6 +679,22 @@ mod tests {
             routes: Vec::new(),
         };
         slice.nodes[2] = node("b", router);
+        assert_eq!(taken(&slice, &rows), ["a", "spec"]);
+
+        // A flow step is never taken from `node_runs`, though `b`'s row is there.
+        let (mut slice, rows) = chain("v1");
+        let sub = NodeKind::SubFlow {
+            flow_id: FlowId::from("flw_child"),
+            pinned_version: None,
+            output_kind: flow_contracts::OutputKind::Text,
+            input_template: None,
+            given_bindings: None,
+            folder_access: None,
+            yolo: None,
+            limits: None,
+            skip_spec_if_card_is_spec: None,
+        };
+        slice.nodes[2] = node("b", sub);
         assert_eq!(taken(&slice, &rows), ["a", "spec"]);
 
         for (when, is_default) in [(Some("x".to_owned()), None), (None, Some(true))] {

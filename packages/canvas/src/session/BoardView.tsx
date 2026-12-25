@@ -11,9 +11,11 @@ import type {
   OpenGate,
   Session,
   SessionCard,
+  SessionId,
   SessionStatus,
   SessionTurn,
   SessionViewProps,
+  TestRunReport,
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
@@ -33,6 +35,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { CardMove, RefusalText } from '@prometheon/domain';
+import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, ArrowRight, Folder, Link2, Plus, RotateCcw, Search, Zap } from 'lucide-react';
 import {
   ActionMenu,
@@ -57,9 +60,11 @@ import {
 import { formatBoardColumnLabel, formatRelativeTime, formatTokensCompact } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
+import { CardDetailContext } from './CardDetailDrawer';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { motionDuration } from '../settings/applySettings';
 import { AnswerContext } from './AnswerGatePanel';
+import { AllBoardsView, BoardScopeToggle, CardChildHistory, useNestedBoards } from './ChildFlowsPanel';
 
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
 const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Stopped', 'StoppedAtLimit', 'Cancelled', 'Failed']);
@@ -357,11 +362,35 @@ function slideIn(el: HTMLElement | null, move: CardMove | undefined, column: Boa
 }
 
 export function BoardView(props: SessionViewProps): ReactElement {
+  const openDetail = useContext(CardDetailContext);
   const { session, agents, onSelectTurn, onOpenView } = props;
 
   const errorMessage = useSessionStore((state) => state.errorMessage);
   const ownerRouteRefusal = useSessionStore((state) => state.ownerRouteRefusal);
+  const client = useSessionStore((state) => state.client);
   const moves = useSessionStore((state) => state.cardMoves[session.id]);
+  const hasRunCards = session.cards.some((c) => c.column !== 'Backlog' || c.iteration > 0);
+  const [testRunsState, setTestRunsState] = useState<{ readonly sessionId: SessionId; readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ sessionId: session.id, updatedAt: 0, runs: [] });
+  useEffect(() => {
+    const getTests = client?.getSessionTestResults;
+    if (!hasRunCards || getTests === undefined) return undefined;
+    let cancelled = false;
+    void getTests(session.id).then((res) => {
+      if (!cancelled) setTestRunsState({ sessionId: session.id, updatedAt: session.updated_at_utc_ms, runs: res.runs });
+    }).catch(() => undefined);
+    return (): void => { cancelled = true; };
+  }, [client, hasRunCards, session.id, session.updated_at_utc_ms]);
+  const testRunsByCardId = useMemo(() => {
+    const map = new Map<CardId, TestRunReport[]>();
+    if (testRunsState.sessionId !== session.id) return map;
+    for (const run of testRunsState.runs) {
+      if (run.card_id == null) continue;
+      const list = map.get(run.card_id);
+      if (list !== undefined) list.push(run);
+      else map.set(run.card_id, [run]);
+    }
+    return map;
+  }, [testRunsState, session.id]);
   const projects = useProjectStore((state) => state.projects);
   const project = useMemo(() => projects.find((p) => p.id === session.project_id), [projects, session.project_id]);
   const folderLabelById = useMemo(() => new Map((project?.linked_folders ?? []).map((f) => [f.id, f.label])), [project]);
@@ -473,6 +502,9 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const unchosenPrereqs = picked.flatMap((c) => c.depends_on_codes.filter(unchosen).map((code) => `Card ${c.code} waits for the card ${code}, which is not done: choose ${code} too`));
   const workedNow = session.active_nodes == null ? null : new Set(session.active_nodes.flatMap((n) => n.card_ids));
   const running = useRunningInvocations(session.id);
+  // The boards of the sessions inside, and the card the Board and the graph's card strips share.
+  const nested = useNestedBoards(session, agents);
+  const focusedCode = useSessionStore((state) => state.boardCardFocus[session.id] ?? null);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
     return (): void => { useSessionStore.getState().clearGateNotice(); };
@@ -569,11 +601,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
     else toast.warning('Only the Backlog takes a card', { description: 'The run moves cards on by their work. Drop a card on the Backlog to return it.' });
   };
 
+  if (nested.scope === 'all') return <AllBoardsView nested={nested} />;
   return (
     <div
       data-testid="session-view-board"
       className="space-y-4 px-4 pt-2 pb-6 text-foreground"
     >
+      <BoardScopeToggle nested={nested} />
       {/* Filter bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -787,6 +821,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const lineTitle = [ageSentence, tokens].filter((part) => part !== null).join(' · ');
                   const kindLabel = cardKindLabel(card.kind);
                   const isIntegration = card.kind === 'integration';
+                  const cardTestRuns = testRunsByCardId.get(card.id) ?? [];
                   const showMenu = card.column === 'Backlog'
                     ? !isChosen
                     : (card.column !== 'Done' && !isIntegration) || cardHasDiff(card);
@@ -796,12 +831,19 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       ref={(el) => { slideIn(el, move, card.column); }}
                       data-testid={`board-card-${card.code}`}
                       data-hover={hoverOf(card.code)}
+                      data-focused={focusedCode === card.code ? 'true' : undefined}
                       draggable={card.column !== 'Backlog' && !isIntegration}
                       onDragStart={(e) => { startDrag(e, card); }}
                       onDragEnd={() => { setDragging(null); }}
                       onMouseEnter={() => { setHovered(card.code); }}
                       onMouseLeave={() => { setHovered(null); }}
-                      className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}`}
+                      onClick={(e) => {
+                        useSessionStore.getState().focusBoardCard(session.id, card.code);
+                        // A click on one of the card's own controls stays with that control.
+                        const control = e.target instanceof Element ? e.target.closest('button,input,a,summary,textarea,select,label,details') : null;
+                        if (control === null || control === e.currentTarget) openDetail?.(card.id);
+                      }}
+                      className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}${focusedCode === card.code ? ' ring-2 ring-primary/50' : ''}`}
                     >
                       <div className="flex items-center justify-between">
                         <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
@@ -823,7 +865,11 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       </div>
 
                       <h4 className="mt-1.5 text-xs font-medium leading-snug text-card-foreground">
-                        {card.title}
+                        {openDetail === null ? card.title : (
+                          <button type="button" data-testid={`board-card-open-${card.code}`} onClick={() => { openDetail(card.id); }} className="cursor-pointer text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                            {card.title}
+                          </button>
+                        )}
                       </h4>
 
                       {card.acceptance_criteria !== null &&
@@ -834,6 +880,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           <p data-testid={`board-card-ac-${card.code}`} className="mt-1 whitespace-pre-line">{card.acceptance_criteria}</p>
                         </details>
                       ) : null}
+                      <CardChildHistory code={card.code} runs={nested.runsByCard.get(card.code)} open={focusedCode === card.code} />
 
                       {showMove ? (
                         <div data-testid={`board-card-move-${card.code}`} className="mt-2 rounded-md bg-muted/50 px-2 py-1.5 text-[11px] leading-snug">
@@ -935,6 +982,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             {loop !== null && age !== null ? ' · ' : null}
                             {age === null ? null : <><span aria-hidden="true">{age}</span><span className="sr-only">{ageSentence}</span></>}
                           </span>
+                        </div>
+                      ) : null}
+
+                      {cardTestRuns.length > 0 ? (
+                        <div className="mt-2 border-t border-border pt-2">
+                          <TestResultsPanel runs={cardTestRuns} compact testIdPrefix={`board-card-tests-${card.code}`} />
                         </div>
                       ) : null}
 

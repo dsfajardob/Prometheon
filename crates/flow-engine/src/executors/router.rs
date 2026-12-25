@@ -30,7 +30,8 @@ impl NodeExecutor for RouterExecutor {
             | NodeKind::Agent { .. }
             | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
-            | NodeKind::LoopController { .. } => {
+            | NodeKind::LoopController { .. }
+            | NodeKind::SubFlow { .. } => {
                 return Err(ContractError::InvalidInput(format!(
                     "RouterExecutor cannot execute non-Router node '{}'",
                     req.node.id

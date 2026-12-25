@@ -244,7 +244,8 @@ pub(crate) async fn size_in_documents(
             | NodeKind::Input { .. }
             | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => Vec::new(),
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => Vec::new(),
         })
         .filter(|g| is_safe_relative_path(g))
         .collect();

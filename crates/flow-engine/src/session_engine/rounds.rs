@@ -31,6 +31,24 @@ pub struct RoundPlan {
     pub max_tokens: Option<u64>,
 }
 
+/// The repeat a session runs with and the rounds it plans: a repeating session counts its rounds
+/// from its repeat plan only; otherwise the start's rounds, else the flow's, else one. The one
+/// reading of both, for the session driver and the settings snapshot.
+#[must_use]
+pub fn planned_rounds<'a>(
+    flow: &'a flow_contracts::FlowConfigFile,
+    start_rounds: Option<NonZeroU32>,
+    start_repeat: Option<&'a FlowRepeat>,
+) -> (Option<&'a FlowRepeat>, NonZeroU32) {
+    let flow_rounds = flow.settings.as_ref().and_then(|s| s.max_rounds);
+    let unrepeated = start_rounds.or(flow_rounds).unwrap_or(NonZeroU32::MIN);
+    let repeat = resolved_repeat(flow.repeat.as_ref(), start_repeat);
+    (
+        repeat,
+        repeat.map_or(unrepeated, |r| round_plan(r).max_rounds),
+    )
+}
+
 /// The start's repeat when it sent one (it replaces the flow's whole), else the flow's.
 #[must_use]
 pub fn resolved_repeat<'a>(

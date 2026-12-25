@@ -32,7 +32,7 @@ export const ESTIMATED_NODE_CARD_HEIGHT: number = 96;
 const LOOP_PACKAGE_HEADER_GAP = 20;
 
 export function isLoopMemberEligible(node: FlowNode): boolean {
-  return 'Agent' in node.kind || 'Harness' in node.kind || 'Router' in node.kind;
+  return 'Agent' in node.kind || 'Harness' in node.kind || 'Router' in node.kind || 'SubFlow' in node.kind || 'Code' in node.kind;
 }
 
 function isLoopControllerNode(node: FlowNode): boolean {

@@ -9,7 +9,7 @@
 //! Session data-field validation across single-node and multi-node steps, repair prompts,
 //! extra-field preservation, `Text` node-kind overrides, immediate `Code` node field checks
 //! (`CONTEXT-02C`), and checked round output files in `.prometheon/sessions/<id>/rounds/<round>/`
-//! (`CONTEXT-02D`).
+//! (`CONTEXT-02D`), with what a code step changed (`CHANGES-04F`).
 
 mod support;
 
@@ -383,6 +383,8 @@ async fn agent_data_field_repairs_once_keeps_extra_fields_and_records_dashboard_
         let recorded = &quote_turn.outputs.first().ok_or("missing Quote output")?.summary;
         assert!(recorded.contains("currency") && recorded.contains("EUR"), "{recorded}");
         assert!(recorded.contains("vendor") && recorded.contains("Acme"), "{recorded}");
+        // The Turn view reads the answer as JSON, not as Rust's debug text (EPC-018 gate A3).
+        assert!(recorded.contains(r#""currency":"EUR""#), "{recorded}");
 
         assert_eq!(call_count(&root, "SUMMARY_AGENT_MARKER"), 1);
         let sum_prompt = call_prompt(&root, "SUMMARY_AGENT_MARKER", 1)?;
@@ -1878,4 +1880,140 @@ async fn symlinked_rounds_dir_writes_nothing_succeeds_step_and_records_one_calm_
     .await;
     d.shutdown().await;
     outcome
+}
+
+struct FakeHermes(PathBuf);
+
+#[async_trait]
+impl CliProviderDetector for FakeHermes {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: HarnessId::new("Hermes"),
+            version: Some("1.0.0-fake".to_owned()),
+            checked_versions: None,
+            checked_version_notice: None,
+            installed: true,
+            login: LoginState::SignedIn,
+            resolved_path: Some(self.0.clone()),
+        }]
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=T", "-c", "user.email=t@x.invalid"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("git {args:?}: {out:?}").into());
+    }
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+/// How the fake Hermes of a code step commits in its own folder.
+const GIT: &str = "git -c user.name=T -c user.email=t@x.invalid";
+
+/// CHANGES-04F: a code step that committed leaves `rounds/1/<last node>.json` with summary, files,
+/// lines and commit of its newest change set, only relative paths of its folder, and the round's
+/// flow context reads them by name. A code step that changed nothing fails its check (Git is
+/// its evidence) and leaves no change set and no such file.
+#[tokio::test]
+async fn a_code_step_s_change_set_is_its_round_file_and_its_value_by_name() -> TestResult {
+    let change =
+        "mkdir -p src && printf 'fn parse() {}\\n' > src/parse.rs && printf 'more\\n' >> README.md";
+    for (work, files) in [
+        (change, Some(["README.md", "src/parse.rs"])),
+        ("true", None),
+    ] {
+        let tmp = tempfile::TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws)?;
+        std::fs::write(ws.join("README.md"), "hello\n")?;
+        git(&ws, &["init", "-q", "-b", "main"])?;
+        git(&ws, &["add", "README.md"])?;
+        git(&ws, &["commit", "-q", "-m", "base"])?;
+        let cli = root.join("hermes");
+        let commit = format!("{GIT} add -A && {GIT} commit -qm 'Add the parser'");
+        let body = format!("#!/bin/sh\n{work}\n{commit}\necho 'Parser added'\n");
+        std::fs::write(&cli, body)?;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        let cfg = DaemonConfig {
+            data_dir: root.join("data"),
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        };
+        let d =
+            start_daemon_with_detector(support::accepted(cfg), Arc::new(FakeHermes(cli))).await?;
+        let outcome = async {
+            let req = json!({"name": "P", "description": "", "root_path": ws});
+            let (_, project) = send(&d, Method::POST, "/api/projects", Some(req)).await?;
+            let tools = json!({"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []});
+            let agent = json!({"project_id": null, "name": "Builder", "role": "Worker", "avatar_cas_hash": null,
+                "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null, "system_prompt": "", "main_prompt": "BUILD", "tools": tools},
+                "output_contract": {"kind": "code", "check_command": null}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
+            let (_, agent) = send(&d, Method::POST, "/api/agents", Some(agent)).await?;
+            let flow: FlowConfigFile = serde_json::from_value(json!({
+                "schema_version": 1, "flow_id": "flw_build", "name": "build", "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
+                "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+                "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+                "turns": [{"id": "build", "order_index": 1, "title": "build", "description": "", "output_kind": "Code"}],
+                "agents": [{"node_id": "n_build", "label": "n_build", "agent_id": agent["id"], "turn_id": "build", "output_kind": "Code", "position": {"x": 1, "y": 0}}],
+                "inputs": [], "loops": [],
+                "connections": [{"id": "c1", "from_node": "start", "from_port": "out", "to_node": "n_build", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}],
+            }))?;
+            let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow)?;
+            send(&d, Method::POST, "/api/flows", Some(serde_json::to_value(&graph)?)).await?;
+            let req = json!({"project_id": project["id"], "flow_id": "flw_build", "title": "b", "brief": "Goal", "yolo_enabled": true, "turns": [], "delivery_policy": "Manual"});
+            let (st, sess) = send(&d, Method::POST, "/api/sessions", Some(req)).await?;
+            assert_eq!(st, StatusCode::CREATED, "{sess}");
+            let sid = sess["id"].as_str().ok_or("no session id")?;
+            let s = wait_until(&d, &root, sid, |s, _| {
+                matches!(s.status, SessionStatus::Completed | SessionStatus::Failed).then(|| s.clone())
+            })
+            .await?;
+            let store = d.state().workspaces.open(&ws).await?;
+            let rows = store.db().list_change_sets(&s.id).await?;
+            let (paths, r1) = (WorkspacePaths::of(&ws), NonZeroU32::MIN);
+            let node = flow_contracts::NodeId::from("n_build");
+            let file = paths.session_round_output_file(&s.id, r1, &node, true).ok_or("path")?;
+            let Some(files) = files else {
+                assert_eq!(s.status, SessionStatus::Failed, "{:?}", s.turns);
+                assert!((rows.is_empty(), file.exists()) == (true, false), "{rows:?}");
+                return Ok(());
+            };
+            assert_eq!(s.status, SessionStatus::Completed, "{:?}", s.turns);
+            let text_file = paths.session_round_output_file(&s.id, r1, &node, false).ok_or("path")?;
+            assert_eq!(std::fs::read_to_string(text_file)?.trim(), "Parser added");
+            let now = load_checked_round_samples(store.db(), &graph, &s, r1).await?;
+            let snapshot = context_snapshot(&s.brief, r1, &now, &[]);
+            let named = |name: &str| -> TestResult<Option<Value>> {
+                Ok(resolve_context_ref(&parse_context_ref(name).map_err(|p| format!("{p:?}"))?, &snapshot))
+            };
+            assert_eq!(named("n_build.text")?, Some(json!("Parser added")));
+            let newest = rows.last().ok_or("no change set")?;
+            let written: Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
+            let lines = newest.summary.insertions + newest.summary.deletions;
+            let value = json!({"kind": "changes", "summary": "Add the parser", "files": files,
+                "lines": lines, "commit": newest.head_sha});
+            assert_eq!((&written, lines), (&value, 2));
+            assert!(!written.to_string().contains(root.to_string_lossy().as_ref()));
+            for path in files {
+                git(&ws, &["cat-file", "-e", &format!("{}:{path}", newest.head_sha)])?;
+            }
+            assert_eq!(named("n_build.files")?, Some(json!(files)));
+            assert_eq!(named("n_build.commit")?, Some(json!(newest.head_sha)));
+            Ok::<(), Box<dyn std::error::Error>>(())
+        }
+        .await;
+        d.shutdown().await;
+        outcome?;
+    }
+    Ok(())
 }

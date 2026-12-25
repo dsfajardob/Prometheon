@@ -11,6 +11,7 @@ path = "src/bin/prometheon_tool.rs"
 [dependencies]
 async-trait.workspace = true
 flow-contracts.workspace = true
+flow-engine.workspace = true
 glob.workspace = true
 serde.workspace = true
 serde_json.workspace = true

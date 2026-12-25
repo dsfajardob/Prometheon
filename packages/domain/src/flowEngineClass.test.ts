@@ -23,11 +23,13 @@ import type {
   FlowEndpointNodeDef,
   FlowGraph,
   FlowInputBindingDef,
+  FlowInterfaceDef,
   FlowLoopBindingDef,
   FlowRepeat,
   FlowNode,
   FlowOverviewResponse,
   FlowRouterBindingDef,
+  FlowSubFlowBindingDef,
   FlowSettings,
   FlowSummary,
   FlowTalkLineDef,
@@ -86,6 +88,7 @@ import {
   parseAgentConfigFileDocument,
   parseFlowConfigFile,
   parseFlowConfigFileDocument,
+  scanFlowConfigExportWarnings,
 } from './harnessApiClient';
 import { detectLoopExecutionGroups } from './loopGroups';
 import { createStarterAgents } from './sessionRules';
@@ -107,6 +110,11 @@ function rectGap(a: TurnContainerLayout, b: TurnContainerLayout): number {
 }
 
 /** Every field of a repeat set: a field a parser or a copy drops fails a deep equality. */
+const FULL_INTERFACE: Required<FlowInterfaceDef> = {
+  takes: [{ name: 'way', field_type: 'text', required: true, description: 'How to draw it' }],
+  returns: [{ name: 'brief', source: 'given.way', field_type: 'text', description: 'The way it was drawn' }],
+};
+
 const FULL_REPEAT: Required<FlowRepeat> = {
   mode: { kind: 'until_stopped', max_rounds: 20 }, delay_secs: 30, on_failed_step: 'go_on',
   rules: [{ when: 'risk.verdict == "fail"', ends: 'round', reason: 'Rejected: {risk.findings}' }],
@@ -977,6 +985,54 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     }
   });
 
+  it('a flow file, its graph and the file again keep what the flow takes and returns; an import refuses a bad take', () => {
+    const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
+    expect(base).not.toHaveProperty('interface');
+    const file = parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, interface: FULL_INTERFACE })) as unknown);
+    const sent = JSON.parse(JSON.stringify(turnRoundFlowEngine.compileConfigToGraph(file))) as unknown;
+    const graph = parseFlowGraph(sent, 'FlowGraph');
+    expect(graph.ui_meta?.interface).toEqual(FULL_INTERFACE);
+    expect(turnRoundFlowEngine.extractConfigFile(graph).interface).toEqual(FULL_INTERFACE);
+
+    const imported = parseAndValidateFlowConfigJson(JSON.stringify({ ...base, interface: FULL_INTERFACE }));
+    expect(imported.ok ? imported.config.interface : imported.errors).toEqual(FULL_INTERFACE);
+    const badTake = { takes: [{ name: 'Way', field_type: 'text' }] };
+    const refused = parseAndValidateFlowConfigJson(JSON.stringify({ ...base, interface: badTake }));
+    expect(refused.ok ? [] : refused.errors).toEqual([expect.stringMatching(/^Takes: Data field name 'Way'/)]);
+    expect(parseAndValidateFlowConfigJson(JSON.stringify({ ...base, interface: {} })).ok).toBe(true);
+  });
+
+  it('a flow file, its graph and the file again keep when the flow was archived; a shipped flow has no time', () => {
+    const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
+    expect(base).not.toHaveProperty('archived_at_utc_ms');
+    const sent = JSON.parse(JSON.stringify(turnRoundFlowEngine.compileConfigToGraph({ ...base, archived_at_utc_ms: 1_700 }))) as unknown;
+    const graph = parseFlowGraph(sent, 'FlowGraph');
+    expect(graph.ui_meta?.archived_at_utc_ms).toBe(1_700);
+    expect(turnRoundFlowEngine.extractConfigFile(graph).archived_at_utc_ms).toBe(1_700);
+  });
+
+  it('compiles a flow step to a SubFlow node and back, writes no key without one, and scans its texts', () => {
+    const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
+    expect(base).not.toHaveProperty('subflow_nodes');
+    const sub: FlowSubFlowBindingDef = {
+      node_id: 'sub_1', label: 'Art', flow_id: 'flw_art', output_kind: 'Text', input_template: 'Draw {input}',
+      given_bindings: [{ name: 'tone', value: { from: 'text', text: 'calm' } }],
+      turn_id: base.turns[0]?.id ?? null, round_id: null, parent_loop_id: null, position: { x: 4000, y: 4000 }, enabled: null,
+    };
+    const graph = turnRoundFlowEngine.compileConfigToGraph({ ...base, subflow_nodes: [sub] });
+    const node = graph.nodes.find((n) => n.id === 'sub_1');
+    expect(node !== undefined && 'SubFlow' in node.kind ? node.kind.SubFlow.flow_id : null).toBe('flw_art');
+    expect(turnRoundFlowEngine.extractConfigFile(graph).subflow_nodes).toEqual([sub]);
+
+    const leaky: FlowSubFlowBindingDef = {
+      ...sub,
+      input_template: 'Use sk-a1a1a1a1a1a1a1a1a1a1',
+      given_bindings: [{ name: 'k', value: { from: 'text', text: 'sk-a1a1a1a1a1a1a1a1a1a1' } }],
+    };
+    const found = scanFlowConfigExportWarnings({ ...base, subflow_nodes: [leaky] }).map((w) => w.location);
+    expect(found).toEqual(expect.arrayContaining(['subflow_nodes.sub_1.input_template', 'subflow_nodes.sub_1.given_bindings.k']));
+  });
+
   it('parseFlowConfigFile keeps every key of FlowConfigFile, so a new field cannot be dropped silently', () => {
     const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
     const codeNode: Required<FlowCodeBindingDef> = {
@@ -1028,6 +1084,17 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       node_id: 'router_1', label: 'Route', turn_id: 'turn_1', round_id: 'round_1', parent_loop_id: 'loop_1', route_field: 'verdict',
       routes: [{ id: 'r_1', label: 'Yes', when: 'approved', is_default: true, target_port: 'yes' }], position: { x: 7, y: 8 }, enabled: true,
     };
+    const subflow: Required<FlowSubFlowBindingDef> = {
+      node_id: 'sub_1', label: 'Art', flow_id: 'flw_art', pinned_version: 2, output_kind: 'Asset', input_template: 'Draw {input}',
+      given_bindings: [
+        { name: 'brief', value: { from: 'context', source: 'agent_1.text' } },
+        { name: 'tone', value: { from: 'text', text: 'calm' } },
+      ],
+      folder_access: [{ folder_id: 'fld_1', access: 'ReadOnly' }], yolo: 'Off',
+      limits: { max_rounds: 2, max_tokens: 5000, loop_guard: { enabled: true, repeat_threshold: 3 } },
+      skip_spec_if_card_is_spec: true, turn_id: 'turn_1', round_id: 'round_1', parent_loop_id: null, position: { x: 9, y: 10 },
+      enabled: false,
+    };
     // Typed Required: a field added to the generated type fails to compile until it is given here.
     const full: Required<FlowConfigFile> = {
       ...base,
@@ -1037,6 +1104,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       agents: [agent],
       routers: [router],
       code_nodes: [codeNode],
+      subflow_nodes: [subflow],
       connections: [connection],
       talk_lines: [talkLine],
       prerequisites: ['git'],
@@ -1051,6 +1119,8 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       default_responder_agent_id: 'agt_lead',
       question_policy: 'when_unclear',
       max_questions_per_asking: 3,
+      interface: FULL_INTERFACE,
+      archived_at_utc_ms: 1_700_000_000_000,
     };
     const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify(full)) as unknown);
     expect(Object.keys(parsed).sort()).toEqual(Object.keys(full).sort());
@@ -1732,6 +1802,13 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
           turn_id: 'turn_1_spec',
         },
       ],
+      // A flow step and what the flow it runs takes and returns (TREE-01).
+      subflow_nodes: [
+        {
+          node_id: 'sub_1', label: 'Art', flow_id: 'flw_art', pinned_version: 2, turn_id: 'turn_1_spec', output_kind: 'Asset',
+          interface: { takes: [{ name: 'way', field_type: 'text', required: true }] },
+        },
+      ],
     };
     const summariesPayload: FlowSummary[] = [
       {
@@ -1744,6 +1821,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
         current_version_id: 'ver_004',
         session_count: 5,
         last_run_at_utc_ms: 1_700_000_100_000,
+        archived_at_utc_ms: 1_700_000_200_000,
       },
     ];
 

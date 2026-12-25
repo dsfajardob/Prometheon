@@ -249,7 +249,9 @@ fn session() -> SessionRunContext {
         no_appetite: Default::default(),
         node_kinds: Default::default(),
         key_scope: None,
+        given: None,
         handed_in: Default::default(),
+        session_flow: None,
     }
 }
 

@@ -25,6 +25,7 @@ import {
 } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { ArrowRight, FileText, Layers, MessageSquare, Play } from 'lucide-react';
+import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
 import { NewSessionModal } from '../session/NewSessionModal';
 import { formatDateTimeStamp, formatSessionStop } from '../session/sessionFormatters';
 import { formatUtcTimestamp } from './shared';
@@ -127,12 +128,14 @@ export function ProjectSessionsTab(
   const [isNewModalOpen, setIsNewModalOpen] = useState<boolean>(false);
   const [groupBySpec, setGroupBySpec] = useState<boolean>(false);
 
+  const sessionsInside = useSessionsInside(sessions);
+  const [openTrees, toggleTree] = useOpenTrees();
   const specById = useMemo(() => new Map(effectiveSpecs.map((s) => [s.id, s])), [effectiveSpecs]);
 
   const projectSessions = useMemo<readonly Session[]>(
     () =>
       sessions
-        .filter((session) => session.project_id === project.id)
+        .filter((session) => session.project_id === project.id && isTopSession(session))
         .sort((a, b) => (b.updated_at_utc_ms !== a.updated_at_utc_ms ? b.updated_at_utc_ms - a.updated_at_utc_ms : b.created_at_utc_ms - a.created_at_utc_ms)),
     [sessions, project.id],
   );
@@ -178,7 +181,7 @@ export function ProjectSessionsTab(
     // The rounds line names its round, so it replaces the stand and the round count.
     const rounds = describeSessionRounds(session);
     return (
-      <li key={session.id} data-testid={`project-session-row-${session.id}`} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+      <li key={session.id} data-testid={`project-session-row-${session.id}`} className={`flex flex-wrap items-center justify-between gap-3 py-3 pr-4 ${insideIndent(session)}${isTopSession(session) ? '' : ' bg-muted/50'}`}>
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <button type="button" data-testid={`project-session-open-${session.id}`} onClick={() => handleOpenSession(session.id)} className="min-w-0 cursor-pointer truncate rounded-sm text-left text-[13px] font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{session.title}</button>
@@ -191,6 +194,7 @@ export function ProjectSessionsTab(
                 {session.spec_version != null ? <span className="tabular-nums text-muted-foreground">{`v${String(session.spec_version)}`}</span> : null}
               </span>
             ) : null}
+            <SessionsInsideCount inside={sessionsInside.get(session.id)} open={openTrees.has(session.id)} onToggle={() => { toggleTree(session.id); }} testId={`project-session-inside-${session.id}`} />
           </div>
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
             <span data-testid={`project-session-stand-${session.id}`}>{rounds ?? describeSessionStand(session)}</span>
@@ -248,7 +252,7 @@ export function ProjectSessionsTab(
                   </div>
                 ) : null}
                 <ul data-testid={!groupBySpec ? 'project-sessions-list' : undefined} className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
-                  {group.items.map(renderSessionRow)}
+                  {withRowsInside(group.items, sessionsInside, openTrees).map(renderSessionRow)}
                 </ul>
               </div>
             ))}

@@ -1,0 +1,261 @@
+import { useEffect, useState } from 'react';
+import type { ClipboardEvent, FormEvent, ReactElement } from 'react';
+import type {
+  CardId, LinkedFolder, PreviewInstance, PreviewLogResponse, PreviewMode, PreviewStatus, SessionId, StartPreviewRequest,
+} from '@prometheon/contracts';
+import { Spec002ApiError } from '@prometheon/domain';
+import type { PreviewListQuery } from '@prometheon/domain';
+import {
+  AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button, FIELD_CLASS, Textarea,
+} from '@prometheon/ui';
+import { ExternalLink, Image, Play, Square, Terminal, X } from 'lucide-react';
+
+export interface PreviewCommentAttachment {
+  readonly name: string; readonly mime: string; readonly sizeBytes: number; readonly hash: string; readonly assetUrl: string;
+}
+
+export interface PreviewControlsClient {
+  readonly listPreviews?: ((query?: PreviewListQuery) => Promise<PreviewInstance[]>) | undefined;
+  readonly startPreview?: ((request: StartPreviewRequest) => Promise<PreviewInstance>) | undefined;
+  readonly openPreview?: ((previewId: string) => Promise<PreviewInstance>) | undefined;
+  readonly stopPreview?: ((previewId: string) => Promise<PreviewInstance>) | undefined;
+  readonly getPreviewLogs?: ((previewId: string) => Promise<PreviewLogResponse>) | undefined;
+  readonly acceptFolderPreview?: ((folderId: string) => Promise<LinkedFolder>) | undefined;
+}
+
+export interface PreviewControlsPanelProps {
+  readonly folders: readonly LinkedFolder[];
+  readonly defaultFolderId?: string | null | undefined;
+  readonly sessionId?: SessionId | null | undefined;
+  readonly cardId?: CardId | null | undefined;
+  readonly client: PreviewControlsClient | null;
+  readonly testIdPrefix?: string | undefined;
+  readonly embedded?: boolean | undefined;
+  readonly onFolderUpdated?: ((folder: LinkedFolder) => void) | undefined;
+  readonly onSubmitComment?: ((body: string, attachments: readonly PreviewCommentAttachment[]) => void | Promise<void>) | undefined;
+  readonly uploadAttachment?: ((file: File) => Promise<string>) | undefined;
+}
+
+function statusMeta(status: PreviewStatus): { readonly label: string; readonly dot: string } {
+  switch (status) {
+    case 'starting': return { label: 'Starting', dot: 'bg-status-running' };
+    case 'running': return { label: 'Running', dot: 'bg-status-running animate-pulse' };
+    case 'stopped': return { label: 'Stopped', dot: 'bg-status-idle' };
+    case 'failed': return { label: 'Failed', dot: 'bg-status-error' };
+    default: return status satisfies never;
+  }
+}
+
+function openLabel(mode: PreviewMode): string {
+  switch (mode) {
+    case 'command': return 'Open in browser';
+    case 'static_files': return 'Open folder';
+    default: return mode satisfies never;
+  }
+}
+
+function fallbackHexDigest(bytes: Uint8Array): string {
+  const lanes = new Uint32Array([0x811c9dc5, 0x01000193, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35, 0x27d4eb2f, 0x165667b1, 0xd3a2646c]);
+  for (let i = 0; i < bytes.length; i += 1) lanes[i & 7] = Math.imul((lanes[i & 7] ?? 0) ^ (bytes[i] ?? 0), 0x01000193) >>> 0;
+  return Array.from(lanes, (n) => n.toString(16).padStart(8, '0')).join('');
+}
+
+async function computeAttachmentHash(file: File): Promise<string> {
+  const bytes = typeof file.arrayBuffer === 'function' ? new Uint8Array(await file.arrayBuffer()) : new TextEncoder().encode(`${file.name}:${file.type}:${String(file.size)}`);
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle !== undefined) {
+    try { return Array.from(new Uint8Array(await subtle.digest('SHA-256', new Uint8Array(bytes))), (b) => b.toString(16).padStart(2, '0')).join(''); }
+    catch { return fallbackHexDigest(bytes); }
+  }
+  return fallbackHexDigest(bytes);
+}
+
+function extractPastedImages(clipboard: DataTransfer | null): File[] {
+  if (clipboard === null) return [];
+  const fromItems = clipboard.items !== undefined
+    ? Array.from(clipboard.items).flatMap((i) => (i.kind === 'file' && i.type.startsWith('image/') ? [i.getAsFile()].filter((f): f is File => f !== null) : []))
+    : [];
+  return fromItems.length > 0 ? fromItems : clipboard.files !== undefined ? Array.from(clipboard.files).filter((f) => f.type.startsWith('image/')) : [];
+}
+
+const errorText = (err: unknown): string => (err instanceof Spec002ApiError ? err.detail : err instanceof Error ? err.message : 'Preview request failed.');
+
+export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactElement | null {
+  const { folders, defaultFolderId, sessionId, cardId, client, testIdPrefix = 'preview', embedded = false, onFolderUpdated, onSubmitComment, uploadAttachment } = props;
+  const [selectedFolderId, setSelectedFolderId] = useState<string>(defaultFolderId ?? folders[0]?.id ?? '');
+  const [folderOverrides, setFolderOverrides] = useState<Readonly<Record<string, LinkedFolder>>>({});
+  const [warnedIds, setWarnedIds] = useState<Readonly<Record<string, boolean>>>({});
+  const [instance, setInstance] = useState<PreviewInstance | null>(null);
+  const [logs, setLogs] = useState<string>('');
+  const [logsOpen, setLogsOpen] = useState<boolean>(true);
+  const [warningOpen, setWarningOpen] = useState<boolean>(false);
+  const [busy, setBusy] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [commentDraft, setCommentDraft] = useState<string>('');
+  const [attachments, setAttachments] = useState<readonly PreviewCommentAttachment[]>([]);
+  const [commentBusy, setCommentBusy] = useState<boolean>(false);
+  const [commentSaved, setCommentSaved] = useState<boolean>(false);
+
+  const baseFolder = folders.find((f) => f.id === selectedFolderId) ?? folders.find((f) => f.id === defaultFolderId) ?? folders[0];
+  const folder = baseFolder !== undefined ? (folderOverrides[baseFolder.id] ?? baseFolder) : undefined;
+  const isActive = instance !== null && (instance.status === 'starting' || instance.status === 'running');
+  const activeInstanceId = instance !== null && instance.mode === 'command' ? instance.id : null;
+
+  useEffect(() => {
+    const getLogs = client?.getPreviewLogs;
+    if (activeInstanceId === null || !isActive || getLogs === undefined) return undefined;
+    let cancelled = false;
+    const poll = (): void => {
+      void getLogs(activeInstanceId).then((res) => {
+        if (cancelled) return;
+        setLogs(res.logs);
+        setInstance((cur) => (cur !== null && cur.id === res.preview.id ? res.preview : cur));
+      }).catch(() => undefined);
+    };
+    poll();
+    const timer = setInterval(poll, 2000);
+    return (): void => { cancelled = true; clearInterval(timer); };
+  }, [activeInstanceId, isActive, client]);
+
+  if (folder === undefined) return null;
+
+  const previewCmd = folder.preview_command?.trim() ?? '';
+  const previewPath = folder.preview_path?.trim() ?? '';
+  const proposedCmd = folder.proposed_preview_command?.trim() ?? '';
+  const needsAccept = proposedCmd.length > 0 || (previewCmd.length > 0 && folder.preview_command_read_at_utc_ms == null);
+  const pendingCmd = proposedCmd || previewCmd;
+  const isWarned = warnedIds[folder.id] === true || folder.preview_first_start_warned_at_utc_ms != null;
+
+  const runAction = async (fn: () => Promise<void>): Promise<void> => {
+    if (busy) return;
+    setBusy(true); setError(null);
+    try { await fn(); } catch (err: unknown) { setError(errorText(err)); } finally { setBusy(false); }
+  };
+
+  const executeStart = async (acknowledgeWarning: boolean): Promise<void> => {
+    const start = client?.startPreview;
+    if (start === undefined || busy) return;
+    setBusy(true); setError(null);
+    try {
+      const started = await start({
+        folder_id: folder.id, ...(sessionId != null ? { session_id: sessionId } : {}), ...(cardId != null ? { card_id: cardId } : {}),
+        acknowledge_first_start_warning: acknowledgeWarning, open_on_start: true,
+      });
+      if (acknowledgeWarning) setWarnedIds((prev) => ({ ...prev, [folder.id]: true }));
+      setWarningOpen(false); setInstance(started); setLogs(''); setLogsOpen(started.mode === 'command');
+      if (started.mode === 'command' && started.status !== 'starting' && started.status !== 'running' && client?.getPreviewLogs !== undefined) {
+        void client.getPreviewLogs(started.id).then((res) => { setLogs(res.logs); }).catch(() => undefined);
+      }
+    } catch (err: unknown) {
+      if (err instanceof Spec002ApiError && err.fields.some((f) => f.code === 'first_start_warning_required')) setWarningOpen(true);
+      else if (err instanceof Spec002ApiError && err.fields.some((f) => f.code === 'worktree_preview_cap_reached') && client?.listPreviews !== undefined) {
+        const list = await client.listPreviews({ ...(sessionId != null ? { session_id: sessionId } : {}), ...(cardId != null ? { card_id: cardId } : {}), folder_id: folder.id }).catch(() => []);
+        const active = list.find((p) => p.status === 'running' || p.status === 'starting') ?? list[0] ?? null;
+        if (active !== null) setInstance(active); else setError(errorText(err));
+      } else setError(errorText(err));
+    } finally { setBusy(false); }
+  };
+
+  const handleCommentPaste = (event: ClipboardEvent<HTMLDivElement>): void => {
+    const images = extractPastedImages(event.clipboardData);
+    if (images.length === 0) return;
+    event.preventDefault();
+    void Promise.all(images.map(async (file): Promise<PreviewCommentAttachment> => {
+      const hash = uploadAttachment !== undefined ? await uploadAttachment(file) : await computeAttachmentHash(file);
+      return { name: file.name.trim() || 'screenshot.png', mime: file.type || 'image/png', sizeBytes: file.size, hash, assetUrl: `/api/assets/${hash}` };
+    })).then((next) => { setAttachments((prev) => [...prev, ...next]); setCommentSaved(false); })
+      .catch((err: unknown) => { setError(errorText(err)); });
+  };
+
+  const handleCommentSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    const trimmed = commentDraft.trim();
+    if (commentBusy || (trimmed.length === 0 && attachments.length === 0)) return;
+    const formatted = [...(trimmed.length > 0 ? [trimmed] : []), ...attachments.map((att) => `[screenshot: ${att.name} (${att.assetUrl})]`)].join('\n');
+    setCommentBusy(true); setError(null);
+    try { await onSubmitComment?.(formatted, attachments); setCommentDraft(''); setAttachments([]); setCommentSaved(true); }
+    catch (err: unknown) { setError(errorText(err)); } finally { setCommentBusy(false); }
+  };
+
+  const meta = instance !== null ? statusMeta(instance.status) : null;
+  const canOpen = instance !== null && (isActive || instance.mode === 'static_files') && client?.openPreview !== undefined;
+  return (
+    <div data-testid={`${testIdPrefix}-panel`} className={embedded ? 'border-t border-border pt-2 space-y-2 text-xs' : 'rounded-lg border border-border bg-card p-3 space-y-2.5 text-xs'}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="font-medium text-foreground">Preview</span>
+          {folders.length > 1 ? (
+            <select aria-label="Preview folder" data-testid={`${testIdPrefix}-folder-select`} value={folder.id} onChange={(e) => { setSelectedFolderId(e.target.value); setInstance(null); setLogs(''); setError(null); }} className={`${FIELD_CLASS} h-7 w-auto`}>
+              {folders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+            </select>
+          ) : <span className="text-muted-foreground">{folder.label}</span>}
+          {meta !== null && instance !== null ? (
+            <span data-testid={`${testIdPrefix}-status`} className="inline-flex items-center gap-1.5 text-muted-foreground">
+              <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${meta.dot}`} /><span>{meta.label}</span>
+              {instance.port != null ? <span className="font-mono text-[11px] tabular-nums">:{String(instance.port)}</span> : null}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-start`} disabled={busy || isActive || needsAccept || client?.startPreview === undefined} onClick={() => { if (previewCmd.length > 0 && !isWarned) { setError(null); setWarningOpen(true); } else { void executeStart(false); } }}><Play className="size-3" aria-hidden="true" /><span>Start preview</span></Button>
+          {canOpen ? <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-open`} disabled={busy} onClick={() => { const open = client.openPreview; if (open !== undefined) void runAction(async () => { setInstance(await open(instance.id)); }); }}><ExternalLink className="size-3" aria-hidden="true" /><span>{openLabel(instance.mode)}</span></Button> : null}
+          {isActive && client?.stopPreview !== undefined ? <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-stop`} disabled={busy} onClick={() => { const stop = client.stopPreview; if (stop !== undefined) void runAction(async () => { setInstance(await stop(instance.id)); }); }}><Square className="size-3" aria-hidden="true" /><span>Stop</span></Button> : null}
+          {activeInstanceId !== null && client?.getPreviewLogs !== undefined ? <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-logs-toggle`} onClick={() => { setLogsOpen((p) => !p); }}><Terminal className="size-3" aria-hidden="true" /><span>{logsOpen ? 'Hide logs' : 'Show logs'}</span></Button> : null}
+        </div>
+      </div>
+      {needsAccept ? (
+        <div data-testid={`${testIdPrefix}-accept-banner`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-2 text-[11px]">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <span className="font-medium text-status-warning">{proposedCmd.length > 0 ? 'Accept proposed preview command before starting' : 'Accept preview command in Workspace Folders before starting'}</span>
+            <code className="block font-mono text-foreground break-all">{pendingCmd}</code>
+          </div>
+          {client?.acceptFolderPreview !== undefined ? <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-accept-command`} disabled={busy} onClick={() => { const accept = client.acceptFolderPreview; if (accept !== undefined) void runAction(async () => { const u = await accept(folder.id); setFolderOverrides((p) => ({ ...p, [u.id]: u })); onFolderUpdated?.(u); }); }}>Accept preview command</Button> : null}
+        </div>
+      ) : (
+        <p className="truncate text-[11px] text-muted-foreground">
+          {previewCmd.length > 0
+            ? <>Command: <code className="font-mono text-foreground">{previewCmd}</code>{previewPath.length > 0 ? <> · <code className="font-mono text-foreground">{previewPath}</code></> : null}</>
+            : <>Direct open: <code className="font-mono text-foreground">{previewPath || folder.path}</code></>}
+        </p>
+      )}
+      {error !== null ? <p role="alert" data-testid={`${testIdPrefix}-error`} className="text-status-error">{error}</p> : null}
+      {activeInstanceId !== null && logsOpen ? (
+        <pre data-testid={`${testIdPrefix}-logs`} className="max-h-36 overflow-auto rounded-md bg-muted/60 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-words">{logs.length > 0 ? logs : 'Waiting for preview output...'}</pre>
+      ) : null}
+      <div data-testid={`${testIdPrefix}-comment-box`} onPaste={handleCommentPaste} className="space-y-1.5">
+        <form onSubmit={(e) => { void handleCommentSubmit(e); }} className="space-y-1.5">
+          <Textarea ariaLabel="Preview review comment" testId={`${testIdPrefix}-comment-input`} rows={2} disabled={commentBusy} value={commentDraft} onChange={(e) => { setCommentDraft(e.target.value); setCommentSaved(false); }} placeholder="Add a preview note or paste a screenshot (Ctrl/Cmd+V)..." />
+          {attachments.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {attachments.map((att, idx) => (
+                <span key={`${att.hash}-${String(idx)}`} data-testid={`${testIdPrefix}-attachment-chip`} data-asset-url={att.assetUrl} title={att.assetUrl} className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-1 text-[11px] text-secondary-foreground">
+                  <Image className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" /><span className="font-medium text-foreground">{att.name}</span>
+                  <span className="tabular-nums text-muted-foreground">{att.sizeBytes < 1024 ? `${String(att.sizeBytes)} B` : `${(att.sizeBytes / 1024).toFixed(1)} KB`}</span>
+                  <span className="font-mono text-muted-foreground">{att.assetUrl.slice(0, 24)}</span>
+                  <button type="button" aria-label={`Remove ${att.name}`} onClick={() => { setAttachments((prev) => prev.filter((_, i) => i !== idx)); }} className="text-muted-foreground transition-colors hover:text-foreground"><X className="size-3" aria-hidden="true" /></button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+          <div className="flex items-center justify-between gap-2">
+            {commentSaved ? <span role="status" data-testid={`${testIdPrefix}-comment-saved`} className="text-[11px] text-status-success">Preview note added</span> : <span className="text-[11px] text-muted-foreground">Paste an image to attach a CAS screenshot reference.</span>}
+            <Button type="submit" variant="secondary" size="xs" testId={`${testIdPrefix}-comment-submit`} disabled={commentBusy || (commentDraft.trim().length === 0 && attachments.length === 0)}>Add preview note</Button>
+          </div>
+        </form>
+      </div>
+      <AlertDialog open={warningOpen} onOpenChange={setWarningOpen}>
+        <AlertDialogContent testId={`${testIdPrefix}-first-start-dialog`}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Start local preview command?</AlertDialogTitle>
+            <AlertDialogDescription>This command runs locally on your host with your user permissions and opens the preview URL in your system browser.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="px-5 py-1"><pre className="rounded-md bg-muted/60 px-3 py-2 font-mono text-xs text-foreground whitespace-pre-wrap break-all">{previewCmd}</pre></div>
+          <AlertDialogFooter>
+            <Button type="button" variant="ghost" size="sm" autoFocus testId={`${testIdPrefix}-first-start-cancel`} disabled={busy} onClick={() => { setWarningOpen(false); }}>Cancel</Button>
+            <Button type="button" variant="primary" size="sm" testId={`${testIdPrefix}-first-start-confirm`} disabled={busy} onClick={() => { void executeStart(true); }}>Start &amp; open in browser</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}

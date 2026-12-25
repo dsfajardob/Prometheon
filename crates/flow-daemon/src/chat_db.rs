@@ -8,14 +8,15 @@
 //! A session's chat threads and messages (FTR-CHAT): the `chats` and `chat_messages` tables of
 //! the workspace store (`<workspace>/.prometheon/store.db`, HC8). A message's files are
 //! `attachment` artifacts of its thread whose bytes are in the workspace's content-addressed
-//! store. [`post_chat_message`] is the only place a chat message is stored.
+//! store. [`post_chat_message`] is the only place a chat message is stored; its text and its
+//! files' names are stored with every key-shaped value replaced by `[secret removed]`.
 
 use flow_contracts::{
     AgentAttribution, AssetHandle, AssetKind, AssetStore, ChatId, ChatMessage, ChatMessageId,
     ChatRole, ChatThread, NewEvent, NodeId, Session, SessionEvent, SessionId,
     generate_prefixed_ulid, now_utc_ms,
 };
-use flow_engine::{default_chat_id, default_chat_thread, session_of_default_chat};
+use flow_engine::{default_chat_id, default_chat_thread, mask_secrets, session_of_default_chat};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
@@ -207,7 +208,7 @@ pub struct NewChatMessage {
     pub role: ChatRole,
     /// The node whose agent wrote it: set exactly when `role` is [`ChatRole::Agent`].
     pub agent_node_id: Option<NodeId>,
-    /// The text as written: stored unchanged.
+    /// The text as written: stored with every key-shaped value masked (`mask_secrets`).
     pub content: String,
     /// The user's message this one answers or closes.
     pub in_reply_to: Option<ChatMessageId>,
@@ -263,7 +264,7 @@ async fn insert_attachment(
     .bind(session_id.as_str())
     .bind(chat_id.as_str())
     .bind(blob.producer_node.as_str())
-    .bind(&blob.filename)
+    .bind(mask_secrets(&blob.filename).as_ref())
     .bind(&blob.mime)
     .bind(blob.hash.as_str())
     .bind(i64::try_from(blob.size_bytes).unwrap_or(i64::MAX))
@@ -323,7 +324,9 @@ pub async fn post_chat_message(
         chat_id: chat_id.clone(),
         role: new.role,
         agent_node_id: new.agent_node_id,
-        content: new.content,
+        // A person's text with a key is refused before it gets here; an agent's reply, a
+        // coordinator's note and a system line are masked.
+        content: mask_secrets(&new.content).into_owned(),
         attachment_ids: blobs.iter().map(|(id, _)| id.clone()).collect(),
         in_reply_to: new.in_reply_to,
         invocation_id: new.invocation_id,

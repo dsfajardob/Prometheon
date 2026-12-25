@@ -845,6 +845,25 @@ function findSecretShape(text, secretPatterns) {
   return null;
 }
 
+// A flow step's input template and fixed given values become a child session's brief, and what
+// a flow takes and returns is described in its prompts: no secret-shaped value may sit in any
+// `subflow_nodes` entry or in `interface` (Rust scans the whole flow file). What a flow takes
+// follows the rule of a data output's fields.
+function validateSubflowSecrets(flowEntries, secretPatterns, errors) {
+  for (const { fileName, data } of flowEntries) {
+    for (const [idx, node] of (Array.isArray(data.subflow_nodes) ? data.subflow_nodes : []).entries()) {
+      const hit = findSecretShape(JSON.stringify(node), secretPatterns);
+      if (hit !== null) errors.push(`${fileName}: subflow_nodes[${String(idx)}] holds a secret-shaped value (${hit})`);
+    }
+    if (data.interface === undefined) continue;
+    const hit = findSecretShape(JSON.stringify(data.interface), secretPatterns);
+    if (hit !== null) errors.push(`${fileName}: interface holds a secret-shaped value (${hit})`);
+    const takes = Array.isArray(data.interface?.takes) ? data.interface.takes : [];
+    if (takes.length === 0) continue;
+    for (const why of Object.values(validateDataFields(takes))) errors.push(`${fileName}: interface.takes: ${why}`);
+  }
+}
+
 // environment.json holds variable names and name patterns only, never a value. Each pattern
 // follows flow_engine::env_filter::validate_env_patterns: the characters of a variable name
 // plus `*`, at most 128, not `*` alone, no repeat (case ignored). Required lists: true.
@@ -1306,6 +1325,7 @@ const agentContracts = new Map(agentEntries.map(({ data }) => [data?.agent_id, d
 const knownFlowById = validateFlows(flowEntries, knownAgentIds, agentContracts, errors);
 validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
 validateSecretPatterns(secretPatternsEntry, errors);
+validateSubflowSecrets(flowEntries, secretPatternsEntry?.data, errors);
 validateCleanCodePatterns(cleanCodePatternsEntry, secretPatternsEntry?.data, errors);
 validateDisclaimer(disclaimerEntry, errors);
 validateAssetTemplates(assetTemplateEntries, secretPatternsEntry?.data, errors);
