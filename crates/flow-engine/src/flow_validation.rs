@@ -405,7 +405,9 @@ impl<'a> V<'a> {
         {
             return k;
         }
-        if let NodeKind::Code { output_kind, .. } = &node.kind {
+        if let NodeKind::Code { output_kind, .. } | NodeKind::SubFlow { output_kind, .. } =
+            &node.kind
+        {
             return *output_kind;
         }
         let NodeKind::Agent {
@@ -491,6 +493,14 @@ impl<'a> V<'a> {
     }
 
     fn check_branches(&mut self) {
+        let loops: Vec<_> = (self.graph.nodes.iter())
+            .filter(|n| matches!(n.kind, NodeKind::LoopController { .. }))
+            .map(|n| loop_members(n, self.graph))
+            .collect();
+        // A condition inside a loop needs no default: what it holds back ends the round.
+        let in_loop = |e: &FlowEdge| {
+            (loops.iter()).any(|m| m.contains(&e.source_node) && m.contains(&e.target_node))
+        };
         for e in &self.graph.edges {
             let src = self.nodes.get(&e.source_node).copied();
             let dt = src
@@ -532,7 +542,9 @@ impl<'a> V<'a> {
                 .iter()
                 .filter_map(|e| non_empty_str(e.when.as_deref()))
                 .collect();
-            if !conds.is_empty()
+            let leaves =
+                (fwd.iter()).any(|e| non_empty_str(e.when.as_deref()).is_some() && !in_loop(e));
+            if leaves
                 && !fwd.iter().any(|e| e.is_default == Some(true))
                 && !is_exhaustive_verdict(&conds)
             {
@@ -859,7 +871,10 @@ fn has_verdict_expr(raw: &str) -> bool {
 fn in_turn_active(n: &FlowNode, tid: &StepId, dis: bool) -> bool {
     matches!(
         n.kind,
-        NodeKind::Agent { .. } | NodeKind::Code { .. } | NodeKind::Harness { .. }
+        NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::SubFlow { .. }
     ) && !dis
         && (turn_of(n) == Some(tid) || turn_tasks(n).iter().any(|t| &t.turn_id == tid))
 }
@@ -1354,6 +1369,69 @@ mod tests {
             "{:?}",
             res2.errors
         );
+    }
+
+    /// Twin: `validation.test.ts`, "counts a flow step toward its step's output ...".
+    #[test]
+    fn a_flow_step_counts_for_its_step_and_a_condition_inside_its_loop_needs_no_default() {
+        let env = TestEnv::new();
+        let found = |g: &FlowGraph, code: &str| -> Vec<Option<NodeId>> {
+            let res = validate_flow_diagnostics(g, &env.ctx());
+            (res.errors.into_iter())
+                .filter(|e| e.code == code)
+                .map(|e| e.node_id)
+                .collect()
+        };
+        let flow_step = |output_kind| NodeKind::SubFlow {
+            flow_id: FlowId::from("flw_child"),
+            pinned_version: None,
+            output_kind,
+            input_template: None,
+            given_bindings: None,
+            folder_access: None,
+            yolo: None,
+            limits: None,
+            skip_spec_if_card_is_spec: None,
+        };
+        let mismatches = |step_kind: Option<OutputKind>| {
+            let mut g = base_valid_graph();
+            if let Some(ui) = g.ui_meta.as_mut() {
+                ui.turns[0].output_kind = Some(OutputKind::Asset);
+            }
+            g.nodes
+                .extend(step_kind.map(|k| mk_node("art", flow_step(k), Some("t1"))));
+            found(&g, "turn_incompatible_output").len()
+        };
+        let kinds = [None, Some(OutputKind::Code), Some(OutputKind::Asset)];
+        assert_eq!(kinds.map(mismatches), [1, 1, 0]);
+
+        let mut g = base_valid_graph();
+        for e in g.edges.iter_mut().filter(|e| e.id == "e_dev_qa") {
+            e.when = Some("output.open == true".to_owned());
+        }
+        let inside = found(&g, "non_exhaustive_conditional_branches");
+        g.nodes.push(mk_agent_node(
+            "post",
+            Some("agt_dev"),
+            Some("t3"),
+            Some(OutputKind::Code),
+        ));
+        if let Some(ui) = g.ui_meta.as_mut() {
+            ui.turns
+                .push(mk_turn("t3", 3, Some("final"), Some(OutputKind::Code)));
+        }
+        let mut out = mk_edge(
+            "e_out",
+            "dev",
+            ports::HARNESS_OUT_RESULT,
+            "post",
+            ports::HARNESS_IN_FEEDBACK,
+            EdgeKind::Forward,
+        );
+        out.when = Some("output.open == false".to_owned());
+        g.edges.push(out);
+        let leaving = found(&g, "non_exhaustive_conditional_branches");
+        assert_eq!((inside, leaving), (vec![], vec![Some(NodeId::from("dev"))]));
     }
 
     #[test]

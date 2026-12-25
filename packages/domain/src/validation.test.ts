@@ -923,3 +923,25 @@ describe('flow steps (twin of subflow_validation, the shared cases)', () => {
     expect([fannedFrom('Cards'), fannedFrom('Text')]).toEqual([[], ['plan']]);
   });
 });
+
+describe('validateFlowDiagnostics flow steps and loop conditions (twin of flow_validation)', () => {
+  it("counts a flow step toward its step's output and lets a condition inside its loop go without a default", () => {
+    const agents = [makeAgentProfile('agt_text', 'Writer', 'ClaudeCode', { kind: 'text', expected_files: [] })];
+    const start = makeNode('start', 'Start', { Start: {} });
+    const found = (graph: FlowGraph, code: string): Array<string | null> => validateFlowDiagnostics(graph, { agents }).errors.filter((d) => d.code === code).map((d) => d.node_id ?? null);
+    const mismatches = (kind: OutputKind | null): number => {
+      const art: FlowNode[] = kind !== null ? [{ ...makeNode('art', 'Art', { SubFlow: { flow_id: 'flw_child', output_kind: kind } }), ui_meta: { turn_id: 't1' } }] : [];
+      const turns = [makeTurn('t1', 1, { output_name: 'art', output_kind: 'Asset' })];
+      return found({ id: 'f', name: 'F', description: '', nodes: [start, makeAgentNode('writer', 'agt_text', 't1'), ...art], edges: [], ui_meta: { is_template: false, turns } }, 'turn_incompatible_output').length;
+    };
+    const kinds: Array<OutputKind | null> = [null, 'Code', 'Asset'];
+    expect(kinds.map(mismatches)).toEqual([1, 1, 0]);
+
+    const loop: FlowNode = { ...makeLoopControllerNode('loop1'), ui_meta: { turn_id: 't2', loop_member_ids: ['dev', 'qa'] } };
+    const members = ['dev', 'qa'].map((id) => makeAgentNode(id, 'agt_text', 't2'));
+    const edge = (id: string, to: string, when: string): FlowEdge => ({ id, source_node: 'dev', source_port: CANONICAL_PORTS.HARNESS_OUT_RESULT, target_node: to, target_port: CANONICAL_PORTS.HARNESS_IN_PROMPT, kind: 'Forward', when });
+    const branches = (edges: FlowEdge[]): Array<string | null> => found({ id: 'f', name: 'F', description: '', nodes: [start, loop, ...members, makeAgentNode('post', 'agt_text', 't3')], edges, ui_meta: { is_template: false, turns: [makeTurn('t2', 2), makeTurn('t3', 3)] } }, 'non_exhaustive_conditional_branches');
+    const inside = edge('e_dev_qa', 'qa', 'output.open == true');
+    expect([branches([inside]), branches([inside, edge('e_out', 'post', 'output.open == false')])]).toEqual([[], ['dev']]);
+  });
+});
