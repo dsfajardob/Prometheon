@@ -5,17 +5,14 @@ import type {
   HandoverRecord,
   Session,
   SessionId,
-  SessionStatus,
   SessionTreeRow,
-  SessionTurn,
   TurnId,
 } from '@prometheon/contracts';
 import { CHILD_SESSION_EVENT_TYPES, createHandoversApiClient, useSessionStore } from '@prometheon/domain';
 import type { HandoversApiClient } from '@prometheon/domain';
 import { loadHandoverDrawer } from '@prometheon/inspectors';
-import { Button, SectionHeading, toast } from '@prometheon/ui';
+import { toast } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
-import { formatSessionStatusDotClass } from './sessionFormatters';
 
 // What the flow steps of a session (its child sessions) handed back: read from the daemon
 // (`GET /api/sessions/{id}/handovers`, and `/tree` for status and cards), again whenever the
@@ -133,11 +130,6 @@ export function cardsInside(rows: readonly SessionTreeRow[], childId: SessionId)
   return rows.reduce((sum, r) => (below(r.session_id) ? sum + r.cards_count : sum), 0);
 }
 
-function statusWords(status: SessionStatus): string {
-  const words = status.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
 /** The handover drawer of one child, loaded when first opened; "Write it as text" asks the daemon for prose. */
 export function HandoverDrawerHost(props: {
   readonly session: Session;
@@ -173,57 +165,5 @@ export function HandoverDrawerHost(props: {
         />
       </Suspense>
     </div>
-  );
-}
-
-/** The child sessions of a session's flow steps (of one turn's step when `turn` is given): status, note and cards inside. */
-export function ChildHandoversSection(props: { readonly session: Session; readonly turn?: SessionTurn | undefined }): ReactElement | null {
-  const { session, turn } = props;
-  const handovers = useSessionHandovers(session, true);
-  const [openId, setOpenId] = useState<SessionId | null>(null);
-  const steps = (session.launch_snapshot?.flow.subflow_nodes ?? []).filter((s) => turn === undefined || (turn.step_id != null && s.turn_id === turn.step_id));
-  const children = handovers.rows.filter((r) => r.parent_session_id === session.id && steps.some((s) => s.node_id === r.parent_node_id));
-  if (children.length === 0 && handovers.error === null) return null;
-  return (
-    <section data-testid="child-handovers" className="space-y-1">
-      <SectionHeading title="Flow steps" count={children.length} />
-      {handovers.error !== null ? <p role="alert" className="text-xs text-status-error">{handovers.error}</p> : null}
-      <ul>
-        {children.map((row) => {
-          const handover = handovers.byChild.get(row.session_id);
-          const note = handover === undefined ? '' : (handover.note_text ?? '').trim() || handover.deterministic_note;
-          const inside = cardsInside(handovers.rows, row.session_id);
-          return (
-            <li key={row.session_id} data-testid={`child-handover-${row.session_id}`} className="space-y-1 border-t border-border py-2.5 text-xs first:border-t-0">
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${formatSessionStatusDotClass(row.status)}`} />
-                  <span className="truncate font-medium text-foreground" title={row.title}>
-                    {steps.find((s) => s.node_id === row.parent_node_id)?.label ?? row.title}
-                  </span>
-                  <span data-testid={`child-handover-status-${row.session_id}`} className="shrink-0 text-muted-foreground">{statusWords(row.status)}</span>
-                </div>
-                <div className="flex shrink-0 items-center gap-3 text-[11px] text-muted-foreground">
-                  <span data-testid={`child-handover-cards-${row.session_id}`} className="tabular-nums">
-                    {`${String(inside)} ${inside === 1 ? 'card' : 'cards'} inside`}
-                  </span>
-                  {handover !== undefined ? (
-                    <Button variant="ghost" size="xs" testId={`child-handover-open-${row.session_id}`} onClick={() => { setOpenId(row.session_id); }}>
-                      Handover
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-              {note.length > 0 ? (
-                <p data-testid={`child-handover-note-${row.session_id}`} className="line-clamp-3 whitespace-pre-wrap break-words pl-4 text-muted-foreground">{note}</p>
-              ) : null}
-            </li>
-          );
-        })}
-      </ul>
-      {openId !== null ? (
-        <HandoverDrawerHost session={session} handovers={handovers} childId={openId} onClose={() => { setOpenId(null); }} />
-      ) : null}
-    </section>
   );
 }

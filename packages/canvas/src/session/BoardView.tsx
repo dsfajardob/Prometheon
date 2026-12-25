@@ -64,6 +64,7 @@ import { CardDetailContext } from './CardDetailDrawer';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { motionDuration } from '../settings/applySettings';
 import { AnswerContext } from './AnswerGatePanel';
+import { AllBoardsView, BoardScopeToggle, CardChildHistory, useNestedBoards } from './ChildFlowsPanel';
 
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
 const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Stopped', 'StoppedAtLimit', 'Cancelled', 'Failed']);
@@ -501,6 +502,9 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const unchosenPrereqs = picked.flatMap((c) => c.depends_on_codes.filter(unchosen).map((code) => `Card ${c.code} waits for the card ${code}, which is not done: choose ${code} too`));
   const workedNow = session.active_nodes == null ? null : new Set(session.active_nodes.flatMap((n) => n.card_ids));
   const running = useRunningInvocations(session.id);
+  // The boards of the sessions inside, and the card the Board and the graph's card strips share.
+  const nested = useNestedBoards(session, agents);
+  const focusedCode = useSessionStore((state) => state.boardCardFocus[session.id] ?? null);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
     return (): void => { useSessionStore.getState().clearGateNotice(); };
@@ -597,11 +601,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
     else toast.warning('Only the Backlog takes a card', { description: 'The run moves cards on by their work. Drop a card on the Backlog to return it.' });
   };
 
+  if (nested.scope === 'all') return <AllBoardsView nested={nested} />;
   return (
     <div
       data-testid="session-view-board"
       className="space-y-4 px-4 pt-2 pb-6 text-foreground"
     >
+      <BoardScopeToggle nested={nested} />
       {/* Filter bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -825,17 +831,19 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       ref={(el) => { slideIn(el, move, card.column); }}
                       data-testid={`board-card-${card.code}`}
                       data-hover={hoverOf(card.code)}
+                      data-focused={focusedCode === card.code ? 'true' : undefined}
                       draggable={card.column !== 'Backlog' && !isIntegration}
                       onDragStart={(e) => { startDrag(e, card); }}
                       onDragEnd={() => { setDragging(null); }}
                       onMouseEnter={() => { setHovered(card.code); }}
                       onMouseLeave={() => { setHovered(null); }}
                       onClick={(e) => {
+                        useSessionStore.getState().focusBoardCard(session.id, card.code);
                         // A click on one of the card's own controls stays with that control.
                         const control = e.target instanceof Element ? e.target.closest('button,input,a,summary,textarea,select,label,details') : null;
                         if (control === null || control === e.currentTarget) openDetail?.(card.id);
                       }}
-                      className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}`}
+                      className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}${focusedCode === card.code ? ' ring-2 ring-primary/50' : ''}`}
                     >
                       <div className="flex items-center justify-between">
                         <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
@@ -872,6 +880,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           <p data-testid={`board-card-ac-${card.code}`} className="mt-1 whitespace-pre-line">{card.acceptance_criteria}</p>
                         </details>
                       ) : null}
+                      <CardChildHistory code={card.code} runs={nested.runsByCard.get(card.code)} open={focusedCode === card.code} />
 
                       {showMove ? (
                         <div data-testid={`board-card-move-${card.code}`} className="mt-2 rounded-md bg-muted/50 px-2 py-1.5 text-[11px] leading-snug">

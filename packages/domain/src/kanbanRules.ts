@@ -3,6 +3,7 @@ import type {
   AgentProfile,
   CardId,
   CardSize,
+  FlowConfigFile,
   FlowGraph,
   NodeId,
   Session,
@@ -152,6 +153,13 @@ export function isFlowCardProducing(
   return false;
 }
 
+/** Whether a flow file makes cards: one of its steps, agent nodes or their step tasks returns Cards, or its agent does. */
+export function flowConfigMakesCards(flow: FlowConfigFile, agents?: readonly AgentProfile[]): boolean {
+  const cardAgents = new Set((agents ?? []).filter((a) => a.output_contract.kind === 'cards').map((a) => a.id));
+  return flow.turns.some((t) => t.output_kind === 'Cards') || flow.agents.some((a) =>
+    a.output_kind === 'Cards' || a.turn_tasks?.some((t) => t.output_kind === 'Cards') === true || (a.agent_id != null && cardAgents.has(a.agent_id)));
+}
+
 export function isKanbanBoardAvailable(params: {
   readonly session: Session;
   readonly agents?: readonly AgentProfile[] | undefined;
@@ -161,6 +169,8 @@ export function isKanbanBoardAvailable(params: {
   if (session.cards.length > 0) {
     return true;
   }
+  // A flow the session's tree runs makes cards: the Board shows their boards.
+  if (session.launch_snapshot?.tree_flows?.some((f) => flowConfigMakesCards(f.flow, agents)) === true) return true;
 
   const agentById = new Map<string, AgentProfile>();
   const agentByNameLower = new Map<string, AgentProfile>();
