@@ -23,20 +23,21 @@ use std::{
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, Query, State, rejection::QueryRejection},
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, put},
 };
 use flow_contracts::{
     CardDiffResponse, CardFolderCommits, CardId, ContractError, DiffFileStat, DiffLinesResponse,
-    DiffSummary, FieldValidationError, LinkedFolder, ReviewComment, ReviewCommentSide, Session,
-    SessionCard, SessionId, UpdateViewedFilesRequest, card_branch_name, is_safe_relative_path,
-    session_branch_name,
+    DiffSummary, FieldValidationError, LinkedFolder, ReviewComment, ReviewCommentAnchorStatus,
+    ReviewCommentSide, Session, SessionCard, SessionId, UpdateViewedFilesRequest, card_branch_name,
+    is_safe_relative_path, session_branch_name,
 };
+use flow_engine::{asset_probe::probe_file_type, passive_mime};
 use flow_git_cas::{
     CardDiffFiles, DiffFrom, MAX_WINDOW_LINES, card_diff,
     diff::{MISSING_AT_COMMIT_SUFFIX, card_diff_of_file, one_file},
-    file_lines, file_raw,
+    file_lines, file_raw, git_raw_below,
 };
 use serde::Deserialize;
 
@@ -198,8 +199,43 @@ pub(crate) async fn default_comment_folder_id(
         .ok_or_else(|| Spec002ApiError::not_found("This session has no folder."))
 }
 
+/// Checks whether `path` is a blob at `commit` via Git tree metadata only (never reads file
+/// bytes or decodes UTF-8 lines).
+async fn blob_exists_at_commit(repo: &Path, commit: &str, path: &str) -> bool {
+    if safe_path(path).is_err()
+        || !(matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return false;
+    }
+    let args = [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "protocol.allow=never",
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        commit,
+        "--",
+        path,
+    ];
+    let Ok(out) = git_raw_below(repo, args, None).await else {
+        return false;
+    };
+    if out.code != Some(0) {
+        return false;
+    }
+    let record = out.stdout.split('\0').next().unwrap_or_default();
+    let Some((meta, entry_path)) = record.split_once('\t') else {
+        return false;
+    };
+    entry_path == path && meta.split_whitespace().nth(1) == Some("blob")
+}
+
 /// Re-anchors a card's inline review comments against the head of the card's branch (or its
 /// recorded merged head) in each comment's folder, reading only Git objects and writing nothing.
+/// Media-anchored comments skip UTF-8 line loading and check only whether their path still exists
+/// as a blob at the branch head (marking deleted paths [`ReviewCommentAnchorStatus::LineChanged`]).
 pub(crate) async fn reanchor_card_comments(
     store: &WorkspaceStore,
     session: &Session,
@@ -210,18 +246,29 @@ pub(crate) async fn reanchor_card_comments(
         return Ok(comments.to_vec());
     }
     let folders = session_folders(store, session).await?;
-    let mut paths_by_folder: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut text_paths_by_folder: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut media_paths_by_folder: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut folder_ids: BTreeSet<&str> = BTreeSet::new();
     for comment in comments {
         if comment.side == ReviewCommentSide::New {
-            paths_by_folder
-                .entry(comment.folder_id.as_str())
-                .or_default()
-                .insert(comment.path.as_str());
+            folder_ids.insert(comment.folder_id.as_str());
+            if comment.media_anchor.is_some() {
+                media_paths_by_folder
+                    .entry(comment.folder_id.as_str())
+                    .or_default()
+                    .insert(comment.path.as_str());
+            } else {
+                text_paths_by_folder
+                    .entry(comment.folder_id.as_str())
+                    .or_default()
+                    .insert(comment.path.as_str());
+            }
         }
     }
     let card_branch = card_branch_name(&session.id, &card.code);
     let mut files_by_folder: BTreeMap<&str, BTreeMap<String, Vec<String>>> = BTreeMap::new();
-    for (folder_id, paths) in paths_by_folder {
+    let mut media_present_by_folder: BTreeMap<&str, BTreeMap<String, bool>> = BTreeMap::new();
+    for folder_id in folder_ids {
         let Some(folder) = folders.iter().find(|f| f.id == folder_id) else {
             continue;
         };
@@ -244,24 +291,45 @@ pub(crate) async fn reanchor_card_comments(
         let Some(head) = head else {
             continue;
         };
-        let mut files = BTreeMap::new();
-        for path in paths {
-            if safe_path(path).is_err() {
-                continue;
+        if let Some(paths) = text_paths_by_folder.get(folder_id) {
+            let mut files = BTreeMap::new();
+            for path in paths {
+                if safe_path(path).is_err() {
+                    continue;
+                }
+                if let Ok(bytes) = file_raw(&folder.path, &head, path).await {
+                    let lines = String::from_utf8_lossy(&bytes)
+                        .split_terminator('\n')
+                        .map(str::to_owned)
+                        .collect();
+                    files.insert((*path).to_owned(), lines);
+                }
             }
-            if let Ok(bytes) = file_raw(&folder.path, &head, path).await {
-                let lines = String::from_utf8_lossy(&bytes)
-                    .split_terminator('\n')
-                    .map(str::to_owned)
-                    .collect();
-                files.insert(path.to_owned(), lines);
-            }
+            files_by_folder.insert(folder_id, files);
         }
-        files_by_folder.insert(folder_id, files);
+        if let Some(paths) = media_paths_by_folder.get(folder_id) {
+            let mut present = BTreeMap::new();
+            for path in paths {
+                let exists = blob_exists_at_commit(&folder.path, &head, path).await;
+                present.insert((*path).to_owned(), exists);
+            }
+            media_present_by_folder.insert(folder_id, present);
+        }
     }
     let empty = BTreeMap::new();
     let mut reanchored = Vec::with_capacity(comments.len());
     for comment in comments {
+        if comment.media_anchor.is_some() {
+            let mut out = comment.clone();
+            if comment.side == ReviewCommentSide::New
+                && let Some(present) = media_present_by_folder.get(comment.folder_id.as_str())
+                && present.get(&comment.path).copied() != Some(true)
+            {
+                out.anchor_status = ReviewCommentAnchorStatus::LineChanged;
+            }
+            reanchored.push(out);
+            continue;
+        }
         let files = files_by_folder
             .get(comment.folder_id.as_str())
             .unwrap_or(&empty);
@@ -572,6 +640,25 @@ async fn get_lines(
     Ok(Json(lines.map_err(git_err)?))
 }
 
+fn raw_download_name(path: &str) -> String {
+    let base = Path::new(path)
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("file");
+    let safe: String = base
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_' => c,
+            _ => '_',
+        })
+        .collect();
+    if safe.trim_matches('.').is_empty() {
+        "file".to_owned()
+    } else {
+        safe
+    }
+}
+
 async fn get_raw(
     State(state): State<AppState>,
     AxumPath(ids): AxumPath<(String, String)>,
@@ -582,25 +669,25 @@ async fn get_raw(
     let bytes = file_raw(&repo, &query.commit, &query.path)
         .await
         .map_err(git_err)?;
-    let extension = std::path::Path::new(&query.path)
-        .extension()
-        .and_then(OsStr::to_str);
-    let content_type = match extension.map(str::to_ascii_lowercase).as_deref() {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("ico") => "image/x-icon",
-        Some("bmp") => "image/bmp",
-        Some("avif") => "image/avif",
-        Some(_) | None => "application/octet-stream",
-    };
-    let headers = [
-        (header::CONTENT_TYPE, content_type),
-        (header::CONTENT_SECURITY_POLICY, "sandbox"),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-    ];
-    Ok((headers, bytes).into_response())
+    let content_type = probe_file_type(&bytes).map_or("application/octet-stream", |p| p.mime);
+    let mut response = bytes.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if passive_mime(content_type).is_none() {
+        let name = raw_download_name(&query.path);
+        let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{name}\""))
+            .unwrap_or(HeaderValue::from_static("attachment"));
+        headers.insert(header::CONTENT_DISPOSITION, disposition);
+    }
+    Ok(response)
 }
 
 /// Sets and clears viewed marks in one transaction; each file must be a file of a current diff
