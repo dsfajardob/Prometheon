@@ -2334,6 +2334,10 @@ pub struct InvocationResult {
     /// Why the guard stopped it, when `error_class` is `Stuck`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<StuckDetails>,
+    /// What the CLI's stream reported of its usage, "not reported" kept (FTR-USAGE). `usage`
+    /// holds the sums; a count no report held is `None` here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<crate::ReportedUsage>,
 }
 
 /// What made the guard step in: the same tool calls repeated without progress, or silence.

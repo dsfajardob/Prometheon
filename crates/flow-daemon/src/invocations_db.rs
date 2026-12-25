@@ -325,6 +325,8 @@ impl WorkspaceDb {
             .execute(&mut *tx)
             .await?;
         }
+        // Its usage record, in the same transaction (FTR-USAGE).
+        crate::usage_db::insert_record(&mut tx, plan, result).await?;
         tx.commit().await?;
         Ok(())
     }

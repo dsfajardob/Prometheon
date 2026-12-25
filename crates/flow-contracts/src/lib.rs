@@ -265,7 +265,10 @@ pub use triggers::{
     TriggerConfig, TriggerDraft, TriggerDryRun, TriggerId, TriggerKind, TriggerOverlapPolicy,
     TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, Weekday,
 };
-pub use usage::{ReportedTokens, UsageGroupBy, UsageRecord, UsageTotals};
+pub use usage::{
+    ColumnDuration, ConsultCell, GateWaitTime, ReportedTokens, ReportedUsage, SessionUsageReport,
+    UsageGroupBy, UsageRecord, UsageResponse, UsageTotals,
+};
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,
     RecentlyDeletedItem, UpdateFlowRequest, VersionDiffEntry, VersionDiffResponse, VersionOrigin,
