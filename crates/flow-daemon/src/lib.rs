@@ -38,6 +38,7 @@ pub mod code_executor;
 pub mod code_routes;
 pub mod concurrency_pool;
 pub mod consultations;
+pub mod context_files;
 pub mod conversations_db;
 pub mod conversations_routes;
 pub mod coordinator_runner;

@@ -136,6 +136,11 @@ impl_prefixed_id!(AgentId, "agt");
 pub struct SpecId(pub String); // "spc_01J..."
 impl_prefixed_id!(SpecId, "spc");
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct ContextFileId(pub String); // "ctx_01J..."
+impl_prefixed_id!(ContextFileId, "ctx");
+
 // ─── 1. PROJECTS, FOLDERS & SPECS ───────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -293,6 +298,18 @@ pub struct ProjectSettings {
     /// What this project changes of the user's preferences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferences: Option<crate::preferences::ProjectPreferenceOverrides>,
+    /// Offer the project's specifications that are not archived through `open_context` (on when
+    /// missing; FTR-FILES).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_specs_as_context: Option<bool>,
+}
+
+impl ProjectSettings {
+    /// Whether specifications that are not archived are offered as context (on when missing).
+    #[must_use]
+    pub fn includes_specs_as_context(&self) -> bool {
+        self.include_specs_as_context.unwrap_or(true)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -330,6 +347,85 @@ pub enum ProjectSpecStatus {
     InProgress,
     Done,
     Archived,
+}
+
+// ─── Context files (EPC-010 FTR-FILES) ─────────────────────────────────────────
+
+/// What a context file holds; it decides how its text is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextFileType {
+    Markdown,
+    Text,
+    Pdf,
+    Code,
+    Csv,
+    Json,
+}
+
+/// Where a context file came from: the person's upload, or a file a session kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ContextFileSource {
+    Upload,
+    Session { session_id: SessionId },
+}
+
+/// A file attached to a project as context for its agents. A pinned file's text opens every
+/// worker's main prompt; any file can be opened with `open_context`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ContextFileRecord {
+    pub id: ContextFileId,
+    pub project_id: ProjectId,
+    /// One safe path segment, unique in the project.
+    pub filename: String,
+    pub file_type: ContextFileType,
+    pub source: ContextFileSource,
+    #[specta(type = specta_typescript::Number)]
+    pub size_bytes: u64,
+    /// The length of the text read from the file, in UTF-8 bytes; what a pin counts.
+    #[specta(type = specta_typescript::Number)]
+    pub text_bytes: u64,
+    pub pinned: bool,
+    /// Why no text could be read from the file; its text is then empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction_error: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at_utc_ms: i64,
+}
+
+/// `GET /api/projects/{id}/context-files`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ContextFileListResponse {
+    pub files: Vec<ContextFileRecord>,
+    /// The text bytes of the pinned files, against `pinned_text_cap_bytes`.
+    #[specta(type = specta_typescript::Number)]
+    pub pinned_text_bytes: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub pinned_text_cap_bytes: u64,
+    pub include_specs_as_context: bool,
+}
+
+/// `PATCH /api/context-files/{id}`: only the fields that are set change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateContextFileRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+}
+
+/// The `open_context` tool, as the agent calls it: with no name it lists the project's context
+/// files and the specifications offered as context; with a name it answers that file's text or
+/// that specification (by its title or id).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct OpenContextToolArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -786,6 +882,10 @@ pub struct AgentConfigFile {
     /// Whether the agent may write notes to the project brain. Defaults to false when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brain_write: Option<bool>,
+    /// Lets the agent use the project's knowledge: pinned context files open its main prompt
+    /// (on when missing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -866,6 +966,10 @@ pub struct AgentUiMetadata {
     pub icon_glyph: Option<String>,
     pub icon_color: Option<String>,
     pub brain_write: bool,
+    /// The agent file's `knowledge_enabled`: `false` keeps the project's pinned context files out
+    /// of this agent's prompts. On when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_enabled: Option<bool>,
     pub stop_on_repeat: bool,
     pub fallback_models: Vec<String>,
     pub fallback_when_judging: bool,
@@ -1799,6 +1903,7 @@ mod tests {
 
         let settings = ProjectSettings {
             documents_folder_id: None,
+            include_specs_as_context: None,
             documents_of_record: None,
             rag_strategy: Some("bm25".to_owned()),
             git_name: Some("Prometheon Bot".to_owned()),

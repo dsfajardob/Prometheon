@@ -177,9 +177,11 @@ pub async fn rebuild(pool: &SqlitePool) -> Result<(), DaemonError> {
     let window = "rowid > ?1 AND rowid <= ?2";
     let sessions = format!("(SELECT * FROM sessions WHERE json_valid(session_json) AND {window})");
     let messages = format!("(SELECT * FROM chat_messages WHERE {window})");
+    // Windowed by the specification, not its versions: its current version may sit before a
+    // later one (a revert), and the window that clears a document is the one that fills it.
     let specs = "(SELECT v.* FROM project_spec_versions AS v JOIN project_specs AS p \
                  ON p.id = v.spec_id AND p.current_version = v.version \
-                 WHERE v.rowid > ?1 AND v.rowid <= ?2)";
+                 WHERE p.rowid > ?1 AND p.rowid <= ?2)";
     let sources = [
         (
             "sessions",
@@ -198,10 +200,10 @@ pub async fn rebuild(pool: &SqlitePool) -> Result<(), DaemonError> {
             message_rows(&messages),
         ),
         (
-            "project_spec_versions",
+            "project_specs",
             format!(
                 "DELETE FROM search_docs WHERE kind = 'document' \
-                 AND entity_id IN (SELECT spec_id FROM project_spec_versions WHERE {window})"
+                 AND entity_id IN (SELECT id FROM project_specs WHERE {window})"
             ),
             spec_rows(specs),
         ),
