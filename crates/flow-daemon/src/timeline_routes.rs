@@ -125,7 +125,7 @@ async fn get_turn_line(
     )))
 }
 
-async fn get_session_timeline(
+pub(crate) async fn get_session_timeline(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<Json<SessionTimelineResponse>> {
@@ -146,7 +146,7 @@ async fn get_session_timeline(
     Ok(Json(project_session_timeline(&sources)))
 }
 
-async fn get_session_replay(
+pub(crate) async fn get_session_replay(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<Json<SessionReplayResponse>> {

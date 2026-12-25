@@ -8596,6 +8596,26 @@ export type SettingsStorageInfo = {
 	known_workspace_count: number,
 };
 
+/**  A part of the shareable report that the person may leave out. */
+export type ShareableReportPart = "summary" | "documents" | "diffs" | "timeline" | "replay" | "screenshots";
+
+/**  `POST /api/sessions/{id}/shareable-report/preview`: the parts the report can hold. */
+export type ShareableReportPreview = {
+	sections: ShareableReportSection[],
+};
+
+/**  `POST /api/sessions/{id}/shareable-report`: the parts to leave out. */
+export type ShareableReportRequest = {
+	exclude?: ShareableReportPart[],
+};
+
+/**  One part of the shareable report with how much it holds. */
+export type ShareableReportSection = {
+	part: ShareableReportPart,
+	items: number,
+	bytes: number,
+};
+
 /**  What one piece of work of a size takes before the workspace has history of its own. */
 export type SizeEstimateDefault = {
 	/**  Active work, in seconds. */

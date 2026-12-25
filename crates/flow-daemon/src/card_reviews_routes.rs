@@ -47,7 +47,7 @@ enum Found {
 
 /// `GET /api/sessions/{id}/cards/{card_id}/reviews`: the card's review history, oldest first.
 /// 404 for an unknown session, then for a card the session does not have.
-async fn card_reviews(
+pub(crate) async fn card_reviews(
     State(state): State<AppState>,
     AxumPath((id, card_id)): AxumPath<(String, String)>,
 ) -> Result<Json<Vec<CardReviewEntry>>, Spec002ApiError> {
@@ -186,7 +186,7 @@ pub(crate) fn read_step_advice(
 /// `GET /api/sessions/{id}/cards/{card_id}/advice`: each review adviser's latest verdict for
 /// the card across its card-gating steps, computed from the card's unit runs when read.
 /// 404 for an unknown session, then for a card the session does not have.
-async fn card_advice(
+pub(crate) async fn card_advice(
     State(state): State<AppState>,
     AxumPath((id, card_id)): AxumPath<(String, String)>,
 ) -> Result<Json<Vec<CardAdvice>>, Spec002ApiError> {
