@@ -2707,6 +2707,8 @@ function parseSessionTreeRow(value: unknown, field: string): SessionTreeRow {
     ...(rec['parent_session_id'] === undefined ? {} : { parent_session_id: expectNullableString(rec['parent_session_id'], `${field}.parent_session_id`) }),
     ...(rec['parent_node_id'] === undefined ? {} : { parent_node_id: expectNullableString(rec['parent_node_id'], `${field}.parent_node_id`) }),
     ...(rec['attempt'] === undefined ? {} : { attempt: expectNullableNumber(rec['attempt'], `${field}.attempt`) }),
+    ...(rec['round'] === undefined ? {} : { round: expectNullableNumber(rec['round'], `${field}.round`) }),
+    ...(rec['card_code'] === undefined ? {} : { card_code: expectNullableString(rec['card_code'], `${field}.card_code`) }),
     depth: expectNumber(rec['depth'], `${field}.depth`),
     title: expectString(rec['title'], `${field}.title`),
     ...(rec['flow_id'] === undefined ? {} : { flow_id: expectNullableString(rec['flow_id'], `${field}.flow_id`) }),

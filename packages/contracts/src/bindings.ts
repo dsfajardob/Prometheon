@@ -9262,6 +9262,10 @@ export type SessionTreeRow = {
 	/**  The parent's flow step that started it. */
 	parent_node_id?: NodeId | null,
 	attempt?: number | null,
+	/**  The round of the parent's work that started it (the round its flow step ran in). */
+	round?: number | null,
+	/**  The card it ran for, when its flow step runs once per card. */
+	card_code?: string | null,
 	/**  0 for the top session. */
 	depth: number,
 	title: string,
