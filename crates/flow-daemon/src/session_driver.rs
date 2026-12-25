@@ -128,6 +128,7 @@ use crate::{
         apply_card_drafts, card_refused, card_routing, load_probed_project_folders, locked_code,
         owner_routes, update_session_card_once,
     },
+    subflow_driver::DELIVERED_BY_ITS_STEP,
     trial_runs::{extract_value_and_cards, step_value},
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceStore},
 };
@@ -1434,7 +1435,9 @@ impl Driver {
                 }
                 None => Vec::new(),
             };
-            let snapshot = context_snapshot(&session.brief, number, &now, &before);
+            let mut snapshot = context_snapshot(&session.brief, number, &now, &before);
+            snapshot.given =
+                (session.launch_snapshot.as_ref()).and_then(|l| l.given_values.clone());
             eval_break_rules(&self.rules, &snapshot)
         };
         let tokens = (session.turns.iter())
@@ -3316,6 +3319,28 @@ impl Driver {
     }
 
     async fn carry_out(&mut self, command: SessionCommand) -> Result<Answer, DaemonError> {
+        // A session inside is delivered by the step that runs it, never on its own.
+        let delivery = matches!(
+            command,
+            SessionCommand::Deliver { .. }
+                | SessionCommand::BringTargetIn { .. }
+                | SessionCommand::TidyBranches { .. }
+                | SessionCommand::TakeBack { .. }
+                | SessionCommand::RequeueTakenBack { .. }
+        );
+        if delivery && self.session().await?.child_of.is_some() {
+            let why = ("session_inside", DELIVERED_BY_ITS_STEP.to_owned());
+            if let SessionCommand::TakeBack { .. } = command {
+                return Ok(Answer::TakenBack(Err(why)));
+            }
+            if let SessionCommand::RequeueTakenBack { .. } = command {
+                return Ok(Answer::Requeued(Err(why)));
+            }
+            return Err(DaemonError::Conflict {
+                message: why.1,
+                current_version: 0,
+            });
+        }
         if let SessionCommand::Deliver {
             delivery_id,
             folder_id,
@@ -4833,6 +4858,14 @@ impl Driver {
             },
             appetite,
             no_appetite: BTreeSet::new(),
+            given: session.as_ref().and_then(|s| {
+                let steps = self.graph.ui_meta.as_ref().map_or(&[][..], |m| &m.turns);
+                let given = s
+                    .launch_snapshot
+                    .as_ref()
+                    .and_then(|l| l.given_values.as_ref());
+                crate::agent_executor::given_values_part(steps, &step, given)
+            }),
             node_kinds: BTreeMap::new(),
             key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
         };
@@ -5028,13 +5061,10 @@ impl Driver {
                     session: Some(context),
                 };
                 let base = branch.as_ref().map(|b| b.base.clone());
-                let started =
-                    Box::pin(
-                        self.runs
-                            .start_run_picking_up(launch, pick_up, base, external_talk),
-                    )
-                    .await
-                    .map_err(|e| DaemonError::from(e).to_string());
+                let start = self
+                    .runs
+                    .start_run_picking_up(launch, pick_up, base, external_talk);
+                let started = (Box::pin(start).await).map_err(|e| DaemonError::from(e).to_string());
                 if started.is_ok() {
                     self.branches.insert(key.clone(), branch);
                 }
@@ -8229,6 +8259,7 @@ impl Driver {
             owner_routes: Vec::new(),
             appetite: None,
             no_appetite: BTreeSet::new(),
+            given: None,
             // As a step run's: each node's prompt follows its own kind, and a check is a verdict.
             node_kinds: crate::agent_executor::node_kinds(&slice.graph)
                 .into_iter()

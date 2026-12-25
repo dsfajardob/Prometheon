@@ -1,8 +1,12 @@
 //! A flow step's child session (NESTED-04): found or started once per parent and `RunKey`, run
 //! by its own driver, awaited by its events; the step gets its output and its branch heads.
+//! "Start it again" (NESTED-04C) starts the next attempt of the same work from the same commits.
+//! The child hands over on four channels (HANDOVER-03B): the values its flow returns, the
+//! branches of its commits, its assets put beside the code and the note the app writes; the
+//! work of a child that changed a folder it may only read is refused.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::Display,
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -12,23 +16,34 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    CardExecutionState, ChildSessionLink, ContractError, ContractResult, CreateSessionRequest,
-    DeliveryPolicy, EventStore, FlowContextSnapshot, FlowValue, FolderAccessMode, GitSnapshot,
-    LinkedFolder, MAX_CHILD_DEPTH, MAX_CHILDREN_PER_SESSION, NewEvent, PortId, Session,
-    SessionEvent, SessionFolderBinding, SessionId, StoredEvent, SubFlowFolderAccess,
-    SubFlowRunOutcome, SubFlowRunRequest, SubFlowRunner, TurnStatus,
+    AssetHandle, AssetStore as _, BoardColumn, CardExecutionState, ChildHandoverStatus,
+    ChildSessionLink, ContractError, ContractResult, CreateSessionRequest, DeliveryPolicy,
+    EventPayload, EventStore, FindingSeverity, FlowContextSnapshot, FlowValue, FolderAccessMode,
+    GitEvidence, GitSnapshot, HANDOVER_ASSETS_MAX, HandoverAssetItem, HandoverBranchDelivery,
+    HandoverRecord, LinkedFolder, MAX_CHILD_DEPTH, MAX_CHILDREN_PER_SESSION, NewEvent, NodeId,
+    NodeKind, OutputEvidence, OutputKind, PortId, RunId, SUBFLOW_INPUT_MAX_CHARS, Session,
+    SessionEvent, SessionFolderBinding, SessionId, SessionStatus, StoredEvent, SubFlowFolderAccess,
+    SubFlowRunOutcome, SubFlowRunRequest, SubFlowRunner, TurnStatus, now_utc_ms, ports,
 };
 use flow_engine::{
     custom_turns::step_last_nodes,
     flow_context::context_snapshot,
+    handover::{
+        HandoverNoteInput, build_default_subflow_input, build_deterministic_handover_note,
+        check_child_handover_output, handover_open_items, render_subflow_input_template,
+        resolve_child_returns,
+    },
     session_engine::{run_graph::session_run_graph, tree},
 };
+use serde_json::{Value, json};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    agent_executor::fenced,
     db::WorkspaceDb,
     error::Spec002ApiError,
+    handovers_db::no_link_below,
     round_outputs::load_checked_round_samples,
     routes::AppState,
     session_driver::{git_text, session_folders},
@@ -38,6 +53,13 @@ use crate::{
 
 /// How long the wait for a child goes without an event before it reads the child again.
 const RECHECK: Duration = Duration::from_secs(5);
+
+/// The code of the refusal of a child that changed a folder it may only read.
+const READ_ONLY_MODIFIED: &str = "subflow_readonly_folder_modified";
+
+/// Why no delivery, bring-in, tidy-up, take-back or put-back is done on a session inside.
+pub(crate) const DELIVERED_BY_ITS_STEP: &str =
+    "A session inside is delivered by the step that runs it, not on its own.";
 
 /// Starts and finds the child sessions of flow steps (the run manager holds it weakly).
 pub struct SubFlowDriver {
@@ -77,7 +99,19 @@ impl SubFlowRunner for RunSubFlows {
         if tree::subflow_terminal_action(child.status, None).is_none() {
             wake_driver(&driver.state, &store, &child.id).await;
         }
-        let child = wait_ended(&db, &child.id, &mut events, &cancel).await?;
+        let child = wait_settled(&db, &parent_id, &child.id, &mut events, &cancel).await?;
+        let attempt = (child.child_of.as_ref()).map_or(NonZeroU32::MIN, |l| l.attempt);
+        if tree::subflow_terminal_action(child.status, None).is_none() {
+            // Paused while its parent pauses: the step leaves the line and finds it on resume.
+            return Ok(SubFlowRunOutcome {
+                child_session_id: child.id,
+                attempt,
+                status: child.status,
+                reason: None,
+                outputs: BTreeMap::new(),
+                heads: Vec::new(),
+            });
+        }
         let reason = child.stop.as_ref().map(|s| s.reason.clone());
         if !(db.child_end_logged(&parent_id, &child.id).await).map_err(said)? {
             let ended = SessionEvent::ChildSessionEnded {
@@ -89,21 +123,251 @@ impl SubFlowRunner for RunSubFlows {
             let ev = NewEvent::session(parent_id, Some(req.run_id.clone()), ended);
             db.event_store().append(ev).await?;
         }
+        let ended = tree::subflow_terminal_action(child.status, None);
+        if !matches!(ended, Some(tree::SubFlowTerminalAction::Return)) {
+            // Failed or cancelled: the step fails, nothing is handed over.
+            return Ok(SubFlowRunOutcome {
+                child_session_id: child.id,
+                attempt,
+                status: child.status,
+                reason,
+                outputs: BTreeMap::new(),
+                heads: Vec::new(),
+            });
+        }
         let folders = session_folders(&store, &child).await.map_err(said)?;
+        read_only_kept(&child, &folders).await?;
+        let (outputs, heads) = Box::pin(hand_over(&store, &req, &child, &folders)).await?;
         Ok(SubFlowRunOutcome {
             child_session_id: child.id.clone(),
-            attempt: (child.child_of.as_ref()).map_or(NonZeroU32::MIN, |l| l.attempt),
+            attempt,
             status: child.status,
             reason,
-            outputs: final_outputs(&db, &child).await?,
-            heads: branch_heads(&child, &folders).await,
+            outputs,
+            heads,
         })
     }
 }
 
-/// The child once it ended, read again on each of its events (or every [`RECHECK`]).
-async fn wait_ended(
+/// The child's handover to its step: what its flow returns, checked as the step's output, with
+/// its branches, its assets put beside the code and the app's note, stored once with the
+/// parent's `HandoverMade`; what the step returns, by port: the values and `status`, `reason`,
+/// `handover` and `session` as `result`, its text (the note where it has none, or where the
+/// step reads data or cards); and the heads of its branches.
+async fn hand_over(
+    store: &WorkspaceStore,
+    req: &SubFlowRunRequest,
+    child: &Session,
+    folders: &[LinkedFolder],
+) -> ContractResult<(BTreeMap<PortId, FlowValue>, Vec<GitSnapshot>)> {
+    let db = store.db();
+    let (Some(link), Some(snapshot)) = (child.child_of.as_ref(), child.launch_snapshot.as_ref())
+    else {
+        return Err(said(format!("'{}' is not a session inside", child.id)));
+    };
+    let reason = child.stop.as_ref().map(|s| s.reason.clone());
+    let (deliveries, heads, commits) = deliveries(child, folders).await;
+    let status = if child.status == SessionStatus::Completed {
+        ChildHandoverStatus::Completed
+    } else {
+        ChildHandoverStatus::Stopped
+    };
+    let assets = hand_assets(store, &link.top_session_id, child).await;
+    let open: Vec<String> = (child.cards.iter().filter(|c| c.column != BoardColumn::Done))
+        .map(|c| format!("Card {} '{}' is not done", c.code, c.title))
+        .collect();
+    let cards: Vec<Value> = (child.cards.iter())
+        .map(|c| json!({"code": c.code, "title": c.title, "column": c.column}))
+        .collect();
+    let card_fields = BTreeMap::from([
+        ("cards".to_owned(), json!(cards)),
+        ("delivery".to_owned(), json!(deliveries)),
+        ("assets".to_owned(), json!(assets)),
+        ("open".to_owned(), json!(open)),
+    ]);
+    let graph = session_run_graph(snapshot)?;
+    let last = round_context(db, &child.id, child.current_round.max(1)).await;
+    let last = last.unwrap_or_else(|| context_snapshot(&child.brief, NonZeroU32::MIN, &[], &[]));
+    let returns = resolve_child_returns(&graph, &last, &card_fields, &|_| false);
+    let evidence = OutputEvidence {
+        assets: assets.iter().map(|a| a.asset.clone()).collect(),
+        git: (!deliveries.is_empty()).then_some(GitEvidence {
+            commits_after_start: commits,
+            tree_clean: true,
+        }),
+        ..OutputEvidence::default()
+    };
+    let found = check_child_handover_output(req.output_kind, status, &returns, evidence);
+    let errors = (found.findings.iter()).filter(|f| f.severity == FindingSeverity::Error);
+    let errors: Vec<&str> = errors.map(|f| f.message.as_str()).collect();
+    if !errors.is_empty() {
+        let flow = &snapshot.flow.name;
+        return Err(said(format!(
+            "What the flow '{flow}' returned is not what this step takes: {}",
+            errors.join(" ")
+        )));
+    }
+    let unchecked: Vec<String> = (child
+        .turns
+        .iter()
+        .filter(|t| t.spec_unchecked == Some(true)))
+    .map(|t| t.title.clone())
+    .collect();
+    let input = HandoverNoteInput {
+        flow_name: &snapshot.flow.name,
+        status,
+        reason: reason.as_deref(),
+        asked: &child.brief,
+        values: &returns.values,
+        deliveries: &deliveries,
+        assets: &assets,
+        open: &open,
+        unchecked_steps: &unchecked,
+        loops_at_limit: &[],
+    };
+    let (note, open_items) = (
+        build_deterministic_handover_note(&input),
+        handover_open_items(&input),
+    );
+    let mut result: serde_json::Map<String, Value> = returns.values.clone().into_iter().collect();
+    result.extend([
+        ("status".to_owned(), json!(status)),
+        ("reason".to_owned(), json!(reason)),
+        ("handover".to_owned(), json!(note)),
+        ("session".to_owned(), json!(child.id)),
+    ]);
+    let record = HandoverRecord {
+        child_session_id: child.id.clone(),
+        parent_session_id: link.parent_session_id.clone(),
+        top_session_id: link.top_session_id.clone(),
+        parent_node_id: req.node_id.clone(),
+        parent_round: req.run_key.scope.round,
+        parent_iteration: req.run_key.iteration,
+        attempt: link.attempt,
+        flow_id: req.flow_id.clone(),
+        status,
+        reason,
+        values: returns.values,
+        deliveries,
+        assets,
+        deterministic_note: note.clone(),
+        open_items,
+        note_text: None,
+        note_attribution: None,
+        created_at_utc_ms: now_utc_ms(),
+    };
+    db.insert_handover_with_event(&record, Some(&req.run_id))
+        .await
+        .map_err(said)?;
+    let mut outputs = final_outputs(db, child).await?;
+    let text = PortId::from(ports::HARNESS_OUT_TEXT);
+    match req.output_kind {
+        OutputKind::Verdict => {
+            outputs.remove(&text);
+        }
+        OutputKind::Data | OutputKind::Cards => {
+            outputs.insert(text, FlowValue::Text(note));
+        }
+        OutputKind::Any | OutputKind::Text | OutputKind::Code | OutputKind::Asset => {
+            outputs.entry(text).or_insert(FlowValue::Text(note));
+        }
+    }
+    let result = FlowValue::Json(Value::Object(result));
+    outputs.insert(PortId::from(ports::HARNESS_OUT_RESULT), result);
+    Ok((outputs, heads))
+}
+
+/// Refuses the work of a child that changed a Git folder it may only read: its head is no
+/// longer the one the child started at, or it holds changes not committed.
+async fn read_only_kept(child: &Session, folders: &[LinkedFolder]) -> ContractResult<()> {
+    let starts = child.child_of.as_ref().map(|l| &l.start_commits);
+    let read_only = (folders.iter())
+        .filter(|f| f.access == FolderAccessMode::ReadOnly && f.is_git_repo == Some(true));
+    for folder in read_only {
+        let start = starts.and_then(|s| s.get(&folder.id));
+        let moved = start.is_some() && head_of(&folder.path, "HEAD").await.as_ref() != start;
+        let status = git_text(&folder.path, &["status", "--porcelain"]).await;
+        if moved || !status.is_ok_and(|s| s.trim().is_empty()) {
+            return Err(said(format!(
+                "The session inside changed '{}', which it may only read, so its work was not taken ({READ_ONLY_MODIFIED}).",
+                folder.label
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The child's assets of the store, each copied (a reflink where it can) once into its handover
+/// folder, under a plain name; none when a part of that folder's path is a link.
+async fn hand_assets(
+    store: &WorkspaceStore,
+    top: &SessionId,
+    child: &Session,
+) -> Vec<HandoverAssetItem> {
+    let paths = store.paths();
+    let Some(dir) = paths.session_handover_assets_dir(top, &child.id) else {
+        return Vec::new();
+    };
+    if let Err(err) = no_link_below(&paths.workspace_root, &dir).await {
+        tracing::warn!(session = %child.id, "handover assets not put beside the code: {err}");
+        return Vec::new();
+    }
+    let (mut items, mut names) = (Vec::<HandoverAssetItem>::new(), BTreeSet::new());
+    let stored = (child.assets.iter()).filter(|a| a.preview_url_or_path.is_none());
+    for record in stored.take(HANDOVER_ASSETS_MAX) {
+        let Some(hash) = &record.blake3_hash else {
+            continue;
+        };
+        if items.iter().any(|i| &i.asset.hash == hash) {
+            continue;
+        }
+        let dest = dir.join(plain_name(&record.filename, hash.as_str(), &mut names));
+        if let Err(err) = store.asset_store().materialize(hash, &dest).await {
+            tracing::warn!(session = %child.id, %hash, "handover asset not copied: {err}");
+            continue;
+        }
+        let path = dest.strip_prefix(&paths.workspace_root).unwrap_or(&dest);
+        items.push(HandoverAssetItem {
+            asset: AssetHandle {
+                hash: hash.clone(),
+                kind: record.kind,
+                mime: record.mime.clone(),
+                size_bytes: record.size_bytes,
+                filename: record.filename.clone(),
+                producer_node: NodeId::new(record.producer_agent.as_str()),
+            },
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+    items
+}
+
+/// The last part of `filename` with letters, digits, `.`, `-` and `_` only, never hidden; a name
+/// `taken` already gets the start of `hash` in front.
+fn plain_name(filename: &str, hash: &str, taken: &mut BTreeSet<String>) -> String {
+    let last = filename.rsplit(['/', '\\']).next().unwrap_or_default();
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+    let name: String = last
+        .chars()
+        .map(|c| if plain(c) { c } else { '_' })
+        .collect();
+    let mut name = Some(name.trim_start_matches('.'))
+        .filter(|n| !n.is_empty())
+        .unwrap_or("asset")
+        .to_owned();
+    if taken.contains(&name) {
+        name = format!("{}-{name}", hash.get(..8).unwrap_or(hash));
+    }
+    taken.insert(name.clone());
+    name
+}
+
+/// The child once it ended, or once it is paused while its parent pauses (the parent's run
+/// drains, so its step leaves the line); read again on each event of the child, on each session
+/// event of the parent (or every [`RECHECK`]).
+async fn wait_settled(
     db: &WorkspaceDb,
+    parent_id: &SessionId,
     child_id: &SessionId,
     events: &mut Receiver<StoredEvent>,
     cancel: &CancellationToken,
@@ -112,7 +376,9 @@ async fn wait_ended(
         let child = db.get_session(child_id, None).await.map_err(said)?;
         let child =
             child.ok_or_else(|| said(format!("The session inside ({child_id}) is gone.")))?;
-        if tree::subflow_terminal_action(child.status, None).is_some() {
+        if tree::subflow_terminal_action(child.status, None).is_some()
+            || (child.status == SessionStatus::Paused && parent_pauses(db, parent_id).await?)
+        {
             return Ok(child);
         }
         let sleep = tokio::time::sleep(RECHECK);
@@ -123,13 +389,25 @@ async fn wait_ended(
                 () = cancel.cancelled() => return Err(ContractError::Cancelled),
                 () = &mut sleep => break,
                 got = events.recv() => match got {
-                    Ok(ev) if ev.session_id.as_ref() != Some(child_id) => {}
-                    Ok(_) | Err(RecvError::Lagged(_)) => break,
+                    Ok(ev) if ev.session_id.as_ref() == Some(child_id) => break,
+                    Ok(ev) if ev.session_id.as_ref() == Some(parent_id)
+                        && matches!(ev.payload, EventPayload::Session(_)) => break,
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => break,
                     Err(RecvError::Closed) => return Err(ContractError::Cancelled),
                 },
             }
         }
     }
+}
+
+/// Whether the parent is pausing or paused for a reason: a pause drains its runs.
+async fn parent_pauses(db: &WorkspaceDb, parent_id: &SessionId) -> ContractResult<bool> {
+    let parent = db.get_session(parent_id, None).await.map_err(said)?;
+    Ok(parent.is_some_and(|p| {
+        matches!(p.status, SessionStatus::Pausing | SessionStatus::Paused)
+            && p.pause_reason.is_some()
+    }))
 }
 
 impl SubFlowDriver {
@@ -154,11 +432,7 @@ impl SubFlowDriver {
                 "This flow runs flows inside flows more than {MAX_CHILD_DEPTH} deep; at most {MAX_CHILD_DEPTH} levels are allowed."
             )));
         }
-        if started >= MAX_CHILDREN_PER_SESSION {
-            return Err(said(format!(
-                "This session has started {started} sessions inside; at most {MAX_CHILDREN_PER_SESSION}."
-            )));
-        }
+        children_left(started)?;
         let top_id = up.map_or_else(|| parent.id.clone(), |l| l.top_session_id.clone());
         let top = db.get_session(&top_id, None).await.map_err(said)?;
         let frozen = (top.as_ref().and_then(|t| t.launch_snapshot.as_ref()))
@@ -183,16 +457,37 @@ impl SubFlowDriver {
         let narrowed = narrowed.map_err(said)?;
         let mut start_commits = BTreeMap::new();
         for folder in &folders {
-            let given = narrowed.iter().find(|n| n.folder_id == folder.id);
-            if given.is_some_and(|n| n.access == FolderAccessMode::ReadWrite)
-                && folder.is_git_repo == Some(true)
-                && let Some(at) = start_commit(folder, &parent, root, base, req).await
+            let Some(given) = narrowed.iter().find(|n| n.folder_id == folder.id) else {
+                continue;
+            };
+            // A session's folder is as writable as the project's: a narrower one is refused.
+            if given.access == FolderAccessMode::ReadOnly
+                && folder.access == FolderAccessMode::ReadWrite
             {
+                return Err(said(format!(
+                    "A session inside cannot be kept from writing in '{}', which its parent writes in: let the flow step write there, or leave the folder out.",
+                    folder.label
+                )));
+            }
+            if folder.is_git_repo != Some(true) {
+                continue;
+            }
+            // A folder it may only read keeps its head, which its end is checked against.
+            let at = match given.access {
+                FolderAccessMode::ReadWrite => start_commit(folder, &parent, root, base, req).await,
+                FolderAccessMode::ReadOnly => head_of(&folder.path, "HEAD").await,
+            };
+            if let Some(at) = at {
                 start_commits.insert(folder.id.clone(), at);
             }
         }
+        // A step that runs once per card hands the card's work: with its switch on, the card
+        // is the child's spec.
+        let card_id = req.run_key.scope.card_id.as_ref();
+        let card = card_id.and_then(|id| parent.cards.iter().find(|c| &c.id == id));
         let mut session_path = up.map(|l| l.session_path.clone()).unwrap_or_default();
         session_path.push(parent.id.clone());
+        let given = Some(req.given.clone()).filter(|g| !g.is_empty());
         let link = ChildSessionLink {
             parent_session_id: parent.id.clone(),
             top_session_id: top_id,
@@ -202,9 +497,9 @@ impl SubFlowDriver {
             depth: NonZeroU32::new(depth).unwrap_or(NonZeroU32::MIN),
             session_path,
             start_commits,
-            card_code: None,
+            card_code: card.map(|c| c.code.clone()),
             paused_with_parent: None,
-            given_values: None,
+            given_values: given.clone(),
         };
         let bindings = (narrowed.into_iter())
             .map(|n| SessionFolderBinding {
@@ -217,32 +512,109 @@ impl SubFlowDriver {
             project_id: parent.project_id.clone(),
             flow_id: Some(req.flow_id.clone()),
             title: flow.name.clone(),
-            brief: req.brief.clone(),
+            brief: child_brief(db, &parent, req).await,
             yolo_enabled: yolo.enabled,
             yolo: yolo.config,
             delivery_policy: Some(DeliveryPolicy::Manual),
             commit_author_mode: Some(parent.commit_author_mode),
             folder_bindings: Some(bindings),
             carry_over_breakpoints: Some(false),
+            input_is_spec: (card.is_some() && req.skip_spec_if_card_is_spec == Some(true))
+                .then_some(true),
+            given_values: given,
             ..CreateSessionRequest::default()
         };
-        let limits = req.limits;
-        let launch = Some(ChildLaunch { link, flow, limits });
-        let launched = Box::pin(launch_session(self.state.clone(), ask, None, launch)).await;
-        let (_, child) = launched.map_err(|Spec002ApiError(e)| {
-            said(e.fields.into_iter().next().map_or(e.detail, |f| f.message))
-        })?;
-        let child = child.0;
-        let told = SessionEvent::ChildSessionStarted {
-            node_id: req.node_id.clone(),
-            child_session_id: child.id.clone(),
-            run_key: key.to_owned(),
-            attempt: NonZeroU32::MIN,
+        let launch = ChildLaunch {
+            link,
+            flow,
+            limits: req.limits,
         };
-        let ev = NewEvent::session(parent.id.clone(), Some(req.run_id.clone()), told);
-        db.event_store().append(ev).await?;
-        Ok(child)
+        launch_child(&self.state, db, ask, launch, Some(req.run_id.clone())).await
     }
+}
+
+/// "Start it again": the next attempt of the work of `old`, a session inside that ended, from
+/// the commits `old` started at, with its flow, brief, folders and switches; attempt `old`
+/// stays in the store. Its parent is told it started.
+pub(crate) async fn restart_child(
+    state: &AppState,
+    db: &WorkspaceDb,
+    old: &Session,
+) -> ContractResult<Session> {
+    let (Some(link), Some(snapshot)) = (old.child_of.clone(), old.launch_snapshot.as_ref()) else {
+        return Err(said(format!("'{}' is not a session inside", old.id)));
+    };
+    let found = db.find_child_session(&link.parent_session_id, &link.parent_run_key);
+    children_left(found.await.map_err(said)?.1)?;
+    let bindings = (old.folder_bindings.iter().flatten())
+        .map(|b| SessionFolderBinding {
+            folder_id: b.folder_id.clone(),
+            target_branch: None,
+            session_branch: None,
+        })
+        .collect();
+    let ask = CreateSessionRequest {
+        project_id: old.project_id.clone(),
+        flow_id: old.flow_id.clone(),
+        title: old.title.clone(),
+        brief: old.brief.clone(),
+        yolo_enabled: old.yolo_enabled,
+        yolo: snapshot.yolo.clone(),
+        delivery_policy: Some(DeliveryPolicy::Manual),
+        commit_author_mode: Some(old.commit_author_mode),
+        folder_bindings: Some(bindings),
+        carry_over_breakpoints: Some(false),
+        input_is_spec: snapshot.input_is_spec,
+        given_values: snapshot.given_values.clone(),
+        ..CreateSessionRequest::default()
+    };
+    let link = ChildSessionLink {
+        attempt: link.attempt.saturating_add(1),
+        paused_with_parent: None,
+        ..link
+    };
+    let launch = ChildLaunch {
+        link,
+        flow: snapshot.flow.clone(),
+        limits: old.guard_limits,
+    };
+    launch_child(state, db, ask, launch, None).await
+}
+
+/// Refused once a session has started [`MAX_CHILDREN_PER_SESSION`] sessions inside.
+fn children_left(started: u32) -> ContractResult<()> {
+    if started >= MAX_CHILDREN_PER_SESSION {
+        return Err(said(format!(
+            "This session has started {started} sessions inside; at most {MAX_CHILDREN_PER_SESSION}."
+        )));
+    }
+    Ok(())
+}
+
+/// Starts the session inside `launch` names and tells its parent, for the run `run_id` (none
+/// when the person started it again).
+async fn launch_child(
+    state: &AppState,
+    db: &WorkspaceDb,
+    ask: CreateSessionRequest,
+    launch: ChildLaunch,
+    run_id: Option<RunId>,
+) -> ContractResult<Session> {
+    let link = launch.link.clone();
+    let launched = Box::pin(launch_session(state.clone(), ask, None, Some(launch))).await;
+    let (_, child) = launched.map_err(|Spec002ApiError(e)| {
+        said(e.fields.into_iter().next().map_or(e.detail, |f| f.message))
+    })?;
+    let child = child.0;
+    let told = SessionEvent::ChildSessionStarted {
+        node_id: link.parent_node_id,
+        child_session_id: child.id.clone(),
+        run_key: link.parent_run_key,
+        attempt: link.attempt,
+    };
+    let ev = NewEvent::session(link.parent_session_id, run_id, told);
+    db.event_store().append(ev).await?;
+    Ok(child)
 }
 
 /// The commit the child starts from in `folder`: the work the step was handed there, else the
@@ -310,24 +682,84 @@ async fn final_outputs(
     Ok(outputs.map(|s| s.outputs.clone()).unwrap_or_default())
 }
 
-/// The head of each branch the child made, in its folder.
-async fn branch_heads(child: &Session, folders: &[LinkedFolder]) -> Vec<GitSnapshot> {
-    let mut heads = Vec::new();
+/// Each branch the child made, from the commit it started at to its head, the heads (in their
+/// folders) and how many commits they hold in all.
+async fn deliveries(
+    child: &Session,
+    folders: &[LinkedFolder],
+) -> (Vec<HandoverBranchDelivery>, Vec<GitSnapshot>, u32) {
+    let starts = child.child_of.as_ref().map(|l| &l.start_commits);
+    let (mut delivered, mut heads, mut commits) = (Vec::new(), Vec::new(), 0_u32);
     for binding in child.folder_bindings.iter().flatten() {
         let folder = folders.iter().find(|f| f.id == binding.folder_id);
         let (Some(folder), Some(name)) = (folder, binding.session_branch.as_deref()) else {
             continue;
         };
-        if let Some(head) = head_of(&folder.path, &format!("refs/heads/{name}")).await {
-            heads.push(GitSnapshot {
-                repo_root: canonical(&folder.path).await,
-                commit_sha: head,
-                hidden_ref: String::new(),
-                diff_asset: None,
-            });
-        }
+        let Some(head) = head_of(&folder.path, &format!("refs/heads/{name}")).await else {
+            continue;
+        };
+        let start = starts.and_then(|s| s.get(&folder.id)).cloned();
+        let range = start
+            .as_ref()
+            .map_or_else(|| head.clone(), |s| format!("{s}..{head}"));
+        let count = git_text(&folder.path, &["rev-list", "--count", &range]).await;
+        commits =
+            commits.saturating_add(count.ok().and_then(|c| c.trim().parse().ok()).unwrap_or(0));
+        delivered.push(HandoverBranchDelivery {
+            folder_id: folder.id.clone(),
+            branch: name.to_owned(),
+            start_commit: start.unwrap_or_default(),
+            head_commit: head.clone(),
+        });
+        heads.push(GitSnapshot {
+            repo_root: canonical(&folder.path).await,
+            commit_sha: head,
+            hidden_ref: String::new(),
+            diff_asset: None,
+        });
     }
-    heads
+    (delivered, heads, commits)
+}
+
+/// The child's brief: the step's `input_template` with the round's value of each name filled in
+/// (fenced), or with no text of its own the default brief, then the text a node of its own step
+/// handed it (in a loop, the step before it). The step's own brief when the round cannot be read.
+async fn child_brief(db: &WorkspaceDb, parent: &Session, req: &SubFlowRunRequest) -> String {
+    let graph = parent.launch_snapshot.as_ref().map(session_run_graph);
+    let context = round_context(db, &parent.id, req.run_key.scope.round).await;
+    let (Some(Ok(graph)), Some(context)) = (graph, context) else {
+        return req.brief.clone();
+    };
+    let step_of = |id: &NodeId| {
+        let node = graph.nodes.iter().find(|n| &n.id == id);
+        node.and_then(|n| n.ui_meta.as_ref()?.turn_id.clone())
+    };
+    let node = graph.nodes.iter().find(|n| n.id == req.node_id);
+    let template = node.and_then(|n| match &n.kind {
+        NodeKind::SubFlow { input_template, .. } => input_template.as_deref(),
+        NodeKind::Start {}
+        | NodeKind::End {}
+        | NodeKind::Input { .. }
+        | NodeKind::Agent { .. }
+        | NodeKind::Code { .. }
+        | NodeKind::Harness { .. }
+        | NodeKind::LoopController { .. }
+        | NodeKind::Router { .. } => None,
+    });
+    if let Some(template) = template.filter(|t| !t.trim().is_empty()) {
+        return render_subflow_input_template(template, &context);
+    }
+    let mut brief = build_default_subflow_input(&graph, &req.node_id, &context, &|_| false);
+    let own = step_of(&req.node_id);
+    let prompt = PortId::from(ports::HARNESS_IN_PROMPT);
+    let in_step = (graph.edges.iter()).any(|e| {
+        e.target_node == req.node_id && e.target_port == prompt && step_of(&e.source_node) == own
+    });
+    let handed = req.brief.trim();
+    if own.is_some() && in_step && !handed.is_empty() && handed != context.input.trim() {
+        brief.push_str(&format!("\n\nHanded on in this step:\n{}", fenced(handed)));
+    }
+    brief.chars().take(SUBFLOW_INPUT_MAX_CHARS).collect()
 }
 
 /// The values of `round` of the session `session_id` so far, which a flow step's brief and
@@ -346,5 +778,7 @@ pub(crate) async fn round_context(
         Some(r) => samples(r).await.ok()?,
         None => Vec::new(),
     };
-    Some(context_snapshot(&session.brief, number, &now, &before))
+    let mut context = context_snapshot(&session.brief, number, &now, &before);
+    context.given = (session.launch_snapshot.as_ref()).and_then(|s| s.given_values.clone());
+    Some(context)
 }

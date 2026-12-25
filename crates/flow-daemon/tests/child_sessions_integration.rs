@@ -9,7 +9,9 @@
 //! NESTED-04: a flow step starts one real child session, which works on its own branch from
 //! the parent's base; the child's events carry its tree, its work folds onto the parent's branch
 //! and the user's `main` never moves. A restart, the resume and the step's new run find the same
-//! child. Real git with a sandboxed global config; only a fake CLI runs.
+//! child. NESTED-04B: a pause, a stop now, a cancel and the emergency stop spread through the
+//! tree, and the parent's resume lifts only the pauses it spread. Real git with a sandboxed
+//! global config; only a fake CLI runs.
 
 mod support;
 
@@ -102,15 +104,28 @@ async fn start(root: &Path) -> TestResult<RunningDaemon> {
     Ok(start_daemon_with_detector(support::accepted(config), detector).await?)
 }
 
-fn flow(id: &str, step: Value, agents: Value, subflows: Value, to: &str) -> Value {
+/// A flow of `steps`; each link `(from, port, to)` hands `from`'s `port` to `to`'s prompt.
+fn flow(
+    id: &str,
+    steps: Value,
+    agents: Value,
+    subflows: Value,
+    links: &[(&str, &str, &str)],
+) -> Value {
+    let links: Vec<Value> = (links.iter().enumerate())
+        .map(|(i, (from, port, to))| {
+            json!({"id": format!("c{i}"), "from_node": from,
+            "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward",
+            "interaction": "OutputHandoff"})
+        })
+        .collect();
     json!({
         "schema_version": 1, "flow_id": id, "name": id, "description": "", "is_template": false,
         "engine_class": "TurnRoundFlowEngine",
         "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
         "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
-        "turns": [step], "inputs": [], "loops": [], "agents": agents, "subflow_nodes": subflows,
-        "connections": [{"id": "c", "from_node": "start", "from_port": "out", "to_node": to,
-            "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}],
+        "turns": steps, "inputs": [], "loops": [], "agents": agents, "subflow_nodes": subflows,
+        "connections": links,
     })
 }
 
@@ -120,19 +135,64 @@ async fn save_flow(d: &RunningDaemon, config: Value) -> TestResult<(StatusCode, 
     send(d, Method::POST, "/api/flows", serde_json::to_value(graph)?).await
 }
 
-/// The child agent (its prompt says CHILD) waits for `release`, then writes `kid.txt`.
+/// The child agent (its prompt says CHILD) counts its call in `calls`, waits while `hold` is
+/// there, then writes `kid.txt` and a file of its own; MAKE_CARDS prints two cards; WRITE_SPEC counts in `specs`.
 async fn setup(root: &Path, ws: &Path) -> TestResult<(RunningDaemon, Value)> {
     use std::os::unix::fs::PermissionsExt;
+    let cards = r#"[{"code":"K-1","title":"A","brief":"x","size":"S"},{"code":"K-2","title":"B","brief":"y","size":"S"}]"#;
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *CHILD*)\n  touch '{0}/started'\n  i=0\n  while [ ! -f '{0}/release' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n  echo kid > kid.txt\n  echo done;;\n*) echo top;;\nesac\n",
-        root.display()
+        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{1}';;\n*WRITE_SPEC*) echo x >> '{0}/specs'; echo spec;;\n*CHILD*)\n  echo x >> '{0}/calls'\n  i=0\n  while [ -f '{0}/hold' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n  echo kid > kid.txt\n  echo $$ > kid-$$.txt\n  echo done;;\n*) echo top;;\nesac\n",
+        root.display(),
+        cards
     );
     std::fs::write(root.join("hermes"), script)?;
     std::fs::set_permissions(root.join("hermes"), std::fs::Permissions::from_mode(0o755))?;
     let d = start(root).await?;
+    let kid = agent(&d, "kid", "CHILD work.").await?;
+    let step = |id: &str| json!([{"id": id, "order_index": 1, "title": id, "description": "", "output_kind": "Any"}]);
+    let kid = json!([{"node_id": "kid", "label": "kid", "agent_id": kid, "turn_id": "kid", "position": {"x": 1, "y": 0}}]);
+    let (status, body) = save_flow(
+        &d,
+        flow(
+            "flw_child",
+            step("kid"),
+            kid,
+            json!([]),
+            &[("start", "out", "kid")],
+        ),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let runs = |id: &str| json!([{"node_id": "sub", "label": "sub", "flow_id": id, "output_kind": "Any", "turn_id": "outer", "position": {"x": 1, "y": 0}}]);
+    let top = flow(
+        "flw_top",
+        step("outer"),
+        json!([]),
+        runs("flw_child"),
+        &[("start", "out", "sub")],
+    );
+    let (status, body) = save_flow(&d, top).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // A flow that runs itself is refused when it is saved.
+    let circle = flow(
+        "flw_self",
+        step("outer"),
+        json!([]),
+        runs("flw_self"),
+        &[("start", "out", "sub")],
+    );
+    let (status, body) = save_flow(&d, circle).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let project = json!({"name": "P", "description": "", "root_path": ws});
+    let (_, project) = send(&d, Method::POST, "/api/projects", project).await?;
+    Ok((d, project))
+}
+
+/// A global agent on the fake Hermes whose prompt is `prompt`; its id.
+async fn agent(d: &RunningDaemon, name: &str, prompt: &str) -> TestResult<Value> {
     let agent = flow_contracts::CreateAgentProfileRequest {
         project_id: None,
-        name: "kid".to_owned(),
+        name: name.to_owned(),
         role: "Writer".to_owned(),
         avatar_cas_hash: None,
         runtime: flow_contracts::AgentRuntimeConfig::CliHarness {
@@ -140,7 +200,7 @@ async fn setup(root: &Path, ws: &Path) -> TestResult<(RunningDaemon, Value)> {
             model: "hermes-default".to_owned(),
             effort: None,
             system_prompt: String::new(),
-            main_prompt: "CHILD work.".to_owned(),
+            main_prompt: prompt.to_owned(),
             tools: flow_contracts::ToolPermissions {
                 read: true,
                 edit: true,
@@ -159,36 +219,9 @@ async fn setup(root: &Path, ws: &Path) -> TestResult<(RunningDaemon, Value)> {
         loop_guard: None,
     };
     let agent = serde_json::to_value(agent)?;
-    let (status, agent) = send(&d, Method::POST, "/api/agents", agent).await?;
+    let (status, agent) = send(d, Method::POST, "/api/agents", agent).await?;
     assert_eq!(status, StatusCode::CREATED, "{agent}");
-    let step = |id: &str| json!({"id": id, "order_index": 1, "title": id, "description": "", "output_kind": "Any"});
-    let kid = json!([{"node_id": "kid", "label": "kid", "agent_id": agent["id"], "turn_id": "kid", "position": {"x": 1, "y": 0}}]);
-    let (status, body) =
-        save_flow(&d, flow("flw_child", step("kid"), kid, json!([]), "kid")).await?;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let runs = |id: &str| json!([{"node_id": "sub", "label": "sub", "flow_id": id, "output_kind": "Any", "turn_id": "outer", "position": {"x": 1, "y": 0}}]);
-    let top = flow(
-        "flw_top",
-        step("outer"),
-        json!([]),
-        runs("flw_child"),
-        "sub",
-    );
-    let (status, body) = save_flow(&d, top).await?;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    // A flow that runs itself is refused when it is saved.
-    let circle = flow(
-        "flw_self",
-        step("outer"),
-        json!([]),
-        runs("flw_self"),
-        "sub",
-    );
-    let (status, body) = save_flow(&d, circle).await?;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    let project = json!({"name": "P", "description": "", "root_path": ws});
-    let (_, project) = send(&d, Method::POST, "/api/projects", project).await?;
-    Ok((d, project))
+    Ok(agent["id"].clone())
 }
 
 async fn session(d: &RunningDaemon, sid: &str) -> TestResult<Value> {
@@ -236,6 +269,7 @@ async fn a_flow_step_runs_one_child_that_folds_onto_the_parent_branch_across_a_r
     git(&ws, &["add", "-A"])?;
     git(&ws, &["commit", "-m", "init"])?;
     let main_before = git(&ws, &["rev-parse", "main"])?;
+    std::fs::write(root.join("hold"), "")?;
     let (d, project) = setup(&root, &ws).await?;
 
     // A plain run has no session to be the child's parent.
@@ -254,42 +288,20 @@ async fn a_flow_step_runs_one_child_that_folds_onto_the_parent_branch_across_a_r
         top["launch_snapshot"]["tree_flows"][0]["flow_id"],
         "flw_child"
     );
-    wait_for("the child's agent", async || {
-        Ok(root.join("started").exists())
-    })
-    .await?;
-    let started = |log: &[StoredEvent]| {
-        (log.iter())
-            .filter_map(|e| match &e.payload {
-                EventPayload::Session(SessionEvent::ChildSessionStarted {
-                    child_session_id,
-                    ..
-                }) => Some(child_session_id.clone()),
-                EventPayload::Session(_) | EventPayload::Run(_) => None,
-            })
-            .collect::<Vec<_>>()
-    };
+    wait_for("the child's agent", async || Ok(calls(&root) >= 1)).await?;
     let kids = started(&log(&d, &ws, &top_id).await?);
     let [kid] = kids.as_slice() else {
         return Err(format!("one child expected: {kids:?}").into());
     };
     let kid = kid.clone();
 
-    // A restart while the child works: both are paused, then resumed; the parent's step runs
-    // again and finds the same child.
+    // A restart while the child works: both are paused; the parent's resume resumes the child
+    // too, and the parent's step runs again and finds the same child.
     d.shutdown().await;
     let d = start(&root).await?;
-    for sid in [&top_id, &kid] {
-        let (status, body) = send(
-            &d,
-            Method::POST,
-            &format!("/api/sessions/{sid}/resume"),
-            json!({}),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    }
-    std::fs::write(root.join("release"), "")?;
+    assert_eq!(ask(&d, &top_id, "resume").await?, StatusCode::ACCEPTED);
+    assert_ne!(session(&d, kid.as_str()).await?["status"], "Paused");
+    std::fs::remove_file(root.join("hold"))?;
     wait_for("the parent to complete", async || {
         let now = session(&d, top_id.as_str()).await?;
         assert_ne!(now["status"], "Failed", "{now}");
@@ -322,5 +334,369 @@ async fn a_flow_step_runs_one_child_that_folds_onto_the_parent_branch_across_a_r
     assert_eq!(git(&ws, &["show", &format!("{branch}:kid.txt")])?, "kid");
     assert_eq!(git(&ws, &["rev-parse", "main"])?, main_before);
     assert_eq!(git(&ws, &["status", "--porcelain"])?, "");
+    Ok(())
+}
+
+/// How many times the child's agent was called.
+fn calls(root: &Path) -> usize {
+    std::fs::read_to_string(root.join("calls")).map_or(0, |c| c.lines().count())
+}
+
+/// The children the parent's log tells were started.
+fn started(log: &[StoredEvent]) -> Vec<SessionId> {
+    (log.iter())
+        .filter_map(|e| match &e.payload {
+            EventPayload::Session(SessionEvent::ChildSessionStarted {
+                child_session_id, ..
+            }) => Some(child_session_id.clone()),
+            EventPayload::Session(_) | EventPayload::Run(_) => None,
+        })
+        .collect()
+}
+
+async fn ask(d: &RunningDaemon, sid: &SessionId, verb: &str) -> TestResult<StatusCode> {
+    let uri = format!("/api/sessions/{sid}/{verb}");
+    let (status, body) = send(d, Method::POST, &uri, json!({})).await?;
+    assert!(
+        status.is_success() || status == StatusCode::CONFLICT,
+        "{body}"
+    );
+    Ok(status)
+}
+
+async fn wait_status(d: &RunningDaemon, sid: &SessionId, want: &str) -> TestResult {
+    wait_for(want, async || {
+        Ok(session(d, sid.as_str()).await?["status"] == want)
+    })
+    .await
+}
+
+/// A Git repository with one commit on `main`, its daemon and its project; the child's agent
+/// is held.
+async fn tree_daemon(root: &Path) -> TestResult<(PathBuf, RunningDaemon, Value)> {
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    git(&ws, &["init", "-b", "main"])?;
+    std::fs::write(ws.join("README.md"), "# Repo\n")?;
+    git(&ws, &["add", "-A"])?;
+    git(&ws, &["commit", "-m", "init"])?;
+    std::fs::write(root.join("hold"), "")?;
+    let (d, project) = setup(root, &ws).await?;
+    Ok((ws, d, project))
+}
+
+/// Starts a top session on `flow_id`, delivering to `main`.
+async fn start_session(d: &RunningDaemon, project: &Value, flow_id: &str) -> TestResult<SessionId> {
+    let folder = &project["linked_folders"][0]["id"];
+    let req = json!({"project_id": project["id"], "flow_id": flow_id, "title": "s",
+        "brief": "Goal", "yolo_enabled": false, "turns": [], "delivery_policy": "Manual",
+        "folder_bindings": [{"folder_id": folder, "target_branch": "main"}]});
+    let (status, top) = send(d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{top}");
+    Ok(SessionId::new(top["id"].as_str().ok_or("no id")?))
+}
+
+/// Starts a top session on `flw_top` and waits for its child's agent's `n`th call.
+async fn launch(
+    d: &RunningDaemon,
+    (root, ws): (&Path, &Path),
+    project: &Value,
+    n: usize,
+) -> TestResult<(SessionId, SessionId)> {
+    let top = start_session(d, project, "flw_top").await?;
+    wait_for("the child's agent", async || Ok(calls(root) >= n)).await?;
+    let kids = started(&log(d, ws, &top).await?);
+    let [kid] = kids.as_slice() else {
+        return Err(format!("one child expected: {kids:?}").into());
+    };
+    Ok((top, kid.clone()))
+}
+
+#[tokio::test]
+async fn a_parent_pause_waits_for_its_child_and_its_resume_lifts_only_the_pause_it_spread()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, d, project) = tree_daemon(&root).await?;
+    let at = (root.as_path(), ws.as_path());
+
+    // The pause reaches the child; the parent is Pausing while the child's agent still works.
+    let (top, kid) = launch(&d, at, &project, 1).await?;
+    assert_eq!(ask(&d, &top, "pause").await?, StatusCode::ACCEPTED);
+    assert_eq!(session(&d, top.as_str()).await?["status"], "Pausing");
+    let child = session(&d, kid.as_str()).await?;
+    assert_eq!(child["status"], "Pausing", "{child}");
+    assert_eq!(child["child_of"]["paused_with_parent"], true, "{child}");
+    std::fs::remove_file(root.join("hold"))?;
+    wait_status(&d, &top, "Paused").await?;
+    assert_eq!(session(&d, kid.as_str()).await?["status"], "Paused");
+    // The parent's resume lifts the pause it spread, and the tree completes.
+    assert_eq!(ask(&d, &top, "resume").await?, StatusCode::ACCEPTED);
+    wait_status(&d, &top, "Completed").await?;
+    let child = session(&d, kid.as_str()).await?;
+    assert_eq!(child["status"], "Completed", "{child}");
+    assert!(child["child_of"]["paused_with_parent"].is_null(), "{child}");
+
+    // A child stopped on its own stays paused through its parent's pause and resume, and the
+    // parent's step waits for it.
+    std::fs::write(root.join("hold"), "")?;
+    let (top, kid) = launch(&d, at, &project, 2).await?;
+    assert_eq!(ask(&d, &kid, "stop-now").await?, StatusCode::ACCEPTED);
+    assert_eq!(ask(&d, &top, "pause").await?, StatusCode::ACCEPTED);
+    wait_status(&d, &top, "Paused").await?;
+    assert_eq!(ask(&d, &top, "resume").await?, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(session(&d, top.as_str()).await?["status"], "Running");
+    let child = session(&d, kid.as_str()).await?;
+    assert_eq!(child["status"], "Paused", "{child}");
+    assert!(child["child_of"]["paused_with_parent"].is_null(), "{child}");
+    std::fs::remove_file(root.join("hold"))?;
+    assert_eq!(ask(&d, &kid, "resume").await?, StatusCode::ACCEPTED);
+    wait_status(&d, &top, "Completed").await?;
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stop_now_cancel_and_the_emergency_stop_reach_the_session_inside() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, d, project) = tree_daemon(&root).await?;
+    let at = (root.as_path(), ws.as_path());
+
+    // Stop now pauses the child with its parent at once; the resume runs its cut work again.
+    let (top, kid) = launch(&d, at, &project, 1).await?;
+    assert_eq!(ask(&d, &top, "stop-now").await?, StatusCode::ACCEPTED);
+    assert_eq!(session(&d, top.as_str()).await?["status"], "Paused");
+    let child = session(&d, kid.as_str()).await?;
+    assert_eq!(child["status"], "Paused", "{child}");
+    assert_eq!(child["child_of"]["paused_with_parent"], true, "{child}");
+    assert_eq!(ask(&d, &top, "resume").await?, StatusCode::ACCEPTED);
+    wait_for("the child's work again", async || Ok(calls(&root) >= 2)).await?;
+    // A cancel ends the whole tree.
+    assert_eq!(ask(&d, &top, "cancel").await?, StatusCode::ACCEPTED);
+    for sid in [&top, &kid] {
+        assert_eq!(session(&d, sid.as_str()).await?["status"], "Cancelled");
+    }
+
+    // The emergency stop pauses the tree; the parent's resume lifts the child's pause too.
+    let (top, kid) = launch(&d, at, &project, 3).await?;
+    let (status, report) = send(&d, Method::POST, "/api/emergency-stop", json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    for sid in [&top, &kid] {
+        let now = session(&d, sid.as_str()).await?;
+        assert_eq!(now["status"], "Paused", "{now}");
+        assert_eq!(now["pause_reason"]["reason"], "emergency_stop", "{now}");
+    }
+    assert_eq!(ask(&d, &top, "resume").await?, StatusCode::ACCEPTED);
+    assert_ne!(session(&d, kid.as_str()).await?["status"], "Paused");
+    std::fs::remove_file(root.join("hold"))?;
+    wait_status(&d, &top, "Completed").await?;
+    assert_eq!(session(&d, kid.as_str()).await?["status"], "Completed");
+    d.shutdown().await;
+    Ok(())
+}
+
+const DELIVERED_BY_ITS_STEP: &str =
+    "A session inside is delivered by the step that runs it, not on its own.";
+
+async fn checkpoints(
+    d: &RunningDaemon,
+    ws: &Path,
+    sid: &SessionId,
+) -> TestResult<Vec<flow_contracts::SessionCheckpoint>> {
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    Ok(store.db().list_checkpoints(sid).await?)
+}
+
+#[tokio::test]
+async fn a_retry_fails_at_once_on_a_cancelled_child_and_start_it_again_runs_attempt_two()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, d, project) = tree_daemon(&root).await?;
+    let (top, kid) = launch(&d, (root.as_path(), ws.as_path()), &project, 1).await?;
+    let restart = format!("/api/sessions/{top}/subflows/sub/restart");
+    let (status, body) = send(&d, Method::POST, &restart, json!({})).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // The child cancelled on its own fails the parent's step; a retry fails again at once.
+    assert_eq!(ask(&d, &kid, "cancel").await?, StatusCode::ACCEPTED);
+    wait_status(&d, &top, "Failed").await?;
+    let turn = session(&d, top.as_str()).await?["turns"][0]["id"].clone();
+    let uri = format!(
+        "/api/sessions/{top}/turns/{}/retry",
+        turn.as_str().ok_or("no turn")?
+    );
+    let (status, retried) = send(&d, Method::POST, &uri, json!({})).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{retried}");
+    let attempt = retried[0]["attempt"].as_u64().ok_or("no attempt")?;
+    wait_for("the retry to fail", async || {
+        let all = checkpoints(&d, &ws, &top).await?;
+        let failed = all.iter().find(|c| u64::from(c.attempt.get()) == attempt);
+        Ok(failed.is_some_and(|c| c.state == flow_contracts::CardExecutionState::Failed))
+    })
+    .await?;
+    wait_status(&d, &top, "Failed").await?;
+    assert_eq!(
+        started(&log(&d, &ws, &top).await?),
+        std::slice::from_ref(&kid)
+    );
+    assert_eq!(calls(&root), 1);
+
+    // "Start it again": attempt 2 from the same commits; attempt 1 stays as it ended.
+    std::fs::remove_file(root.join("hold"))?;
+    let (status, again) = send(&d, Method::POST, &restart, json!({})).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{again}");
+    let first = session(&d, kid.as_str()).await?;
+    assert_eq!(first["status"], "Cancelled");
+    assert_eq!(again["child_of"]["attempt"], 2);
+    for part in ["parent_run_key", "start_commits"] {
+        assert_eq!(again["child_of"][part], first["child_of"][part]);
+    }
+    let second = SessionId::new(again["id"].as_str().ok_or("no id")?);
+    wait_status(&d, &top, "Completed").await?;
+    assert_eq!(started(&log(&d, &ws, &top).await?), [kid, second.clone()]);
+    let branch = flow_contracts::session_branch_name(&top);
+    assert_eq!(git(&ws, &["show", &format!("{branch}:kid.txt")])?, "kid");
+
+    // A session inside is never delivered, brought in, tidied, taken back or put back alone.
+    let folder = project["linked_folders"][0]["id"]
+        .as_str()
+        .ok_or("no folder")?;
+    for path in [
+        "deliver".to_owned(),
+        format!("folders/{folder}/bring-target"),
+        format!("folders/{folder}/tidy"),
+        "deliveries/dlv_none/take-back".to_owned(),
+        "cards/requeue-taken-back".to_owned(),
+    ] {
+        let uri = format!("/api/sessions/{second}/{path}");
+        let (status, body) = send(&d, Method::POST, &uri, json!({})).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {body}");
+        assert!(body.to_string().contains(DELIVERED_BY_ITS_STEP), "{body}");
+    }
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_flow_step_per_card_runs_a_child_per_card_on_its_branch_without_the_spec() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, d, project) = tree_daemon(&root).await?;
+    std::fs::remove_file(root.join("hold"))?;
+    let step = |id: &str, n: u32, extra: Value| {
+        let mut step = json!({"id": id, "order_index": n, "title": id, "description": "", "output_kind": "Any"});
+        for (key, value) in extra.as_object().into_iter().flatten() {
+            step[key] = value.clone();
+        }
+        step
+    };
+    let on = |node: &str, agent: Value, turn: &str| json!({"node_id": node, "label": node, "agent_id": agent, "turn_id": turn, "position": {"x": 1, "y": 0}});
+    let (spec, kid) = (
+        step("spec", 1, json!({"skippable_when": "input_is_spec"})),
+        step("kid", 2, json!({})),
+    );
+    let agents = json!([
+        on("sp", agent(&d, "speccer", "WRITE_SPEC").await?, "spec"),
+        on("kid", agent(&d, "kid2", "CHILD work.").await?, "kid")
+    ]);
+    let child = flow(
+        "flw_spec_kid",
+        json!([spec, kid]),
+        agents,
+        json!([]),
+        &[("start", "out", "sp"), ("sp", "text", "kid")],
+    );
+    assert_eq!(save_flow(&d, child).await?.0, StatusCode::CREATED);
+    let steps = json!([
+        step("plan", 1, json!({"output_kind": "Cards"})),
+        step(
+            "build",
+            2,
+            json!({"step_mode": "per_card_loop", "max_parallel_cards": 1})
+        )
+    ]);
+    let sub = json!([{"node_id": "sub", "label": "sub", "flow_id": "flw_spec_kid", "output_kind": "Any", "turn_id": "build", "skip_spec_if_card_is_spec": true, "position": {"x": 2, "y": 0}}]);
+    let planner = json!([on("pl", agent(&d, "planner", "MAKE_CARDS").await?, "plan")]);
+    let cards = flow(
+        "flw_cards",
+        steps,
+        planner,
+        sub,
+        &[("start", "out", "pl"), ("pl", "text", "sub")],
+    );
+    assert_eq!(save_flow(&d, cards).await?.0, StatusCode::CREATED);
+
+    let top = start_session(&d, &project, "flw_cards").await?;
+    wait_for("the cards to be done", async || {
+        let now = session(&d, top.as_str()).await?;
+        assert_ne!(now["status"], "Failed", "{now}");
+        Ok(now["status"] == "Completed")
+    })
+    .await?;
+    let now = session(&d, top.as_str()).await?;
+    let folder = project["linked_folders"][0]["id"]
+        .as_str()
+        .ok_or("no folder")?;
+    let mut codes = Vec::new();
+    for kid in started(&log(&d, &ws, &top).await?) {
+        let child = session(&d, kid.as_str()).await?;
+        assert_eq!(child["status"], "Completed", "{child}");
+        assert_eq!(
+            child["launch_snapshot"]["skipped_step_ids"],
+            json!(["spec"])
+        );
+        let link = &child["child_of"];
+        assert_eq!(link["attempt"], 1);
+        assert!(
+            link["parent_run_key"]
+                .as_str()
+                .is_some_and(|k| k.contains("/c="))
+        );
+        let code = link["card_code"].as_str().ok_or("no card")?;
+        let card = (now["cards"].as_array().into_iter().flatten()).find(|c| c["code"] == code);
+        let card_branch = card
+            .and_then(|c| c["branch_name"].as_str())
+            .ok_or("no branch")?;
+        // From the card branch's head, and back onto it.
+        let head = git(
+            &ws,
+            &["rev-parse", &flow_contracts::session_branch_name(&kid)],
+        )?;
+        let start = link["start_commits"][folder].as_str().ok_or("no start")?;
+        git(&ws, &["merge-base", "--is-ancestor", start, &head])?;
+        git(&ws, &["merge-base", "--is-ancestor", &head, card_branch])?;
+        codes.push(code.to_owned());
+    }
+    codes.sort();
+    assert_eq!(codes, ["K-1", "K-2"]);
+    assert!(!root.join("specs").exists(), "the spec step ran");
+
+    // A step that asks to only read a folder its session writes in is refused, naming it.
+    let ro = json!([{"node_id": "sub", "label": "sub", "flow_id": "flw_child", "output_kind": "Any", "turn_id": "outer", "folder_access": [{"folder_id": folder, "access": "ReadOnly"}], "position": {"x": 1, "y": 0}}]);
+    let ro = flow(
+        "flw_ro",
+        json!([step("outer", 1, json!({}))]),
+        json!([]),
+        ro,
+        &[("start", "out", "sub")],
+    );
+    assert_eq!(save_flow(&d, ro).await?.0, StatusCode::CREATED);
+    let top = start_session(&d, &project, "flw_ro").await?;
+    wait_status(&d, &top, "Failed").await?;
+    assert!(started(&log(&d, &ws, &top).await?).is_empty());
+    let errors = checkpoints(&d, &ws, &top).await?;
+    let said = (errors.iter()).filter_map(|c| c.error.as_deref());
+    let said: Vec<_> = said.collect();
+    assert!(
+        said.iter()
+            .any(|e| e.contains("cannot be kept from writing in '")),
+        "{said:?}"
+    );
+    d.shutdown().await;
     Ok(())
 }

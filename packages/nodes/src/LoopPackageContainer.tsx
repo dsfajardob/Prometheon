@@ -38,6 +38,8 @@ export interface LoopPackageContainerProps {
   readonly minWidth?: number | undefined;
   readonly minHeight?: number | undefined;
   readonly onAddStepInsideLoop?: (loopNodeId: NodeId) => void;
+  /** How many of the loop's members are flow steps: with any, the box frames them and counts passes. */
+  readonly subflowMemberCount?: number | undefined;
 }
 
 const NUMBER_FORMATTER: Intl.NumberFormat = new Intl.NumberFormat('en-US');
@@ -216,6 +218,7 @@ export function LoopPackageContainer(
     minWidth,
     minHeight,
     onAddStepInsideLoop,
+    subflowMemberCount,
   } = props;
 
   const resolvedPorts =
@@ -235,10 +238,14 @@ export function LoopPackageContainer(
   const stepCount = sanitizeStepCount(packagedStepCount);
   const loopMemberIds = node.ui_meta?.loop_member_ids ?? [];
   const loopMemberCount = loopMemberIds.length;
+  const flowMemberCount = sanitizeStepCount(subflowMemberCount);
+  const passWord = flowMemberCount > 0 ? 'pass' : 'round';
 
   const activeBreakGuards: string[] = [];
   if (policy !== null && endCondition !== null) {
-    activeBreakGuards.push(`${String(policy.max_iterations)} rounds`);
+    activeBreakGuards.push(
+      `${String(policy.max_iterations)} ${flowMemberCount > 0 ? 'passes' : 'rounds'}`,
+    );
     if (
       policy.max_duration_ms !== null &&
       policy.max_duration_ms !== undefined
@@ -286,6 +293,8 @@ export function LoopPackageContainer(
     policy !== null ? Math.max(1, policy.max_iterations) : undefined;
   const currentIteration =
     runtime !== undefined ? Math.max(0, runtime.iteration) : 0;
+  // The edge back is lit while it is taken: a later pass runs on the work that came back.
+  const feedbackActive = runtime?.status === 'Running' && currentIteration > 1;
   const progressPercent =
     maxIterations !== undefined
       ? Math.min(
@@ -317,6 +326,7 @@ export function LoopPackageContainer(
     <div
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
+      data-feedback-active={feedbackActive ? 'true' : undefined}
       data-testid={`node-card-${node.id}`}
       style={containerMinStyle}
       className={joinClassNames(
@@ -351,6 +361,14 @@ export function LoopPackageContainer(
               ✓
             </span>
           ) : null}
+          {flowMemberCount > 0 ? (
+            <span
+              data-testid={`loop-flow-count-${node.id}`}
+              className="shrink-0 text-[10px] leading-4 tabular-nums text-muted-foreground"
+            >
+              {`${String(flowMemberCount)} ${flowMemberCount === 1 ? 'flow' : 'flows'}`}
+            </span>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -371,7 +389,7 @@ export function LoopPackageContainer(
                     data-testid={`node-iteration-${node.id}`}
                     className="font-mono text-[10px] font-medium leading-4 whitespace-nowrap tabular-nums text-foreground"
                   >
-                    {`round ${String(currentIteration)} / ${String(maxIterations)}`}
+                    {`${passWord} ${String(currentIteration)} / ${String(maxIterations)}`}
                   </span>
                   <div
                     role="progressbar"
@@ -396,7 +414,7 @@ export function LoopPackageContainer(
                   data-testid={`node-iteration-${node.id}`}
                   className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] leading-4 tabular-nums text-foreground"
                 >
-                  {`round ${String(currentIteration)}`}
+                  {`${passWord} ${String(currentIteration)}`}
                 </span>
               )}
 
@@ -463,7 +481,7 @@ export function LoopPackageContainer(
           {runtime === undefined && maxIterations !== undefined ? (
             <>
               <span data-testid={`node-iteration-${node.id}`}>
-                {`round ${String(currentIteration)} / ${String(maxIterations)}`}
+                {`${passWord} ${String(currentIteration)} / ${String(maxIterations)}`}
               </span>
               <div
                 role="progressbar"
@@ -550,13 +568,18 @@ export function LoopPackageContainer(
           const portTitle = `${port.label} (${port.data_type})`;
           const isFeedback =
             port.is_loop_feedback || port.id === CANONICAL_PORTS.LOOP_FEEDBACK;
+          const isLit = isFeedback && feedbackActive;
           return (
             <div
               key={port.id}
               data-testid={`port-row-in-${port.id}`}
               data-port-rail="outer-left"
+              data-feedback-active={isLit ? 'true' : undefined}
               style={{ top: `${String(topPercent)}%` }}
-              className="pointer-events-none absolute left-0 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center"
+              className={joinClassNames(
+                'pointer-events-none absolute left-0 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center',
+                isLit && 'rounded-full ring-2 ring-status-running/45',
+              )}
             >
               <Handle
                 type="target"

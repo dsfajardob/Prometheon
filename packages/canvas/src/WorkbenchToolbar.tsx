@@ -18,6 +18,7 @@ import {
 } from '@prometheon/ui';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   Eye,
   EyeOff,
@@ -49,6 +50,8 @@ export interface WorkbenchToolbarProps {
   readonly onBackToFlows?: (() => void) | undefined;
   readonly onOpenConfigModal?: (() => void) | undefined;
   readonly onOpenDefaultPins?: (() => void) | undefined;
+  /** Opens what the flow takes and returns, and the flows that run it. */
+  readonly onOpenInterface?: (() => void) | undefined;
   readonly onOpenVersionHistory?: (() => void) | undefined;
   readonly onChangeEdgeMode: (mode: EdgeKind) => void;
   readonly onChangeEdgeInteraction?:
@@ -184,6 +187,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
     onBackToFlows,
     onOpenConfigModal,
     onOpenDefaultPins,
+    onOpenInterface,
     onOpenVersionHistory,
     onChangeEdgeMode,
     onChangeEdgeInteraction,
@@ -363,6 +367,14 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                     <span className="inline-flex items-center gap-2">
                       <Pin aria-hidden="true" />
                       <span>Session defaults</span>
+                    </span>
+                  </DropdownMenuItem>
+                ) : null}
+                {onOpenInterface !== undefined ? (
+                  <DropdownMenuItem testId="toolbar-flow-interface" onSelect={onOpenInterface}>
+                    <span className="inline-flex items-center gap-2">
+                      <ArrowLeftRight aria-hidden="true" />
+                      <span>Takes & returns</span>
                     </span>
                   </DropdownMenuItem>
                 ) : null}

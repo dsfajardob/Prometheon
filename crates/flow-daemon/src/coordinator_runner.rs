@@ -1260,6 +1260,30 @@ async fn resolve_auto_responder(
     Ok(res)
 }
 
+/// One read-only run of who answers in `session`'s chat (its flow's default responder, else the
+/// app's coordinator) on `prompt`, with no commands, answering no chat, cut by `cancel` (a loose
+/// CLI handle's token, HANDOVER-03C). `Err`: why there is no answer, in words.
+pub(crate) async fn run_read_only_text(
+    runs: &RunManager,
+    store: &WorkspaceStore,
+    session: &Session,
+    prompt: ComposedPromptBundle,
+    cancel: CancellationToken,
+) -> Result<Answered, String> {
+    let snap = session.launch_snapshot.as_ref();
+    let responder = snap.and_then(|l| l.flow.default_responder_agent_id.as_ref());
+    let resolved = resolve_auto_responder(runs, store, session, responder).await;
+    let resolved = resolved.map_err(|(_, why)| why)?;
+    let reply = CoordinatorReply {
+        session_id: session.id.clone(),
+        commands: Vec::new(),
+        chat: None,
+    };
+    let run_id = RunId::new(generate_prefixed_ulid("txt"));
+    let run = run_reply(runs, store, &resolved, prompt, reply, None, &run_id, cancel);
+    Box::pin(run).await.map_err(|(why, _)| why)
+}
+
 pub(crate) async fn dispatch_auto_answer(
     runs: &Arc<RunManager>,
     store: &Arc<WorkspaceStore>,
