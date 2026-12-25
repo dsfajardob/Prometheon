@@ -2,18 +2,21 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { RenderResult } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { InsideChangedEvent, InvocationRecord, Session, SessionTimelineResponse, SessionViewProps, SubRunRecord } from '@prometheon/contracts';
+import type { CardTimelineResponse, InsideChangedEvent, InvocationRecord, Session, SessionTimelineResponse, SessionViewProps, SubRunRecord } from '@prometheon/contracts';
 import {
-  createSpec003ApiClient, createStarterAgents, parseFlowConfigFile, turnRoundFlowEngine, useFlowGraphStore, useRunTelemetryStore, useSessionStore,
+  createSpec003ApiClient, createStarterAgents, parseFlowConfigFile, parseSessionSummaryResponse, turnRoundFlowEngine, useFlowGraphStore, useRunTelemetryStore,
+  useSessionStore,
 } from '@prometheon/domain';
 import type { InsideReadState, InvocationInsideRead } from '@prometheon/domain';
-import { makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
+import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
+import { CardDetailDrawer } from './CardDetailDrawer';
 import { FlowCanvas } from '../FlowCanvas';
 import { createDefaultPluginRegistry } from '../registry';
 import { ReplayView } from './ReplayView';
 import { SessionGraphView } from './SessionGraphView';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { formatClockTime } from './sessionFormatters';
+import { SummaryView } from './SummaryView';
 import { TimelineView } from './TimelineView';
 
 const SESSION_ID = 'ses_inside_graph', TURN = 'trn_inside', AGENT = 'agt_arch', INV = 'inv_arch';
@@ -362,5 +365,78 @@ describe('sub-agents in the Timeline and the Replay (INSIDE-08, 1440x900)', () =
     await waitFor(() => { expect(readInside).toHaveBeenCalledTimes(4); });
     await act(async () => { answers[0]?.(); await Promise.resolve(); });
     await waitFor(() => { expect(readInside).toHaveBeenCalledTimes(5); });
+  });
+});
+
+describe('sub-agents in a card\'s history and in the Summary (INSIDE-08B, 1440x900)', () => {
+  const CARD = makeCard({ id: 'crd_in', code: 'C1', title: 'Form checks' });
+  const session: Session = makeSession({ id: SESSION_ID, cards: [CARD] });
+  const TIMELINE: CardTimelineResponse = { card_id: 'crd_in', iterations: [{ iteration: 1, entries: [
+    { seq: 1, at_utc_ms: 1_000, kind: 'Consult', label: 'Asked the Tester', invocation_id: INV },
+    { seq: 2, at_utc_ms: 2_000, kind: 'Invocation', label: 'Architect worked', agent_name: 'Architect', invocation_id: INV, succeeded: true, duration_ms: 4_000 },
+    { seq: 3, at_utc_ms: 3_000, kind: 'Invocation', label: 'Old run', agent_name: 'Architect', invocation_id: 'inv_old', succeeded: true },
+    { seq: 4, at_utc_ms: 4_000, kind: 'Invocation', label: 'Quiet run', agent_name: 'Architect', invocation_id: 'inv_none', succeeded: true },
+  ] }] };
+  const readInside = vi.fn((_id: string) => Promise.resolve(inside([
+    subRun('sr_1', { name: 'reader' }),
+    subRun('sr_2', { parent_sub_run_id: 'sr_1', depth: 2, kind: 'checker', state: 'stopped_with_run' }),
+    subRun('sr_3', { name: 'writer', state: 'end_not_reported' }),
+  ])));
+  const summary = (insideRuns?: unknown): unknown => ({
+    markdown: '# Inside\n',
+    ...(insideRuns === undefined ? {} : { inside: insideRuns }),
+    report: {
+      session_id: SESSION_ID, title: 'Inside', brief: 'b', status: 'Completed', completed_cards: [], outputs: [], changes: { files: [], insertions: 0, deletions: 0 },
+      disagreements: [], send_backs: [], fallbacks: [], agents: [{ agent_name: 'Architect', runs: 1, tokens: 10, duration_ms: 1 }], unfinished: [], deliveries: [], images: [],
+    },
+  });
+  const ARCHITECT = { invocation_id: INV, agent_name: 'Architect', sub_agents: [{ path: ['reader'], state: 'done' }, { path: ['reader', 'checker'], state: 'done' }] };
+  beforeEach(() => {
+    readInside.mockClear();
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}', { status: 404 }))));
+    useSessionStore.setState({ gates: [] });
+  });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); });
+
+  it('adds one entry "started N sub-agents" after each run that had any, which unfolds to their names and end states', async () => {
+    const client = { ...createSpec003ApiClient('http://daemon.test'), getCardTimeline: () => Promise.resolve(TIMELINE), getInvocationInside: readInside };
+    const runs: InvocationRecord[] = [{ ...RECORD, card_id: 'crd_in', sub_agent_count: 3 }, { ...RECORD, id: 'inv_old' }, { ...RECORD, id: 'inv_none', sub_agent_count: 0 }];
+    render(<div style={{ width: 1440, height: 900 }}><CardDetailDrawer session={session} card={CARD} client={client} artifactsClient={null} invocations={runs} onInspectInvocation={vi.fn()} onClose={vi.fn()} /></div>);
+    const open = await screen.findByTestId(`card-timeline-sub-open-${INV}`);
+    const order = Array.from(screen.getByTestId('card-timeline-iteration-1').querySelectorAll('ol > li')).map((li) => li.getAttribute('data-testid'));
+    expect(order).toEqual(['card-timeline-entry-1', 'card-timeline-entry-2', `card-timeline-sub-${INV}`, 'card-timeline-entry-3', 'card-timeline-entry-4']);
+    expect(open.textContent).toBe('Architect started 3 sub-agents');
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(readInside).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    expect(readInside).toHaveBeenCalledWith(INV);
+    const reader = await screen.findByTestId('card-timeline-sub-agent-sr_1');
+    expect(within(reader).getByTestId('card-timeline-sub-agent-sr_2').textContent).toBe('checkerStopped with its run');
+    expect(reader.firstElementChild?.textContent).toBe('readerDone');
+    expect(screen.getByTestId('card-timeline-sub-agent-sr_3').textContent).toBe('writerEnd not reported');
+    const list = screen.getByTestId(`card-timeline-sub-list-${INV}`);
+    expect(Array.from(list.querySelectorAll('[aria-hidden="true"]')).map((d) => /bg-status-(\w+)/.exec(d.className)?.[1])).toEqual(['success', 'idle', 'idle']);
+    expect(list.textContent).not.toMatch(/Failed|sr_|inv_/);
+    expect(TOKEN_VIOLATION.test(screen.getByTestId(`card-timeline-sub-${INV}`).innerHTML)).toBe(false);
+    fireEvent.click(open);
+    expect(screen.queryByTestId(`card-timeline-sub-list-${INV}`)).toBeNull();
+  });
+
+  it.each([
+    ['a run that left a process running', [{ ...ARCHITECT, left_running: [{ kind: 'server', program: 'vite' }, { kind: 'shell', program: 'shell' }] }],
+      ['Architect > reader: Done', 'Architect > reader > checker: Done', 'Architect > server (vite): Left running', 'Architect > shell: Left running']],
+    ['runs that left none running', [{ ...ARCHITECT, left_running: [] }, { invocation_id: 'inv_t', agent_name: 'Tester', sub_agents: [{ path: ['…', 'writer'], state: 'failed' }], left_running: [] }],
+      ['Architect > reader: Done', 'Architect > reader > checker: Done', 'Tester > … > writer: Failed']],
+    ['a session from before tracing', undefined, null],
+  ])('the Summary draws what ran inside for %s, from the summary payload', async (_case, insideRuns, lines) => {
+    const client = { ...createSpec003ApiClient('http://daemon.test'), getSessionSummary: () => Promise.resolve(parseSessionSummaryResponse(summary(insideRuns))) };
+    useSessionStore.setState({ sessions: [session], client });
+    render(<div style={{ width: 1440, height: 900 }}><SummaryView session={session} agents={[]} flows={[]} selectedTurnId={null} visibleViewIds={['summary']} onSelectTurn={vi.fn()} onOpenView={vi.fn()} onAddTurn={vi.fn()} /></div>);
+    await screen.findByTestId('summary-agents');
+    const section = screen.queryByTestId('summary-inside');
+    expect(section === null ? null : within(section).getAllByRole('listitem').map((li) => li.textContent)).toEqual(lines);
+    expect(document.body.textContent).toContain(lines === null ? 'Who did what' : 'Sub-agents and processes');
+    if (lines === null) expect(document.body.textContent).not.toMatch(/Left running|sub-agent/i);
+    if (section !== null) expect(TOKEN_VIOLATION.test(section.innerHTML)).toBe(false);
   });
 });

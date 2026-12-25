@@ -32,6 +32,7 @@ import type {
   ShareableReportRequest,
   SessionSummaryResponse,
   SummaryCardLine,
+  SummaryRunInside,
   NodeRunStatus,
   ReplayFrame,
   ReplayFrameKind,
@@ -2535,7 +2536,16 @@ export function parseSessionSummaryResponse(value: unknown, field: string = 'Ses
       };
     }),
   };
-  return { report, markdown: expectString(top['markdown'], `${field}.markdown`) };
+  // What ran inside the runs (INSIDE-06E); a line with a word this client does not know is left out.
+  const inside = top['inside'] == null ? null : listOf(top['inside'], `${field}.inside`, (r, p): SummaryRunInside => ({
+    invocation_id: expectString(r['invocation_id'], `${p}.invocation_id`),
+    agent_name: expectString(r['agent_name'], `${p}.agent_name`),
+    sub_agents: listOf(r['sub_agents'], `${p}.sub_agents`, (s, q) => ({ path: expectStringArray(s['path'], `${q}.path`), state: knownWord(SUB_RUN_STATE_WORDS, s['state']) }))
+      .flatMap(({ path, state }) => (state === null ? [] : [{ path, state }])),
+    left_running: listOf(r['left_running'], `${p}.left_running`, (s, q) => ({ kind: knownWord(PROCESS_KIND_WORDS, s['kind']), program: expectString(s['program'], `${q}.program`) }))
+      .flatMap(({ kind, program }) => (kind === null ? [] : [{ kind, program }])),
+  }));
+  return { report, markdown: expectString(top['markdown'], `${field}.markdown`), ...(inside === null ? {} : { inside }) };
 }
 
 /** The answer to `GET /api/sessions/{id}/replay`. */
