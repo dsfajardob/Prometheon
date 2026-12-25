@@ -18,9 +18,9 @@ use flow_contracts::{
     LabRunRef, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile,
     LocalServerProbe, LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
     NodeRunStatus, OutputContract, OutputKind, OverrideLayer, PluginId, PluginRunKind, PluginState,
-    Project, ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus,
-    RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, SessionId, StartRunResponse,
-    StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView, TurnId,
+    Project, ProjectAgentOverride, ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin,
+    QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, SessionId,
+    StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView, TurnId,
     ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
     session_runtime::{
         CutRunReason, ExecutionLane, InvocationKind, PermitBypassReason, SessionGuardLimits,
@@ -31,6 +31,7 @@ use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, InstalledPluginInput,
     LOCAL_MODEL_PREFIX, LibraryInjectionItem, PluginLayerInputs, PluginOverrides, PluginRunContext,
     ValidationContext, assemble_library_injection,
+    asset_paths::{output_path_problem, resolve_output_path},
     asset_worker::{AgentKind, agent_kind},
     bind_flow_config, bind_flow_graph,
     branch_gate::QueueWaits,
@@ -2074,6 +2075,13 @@ impl RunManager {
             &node_overrides,
             self.harness_registry.as_ref(),
         );
+        let project_changes = project_agent_overrides(&workspace.settings_file, &planned).await;
+        place_output_paths(
+            &mut planned,
+            &node_overrides,
+            &project_changes,
+            session.as_ref().map(|c| &c.node_overrides),
+        )?;
         let mut answer_only_peers = if is_trial {
             BTreeMap::new()
         } else {
@@ -3419,6 +3427,74 @@ type InjectionOutput = (
     // The library and plugin MCP servers each node's command line was built with.
     BTreeMap<NodeId, Vec<McpServerSpec>>,
 );
+
+/// The project's changes to its agents (`agent_overrides` of `.prometheon/settings.json`),
+/// read only when an asset worker is planned. A file that cannot be read replaces nothing.
+async fn project_agent_overrides(
+    settings: &Path,
+    planned: &BTreeMap<NodeId, PlannedNode>,
+) -> Vec<ProjectAgentOverride> {
+    if !planned.values().any(|p| p.snapshot.asset_worker.is_some()) {
+        return Vec::new();
+    }
+    let raw = tokio::fs::read_to_string(settings)
+        .await
+        .unwrap_or_default();
+    (serde_json::from_str::<ProjectSettingsFile>(&raw).ok())
+        .and_then(|ps| ps.agent_overrides)
+        .unwrap_or_default()
+}
+
+/// Pure. Each planned asset worker's output path: its agent's own, or the last layer that
+/// replaces it (the flow node, the project for every agent and for this one, the session's
+/// start). The winner goes into the node's snapshot; one a run cannot use fails the start with
+/// its sentence.
+fn place_output_paths(
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    node_overrides: &BTreeMap<NodeId, AgentOverride>,
+    project: &[ProjectAgentOverride],
+    session: Option<&BTreeMap<NodeId, AgentOverride>>,
+) -> Result<(), StartRunError> {
+    let changes_of = |id: &str| {
+        (project.iter())
+            .find(|o| o.agent_id.as_str() == id)
+            .map(|o| &o.changes)
+    };
+    let mut fields = Vec::new();
+    for (node_id, plan) in planned.iter_mut() {
+        let agent_id = plan.snapshot.agent_id.as_str();
+        let Some(worker) = plan.snapshot.asset_worker.as_mut() else {
+            continue;
+        };
+        let layers: Vec<_> = [
+            (OverrideLayer::FlowNode, node_overrides.get(node_id)),
+            (
+                OverrideLayer::ProjectAllAgents,
+                changes_of(ALL_AGENTS_SCOPE_KEY),
+            ),
+            (OverrideLayer::Project, changes_of(agent_id)),
+            (OverrideLayer::Session, session.and_then(|s| s.get(node_id))),
+        ]
+        .into_iter()
+        .filter_map(|(layer, ov)| ov.map(|ov| (layer, ov)))
+        .collect();
+        let (path, _) = resolve_output_path(&worker.output_path, &layers);
+        if let Some((code, message)) = output_path_problem(&path) {
+            fields.push(FieldValidationError {
+                field: format!("nodes.{node_id}.asset_output_path"),
+                code: code.to_owned(),
+                message,
+            });
+        }
+        worker.output_path = path;
+    }
+    match fields.first().map(|f| f.message.clone()) {
+        Some(message) => Err(StartRunError::Spec002(Spec002ApiError::unprocessable(
+            message, fields,
+        ))),
+        None => Ok(()),
+    }
+}
 
 /// Pure. The installed plugins some layer of this run turns on (the app, the project, the
 /// project's change to its agents, an agent file of the flow, a flow node): only these can be
