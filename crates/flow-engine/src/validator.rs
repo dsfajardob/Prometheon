@@ -23,9 +23,9 @@ pub fn hands_on_within_round(edge: &flow_contracts::FlowEdge) -> bool {
 }
 
 /// Whether a plain run (no session, so no rounds and no conversations) of a flow with these
-/// forward links `(source, target, interaction)` would leave a node waiting for good: a plain
-/// run hands every link on as a value, so a `NextRound` link, or a talk line that leads back to
-/// where it starts, is an input that never comes.
+/// forward links `(source, target, interaction)` would miss what the flow means: a `NextRound`
+/// link, or a talk line that leads back to where it starts, is an input that never comes there
+/// (the coordinator waits on neither, see [`hands_on_within_round`]).
 #[must_use]
 pub fn plain_run_waits_forever(links: &[(&NodeId, &NodeId, EdgeInteraction)]) -> bool {
     if links

@@ -50,7 +50,7 @@ use crate::{
         lifecycle::{GuardUsage, guard_breach, guard_cut},
         recovery::CONTINUATION_PORT,
     },
-    validator::validate_flow,
+    validator::{hands_on_within_round, validate_flow},
 };
 
 const fn default_true() -> bool {
@@ -1737,8 +1737,11 @@ impl GraphTopology {
         }
 
         for edge in &graph.edges {
+            // A talk line or a handoff to the next round hands nothing on within the run, as the
+            // validator's cycle check reads them: no node waits for one (a session hands them on).
             if visual_only_ids.contains(&edge.source_node)
                 || visual_only_ids.contains(&edge.target_node)
+                || (edge.kind == EdgeKind::Forward && !hands_on_within_round(edge))
             {
                 continue;
             }
@@ -3064,7 +3067,7 @@ pub fn compute_result_branches(
         }
 
         let consumed_forward = graph.edges.iter().any(|e| {
-            e.kind == EdgeKind::Forward
+            hands_on_within_round(e)
                 && &e.source_node == node_id
                 && e.source_port.as_str() == ports::HARNESS_OUT_WORKSPACE
                 && &e.target_node != node_id
@@ -3393,8 +3396,8 @@ mod tests {
     };
 
     use flow_contracts::{
-        AssetHandle, AssetKind, Blake3Hash, ContractResult, DataPredicate, FlowId, HarnessOutcome,
-        HarnessRequest, LogStream, LoopPolicy, NodeKind, NodePosition, RawLogChunk,
+        AssetHandle, AssetKind, Blake3Hash, ContractResult, DataPredicate, EdgeInteraction, FlowId,
+        HarnessOutcome, HarnessRequest, LogStream, LoopPolicy, NodeKind, NodePosition, RawLogChunk,
         default_ports_for_kind, traits::ExecutionPermit,
     };
     use serde_json::json;
@@ -4560,6 +4563,82 @@ mod tests {
             Some(NodeRunStatus::Skipped)
         );
 
+        Ok(())
+    }
+
+    /// fix/006-tail (ii): a talk line back and a handoff to the next round hand nothing on
+    /// within the run (as the validator reads them): `a` does not wait for `b`'s talk line, nor
+    /// `b` for its own next round, so both run once.
+    #[tokio::test]
+    async fn talk_lines_and_next_round_links_leave_no_node_waiting() -> TestResult {
+        let tmp = TempDir::new()?;
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let inv_clone = Arc::clone(&invocations);
+        let harness = Arc::new(ScriptedHarnessAdapter::new(
+            move |_req, _log_tx, _cancel| {
+                let inv = Arc::clone(&inv_clone);
+                async move {
+                    inv.fetch_add(1, Ordering::SeqCst);
+                    Ok(HarnessOutcome {
+                        exit_code: 0,
+                        token_usage: TokenUsage::default(),
+                        quota_status: QuotaStatus::Healthy,
+                        stdout_json: None,
+                        stdout_text: "said".to_owned(),
+                        captured_files: Vec::new(),
+                    })
+                }
+            },
+        ));
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig::default(),
+            CoordinatorServices {
+                worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf())),
+                asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                harness_adapter: harness,
+                event_sink: Arc::new(RecordingEventSink::new()),
+            },
+        );
+        let (text, prompt, feedback) = (
+            ports::HARNESS_OUT_TEXT,
+            ports::HARNESS_IN_PROMPT,
+            ports::HARNESS_IN_FEEDBACK,
+        );
+        let mut talk_back = make_edge("e2", "b", text, "a", feedback, EdgeKind::Forward);
+        talk_back.interaction = Some(EdgeInteraction::Conversation);
+        let mut next_round = make_edge("e3", "b", text, "b", feedback, EdgeKind::Forward);
+        next_round.interaction = Some(EdgeInteraction::NextRound);
+        let graph = FlowGraph {
+            id: FlowId::from("talk-back"),
+            name: "Talk back".to_owned(),
+            description: String::new(),
+            nodes: vec![make_harness("a"), make_harness("b")],
+            edges: vec![
+                make_edge("e1", "a", text, "b", prompt, EdgeKind::Forward),
+                talk_back,
+                next_round,
+            ],
+            ui_meta: None,
+        };
+
+        let report = coordinator
+            .execute_flow(
+                RunId::from("run-talk-back"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
+            .await?;
+
+        assert_eq!(report.status, RunStatus::Succeeded);
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+        for id in ["a", "b"] {
+            assert_eq!(
+                report.nodes.get(&NodeId::from(id)).map(|s| s.status),
+                Some(NodeRunStatus::Succeeded),
+                "{id}"
+            );
+        }
         Ok(())
     }
 
