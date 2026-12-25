@@ -51,31 +51,31 @@ pub fn project_card_timeline(
             duration_ms: None,
             tokens: None,
         };
-        let (iteration, item) = match Some(session) {
-            Some(SessionEvent::InvocationStarted {
+        let (iteration, item) = match session {
+            SessionEvent::InvocationStarted {
                 invocation_id,
                 card_id: Some(c),
                 iteration,
                 ..
-            }) if c == card_id => {
+            } if c == card_id => {
                 own_invocations.insert(invocation_id.clone());
                 current = (*iteration).max(1);
                 continue;
             }
-            Some(SessionEvent::LoopIteration {
+            SessionEvent::LoopIteration {
                 card_id: Some(c),
                 iteration,
                 ..
-            }) if c == card_id => {
+            } if c == card_id => {
                 current = (*iteration).max(1);
                 continue;
             }
-            Some(SessionEvent::CardMoved {
+            SessionEvent::CardMoved {
                 card_id: c,
                 to,
                 comment,
                 ..
-            }) if c == card_id => {
+            } if c == card_id => {
                 let mut item = entry(
                     CardTimelineEntryKind::Moved,
                     comment.clone().unwrap_or_default(),
@@ -83,13 +83,13 @@ pub fn project_card_timeline(
                 item.column = Some(*to);
                 (current, item)
             }
-            Some(SessionEvent::InvocationFinished {
+            SessionEvent::InvocationFinished {
                 invocation_id,
                 succeeded,
                 duration_ms,
                 output_summary,
                 ..
-            }) if own_invocations.contains(invocation_id) => {
+            } if own_invocations.contains(invocation_id) => {
                 let record = records.get(invocation_id.as_str());
                 let consult = record.is_some_and(|r| r.kind == Some(InvocationKind::Consult));
                 let kind = if consult {
@@ -112,12 +112,12 @@ pub fn project_card_timeline(
                 }
                 (record.map_or(current, |r| r.iteration.max(1)), item)
             }
-            Some(SessionEvent::ConsultAsked {
+            SessionEvent::ConsultAsked {
                 from_invocation_id,
                 preview,
                 consult_invocation_id,
                 ..
-            }) if on_card
+            } if on_card
                 || from_invocation_id
                     .as_ref()
                     .is_some_and(|i| own_invocations.contains(i)) =>
@@ -129,20 +129,20 @@ pub fn project_card_timeline(
                 item.invocation_id.clone_from(consult_invocation_id);
                 (current, item)
             }
-            Some(SessionEvent::HandoffSent {
+            SessionEvent::HandoffSent {
                 card_id: Some(c),
                 preview,
                 ..
-            }) if c == card_id => (
+            } if c == card_id => (
                 current,
                 entry(CardTimelineEntryKind::Brief, preview.clone()),
             ),
-            Some(SessionEvent::OutputChecked { result, .. }) if on_card => {
+            SessionEvent::OutputChecked { result, .. } if on_card => {
                 let mut item = entry(CardTimelineEntryKind::OutputCheck, String::new());
                 item.succeeded = Some(result.passed());
                 (current, item)
             }
-            Some(SessionEvent::ArtifactCreated { artifact })
+            SessionEvent::ArtifactCreated { artifact }
                 if artifact.card_id.as_ref() == Some(card_id) =>
             {
                 let mut item = entry(CardTimelineEntryKind::Artifact, artifact.name.clone());
@@ -150,16 +150,16 @@ pub fn project_card_timeline(
                 item.agent_name = Some(artifact.producer.clone());
                 (artifact.iteration.max(1), item)
             }
-            Some(SessionEvent::GateResolved { decision, .. }) if on_card => (
+            SessionEvent::GateResolved { decision, .. } if on_card => (
                 current,
                 entry(CardTimelineEntryKind::HumanAction, wire_name(decision)),
             ),
-            Some(SessionEvent::IntegrationResult {
+            SessionEvent::IntegrationResult {
                 card_id: Some(c),
                 passed,
                 summary,
                 ..
-            }) if c == card_id => {
+            } if c == card_id => {
                 let mut item = entry(
                     CardTimelineEntryKind::Integration,
                     summary.clone().unwrap_or_default(),
@@ -167,11 +167,91 @@ pub fn project_card_timeline(
                 item.succeeded = Some(*passed);
                 (current, item)
             }
-            Some(SessionEvent::ErrorOccurred { message, .. }) if on_card => (
+            SessionEvent::ErrorOccurred { message, .. } if on_card => (
                 current,
                 entry(CardTimelineEntryKind::Error, message.clone()),
             ),
-            _ => continue,
+            // A variant above whose guard did not hold: not on this card's line.
+            SessionEvent::InvocationStarted { .. }
+            | SessionEvent::LoopIteration { .. }
+            | SessionEvent::CardMoved { .. }
+            | SessionEvent::InvocationFinished { .. }
+            | SessionEvent::ConsultAsked { .. }
+            | SessionEvent::HandoffSent { .. }
+            | SessionEvent::OutputChecked { .. }
+            | SessionEvent::ArtifactCreated { .. }
+            | SessionEvent::GateResolved { .. }
+            | SessionEvent::IntegrationResult { .. }
+            | SessionEvent::ErrorOccurred { .. } => continue,
+            // Never on a card's line. Named one by one so a new event has to be placed.
+            SessionEvent::SessionStarted { .. }
+            | SessionEvent::SettingsChanged { .. }
+            | SessionEvent::SessionPausing { .. }
+            | SessionEvent::SessionPaused { .. }
+            | SessionEvent::SessionResumed { .. }
+            | SessionEvent::SessionFinished { .. }
+            | SessionEvent::SessionReopened { .. }
+            | SessionEvent::RoundStarted { .. }
+            | SessionEvent::RoundEnded { .. }
+            | SessionEvent::StopAsked { .. }
+            | SessionEvent::TurnStarted { .. }
+            | SessionEvent::TurnFinished { .. }
+            | SessionEvent::TurnHeld { .. }
+            | SessionEvent::StepRunStarted { .. }
+            | SessionEvent::StepRunFinished { .. }
+            | SessionEvent::RunCut { .. }
+            | SessionEvent::OutputSubmitted { .. }
+            | SessionEvent::SpecChecked { .. }
+            | SessionEvent::GateOpened { .. }
+            | SessionEvent::CardCreated { .. }
+            | SessionEvent::CardRunStarted { .. }
+            | SessionEvent::CardRunFinished { .. }
+            | SessionEvent::CardMerged { .. }
+            | SessionEvent::QuestionAsked { .. }
+            | SessionEvent::QuestionRouted { .. }
+            | SessionEvent::QuestionAnswered { .. }
+            | SessionEvent::DeliveryStarted { .. }
+            | SessionEvent::DeliveryFinished { .. }
+            | SessionEvent::DeliveryTakeBackStarted { .. }
+            | SessionEvent::DeliveryTakenBack { .. }
+            | SessionEvent::TargetBroughtIn { .. }
+            | SessionEvent::ConflictFixCardAdded { .. }
+            | SessionEvent::IntegrationCardAdded { .. }
+            | SessionEvent::FollowUpCardAdded { .. }
+            | SessionEvent::CardBecameRegression { .. }
+            | SessionEvent::BranchesTidied { .. }
+            | SessionEvent::CardGitUpdated { .. }
+            | SessionEvent::FirstVersionDelivered { .. }
+            | SessionEvent::PlanEstimated { .. }
+            | SessionEvent::AppetiteExceeded { .. }
+            | SessionEvent::GitIdentityChanged { .. }
+            | SessionEvent::DocumentsSynced { .. }
+            | SessionEvent::LimitReached { .. }
+            | SessionEvent::UsageRecorded { .. }
+            | SessionEvent::ConversationRecorded { .. }
+            | SessionEvent::AgentOverrideChanged { .. }
+            | SessionEvent::NodeQueueUpdated { .. }
+            | SessionEvent::NodeQueueAdmitted { .. }
+            | SessionEvent::BreakpointReached { .. }
+            | SessionEvent::BreakpointResolved { .. }
+            | SessionEvent::OrphanProcessTerminated { .. }
+            | SessionEvent::TurnSkipped { .. }
+            | SessionEvent::TurnProgress { .. }
+            | SessionEvent::CardUpdated { .. }
+            | SessionEvent::CardDeleted { .. }
+            | SessionEvent::ToolCalled { .. }
+            | SessionEvent::ToolReturned { .. }
+            | SessionEvent::ConsultAnswered { .. }
+            | SessionEvent::AssetSaved { .. }
+            | SessionEvent::LimitHit { .. }
+            | SessionEvent::LimitCleared { .. }
+            | SessionEvent::SubagentStarted { .. }
+            | SessionEvent::SubagentEnded { .. }
+            | SessionEvent::ProcessLeftRunning { .. }
+            | SessionEvent::ProposalMade { .. }
+            | SessionEvent::ProposalSettled { .. }
+            | SessionEvent::ChatMessage { .. }
+            | SessionEvent::OldTextsCleaned { .. } => continue,
         };
         iterations.entry(iteration).or_default().push(item);
     }
@@ -260,7 +340,8 @@ pub fn project_replay(
             at_utc_ms: record.started_at_utc_ms,
             kind: ReplayFrameKind::RoundLine,
             round: record.number.get(),
-            label: format!("Round {}", record.number),
+            // The round is in `round`; the line says it once.
+            label: String::new(),
             node_id: None,
             node_status: None,
             card_id: None,
@@ -440,6 +521,43 @@ mod tests {
                 outputs: 2,
                 output_bytes: 9
             })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn two_summarized_rounds_play_as_two_lines_that_name_their_round_once() -> TestResult {
+        let pruned = |number: u32, start: i64, outputs: u32| -> Option<SessionRoundRecord> {
+            Some(SessionRoundRecord {
+                number: NonZeroU32::new(number)?,
+                started_at_utc_ms: start,
+                ended_at_utc_ms: Some(start + 5),
+                ending: None,
+                reason: None,
+                tokens: Default::default(),
+                summary: Some(RoundSummary {
+                    outputs,
+                    output_bytes: 1,
+                }),
+            })
+        };
+        let rounds = [pruned(1, 1, 2), pruned(2, 10, 3)];
+        let rounds: Vec<SessionRoundRecord> = rounds.into_iter().flatten().collect();
+        let events = [
+            session(1, 1, SessionEvent::RoundStarted { round: 1 })?,
+            session(2, 10, SessionEvent::RoundStarted { round: 2 })?,
+        ];
+        let replay = project_replay(&events, &rounds);
+        let lines: Vec<(ReplayFrameKind, u32, &str, Option<u32>)> = (replay.frames.iter())
+            .map(|f| {
+                let outputs = f.round_summary.map(|r| r.outputs);
+                (f.kind, f.round, f.label.as_str(), outputs)
+            })
+            .collect();
+        use ReplayFrameKind::RoundLine;
+        assert_eq!(
+            lines,
+            [(RoundLine, 1, "", Some(2)), (RoundLine, 2, "", Some(3))]
         );
         Ok(())
     }
