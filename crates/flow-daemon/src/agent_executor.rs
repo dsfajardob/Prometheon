@@ -26,6 +26,7 @@ use flow_contracts::{
 use flow_engine::{
     CardHolder, InvocationPromptInput,
     agent_binding::with_handed_text_slot,
+    asset_collection::assets_brief_part,
     asset_paths::{OutputPathNames, expand_output_path, output_paths_of},
     asset_worker::{asset_tool_grants, asset_worker_instructions, handed_in_part},
     compose_invocation_prompt,
@@ -64,6 +65,14 @@ pub struct WiredPluginServer {
 /// The template value that carries a session's context into a node's prompt. Filled in the
 /// engine's one rendering pass, so text written by the user is never expanded again.
 const SESSION_CONTEXT_VAR: &str = "session.context";
+
+/// The template value where a session node fed by other agent nodes of its run is told the files
+/// they kept. It holds [`ASSETS_BEFORE_MARK`] when the command line is built; the bridge puts the
+/// list, or nothing, in its place when the node starts, after those nodes ran.
+const ASSETS_BEFORE_VAR: &str = "assets.before";
+
+/// Where the list of files made before goes, until the node starts.
+const ASSETS_BEFORE_MARK: &str = "\u{2063}files made before you\u{2063}";
 
 /// The template value that opens a session node's prompt with its pinned plugin context.
 const PLUGIN_CONTEXT_VAR: &str = "plugin.context";
@@ -646,6 +655,27 @@ pub struct BridgeSession {
     pub card_names: Option<(String, u32)>,
     /// [`SessionRunContext::handed_in`].
     pub handed_in: BTreeMap<NodeId, Vec<PictureRequest>>,
+    /// The agent nodes of the run that feed each node: the files they kept are listed in its
+    /// prompt when it starts.
+    pub fed_by: BTreeMap<NodeId, Vec<NodeId>>,
+}
+
+/// The other planned nodes each planned node of `flow` has an edge from.
+fn planned_feeders(
+    flow: &FlowGraph,
+    planned: &BTreeMap<NodeId, PlannedNode>,
+) -> BTreeMap<NodeId, Vec<NodeId>> {
+    let mut fed: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for edge in &flow.edges {
+        let (from, to) = (&edge.source_node, &edge.target_node);
+        if from != to && planned.contains_key(from) && planned.contains_key(to) {
+            let feeders = fed.entry(to.clone()).or_default();
+            if !feeders.contains(from) {
+                feeders.push(from.clone());
+            }
+        }
+    }
+    fed
 }
 
 /// Puts the session's brief, card, consultable peers, send-back feedback and repair message into the prompt of
@@ -715,6 +745,7 @@ pub fn apply_session_context_with_answers(
         });
     // The graph as bound, for the binder's rule run again with the session's brief.
     let bound = flow.clone();
+    let fed_by = planned_feeders(flow, planned);
     for node in &mut flow.nodes {
         let (
             NodeKind::Harness {
@@ -805,6 +836,10 @@ pub fn apply_session_context_with_answers(
             *prompt_template = with_slot(prompt_template, "brief", prompt_in);
         }
         *prompt_template = with_slot(prompt_template, SESSION_CONTEXT_VAR, prompt_in);
+        if fed_by.contains_key(&node.id) {
+            vars.insert(ASSETS_BEFORE_VAR.to_owned(), ASSETS_BEFORE_MARK.to_owned());
+            *prompt_template = with_slot(prompt_template, ASSETS_BEFORE_VAR, prompt_in);
+        }
         if !plugin_parts.is_empty() {
             let text: Vec<_> = plugin_parts.iter().map(|p| p.content.as_str()).collect();
             vars.insert(PLUGIN_CONTEXT_VAR.to_owned(), text.join("\n\n"));
@@ -820,6 +855,7 @@ pub fn apply_session_context_with_answers(
         card_id: ctx.card.as_ref().map(|c| c.id.clone()),
         card_names: (ctx.card.as_ref()).map(|c| (c.code.clone(), c.round)),
         handed_in: ctx.handed_in.clone(),
+        fed_by,
     }
 }
 
@@ -1009,6 +1045,16 @@ impl HarnessAdapter for InvocationBridge {
         let card = (self.session.as_ref()).and_then(|s| s.card_names.as_ref());
         let told = (&mut prompt, &mut req.command_line);
         place_output_path(&mut snapshot, told, &req.workdir, card, req.iteration).await?;
+        let feeders = (self.session.as_ref()).and_then(|s| s.fed_by.get(&req.node_id));
+        let mut made_before = Vec::new();
+        for feeder in feeders.into_iter().flatten() {
+            let kept = self.store.db().list_run_assets(&req.run_id, feeder).await;
+            made_before.extend(kept.map_err(|e| {
+                ContractError::Other(format!("The files made before it could not be read: {e}"))
+            })?);
+        }
+        let told = (&mut prompt, &mut req.command_line);
+        put_assets_before(told, assets_brief_part(&made_before));
         let snapshot = &snapshot;
         let read_only_dirs = (!self.read_only.is_empty()).then(|| self.read_only.clone());
         let mut invocation = AgentInvocation {
@@ -1291,6 +1337,32 @@ async fn place_output_path(
     }
     worker.output_path = expanded;
     Ok(())
+}
+
+/// Puts the files the nodes feeding this one kept (`part`, or nothing) where its command line
+/// holds [`ASSETS_BEFORE_MARK`], and the part beside the other handed parts of its prompt. The
+/// list goes in after the one rendering pass, so its agents' lines are never expanded.
+fn put_assets_before(
+    (prompt, command_line): (&mut ComposedPromptBundle, &mut HarnessCommandLine),
+    part: Option<ComposedPromptPart>,
+) {
+    let content = part.as_ref().map_or("", |p| p.content.as_str());
+    let gap = if content.is_empty() { "" } else { "\n\n" };
+    let (spaced, said) = (
+        format!("\n\n{ASSETS_BEFORE_MARK}"),
+        format!("{gap}{content}"),
+    );
+    let texts = (command_line.stdin.iter_mut()).chain(command_line.args.iter_mut());
+    let files = (command_line.scratch_files.iter_mut()).map(|f| &mut f.contents);
+    for text in texts
+        .chain(files)
+        .filter(|t| t.contains(ASSETS_BEFORE_MARK))
+    {
+        *text = text
+            .replace(&spaced, &said)
+            .replace(ASSETS_BEFORE_MARK, content);
+    }
+    prompt.main_parts.extend(part);
 }
 
 /// Runs the node's own prepared command line (bound agent, library injection, local model
