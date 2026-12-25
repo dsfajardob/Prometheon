@@ -905,6 +905,16 @@ mod tests {
         }
     }
 
+    /// How long a test waits for one frame, one stream's end or one attach before it fails.
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// `fut`'s output, or an error naming `what` once [`WAIT`] has passed: no wait is unbounded.
+    async fn within<F: Future>(what: &str, fut: F) -> Result<F::Output, String> {
+        tokio::time::timeout(WAIT, fut)
+            .await
+            .map_err(|_| format!("{what}: nothing came within {WAIT:?}"))
+    }
+
     #[tokio::test]
     async fn session_stream_replays_follows_ephemeral_and_enforces_1013_cutoff()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -962,7 +972,9 @@ mod tests {
             sub,
         ));
 
-        let Some(Message::Text(first_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(first_txt)) =
+            within("expected replayed text frame", out_rx.recv()).await?
+        else {
             return Err("expected replayed text frame".into());
         };
         assert_eq!(
@@ -970,7 +982,9 @@ mod tests {
             2
         );
         // The replay is over: said once, before any live event.
-        let Some(Message::Text(done_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(done_txt)) =
+            within("expected the end of the replay", out_rx.recv()).await?
+        else {
             return Err("expected the end of the replay".into());
         };
         let done: EphemeralEvent = serde_json::from_str(done_txt.as_str())?;
@@ -1008,7 +1022,9 @@ mod tests {
                 },
             ))
             .await?;
-        let Some(Message::Text(marker_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(marker_txt)) =
+            within("expected durable marker", out_rx.recv()).await?
+        else {
             return Err("expected durable marker".into());
         };
         assert_eq!(
@@ -1017,7 +1033,9 @@ mod tests {
         );
 
         in_tx.send(Message::Text(r#"{"follow":"inv_1"}"#.into()))?;
-        let Some(Message::Text(catchup_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(catchup_txt)) =
+            within("expected catchup ephemeral frame", out_rx.recv()).await?
+        else {
             return Err("expected catchup ephemeral frame".into());
         };
         let catchup: EphemeralEvent = serde_json::from_str(catchup_txt.as_str())?;
@@ -1039,7 +1057,9 @@ mod tests {
         );
         live.session_id = Some(sid.clone());
         store.publish_ephemeral(live);
-        let Some(Message::Text(live_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(live_txt)) =
+            within("expected live ephemeral frame", out_rx.recv()).await?
+        else {
             return Err("expected live ephemeral frame".into());
         };
         let live_ev: EphemeralEvent = serde_json::from_str(live_txt.as_str())?;
@@ -1070,7 +1090,9 @@ mod tests {
                 },
             ))
             .await?;
-        let Some(Message::Text(paused_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(paused_txt)) =
+            within("expected durable paused event", out_rx.recv()).await?
+        else {
             return Err("expected durable paused event".into());
         };
         assert_eq!(
@@ -1079,7 +1101,7 @@ mod tests {
         );
 
         drop(in_tx);
-        driver.await?;
+        within("the session stream to end", driver).await??;
 
         // A subscriber that tails replays nothing and hears at once that the replay is over.
         let (tail_tx, mut tail_rx) = mpsc::unbounded_channel();
@@ -1100,7 +1122,9 @@ mod tests {
             ChannelStream(tail_in_rx),
             tail_sub,
         ));
-        let Some(Message::Text(tail_first)) = tail_rx.recv().await else {
+        let Some(Message::Text(tail_first)) =
+            within("expected the end of the replay at once", tail_rx.recv()).await?
+        else {
             return Err("expected the end of the replay at once".into());
         };
         assert_eq!(
@@ -1108,7 +1132,7 @@ mod tests {
             EphemeralPayload::ReplayDone
         );
         drop(tail_in_tx);
-        tail_driver.await?;
+        within("the tailing stream to end", tail_driver).await??;
 
         let mut tx = ws_db.pool().begin().await?;
         for _ in 0..10_005 {
@@ -1135,8 +1159,14 @@ mod tests {
             superseded: CancellationToken::new(),
             event_store: Arc::clone(&store),
         };
-        drive_single_store_stream(ChannelSink(lag_tx), ChannelStream(lag_in_rx), lag_sub).await;
-        let Some(Message::Close(Some(close_frame))) = lag_rx.recv().await else {
+        within(
+            "the lagged replay to close",
+            drive_single_store_stream(ChannelSink(lag_tx), ChannelStream(lag_in_rx), lag_sub),
+        )
+        .await?;
+        let Some(Message::Close(Some(close_frame))) =
+            within("expected 1013 close frame", lag_rx.recv()).await?
+        else {
             return Err("expected 1013 close frame".into());
         };
         assert_eq!(close_frame.code, WS_CLOSE_CODE_LAGGED);
@@ -1185,13 +1215,21 @@ mod tests {
             superseded: CancellationToken::new(),
             event_store: Arc::clone(&store),
         };
-        drive_single_store_stream(ChannelSink(out_tx), ChannelStream(in_rx), sub).await;
+        within(
+            "the lagged live stream to close",
+            drive_single_store_stream(ChannelSink(out_tx), ChannelStream(in_rx), sub),
+        )
+        .await?;
         // The store holds nothing to replay: the end of the replay comes at once, then the lag.
-        let Some(Message::Text(done)) = out_rx.recv().await else {
+        let Some(Message::Text(done)) =
+            within("expected the end of the replay", out_rx.recv()).await?
+        else {
             return Err("expected the end of the replay".into());
         };
         assert!(done.as_str().contains(r#""type":"replay_done""#), "{done}");
-        let Some(Message::Close(Some(close_frame))) = out_rx.recv().await else {
+        let Some(Message::Close(Some(close_frame))) =
+            within("expected live 1013 close frame", out_rx.recv()).await?
+        else {
             return Err("expected live 1013 close frame".into());
         };
         assert_eq!(close_frame.code, WS_CLOSE_CODE_LAGGED);
@@ -1262,12 +1300,13 @@ mod tests {
             sub,
         ));
 
-        let Some(Message::Text(f1)) = out_rx.recv().await else {
+        let Some(Message::Text(f1)) = within("missing InvocationStarted", out_rx.recv()).await?
+        else {
             return Err("missing InvocationStarted".into());
         };
         assert_eq!(serde_json::from_str::<StoredEvent>(f1.as_str())?.seq, 1);
 
-        let Some(Message::Text(f2)) = out_rx.recv().await else {
+        let Some(Message::Text(f2)) = within("missing catch-up delta", out_rx.recv()).await? else {
             return Err("missing catch-up delta".into());
         };
         assert_eq!(serde_json::from_str::<EphemeralEvent>(f2.as_str())?.seq, 0);
@@ -1314,23 +1353,26 @@ mod tests {
             )
             .await?;
 
-        let Some(Message::Text(f3)) = out_rx.recv().await else {
+        let Some(Message::Text(f3)) = within("missing live delta", out_rx.recv()).await? else {
             return Err("missing live delta".into());
         };
         assert_eq!(serde_json::from_str::<Value>(f3.as_str())?["seq"], 0);
-        let Some(Message::Text(f4)) = out_rx.recv().await else {
+        let Some(Message::Text(f4)) = within("missing ToolCalled", out_rx.recv()).await? else {
             return Err("missing ToolCalled".into());
         };
         assert_eq!(serde_json::from_str::<Value>(f4.as_str())?["seq"], 2);
-        let Some(Message::Text(f5)) = out_rx.recv().await else {
+        let Some(Message::Text(f5)) = within("missing InvocationFinished", out_rx.recv()).await?
+        else {
             return Err("missing InvocationFinished".into());
         };
         assert_eq!(serde_json::from_str::<Value>(f5.as_str())?["seq"], 3);
-        let Some(Message::Close(Some(close_frame))) = out_rx.recv().await else {
+        let Some(Message::Close(Some(close_frame))) =
+            within("missing normal close frame", out_rx.recv()).await?
+        else {
             return Err("missing normal close frame".into());
         };
         assert_eq!(close_frame.code, close_code::NORMAL);
-        driver.await?;
+        within("the invocation stream to end", driver).await??;
         Ok(())
     }
 
@@ -1431,6 +1473,20 @@ mod tests {
             },
             Arc::default(),
         ));
+        // The first pass attaches ws_a (read-only, found on disk) at its watermark 2 before the
+        // test writes seq 3: written earlier, seq 3 sits below since_seq=50 and is rightly skipped.
+        // Attached means the hub holds its Weak, taken once the watermark was read.
+        within("the global stream to attach ws_a", async {
+            while !workspaces
+                .open_stores_snapshot()
+                .await
+                .iter()
+                .any(|store| Arc::weak_count(store) > 0)
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
 
         // Even with since_seq=50 (> ws_a's watermark=2), ws_a is not poisoned to cursor=50:
         // subsequent live events on ws_a (seq=3) and ws_b (seq=1) still stream cleanly, and
@@ -1448,7 +1504,12 @@ mod tests {
                 },
             ))
             .await?;
-        let Some(Message::Text(upgraded_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(upgraded_txt)) = within(
+            "expected event after read-only -> writable store upgrade",
+            out_rx.recv(),
+        )
+        .await?
+        else {
             return Err("expected event after read-only -> writable store upgrade".into());
         };
         let upgraded_ev: StoredEvent = serde_json::from_str(upgraded_txt.as_str())?;
@@ -1469,8 +1530,11 @@ mod tests {
                 },
             ))
             .await?;
-        let Some(Message::Text(b_txt)) =
-            tokio::time::timeout(Duration::from_millis(500), out_rx.recv()).await?
+        let Some(Message::Text(b_txt)) = within(
+            "expected global event from newly opened ws_b",
+            out_rx.recv(),
+        )
+        .await?
         else {
             return Err("expected global event from newly opened ws_b".into());
         };
@@ -1479,7 +1543,7 @@ mod tests {
         assert_eq!(Arc::strong_count(&store_b), 2);
 
         drop(in_tx);
-        driver.await?;
+        within("the global stream to end", driver).await??;
         Ok(())
     }
 }
