@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import type { Session, SessionId } from '@prometheon/contracts';
 import { useAttentionStore } from '@prometheon/domain';
 import { ChevronRight } from 'lucide-react';
+import { formatSessionStatusDotClass } from '../session/sessionFormatters';
 
 /** The sessions inside one top session, every child right after its parent, and how many of them wait. */
 export interface SessionsInsideOf {
@@ -109,5 +110,41 @@ export function SessionsInsideCount(props: {
       <span>{count}</span>
       {waiting}
     </button>
+  );
+}
+
+/**
+ * One segment per flow step of a top session on its Continue strip: a light for each session the
+ * step started (its own, not theirs inside) and how many of them are done.
+ */
+export function FlowStepSegments(props: { readonly top: Session; readonly inside: SessionsInsideOf | undefined }): ReactElement | null {
+  const { top, inside } = props;
+  const steps = (top.launch_snapshot?.flow.subflow_nodes ?? []).filter((step) => step.enabled !== false);
+  if (steps.length === 0) return null;
+  return (
+    <div role="group" aria-label={`Flows ${top.title} runs`} className="hidden shrink-0 items-center gap-1 sm:flex">
+      {steps.map((step) => {
+        const runs = (inside?.rows ?? []).filter((s) => s.child_of?.parent_session_id === top.id && s.child_of.parent_node_id === step.node_id);
+        const done = runs.filter((s) => s.status === 'Completed').length;
+        const label = step.label.trim().length > 0 ? step.label.trim() : step.node_id;
+        const words = runs.length === 0 ? `${label}: not started yet` : `${label}: ${String(done)} of ${String(runs.length)} done`;
+        return (
+          <span
+            key={step.node_id}
+            role="img"
+            data-testid={`home-continue-flow-${top.id}-${step.node_id}`}
+            aria-label={words}
+            title={words}
+            className="inline-flex h-4 items-center gap-0.5 rounded-full bg-muted px-1.5 text-[10px] tabular-nums text-muted-foreground"
+          >
+            {runs.length === 0 ? <span aria-hidden="true" className="size-1.5 rounded-full ring-1 ring-inset ring-border-strong" /> : null}
+            {runs.slice(0, 4).map((s) => (
+              <span key={s.id} aria-hidden="true" data-status={s.status} className={`size-1.5 rounded-full ${formatSessionStatusDotClass(s.status)}`} />
+            ))}
+            {runs.length > 0 ? <span className="ml-0.5">{`${String(done)}/${String(runs.length)}`}</span> : null}
+          </span>
+        );
+      })}
+    </div>
   );
 }

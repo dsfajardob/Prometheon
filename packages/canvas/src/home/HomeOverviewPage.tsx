@@ -72,7 +72,7 @@ import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import { CommitIdentityChip, ProjectIdentityNote, useIdentityOverviews } from './CommitIdentityChip';
 import { NeedsYouSection } from './NeedsYouSection';
-import { SessionsInsideCount, isTopSession, useSessionsInside } from './SessionsInside';
+import { FlowStepSegments, SessionsInsideCount, isTopSession, useSessionsInside } from './SessionsInside';
 import { WhatHappenedSection } from './WhatHappenedSection';
 import {
   buildInputClassName,
@@ -948,6 +948,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         })}
                       </div>
                     ) : null}
+                    <FlowStepSegments top={session} inside={sessionsInside.get(session.id)} />
 
                     <Button
                       variant="secondary"
