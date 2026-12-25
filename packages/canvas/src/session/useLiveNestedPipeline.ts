@@ -31,10 +31,10 @@ const FRAME_GAP_X = 80;
 const FRAME_Z = 20;
 const refKey = (flowId: FlowId, pinned: number | null | undefined): string => `${flowId}@${pinned == null ? 'latest' : String(pinned)}`;
 
-interface Reads { readonly request: () => void; readonly stop: () => void }
+export interface Reads { readonly request: () => void; readonly stop: () => void }
 
 /** Reads with one in flight, at most one more waiting, and starts at least `gapMs` apart. */
-function throttledReads(read: () => Promise<void>, gapMs: number): Reads {
+export function throttledReads(read: () => Promise<void>, gapMs: number): Reads {
   let inFlight = false, waiting = false, stopped = false, last = Number.NEGATIVE_INFINITY;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const schedule = (): void => { if (!stopped && timer === null) timer = setTimeout(run, Math.max(0, last + gapMs - Date.now())); };

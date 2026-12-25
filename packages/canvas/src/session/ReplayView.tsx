@@ -14,6 +14,8 @@ import {
   User,
 } from 'lucide-react';
 import { Button, SectionHeading } from '@prometheon/ui';
+import { ReplayFlowFrames } from './NestedFlowSteps';
+import { useLiveNestedPipeline } from './useLiveNestedPipeline';
 import { formatBoardColumnLabel, formatClockTime } from './sessionFormatters';
 
 /** How often the replay clock moves while it plays. */
@@ -127,6 +129,8 @@ export function ReplayView(props: SessionViewProps): ReactElement {
     }
     setIsPlaying((prev) => !prev);
   };
+  // The flows its flow steps ran, from the tree's one read, unfold under their turns on this clock.
+  const nestedPipeline = useLiveNestedPipeline(session);
 
   return (
     <div
@@ -349,6 +353,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                       ))}
                     </div>
                   )}
+                  <ReplayFlowFrames flow={session.launch_snapshot?.flow} parentId={session.id} stepId={entry.turn.step_id} atMs={atMs} pipeline={nestedPipeline} />
                 </div>
                 {idx === snapshot.turns.length - 1 ? (
                   <>
