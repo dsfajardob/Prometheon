@@ -829,7 +829,7 @@ async fn save_draft(
         });
     }
     let cfgs: Vec<FlowConfigFile> = flows.iter().map(|x| x.config.clone()).collect();
-    crate::flow_configs::refuse_broken_flow_trees(&st.db, &st.data_dir, &cfgs).await?;
+    crate::flow_configs::refuse_broken_flow_trees(&st.db, &st.data_dir, &cfgs, Vec::new()).await?;
     let mut written = Vec::new();
     for (path, body) in agents
         .iter()

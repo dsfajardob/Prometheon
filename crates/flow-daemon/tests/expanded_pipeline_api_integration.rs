@@ -444,51 +444,78 @@ async fn an_imported_tree_runs_on_its_new_ids_and_its_pipeline_keeps_what_it_lau
     Ok(())
 }
 
+/// The agent the one step of a flow file `flow` (a `FlowConfigFile` as JSON) runs.
+fn first_agent(flow: &Value) -> &Value {
+    &flow["agents"][0]["agent_id"]
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "TREE-01E found: POST /api/flows/import refuses (422 was not found) the daemon's own bundle of a tree whose flow step pins a version, because the pinned child is looked up under its new id before it is written."]
 async fn a_bundle_whose_step_pins_its_flow_imports_again() -> TestResult {
     let tmp = TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let d = start(&root).await?;
-    let one = agent(&d, "LEAF_ONE").await?;
+    let (one, two) = (agent(&d, "LEAF_ONE").await?, agent(&d, "LEAF_TWO").await?);
+    // The leaf at versions 1 (two), 2 (one) and 3 (two); the top pins version 2.
     save(
         &d,
         Method::POST,
-        flow("flw_leaf", "Leaf", &[Step::Agent(&one)]),
+        flow("flw_leaf", "Leaf", &[Step::Agent(&two)]),
     )
     .await?;
+    for agent in [&one, &two] {
+        save(
+            &d,
+            Method::PUT,
+            flow("flw_leaf", "Leaf", &[Step::Agent(agent)]),
+        )
+        .await?;
+    }
     save(
         &d,
         Method::POST,
-        flow("flw_top", "Top", &[Step::Runs("flw_leaf", Some(1))]),
+        flow("flw_top", "Top", &[Step::Runs("flw_leaf", Some(2))]),
     )
     .await?;
     let uri = "/api/flows/flw_top/export?bundle=true";
     let (status, bundle) = send(&d, Method::GET, uri, Value::Null).await?;
     assert_eq!(status, StatusCode::OK, "{bundle}");
+    assert_eq!(
+        first_agent(&bundle["flows"][0]),
+        &json!(one),
+        "the pinned version is exported"
+    );
     let (status, imported) = send(&d, Method::POST, "/api/flows/import", bundle).await?;
     assert_eq!(status, StatusCode::CREATED, "{imported}");
-    // The imported top runs the imported leaf, at a version the leaf has.
+    // The imported top runs the imported leaf, pinned at the version the import wrote.
     let (top, leaf) = (
-        &imported["flows"][1]["flow_id"],
-        &imported["flows"][0]["flow_id"],
+        imported["flows"][1]["flow_id"].as_str().ok_or("no top")?,
+        imported["flows"][0]["flow_id"].as_str().ok_or("no leaf")?,
     );
-    let file = std::fs::read_to_string(root.join(format!(
-        "data/flows/{}.json",
-        top.as_str().unwrap_or_default()
-    )))?;
-    let step = &serde_json::from_str::<Value>(&file)?["subflow_nodes"][0];
-    assert_eq!(&step["flow_id"], leaf);
-    if let Some(pin) = step["pinned_version"].as_u64() {
-        let uri = format!(
-            "/api/flows/{}/versions/{pin}",
-            leaf.as_str().unwrap_or_default()
-        );
-        assert_eq!(
-            send(&d, Method::GET, &uri, Value::Null).await?.0,
-            StatusCode::OK
-        );
-    }
+    let read = |id: &str| -> TestResult<Value> {
+        let file = std::fs::read_to_string(root.join(format!("data/flows/{id}.json")))?;
+        Ok(serde_json::from_str(&file)?)
+    };
+    assert_eq!(first_agent(&read(leaf)?), &json!(one));
+    let step = read(top)?["subflow_nodes"][0].clone();
+    assert_eq!(
+        (&step["flow_id"], &step["pinned_version"]),
+        (&json!(leaf), &json!(1))
+    );
+    let uri = format!("/api/flows/{leaf}/versions/1");
+    let (status, version) = send(&d, Method::GET, &uri, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{version}");
+    assert_eq!(first_agent(&version["definition"]), &json!(one));
+
+    // A bundle holds one version of each flow: a tree running the leaf at two is refused.
+    let steps = [
+        Step::Runs("flw_leaf", Some(2)),
+        Step::Runs("flw_leaf", None),
+    ];
+    save(&d, Method::POST, flow("flw_mixed", "Mixed", &steps)).await?;
+    let uri = "/api/flows/flw_mixed/export?bundle=true";
+    let (status, refused) = send(&d, Method::GET, uri, Value::Null).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(refused.to_string().contains("at two versions"), "{refused}");
     d.shutdown().await;
     Ok(())
 }

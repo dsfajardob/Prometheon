@@ -8948,6 +8948,12 @@ export type SessionMeasureRecord = {
 	trigger_id?: TriggerId | null,
 	value: number | null,
 	ended_at_utc_ms: number,
+	/**
+	 *  The top session of the tree this session ran inside; `None` for a top session. A session
+	 *  inside counts as no session: its tokens, time and cost add into the totals, kept under
+	 *  its own flow.
+	 */
+	top_session_id?: SessionId | null,
 };
 
 /**  A change to one node's agent for this session only. */
@@ -9256,6 +9262,10 @@ export type SessionTreeRow = {
 	/**  The parent's flow step that started it. */
 	parent_node_id?: NodeId | null,
 	attempt?: number | null,
+	/**  The round of the parent's work that started it (the round its flow step ran in). */
+	round?: number | null,
+	/**  The card it ran for, when its flow step runs once per card. */
+	card_code?: string | null,
 	/**  0 for the top session. */
 	depth: number,
 	title: string,

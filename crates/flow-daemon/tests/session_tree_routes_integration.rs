@@ -29,8 +29,9 @@ use axum::{
 };
 use flow_contracts::{
     APP_BRANCH_PREFIX, CardId, ChildSessionLink, CliProviderDetector, FlowEngineBackend as _,
-    GateId, GateKind, HarnessDetection, NodeId, OpenGate, Session, SessionId, SessionStatus,
-    SessionTreeResponse, TokenUsage, WorkspacePaths, session_branch_name, session_short_hash,
+    GateId, GateKind, HarnessDetection, NodeId, OpenGate, RunKeyScope, Session, SessionId,
+    SessionStatus, SessionTreeResponse, TokenUsage, TurnId, WorkspacePaths, session_branch_name,
+    session_short_hash,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, start_daemon_with_detector, workspace_stores::WorkspaceLookup,
@@ -287,6 +288,77 @@ async fn a_tree_reads_from_any_session_in_it_and_only_top_sessions_are_listed_wh
         want.sort_unstable();
         assert_eq!(ids, want, "GET /api/sessions{query}");
     }
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A step that runs once per card starts one session inside per card; each row of the tree says
+/// the round and the card its session ran for, a retry of a card's work too.
+#[tokio::test]
+async fn each_session_inside_says_its_round_and_card_a_retry_too() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    let (d, project) = start(&root, &ws).await?;
+    let turn = json!({"title": "x", "round": 1, "requires": "", "human_gate": false, "loop_label": null,
+        "agent_names": [], "output_spec": {"requirement": "None", "expected_kind": null, "description": ""}});
+    let req = json!({"project_id": project["id"], "title": "Top", "brief": "B", "yolo_enabled": false, "turns": [turn]});
+    let (status, top) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{top}");
+    let top: Session = serde_json::from_value(top)?;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    // Round 2 of the step `trn_cards`: cards C-1 and C-2, and C-1 started again after it failed.
+    let key = |card: &str| {
+        let scope = RunKeyScope {
+            session_id: top.id.clone(),
+            round: 2,
+            turn_id: TurnId::new("trn_cards"),
+            card_id: Some(CardId::new(format!("crd_{card}"))),
+            revision: NonZeroU32::MIN,
+        };
+        scope.node_key(&NodeId::new("sub"), 1).to_string()
+    };
+    for (id, card, attempt, status) in [
+        ("ses_c1", "C-1", 1, SessionStatus::Failed),
+        ("ses_c2", "C-2", 1, SessionStatus::Completed),
+        ("ses_c1_again", "C-1", 2, SessionStatus::Completed),
+    ] {
+        let mut kid = inside(&top, &top.id, id, status)?;
+        let link = kid.child_of.as_mut().ok_or("no link")?;
+        link.parent_run_key = key(card);
+        link.card_code = Some(card.to_owned());
+        link.attempt = NonZeroU32::new(attempt).ok_or("attempt 0")?;
+        store.db().create_session(&kid).await?;
+    }
+    let uri = format!("/api/sessions/{}/tree", top.id);
+    let (status, tree) = send(&d, Method::GET, &uri, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{tree}");
+    let tree: SessionTreeResponse = serde_json::from_value(tree)?;
+    let mut rows: Vec<_> = (tree.rows.iter())
+        .map(|r| {
+            let attempt = r.attempt.map(NonZeroU32::get);
+            (
+                r.session_id.to_string(),
+                r.round,
+                r.card_code.clone(),
+                attempt,
+            )
+        })
+        .collect();
+    rows.sort();
+    let card = |c: &str| Some(c.to_owned());
+    assert_eq!(
+        rows,
+        [
+            (top.id.to_string(), None, None, None),
+            ("ses_c1".to_owned(), Some(2), card("C-1"), Some(1)),
+            ("ses_c1_again".to_owned(), Some(2), card("C-1"), Some(2)),
+            ("ses_c2".to_owned(), Some(2), card("C-2"), Some(1)),
+        ]
+    );
     d.shutdown().await;
     Ok(())
 }

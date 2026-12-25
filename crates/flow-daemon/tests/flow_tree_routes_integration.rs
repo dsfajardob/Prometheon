@@ -153,6 +153,30 @@ async fn use_counts_guard_delete_and_archive_names_who_runs_a_flow() -> TestResu
         graph["ui_meta"]["archived_at_utc_ms"],
         archived["archived_at_utc_ms"]
     );
+    // The list says when, and still does once the index is rebuilt from the files.
+    let listed_at = |list: &Value| {
+        (list.as_array().into_iter().flatten())
+            .find(|f| f["id"] == "flw_leaf")
+            .map(|f| f["archived_at_utc_ms"].clone())
+    };
+    let (_, list) = send(&d, Method::GET, "/api/flows", Value::Null).await?;
+    assert_eq!(
+        listed_at(&list),
+        Some(archived["archived_at_utc_ms"].clone())
+    );
+    d.shutdown().await;
+    let config = DaemonConfig {
+        data_dir: tmp.path().join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+    let (_, list) = send(&d, Method::GET, "/api/flows", Value::Null).await?;
+    assert_eq!(
+        listed_at(&list),
+        Some(archived["archived_at_utc_ms"].clone())
+    );
     let (status, back) = send(&d, Method::POST, uri, archive(false)).await?;
     assert_eq!(
         (status, back.get("archived_at_utc_ms")),
@@ -160,6 +184,8 @@ async fn use_counts_guard_delete_and_archive_names_who_runs_a_flow() -> TestResu
     );
     let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
     assert!(on_disk.get("archived_at_utc_ms").is_none(), "{on_disk}");
+    let (_, list) = send(&d, Method::GET, "/api/flows", Value::Null).await?;
+    assert_eq!(listed_at(&list), Some(Value::Null));
 
     // Nobody runs the top flow: it goes.
     let (status, _) = send(&d, Method::DELETE, "/api/flows/flw_top", Value::Null).await?;

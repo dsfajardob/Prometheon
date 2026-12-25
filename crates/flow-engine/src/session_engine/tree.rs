@@ -12,9 +12,9 @@ use std::{
 
 use flow_contracts::{
     FlowConfigFile, FlowId, FolderAccessMode, FrozenTreeFlow, GateKind, MAX_CHILD_DEPTH,
-    MAX_CHILDREN_PER_SESSION, MAX_TREE_FLOWS, NodeId, Session, SessionId, SessionStatus,
-    SessionTreeResponse, SessionTreeRow, SubFlowFolderAccess, SubFlowYolo, TokenUsage, YoloConfig,
-    session_runtime::PauseReason,
+    MAX_CHILDREN_PER_SESSION, MAX_TREE_FLOWS, NodeId, RunKeyScope, Session, SessionId,
+    SessionStatus, SessionTreeResponse, SessionTreeRow, SubFlowFolderAccess, SubFlowYolo,
+    TokenUsage, YoloConfig, session_runtime::PauseReason,
 };
 
 use crate::subflow_validation::flow_uses;
@@ -285,6 +285,8 @@ pub fn build_session_tree_rows(
             parent_session_id: link.map(|l| l.parent_session_id.clone()),
             parent_node_id: link.map(|l| l.parent_node_id.clone()),
             attempt: link.map(|l| l.attempt),
+            round: link.and_then(|l| RunKeyScope::round_in_key_text(&l.parent_run_key)),
+            card_code: link.and_then(|l| l.card_code.clone()),
             depth,
             title: session.title.clone(),
             flow_id: session.flow_id.clone(),

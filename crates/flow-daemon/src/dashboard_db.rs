@@ -584,6 +584,9 @@ fn measure_from_row(row: &SqliteRow) -> Result<SessionMeasureRecord, DaemonError
             .map(TriggerId),
         value: row.try_get("value")?,
         ended_at_utc_ms: row.try_get("ended_at_utc_ms")?,
+        top_session_id: row
+            .try_get::<Option<String>, _>("top_session_id")?
+            .map(SessionId::new),
     })
 }
 
@@ -650,8 +653,8 @@ impl WorkspaceDb {
         for r in records {
             sqlx::query(
                 "INSERT INTO session_measures (session_id, name, from_pin, value_kind, unit, flow_id,
-                    flow_version_id, trigger_id, value, ended_at_utc_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    flow_version_id, trigger_id, value, ended_at_utc_ms, top_session_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )
             .bind(sid.as_str())
             .bind(&r.name)
@@ -663,6 +666,7 @@ impl WorkspaceDb {
             .bind(r.trigger_id.as_ref().map(|t| t.0.as_str()))
             .bind(r.value)
             .bind(r.ended_at_utc_ms)
+            .bind(r.top_session_id.as_ref().map(SessionId::as_str))
             .execute(&mut *tx)
             .await?;
         }
@@ -679,7 +683,7 @@ impl WorkspaceDb {
     ) -> Result<Vec<SessionMeasureRecord>, DaemonError> {
         let rows = sqlx::query(
             "SELECT session_id, name, from_pin, value_kind, unit, flow_id, flow_version_id,
-                trigger_id, value, ended_at_utc_ms
+                trigger_id, value, ended_at_utc_ms, top_session_id
              FROM session_measures
              WHERE ended_at_utc_ms BETWEEN ?1 AND ?2 AND (?3 IS NULL OR flow_id = ?3)
                 AND (?4 IS NULL OR trigger_id = ?4)
@@ -698,7 +702,9 @@ impl WorkspaceDb {
 /// Keeps the numbers of a session that just finished with `status`: the built-in measures from
 /// its runs and cards, and each pin's last value (so a pin removed later still counts). Lines
 /// changed are left out until the per-card change sets exist (a saved `code_diff` is only the
-/// patch of a run that was reset, not the session's work).
+/// patch of a run that was reset, not the session's work). A session inside a tree keeps its
+/// numbers under its own id and flow, marked with its top session: they add into the totals and
+/// count as no session.
 pub async fn record_session_measures(
     db: &WorkspaceDb,
     sid: &SessionId,

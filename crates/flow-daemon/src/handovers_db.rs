@@ -20,7 +20,7 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentAttribution, FlowId, HANDOVER_NOTE_MAX_CHARS, HANDOVER_NOTE_TEXT_MAX_CHARS,
+    AgentAttribution, BreakReason, FlowId, HANDOVER_NOTE_MAX_CHARS, HANDOVER_NOTE_TEXT_MAX_CHARS,
     HANDOVERS_PAGE_MAX, HandoverRecord, NewEvent, NodeId, RunId, SessionEvent, SessionId,
 };
 use flow_engine::{mask_json_text, mask_secrets};
@@ -34,6 +34,31 @@ const SELECT: &str = "SELECT child_session_id, parent_session_id, top_session_id
     note_attribution_json, created_at_utc_ms FROM handovers";
 
 impl WorkspaceDb {
+    /// The loop nodes that ended at their most passes (`MaxIterationsReached`) in the runs of
+    /// the session `id`'s steps: the loops its handover says ended undecided.
+    pub async fn loops_at_their_limit(
+        &self,
+        id: &SessionId,
+    ) -> Result<BTreeSet<NodeId>, DaemonError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT DISTINCT nr.node_id, nr.break_reason_json FROM node_runs nr
+             JOIN session_checkpoints c
+               ON c.session_id = ?1 AND json_valid(c.checkpoint_json)
+              AND json_extract(c.checkpoint_json, '$.run_id') = nr.run_id
+             WHERE nr.break_reason_json IS NOT NULL",
+        )
+        .bind(id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        let at_limit = |raw: &str| {
+            serde_json::from_str::<BreakReason>(raw).ok() == Some(BreakReason::MaxIterationsReached)
+        };
+        Ok((rows.into_iter())
+            .filter(|(_, raw)| at_limit(raw))
+            .map(|(node, _)| NodeId::new(node))
+            .collect())
+    }
+
     /// Stores `record` and the parent session's `session.handover_made` event (about `run_id`)
     /// in one transaction, and announces the event once it is committed. A child hands over
     /// once: `Ok(false)` when its handover is stored already, and then nothing is written.

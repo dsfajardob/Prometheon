@@ -167,7 +167,7 @@ async fn bump(pool: &SqlitePool, count: &'static str) -> Result<(), DaemonError>
 /// Logs the counts in the workspace's system session; a finished cleaning is marked done in the
 /// same transaction, so its event is written once.
 async fn log_event(pool: &SqlitePool, finished: bool) -> Result<(), DaemonError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let row = sqlx::query(
         "SELECT records_changed, logs_changed, logs_removed, blobs_removed FROM old_text_scrub \
          WHERE id = 1",

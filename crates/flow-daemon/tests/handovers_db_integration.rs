@@ -14,9 +14,10 @@
 use std::{collections::BTreeMap, num::NonZeroU32};
 
 use flow_contracts::{
-    AgentAttribution, AgentId, ChildHandoverStatus, EventPayload, EventStore as _, FlowId,
-    HandoverBranchDelivery, HandoverRecord, HarnessId, NodeId, RunId, SessionEvent, SessionId,
-    WorkspacePaths,
+    AgentAttribution, AgentId, BreakReason, CardExecutionState, ChildHandoverStatus, EventPayload,
+    EventStore as _, FlowId, HandoverBranchDelivery, HandoverRecord, HarnessId,
+    NodeExecutionSnapshot, NodeId, NodeRunStatus, QuotaStatus, RunId, SessionCheckpoint,
+    SessionEvent, SessionId, TokenUsage, TurnId, WorkspacePaths,
 };
 use flow_daemon::WorkspaceDb;
 use flow_engine::SECRET_REMOVED_MARK;
@@ -228,5 +229,60 @@ async fn deleting_a_top_session_takes_its_tree_handovers_and_folders() -> TestRe
             .exists()
     );
     assert!(outside.path().join("handover/ses_l1/keep.txt").exists());
+    Ok(())
+}
+
+/// The loops a handover says ended undecided: those of the child's own step runs that broke at
+/// their most passes, not one that broke on its condition, nor another session's.
+#[tokio::test]
+async fn the_loops_at_their_limit_are_the_child_s_capped_ones() -> TestResult {
+    let ws = TempDir::new()?;
+    let db = open(&ws).await?;
+    for (session, run) in [("ses_kid", "run_kid"), ("ses_other", "run_other")] {
+        db.save_checkpoint(&SessionCheckpoint {
+            session_id: SessionId::new(session),
+            turn_id: TurnId("trn_1".to_owned()),
+            card_id: None,
+            attempt: NonZeroU32::MIN,
+            state: CardExecutionState::Succeeded,
+            run_id: Some(RunId::new(run)),
+            output_validation: Vec::new(),
+            error: None,
+            verdict_approved: None,
+            ended_by: None,
+            round: Some(1),
+            base_sha: None,
+            updated_at_utc_ms: 1,
+        })
+        .await?;
+    }
+    let snapshot = |node: &str, reason| NodeExecutionSnapshot {
+        node_id: NodeId::new(node),
+        status: NodeRunStatus::Succeeded,
+        iteration: 3,
+        token_usage: TokenUsage::default(),
+        quota_status: QuotaStatus::Healthy,
+        break_reason: Some(reason),
+        outputs: BTreeMap::new(),
+        log_asset: None,
+        error: None,
+        composed_prompt: None,
+    };
+    let kid = RunId::new("run_kid");
+    db.upsert_node_run(&kid, &snapshot("review", BreakReason::MaxIterationsReached))
+        .await?;
+    db.upsert_node_run(&kid, &snapshot("polish", BreakReason::TimeoutReached))
+        .await?;
+    let other = RunId::new("run_other");
+    db.upsert_node_run(
+        &other,
+        &snapshot("draft", BreakReason::MaxIterationsReached),
+    )
+    .await?;
+    let found = db.loops_at_their_limit(&SessionId::new("ses_kid")).await?;
+    assert_eq!(
+        found.into_iter().collect::<Vec<_>>(),
+        [NodeId::new("review")]
+    );
     Ok(())
 }

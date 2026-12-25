@@ -161,6 +161,12 @@ pub struct SessionTreeRow {
     pub parent_node_id: Option<NodeId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<NonZeroU32>,
+    /// The round of the parent's work that started it (the round its flow step ran in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
+    /// The card it ran for, when its flow step runs once per card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_code: Option<String>,
     /// 0 for the top session.
     pub depth: u32,
     pub title: String,
@@ -211,6 +217,9 @@ pub struct SubFlowRunRequest {
     pub skip_spec_if_card_is_spec: Option<bool>,
     /// The work the step was handed: the child's branches start at these commits.
     pub workspace_inputs: Vec<(NodeId, GitSnapshot)>,
+    /// What a loop handed back on the step's feedback port, from its second pass on: a text as
+    /// it is, anything else as compact JSON. Told to the child after its brief.
+    pub feedback: Option<String>,
 }
 
 /// How the wait for a child session ended.

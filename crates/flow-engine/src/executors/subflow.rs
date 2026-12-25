@@ -119,6 +119,15 @@ impl NodeExecutor for SubFlowExecutor {
                 Some((one.name.clone(), capped(value)))
             })
             .collect();
+        // From the loop's second pass, what its check handed back, as an agent is told it.
+        let feedback = match req.inputs.get(&PortId::from(ports::HARNESS_IN_FEEDBACK)) {
+            Some(FlowValue::Text(text)) => text.trim().to_owned(),
+            Some(FlowValue::Json(value)) => value.to_string(),
+            Some(FlowValue::Asset(_) | FlowValue::Workspace(_) | FlowValue::Skip) | None => {
+                String::new()
+            }
+        };
+        let feedback = (req.iteration > 1 && !feedback.is_empty()).then(|| capped(feedback));
         let ask = SubFlowRunRequest {
             run_id: req.run_id.clone(),
             node_id: req.node.id.clone(),
@@ -133,6 +142,7 @@ impl NodeExecutor for SubFlowExecutor {
             limits: *limits,
             skip_spec_if_card_is_spec: *skip_spec_if_card_is_spec,
             workspace_inputs: req.workspace_inputs.clone(),
+            feedback,
         };
         // The runner gets the run's cancel token, so a stop reaches the child; the wait ends on
         // it at once whatever the runner does.
@@ -433,6 +443,24 @@ mod tests {
             assert_eq!(given.get("tone").map(String::as_str), Some("calm"));
             let long = given.get("long").map(String::len);
             assert_eq!(long, Some(SUBFLOW_GIVEN_VALUE_MAX_BYTES));
+            assert_eq!(ask.feedback, None);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_loop_s_second_pass_tells_the_child_what_its_check_found() -> TestResult {
+        let found = json!({"verdict": "rejected", "findings": ["too dark"]});
+        for (pass, want) in [(1, None), (2, Some(found.to_string()))] {
+            let fake = runner(Some(outcome(SessionStatus::Completed)));
+            let mut req = request(true, None);
+            req.iteration = pass;
+            let port = PortId::from(ports::HARNESS_IN_FEEDBACK);
+            req.inputs.insert(port, FlowValue::Json(found.clone()));
+            SubFlowExecutor::new(fake.clone()).execute(req).await?;
+            let asked = fake.asked.lock().await;
+            let (ask, _) = asked.first().ok_or("the runner was not asked")?;
+            assert_eq!(ask.feedback, want, "pass {pass}");
         }
         Ok(())
     }

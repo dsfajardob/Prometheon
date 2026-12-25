@@ -582,7 +582,8 @@ pub(crate) async fn validate_flow_graph_with_state(
     Ok(response)
 }
 
-type FlowAt = (FlowId, Option<NonZeroU32>);
+/// A flow as a flow step names it: its id and the version it pins, if any.
+pub(crate) type FlowAt = (FlowId, Option<NonZeroU32>);
 
 /// The flow a flow step names: at `pinned`, that version of its history; else as it is now (a
 /// created flow, else a template). `None` when there is none.
@@ -650,18 +651,20 @@ pub(crate) async fn check_subflow_tree(
 }
 
 /// [`check_subflow_tree`] for `flows`, written together (a bundle, a Builder draft): a flow step
-/// finds a flow of `flows` as it is about to be written, else a saved one; refused (422) on the
-/// first problem, before anything is written.
+/// finds a flow of `flows` as it is about to be written (at a pin `pinned` names, the flow it
+/// gives), else a saved one; refused (422) on the first problem, before anything is written.
 pub(crate) async fn refuse_broken_flow_trees(
     db: &DaemonDb,
     data_dir: &Path,
     flows: &[FlowConfigFile],
+    pinned: Vec<(FlowAt, FlowConfigFile)>,
 ) -> Result<(), DaemonError> {
     let mut loaded = BTreeMap::new();
     for flow in flows.iter().filter(|f| !flow_uses(f).is_empty()) {
         loaded.extend(load_subflow_tree(db, data_dir, flow).await?);
     }
     loaded.extend((flows.iter()).map(|f| ((f.flow_id.clone(), None), f.clone())));
+    loaded.extend(pinned);
     for flow in flows {
         refuse_first(validate_subflow_tree(flow, &|id, at| {
             loaded.get(&(id.clone(), at))

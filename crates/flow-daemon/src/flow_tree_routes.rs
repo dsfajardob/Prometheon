@@ -11,7 +11,10 @@
 //! one (`?bundle=true` on the export, a bundle given to `POST /api/flows/import`). An import
 //! checks every flow of the bundle before it writes any, and writes all of them or none.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 
 use axum::{
     Json, Router,
@@ -22,7 +25,8 @@ use axum::{
 };
 use flow_contracts::{
     ArchiveFlowRequest, ArchiveFlowResponse, BundledFlowImportResponse, FlowConfigFile,
-    FlowConsumerRef, FlowId, FlowTreeBundle, FlowUseCountsEntry, MAX_BUNDLE_FLOWS, now_utc_ms,
+    FlowConsumerRef, FlowGraph, FlowId, FlowTreeBundle, FlowUseCountsEntry, MAX_BUNDLE_FLOWS,
+    NodeKind, now_utc_ms,
 };
 use flow_engine::flow_tree_bundle::{
     build_flow_tree_bundle, compute_flow_use_counts, plan_bundled_flow_import,
@@ -33,9 +37,10 @@ use crate::{
     definitions::ensure_no_secret,
     error::DaemonError,
     flow_configs::{
-        FLOWS_SUBDIR, FlowFileSource, delete_flow_config_file_on_disk, list_valid_flow_configs,
-        load_flow_at, persist_flow_file_first, persist_flow_file_with_settings,
-        prepare_imported_flow, refuse_broken_flow_trees, validate_safe_flow_id,
+        FLOWS_SUBDIR, FlowAt, FlowFileSource, delete_flow_config_file_on_disk,
+        list_valid_flow_configs, load_flow_at, persist_flow_file_first,
+        persist_flow_file_with_settings, prepare_imported_flow, refuse_broken_flow_trees,
+        validate_safe_flow_id,
     },
     routes::AppState,
 };
@@ -93,29 +98,80 @@ async fn archive_flow(
 }
 
 /// `root` with every flow it runs, at any depth, as `build_flow_tree_bundle` writes it; the
-/// flows are read as their exports are (created flows, else templates), one past the most a
-/// bundle holds so a bigger tree is refused.
+/// flows are read as their exports are (created flows, else templates), a flow that a step pins
+/// at the version it pins, one past the most a bundle holds so a bigger tree is refused. A
+/// bundle holds one version of each flow: a tree that runs one flow at two versions is refused.
 pub(crate) async fn flow_tree_bundle(
     state: &AppState,
     root: &FlowConfigFile,
 ) -> Result<FlowTreeBundle, DaemonError> {
-    let runs = |flow: &FlowConfigFile| -> Vec<FlowId> {
+    let runs = |flow: &FlowConfigFile| -> Vec<(FlowId, Option<NonZeroU32>)> {
         (flow.subflow_nodes.iter().flatten())
-            .map(|step| step.flow_id.clone())
+            .map(|step| (step.flow_id.clone(), step.pinned_version))
             .collect()
     };
-    let (mut loaded, mut seen, mut next) = (BTreeMap::new(), BTreeSet::new(), runs(root));
-    while let Some(id) = next.pop() {
-        if loaded.len() > MAX_BUNDLE_FLOWS || id == root.flow_id || !seen.insert(id.clone()) {
+    let (mut loaded, mut at, mut next) = (BTreeMap::new(), BTreeMap::new(), runs(root));
+    while let Some((id, pin)) = next.pop() {
+        if loaded.len() > MAX_BUNDLE_FLOWS || id == root.flow_id {
             continue;
         }
-        if let Some(flow) = load_flow_at(&state.db, &state.data_dir, &(id.clone(), None)).await? {
+        if let Some(seen) = at.get(&id) {
+            if *seen != pin {
+                return Err(DaemonError::Unprocessable(format!(
+                    "This tree runs the flow '{id}' at two versions ({} and {}): a bundle holds \
+                     one version of each flow. Run it at one version everywhere, then export again.",
+                    version_words(*seen),
+                    version_words(pin)
+                )));
+            }
+            continue;
+        }
+        at.insert(id.clone(), pin);
+        if let Some(flow) = load_flow_at(&state.db, &state.data_dir, &(id.clone(), pin)).await? {
             next.extend(runs(&flow));
             loaded.insert(id, flow);
         }
     }
     build_flow_tree_bundle(root, &|id| loaded.get(id))
         .map_err(|whys| DaemonError::Unprocessable(whys.join("\n")))
+}
+
+/// "version 2", or "its latest version" for a step that pins none.
+fn version_words(pin: Option<NonZeroU32>) -> String {
+    pin.map_or_else(
+        || "its latest version".to_owned(),
+        |v| format!("version {v}"),
+    )
+}
+
+/// The flow steps of `graph` that pin a flow of the bundle, pinned instead at the version its
+/// import wrote (`written`).
+fn pin_to_imported(graph: &mut FlowGraph, written: &BTreeMap<FlowId, NonZeroU32>) {
+    for node in &mut graph.nodes {
+        if let NodeKind::SubFlow {
+            flow_id,
+            pinned_version: pin @ Some(_),
+            ..
+        } = &mut node.kind
+            && let Some(rev) = written.get(&*flow_id)
+        {
+            *pin = Some(*rev);
+        }
+    }
+}
+
+/// Each flow of `configs` that a step of another one pins, found at that pin: before the
+/// import writes it, the version a step pins is the one the bundle carries.
+fn bundled_at_pins(configs: &[FlowConfigFile]) -> Vec<(FlowAt, FlowConfigFile)> {
+    let steps = configs
+        .iter()
+        .flat_map(|c| c.subflow_nodes.iter().flatten());
+    (steps.filter(|step| step.pinned_version.is_some()))
+        .filter_map(|step| {
+            let child = configs.iter().find(|c| c.flow_id == step.flow_id)?;
+            Some(((step.flow_id.clone(), step.pinned_version), child.clone()))
+        })
+        .collect()
 }
 
 /// Whether an imported JSON is a bundle rather than one flow file.
@@ -198,18 +254,28 @@ pub(crate) async fn import_flow_bundle(
         prepared.push((config, graph, entry));
     }
     let configs: Vec<FlowConfigFile> = prepared.iter().map(|(c, ..)| c.clone()).collect();
-    refuse_broken_flow_trees(&state.db, &state.data_dir, &configs).await?;
+    let pinned = bundled_at_pins(&configs);
+    refuse_broken_flow_trees(&state.db, &state.data_dir, &configs, pinned).await?;
 
+    // Children first: a step that pins a flow of the bundle pins the version its import wrote.
     let mut written: Vec<FlowId> = Vec::with_capacity(prepared.len());
-    for (config, graph, _) in &prepared {
+    let mut revisions = BTreeMap::new();
+    for (config, graph, _) in &mut prepared {
+        pin_to_imported(graph, &revisions);
         let source = Some(FlowFileSource::of(config));
         let (db, dir) = (&state.db, &state.data_dir);
-        if let Err(err) = persist_flow_file_with_settings(db, dir, graph, None, source, None).await
-        {
-            for id in &written {
-                forget_flow(state, id).await;
+        match persist_flow_file_with_settings(db, dir, graph, None, source, None).await {
+            Ok(rev) => {
+                if let Some(rev) = NonZeroU32::new(rev) {
+                    revisions.insert(graph.id.clone(), rev);
+                }
             }
-            return Err(err);
+            Err(err) => {
+                for id in &written {
+                    forget_flow(state, id).await;
+                }
+                return Err(err);
+            }
         }
         written.push(graph.id.clone());
     }
