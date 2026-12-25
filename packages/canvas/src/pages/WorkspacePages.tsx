@@ -422,6 +422,7 @@ function HomePage(props: {
           onCreateDirectory={onCreateDirectory}
           apiClient={apiClient}
           spec003Client={spec003Client}
+          dashboardClient={spec002Client}
           identityClient={identityClient}
           estimateClient={estimateClient}
           harnessClient={harnessClient}
@@ -444,6 +445,7 @@ function HomePage(props: {
       className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
     >
       <HomeOverviewPage
+        dashboardClient={spec002Client}
         sessions={sessions}
         agents={agents}
         projects={projects}
