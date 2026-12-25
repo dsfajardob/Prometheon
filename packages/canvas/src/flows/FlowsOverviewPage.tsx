@@ -1,11 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentProfile,
+  BundledFlowImportResponse,
   FlowConfigFile,
+  FlowConsumerRef,
   FlowGraph,
   FlowId,
   FlowSummary,
+  FlowUseCountsEntry,
   RecentlyDeletedItem,
 } from '@prometheon/contracts';
 import {
@@ -25,6 +28,13 @@ import type {
 } from '@prometheon/domain';
 import {
   ActionMenu,
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Badge,
   Button,
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -35,6 +45,8 @@ import {
   cn,
 } from '@prometheon/ui';
 import {
+  Archive,
+  ArchiveRestore,
   ArrowUpRight,
   Copy,
   FileCode2,
@@ -116,6 +128,26 @@ type PendingConfirmState =
       readonly item: CreatedFlowCardItem;
     };
 
+/** A flow that other flows run: its delete was refused, or it was archived all the same. */
+interface FlowTreeNotice {
+  readonly kind: 'in_use' | 'archived';
+  readonly item: CreatedFlowCardItem;
+  readonly flows: readonly FlowConsumerRef[];
+}
+
+function joinNames(flows: readonly FlowConsumerRef[]): string {
+  const names = flows.map((flow) => flow.name);
+  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1) ?? ''}`;
+}
+
+function noticeText(notice: FlowTreeNotice): string {
+  const one = notice.flows.length === 1;
+  const names = joinNames(notice.flows);
+  return notice.kind === 'in_use'
+    ? `${names} ${one ? 'runs' : 'run'} this flow, so it can’t be deleted. Take it out of ${one ? 'that flow' : 'those flows'} first, or archive it instead.`
+    : `${names} still ${one ? 'runs' : 'run'} this flow and ${one ? 'keeps' : 'keep'} working.`;
+}
+
 const CARD_CLASS =
   'flex flex-col gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground shadow-card transition-[border-color,box-shadow] hover:border-border-strong hover:shadow-raised';
 
@@ -179,6 +211,14 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
   const [exportModalGraph, setExportModalGraph] = useState<FlowGraph | null>(
     null,
   );
+
+  const [useCounts, setUseCounts] = useState<ReadonlyMap<FlowId, FlowUseCountsEntry>>(() => new Map());
+  const [archivedById, setArchivedById] = useState<ReadonlyMap<FlowId, boolean>>(() => new Map());
+  const [notice, setNotice] = useState<FlowTreeNotice | null>(null);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const getFlowUseCounts = harnessClient?.getFlowUseCounts;
+  const archiveFlow = harnessClient?.archiveFlow;
+  const importFlowTreeBundle = harnessClient?.importFlowTreeBundle;
 
   const settings = useAppSettingsStore((s) => s.settings);
   const activeFlowIsDirty = useFlowGraphStore((s) => s.isDirty);
@@ -264,6 +304,42 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     activeFlowIsTemplate,
   ]);
 
+  // Read again whenever the listed flows change (an import, a delete); no flow listed, no badge.
+  const listedFlowIds = createdItems.map((item) => item.id).join(' ');
+  useEffect(() => {
+    if (getFlowUseCounts === undefined || listedFlowIds.length === 0) {
+      return undefined;
+    }
+    let cancelled = false;
+    void getFlowUseCounts()
+      .then((rows) => {
+        if (!cancelled) setUseCounts(new Map(rows.map((row) => [row.flow_id, row])));
+      })
+      .catch(() => undefined);
+    return (): void => {
+      cancelled = true;
+    };
+  }, [getFlowUseCounts, listedFlowIds]);
+
+  const isArchived = (item: CreatedFlowCardItem): boolean =>
+    archivedById.get(item.id) ??
+    (item.graph?.ui_meta?.archived_at_utc_ms ?? savedFlows.find((summary) => summary.id === item.id)?.archived_at_utc_ms ?? null) !== null;
+
+  /** Archives a flow or brings it back; one that others still run says so. */
+  const setFlowArchived = async (item: CreatedFlowCardItem, archived: boolean): Promise<void> => {
+    if (archiveFlow === undefined) {
+      return;
+    }
+    setNotice(null);
+    try {
+      const result = await archiveFlow(item.id, archived);
+      setArchivedById((prev) => new Map(prev).set(item.id, result.archived_at_utc_ms != null));
+      if (archived && result.used_by.length > 0) setNotice({ kind: 'archived', item, flows: result.used_by });
+    } catch (err: unknown) {
+      setArchiveError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   /**
    * Asks first unless the user turned this confirmation off (D-069); then runs it at once. A
    * duplicate's undo is deleting the copy. A delete's undo is the workbench banner, which restores
@@ -271,6 +347,12 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
    * and, for the open flow, only without unsaved edits; otherwise it asks as if the switch were on.
    */
   const requestFlowAction = (action: FlowConfirmAction, item: CreatedFlowCardItem): void => {
+    // The daemon refuses to delete a flow that others run (409): say which, before asking.
+    const usedBy = useCounts.get(item.id)?.used_by ?? [];
+    if (action === 'delete' && usedBy.length > 0) {
+      setNotice({ kind: 'in_use', item, flows: usedBy });
+      return;
+    }
     const undoRestoresIt = action === 'duplicate' || (
       savedFlows.some((summary) => summary.id === item.id) &&
       !(item.id === activeFlowId && activeFlowIsDirty)
@@ -327,11 +409,11 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
           }
         />
 
-        {errorMessages !== undefined && errorMessages.length > 0 ? (
+        {(errorMessages?.length ?? 0) > 0 || archiveError !== null ? (
           <ErrorBanner
             title="API / Validation Error"
-            messages={errorMessages}
-            onDismiss={onDismissErrors}
+            messages={[...(errorMessages ?? []), ...(archiveError !== null ? [archiveError] : [])]}
+            onDismiss={archiveError !== null ? (): void => { setArchiveError(null); onDismissErrors?.(); } : onDismissErrors}
             testId="flows-overview-error-banner"
           />
         ) : null}
@@ -392,6 +474,8 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
               {createdItems.map((item) => {
                 const isActive = item.id === activeFlowId;
                 const configPath = `flows/${item.id}.json`;
+                const counts = useCounts.get(item.id);
+                const archived = isArchived(item);
                 return (
                   <article
                     key={item.id}
@@ -442,6 +526,19 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                             </span>
                           </DropdownMenuItem>
                         ) : null}
+                        {archiveFlow !== undefined && savedFlows.some((summary) => summary.id === item.id) ? (
+                          <DropdownMenuItem
+                            testId={`archive-created-flow-${item.id}`}
+                            onSelect={(): void => {
+                              void setFlowArchived(item, !archived);
+                            }}
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              {archived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />}
+                              <span>{archived ? 'Bring back' : 'Archive'}</span>
+                            </span>
+                          </DropdownMenuItem>
+                        ) : null}
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
                           destructive
@@ -489,6 +586,17 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                             item.nodeCount,
                           )}
                         </span>
+                        {counts !== undefined && counts.uses.length > 0 ? (
+                          <Badge testId={`created-flow-uses-${item.id}`} title={joinNames(counts.uses)} className="shrink-0 tabular-nums">
+                            {`Uses ${pluralize(counts.uses.length, 'flow', 'flows')}`}
+                          </Badge>
+                        ) : null}
+                        {counts !== undefined && counts.used_by.length > 0 ? (
+                          <Badge testId={`created-flow-used-by-${item.id}`} title={joinNames(counts.used_by)} className="shrink-0 tabular-nums">
+                            {`Used by ${String(counts.used_by.length)}`}
+                          </Badge>
+                        ) : null}
+                        {archived ? <Badge tone="warning" testId={`created-flow-archived-${item.id}`} className="shrink-0">Archived</Badge> : null}
                       </p>
                       <Button
                         variant="secondary"
@@ -567,6 +675,25 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
         }}
       />
 
+      <AlertDialog open={notice !== null} onOpenChange={(open): void => { if (!open) setNotice(null); }}>
+        {notice !== null ? (
+          <AlertDialogContent testId="flow-tree-notice">
+            <AlertDialogHeader>
+              <AlertDialogTitle>{notice.kind === 'in_use' ? `Can’t delete ${notice.item.name}` : `${notice.item.name} is archived`}</AlertDialogTitle>
+              <AlertDialogDescription>{noticeText(notice)}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              {archiveFlow !== undefined ? (
+                <Button variant="secondary" size="sm" testId="flow-tree-notice-archive" onClick={(): void => { void setFlowArchived(notice.item, notice.kind === 'in_use'); }}>
+                  {notice.kind === 'in_use' ? 'Archive instead' : 'Bring back'}
+                </Button>
+              ) : null}
+              <Button variant="primary" size="sm" autoFocus testId="flow-tree-notice-ok" onClick={(): void => { setNotice(null); }}>OK</Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        ) : null}
+      </AlertDialog>
+
       <NewFlowModal
         isOpen={isNewFlowModalOpen}
         templates={templates}
@@ -630,6 +757,14 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
             await onImportFlow?.(config, graph, asTemplate);
           }
           return { flow: graph, quarantine: fallback };
+        }}
+        onImportFlowBundle={importFlowTreeBundle === undefined ? undefined : async (bundle): Promise<BundledFlowImportResponse> => {
+          // Every flow of the bundle is written; the root is listed now, the rest by the next read.
+          const result = await importFlowTreeBundle(bundle);
+          const root = bundle.flows.at(-1);
+          if (root !== undefined) await onImportFlow?.(root, result.flow, false, false);
+          await onRefreshFlows?.();
+          return result;
         }}
         onOpenFlowInEditor={(flow, config, asTemplate): void => {
           setIsImportModalOpen(false);
