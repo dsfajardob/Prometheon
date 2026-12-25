@@ -945,4 +945,42 @@ mod tests {
         }
         Ok(())
     }
+
+    /// A flow step is a node of its step like an agent: the slice keeps it, fed by the entry
+    /// input of what the earlier step handed on and by its sibling.
+    #[test]
+    fn a_slice_keeps_a_step_that_runs_another_flow() -> Result<(), serde_json::Error> {
+        let mut graph = flow();
+        let art = NodeKind::SubFlow {
+            flow_id: FlowId::from("flw_art"),
+            pinned_version: None,
+            output_kind: flow_contracts::OutputKind::Text,
+            input_template: Some("Draw {plan.text}".to_owned()),
+            given_bindings: None,
+            folder_access: None,
+            yolo: None,
+            limits: None,
+            skip_spec_if_card_is_spec: None,
+        };
+        graph.nodes[4] = node("build_b", art.clone(), Some("s_build"));
+        let entry = EntryInputs::from([(
+            (NodeId::from("plan"), PortId::from("text")),
+            FlowValue::Text("the plan".into()),
+        )]);
+        let slice = compile_turn_slice(&graph, &step("s_build", None)?, &[], &entry, None)
+            .unwrap_or_else(|e| panic!("slice: {e:?}"));
+        let kept = slice
+            .graph
+            .nodes
+            .iter()
+            .find(|n| n.id.as_str() == "build_b");
+        assert_eq!(kept.map(|n| &n.kind), Some(&art));
+        let fed: Vec<_> = (slice.graph.edges.iter())
+            .filter(|e| e.target_node.as_str() == "build_b")
+            .map(|e| (e.source_node.to_string(), e.target_port.to_string()))
+            .collect();
+        let want = [("entry__plan__text", "prompt"), ("build_a", "feedback")];
+        assert_eq!(fed, want.map(|(n, p)| (n.to_owned(), p.to_owned())));
+        Ok(())
+    }
 }
