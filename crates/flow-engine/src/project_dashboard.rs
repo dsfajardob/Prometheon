@@ -5,11 +5,10 @@
 use std::collections::BTreeMap;
 
 use flow_contracts::{
-    BoardColumn, CardId, CardReviewEntry, DashboardBucket, DashboardPointRecord, DashboardSeries,
-    DashboardSeriesPoint, DashboardValueKind, DiffFileStat, GateDecision, InvocationRecord,
-    OutputKind, ProjectDashboardFilter, ProjectDashboardResponse, ProjectMeasure, ProjectTileDef,
-    ProjectTileSource, ProjectTileView, Session, SessionMeasureRecord, SessionStatus,
-    triggers::TriggerId,
+    BoardColumn, DashboardBucket, DashboardPointRecord, DashboardSeries, DashboardSeriesPoint,
+    DashboardValueKind, DiffFileStat, InvocationRecord, OutputKind, ProjectDashboardFilter,
+    ProjectDashboardResponse, ProjectMeasure, ProjectTileDef, ProjectTileSource, ProjectTileView,
+    Session, SessionMeasureRecord, SessionStatus, triggers::TriggerId,
 };
 
 use crate::timeline::wire_name;
@@ -22,10 +21,9 @@ const DEFAULT_DAYS: i64 = 30;
 pub struct MeasureSources<'a> {
     pub session: &'a Session,
     pub invocations: &'a [InvocationRecord],
-    /// The decisions taken at each card's gate, by card.
-    pub reviews: &'a BTreeMap<CardId, Vec<CardReviewEntry>>,
-    /// The diff stats of the session's work.
-    pub diff: &'a [DiffFileStat],
+    /// The diff stats of the session's work; `None` when they are not known, and then no
+    /// lines-changed number is kept (never a zero that was not measured).
+    pub diff: Option<&'a [DiffFileStat]>,
     /// The session's round dashboard points; each pin keeps its last round's value.
     pub pin_points: &'a [DashboardPointRecord],
     pub flow_version_id: Option<&'a str>,
@@ -38,13 +36,6 @@ pub struct MeasureSources<'a> {
 fn has_contract(session: &Session, kind: OutputKind) -> bool {
     session.turns.iter().any(|t| {
         t.output_spec.expected_kind == Some(kind) || t.outputs.iter().any(|o| o.kind == kind)
-    })
-}
-
-fn sent_back(entries: &[CardReviewEntry]) -> bool {
-    entries.iter().any(|e| match &e.decision {
-        GateDecision::SendBack { .. } => true,
-        GateDecision::Approve | GateDecision::Select { .. } | GateDecision::Stop => false,
     })
 }
 
@@ -86,8 +77,6 @@ pub fn session_measures(src: &MeasureSources<'_>) -> Vec<SessionMeasureRecord> {
     let stuck = src.invocations.iter().filter(|r| r.stuck.is_some()).count() as u64;
     out.push((ProjectMeasure::StuckRuns, None, number(stuck)));
     if has_contract(session, OutputKind::Cards) {
-        let no_reviews = Vec::new();
-        let reviews = |id: &CardId| src.reviews.get(id).unwrap_or(&no_reviews);
         let done: Vec<_> = session
             .cards
             .iter()
@@ -96,9 +85,9 @@ pub fn session_measures(src: &MeasureSources<'_>) -> Vec<SessionMeasureRecord> {
         let back = session
             .cards
             .iter()
-            .filter(|c| sent_back(reviews(&c.id)))
+            .filter(|c| c.sent_back_count > 0)
             .count() as u64;
-        let first_try = done.iter().filter(|c| !sent_back(reviews(&c.id))).count() as u64;
+        let first_try = done.iter().filter(|c| c.passed_qa_first_try).count() as u64;
         out.push((ProjectMeasure::CardsDone, None, number(done.len() as u64)));
         out.push((ProjectMeasure::CardsSentBack, None, number(back)));
         out.push((ProjectMeasure::FirstTryQaPasses, None, number(first_try)));
@@ -109,13 +98,14 @@ pub fn session_measures(src: &MeasureSources<'_>) -> Vec<SessionMeasureRecord> {
             .iter()
             .map(|c| u64::from(c.commits_count))
             .sum();
-        let lines: u64 = src
-            .diff
-            .iter()
-            .map(|f| u64::from(f.insertions) + u64::from(f.deletions))
-            .sum();
         out.push((ProjectMeasure::Commits, None, number(commits)));
-        out.push((ProjectMeasure::LinesChanged, Some("lines"), number(lines)));
+        if let Some(diff) = src.diff {
+            let lines: u64 = diff
+                .iter()
+                .map(|f| u64::from(f.insertions) + u64::from(f.deletions))
+                .sum();
+            out.push((ProjectMeasure::LinesChanged, Some("lines"), number(lines)));
+        }
     }
     let record = |name: String, kind, unit: Option<String>, value| SessionMeasureRecord {
         session_id: session.id.clone(),
@@ -492,10 +482,10 @@ mod tests {
     }
 
     fn session(expected: Option<&str>) -> Result<Session, serde_json::Error> {
-        let card = |id: &str, column: &str, commits: u32| {
+        let card = |id: &str, column: &str, commits: u32, first_try: bool, back: u32| {
             serde_json::json!({ "id": id, "session_id": "ses_1", "code": id, "title": "t",
             "brief": "", "column": column, "tags": [], "depends_on_codes": [], "author_name": "you", "round": 1, "iteration": 1,
-            "max_iterations": 3, "size": "M", "commits_count": commits, "passed_qa_first_try": false, "sent_back_count": 0,
+            "max_iterations": 3, "size": "M", "commits_count": commits, "passed_qa_first_try": first_try, "sent_back_count": back,
             "total_tokens": 0, "updated_at_utc_ms": 1 })
         };
         serde_json::from_value(serde_json::json!({
@@ -505,17 +495,13 @@ mod tests {
                 "output_spec": { "requirement": "Optional", "expected_kind": expected, "description": "" }, "human_gate": false,
                 "loop_label": null, "status": "Done", "started_at_utc_ms": 1, "ended_at_utc_ms": 2, "duration_ms": 1,
                 "tokens": { "input_tokens": 0, "output_tokens": 0 }, "agents": [], "outputs": [], "conversation": [], "activity": [] }],
-            "cards": [card("crd_1", "Done", 2), card("crd_2", "Done", 1), card("crd_3", "InProgress", 0)],
+            "cards": [card("crd_1", "Done", 2, true, 0), card("crd_2", "Done", 1, false, 1), card("crd_3", "InProgress", 0, false, 0)],
             "timeline": [], "assets": [], "created_at_utc_ms": 0, "updated_at_utc_ms": 10,
         }))
     }
 
     #[test]
     fn card_and_code_measures_come_only_from_output_contracts() -> Result<(), serde_json::Error> {
-        let reviews: BTreeMap<CardId, Vec<CardReviewEntry>> = serde_json::from_value(
-            serde_json::json!({ "crd_2": [
-            { "gate_id": "g1", "round": 1, "decision": { "decision": "send_back", "note": "n" }, "by": { "kind": "user" }, "decided_at_utc_ms": 5 }] }),
-        )?;
         let diff: Vec<DiffFileStat> = serde_json::from_value(
             serde_json::json!([{ "path": "a", "status": "modified", "insertions": 4, "deletions": 1 }]),
         )?;
@@ -526,8 +512,7 @@ mod tests {
             let src = MeasureSources {
                 session: s,
                 invocations: &[],
-                reviews: &reviews,
-                diff: &diff,
+                diff: Some(&diff),
                 pin_points: &pins,
                 flow_version_id: None,
                 trigger_id: None,

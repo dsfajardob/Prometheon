@@ -12,8 +12,10 @@
 use std::collections::{BTreeMap, HashSet};
 
 use flow_contracts::{
-    DashboardPointRecord, DashboardValueKind, FlowDefaultPinDef, PinDashboardMetricRequest,
-    ReportKpiToolArgs, SessionDashboardPin, SessionDashboardResponse, SessionId,
+    DashboardPointRecord, DashboardValueKind, FlowDefaultPinDef, FlowId, PinDashboardMetricRequest,
+    ProjectDashboardFilter, ProjectId, ProjectTileDef, ProjectTileId, ReportKpiToolArgs,
+    SessionDashboardPin, SessionDashboardResponse, SessionId, SessionMeasureRecord, SessionStatus,
+    triggers::TriggerId,
 };
 use flow_engine::dashboard_pins::{
     ROUND_SECONDS_PIN, ROUND_TOKENS_PIN, available_unpinned_kpis, min_retained_unpinned_round,
@@ -540,4 +542,196 @@ impl WorkspaceDb {
             available_unpinned_kpis,
         })
     }
+}
+
+// ─── PROJECT DASHBOARD (EPC-012 FTR-PROJECTDASH) ────────────────────────────
+
+fn wire<T: serde::Serialize>(value: &T) -> Result<String, DaemonError> {
+    let value = serde_json::to_value(value)?;
+    Ok(value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned))
+}
+
+fn tile_from_row(row: &SqliteRow) -> Result<ProjectTileDef, DaemonError> {
+    let source: String = row.try_get("source_json")?;
+    let mode: String = row.try_get("mode")?;
+    let position: i64 = row.try_get("position")?;
+    Ok(ProjectTileDef {
+        id: ProjectTileId::new(row.try_get::<String, _>("id")?),
+        project_id: ProjectId::new(row.try_get::<String, _>("project_id")?),
+        title: row.try_get("title")?,
+        source: serde_json::from_str(&source)?,
+        mode: serde_json::from_value(Value::String(mode))?,
+        position: u32::try_from(position).unwrap_or(u32::MAX),
+    })
+}
+
+fn measure_from_row(row: &SqliteRow) -> Result<SessionMeasureRecord, DaemonError> {
+    let kind: String = row.try_get("value_kind")?;
+    Ok(SessionMeasureRecord {
+        session_id: SessionId::new(row.try_get::<String, _>("session_id")?),
+        name: row.try_get("name")?,
+        value_kind: dashboard_value_kind_from_str(&kind)?,
+        unit: row.try_get("unit")?,
+        flow_id: row
+            .try_get::<Option<String>, _>("flow_id")?
+            .map(FlowId::new),
+        flow_version_id: row.try_get("flow_version_id")?,
+        trigger_id: row
+            .try_get::<Option<String>, _>("trigger_id")?
+            .map(TriggerId),
+        value: row.try_get("value")?,
+        ended_at_utc_ms: row.try_get("ended_at_utc_ms")?,
+    })
+}
+
+impl WorkspaceDb {
+    /// The tiles of a project's Dashboard, in their order.
+    pub async fn list_project_tiles(
+        &self,
+        project: &ProjectId,
+    ) -> Result<Vec<ProjectTileDef>, DaemonError> {
+        let rows = sqlx::query(
+            "SELECT id, project_id, title, source_json, mode, position FROM project_tiles
+             WHERE project_id = ?1 ORDER BY position ASC, id ASC",
+        )
+        .bind(project.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter().map(tile_from_row).collect()
+    }
+
+    /// Saves a tile, new or changed.
+    pub async fn save_project_tile(&self, tile: &ProjectTileDef) -> Result<(), DaemonError> {
+        sqlx::query(
+            "INSERT INTO project_tiles (id, project_id, title, source_json, mode, position)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title, source_json = excluded.source_json,
+                mode = excluded.mode, position = excluded.position",
+        )
+        .bind(tile.id.as_str())
+        .bind(tile.project_id.as_str())
+        .bind(&tile.title)
+        .bind(serde_json::to_string(&tile.source)?)
+        .bind(wire(&tile.mode)?)
+        .bind(i64::from(tile.position))
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Removes a tile; `false` when the project has no such tile.
+    pub async fn delete_project_tile(
+        &self,
+        project: &ProjectId,
+        id: &ProjectTileId,
+    ) -> Result<bool, DaemonError> {
+        let done = sqlx::query("DELETE FROM project_tiles WHERE id = ?1 AND project_id = ?2")
+            .bind(id.as_str())
+            .bind(project.as_str())
+            .execute(self.pool())
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// Replaces the numbers kept for a session (it finished again, or for the first time).
+    pub async fn replace_session_measures(
+        &self,
+        sid: &SessionId,
+        records: &[SessionMeasureRecord],
+    ) -> Result<(), DaemonError> {
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query("DELETE FROM session_measures WHERE session_id = ?1")
+            .bind(sid.as_str())
+            .execute(&mut *tx)
+            .await?;
+        for r in records {
+            sqlx::query(
+                "INSERT INTO session_measures (session_id, name, value_kind, unit, flow_id,
+                    flow_version_id, trigger_id, value, ended_at_utc_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )
+            .bind(sid.as_str())
+            .bind(&r.name)
+            .bind(dashboard_value_kind_to_str(r.value_kind))
+            .bind(r.unit.as_deref())
+            .bind(r.flow_id.as_ref().map(FlowId::as_str))
+            .bind(r.flow_version_id.as_deref())
+            .bind(r.trigger_id.as_ref().map(|t| t.0.as_str()))
+            .bind(r.value)
+            .bind(r.ended_at_utc_ms)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The numbers of the sessions that ended in `[from, to]`, for the flow and trigger given.
+    pub async fn list_session_measures(
+        &self,
+        filter: &ProjectDashboardFilter,
+        from_utc_ms: i64,
+        to_utc_ms: i64,
+    ) -> Result<Vec<SessionMeasureRecord>, DaemonError> {
+        let rows = sqlx::query(
+            "SELECT session_id, name, value_kind, unit, flow_id, flow_version_id, trigger_id, value,
+                ended_at_utc_ms
+             FROM session_measures
+             WHERE ended_at_utc_ms BETWEEN ?1 AND ?2 AND (?3 IS NULL OR flow_id = ?3)
+                AND (?4 IS NULL OR trigger_id = ?4)
+             ORDER BY ended_at_utc_ms ASC, session_id ASC, name ASC",
+        )
+        .bind(from_utc_ms)
+        .bind(to_utc_ms)
+        .bind(filter.flow_id.as_ref().map(FlowId::as_str))
+        .bind(filter.trigger_id.as_ref().map(|t| t.0.as_str()))
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter().map(measure_from_row).collect()
+    }
+}
+
+/// Keeps the numbers of a session that just finished with `status`: the built-in measures from
+/// its runs and cards, and each pin's last value (so a pin removed later still counts). Lines
+/// changed are left out until the per-card change sets exist (a saved `code_diff` is only the
+/// patch of a run that was reset, not the session's work).
+pub async fn record_session_measures(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    status: SessionStatus,
+    ended_at_utc_ms: i64,
+) -> Result<(), DaemonError> {
+    let Some(mut session) = db.get_session(sid, None).await? else {
+        return Ok(());
+    };
+    session.status = status;
+    let invocations = crate::invocations_routes::read_invocations(
+        db,
+        crate::invocations_routes::InvocationScope::Session,
+        sid.as_str(),
+    )
+    .await?;
+    let points = load_points(db.pool(), sid, true).await?;
+    let trigger: Option<String> = sqlx::query_scalar(
+        "SELECT trigger_id FROM trigger_runs WHERE session_id = ?1 ORDER BY fired_at_utc_ms LIMIT 1",
+    )
+    .bind(sid.as_str())
+    .fetch_optional(db.pool())
+    .await?;
+    let trigger = trigger.map(TriggerId);
+    let version = (session.launch_snapshot.as_ref())
+        .and_then(|snap| snap.flow.definition_version)
+        .map(|v| format!("v{v}"));
+    let records = flow_engine::session_measures(&flow_engine::MeasureSources {
+        session: &session,
+        invocations: &invocations,
+        diff: None,
+        pin_points: &points,
+        flow_version_id: version.as_deref(),
+        trigger_id: trigger.as_ref(),
+        ended_at_utc_ms,
+    });
+    db.replace_session_measures(sid, &records).await
 }

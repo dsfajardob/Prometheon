@@ -665,6 +665,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/projects/{id}/dashboard",
+            format!("/api/projects/{}/dashboard", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/dashboard/csv",
+            format!("/api/projects/{}/dashboard/csv", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/dashboard/tiles",
+            format!("/api/projects/{}/dashboard/tiles", project.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/projects/{id}/folders",
             format!("/api/projects/{}/folders", project.id),
             StatusCode::OK,
@@ -923,6 +938,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}/rounds",
             format!("/api/sessions/{}/rounds", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/dashboard/home-strip",
+            "/api/dashboard/home-strip".to_owned(),
             StatusCode::OK,
         ),
         (

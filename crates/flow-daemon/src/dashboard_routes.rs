@@ -8,22 +8,36 @@
 //! Round Dashboard HTTP routes (nested under `/api`, behind the local boundary middleware):
 //! `GET /api/sessions/{id}/dashboard` (read-only) and `PUT /api/sessions/{id}/pins`.
 
-use std::collections::HashSet;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    sync::Arc,
+};
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, State},
-    routing::{get, put},
+    extract::{Path as AxumPath, Query, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, patch, put},
 };
 use flow_contracts::{
-    FieldValidationError, PinDashboardMetricRequest, SessionDashboardResponse, SessionId,
-    now_utc_ms,
+    DashboardFilterOption, FieldValidationError, FlowId, HomeStripDay, HomeStripResponse,
+    PinDashboardMetricRequest, ProjectDashboardFilter, ProjectDashboardResponse, ProjectId,
+    ProjectTileDef, ProjectTileId, ProjectTileInput, ProjectTilePatch, ProjectTileSource,
+    SessionDashboardResponse, SessionId, now_utc_ms,
 };
+use flow_engine::{bucket_starts, dashboard_csv, tile_view};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    dashboard_db::SessionPinsUpdate, error::Spec002ApiError, routes::AppState,
-    secret_scan::ensure_no_secret, sessions_routes::find_session_store_for_write,
+    dashboard_db::SessionPinsUpdate,
+    error::Spec002ApiError,
+    projects_routes::open_project_store_for_write,
+    routes::AppState,
+    secret_scan::ensure_no_secret,
+    sessions_routes::find_session_store_for_write,
+    triggers_service::list_triggers,
+    workspace_stores::{WorkspaceLookup, WorkspaceStore},
 };
 
 const MAX_PIN_NAME_BYTES: usize = 128;
@@ -329,4 +343,332 @@ async fn put_session_pins(
             .update_session_pins(&sid, update, now_utc_ms())
             .await?,
     ))
+}
+
+// ─── PROJECT DASHBOARD (EPC-012 FTR-PROJECTDASH) ────────────────────────────
+
+const MAX_TILE_TITLE_BYTES: usize = 128;
+const HOME_STRIP_DAYS: i64 = 30;
+const DAY_MS: i64 = 86_400_000;
+
+pub fn project_dashboard_router() -> Router<AppState> {
+    Router::new()
+        .route("/projects/{id}/dashboard", get(get_project_dashboard))
+        .route(
+            "/projects/{id}/dashboard/csv",
+            get(get_project_dashboard_csv),
+        )
+        .route(
+            "/projects/{id}/dashboard/tiles",
+            get(list_project_tiles).post(create_project_tile),
+        )
+        .route(
+            "/projects/{id}/dashboard/tiles/{tile_id}",
+            patch(patch_project_tile).delete(delete_project_tile),
+        )
+        .route("/dashboard/home-strip", get(get_home_strip))
+}
+
+/// The project's store for reading: `None` when it cannot be read now (it is not opened, nor
+/// upgraded: a GET changes nothing), and the Dashboard is then empty.
+async fn project_store_ro(
+    state: &AppState,
+    pid: &ProjectId,
+) -> Result<Option<Arc<WorkspaceStore>>, Spec002ApiError> {
+    let entry = (state.db.get_workspace(pid).await?)
+        .ok_or_else(|| Spec002ApiError::not_found(format!("Project '{pid}' not found")))?;
+    Ok(match state.workspaces.lookup(&entry.root_path).await? {
+        WorkspaceLookup::Open(store) => Some(store),
+        WorkspaceLookup::Unavailable(_)
+        | WorkspaceLookup::Outdated(_)
+        | WorkspaceLookup::Uninitialized(_) => None,
+    })
+}
+
+async fn project_store_rw(
+    state: &AppState,
+    pid: &ProjectId,
+) -> Result<Arc<WorkspaceStore>, Spec002ApiError> {
+    let entry = (state.db.get_workspace(pid).await?)
+        .ok_or_else(|| Spec002ApiError::not_found(format!("Project '{pid}' not found")))?;
+    open_project_store_for_write(state, &entry.root_path).await
+}
+
+fn check_title(title: &str) -> Result<String, Spec002ApiError> {
+    let title = title.trim();
+    if title.is_empty() || title.len() > MAX_TILE_TITLE_BYTES {
+        let message = format!("A tile needs a title of at most {MAX_TILE_TITLE_BYTES} bytes.");
+        return Err(Spec002ApiError::unprocessable(
+            message.clone(),
+            vec![field_err("title", "invalid", message)],
+        ));
+    }
+    Ok(title.to_owned())
+}
+
+fn check_source(source: &ProjectTileSource) -> Result<(), Spec002ApiError> {
+    match source {
+        ProjectTileSource::Measure { .. } => Ok(()),
+        ProjectTileSource::Pin { pin_name } => {
+            let request = PinDashboardMetricRequest {
+                pin_name: pin_name.clone(),
+                label: None,
+                unit: None,
+            };
+            validate_pin_requests("source", std::slice::from_ref(&request), false)
+        }
+    }
+}
+
+async fn build_dashboard(
+    state: &AppState,
+    pid: &ProjectId,
+    filter: ProjectDashboardFilter,
+) -> Result<ProjectDashboardResponse, Spec002ApiError> {
+    let store = project_store_ro(state, pid).await?;
+    let (bucket, starts) = bucket_starts(&filter, now_utc_ms());
+    let from = starts.first().copied().unwrap_or(0);
+    let to = filter.to_utc_ms.unwrap_or_else(now_utc_ms);
+    let (mut tiles, mut records, mut window, mut triggers) = (vec![], vec![], vec![], vec![]);
+    if let Some(store) = &store {
+        tiles = store.db().list_project_tiles(pid).await?;
+        records = store.db().list_session_measures(&filter, from, to).await?;
+        let unfiltered = ProjectDashboardFilter::default();
+        window = store
+            .db()
+            .list_session_measures(&unfiltered, from, to)
+            .await?;
+        triggers = list_triggers(store.db()).await?;
+    }
+    let flow_names: BTreeMap<FlowId, String> = (state.db.list_flows().await?)
+        .into_iter()
+        .map(|f| (f.id, f.name))
+        .collect();
+    let used_flows: BTreeSet<&FlowId> = window.iter().filter_map(|r| r.flow_id.as_ref()).collect();
+    let used_triggers: BTreeSet<&str> = window
+        .iter()
+        .filter_map(|r| r.trigger_id.as_ref().map(|t| t.0.as_str()))
+        .collect();
+    let flows = used_flows
+        .into_iter()
+        .map(|id| DashboardFilterOption {
+            id: id.as_str().to_owned(),
+            label: flow_names
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| "A removed flow".to_owned()),
+        })
+        .collect();
+    let triggers = triggers
+        .into_iter()
+        .filter(|t| used_triggers.contains(t.id.0.as_str()))
+        .map(|t| DashboardFilterOption {
+            id: t.id.0,
+            label: t.name,
+        })
+        .collect();
+    let tiles = tiles
+        .into_iter()
+        .map(|tile| tile_view(tile, &records, &starts, bucket))
+        .collect();
+    Ok(ProjectDashboardResponse {
+        project_id: pid.clone(),
+        filter,
+        bucket,
+        bucket_starts_utc_ms: starts,
+        tiles,
+        flows,
+        triggers,
+    })
+}
+
+async fn get_project_dashboard(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(filter): Query<ProjectDashboardFilter>,
+) -> Result<Json<ProjectDashboardResponse>, Spec002ApiError> {
+    Ok(Json(
+        build_dashboard(&state, &ProjectId::new(id), filter).await?,
+    ))
+}
+
+async fn get_project_dashboard_csv(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(filter): Query<ProjectDashboardFilter>,
+) -> Result<Response, Spec002ApiError> {
+    let dashboard = build_dashboard(&state, &ProjectId::new(id), filter).await?;
+    let name = format!("dashboard-{}.csv", dashboard.project_id);
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        dashboard_csv(&dashboard),
+    )
+        .into_response())
+}
+
+async fn list_project_tiles(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<ProjectTileDef>>, Spec002ApiError> {
+    let pid = ProjectId::new(id);
+    Ok(Json(match project_store_ro(&state, &pid).await? {
+        Some(store) => store.db().list_project_tiles(&pid).await?,
+        None => vec![],
+    }))
+}
+
+async fn create_project_tile(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<ProjectTileInput>,
+) -> Result<(StatusCode, Json<ProjectTileDef>), Spec002ApiError> {
+    let pid = ProjectId::new(id);
+    ensure_no_secret(&input)?;
+    let title = check_title(&input.title)?;
+    check_source(&input.source)?;
+    let store = project_store_rw(&state, &pid).await?;
+    let existing = store.db().list_project_tiles(&pid).await?;
+    let next = existing
+        .iter()
+        .map(|t| t.position.saturating_add(1))
+        .max()
+        .unwrap_or(0);
+    let tile = ProjectTileDef {
+        id: ProjectTileId::generate(),
+        project_id: pid,
+        title,
+        source: input.source,
+        mode: input.mode,
+        position: input.position.unwrap_or(next),
+    };
+    store.db().save_project_tile(&tile).await?;
+    Ok((StatusCode::CREATED, Json(tile)))
+}
+
+async fn patch_project_tile(
+    State(state): State<AppState>,
+    AxumPath((id, tile_id)): AxumPath<(String, String)>,
+    Json(patch): Json<ProjectTilePatch>,
+) -> Result<Json<ProjectTileDef>, Spec002ApiError> {
+    let (pid, tid) = (ProjectId::new(id), ProjectTileId::new(tile_id));
+    ensure_no_secret(&patch)?;
+    let store = project_store_rw(&state, &pid).await?;
+    let mut tile = (store.db().list_project_tiles(&pid).await?)
+        .into_iter()
+        .find(|t| t.id == tid)
+        .ok_or_else(|| Spec002ApiError::not_found(format!("Tile '{tid}' not found")))?;
+    if let Some(title) = &patch.title {
+        tile.title = check_title(title)?;
+    }
+    if let Some(mode) = patch.mode {
+        tile.mode = mode;
+    }
+    if let Some(position) = patch.position {
+        tile.position = position;
+    }
+    store.db().save_project_tile(&tile).await?;
+    Ok(Json(tile))
+}
+
+async fn delete_project_tile(
+    State(state): State<AppState>,
+    AxumPath((id, tile_id)): AxumPath<(String, String)>,
+) -> Result<StatusCode, Spec002ApiError> {
+    let (pid, tid) = (ProjectId::new(id), ProjectTileId::new(tile_id));
+    let store = project_store_rw(&state, &pid).await?;
+    if store.db().delete_project_tile(&pid, &tid).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Spec002ApiError::not_found(format!(
+            "Tile '{tid}' not found"
+        )))
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn whole(value: f64) -> u64 {
+    if value.is_finite() && value > 0.0 {
+        value.round() as u64
+    } else {
+        0
+    }
+}
+
+/// The last 30 days across every known workspace that can be read now, from the stored numbers
+/// of the sessions that finished in them (never totals the client made up).
+async fn get_home_strip(
+    State(state): State<AppState>,
+) -> Result<Json<HomeStripResponse>, Spec002ApiError> {
+    let to = now_utc_ms();
+    let first_day = (to - (HOME_STRIP_DAYS - 1) * DAY_MS).div_euclid(DAY_MS) * DAY_MS;
+    let mut records = Vec::new();
+    for entry in state.db.list_workspaces().await? {
+        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
+            let filter = ProjectDashboardFilter::default();
+            records.extend(
+                store
+                    .db()
+                    .list_session_measures(&filter, first_day, to)
+                    .await?,
+            );
+        }
+    }
+    let mut strip = HomeStripResponse {
+        from_utc_ms: first_day,
+        to_utc_ms: to,
+        sessions: 0,
+        succeeded: 0,
+        failed: 0,
+        cards_done: 0,
+        tokens: 0,
+        duration_ms: 0,
+        reported_cost_usd: None,
+        days: (0..HOME_STRIP_DAYS)
+            .map(|d| HomeStripDay {
+                day_start_utc_ms: first_day + d * DAY_MS,
+                sessions: 0,
+                tokens: 0,
+            })
+            .collect(),
+    };
+    for r in &records {
+        let day = usize::try_from((r.ended_at_utc_ms - first_day).div_euclid(DAY_MS)).ok();
+        let slot = day.and_then(|d| strip.days.get_mut(d));
+        match r.name.as_str() {
+            "succeeded" => {
+                strip.sessions += 1;
+                if r.value > 0.5 {
+                    strip.succeeded += 1
+                } else {
+                    strip.failed += 1
+                }
+                if let Some(slot) = slot {
+                    slot.sessions += 1;
+                }
+            }
+            "tokens" => {
+                strip.tokens = strip.tokens.saturating_add(whole(r.value));
+                if let Some(slot) = slot {
+                    slot.tokens = slot.tokens.saturating_add(whole(r.value));
+                }
+            }
+            "duration_ms" => strip.duration_ms = strip.duration_ms.saturating_add(whole(r.value)),
+            "cards_done" => {
+                strip.cards_done = strip
+                    .cards_done
+                    .saturating_add(u32::try_from(whole(r.value)).unwrap_or(u32::MAX));
+            }
+            "reported_cost_usd" => {
+                strip.reported_cost_usd = Some(strip.reported_cost_usd.unwrap_or(0.0) + r.value);
+            }
+            _ => {}
+        }
+    }
+    Ok(Json(strip))
 }
