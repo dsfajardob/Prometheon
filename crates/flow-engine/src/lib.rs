@@ -74,6 +74,7 @@ pub mod sub_runs;
 pub mod template_instantiate;
 pub mod test_results;
 pub mod timeline;
+pub mod timeline_replay;
 pub mod trial_flow;
 pub mod triggers;
 pub mod validator;
@@ -280,6 +281,7 @@ pub use timeline::{
     PERSON_LANE, TimelineSources, progress_of, project_session_timeline, project_turn_line,
     turn_facts,
 };
+pub use timeline_replay::{project_card_timeline, project_replay};
 pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
 pub use triggers::{
     DayZones, TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, TriggerRuleError,

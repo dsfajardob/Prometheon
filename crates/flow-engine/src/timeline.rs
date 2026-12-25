@@ -465,7 +465,7 @@ fn session_event(event: &StoredEvent) -> Option<&SessionEvent> {
 }
 
 /// The name an enum value has on the wire (`"Approve"`, `"send_back"`), for a label.
-fn wire_name<T: serde::Serialize>(value: &T) -> String {
+pub(crate) fn wire_name<T: serde::Serialize>(value: &T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         Ok(serde_json::Value::Object(map)) => (map.get("type").and_then(|t| t.as_str()))
