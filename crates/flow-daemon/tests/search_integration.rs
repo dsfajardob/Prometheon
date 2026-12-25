@@ -253,6 +253,17 @@ async fn search_finds_every_kind_follows_writes_filters_and_rebuilds() -> TestRe
         .await?;
     let behind = search(&d, "q=refund").await?.index;
     assert!(behind.stale && behind.behind_count == 3, "{behind:?}");
+    // A session whose JSON cannot be read, with a chat: the rebuild still runs (review 3).
+    for statement in [
+        "INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms)
+         VALUES ('ses_bad', 'Draft', 'not json', 1, 1)",
+        "INSERT INTO chats (id, session_id, title, is_default, created_at_utc_ms)
+         VALUES ('cht_bad', 'ses_bad', 'Main', 1, 1)",
+        "INSERT INTO chat_messages (id, chat_id, role, content, attachment_ids, created_at_utc_ms)
+         VALUES ('msg_bad', 'cht_bad', 'user', 'unrelated words', '[]', 3)",
+    ] {
+        sqlx::query(statement).execute(pool).await?;
+    }
     for _ in 0..2 {
         let (status, body) = send(&d, Method::POST, "/api/search/rebuild", Value::Null).await?;
         assert_eq!(status, StatusCode::OK, "{body}");

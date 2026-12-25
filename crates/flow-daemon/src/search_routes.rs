@@ -313,8 +313,13 @@ async fn post_rebuild(
             lookup,
             WorkspaceLookup::Open(_) | WorkspaceLookup::Outdated(_)
         ) {
+            let started = flow_contracts::now_utc_ms();
             let store = state.workspaces.open(&entry.root_path).await?;
-            search_db::rebuild(store.db().pool()).await?;
+            // An outdated store's upgrade has just built its index: once is enough.
+            let (_, built) = search_db::status(store.db().pool()).await?;
+            if built.is_none_or(|at| at < started) {
+                search_db::rebuild(store.db().pool()).await?;
+            }
             let (_, built) = search_db::status(store.db().pool()).await?;
             status.last_rebuilt_utc_ms = oldest(status.last_rebuilt_utc_ms, built);
         }
