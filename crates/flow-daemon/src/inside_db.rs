@@ -207,7 +207,10 @@ impl WorkspaceDb {
             masked(record.name.as_deref()),
             masked(record.task.as_deref()),
         );
-        let model = masked(record.model.as_deref());
+        let (model, cli_ref) = (
+            masked(record.model.as_deref()),
+            masked(record.cli_ref.as_deref()),
+        );
         let tool_calls_json = mask_json_text(&serde_json::to_string(tool_calls)?).into_owned();
         sqlx::query(
             "INSERT OR REPLACE INTO sub_runs (id, invocation_id, parent_sub_run_id, depth, cli_ref,
@@ -225,7 +228,7 @@ impl WorkspaceDb {
         .bind(&record.invocation_id)
         .bind(record.parent_sub_run_id.as_ref().map(SubRunId::as_str))
         .bind(i64::from(record.depth))
-        .bind(record.cli_ref.as_deref())
+        .bind(cli_ref)
         .bind(kind)
         .bind(name)
         .bind(record.library_item_id.as_ref().map(LibraryItemId::as_str))

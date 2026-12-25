@@ -21,9 +21,9 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, CardId, ContractError, ContractResult, EphemeralEvent,
-    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, InvocationProgressEvent,
-    LiveRunningInvocation, LiveWorkerState, NewEvent, NodeId, RunEvent, RunId, SessionEvent,
-    SessionId, StoredEvent, TurnId, now_utc_ms,
+    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, InsideChangedEvent,
+    InvocationProgressEvent, LiveRunningInvocation, LiveWorkerState, NewEvent, NodeId, RunEvent,
+    RunId, SessionEvent, SessionId, StoredEvent, TurnId, now_utc_ms,
 };
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
 use tokio::sync::{Mutex, MutexGuard, broadcast};
@@ -281,19 +281,32 @@ fn mask_opt_id<T>(opt: &mut Option<T>, as_str: impl Fn(&T) -> &str, make: impl F
     }
 }
 
-fn mask_progress(progress: &mut InvocationProgressEvent) {
-    if let Some(LiveWorkerState::ToolCall { tool_name }) = &mut progress.state {
+/// A worker's state and last action, which carry a CLI's tool name and input, masked.
+fn mask_live(state: Option<&mut LiveWorkerState>, last_action: Option<&mut String>) {
+    if let Some(LiveWorkerState::ToolCall { tool_name }) = state {
         mask_in_place(tool_name);
     }
-    if let Some(action) = &mut progress.last_action {
+    if let Some(action) = last_action {
         mask_in_place(action);
     }
+}
+
+fn mask_progress(progress: &mut InvocationProgressEvent) {
+    mask_live(progress.state.as_mut(), progress.last_action.as_mut());
     mask_opt_id(&mut progress.active_card_id, CardId::as_str, CardId::new);
     for call in &mut progress.recent_tool_calls {
         mask_in_place(&mut call.name);
         if let Some(summary) = &mut call.summary {
             mask_in_place(summary);
         }
+    }
+}
+
+/// The sub-agents' live picture masked as a parent's progress frame is: their tool names and
+/// last actions; the rest of the frame is counts and ids the daemon made.
+fn mask_inside(inside: &mut InsideChangedEvent) {
+    for sub in &mut inside.working {
+        mask_live(Some(&mut sub.state), sub.last_action.as_mut());
     }
 }
 
@@ -464,7 +477,8 @@ impl WorkspaceEventStore {
             EphemeralPayload::TextSoFar { text } | EphemeralPayload::ReasoningSoFar { text } => {
                 mask_in_place(text);
             }
-            EphemeralPayload::InsideChanged { .. } | EphemeralPayload::ReplayDone => {}
+            EphemeralPayload::InsideChanged(inside) => mask_inside(inside),
+            EphemeralPayload::ReplayDone => {}
         }
         let _ = self.ephemeral_tx.send(event);
         true

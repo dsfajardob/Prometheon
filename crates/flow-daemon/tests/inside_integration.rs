@@ -1540,6 +1540,115 @@ mod inside_06c {
         Ok(())
     }
 
+    /// A sub-agent's tool name and input are masked in its `inside_changed` frame as the
+    /// parent's are in its progress frame, and the reads of its inside carry no key either.
+    #[tokio::test]
+    async fn a_key_in_a_sub_agent_action_reaches_no_inside_frame_and_no_read() -> TestResult {
+        use flow_contracts::LiveWorkerState;
+
+        // The `sk-` key shape of definitions/secret-patterns.json.
+        const KEY: &str = "sk-ant-api03-InsideFrameKey0123456789";
+        let leaks = |text: &str| text.contains(KEY) || text.contains("InsideFrameKey");
+        let (reg, _) = TestRegistry::default().with(
+            "sub-key",
+            false,
+            SubAgentTokenAccounting::IncludedInParent,
+        );
+        let (_tmp, ws, daemon, router, store) = setup_daemon_with_registry(reg.clone()).await?;
+        let (ready, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let cli_ref = format!("task {KEY}");
+        let steps = vec![
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Started(SubAgentStart {
+                    cli_ref: cli_ref.clone(),
+                    name: Some(format!("Reader {KEY}")),
+                    ..SubAgentStart::default()
+                }))?,
+            ),
+            Step::Line(
+                LogStream::Stdout,
+                sub_line(&SubAgentStreamEvent::Activity {
+                    cli_ref,
+                    event: HarnessStreamEvent::ToolCall {
+                        name: KEY.to_owned(),
+                        summary: format!("curl -H 'Authorization: Bearer {KEY}'"),
+                        call_id: Some("k1".to_owned()),
+                    },
+                })?,
+            ),
+            // Past the 500 ms pacing: the frame with the action goes out before the pause.
+            Step::Sleep(Duration::from_millis(700)),
+            Step::SignalAndWait(Arc::clone(&ready), Arc::clone(&resume)),
+        ];
+        let runner = make_runner(
+            Arc::new(reg),
+            ScriptedAttempts::one(steps, Ending::Exit(0)),
+            &["sub-key"],
+        );
+        let plan = make_plan(&ws, "inv_key", "sub-key", None)?;
+        let mut eph_rx = store.db().event_store().subscribe_ephemeral();
+        let store_for_run = Arc::clone(&store);
+        let handle = tokio::spawn(async move {
+            runner
+                .run(
+                    &store_for_run,
+                    InvocationRequest {
+                        plan,
+                        owned_paths: None,
+                        check_command: None,
+                        publish_node_events: true,
+                        cancel: CancellationToken::new(),
+                        coordinator: None,
+                    },
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(15), ready.notified()).await?;
+
+        let mut actions = Vec::new();
+        while let Ok(frame) = eph_rx.try_recv() {
+            if frame.invocation_id != "inv_key" {
+                continue;
+            }
+            let encoded = serde_json::to_string(&frame)?;
+            assert!(!leaks(&encoded), "a frame carries the key: {encoded}");
+            if let EphemeralPayload::InsideChanged(body) = frame.payload {
+                actions.extend(body.working.into_iter().filter_map(|w| {
+                    let tool = matches!(w.state, LiveWorkerState::ToolCall { .. });
+                    w.last_action.filter(|_| tool)
+                }));
+            }
+        }
+        // The action reached the frame, masked rather than left out.
+        assert!(
+            actions.iter().any(|a| a.contains("curl")),
+            "no inside frame with the action: {actions:?}"
+        );
+        let (status, mid) = get(&router, &daemon, "/api/invocations/inv_key/inside").await?;
+        assert_eq!(status, StatusCode::OK);
+        let mid_text = String::from_utf8_lossy(&mid);
+        assert!(!leaks(&mid_text), "GET inside carries the key: {mid_text}");
+        let tree: flow_contracts::InvocationInsideResponse = serde_json::from_slice(&mid)?;
+        let sub_id = tree
+            .sub_runs
+            .first()
+            .map(|r| r.id.clone())
+            .ok_or("no sub-agent")?;
+        let (status, detail) = get(&router, &daemon, &format!("/api/sub-runs/{sub_id}")).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!leaks(&String::from_utf8_lossy(&detail)));
+
+        resume.notify_waiters();
+        let result: InvocationResult =
+            tokio::time::timeout(Duration::from_secs(15), handle).await??;
+        assert_eq!(result.error_class, None, "{:?}", result.error_message);
+        let (_, ended) = get(&router, &daemon, "/api/invocations/inv_key/inside").await?;
+        assert!(!leaks(&String::from_utf8_lossy(&ended)));
+        daemon.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_cancelled_run_closes_its_partial_tree_as_stopped_with_run_and_fallbacks_join_attempts()
     -> TestResult {
