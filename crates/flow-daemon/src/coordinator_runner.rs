@@ -39,9 +39,9 @@ use flow_contracts::{
     session_runtime::{InvocationKind, InvocationPlan},
 };
 use flow_engine::{
-    ResolvedCoordinator, ToolServerRule, build_coordinator_prompt,
+    ProjectAgentChanges, ResolvedCoordinator, ToolServerRule, build_coordinator_prompt,
     chat_rules::session_mention_targets, check_coordinator_session_eligibility,
-    coordinator_attribution, coordinator_commands_in_order, read_only_reply,
+    coordinator_attribution, coordinator_commands_in_order, node_agent_layers, read_only_reply,
     resolve_agent_fallbacks, resolve_agent_settings, resolve_responder_profile,
     scrub_agent_chat_text,
 };
@@ -457,28 +457,21 @@ impl Facts {
             enabled: None,
             ..ov.clone()
         };
-        let mut owned: Vec<(OverrideLayer, AgentOverride)> = Vec::new();
-        if let Some(b) = binding {
-            if let Some(ov) = &b.overrides {
-                owned.push((OverrideLayer::FlowNode, clean(ov)));
-            }
-            if let Some(ov) = &b.override_patch {
-                owned.push((OverrideLayer::FlowNode, clean(ov)));
-            }
-        }
-        if let Some(all) = project_all {
-            owned.push((OverrideLayer::ProjectAllAgents, clean(all)));
-        }
-        for (aid, patch) in project_rows {
-            if aid == &profile.id {
-                owned.push((OverrideLayer::Project, clean(patch)));
-            }
-        }
-        for ov in launch.node_overrides.iter().flatten() {
-            if &ov.node_id == node_id {
-                owned.push((OverrideLayer::Session, clean(&ov.changes)));
-            }
-        }
+        // The layers a run of this node takes ([`node_agent_layers`]), each with no switch.
+        let own = binding.map(|b| [b.overrides.as_ref(), b.override_patch.as_ref()]);
+        let own: Vec<&AgentOverride> = own.into_iter().flatten().flatten().collect();
+        let project = ProjectAgentChanges {
+            all_agents: project_all,
+            by_agent: project_rows,
+        };
+        let session = (launch.node_overrides.iter().flatten())
+            .rfind(|ov| &ov.node_id == node_id)
+            .map(|ov| &ov.changes);
+        let owned: Vec<(OverrideLayer, AgentOverride)> =
+            node_agent_layers(Some(&profile.id), &own, project, session)
+                .into_iter()
+                .map(|(layer, ov)| (layer, clean(ov)))
+                .collect();
         let layers: Vec<(OverrideLayer, &AgentOverride)> =
             owned.iter().map(|(l, o)| (*l, o)).collect();
         let settings = resolve_agent_settings(profile, &layers, &self.harnesses, &self.installed);

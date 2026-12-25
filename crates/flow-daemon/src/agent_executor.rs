@@ -32,6 +32,7 @@ use flow_engine::{
     executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
     invocation_rules::may_consult,
     is_ask_user_enabled,
+    overrides::RunAgentChanges,
     prompt_composer::node_output_contract,
     question_instructions, resolve_agent,
     session_engine::slice_compiler::AnswerOnlyPeer,
@@ -142,22 +143,18 @@ fn parts(origin: PromptPartOrigin, content: &str) -> Vec<ComposedPromptPart> {
 fn plan_one_node(
     agent_id: &AgentId,
     prompt_template: &str,
-    node_override: Option<&AgentOverride>,
+    layers: &[(OverrideLayer, &AgentOverride)],
     agents: &BTreeMap<AgentId, AgentProfile>,
     registry: &dyn HarnessRegistry,
 ) -> Option<PlannedNode> {
     let profile = agents.get(agent_id)?;
     let mut snapshot = export_agent_config_file(profile, registry)?;
-    let layers: Vec<_> = node_override
-        .map(|ov| (OverrideLayer::FlowNode, ov))
-        .into_iter()
-        .collect();
-    let resolved = resolve_agent(profile, &layers);
+    let resolved = resolve_agent(profile, layers);
     let backend = registry.get(&resolved.harness_id);
     if let Some(backend) = &backend {
         snapshot.harness_class = backend.class_name().to_owned();
     }
-    let sub_agents = node_override.and_then(|ov| ov.sub_agents);
+    let sub_agents = layers.iter().rev().find_map(|(_, ov)| ov.sub_agents);
     let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
     snapshot.provider = resolved.harness_id;
     snapshot.model = resolved.model.unwrap_or_default();
@@ -184,15 +181,16 @@ fn plan_one_node(
     })
 }
 
-/// The planned agent of every bound agent node of `flow`, with its node overrides applied.
-/// Its system prompt parts are the agent's own until [`set_system_prompts`] puts in the ones
-/// composed for the run.
+/// The planned agent of every bound agent node of `flow`, with its node overrides and the run's
+/// `changes` over them applied. Its system prompt parts are the agent's own until
+/// [`set_system_prompts`] puts in the ones composed for the run.
 #[must_use]
 pub fn plan_nodes(
     flow: &FlowGraph,
     agents: &BTreeMap<AgentId, AgentProfile>,
     overrides: &BTreeMap<NodeId, AgentOverride>,
     registry: &dyn HarnessRegistry,
+    changes: RunAgentChanges<'_>,
 ) -> BTreeMap<NodeId, PlannedNode> {
     let mut planned = BTreeMap::new();
     for node in &flow.nodes {
@@ -214,13 +212,8 @@ pub fn plan_nodes(
             (Some(ov), None) | (None, Some(ov)) => Some(ov.clone()),
             (None, None) => None,
         };
-        if let Some(plan) = plan_one_node(
-            agent_id,
-            prompt_template,
-            merged_ov.as_ref(),
-            agents,
-            registry,
-        ) {
+        let layers = changes.layers(&node.id, Some(agent_id), merged_ov.as_ref());
+        if let Some(plan) = plan_one_node(agent_id, prompt_template, &layers, agents, registry) {
             planned.insert(node.id.clone(), plan);
         }
     }
@@ -234,13 +227,15 @@ pub fn plan_answer_only_peers(
     peers: &[AnswerOnlyPeer],
     agents: &BTreeMap<AgentId, AgentProfile>,
     registry: &dyn HarnessRegistry,
+    changes: RunAgentChanges<'_>,
 ) -> BTreeMap<NodeId, PlannedNode> {
     let mut planned = BTreeMap::new();
     for peer in peers {
         let Some(agent_id) = peer.agent_id.as_ref() else {
             continue;
         };
-        if let Some(plan) = plan_one_node(agent_id, "", peer.overrides.as_ref(), agents, registry) {
+        let layers = changes.layers(&peer.node_id, Some(agent_id), peer.overrides.as_ref());
+        if let Some(plan) = plan_one_node(agent_id, "", &layers, agents, registry) {
             planned.insert(peer.node_id.clone(), plan);
         }
     }

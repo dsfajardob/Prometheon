@@ -207,7 +207,9 @@ pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
     TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for, verdict_approval,
 };
-pub use overrides::resolve_agent_settings;
+pub use overrides::{
+    ProjectAgentChanges, RunAgentChanges, node_agent_layers, resolve_agent_settings,
+};
 pub use plugin_enablement::{
     InstalledPluginInput, PluginLayerInputs, PluginOverrides, invalid_plugin_settings,
     resolve_effective_plugins,
