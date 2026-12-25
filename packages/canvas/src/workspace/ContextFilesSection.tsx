@@ -27,14 +27,20 @@ export function formatContextBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** Context files in the Instruction tab: attach, pin (up to 200 KB of text in every worker's prompt), remove. */
+/** The pinned text a worker's prompt carries: CLIs take the prompt as one argument, and Windows
+ * holds a command line to 32 K characters (the daemon's `PINNED_PROMPT_MAX_BYTES`). */
+const PROMPT_PINNED_KB = '96 KB (24 KB on Windows)';
+
+/** Context files in the Instruction tab: attach, pin (up to 200 KB of text kept, the first
+ * {@link PROMPT_PINNED_KB} of it in each worker's prompt), remove. */
 export function ContextFilesSection({ project, client: files, spec002Client: projects }: ContextFilesSectionProps): ReactElement {
   const listing = useProjectStore((s) => s.contextFiles);
   const error = useProjectStore((s) => s.contextFilesError);
   const busy = useProjectStore((s) => s.contextFilesBusy);
   const store = useProjectStore.getState;
   const picker = useRef<HTMLInputElement | null>(null);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [localErrors, setLocalErrors] = useState<readonly string[]>([]);
+  const [attaching, setAttaching] = useState<{ readonly at: number; readonly of: number } | null>(null);
   const [removing, setRemoving] = useState<ContextFileRecord | null>(null);
 
   useEffect(() => {
@@ -44,28 +50,33 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
   const onPick = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
     const picked = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = '';
-    setLocalError(null);
     store().clearContextFilesError();
-    for (const file of picked) {
+    const failed: string[] = [];
+    for (const [index, file] of picked.entries()) {
       if (file.size > CONTEXT_FILE_MAX_BYTES) {
-        setLocalError(`${file.name} is larger than 20 MB.`);
+        failed.push(`${file.name} is larger than 20 MB.`);
         continue;
       }
-      await store().uploadContextFile(files, project.id, file, file.name);
+      setAttaching({ at: index + 1, of: picked.length });
+      const saved = await store().uploadContextFile(files, project.id, file, file.name);
+      if (saved === null) failed.push(`${file.name}: ${store().contextFilesError ?? 'not attached'}`);
+      store().clearContextFilesError();
     }
+    setAttaching(null);
+    setLocalErrors(failed);
   };
 
   const current = listing !== null && listing.projectId === project.id ? listing.response : null;
   const pinnedKb = current === null ? 0 : Math.ceil(current.pinned_text_bytes / 1024);
   const capKb = current === null ? 200 : Math.round(current.pinned_text_cap_bytes / 1024);
-  const shownError = localError ?? error;
+  const shownErrors = error === null ? localErrors : [...localErrors, error];
 
   return (
     <Panel title="Context files" testId="context-files-section">
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-muted-foreground">
-            Pinned files open every worker&apos;s prompt. Agents open the others by name when they need them.
+            {`Pinned files open each worker's prompt, up to ${PROMPT_PINNED_KB} of their text. Agents open the rest, and the other files, by name.`}
           </p>
           <div className="flex items-center gap-3">
             <span data-testid="context-files-pinned-size" className="text-xs tabular-nums text-muted-foreground">
@@ -75,17 +86,19 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
               ref={picker} type="file" multiple accept={CONTEXT_FILE_ACCEPT} className="hidden"
               data-testid="context-files-input" onChange={(e): void => { void onPick(e); }}
             />
-            <Button type="button" variant="primary" size="sm" disabled={busy} testId="context-files-attach" onClick={(): void => { picker.current?.click(); }}>
+            <Button type="button" variant="secondary" size="sm" disabled={busy || attaching !== null} testId="context-files-attach" onClick={(): void => { picker.current?.click(); }}>
               <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Attach file</span>
+              <span aria-live="polite">
+                {attaching === null ? 'Attach file' : attaching.of === 1 ? 'Attaching…' : `Attaching ${String(attaching.at)} of ${String(attaching.of)}…`}
+              </span>
             </Button>
           </div>
         </div>
 
         <ErrorBanner
           title="Context files"
-          messages={shownError === null ? [] : [shownError]}
-          onDismiss={(): void => { setLocalError(null); store().clearContextFilesError(); }}
+          messages={shownErrors}
+          onDismiss={(): void => { setLocalErrors([]); store().clearContextFilesError(); }}
           testId="context-files-error"
         />
 

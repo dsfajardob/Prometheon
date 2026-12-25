@@ -781,8 +781,10 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
       }
     },
 
+    // Keeps an earlier error: a pick of several files reports each one that failed (the caller
+    // clears the error once, before the pick).
     async uploadContextFile(client: ContextFilesApiClient, projectId: ProjectId, file: Blob, filename: string): Promise<ContextFileRecord | null> {
-      set({ contextFilesBusy: true, contextFilesError: null });
+      set({ contextFilesBusy: true });
       try {
         const record = await client.upload(projectId, file, filename);
         await get().loadContextFiles(client, projectId);
