@@ -5,9 +5,9 @@ use specta::Type;
 
 use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, DashboardValueKind, FlowConfigFile, FlowId,
-    FlowInputBindingDef, FlowRepeat, FolderPreflightStatus, GateKind, NodeId, NodeRunStatus,
-    OutputFinding, OutputKind, OutputValidationRecord, PauseReason, PluginId, ProjectId,
-    RoundSummary, RunId, SessionRepeatState, SessionStop, SpecDocument, SpecId, StepId, TokenUsage,
+    FlowInputBindingDef, FlowRepeat, FolderPreflightStatus, GateKind, NodeId, OutputFinding,
+    OutputKind, OutputValidationRecord, PauseReason, PluginId, ProjectId, RunId,
+    SessionRepeatState, SessionStop, SpecDocument, SpecId, StepId, TokenUsage,
     generate_prefixed_ulid,
     session_runtime::{AfterRestartPolicy, BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
     triggers::TriggerAttribution,
@@ -702,102 +702,6 @@ pub struct SessionTimelineResponse {
     pub lanes: Vec<TimelineLane>,
     pub arrows: Vec<TimelineArrow>,
     pub marks: Vec<TimelineMark>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub enum CardTimelineEntryKind {
-    Moved,
-    Invocation,
-    Consult,
-    Brief,
-    OutputCheck,
-    Artifact,
-    HumanAction,
-    Integration,
-    Error,
-}
-
-/// One thing that happened to a card.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct CardTimelineEntry {
-    #[specta(type = specta_typescript::Number)]
-    pub seq: u64,
-    #[specta(type = specta_typescript::Number)]
-    pub at_utc_ms: i64,
-    pub kind: CardTimelineEntryKind,
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub invocation_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub artifact_id: Option<String>,
-    /// The column a move went to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub column: Option<BoardColumn>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub succeeded: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = Option<specta_typescript::Number>)]
-    pub duration_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = Option<specta_typescript::Number>)]
-    pub tokens: Option<u64>,
-}
-
-/// The entries of one iteration of a card, oldest first.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct CardTimelineIteration {
-    pub iteration: u32,
-    pub entries: Vec<CardTimelineEntry>,
-}
-
-/// The answer to `GET /api/cards/{id}/timeline`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct CardTimelineResponse {
-    pub card_id: CardId,
-    pub iterations: Vec<CardTimelineIteration>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub enum ReplayFrameKind {
-    NodeState,
-    CardMoved,
-    ValueEmitted,
-    TurnStarted,
-    TurnFinished,
-    /// The one line left of a round whose details were removed.
-    RoundLine,
-}
-
-/// One step of a replay, in the order it happened.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct ReplayFrame {
-    #[specta(type = specta_typescript::Number)]
-    pub seq: u64,
-    #[specta(type = specta_typescript::Number)]
-    pub at_utc_ms: i64,
-    pub kind: ReplayFrameKind,
-    pub round: u32,
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_id: Option<NodeId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_status: Option<NodeRunStatus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card_id: Option<CardId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub column: Option<BoardColumn>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<TurnId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub round_summary: Option<RoundSummary>,
-}
-
-/// The answer to `GET /api/sessions/{id}/replay`: it reads stored events and starts nothing.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct SessionReplayResponse {
-    pub frames: Vec<ReplayFrame>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

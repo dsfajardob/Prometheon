@@ -277,8 +277,8 @@ pub use test_results::{
     ParsedTestOutput, compute_test_delta, format_test_delta, parse_test_output,
 };
 pub use timeline::{
-    PERSON_LANE, TimelineSources, progress_of, project_card_timeline, project_replay,
-    project_session_timeline, project_turn_line, turn_facts,
+    PERSON_LANE, TimelineSources, progress_of, project_session_timeline, project_turn_line,
+    turn_facts,
 };
 pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
 pub use triggers::{

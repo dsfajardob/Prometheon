@@ -1368,36 +1368,6 @@ export type CardReviewEntry = {
 
 export type CardSize = "S" | "M" | "L";
 
-/**  One thing that happened to a card. */
-export type CardTimelineEntry = {
-	seq: number,
-	at_utc_ms: number,
-	kind: CardTimelineEntryKind,
-	label: string,
-	agent_name?: string | null,
-	invocation_id?: string | null,
-	artifact_id?: string | null,
-	/**  The column a move went to. */
-	column?: BoardColumn | null,
-	succeeded?: boolean | null,
-	duration_ms?: number | null,
-	tokens?: number | null,
-};
-
-export type CardTimelineEntryKind = "Moved" | "Invocation" | "Consult" | "Brief" | "OutputCheck" | "Artifact" | "HumanAction" | "Integration" | "Error";
-
-/**  The entries of one iteration of a card, oldest first. */
-export type CardTimelineIteration = {
-	iteration: number,
-	entries: CardTimelineEntry[],
-};
-
-/**  The answer to `GET /api/cards/{id}/timeline`. */
-export type CardTimelineResponse = {
-	card_id: CardId,
-	iterations: CardTimelineIteration[],
-};
-
 /**
  *  The isolated checkout where one card is implemented, on the branch [`card_branch_name`]
  *  names, at `WorkspacePaths::card_worktree`.
@@ -6914,25 +6884,6 @@ export type RepeatedToolCall = {
 	count: number,
 };
 
-/**  One step of a replay, in the order it happened. */
-export type ReplayFrame = {
-	seq: number,
-	at_utc_ms: number,
-	kind: ReplayFrameKind,
-	round: number,
-	label: string,
-	node_id?: NodeId | null,
-	node_status?: NodeRunStatus | null,
-	card_id?: CardId | null,
-	column?: BoardColumn | null,
-	turn_id?: TurnId | null,
-	round_summary?: RoundSummary | null,
-};
-
-export type ReplayFrameKind = "NodeState" | "CardMoved" | "ValueEmitted" | "TurnStarted" | "TurnFinished" | 
-/**  The one line left of a round whose details were removed. */
-"RoundLine";
-
 /**  One labelled value of a command report (`Version` / `2.1.0`). */
 export type ReportFact = {
 	label: string,
@@ -8338,11 +8289,6 @@ export type SessionRepeatState = {
 	next_round_at_utc_ms?: number | null,
 	/**  The person asked to stop once this round is over. */
 	stop_after_round?: number | null,
-};
-
-/**  The answer to `GET /api/sessions/{id}/replay`: it reads stored events and starts nothing. */
-export type SessionReplayResponse = {
-	frames: ReplayFrame[],
 };
 
 /**  One round of a session, as the workspace store keeps it (`session_rounds`). */
