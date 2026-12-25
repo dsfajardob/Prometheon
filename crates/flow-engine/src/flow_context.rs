@@ -39,6 +39,8 @@ const ROOTS: [&str; 4] = [
 /// The parts of a node that returns code: what it said, and what it changed
 /// ([`ContextNodeValue::Changes`]).
 const CODE_PARTS: [&str; 5] = ["text", "summary", "files", "lines", "commit"];
+/// The parts of what a node that returns code changed, which a later step can take by name.
+const CHANGE_PARTS: [&str; 4] = ["summary", "files", "lines", "commit"];
 /// How the subject of the commit the app makes of a node's work opens (`flow-git-cas`
 /// `worktree.rs`, `flow checkpoint <hidden ref>`): it never gives a change set's summary.
 const CHECKPOINT_SUBJECT: &str = "flow checkpoint ";
@@ -434,7 +436,17 @@ pub fn context_problems(
                 OutputContract::Any => continue,
                 OutputContract::Verdict => "a verdict",
                 OutputContract::Text { .. } => "text",
-                OutputContract::Code { .. } => "code",
+                // What it changed is handed by the names of its parts.
+                OutputContract::Code { .. } => {
+                    let other = |f: &String| !CHANGE_PARTS.contains(&f.trim());
+                    if fields.iter().any(other) {
+                        let message = format!(
+                            "{takes}, which returns code: only its summary, files, lines and commit are handed"
+                        );
+                        report(Warning, "step_input_not_data", message, None, here);
+                    }
+                    continue;
+                }
                 OutputContract::Asset { .. } => "an asset",
                 OutputContract::Cards { .. } => "cards",
             };
@@ -917,6 +929,8 @@ mod tests {
                 off,
                 calc,
                 code("calc2", "Data", bad, "s1"),
+                code("built", "Code", json!(null), "s1"),
+                code("built2", "Code", json!(null), "s1"),
                 agent("qa", "agt_data", "s2", None),
             ],
             json!([
@@ -928,6 +942,8 @@ mod tests {
                     take("judge", json!(["verdict"])),
                     take("any_out", json!(["x"])),
                     take("input", json!(["x"])),
+                    take("built", json!(["files", "commit"])),
+                    take("built2", json!(["files", "diff"])),
                 ] },
             ]),
             json!([
@@ -998,6 +1014,7 @@ mod tests {
             row("step_input_field_unchecked", "warning", None, Some("s2")),
             row("step_input_not_data", "warning", None, Some("s2")),
             row("step_input_not_data", "warning", None, Some("s2")),
+            row("step_input_not_data", "warning", None, Some("s2")),
             row("pin_field_unknown", "warning", Some("pricer"), None),
             row("pin_field_unknown", "warning", Some("pricer"), None),
             row("pin_field_unknown", "warning", None, Some("s2")),
@@ -1041,6 +1058,7 @@ mod tests {
             vec![
                 "Step 'Review' takes some fields of 'writer', which returns text: nothing will be handed",
                 "Step 'Review' takes some fields of 'judge', which returns a verdict: nothing will be handed",
+                "Step 'Review' takes some fields of 'built2', which returns code: only its summary, files, lines and commit are handed",
             ]
         );
         assert_eq!(

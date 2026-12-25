@@ -456,10 +456,13 @@ function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): Val
   return found;
 }
 
-/** How a sentence says what a node returns that is neither data nor any output. */
-const RETURNS_WORDS: Readonly<Record<Exclude<OutputContract['kind'], 'data' | 'any'>, string>> = {
-  text: 'text', code: 'code', verdict: 'a verdict', asset: 'an asset', cards: 'cards',
+/** How a sentence says what a node returns that is neither data, code nor any output. */
+const RETURNS_WORDS: Readonly<Record<Exclude<OutputContract['kind'], 'data' | 'any' | 'code'>, string>> = {
+  text: 'text', verdict: 'a verdict', asset: 'an asset', cards: 'cards',
 };
+
+/** The parts of what a node that returns code changed, which a later step can take by name. */
+const CHANGE_PARTS: readonly string[] = ['summary', 'files', 'lines', 'commit'];
 
 /**
  * Twin of the engine's `flow_context::context_problems`: the names a flow file holds that point at
@@ -476,7 +479,12 @@ function contextProblems(graph: FlowGraph, agents: ReadonlyMap<AgentId, AgentPro
       // What the session was asked and a source of any output may hand fields; nothing to check.
       if (input.mode !== 'selected_fields' || input.source === FLOW_INPUT_SOURCE || contract === undefined || contract.kind === 'any') continue;
       const node = quotedName(input.source);
-      if (contract.kind !== 'data') {
+      if (contract.kind === 'code') {
+        // What it changed is handed by the names of its parts.
+        if (input.fields.some((f) => !CHANGE_PARTS.includes(trimStepText(f)))) {
+          found.push({ severity: 'warning', code: 'step_input_not_data', message: `Step '${name}' takes some fields of '${node}', which returns code: only its summary, files, lines and commit are handed`, turn_id: step.id });
+        }
+      } else if (contract.kind !== 'data') {
         found.push({ severity: 'warning', code: 'step_input_not_data', message: `Step '${name}' takes some fields of '${node}', which returns ${RETURNS_WORDS[contract.kind]}: nothing will be handed`, turn_id: step.id });
       } else if (contract.fields == null) {
         found.push({ severity: 'warning', code: 'step_input_field_unchecked', message: `Step '${name}' takes some fields of '${node}', which declares no fields: their names are not checked`, turn_id: step.id });
