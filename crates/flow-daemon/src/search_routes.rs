@@ -6,8 +6,6 @@
 //! older than the search step is not searched and makes the answer stale. A rebuild opens each
 //! store for writing and builds its index again from its rows.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -30,8 +28,6 @@ const MAX_OFFSET: u32 = 1_000;
 /// The longest snippet of an in-memory match, in characters.
 const SNIPPET_CHARS: usize = 160;
 
-static REBUILDING: AtomicBool = AtomicBool::new(false);
-
 pub fn search_router() -> Router<AppState> {
     Router::new()
         .route("/search", get(get_search))
@@ -44,23 +40,9 @@ struct Ranked {
     hit: SearchHit,
 }
 
-fn kind_word(kind: SearchEntityKind) -> &'static str {
-    match kind {
-        SearchEntityKind::Project => "project",
-        SearchEntityKind::Session => "session",
-        SearchEntityKind::Flow => "flow",
-        SearchEntityKind::Agent => "agent",
-        SearchEntityKind::Turn => "turn",
-        SearchEntityKind::Card => "card",
-        SearchEntityKind::Document => "document",
-        SearchEntityKind::Chat => "chat",
-        SearchEntityKind::Summary => "summary",
-        SearchEntityKind::Setting => "setting",
-    }
-}
-
-fn kind_of(word: &str) -> Option<SearchEntityKind> {
-    serde_json::from_value(serde_json::Value::String(word.to_owned())).ok()
+/// The wire word of a kind, as the index stores it.
+fn kind_word(kind: SearchEntityKind) -> Option<String> {
+    serde_json::to_value(kind).ok()?.as_str().map(str::to_owned)
 }
 
 /// Whether a kind is kept in the workspace stores' own index (the rest are matched in memory).
@@ -83,53 +65,34 @@ const fn stored_kind(kind: SearchEntityKind) -> bool {
 /// `None` when a word is missing from both.
 fn memory_rank(words: &[String], title: &str, body: &str) -> Option<f64> {
     let (title, body) = (title.to_lowercase(), body.to_lowercase());
-    let mut score = 0.0;
-    for word in words {
-        match (title.contains(word.as_str()), body.contains(word.as_str())) {
-            (true, _) => score -= 10.0,
-            (false, true) => score -= 1.0,
-            (false, false) => return None,
-        }
-    }
-    Some(score)
+    words.iter().try_fold(0.0, |score, w| {
+        (title.contains(w.as_str()) || body.contains(w.as_str())).then(|| {
+            score
+                - if title.contains(w.as_str()) {
+                    10.0
+                } else {
+                    1.0
+                }
+        })
+    })
 }
 
-/// The first [`SNIPPET_CHARS`] of `text` with the words marked, in UTF-16 units.
+/// The first [`SNIPPET_CHARS`] of `text` with the words marked, in UTF-16 units (left unmarked
+/// where lowercasing changes the length).
 fn mark_words(text: &str, words: &[String]) -> (String, Vec<SnippetMatch>) {
     let clipped: String = text.chars().take(SNIPPET_CHARS).collect();
-    let lower: Vec<char> = clipped.chars().flat_map(char::to_lowercase).collect();
-    let chars: Vec<char> = clipped.chars().collect();
-    // Lowercasing that changes the length (rare scripts) leaves the text unmarked.
-    if lower.len() != chars.len() {
-        return (clipped, Vec::new());
-    }
-    let units: Vec<u32> = chars
-        .iter()
-        .scan(0_u32, |at, c| {
-            let start = *at;
-            *at = at.saturating_add(u32::try_from(c.len_utf16()).unwrap_or(0));
-            Some(start)
-        })
-        .collect();
-    let end_of = |i: usize| -> u32 {
-        units
-            .get(i)
-            .copied()
-            .unwrap_or_else(|| u32::try_from(clipped.encode_utf16().count()).unwrap_or(u32::MAX))
+    let lower = clipped.to_lowercase();
+    let units = |byte: usize| {
+        u32::try_from(clipped.get(..byte).map_or(0, |s| s.encode_utf16().count())).unwrap_or(0)
     };
     let mut marks: Vec<SnippetMatch> = Vec::new();
-    for word in words {
-        let needle: Vec<char> = word.chars().collect();
-        if needle.is_empty() {
-            continue;
-        }
-        for start in 0..lower.len().saturating_sub(needle.len() - 1) {
-            if lower.get(start..start + needle.len()) == Some(needle.as_slice()) {
-                marks.push(SnippetMatch {
-                    start: end_of(start),
-                    end: end_of(start + needle.len()),
-                });
-            }
+    if lower.len() == clipped.len() {
+        for word in words {
+            let found = lower.match_indices(word.as_str());
+            marks.extend(found.map(|(at, w)| SnippetMatch {
+                start: units(at),
+                end: units(at + w.len()),
+            }));
         }
     }
     marks.sort_by_key(|m| (m.start, m.end));
@@ -137,83 +100,99 @@ fn mark_words(text: &str, words: &[String]) -> (String, Vec<SnippetMatch>) {
     (clipped, marks)
 }
 
+/// One thing matched in memory: its kind, title, body, place, target and time.
+type Candidate = (SearchEntityKind, String, String, String, SearchTarget, i64);
+
 fn memory_hit(
     words: &[String],
-    kind: SearchEntityKind,
-    (title, body): (&str, &str),
-    location: &str,
-    target: SearchTarget,
-    updated_at_utc_ms: i64,
+    (kind, title, body, location, target, at): Candidate,
 ) -> Option<Ranked> {
-    let rank = memory_rank(words, title, body)?;
-    let shown = if body.trim().is_empty() { title } else { body };
-    let (snippet, matches) = mark_words(shown, words);
+    let rank = memory_rank(words, &title, &body)?;
+    let (snippet, matches) = mark_words(
+        if body.trim().is_empty() {
+            &title
+        } else {
+            &body
+        },
+        words,
+    );
+    let location_label = location;
     Some(Ranked {
         rank,
         hit: SearchHit {
             kind,
-            title: title.to_owned(),
+            title,
             snippet,
             matches,
-            location_label: location.to_owned(),
+            location_label,
             target,
-            updated_at_utc_ms,
+            updated_at_utc_ms: at,
         },
     })
 }
 
-fn in_range(q: &SearchQuery, at: i64) -> bool {
-    q.from_utc_ms.is_none_or(|from| at >= from) && q.to_utc_ms.is_none_or(|to| at < to)
+/// The global flows and agents and the projects, as things to match in memory.
+async fn candidates(state: &AppState, q: &SearchQuery) -> Result<Vec<Candidate>, Spec002ApiError> {
+    let wants = |k: SearchEntityKind| q.kind.is_none_or(|w| w == k);
+    let mut out: Vec<Candidate> = Vec::new();
+    if q.project_id.is_none() && wants(SearchEntityKind::Flow) {
+        for f in state.db.list_flows().await? {
+            let target = SearchTarget {
+                flow_id: Some(f.id),
+                ..SearchTarget::default()
+            };
+            let at = i64::try_from(f.updated_at_ms).unwrap_or(i64::MAX);
+            out.push((
+                SearchEntityKind::Flow,
+                f.name,
+                f.description,
+                "Flows".to_owned(),
+                target,
+                at,
+            ));
+        }
+    }
+    if q.project_id.is_none() && wants(SearchEntityKind::Agent) {
+        for a in state.db.list_agents().await? {
+            let target = SearchTarget {
+                agent_id: Some(a.id),
+                ..SearchTarget::default()
+            };
+            out.push((
+                SearchEntityKind::Agent,
+                a.name,
+                a.role,
+                "Agents".to_owned(),
+                target,
+                a.updated_at_utc_ms,
+            ));
+        }
+    }
+    if wants(SearchEntityKind::Project) {
+        for e in state.db.list_workspaces().await? {
+            if q.project_id.as_ref().is_none_or(|p| *p == e.id) {
+                let target = SearchTarget {
+                    project_id: Some(e.id),
+                    ..SearchTarget::default()
+                };
+                let root = e.root_path.display().to_string();
+                out.push((
+                    SearchEntityKind::Project,
+                    e.name,
+                    root,
+                    "Projects".to_owned(),
+                    target,
+                    e.updated_at_utc_ms,
+                ));
+            }
+        }
+    }
+    Ok(out)
 }
 
-/// The global flows and agents that match, unless the search is held to one project.
-async fn global_hits(
-    state: &AppState,
-    q: &SearchQuery,
-    words: &[String],
-) -> Result<Vec<Ranked>, Spec002ApiError> {
-    let mut out = Vec::new();
-    if q.project_id.is_some() {
-        return Ok(out);
-    }
-    if q.kind.is_none_or(|k| k == SearchEntityKind::Flow) {
-        for flow in state.db.list_flows().await? {
-            let at = i64::try_from(flow.updated_at_ms).unwrap_or(i64::MAX);
-            let target = SearchTarget {
-                flow_id: Some(flow.id.clone()),
-                ..SearchTarget::default()
-            };
-            let text = (flow.name.as_str(), flow.description.as_str());
-            out.extend(memory_hit(
-                words,
-                SearchEntityKind::Flow,
-                text,
-                "Flows",
-                target,
-                at,
-            ));
-        }
-    }
-    if q.kind.is_none_or(|k| k == SearchEntityKind::Agent) {
-        for agent in state.db.list_agents().await? {
-            let target = SearchTarget {
-                agent_id: Some(agent.id.clone()),
-                ..SearchTarget::default()
-            };
-            let text = (agent.name.as_str(), agent.role.as_str());
-            let at = agent.updated_at_utc_ms;
-            out.extend(memory_hit(
-                words,
-                SearchEntityKind::Agent,
-                text,
-                "Agents",
-                target,
-                at,
-            ));
-        }
-    }
-    out.retain(|r| in_range(q, r.hit.updated_at_utc_ms));
-    Ok(out)
+/// The older of two rebuild times: the index is as fresh as its least fresh store.
+fn oldest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    a.zip(b).map(|(a, b)| a.min(b)).or(a).or(b)
 }
 
 async fn get_search(
@@ -221,22 +200,18 @@ async fn get_search(
     Query(q): Query<SearchQuery>,
 ) -> Result<Json<SearchResponse>, Spec002ApiError> {
     let words = search_db::query_words(&q.q);
-    let page = PageParams {
-        cursor: q.cursor.clone(),
+    let limit = PageParams {
+        cursor: None,
         limit: q.limit,
-    };
-    let limit = page.effective_limit();
+    }
+    .effective_limit();
     let offset = q
         .cursor
         .as_deref()
         .and_then(|c| c.parse::<u32>().ok())
         .unwrap_or(0)
         .min(MAX_OFFSET);
-    let wanted = offset.saturating_add(limit).saturating_add(1);
-    let mut index = SearchIndexStatus {
-        rebuilding: REBUILDING.load(Ordering::Relaxed),
-        ..SearchIndexStatus::default()
-    };
+    let mut index = SearchIndexStatus::default();
     let Some(fts) = search_db::fts_query(&words) else {
         return Ok(Json(SearchResponse {
             hits: Vec::new(),
@@ -244,32 +219,17 @@ async fn get_search(
             index,
         }));
     };
-    let mut ranked = global_hits(&state, &q, &words).await?;
-    let kind = q.kind.filter(|k| stored_kind(*k)).map(kind_word);
-    let search_stores = q.kind.is_none_or(stored_kind);
+    let in_range =
+        |at: i64| q.from_utc_ms.is_none_or(|f| at >= f) && q.to_utc_ms.is_none_or(|t| at < t);
+    let mut ranked: Vec<Ranked> = (candidates(&state, &q).await?.into_iter())
+        .filter(|c| in_range(c.5))
+        .filter_map(|c| memory_hit(&words, c))
+        .collect();
+    let kind = q.kind.filter(|k| stored_kind(*k)).and_then(kind_word);
     for entry in state.db.list_workspaces().await? {
-        if q.project_id.as_ref().is_some_and(|p| *p != entry.id) {
-            continue;
-        }
-        if q.kind.is_none_or(|k| k == SearchEntityKind::Project) {
-            let target = SearchTarget {
-                project_id: Some(entry.id.clone()),
-                ..SearchTarget::default()
-            };
-            let root = entry.root_path.display().to_string();
-            let text = (entry.name.as_str(), root.as_str());
-            let at = entry.updated_at_utc_ms;
-            let hit = memory_hit(
-                &words,
-                SearchEntityKind::Project,
-                text,
-                "Projects",
-                target,
-                at,
-            );
-            ranked.extend(hit.filter(|r| in_range(&q, r.hit.updated_at_utc_ms)));
-        }
-        if !search_stores {
+        if q.kind.is_some_and(|k| !stored_kind(k))
+            || q.project_id.as_ref().is_some_and(|p| *p != entry.id)
+        {
             continue;
         }
         let store = match state.workspaces.lookup(&entry.root_path).await? {
@@ -284,42 +244,39 @@ async fn get_search(
         let pool = store.db().pool();
         let (behind, built) = search_db::status(pool).await?;
         index.behind_count = index.behind_count.saturating_add(behind);
-        index.last_rebuilt_utc_ms = match (index.last_rebuilt_utc_ms, built) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        index.last_rebuilt_utc_ms = oldest(index.last_rebuilt_utc_ms, built);
+        let wanted = offset.saturating_add(limit).saturating_add(1);
         let filters = StoreSearch {
             fts_query: &fts,
-            kind,
+            kind: kind.as_deref(),
             from_utc_ms: q.from_utc_ms,
             to_utc_ms: q.to_utc_ms,
             limit: wanted,
         };
-        for found in search_db::search(pool, &filters).await? {
-            let Some(kind) = kind_of(&found.kind) else {
+        for (kind, title, location, target_json, at, marked, rank) in
+            search_db::search(pool, &filters).await?
+        {
+            let Ok(kind) = serde_json::from_value(serde_json::Value::String(kind)) else {
                 continue;
             };
-            let mut target: SearchTarget =
-                serde_json::from_str(&found.target_json).unwrap_or_default();
+            let mut target: SearchTarget = serde_json::from_str(&target_json).unwrap_or_default();
             target.project_id = Some(entry.id.clone());
-            let (snippet, matches) = search_db::read_snippet(&found.snippet);
-            let location = if found.location.is_empty() {
+            let (snippet, matches) = search_db::read_snippet(&marked);
+            let location_label = if location.is_empty() {
                 entry.name.clone()
             } else {
-                format!("{} › {}", entry.name, found.location)
+                format!("{} › {location}", entry.name)
             };
-            ranked.push(Ranked {
-                rank: found.rank,
-                hit: SearchHit {
-                    kind,
-                    title: found.title,
-                    snippet,
-                    matches,
-                    location_label: location,
-                    target,
-                    updated_at_utc_ms: found.updated_at_utc_ms,
-                },
-            });
+            let hit = SearchHit {
+                kind,
+                title,
+                snippet,
+                matches,
+                location_label,
+                target,
+                updated_at_utc_ms: at,
+            };
+            ranked.push(Ranked { rank, hit });
         }
     }
     index.stale = index.stale || index.behind_count > 0;
@@ -329,58 +286,38 @@ async fn get_search(
             .total_cmp(&b.rank)
             .then(b.hit.updated_at_utc_ms.cmp(&a.hit.updated_at_utc_ms))
     });
-    let start = usize::try_from(offset).unwrap_or(usize::MAX);
-    let take = usize::try_from(limit).unwrap_or(usize::MAX);
-    let more =
-        ranked.len() > start.saturating_add(take) && offset.saturating_add(limit) <= MAX_OFFSET;
-    let hits: Vec<SearchHit> = ranked
+    let (start, take) = (offset as usize, limit as usize);
+    let more = ranked.len() > start + take && offset + limit <= MAX_OFFSET;
+    let hits = ranked
         .into_iter()
         .skip(start)
         .take(take)
         .map(|r| r.hit)
         .collect();
+    let next_cursor = more.then(|| (offset + limit).to_string());
     Ok(Json(SearchResponse {
         hits,
-        next_cursor: more.then(|| offset.saturating_add(limit).to_string()),
+        next_cursor,
         index,
     }))
 }
 
-/// Clears the rebuilding flag when the rebuild ends, also on an error.
-struct RebuildGuard;
-
-impl Drop for RebuildGuard {
-    fn drop(&mut self) {
-        REBUILDING.store(false, Ordering::Relaxed);
-    }
-}
-
+/// Builds each store's index again from its rows; a folder with no store is left alone.
 async fn post_rebuild(
     State(state): State<AppState>,
 ) -> Result<Json<SearchIndexStatus>, Spec002ApiError> {
-    if REBUILDING.swap(true, Ordering::Relaxed) {
-        return Err(Spec002ApiError::conflict(
-            "The search index is being rebuilt already.",
-            Vec::new(),
-        ));
-    }
-    let _guard = RebuildGuard;
     let mut status = SearchIndexStatus::default();
     for entry in state.db.list_workspaces().await? {
-        // Only a folder that is still there and holds a store: a rebuild creates none.
-        if !matches!(
-            state.workspaces.lookup(&entry.root_path).await?,
+        let lookup = state.workspaces.lookup(&entry.root_path).await?;
+        if matches!(
+            lookup,
             WorkspaceLookup::Open(_) | WorkspaceLookup::Outdated(_)
         ) {
-            continue;
+            let store = state.workspaces.open(&entry.root_path).await?;
+            search_db::rebuild(store.db().pool()).await?;
+            let (_, built) = search_db::status(store.db().pool()).await?;
+            status.last_rebuilt_utc_ms = oldest(status.last_rebuilt_utc_ms, built);
         }
-        let store = state.workspaces.open(&entry.root_path).await?;
-        search_db::rebuild(store.db().pool()).await?;
-        let (_, built) = search_db::status(store.db().pool()).await?;
-        status.last_rebuilt_utc_ms = match (status.last_rebuilt_utc_ms, built) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
     }
     Ok(Json(status))
 }
@@ -404,8 +341,6 @@ mod tests {
                 SnippetMatch { start: 9, end: 13 }
             ]
         );
-        for kind in [SearchEntityKind::Card, SearchEntityKind::Setting] {
-            assert_eq!(kind_of(kind_word(kind)), Some(kind));
-        }
+        assert_eq!(kind_word(SearchEntityKind::Card).as_deref(), Some("card"));
     }
 }

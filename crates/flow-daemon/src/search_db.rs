@@ -1,15 +1,11 @@
-//! The search index of one workspace store (EPC-011 FTR-SEARCH): `search_docs` rows for its
-//! sessions, turns, cards, session summaries, chat messages and specifications, the FTS5
-//! `search_index` over them, and the triggers that keep both in step with every write. Built
-//! from the store's own rows alone, so a rebuild gives the same index (HC8). The pure parts
-//! (query words, snippet marks) are at the end with their tests.
+//! The search index of one workspace store (EPC-011 FTR-SEARCH) and the triggers that keep it
+//! in step with every write; built from the store's own rows alone (HC8).
 
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 
 use crate::error::DaemonError;
 
-/// What the session row source of [`session_rows`] is called: `NEW` in a trigger, the table in
-/// a rebuild. Each arm reads `s.id`, `s.session_json` and `s.updated_at_utc_ms`.
+/// The row sources of a trigger (`NEW`); a rebuild reads the tables.
 const TRIGGER_SESSION: &str = "(SELECT NEW.id AS id, NEW.session_json AS session_json, \
                                NEW.updated_at_utc_ms AS updated_at_utc_ms)";
 const TRIGGER_MESSAGE: &str = "(SELECT NEW.id AS id, NEW.chat_id AS chat_id, \
@@ -148,14 +144,7 @@ pub async fn install(pool: &SqlitePool) -> Result<(), DaemonError> {
             .execute(pool)
             .await?;
     }
-    sqlx::query("INSERT OR IGNORE INTO search_index_meta (singleton, indexed_seq) VALUES (1, 0)")
-        .execute(pool)
-        .await?;
-    let built: Option<i64> =
-        sqlx::query_scalar("SELECT last_rebuilt_utc_ms FROM search_index_meta WHERE singleton = 1")
-            .fetch_one(pool)
-            .await?;
-    if built.is_none() {
+    if status(pool).await?.1.is_none() {
         rebuild(pool).await?;
     }
     Ok(())
@@ -193,17 +182,8 @@ pub async fn rebuild(pool: &SqlitePool) -> Result<(), DaemonError> {
     Ok(())
 }
 
-/// One hit of a store's index, before it is placed among the others.
-#[derive(Debug, Clone)]
-pub struct StoreHit {
-    pub kind: String,
-    pub title: String,
-    pub location: String,
-    pub target_json: String,
-    pub updated_at_utc_ms: i64,
-    pub snippet: String,
-    pub rank: f64,
-}
+/// One hit of a store's index: kind, title, location, target JSON, time, marked snippet, rank.
+pub type StoreHit = (String, String, String, String, i64, String, f64);
 
 /// The filters of one search over a store.
 pub struct StoreSearch<'a> {
@@ -216,7 +196,7 @@ pub struct StoreSearch<'a> {
 
 /// The best `limit` hits of a store, the best first (a title match weighs ten times a body one).
 pub async fn search(pool: &SqlitePool, q: &StoreSearch<'_>) -> Result<Vec<StoreHit>, DaemonError> {
-    let rows = sqlx::query(
+    Ok(sqlx::query_as(
         "SELECT d.kind, d.title, d.location, d.target_json, d.updated_at_utc_ms,
                 snippet(search_index, -1, char(2), char(3), '…', 16) AS snip,
                 bm25(search_index, 10.0, 1.0) AS rank
@@ -234,42 +214,18 @@ pub async fn search(pool: &SqlitePool, q: &StoreSearch<'_>) -> Result<Vec<StoreH
     .bind(q.to_utc_ms)
     .bind(i64::from(q.limit))
     .fetch_all(pool)
-    .await?;
-    rows.iter()
-        .map(|row| {
-            Ok(StoreHit {
-                kind: row.try_get("kind")?,
-                title: row.try_get("title")?,
-                location: row.try_get("location")?,
-                target_json: row.try_get("target_json")?,
-                updated_at_utc_ms: row.try_get("updated_at_utc_ms")?,
-                snippet: row.try_get("snip")?,
-                rank: row.try_get("rank")?,
-            })
-        })
-        .collect::<Result<_, sqlx::Error>>()
-        .map_err(DaemonError::from)
+    .await?)
 }
 
 /// How far the store's index lags its log: `(behind_count, last_rebuilt_utc_ms)`.
 pub async fn status(pool: &SqlitePool) -> Result<(u64, Option<i64>), DaemonError> {
-    let row = sqlx::query(
-        "SELECT (SELECT coalesce(max(seq), 0) FROM events) AS head, indexed_seq, last_rebuilt_utc_ms
+    let (head, seen, built): (i64, i64, Option<i64>) = sqlx::query_as(
+        "SELECT (SELECT coalesce(max(seq), 0) FROM events), indexed_seq, last_rebuilt_utc_ms
          FROM search_index_meta WHERE singleton = 1",
     )
-    .fetch_optional(pool)
+    .fetch_one(pool)
     .await?;
-    let Some(row) = row else {
-        let head: i64 = sqlx::query_scalar("SELECT coalesce(max(seq), 0) FROM events")
-            .fetch_one(pool)
-            .await?;
-        return Ok((u64::try_from(head).unwrap_or(0), None));
-    };
-    let (head, seen): (i64, i64) = (row.try_get("head")?, row.try_get("indexed_seq")?);
-    Ok((
-        u64::try_from(head.saturating_sub(seen)).unwrap_or(0),
-        row.try_get("last_rebuilt_utc_ms")?,
-    ))
+    Ok((u64::try_from(head.saturating_sub(seen)).unwrap_or(0), built))
 }
 
 /// The words of a query, lowercased, in order: anything but letters and digits splits them, so
