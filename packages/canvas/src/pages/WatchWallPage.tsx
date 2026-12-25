@@ -78,10 +78,15 @@ const NO_WORKING: readonly SubRunLive[] = [];
 
 const subAgentsLabel = (n: number): string => `${String(n)} ${n === 1 ? 'sub-agent' : 'sub-agents'}`;
 
-/** "4 agents at work, with 6 sub-agents"; without its second part when no sub-agent works. */
-function atWorkLabel(agents: number, subAgents: number): string {
+/**
+ * "4 agents at work, with 6 sub-agents"; without its second part when no sub-agent works. Only
+ * the `shown` tiles are followed: with agents listed below them, it says the count is theirs.
+ */
+function atWorkLabel(agents: number, subAgents: number, shown: number): string {
   const head = `${String(agents)} ${agents === 1 ? 'agent' : 'agents'} at work`;
-  return subAgents > 0 ? `${head}, with ${subAgentsLabel(subAgents)}` : head;
+  if (subAgents === 0) return head;
+  const where = shown < agents ? ` in the ${String(shown)} shown` : '';
+  return `${head}, with ${subAgentsLabel(subAgents)}${where}`;
 }
 
 /** A sub-agent's line: the last thing it did, else what it does now. */
@@ -248,7 +253,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
           <PageContainer>
             <PageHeader
               title="Watch"
-              meta={<span data-testid="wall-at-work" className="text-xs tabular-nums text-muted-foreground">{atWorkLabel(tiles.length + overflow.length, subAgents)}</span>}
+              meta={<span data-testid="wall-at-work" className="text-xs tabular-nums text-muted-foreground">{atWorkLabel(tiles.length + overflow.length, subAgents, tiles.length)}</span>}
               actions={toggle}
             />
           </PageContainer>

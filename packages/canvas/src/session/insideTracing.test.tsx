@@ -513,6 +513,14 @@ describe('sub-agents on the Watch wall (INSIDE-08C, 1440x900)', () => {
     expect(getWatchActive).toHaveBeenCalledTimes(1);
   });
 
+  it('says the header count covers the tiles shown when more agents are listed below, without following them', async () => {
+    await renderWall(13);
+    changed('inv_w1', 2, [sub('s1', 'Bash ls'), sub('s2', null)]);
+    expect(header()).toBe('13 agents at work, with 2 sub-agents in the 12 shown');
+    expect(screen.getByTestId('wall-row-inv_w13')).toBeTruthy();
+    expect([follows.size, follows.has('inv_w13')]).toEqual([12, false]);
+  });
+
   it('keeps the tile still as the lines come and go, in the design tokens only', async () => {
     await renderWall(1);
     send('inv_w1', { type: 'text_delta', text: 'step one\nstep two' });
