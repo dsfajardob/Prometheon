@@ -519,6 +519,8 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
+            archived_at_utc_ms: None,
         }),
     };
 
@@ -802,6 +804,8 @@ fn build_single_agent_test_flow(
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
+            archived_at_utc_ms: None,
         }),
     }
 }

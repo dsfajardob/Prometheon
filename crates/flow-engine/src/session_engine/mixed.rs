@@ -264,6 +264,7 @@ mod tests {
             session_id: None,
             folder_id: Some("app".to_owned()),
             cards: ids.map(Iterator::collect),
+            change_sets: None,
             identity_source: None,
             taken_back: taken_back.then(|| TakenBackMark {
                 revert_commit: "r1".to_owned(),
@@ -440,6 +441,7 @@ mod tests {
             verdict_approved: None,
             ended_by: None,
             round: Some(round),
+            base_sha: None,
             updated_at_utc_ms: 0,
         }
     }

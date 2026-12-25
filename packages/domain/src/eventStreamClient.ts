@@ -97,7 +97,7 @@ export function serializeWsClientCommand(command: WsClientCommand): string {
 }
 
 // A state, telemetry or limit word a newer daemon added is read as not known (`null`), like a missing field.
-const parseWorkerState = (value: unknown, field: string): LiveWorkerState | null => {
+export const parseWorkerState = (value: unknown, field: string): LiveWorkerState | null => {
   if (value === undefined || value === null) return null;
   const rec = expectRecord(value, field), kind = rec['kind'];
   switch (kind) {
@@ -110,7 +110,7 @@ const parseWorkerState = (value: unknown, field: string): LiveWorkerState | null
 
 // Every word of the union, so the compiler says when the contract gains one.
 const TELEMETRY_STATES: Readonly<Record<TelemetryReportingState, true>> = { reported: true, not_reported_until_end: true, unreported: true, incomplete: true };
-const LIMIT_KINDS: Readonly<Record<LiveLimitKind, true>> = { time: true, turns: true, questions: true, plan_window: true };
+export const LIMIT_KINDS: Readonly<Record<LiveLimitKind, true>> = { time: true, turns: true, questions: true, plan_window: true };
 /** The word of `words` that `value` is; `null`: a word this client does not know (a newer daemon's). */
 export const knownWord = <T extends string>(words: Readonly<Record<T, unknown>>, value: unknown): T | null =>
   Object.keys(words).find((word): word is T => word === value) ?? null;

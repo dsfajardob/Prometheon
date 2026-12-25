@@ -16,6 +16,7 @@ const FULL_ITEM: AttentionItem = {
   project_name: 'Calc', turn_id: 'trn_1', card_code: 'C-1', sentence: 'Card C-1 is ready for review', action_label: 'Review',
   waiting_since_utc_ms: 30, gate: GATE, trigger_id: 'trg_1', breakpoint_id: 'bkp_1', reason: 'The check failed',
   card_id: 'crd_1', agent_id: 'agt_1', harness_id: 'claude', flow_id: 'flw_1',
+  top_session_id: 'ses_top', session_path_titles: ['Top', 'Kid'],
 };
 const BARE_ITEM = {
   id: 'att_quota_prj_1_codex', kind: 'QuotaExhausted', session_id: '', session_title: '', project_name: 'Calc',
@@ -61,6 +62,7 @@ describe('attention parsers', () => {
   it('refuses what is not a snapshot (the old array, a row without its sentence)', () => {
     expect(() => parseAttentionSnapshot([FULL_ITEM])).toThrow();
     expect(() => parseAttentionSnapshot({ items: [{ ...BARE_ITEM, sentence: undefined }], notices: [], activity: [] })).toThrow();
+    expect(() => parseAttentionSnapshot({ items: [{ ...BARE_ITEM, session_path_titles: [1] }], notices: [], activity: [] })).toThrow();
   });
 
   it('tells the attention frame by its field before the seq test', () => {

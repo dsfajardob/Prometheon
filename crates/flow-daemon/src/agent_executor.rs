@@ -32,6 +32,7 @@ use flow_engine::{
     executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
     invocation_rules::may_consult,
     is_ask_user_enabled,
+    overrides::RunAgentChanges,
     prompt_composer::node_output_contract,
     question_instructions, resolve_agent,
     session_engine::slice_compiler::AnswerOnlyPeer,
@@ -142,22 +143,18 @@ fn parts(origin: PromptPartOrigin, content: &str) -> Vec<ComposedPromptPart> {
 fn plan_one_node(
     agent_id: &AgentId,
     prompt_template: &str,
-    node_override: Option<&AgentOverride>,
+    layers: &[(OverrideLayer, &AgentOverride)],
     agents: &BTreeMap<AgentId, AgentProfile>,
     registry: &dyn HarnessRegistry,
 ) -> Option<PlannedNode> {
     let profile = agents.get(agent_id)?;
     let mut snapshot = export_agent_config_file(profile, registry)?;
-    let layers: Vec<_> = node_override
-        .map(|ov| (OverrideLayer::FlowNode, ov))
-        .into_iter()
-        .collect();
-    let resolved = resolve_agent(profile, &layers);
+    let resolved = resolve_agent(profile, layers);
     let backend = registry.get(&resolved.harness_id);
     if let Some(backend) = &backend {
         snapshot.harness_class = backend.class_name().to_owned();
     }
-    let sub_agents = node_override.and_then(|ov| ov.sub_agents);
+    let sub_agents = layers.iter().rev().find_map(|(_, ov)| ov.sub_agents);
     let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
     snapshot.provider = resolved.harness_id;
     snapshot.model = resolved.model.unwrap_or_default();
@@ -184,15 +181,16 @@ fn plan_one_node(
     })
 }
 
-/// The planned agent of every bound agent node of `flow`, with its node overrides applied.
-/// Its system prompt parts are the agent's own until [`set_system_prompts`] puts in the ones
-/// composed for the run.
+/// The planned agent of every bound agent node of `flow`, with its node overrides and the run's
+/// `changes` over them applied. Its system prompt parts are the agent's own until
+/// [`set_system_prompts`] puts in the ones composed for the run.
 #[must_use]
 pub fn plan_nodes(
     flow: &FlowGraph,
     agents: &BTreeMap<AgentId, AgentProfile>,
     overrides: &BTreeMap<NodeId, AgentOverride>,
     registry: &dyn HarnessRegistry,
+    changes: RunAgentChanges<'_>,
 ) -> BTreeMap<NodeId, PlannedNode> {
     let mut planned = BTreeMap::new();
     for node in &flow.nodes {
@@ -214,13 +212,8 @@ pub fn plan_nodes(
             (Some(ov), None) | (None, Some(ov)) => Some(ov.clone()),
             (None, None) => None,
         };
-        if let Some(plan) = plan_one_node(
-            agent_id,
-            prompt_template,
-            merged_ov.as_ref(),
-            agents,
-            registry,
-        ) {
+        let layers = changes.layers(&node.id, Some(agent_id), merged_ov.as_ref());
+        if let Some(plan) = plan_one_node(agent_id, prompt_template, &layers, agents, registry) {
             planned.insert(node.id.clone(), plan);
         }
     }
@@ -234,13 +227,15 @@ pub fn plan_answer_only_peers(
     peers: &[AnswerOnlyPeer],
     agents: &BTreeMap<AgentId, AgentProfile>,
     registry: &dyn HarnessRegistry,
+    changes: RunAgentChanges<'_>,
 ) -> BTreeMap<NodeId, PlannedNode> {
     let mut planned = BTreeMap::new();
     for peer in peers {
         let Some(agent_id) = peer.agent_id.as_ref() else {
             continue;
         };
-        if let Some(plan) = plan_one_node(agent_id, "", peer.overrides.as_ref(), agents, registry) {
+        let layers = changes.layers(&peer.node_id, Some(agent_id), peer.overrides.as_ref());
+        if let Some(plan) = plan_one_node(agent_id, "", &layers, agents, registry) {
             planned.insert(peer.node_id.clone(), plan);
         }
     }
@@ -535,12 +530,17 @@ pub struct SessionRunContext {
     pub appetite: Option<ComposedPromptPart>,
     /// The nodes not told `appetite`: in a spec step, the writers another writer of it feeds.
     pub no_appetite: BTreeSet<NodeId>,
+    /// The values the session was given (`given.<name>`), told to its step ([`given_values_part`]).
+    pub given: Option<ComposedPromptPart>,
     /// The output kind each agent node asks for itself (`required_output`): its prompt names
     /// that kind as the expected output ([`node_output_contract`]).
     pub node_kinds: BTreeMap<NodeId, OutputKind>,
     /// The work of the unit this run does: its agent and code nodes run under their run keys
     /// ([`crate::replay_db::RunKeying`]). `None` (a step's checker) runs unkeyed.
     pub key_scope: Option<RunKeyScope>,
+    /// The whole session flow this step's run is a slice of: what its flow steps hand their
+    /// flows may name the nodes of its earlier steps. `None` checks the run as a flow of its own.
+    pub session_flow: Option<Arc<FlowGraph>>,
     /// What the round (or, at the session's end, the session) finished and delivered, told
     /// only to the agents of an after step; `None` for every other run.
     pub round_report: Option<ComposedPromptPart>,
@@ -562,6 +562,47 @@ pub fn node_kinds(flow: &FlowGraph) -> BTreeMap<NodeId, OutputKind> {
             Some((n.id.clone(), *kind))
         })
         .collect()
+}
+
+/// `text` between backtick fences longer than any run of backticks in it.
+pub(crate) fn fenced(text: &str) -> String {
+    let run = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(run.max(2).saturating_add(1));
+    format!("{fence}\n{text}\n{fence}")
+}
+
+/// The values a session was `given`, fenced and masked, for its `step` of a flow of `steps`:
+/// every step of a flow that works no cards, and the steps before the first per-card step of
+/// one that does. The step's input from `given` narrows them as it narrows any value.
+#[must_use]
+pub fn given_values_part(
+    steps: &[FlowTurnDef],
+    step: &FlowTurnDef,
+    given: Option<&BTreeMap<String, String>>,
+) -> Option<ComposedPromptPart> {
+    let per_card = |s: &&FlowTurnDef| s.step_mode == Some(StepMode::PerCardLoop);
+    let cards_from = steps.iter().filter(per_card).map(|s| s.order_index).min();
+    if cards_from.is_some_and(|at| step.order_index >= at) {
+        return None;
+    }
+    let narrowed = (step.inputs.iter().flatten()).find(|i| i.source() == "given");
+    let kept: BTreeMap<&String, &String> = (given.into_iter().flatten())
+        .filter(|(name, _)| match narrowed {
+            None | Some(StepInputDef::Whole { .. }) => true,
+            Some(StepInputDef::SelectedFields { fields, .. }) => fields.contains(name),
+            Some(StepInputDef::None { .. }) => false,
+        })
+        .collect();
+    let text = (!kept.is_empty()).then(|| serde_json::to_string_pretty(&kept).ok())??;
+    let content = format!(
+        "## Given values\n{}",
+        fenced(&flow_engine::mask_secrets(&text))
+    );
+    Some(ComposedPromptPart {
+        origin: PromptPartOrigin::RuntimeFooter,
+        source: Some("given".to_owned()),
+        content,
+    })
 }
 
 /// The session side of a step run's invocations: their ids.
@@ -703,6 +744,7 @@ pub fn apply_session_context_with_answers(
                 .clone()
                 .filter(|_| !ctx.no_appetite.contains(&node.id)),
         );
+        extra.extend(ctx.given.clone());
         extra.extend(ctx.round_report.clone());
         extra.extend(feedback.clone());
         extra.extend(repair.clone());

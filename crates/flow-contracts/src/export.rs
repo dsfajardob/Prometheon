@@ -51,27 +51,28 @@ use crate::{
     NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus, OpenGate,
     OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
     OutputKind, OverrideLayer, PauseReason, PinDashboardMetricRequest, PlanQuotaWindow,
-    PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, Project,
-    ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
-    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
-    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, PromptPartOrigin, PromptPartRecord, PromptSection,
-    ProtectedDocumentSnapshot, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
-    RecentlyDeletedItem, ReportFact, ReportKpiToolArgs, ReportMeter, ReportTone, ResolvedAgent,
-    ResolvedAgentSettings, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
-    ReviewCommentPatch, ReviewCommentSide, ReviewCommentState, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse, RunEvent,
-    RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary,
-    SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch, SessionCard,
-    SessionCommand, SessionDashboardPin, SessionDashboardResponse, SessionEvent,
+    PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, PreviewInstance,
+    PreviewLogResponse, PreviewMode, PreviewStatus, Project, ProjectAgentOverride,
+    ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
+    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
+    PromptPartRecord, PromptSection, ProtectedDocumentSnapshot, QuestionId, QuestionTarget,
+    QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact, ReportKpiToolArgs, ReportMeter,
+    ReportTone, ResolvedAgent, ResolvedAgentSettings, ReviewComment, ReviewCommentAnchorStatus,
+    ReviewCommentId, ReviewCommentPatch, ReviewCommentSide, ReviewCommentState,
+    ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse,
+    RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus,
+    RunSummary, SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch,
+    SessionCard, SessionCommand, SessionDashboardPin, SessionDashboardResponse, SessionEvent,
     SessionFolderBinding, SessionId, SessionPreflightReport, SessionStatus,
     SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
     SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
     SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
-    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
-    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
-    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
-    TalkLineStepOverride, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
+    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartPreviewRequest,
+    StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent,
+    StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
+    TalkLineStepOverride, TestCaseEntry, TestCaseState, TestIterationDelta, TestResultsResponse,
+    TestRunReport, TestRunnerFormat, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
     ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
@@ -167,6 +168,23 @@ pub fn collect_types() -> Types {
         .register::<GitInitPreview>()
         .register::<LinkedFolder>()
         .register::<Project>()
+        .register::<crate::ProjectTileId>()
+        .register::<crate::ProjectMeasure>()
+        .register::<crate::ProjectTileSource>()
+        .register::<crate::ProjectTileMode>()
+        .register::<crate::ProjectTileDef>()
+        .register::<crate::ProjectTileInput>()
+        .register::<crate::ProjectTilePatch>()
+        .register::<crate::SessionMeasureRecord>()
+        .register::<crate::DashboardBucket>()
+        .register::<crate::ProjectDashboardFilter>()
+        .register::<crate::DashboardSeriesPoint>()
+        .register::<crate::DashboardSeries>()
+        .register::<crate::ProjectTileView>()
+        .register::<crate::DashboardFilterOption>()
+        .register::<crate::ProjectDashboardResponse>()
+        .register::<crate::HomeStripDay>()
+        .register::<crate::HomeStripResponse>()
         .register::<ProjectSettings>()
         .register::<RagStrategyInfo>()
         .register::<ProjectSpecStatus>()
@@ -241,6 +259,12 @@ pub fn collect_types() -> Types {
         .register::<ReviewComment>()
         .register::<NewReviewComment>()
         .register::<ReviewCommentPatch>()
+        .register::<TestRunnerFormat>()
+        .register::<TestCaseState>()
+        .register::<TestCaseEntry>()
+        .register::<TestIterationDelta>()
+        .register::<TestRunReport>()
+        .register::<TestResultsResponse>()
         .register::<SessionStatus>()
         .register::<DeliveryPolicy>()
         .register::<CommitAuthorMode>()
@@ -258,6 +282,54 @@ pub fn collect_types() -> Types {
         .register::<crate::sessions_turns::CardFolderCommits>()
         .register::<TimelineSpanKind>()
         .register::<SessionTimelineSpan>()
+        .register::<crate::TurnProgressFigure>()
+        .register::<crate::TurnLineEntry>()
+        .register::<crate::TurnLineResponse>()
+        .register::<crate::TimelineLaneSpan>()
+        .register::<crate::TimelineLane>()
+        .register::<crate::TimelineArrow>()
+        .register::<crate::TimelineMarkKind>()
+        .register::<crate::TimelineMark>()
+        .register::<crate::SessionTimelineResponse>()
+        .register::<crate::SummaryCardLine>()
+        .register::<crate::SummaryOutputLine>()
+        .register::<crate::SummaryChanges>()
+        .register::<crate::SummaryDisagreement>()
+        .register::<crate::SummaryObjection>()
+        .register::<crate::SummarySendBack>()
+        .register::<crate::SummaryFallback>()
+        .register::<crate::SummaryAgentUsage>()
+        .register::<crate::SummaryDelivery>()
+        .register::<crate::SummaryImage>()
+        .register::<crate::SessionSummaryReport>()
+        .register::<crate::SummarySubAgentLine>()
+        .register::<crate::SummaryLeftRunningProcess>()
+        .register::<crate::SummaryRunInside>()
+        .register::<crate::SessionSummaryResponse>()
+        .register::<crate::AgentSettingsSnapshot>()
+        .register::<crate::SessionSettingsSnapshot>()
+        .register::<crate::SettingDifference>()
+        .register::<crate::CompareSessionSide>()
+        .register::<crate::CompareTurnSide>()
+        .register::<crate::ComparedTurn>()
+        .register::<crate::SessionCompareResponse>()
+        .register::<crate::ActivityMetric>()
+        .register::<crate::ActivityLevels>()
+        .register::<crate::ActivityDay>()
+        .register::<crate::ActivityCalendarResponse>()
+        .register::<crate::ActivityDaySession>()
+        .register::<crate::ActivityDayDetail>()
+        .register::<crate::ShareableReportPart>()
+        .register::<crate::ShareableReportSection>()
+        .register::<crate::ShareableReportPreview>()
+        .register::<crate::ShareableReportRequest>()
+        .register::<crate::CardTimelineEntryKind>()
+        .register::<crate::CardTimelineEntry>()
+        .register::<crate::CardTimelineIteration>()
+        .register::<crate::CardTimelineResponse>()
+        .register::<crate::ReplayFrameKind>()
+        .register::<crate::ReplayFrame>()
+        .register::<crate::SessionReplayResponse>()
         .register::<SessionAssetRecord>()
         .register::<SessionFolderBinding>()
         .register::<CopySessionDocsRequest>()
@@ -488,6 +560,11 @@ pub fn collect_types() -> Types {
         .register::<crate::session_runtime::ConversationRecord>()
         .register::<crate::session_runtime::AgentMessageRecord>()
         .register::<crate::session_runtime::ConversationsResponse>()
+        .register::<PreviewMode>()
+        .register::<PreviewStatus>()
+        .register::<PreviewInstance>()
+        .register::<StartPreviewRequest>()
+        .register::<PreviewLogResponse>()
         .register::<InspectableBlobRef>()
         .register::<InspectedToolCall>()
         .register::<AgentDefinitionSnapshot>()
@@ -873,6 +950,8 @@ pub fn collect_types() -> Types {
         .register::<crate::inside::ProcessCommandLineResponse>()
         // LIVE-07: the invocations that run now
         .register::<crate::live::LiveRunningInvocation>()
+        .register::<crate::live::WatchActiveInvocation>()
+        .register::<crate::live::WatchActiveResponse>()
         // KEYS-01: the key of a piece of work in a session run.
         .register::<crate::RunKey>()
         // CONTEXT-01: the names of a flow's values and what one round holds under them.
@@ -900,6 +979,45 @@ pub fn collect_types() -> Types {
         .register::<crate::RoundReport>()
         .register::<crate::RoundCardReport>()
         .register::<crate::RoundDeliveryReport>()
+        // NESTED-01: a step node that runs another flow.
+        .register::<crate::SubFlowYolo>()
+        .register::<crate::SubFlowGivenValue>()
+        .register::<crate::SubFlowGiven>()
+        .register::<crate::SubFlowFolderAccess>()
+        .register::<crate::FlowSubFlowBindingDef>()
+        // NESTED-01B: a child session's link, its tree's frozen flows and the tree route.
+        .register::<crate::ChildSessionLink>()
+        .register::<crate::FrozenTreeFlow>()
+        .register::<crate::SessionTreeRow>()
+        .register::<crate::SessionTreeResponse>()
+        // HANDOVER-01: what a flow takes and returns, and what a child session hands over.
+        .register::<crate::FlowInterfaceDef>()
+        .register::<crate::FlowReturnDef>()
+        .register::<crate::ChildHandoverStatus>()
+        .register::<crate::HandoverBranchDelivery>()
+        .register::<crate::HandoverAssetItem>()
+        .register::<crate::HandoverRecord>()
+        .register::<crate::FlowUsageRef>()
+        .register::<crate::FlowInterfaceBreakage>()
+        // TREE-01: use counts, archive, tree bundles, the overview's flow steps and a pipeline.
+        .register::<crate::FlowConsumerRef>()
+        .register::<crate::FlowUseCountsEntry>()
+        .register::<crate::ArchiveFlowRequest>()
+        .register::<crate::ArchiveFlowResponse>()
+        .register::<crate::FlowTreeBundle>()
+        .register::<crate::BundledFlowRemap>()
+        .register::<crate::BundledFlowImportEntry>()
+        .register::<crate::BundledFlowImportResponse>()
+        .register::<crate::FlowOverviewSubFlowSummary>()
+        .register::<crate::SessionPipelineNodeSummary>()
+        .register::<crate::SessionPipelineResponse>()
+        // CHANGES-01: what a step without a card put on the session branch.
+        .register::<crate::ChangeSetId>()
+        .register::<crate::ChangeSetDiffState>()
+        .register::<crate::ChangeSetCommit>()
+        .register::<crate::ChangeSetRecord>()
+        .register::<crate::ChangeSetEntry>()
+        .register::<crate::ChangeSetsResponse>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

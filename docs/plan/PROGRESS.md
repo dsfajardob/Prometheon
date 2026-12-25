@@ -34,7 +34,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 844 | 575 | 68% | `ORCHESTRATOR` full-gated on `epic/EPC-011`; `QUESTIONS` 12/13 (`d3daf752`); `INSIDE` 17/25 (`1edbbada`) | — |
+| **Whole plan** | 844 | 672 | 80% | Line A on 006 (CHANGES, NESTED, HANDOVER) and 015 (ASSETPATH, ASSET) | — |
 | **Line A** | 394 | 224 | 57% | `QUESTIONS-04B` merged (`d3daf752`); `QUESTIONS-05` (`1ee275db`) fast-gated `exit 0` — paused at 98% weekly quota | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
@@ -44,15 +44,15 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
 | 014 Prompt Lab | 19 | 19 | 100% | Done: COACH on `dev` (`4e3b4228`, schema 42, 2026-12-24) after the epic gate |
-| 018 Local trust | 39 | 31 | 79% | `ENVIRONMENT` 10/10 on `dev` (`e7397636`, schema 38); `MASKING-01..06` merged (`37b5ec08`), only `MASKING-07` remains |
+| 018 Local trust | 39 | 32 | 82% | `ENVIRONMENT` 10/10 and `MASKING` 7/7 on `dev` (`1392eb4c`, schema 46) |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 72 | 43 | 60% | `PINS`, `EVENTS`, `INSPECT`, `LIVE`, `INSIDE` (21/25; 06E, 08, 08B, 08C wait for Line B) on `dev` (`e95da540`, schema 43, H6) |
 | 011 Human coordination | 44 | 39 | 89% | Line A part on `dev` (`51a698eb`, H4, schema 41) after the epic gate; SEARCH is Line B (B6) |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
-| 006 Custom and composite | 101 | 21 | 21% | `KEYS` 6/6, `CUSTOM` 7/7, and `CONTEXT` 8/8 (`21/21`) browser-checked, full-gated & merged into `epic/EPC-006` (`9a4b943b`); `ROUND` (H8) & `CHANGES` next |
+| 006 Custom and composite | 101 | 71 | 70% | `KEYS`, `CUSTOM`, `CONTEXT`, `ROUND` 35/35 on `dev`; `MIXED` 12/12, `CHANGES` 15/17, `NESTED` 8/15, `HANDOVER` 1/10 on their features; `TREE` 0/12 |
 | 016 Workspace navigation | 22 | 0 | 0% | — |
-| 015 Asset production | 81 | 2 | 2% | `ASSET-01` (`5ad6f192`) & `ASSETPATH-03F` (`3a5809d3`) merged; `ART`, `MEDIA`, `STUDIO` rows synced |
+| 015 Asset production | 81 | 39 | 48% | `ASSET` 21/23, `ASSETPATH` 18/22 (last 4 building); `ART`, `MEDIA`, `STUDIO` to start |
 | 019, 020, 021, 022 | 19 | 0 | 0% | — |
 
 ## 3. Line A features
@@ -79,9 +79,9 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A4 | 011 | ATTENTION (H4; 8 rows) | 8 | 8 | 100% | DONE: merged into `epic/EPC-011-human-coordination` after whole-feature reviews `SHIP`, 6-PNG browser check (0 console errors), and full `--rust` gate PASS | `feature/EPC-011-ATTENTION` | 2026-12-22 |
 | A5 | 012 | INSIDE (H6; 25 rows) | 25 | 17 | 68% | `LIVE` merged; 17 rows merged (`1edbbada`, `06C` & `06D` done); `04B, 06F, 06G, 07D` remain for H6 cut | `feature/EPC-012-INSIDE` | 2026-12-22 |
 | A6 | 018 | ENVIRONMENT (01-07, 03B, 04B, 06B) | 10 | 10 | 100% | on `dev` (`e7397636`, schema 38; whole-feature security & `DESIGN.md` review `SHIP` + full `--rust` gate PASS) | — | 2026-12-22 |
-| A6 | 018 | MASKING (new, 7 rows) | 7 | 6 | 86% | `01..06` merged (`37b5ec08`); only `MASKING-07` remains | `feature/EPC-018-MASKING` | 2026-12-22 |
+| A6 | 018 | MASKING (new, 7 rows) | 7 | 7 | 100% | on `dev` (`1392eb4c`, schema 46; epic gate passed) | — | 2026-12-24 |
 | A7 | 014 | COACH (01-07, 02B, 03B) | 9 | 9 | 100% | On `dev` (`4e3b4228`; the merge message says H5 by mistake: it is the COACH part of EPC-014, no handoff) | `dev` | 2026-12-24 |
-| A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 101 | 21 | 21% | `KEYS` 6/6, `CUSTOM` 7/7 & `CONTEXT` 8/8 (`21/21`) full-gated & merged into `epic/EPC-006` (`9a4b943b`); `ROUND` (H8) & `CHANGES` next | `epic/EPC-006-custom-and-composite-work` | 2026-12-22 |
+| A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 101 | 42 | 42% | H8 delivered (`181a8533`): KEYS, CUSTOM, CONTEXT, ROUND on `dev`; CHANGES 6/17; MIXED-01 building | `epic/EPC-006-custom-and-composite-work` | 2026-12-22 |
 | A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 81 | 2 | 2% | `ASSET-01` (`5ad6f192`) & `ASSETPATH-03F` (`3a5809d3`) merged; `ASSETPATH-01`, `ASSET-02..08`, `ART-01` unblocked | `feature/EPC-015-ASSET` | 2026-12-22 |
 
 When a feature starts, A8 and A9 get split into one line per feature.
@@ -118,7 +118,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | H5 | B → A | 012 EXPORT, SUMMARY | waiting | |
 | H6 | A → B | 012 INSIDE | delivered (`e95da540`, schema 43) | 2026-12-24 |
 | H7 | B → A | 012 PINS, 013 USAGE, PRICING | waiting | |
-| H8 | A → B | 006 ROUND | waiting | |
+| H8 | A → B | 006 ROUND | **delivered** 2026-12-24 (`181a8533`, schema 45) | B10 RETENTION unblocked |
 | H9 | A → B | all of 006 | waiting | |
 
 ## 6. Tasks in flight (both lines; remove a row once it is `on dev`)

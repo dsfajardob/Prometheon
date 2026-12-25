@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5,11 +6,15 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
+  flowUses,
+  subflowGivenWarnings,
+  validateSubflowTree,
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
   DashboardPinSource,
   DataFieldDef,
+  FlowConfigFile,
   FlowDefaultPinDef,
   FlowEdge,
   FlowGraph,
@@ -25,6 +30,8 @@ import type {
   ValidationError,
 } from '@prometheon/contracts';
 import { createFlowApiClient, parseFlowTurnDef } from './apiClient';
+import { turnRoundFlowEngine } from './flowEngineClass';
+import { parseFlowConfigFile } from './harnessApiClient';
 import { useFlowGraphStore } from './flowGraphStore';
 import { findBuiltInFlowGraphTemplate } from './flowTemplatesLibrary';
 import {
@@ -775,8 +782,8 @@ describe('validateFlowDiagnostics names of values (twin of flow_context::context
       makeAgentProfile('agt_qa', 'QA', 'ClaudeCode', { kind: 'verdict' }),
       makeAgentProfile('agt_bad', 'Bad', 'ClaudeCode', { kind: 'data', fields: [] }),
     ];
-    const code = (id: string, kind: OutputKind, data_fields: DataFieldDef[]): FlowNode => ({
-      ...makeNode(id, id, { Code: { language: 'Python', script: 'print(1)', output_kind: kind, data_fields } }), ui_meta: { turn_id: 'one' },
+    const code = (id: string, kind: OutputKind, data_fields?: DataFieldDef[]): FlowNode => ({
+      ...makeNode(id, id, { Code: { language: 'Python', script: 'print(1)', output_kind: kind, ...(data_fields !== undefined ? { data_fields } : {}) } }), ui_meta: { turn_id: 'one' },
     });
     const pin = (name: string, source: DashboardPinSource): FlowDefaultPinDef => ({ name, source });
     const res = validateFlowDiagnostics({
@@ -785,7 +792,7 @@ describe('validateFlowDiagnostics names of values (twin of flow_context::context
         makeNode('start', 'Start', { Start: {} }),
         makeAgentNode('pricer', 'agt_pricer', 'one'), makeAgentNode('scout', 'agt_scout', 'one'), makeAgentNode('qa', 'agt_qa', 'one'),
         makeAgentNode('input', 'agt_bad', 'one'), makeAgentNode('reader', 'agt_pricer', 'two'), makeAgentNode('off', 'agt_bad', 'two'),
-        code('calc', 'Text', fields), code('sum', 'Data', [{ name: 'Total', field_type: 'number' }]),
+        code('calc', 'Text', fields), code('sum', 'Data', [{ name: 'Total', field_type: 'number' }]), code('built', 'Code'), code('built2', 'Code'),
       ],
       edges: [],
       ui_meta: {
@@ -795,6 +802,7 @@ describe('validateFlowDiagnostics names of values (twin of flow_context::context
           inputs: [
             { mode: 'selected_fields', source: 'pricer', fields: ['total_eur', 'vat'] }, { mode: 'selected_fields', source: 'scout', fields: ['x'] },
             { mode: 'selected_fields', source: 'qa', fields: ['verdict'] }, { mode: 'selected_fields', source: 'input', fields: ['x'] },
+            { mode: 'selected_fields', source: 'built', fields: ['files', 'commit'] }, { mode: 'selected_fields', source: 'built2', fields: ['files', 'diff'] },
           ],
         })],
         default_pins: [
@@ -813,6 +821,7 @@ describe('validateFlowDiagnostics names of values (twin of flow_context::context
       warnings: [
         ['step_input_field_unchecked', 'two', '', "Step 'Two' takes some fields of 'scout', which declares no fields: their names are not checked"],
         ['step_input_not_data', 'two', '', "Step 'Two' takes some fields of 'qa', which returns a verdict: nothing will be handed"],
+        ['step_input_not_data', 'two', '', "Step 'Two' takes some fields of 'built2', which returns code: only its summary, files, lines and commit are handed"],
         ['pin_field_unknown', '', 'pricer', "The pin 'vat' reads the field 'vat', which no node it reads from declares"],
         ['pin_field_unknown', 'two', '', "The pin 'tax' reads the field 'tax', which no node it reads from declares"],
         ['agent_fields_invalid', '', 'input', "Agent 'Bad': Data output contract must declare at least one field."],
@@ -872,5 +881,92 @@ describe('validateFlowDiagnostics before and after marks (twin of mixed_flow::mi
     const bySeverity = (severity: string): unknown[] => problems.filter((p) => typeof p === 'object' && p !== null && 'severity' in p && p.severity === severity);
     expect(pick(res.errors)).toEqual(bySeverity('error'));
     expect(pick(res.warnings)).toEqual(bySeverity('warning'));
+  });
+});
+
+describe('flow steps (twin of subflow_validation, the shared cases)', () => {
+  // `tests/fixtures/subflow-validation-cases.json` is the file the engine's test reads too; its `about` says how a case is read.
+  const object = (value: unknown): Record<string, unknown> => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(`not an object: ${JSON.stringify(value)}`);
+    return Object.fromEntries(Object.entries(value));
+  };
+  const list = (value: unknown): readonly unknown[] => {
+    if (!Array.isArray(value)) throw new Error(`not a list: ${JSON.stringify(value)}`);
+    return value;
+  };
+  const text = (value: unknown): string => {
+    if (typeof value !== 'string') throw new Error(`not text: ${JSON.stringify(value)}`);
+    return value;
+  };
+  const fixture = object(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'tests', 'fixtures', 'subflow-validation-cases.json'), 'utf8')));
+  const defaults = object(fixture['defaults']);
+  const graphCodes = new Set(list(fixture['graph_codes']));
+  const expand = (key: string, own: unknown): FlowConfigFile => {
+    const id = key.split('@')[0] ?? key;
+    const flow: Record<string, unknown> = { ...object(defaults['flow']), flow_id: id, name: id, ...object(own) };
+    for (const [field, base, idField, nameField] of [['turns', 'step', 'id', 'title'], ['agents', 'node', 'node_id', 'label'], ['subflow_nodes', 'node', 'node_id', 'label']] as const) {
+      const items = flow[field];
+      if (items !== undefined) flow[field] = list(items).map(object).map((item) => ({ ...object(defaults[base]), [nameField]: item[idField], ...item }));
+    }
+    return parseFlowConfigFile(flow, key);
+  };
+  // The editor says more than the engine about a talk line's bad end: that sentence is not compared.
+  const row = (code: string, node: string, message: string): string => [code, node, code === 'invalid_talk_line_endpoint' ? '' : message].join(' | ');
+  const rows = (found: readonly ValidationDiagnostic[]): string[] => found.map((d) => row(d.code, d.node_id ?? '', d.message)).sort();
+  const wanted = (value: unknown): string[] => list(value ?? []).map(object).map((d) => row(text(d['code']), text(d['node_id']), text(d['message']))).sort();
+
+  it('finds what the engine finds in every case, with the same codes, nodes and sentences', () => {
+    const cases = list(fixture['cases']).map(object);
+    expect(cases.length).toBeGreaterThanOrEqual(10);
+    for (const one of cases) {
+      const about = text(one['about']);
+      const flows = new Map(Object.entries(object(one['flows'])).map(([key, own]) => [key, expand(key, own)]));
+      const root = flows.get(text(one['root']));
+      if (root === undefined) throw new Error(`no root flow: ${about}`);
+      const load = (id: string, pinned: number | null): FlowConfigFile | undefined => (pinned !== null ? flows.get(`${id}@${String(pinned)}`) : undefined) ?? flows.get(id);
+      const tree = validateSubflowTree(root, load);
+      if (one['warnings'] !== undefined) expect(rows(subflowGivenWarnings(root, load)), `warnings: ${about}`).toEqual(wanted(one['warnings']));
+      expect(rows(tree), `tree: ${about}`).toEqual(wanted(one['tree']));
+      const graph = validateFlowDiagnostics(turnRoundFlowEngine.compileConfigToGraph(root));
+      expect(rows([...graph.errors, ...graph.warnings].filter((d) => graphCodes.has(d.code))), `graph: ${about}`).toEqual(wanted(one['graph']));
+      if (one['uses'] !== undefined) expect(flowUses(root).map((u) => [u.node_id, u.flow_id, u.pinned_version]), `uses: ${about}`).toEqual(one['uses']);
+    }
+  });
+
+  it('reports what the flow takes and returns and the names its flow steps read, as the engine does', () => {
+    const given = (name: string, source: string): unknown => ({ name, value: { from: 'context', source } });
+    const flow = expand('flw_a', {
+      turns: [{ id: 't1' }],
+      interface: {
+        takes: [{ name: 'way', field_type: 'text' }],
+        returns: [{ name: 'art', source: 'ghost.text', field_type: 'text' }, { name: 'pic', source: 's1.picture', field_type: 'text' }],
+      },
+      subflow_nodes: [{
+        node_id: 's1', label: 'Art', flow_id: 'flw_b', turn_id: 't1',
+        input_template: 'Draw {input} {given.way} {s1.status} {given.size} {ghost.text} {not a name} {writer}',
+        given_bindings: [given('w', 'given.way'), given('s', 'given.size')],
+      }],
+    });
+    const codes = new Set(['subflow_input_ref_invalid', 'subflow_given_invalid', 'flow_return_source_invalid']);
+    const graph = validateFlowDiagnostics(turnRoundFlowEngine.compileConfigToGraph(flow));
+    const ghost = "No agent or code node 'ghost' is in this flow, or it is switched off";
+    expect(rows(graph.errors.filter((d) => codes.has(d.code)))).toEqual([
+      row('subflow_input_ref_invalid', 's1', "'Art' hands its flow '{given.size}': This flow does not take a value 'size'."),
+      row('subflow_input_ref_invalid', 's1', `'Art' hands its flow '{ghost.text}': ${ghost}.`),
+      row('subflow_input_ref_invalid', 's1', "'Art' hands its flow '{writer}': 'writer' needs a part after a dot: a field, text, verdict or findings."),
+      row('subflow_given_invalid', 's1', "'Art' hands 's': This flow does not take a value 'size'."),
+      row('flow_return_source_invalid', '', `This flow returns 'art': ${ghost}.`),
+    ].sort());
+  });
+
+  it('takes a flow step that returns cards as the source of a fan-out, as the engine does', () => {
+    const fannedFrom = (output_kind: OutputKind): string[] => {
+      const kind: NodeKind = { SubFlow: { flow_id: 'flw_plan', output_kind } };
+      const plan: FlowNode = { ...makeNode('plan', 'Plan', kind), ui_meta: { turn_id: 't1' } };
+      const edge: FlowEdge = { id: 'e1', source_node: 'plan', source_port: 'out', target_node: 'worker', target_port: 'in', kind: 'Forward', fan_out: true };
+      const graph: FlowGraph = { id: 'f', name: 'F', description: '', nodes: [plan, makeAgentNode('worker', 'writer', 't1')], edges: [edge], ui_meta: { is_template: false, turns: [makeTurn('t1', 1)] } };
+      return validateFlowDiagnostics(graph).errors.filter((d) => d.code === 'invalid_fan_out_source').map((d) => d.node_id ?? '');
+    };
+    expect([fannedFrom('Cards'), fannedFrom('Text')]).toEqual([[], ['plan']]);
   });
 });

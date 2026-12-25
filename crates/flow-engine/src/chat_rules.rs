@@ -147,16 +147,15 @@ pub fn has_control_characters(text: &str) -> bool {
         .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
-const CHAT_SECRET_MARK: &str = "[withheld: it looked like a secret]";
 const CHAT_CUT_MARK: &str = "\n\n[Cut here: the rest was too long for the chat.]";
 const CHAT_EMPTY_TEXT: &str = "The agent answered with nothing.";
 const CHAT_WITHHELD_TEXT: &str = "The answer was withheld: it looked like it held a secret.";
 
-/// An agent's text made fit for the chat: each word in a key's shape (the shapes the event log
-/// reads, `definitions/secret-patterns.json`) masked, control, bidi and zero-width characters
-/// but line breaks and tabs dropped, cut to [`CHAT_MESSAGE_MAX_CHARS`] with a visible mark,
-/// never empty. The whole text is withheld when a line opens a secret block (a private key's
-/// lines match no shape) or the shapes cannot be read.
+/// An agent's text made fit for the chat: each key-shaped value masked in place as a run's
+/// texts are ([`crate::mask_secrets`], the mark `[secret removed]`), control, bidi and
+/// zero-width characters but line breaks and tabs dropped, cut to [`CHAT_MESSAGE_MAX_CHARS`]
+/// with a visible mark, never empty. The whole text is withheld when a line opens a secret block
+/// (a private key), when the shapes cannot be read, or when the scan still finds a key.
 #[must_use]
 pub fn scrub_agent_chat_text(text: &str) -> String {
     let hidden = |c: char| {
@@ -170,7 +169,7 @@ pub fn scrub_agent_chat_text(text: &str) -> String {
     if crate::has_secret_line_marker(&kept) {
         return CHAT_WITHHELD_TEXT.to_owned();
     }
-    let masked = kept.lines().map(mask_line).collect::<Vec<_>>().join("\n");
+    let masked = crate::mask_secrets(&kept);
     if !crate::collect_secret_pattern_hits(&masked).is_empty() {
         return CHAT_WITHHELD_TEXT.to_owned();
     }
@@ -185,22 +184,6 @@ pub fn scrub_agent_chat_text(text: &str) -> String {
         .chars()
         .take(max.saturating_sub(CHAT_CUT_MARK.chars().count()));
     kept.chain(CHAT_CUT_MARK.chars()).collect()
-}
-
-/// One line with its secret-shaped words masked; the whole line when a secret spans words.
-fn mask_line(line: &str) -> String {
-    let secret = |text: &str| !crate::collect_secret_pattern_hits(text).is_empty();
-    if !secret(line) {
-        return line.to_owned();
-    }
-    let words = line
-        .split(' ')
-        .map(|w| if secret(w) { CHAT_SECRET_MARK } else { w });
-    let words = words.collect::<Vec<_>>().join(" ");
-    if secret(&words) {
-        return CHAT_SECRET_MARK.to_owned();
-    }
-    words
 }
 
 /// Checks the title asked for a new thread, trimmed as it is stored: at most
@@ -385,13 +368,11 @@ mod tests {
     /// chat's limit with a visible cut, and never empty.
     #[test]
     fn agent_text_is_scrubbed_before_the_chat_stores_it() {
+        const MARK: &str = crate::SECRET_REMOVED_MARK;
         let key = "ghp_0123456789abcdefghijABCDEFGHIJ";
         let text = format!("Done.\u{1b}[31m Use {key} now\u{7}\n\tnext line\r\n");
         let scrubbed = scrub_agent_chat_text(&text);
-        assert_eq!(
-            scrubbed,
-            format!("Done.[31m Use {CHAT_SECRET_MARK} now\n\tnext line")
-        );
+        assert_eq!(scrubbed, format!("Done.[31m Use {MARK} now\n\tnext line"));
         assert!(crate::collect_secret_pattern_hits(&scrubbed).is_empty());
         assert_eq!(scrub_agent_chat_text(" \u{0}\n "), CHAT_EMPTY_TEXT);
         let max = CHAT_MESSAGE_MAX_CHARS as usize;
@@ -410,9 +391,15 @@ mod tests {
         }
         // Bidi and zero-width characters go, so none can hide a key or reorder the text.
         let hidden = format!("a\u{202e}b\u{200b}c ghp_\u{feff}{}", &key[4..]);
+        assert_eq!(scrub_agent_chat_text(&hidden), format!("abc {MARK}"));
+        // A key that spans words is masked in place, the rest of its line kept; a sentence
+        // with `Bearer` and a plain word is no key at all.
+        let note = "Note: drafted card C-1: Add Bearer authentication to the API";
+        assert_eq!(scrub_agent_chat_text(note), note);
+        let token = format!("{}{}", "abcdefghijklmnop", 7 * 11);
         assert_eq!(
-            scrub_agent_chat_text(&hidden),
-            format!("abc {CHAT_SECRET_MARK}")
+            scrub_agent_chat_text(&format!("{note}; send Bearer {token} to it")),
+            format!("{note}; send Bearer {MARK} to it")
         );
     }
 

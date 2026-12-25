@@ -5,9 +5,9 @@ use specta::Type;
 
 use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, DashboardValueKind, FlowConfigFile, FlowId,
-    FlowInputBindingDef, FlowRepeat, FolderPreflightStatus, GateKind, NodeId, OutputFinding,
-    OutputKind, OutputValidationRecord, PauseReason, PluginId, ProjectId, RunId,
-    SessionRepeatState, SessionStop, SpecDocument, SpecId, StepId, TokenUsage,
+    FlowInputBindingDef, FlowRepeat, FolderPreflightStatus, GateKind, NodeId, NodeRunStatus,
+    OutputFinding, OutputKind, OutputValidationRecord, PauseReason, PluginId, ProjectId,
+    RoundSummary, RunId, SessionRepeatState, SessionStop, SpecDocument, SpecId, StepId, TokenUsage,
     generate_prefixed_ulid,
     session_runtime::{AfterRestartPolicy, BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
     triggers::TriggerAttribution,
@@ -545,6 +545,10 @@ pub struct SessionCheckpoint {
     /// The session round the attempt ran in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<u32>,
+    /// While its run goes on a branch: the commit id that branch stood at when the run started,
+    /// so a rebuilt driver can still put the run's work on it. Nothing else of the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
 }
@@ -580,6 +584,595 @@ pub struct SessionTimelineSpan {
     /// Set when a person changed the run of this span at a breakpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_audit: Option<RunOverrideAudit>,
+}
+
+// ─── 4b. TIMELINE PROJECTIONS (FTR-TIMELINE) ────────────────────────────────
+//
+// Computed from stored events and invocations on every read; nothing here is stored.
+
+/// A turn's progress: `done` of `total` (`flow_engine::progress_of`, the one definition).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnProgressFigure {
+    pub done: u32,
+    pub total: u32,
+}
+
+/// One circle of the turn line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnLineEntry {
+    pub turn_id: TurnId,
+    pub order_index: u32,
+    pub round: u32,
+    pub title: String,
+    pub status: TurnStatus,
+    pub human_gate: bool,
+    /// The session waits at this turn's gate now (the diamond shows amber).
+    pub gate_waiting: bool,
+    pub progress: TurnProgressFigure,
+    /// Short facts made by the server ("3 cards", "1 failed"). Duration and tokens are the
+    /// numbers below, formatted by the web app.
+    pub facts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub started_at_utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub ended_at_utc_ms: Option<i64>,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+}
+
+/// The answer to `GET /api/sessions/{id}/turn-line`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnLineResponse {
+    pub turns: Vec<TurnLineEntry>,
+    /// The turn that is live now; "Back to live" returns to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_turn_id: Option<TurnId>,
+    /// The last event the line was computed from.
+    #[specta(type = specta_typescript::Number)]
+    pub last_seq: u64,
+    /// Node id to agent name.
+    pub agent_names: BTreeMap<NodeId, String>,
+}
+
+/// One bar on a lane of the session timeline.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TimelineLaneSpan {
+    pub kind: TimelineSpanKind,
+    pub label: String,
+    #[specta(type = specta_typescript::Number)]
+    pub start_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub end_utc_ms: i64,
+    /// Still going when the timeline was read: `end_utc_ms` is the time of the read.
+    pub open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_code: Option<String>,
+    /// The run a click opens (`GET /api/invocations/{id}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_id: Option<String>,
+}
+
+/// One agent's lane, or the person's lane for gates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TimelineLane {
+    pub name: String,
+    pub spans: Vec<TimelineLaneSpan>,
+}
+
+/// A question one agent asked another: an arrow between two lanes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TimelineArrow {
+    pub thread_id: String,
+    pub from_lane: String,
+    pub to_lane: String,
+    #[specta(type = specta_typescript::Number)]
+    pub asked_at_utc_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub answered_at_utc_ms: Option<i64>,
+    pub preview: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum TimelineMarkKind {
+    Delivery,
+    Limit,
+    Round,
+}
+
+/// A moment on the timeline: a delivery, a limit, the start of a round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TimelineMark {
+    pub kind: TimelineMarkKind,
+    #[specta(type = specta_typescript::Number)]
+    pub at_utc_ms: i64,
+    pub label: String,
+    /// Whether the moment succeeded, where that applies (a delivery).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub succeeded: Option<bool>,
+}
+
+/// The answer to `GET /api/sessions/{id}/timeline`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionTimelineResponse {
+    pub lanes: Vec<TimelineLane>,
+    pub arrows: Vec<TimelineArrow>,
+    pub marks: Vec<TimelineMark>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum CardTimelineEntryKind {
+    Moved,
+    Invocation,
+    Consult,
+    Brief,
+    OutputCheck,
+    Artifact,
+    HumanAction,
+    Integration,
+    Error,
+}
+
+/// One thing that happened to a card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardTimelineEntry {
+    #[specta(type = specta_typescript::Number)]
+    pub seq: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub at_utc_ms: i64,
+    pub kind: CardTimelineEntryKind,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<String>,
+    /// The column a move went to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<BoardColumn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub succeeded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub tokens: Option<u64>,
+}
+
+/// The entries of one iteration of a card, oldest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardTimelineIteration {
+    pub iteration: u32,
+    pub entries: Vec<CardTimelineEntry>,
+}
+
+/// The answer to `GET /api/cards/{id}/timeline`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardTimelineResponse {
+    pub card_id: CardId,
+    pub iterations: Vec<CardTimelineIteration>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum ReplayFrameKind {
+    NodeState,
+    CardMoved,
+    ValueEmitted,
+    TurnStarted,
+    TurnFinished,
+    /// The one line left of a round whose details were removed.
+    RoundLine,
+}
+
+/// One step of a replay, in the order it happened.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReplayFrame {
+    #[specta(type = specta_typescript::Number)]
+    pub seq: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub at_utc_ms: i64,
+    pub kind: ReplayFrameKind,
+    pub round: u32,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_status: Option<NodeRunStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<BoardColumn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_summary: Option<RoundSummary>,
+}
+
+/// The answer to `GET /api/sessions/{id}/replay`: it reads stored events and starts nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionReplayResponse {
+    pub frames: Vec<ReplayFrame>,
+}
+
+// ============================================================================
+// 4c. SESSION SUMMARY (FTR-SUMMARY)
+// ============================================================================
+
+/// A card as the summary names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryCardLine {
+    pub card_id: CardId,
+    pub code: String,
+    pub title: String,
+    pub column: BoardColumn,
+}
+
+/// One output a turn handed on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryOutputLine {
+    pub turn_title: String,
+    pub label: String,
+    pub kind: OutputKind,
+    pub summary: String,
+}
+
+/// The files the session's work changed, from the git diff stats.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryChanges {
+    pub files: Vec<crate::delivery::DiffFileStat>,
+    #[specta(type = specta_typescript::Number)]
+    pub insertions: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub deletions: u64,
+}
+
+/// A card whose review advisers did not agree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryDisagreement {
+    pub card_code: String,
+    pub approved_by: Vec<String>,
+    /// Each adviser that did not approve, with its finding when it gave one.
+    pub objections: Vec<SummaryObjection>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryObjection {
+    pub agent_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<String>,
+}
+
+/// A card sent back at its gate, with the reason given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummarySendBack {
+    pub card_code: String,
+    pub round: u32,
+    pub note: String,
+}
+
+/// A run that moved to another harness or model after its own failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryFallback {
+    pub agent_name: String,
+    pub meant_harness_id: crate::HarnessId,
+    pub meant_model: String,
+    pub harness_id: crate::HarnessId,
+    pub model: String,
+    pub reason: crate::harness::AdapterErrorClass,
+}
+
+/// One agent's share of the work.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SummaryAgentUsage {
+    pub agent_name: String,
+    pub runs: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    /// The cost the CLI reported, `None` when no run of the agent reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_cost_usd: Option<f64>,
+}
+
+/// Where the work was delivered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryDelivery {
+    pub target_branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    pub delivered_head: String,
+    #[specta(type = specta_typescript::Number)]
+    pub delivered_at_utc_ms: i64,
+    pub taken_back: bool,
+}
+
+/// A picture the last integration made ("What it looks like").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryImage {
+    pub artifact_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    pub mime: String,
+}
+
+/// What a session did, computed the same way from the same records every time
+/// (`GET /api/sessions/{id}/summary`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionSummaryReport {
+    pub session_id: SessionId,
+    pub title: String,
+    pub brief: String,
+    pub status: SessionStatus,
+    pub completed_cards: Vec<SummaryCardLine>,
+    pub outputs: Vec<SummaryOutputLine>,
+    pub changes: SummaryChanges,
+    pub disagreements: Vec<SummaryDisagreement>,
+    pub send_backs: Vec<SummarySendBack>,
+    pub fallbacks: Vec<SummaryFallback>,
+    pub agents: Vec<SummaryAgentUsage>,
+    pub unfinished: Vec<SummaryCardLine>,
+    pub deliveries: Vec<SummaryDelivery>,
+    pub images: Vec<SummaryImage>,
+}
+
+/// One sub-agent of a run as the summary names it: the names from the top sub-agent down to it
+/// (`…` first when its starter was not kept) and where it ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummarySubAgentLine {
+    pub path: Vec<String>,
+    pub state: crate::SubRunState,
+}
+
+/// A process a run left running that nothing ended, named by its kind and program name only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryLeftRunningProcess {
+    pub kind: crate::ProcessKind,
+    pub program: String,
+}
+
+/// What ran inside one run of the session that started sub-agents or left a process running.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SummaryRunInside {
+    pub invocation_id: String,
+    pub agent_name: String,
+    /// In the order of the tree: a sub-agent, then the ones it started.
+    pub sub_agents: Vec<SummarySubAgentLine>,
+    pub left_running: Vec<SummaryLeftRunningProcess>,
+}
+
+/// The summary with its Markdown, both sanitized.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionSummaryResponse {
+    pub report: SessionSummaryReport,
+    pub markdown: String,
+    /// The runs that started sub-agents or left a process running, in the order they started;
+    /// absent when none did, sanitized like the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<Vec<SummaryRunInside>>,
+}
+
+// ─── 4d. ACTIVITY CALENDAR (FTR-CALENDAR) ───────────────────────────────────
+
+/// What the Home activity calendar shades its days by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityMetric {
+    Sessions,
+    DeliveredCards,
+    Tokens,
+    PlanShare,
+}
+
+/// A day's shading for each metric, 0 (nothing) to 4 (among the busiest days of the window).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ActivityLevels {
+    pub sessions: u8,
+    pub delivered_cards: u8,
+    pub tokens: u8,
+    pub plan_share: u8,
+}
+
+/// One calendar day (local to the offset asked for). Days before the window's first day or
+/// after its last only fill the grid's first and last weeks (`in_range: false`, all zero).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ActivityDay {
+    /// `YYYY-MM-DD`.
+    pub day_iso: String,
+    pub in_range: bool,
+    /// Sessions started that day.
+    pub sessions: u32,
+    /// Cards delivered that day (taken-back deliveries count too: they were delivered).
+    pub delivered_cards: u32,
+    /// Tokens of the runs started that day.
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+    /// The share of a plan's window the CLIs reported using; none when no CLI reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_share_used: Option<f64>,
+    pub levels: ActivityLevels,
+}
+
+/// `GET /api/activity/calendar?months=N&offset_minutes=M`: whole weeks from Monday to Sunday
+/// covering the first day of the month `N - 1` months back up to today.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ActivityCalendarResponse {
+    pub months: u32,
+    pub offset_minutes: i32,
+    pub from_day_iso: String,
+    pub to_day_iso: String,
+    pub days: Vec<ActivityDay>,
+}
+
+/// One session behind a calendar day's numbers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ActivityDaySession {
+    pub session_id: SessionId,
+    pub title: String,
+    pub project_name: String,
+    pub status: SessionStatus,
+    /// Whether the session started that day (it counts in `sessions`).
+    pub started: bool,
+    pub delivered_cards: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+}
+
+/// `GET /api/activity/calendar/{day_iso}`: the day and the sessions its numbers come from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ActivityDayDetail {
+    pub day: ActivityDay,
+    pub sessions: Vec<ActivityDaySession>,
+}
+
+// ─── SESSION COMPARISON (FTR-COMPARE) ───────────────────────────────────────
+
+/// One agent of a flow as it was resolved when the session launched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AgentSettingsSnapshot {
+    pub node_id: NodeId,
+    /// The agent's name as shown.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The agent's instructions after this session's changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+/// What a session's agents and flow were set to at launch. Written once, never changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionSettingsSnapshot {
+    pub agents: Vec<AgentSettingsSnapshot>,
+    /// The flow's own settings by name (rounds, repeat, YOLO, cards, parallel cards, version).
+    pub flow_settings: BTreeMap<String, String>,
+    #[specta(type = specta_typescript::Number)]
+    pub taken_at_utc_ms: i64,
+}
+
+/// A setting that was not the same in the two sessions; `None` when a side had none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SettingDifference {
+    /// Stable id: `agent.<node_id>.<model|effort|harness|prompt|agent>` or `flow.<name>`.
+    pub key: String,
+    /// Words for the setting: "Reviewer · Model", "Max rounds".
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<String>,
+}
+
+/// One side of a comparison: the session's totals.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CompareSessionSide {
+    pub session_id: SessionId,
+    pub title: String,
+    pub status: SessionStatus,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+    pub turns: u32,
+    pub cards_done: u32,
+}
+
+/// A turn on one side of a comparison.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CompareTurnSide {
+    pub turn_id: TurnId,
+    pub title: String,
+    pub status: TurnStatus,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+    /// The summaries of the turn's verdict outputs, in order.
+    pub verdicts: Vec<String>,
+    /// `label: summary` of the turn's other outputs, in order.
+    pub outputs: Vec<String>,
+}
+
+/// The same turn of the flow in both sessions, side by side; a side is missing when that
+/// session never reached it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ComparedTurn {
+    /// The step (or the title, without one) and round the two sides were matched on.
+    pub key: String,
+    pub round: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<CompareTurnSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<CompareTurnSide>,
+    /// Status, verdicts or outputs differ, or a side is missing.
+    pub differs: bool,
+}
+
+/// `GET /api/sessions/compare?left=&right=`: two sessions of one flow, settings that differ first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionCompareResponse {
+    pub flow_id: FlowId,
+    pub left: CompareSessionSide,
+    pub right: CompareSessionSide,
+    pub setting_differences: Vec<SettingDifference>,
+    pub turns: Vec<ComparedTurn>,
+    /// A session kept no settings snapshot (it launched before snapshots existed), so the
+    /// settings cannot be told apart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settings_unknown: bool,
+}
+
+/// A part of the shareable report that the person may leave out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareableReportPart {
+    Summary,
+    Documents,
+    Diffs,
+    Timeline,
+    Replay,
+    Screenshots,
+}
+
+/// One part of the shareable report with how much it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ShareableReportSection {
+    pub part: ShareableReportPart,
+    pub items: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub bytes: u64,
+}
+
+/// `POST /api/sessions/{id}/shareable-report/preview`: the parts the report can hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ShareableReportPreview {
+    pub sections: Vec<ShareableReportSection>,
+}
+
+/// `POST /api/sessions/{id}/shareable-report`: the parts to leave out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ShareableReportRequest {
+    #[serde(default)]
+    pub exclude: Vec<ShareableReportPart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -716,6 +1309,13 @@ pub struct SessionLaunchSnapshot {
     /// later with none logged uses these. Absent on sessions launched before it was stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_yolo: Option<YoloConfig>,
+    /// Every flow the top session's flow steps run, at any depth, as it was when the top session
+    /// started. Set on the top session only; a child takes its flow from its top's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_flows: Option<Vec<crate::FrozenTreeFlow>>,
+    /// The values the flow takes, by name (`given.<name>`), as the session was given them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_values: Option<BTreeMap<String, String>>,
     #[specta(type = specta_typescript::Number)]
     pub launched_at_utc_ms: i64,
 }
@@ -787,6 +1387,10 @@ pub struct Session {
     /// snapshots existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_snapshot: Option<SessionLaunchSnapshot>,
+    /// The agents' prompts, models and efforts and the flow's settings as they were resolved at
+    /// launch, kept so two sessions of a flow can be compared after later edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_snapshot: Option<SessionSettingsSnapshot>,
     /// Why the session is `Pausing` or `Paused`; cleared when it resumes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_reason: Option<PauseReason>,
@@ -865,6 +1469,9 @@ pub struct Session {
     /// Why and where the session stopped: set with `Stopped` and `StoppedAtLimit`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<SessionStop>,
+    /// The session whose flow step started this one; missing on a top session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_of: Option<crate::ChildSessionLink>,
     /// The flow's nodes that work on cards now. Filled when the session is read, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_nodes: Option<Vec<crate::ActiveNodeState>>,
@@ -967,6 +1574,15 @@ pub struct AttentionItem {
     /// The flow to open for `UnreadCodeNode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_id: Option<FlowId>,
+    /// For a row of a session inside another (`Session.child_of`): the top session of its
+    /// tree. Missing for a top session and for a row of no session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_session_id: Option<SessionId>,
+    /// For a row of a session inside another: the titles of the sessions above it, the top
+    /// first and its parent last (`ChildSessionLink::session_path`), so "Needs you" names the
+    /// path to it. A session above that the list was not given (it ended) reads `…`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_path_titles: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1040,6 +1656,9 @@ pub struct CreateSessionRequest {
     /// How much work the session is held to; missing means `Auto` (the team sizes it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appetite: Option<AppetiteChoice>,
+    /// Values for what the flow takes (`FlowInterfaceDef::takes`), by name (`given.<name>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_values: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1275,13 +1894,20 @@ pub enum ReviewCommentAnchorStatus {
     LineChanged,
 }
 
-/// A line-anchored comment left on a card's diff during review, stored per workspace in
-/// `review_comments`.
+/// A line-anchored comment left during review on a card's diff, or on the change a step made
+/// in a round, stored per workspace in `review_comments`. It has exactly one subject: a card
+/// (`card_id`), or a step in a round (`turn_id` and `round`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ReviewComment {
     pub id: ReviewCommentId,
     pub session_id: SessionId,
-    pub card_id: CardId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    /// The step whose change in `round` the comment is on, for a comment without a card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
     pub folder_id: String,
     pub commit_sha: String,
     pub path: String,
@@ -1375,6 +2001,81 @@ pub struct PinDashboardMetricRequest {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+}
+
+// ─── TEST RUN RESULTS (EPC-008 FTR-RESULTS) ─────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TestRunnerFormat {
+    JunitXml,
+    Pytest,
+    Vitest,
+    Jest,
+    GoTest,
+    CargoTest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TestCaseState {
+    Failed,
+    Passed,
+    Skipped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TestCaseEntry {
+    pub name: String,
+    pub state: TestCaseState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TestIterationDelta {
+    pub fixed: u32,
+    pub broken: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TestRunReport {
+    pub id: String,
+    pub session_id: SessionId,
+    pub run_id: RunId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    pub turn_id: TurnId,
+    pub folder_id: String,
+    pub iteration: u32,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_format: Option<TestRunnerFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub passed: bool,
+    pub parsed: bool,
+    pub total_count: u32,
+    pub passed_count: u32,
+    pub failed_count: u32,
+    pub skipped_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<TestIterationDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_output_hash: Option<Blake3Hash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_output: Option<String>,
+    pub entries: Vec<TestCaseEntry>,
+    #[specta(type = specta_typescript::Number)]
+    pub recorded_at_utc_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TestResultsResponse {
+    pub runs: Vec<TestRunReport>,
 }
 
 #[cfg(test)]
@@ -1679,8 +2380,11 @@ mod tests {
         )?;
         assert_eq!(whole_step.card_id, None);
         assert_eq!(whole_step.state, CardExecutionState::Running);
+        // A checkpoint written before the start commit was kept reads without one.
+        assert_eq!(whole_step.base_sha, None);
         let per_card = SessionCheckpoint {
             card_id: Some(CardId::new("crd_1")),
+            base_sha: Some("a".repeat(40)),
             attempt: NonZeroU32::MIN.saturating_add(1),
             state: CardExecutionState::Failed,
             run_id: Some(RunId::from("run_1")),
@@ -1918,7 +2622,9 @@ mod tests {
         let comment = ReviewComment {
             id,
             session_id: SessionId::new("ses_1"),
-            card_id: CardId::new("crd_1"),
+            card_id: Some(CardId::new("crd_1")),
+            turn_id: None,
+            round: None,
             folder_id: "fld_1".to_owned(),
             commit_sha: "abc1234".to_owned(),
             path: "src/lib.rs".to_owned(),
@@ -1935,7 +2641,17 @@ mod tests {
         };
         let wire = serde_json::to_string(&comment)?;
         assert!(!wire.contains("developer_answer"));
+        assert!(!wire.contains("turn_id") && !wire.contains("\"round\""));
         assert_eq!(serde_json::from_str::<ReviewComment>(&wire)?, comment);
+        let on_step = ReviewComment {
+            card_id: None,
+            turn_id: Some(TurnId::new("trn_1")),
+            round: Some(2),
+            ..comment.clone()
+        };
+        let step_wire = serde_json::to_string(&on_step)?;
+        assert!(!step_wire.contains("card_id"));
+        assert_eq!(serde_json::from_str::<ReviewComment>(&step_wire)?, on_step);
 
         let answered = ReviewComment {
             state: ReviewCommentState::Open,
@@ -2095,6 +2811,55 @@ mod tests {
             assert_eq!(val.get("related_card_ids").is_some(), related.is_some());
             assert_eq!(serde_json::from_value::<SessionCard>(val)?, typed);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn test_run_report_and_results_response_round_trip() -> Result<(), serde_json::Error> {
+        let report = TestRunReport {
+            id: "tr_01TEST".to_owned(),
+            session_id: SessionId::new("ses_1"),
+            run_id: RunId::new("run_1"),
+            card_id: Some(CardId::new("crd_1")),
+            turn_id: TurnId::new("trn_1"),
+            folder_id: "fld_1".to_owned(),
+            iteration: 2,
+            command: "cargo test".to_owned(),
+            runner_format: Some(TestRunnerFormat::CargoTest),
+            exit_code: Some(1),
+            passed: false,
+            parsed: true,
+            total_count: 2,
+            passed_count: 1,
+            failed_count: 1,
+            skipped_count: 0,
+            delta: Some(TestIterationDelta {
+                fixed: 2,
+                broken: 1,
+            }),
+            raw_output_hash: Some(Blake3Hash::new("abc123")),
+            raw_output: None,
+            entries: vec![
+                TestCaseEntry {
+                    name: "tests::fails".to_owned(),
+                    state: TestCaseState::Failed,
+                    duration_ms: Some(12),
+                    message: Some("boom".to_owned()),
+                },
+                TestCaseEntry {
+                    name: "tests::passes".to_owned(),
+                    state: TestCaseState::Passed,
+                    duration_ms: None,
+                    message: None,
+                },
+            ],
+            recorded_at_utc_ms: 1_700_000_000_000,
+        };
+        let resp = TestResultsResponse { runs: vec![report] };
+        let json = serde_json::to_string(&resp)?;
+        assert!(json.contains("\"cargo_test\""));
+        assert!(!json.contains("raw_output\""));
+        assert_eq!(serde_json::from_str::<TestResultsResponse>(&json)?, resp);
         Ok(())
     }
 }

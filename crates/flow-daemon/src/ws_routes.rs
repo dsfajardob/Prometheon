@@ -21,7 +21,8 @@ use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
 use axum::{Router, response::Response, routing::get};
 use flow_contracts::{
     AttentionChangedFrame, AttentionSnapshot, EphemeralEvent, EphemeralPayload, EventFilter,
-    EventPayload, EventStore, SessionEvent, SessionId, StoredEvent, WsClientCommand, now_utc_ms,
+    EventPayload, EventStore, ProjectId, SessionEvent, SessionId, StoredEvent, WsClientCommand,
+    now_utc_ms,
 };
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -49,7 +50,7 @@ const LAGGED_REASON: &str = "subscriber lagged beyond 10000 events";
 const GLOBAL_SESSION_KINDS: &str = "session_started,settings_changed,session_pausing,\
 session_paused,session_resumed,session_finished,session_reopened,round_started,turn_started,\
 turn_finished,turn_held,turn_skipped,turn_progress,gate_opened,gate_resolved,limit_reached,\
-limit_hit,limit_cleared";
+limit_hit,limit_cleared,invocation_started,invocation_finished";
 /// The stored session events that can change "Needs you" and poke its watch (never a run
 /// event, progress or output).
 const ATTENTION_KINDS: &str = "session_started,session_paused,session_resumed,session_finished,\
@@ -73,6 +74,126 @@ fn query_flag<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error>
     Ok(matches!(String::deserialize(de)?.as_str(), "1" | "true"))
 }
 
+/// `GET /api/watch/active` (mounted under `/api` by `routes.rs`).
+pub fn watch_router() -> Router<AppState> {
+    Router::new().route("/watch/active", get(watch_active))
+}
+
+/// Every agent at work now across the known workspaces, the longest running first. Reads what
+/// the daemon holds in memory and each store read-only; a store that cannot be read is skipped.
+async fn watch_active(
+    State(state): State<AppState>,
+) -> Result<axum::Json<flow_contracts::WatchActiveResponse>, Spec002ApiError> {
+    let now = now_utc_ms();
+    let agents = state.db.list_agents().await.unwrap_or_default();
+    let workspaces = (state.db.list_workspaces().await)
+        .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
+    let mut invocations = Vec::new();
+    for entry in workspaces {
+        let Ok(WorkspaceLookup::Open(store)) = state.workspaces.lookup(&entry.root_path).await
+        else {
+            continue;
+        };
+        let running = store.db().event_store().watch_running();
+        let mut sessions: HashMap<SessionId, Option<flow_contracts::Session>> = HashMap::new();
+        // A project's own agents, read once per project rather than once per running agent.
+        let mut project_agents: HashMap<ProjectId, Vec<flow_contracts::AgentProfile>> =
+            HashMap::new();
+        for (sid, run, frame) in running {
+            if !sessions.contains_key(&sid) {
+                let found = store.db().get_session(&sid, None).await.ok().flatten();
+                sessions.insert(sid.clone(), found);
+            }
+            let Some(Some(session)) = sessions.get(&sid) else {
+                continue;
+            };
+            let mut profiles = agents.iter();
+            let profile = profiles.find(|a| a.id == run.agent_id);
+            let project_profile = match (profile, &session.project_id) {
+                (None, Some(pid)) => {
+                    if !project_agents.contains_key(pid) {
+                        let list = store
+                            .db()
+                            .list_project_agents(pid)
+                            .await
+                            .unwrap_or_default();
+                        project_agents.insert(pid.clone(), list);
+                    }
+                    project_agents
+                        .get(pid)
+                        .and_then(|list| list.iter().find(|a| a.id == run.agent_id))
+                        .cloned()
+                }
+                (Some(_) | None, _) => None,
+            };
+            invocations.push(watch_entry(
+                session,
+                run,
+                frame,
+                profile.or(project_profile.as_ref()),
+                now,
+            ));
+        }
+    }
+    sort_watch(&mut invocations);
+    Ok(axum::Json(flow_contracts::WatchActiveResponse {
+        invocations,
+    }))
+}
+
+/// The longest running first, then by invocation id so the order is stable.
+fn sort_watch(list: &mut [flow_contracts::WatchActiveInvocation]) {
+    list.sort_by(|a, b| {
+        (a.running.started_at_utc_ms, &a.running.invocation_id)
+            .cmp(&(b.running.started_at_utc_ms, &b.running.invocation_id))
+    });
+}
+
+/// One Watch wall entry from the session, the running invocation and its last live frame.
+fn watch_entry(
+    session: &flow_contracts::Session,
+    run: flow_contracts::LiveRunningInvocation,
+    frame: Option<flow_contracts::InvocationProgressEvent>,
+    profile: Option<&flow_contracts::AgentProfile>,
+    now_utc_ms: i64,
+) -> flow_contracts::WatchActiveInvocation {
+    let card_id = (frame.as_ref().and_then(|f| f.active_card_id.clone())).or(run.card_id.clone());
+    let card = (card_id.as_ref()).and_then(|id| session.cards.iter().find(|c| &c.id == id));
+    let harness_id = profile.and_then(|p| match &p.runtime {
+        flow_contracts::AgentRuntimeConfig::CliHarness { provider, .. } => {
+            Some(provider.as_str().to_owned())
+        }
+        flow_contracts::AgentRuntimeConfig::CustomProgram { .. } => None,
+    });
+    let since_start = u64::try_from(now_utc_ms.saturating_sub(run.started_at_utc_ms)).unwrap_or(0);
+    let (state, last_action, elapsed_ms, ratio, limit) = match frame {
+        Some(f) => (
+            f.state,
+            f.last_action,
+            f.elapsed_ms,
+            f.tightest_limit_ratio,
+            f.tightest_limit,
+        ),
+        None => (None, None, since_start, None, None),
+    };
+    flow_contracts::WatchActiveInvocation {
+        session_id: session.id.clone(),
+        session_title: session.title.clone(),
+        project_name: session.project_name.clone(),
+        agent_name: profile.map_or_else(|| run.agent_id.as_str().to_owned(), |p| p.name.clone()),
+        harness_id,
+        active_card_code: card.map(|c| c.code.clone()),
+        active_card_title: card.map(|c| c.title.clone()),
+        active_card_id: card_id,
+        running: run,
+        state,
+        last_action,
+        elapsed_ms,
+        tightest_limit_ratio: ratio,
+        tightest_limit: limit,
+    }
+}
+
 pub fn ws_router() -> Router<AppState> {
     Router::new()
         .route("/ws/sessions/{id}", get(ws_session_events))
@@ -84,7 +205,8 @@ const fn exceeds_cutoff(watermark: u64, since_seq: u64) -> bool {
     watermark.saturating_sub(since_seq) > MAX_SUBSCRIBER_LAG_EVENTS
 }
 
-/// Pure predicate selecting session-level status, turn, gate, and limit events for `/ws/global`.
+/// Pure predicate selecting session-level status, turn, gate, limit and invocation start/end
+/// events for `/ws/global` (the start and end carry ids only, no text).
 #[must_use]
 pub fn is_global_stream_event(stored: &StoredEvent) -> bool {
     has_session_kind(stored, GLOBAL_SESSION_KINDS)
@@ -575,11 +697,13 @@ impl GlobalHub {
                 },
                 |s| s.cursor,
             );
-            if !self.tail && exceeds_cutoff(wm, start) {
+            // A tailing client skips the history of a store it first meets (start is its
+            // watermark), never what a store it follows again wrote while it was away.
+            if exceeds_cutoff(wm, start) {
                 send_close(ws_tx, WS_CLOSE_CODE_LAGGED, LAGGED_REASON).await;
                 return false;
             }
-            if !self.tail && wm > start {
+            if wm > start {
                 let (mut cursor, f) = (start, EventFilter::default());
                 let scope = ReplayScope::Filtered(&f, is_global_stream_event);
                 if replay_pages(ws_tx, ev_store, scope, &mut cursor, Some(wm))
@@ -783,6 +907,16 @@ mod tests {
         }
     }
 
+    /// How long a test waits for one frame, one stream's end or one attach before it fails.
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// `fut`'s output, or an error naming `what` once [`WAIT`] has passed: no wait is unbounded.
+    async fn within<F: Future>(what: &str, fut: F) -> Result<F::Output, String> {
+        tokio::time::timeout(WAIT, fut)
+            .await
+            .map_err(|_| format!("{what}: nothing came within {WAIT:?}"))
+    }
+
     #[tokio::test]
     async fn session_stream_replays_follows_ephemeral_and_enforces_1013_cutoff()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -840,7 +974,9 @@ mod tests {
             sub,
         ));
 
-        let Some(Message::Text(first_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(first_txt)) =
+            within("expected replayed text frame", out_rx.recv()).await?
+        else {
             return Err("expected replayed text frame".into());
         };
         assert_eq!(
@@ -848,7 +984,9 @@ mod tests {
             2
         );
         // The replay is over: said once, before any live event.
-        let Some(Message::Text(done_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(done_txt)) =
+            within("expected the end of the replay", out_rx.recv()).await?
+        else {
             return Err("expected the end of the replay".into());
         };
         let done: EphemeralEvent = serde_json::from_str(done_txt.as_str())?;
@@ -886,7 +1024,9 @@ mod tests {
                 },
             ))
             .await?;
-        let Some(Message::Text(marker_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(marker_txt)) =
+            within("expected durable marker", out_rx.recv()).await?
+        else {
             return Err("expected durable marker".into());
         };
         assert_eq!(
@@ -895,7 +1035,9 @@ mod tests {
         );
 
         in_tx.send(Message::Text(r#"{"follow":"inv_1"}"#.into()))?;
-        let Some(Message::Text(catchup_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(catchup_txt)) =
+            within("expected catchup ephemeral frame", out_rx.recv()).await?
+        else {
             return Err("expected catchup ephemeral frame".into());
         };
         let catchup: EphemeralEvent = serde_json::from_str(catchup_txt.as_str())?;
@@ -917,7 +1059,9 @@ mod tests {
         );
         live.session_id = Some(sid.clone());
         store.publish_ephemeral(live);
-        let Some(Message::Text(live_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(live_txt)) =
+            within("expected live ephemeral frame", out_rx.recv()).await?
+        else {
             return Err("expected live ephemeral frame".into());
         };
         let live_ev: EphemeralEvent = serde_json::from_str(live_txt.as_str())?;
@@ -948,7 +1092,9 @@ mod tests {
                 },
             ))
             .await?;
-        let Some(Message::Text(paused_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(paused_txt)) =
+            within("expected durable paused event", out_rx.recv()).await?
+        else {
             return Err("expected durable paused event".into());
         };
         assert_eq!(
@@ -957,7 +1103,7 @@ mod tests {
         );
 
         drop(in_tx);
-        driver.await?;
+        within("the session stream to end", driver).await??;
 
         // A subscriber that tails replays nothing and hears at once that the replay is over.
         let (tail_tx, mut tail_rx) = mpsc::unbounded_channel();
@@ -978,7 +1124,9 @@ mod tests {
             ChannelStream(tail_in_rx),
             tail_sub,
         ));
-        let Some(Message::Text(tail_first)) = tail_rx.recv().await else {
+        let Some(Message::Text(tail_first)) =
+            within("expected the end of the replay at once", tail_rx.recv()).await?
+        else {
             return Err("expected the end of the replay at once".into());
         };
         assert_eq!(
@@ -986,7 +1134,7 @@ mod tests {
             EphemeralPayload::ReplayDone
         );
         drop(tail_in_tx);
-        tail_driver.await?;
+        within("the tailing stream to end", tail_driver).await??;
 
         let mut tx = ws_db.pool().begin().await?;
         for _ in 0..10_005 {
@@ -1013,8 +1161,14 @@ mod tests {
             superseded: CancellationToken::new(),
             event_store: Arc::clone(&store),
         };
-        drive_single_store_stream(ChannelSink(lag_tx), ChannelStream(lag_in_rx), lag_sub).await;
-        let Some(Message::Close(Some(close_frame))) = lag_rx.recv().await else {
+        within(
+            "the lagged replay to close",
+            drive_single_store_stream(ChannelSink(lag_tx), ChannelStream(lag_in_rx), lag_sub),
+        )
+        .await?;
+        let Some(Message::Close(Some(close_frame))) =
+            within("expected 1013 close frame", lag_rx.recv()).await?
+        else {
             return Err("expected 1013 close frame".into());
         };
         assert_eq!(close_frame.code, WS_CLOSE_CODE_LAGGED);
@@ -1063,13 +1217,21 @@ mod tests {
             superseded: CancellationToken::new(),
             event_store: Arc::clone(&store),
         };
-        drive_single_store_stream(ChannelSink(out_tx), ChannelStream(in_rx), sub).await;
+        within(
+            "the lagged live stream to close",
+            drive_single_store_stream(ChannelSink(out_tx), ChannelStream(in_rx), sub),
+        )
+        .await?;
         // The store holds nothing to replay: the end of the replay comes at once, then the lag.
-        let Some(Message::Text(done)) = out_rx.recv().await else {
+        let Some(Message::Text(done)) =
+            within("expected the end of the replay", out_rx.recv()).await?
+        else {
             return Err("expected the end of the replay".into());
         };
         assert!(done.as_str().contains(r#""type":"replay_done""#), "{done}");
-        let Some(Message::Close(Some(close_frame))) = out_rx.recv().await else {
+        let Some(Message::Close(Some(close_frame))) =
+            within("expected live 1013 close frame", out_rx.recv()).await?
+        else {
             return Err("expected live 1013 close frame".into());
         };
         assert_eq!(close_frame.code, WS_CLOSE_CODE_LAGGED);
@@ -1140,12 +1302,13 @@ mod tests {
             sub,
         ));
 
-        let Some(Message::Text(f1)) = out_rx.recv().await else {
+        let Some(Message::Text(f1)) = within("missing InvocationStarted", out_rx.recv()).await?
+        else {
             return Err("missing InvocationStarted".into());
         };
         assert_eq!(serde_json::from_str::<StoredEvent>(f1.as_str())?.seq, 1);
 
-        let Some(Message::Text(f2)) = out_rx.recv().await else {
+        let Some(Message::Text(f2)) = within("missing catch-up delta", out_rx.recv()).await? else {
             return Err("missing catch-up delta".into());
         };
         assert_eq!(serde_json::from_str::<EphemeralEvent>(f2.as_str())?.seq, 0);
@@ -1192,23 +1355,26 @@ mod tests {
             )
             .await?;
 
-        let Some(Message::Text(f3)) = out_rx.recv().await else {
+        let Some(Message::Text(f3)) = within("missing live delta", out_rx.recv()).await? else {
             return Err("missing live delta".into());
         };
         assert_eq!(serde_json::from_str::<Value>(f3.as_str())?["seq"], 0);
-        let Some(Message::Text(f4)) = out_rx.recv().await else {
+        let Some(Message::Text(f4)) = within("missing ToolCalled", out_rx.recv()).await? else {
             return Err("missing ToolCalled".into());
         };
         assert_eq!(serde_json::from_str::<Value>(f4.as_str())?["seq"], 2);
-        let Some(Message::Text(f5)) = out_rx.recv().await else {
+        let Some(Message::Text(f5)) = within("missing InvocationFinished", out_rx.recv()).await?
+        else {
             return Err("missing InvocationFinished".into());
         };
         assert_eq!(serde_json::from_str::<Value>(f5.as_str())?["seq"], 3);
-        let Some(Message::Close(Some(close_frame))) = out_rx.recv().await else {
+        let Some(Message::Close(Some(close_frame))) =
+            within("missing normal close frame", out_rx.recv()).await?
+        else {
             return Err("missing normal close frame".into());
         };
         assert_eq!(close_frame.code, close_code::NORMAL);
-        driver.await?;
+        within("the invocation stream to end", driver).await??;
         Ok(())
     }
 
@@ -1309,6 +1475,20 @@ mod tests {
             },
             Arc::default(),
         ));
+        // The first pass attaches ws_a (read-only, found on disk) at its watermark 2 before the
+        // test writes seq 3: written earlier, seq 3 sits below since_seq=50 and is rightly skipped.
+        // Attached means the hub holds its Weak, taken once the watermark was read.
+        within("the global stream to attach ws_a", async {
+            while !workspaces
+                .open_stores_snapshot()
+                .await
+                .iter()
+                .any(|store| Arc::weak_count(store) > 0)
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
 
         // Even with since_seq=50 (> ws_a's watermark=2), ws_a is not poisoned to cursor=50:
         // subsequent live events on ws_a (seq=3) and ws_b (seq=1) still stream cleanly, and
@@ -1326,7 +1506,12 @@ mod tests {
                 },
             ))
             .await?;
-        let Some(Message::Text(upgraded_txt)) = out_rx.recv().await else {
+        let Some(Message::Text(upgraded_txt)) = within(
+            "expected event after read-only -> writable store upgrade",
+            out_rx.recv(),
+        )
+        .await?
+        else {
             return Err("expected event after read-only -> writable store upgrade".into());
         };
         let upgraded_ev: StoredEvent = serde_json::from_str(upgraded_txt.as_str())?;
@@ -1347,8 +1532,11 @@ mod tests {
                 },
             ))
             .await?;
-        let Some(Message::Text(b_txt)) =
-            tokio::time::timeout(Duration::from_millis(500), out_rx.recv()).await?
+        let Some(Message::Text(b_txt)) = within(
+            "expected global event from newly opened ws_b",
+            out_rx.recv(),
+        )
+        .await?
         else {
             return Err("expected global event from newly opened ws_b".into());
         };
@@ -1357,7 +1545,59 @@ mod tests {
         assert_eq!(Arc::strong_count(&store_b), 2);
 
         drop(in_tx);
-        driver.await?;
+        within("the global stream to end", driver).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_tailing_global_stream_replays_what_an_upgraded_store_wrote_before_it_reattached()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws)?;
+        let workspaces = Arc::new(crate::workspace_stores::WorkspaceStores::new());
+        drop(workspaces.open(&ws).await?);
+        workspaces.evict(&ws).await;
+        let WorkspaceLookup::Open(read_only) = workspaces.lookup(&ws).await? else {
+            return Err("expected a read-only store".into());
+        };
+        let (bus_tx, _bus_rx) = mpsc::channel(8);
+        let mut hub = GlobalHub {
+            db: crate::db::DaemonDb::connect(&tmp.path().join("data")).await?,
+            workspaces: Arc::clone(&workspaces),
+            attention: Arc::default(),
+            since_seq: 0,
+            tail: true,
+            attached: HashMap::new(),
+            tx: bus_tx,
+            tasks: JoinSet::new(),
+        };
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let mut sink = ChannelSink(out_tx);
+        assert!(hub.sync(false, &mut sink).await);
+        drop(read_only);
+
+        // The first write upgrades the store; its event lands before the hub follows the new one.
+        let writable = workspaces.open(&ws).await?;
+        let written = writable
+            .db()
+            .event_store()
+            .append(NewEvent::session(
+                SessionId::new("ses_up"),
+                None,
+                SessionEvent::SessionPaused {
+                    reason: PauseReason::User,
+                },
+            ))
+            .await?;
+        assert!(hub.sync(false, &mut sink).await);
+        let Ok(Message::Text(txt)) = out_rx.try_recv() else {
+            return Err("the event written across the upgrade was lost".into());
+        };
+        assert_eq!(
+            serde_json::from_str::<StoredEvent>(txt.as_str())?.seq,
+            written.seq
+        );
         Ok(())
     }
 }

@@ -346,6 +346,8 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
+            archived_at_utc_ms: None,
         }),
     }
 }
@@ -465,6 +467,35 @@ async fn post_flows_creates_prefixed_flow_with_v1_history_and_put_increments_to_
         .find(|f| f.id == created.id)
         .ok_or("missing updated flow in GET /api/flows")?;
     assert_eq!(summary_v2.current_version_id.as_deref(), Some("v2"));
+
+    // What the flow takes and returns is saved with it, and a secret in its description is
+    // refused with the field named (HANDOVER-01).
+    let interface = json!({
+        "takes": [{ "name": "way", "field_type": "text", "required": true, "description": "How" }],
+        "returns": [{ "name": "brief", "source": "input", "field_type": "text", "description": "What" }],
+    });
+    let secret = "sk-ant-api03-1234567890abcdef1234567890abcdef";
+    for field in ["takes", "returns"] {
+        let mut leaking = serde_json::to_value(&saved)?;
+        leaking["ui_meta"]["interface"] = interface.clone();
+        leaking["ui_meta"]["interface"][field][0]["description"] = json!(secret);
+        let uri = format!("/api/flows/{}", created.id);
+        let (st, _, err): (_, _, Value) =
+            send_json(&daemon, Method::PUT, &uri, Some(leaking)).await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+        let named = format!("ui_meta.interface.{field}[0].description");
+        assert_eq!(err["fields"][0]["field"].as_str(), Some(named.as_str()));
+    }
+    let mut with_interface = serde_json::to_value(&saved)?;
+    with_interface["ui_meta"]["interface"] = interface.clone();
+    let uri = format!("/api/flows/{}", created.id);
+    let (st, _, kept): (_, _, Value) =
+        send_json(&daemon, Method::PUT, &uri, Some(with_interface)).await?;
+    assert_eq!(st, StatusCode::OK, "{kept}");
+    assert_eq!(kept["ui_meta"]["interface"], interface);
+    let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&disk_path)?)?;
+    assert_eq!(on_disk["interface"], interface);
+    assert_eq!(on_disk["schema_version"], 1);
 
     daemon.shutdown().await;
     Ok(())

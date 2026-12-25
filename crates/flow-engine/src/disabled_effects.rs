@@ -30,7 +30,8 @@ pub(crate) fn is_disabled(node: &FlowNode) -> bool {
             | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => false,
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => false,
         }
 }
 

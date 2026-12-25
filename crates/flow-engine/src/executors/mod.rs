@@ -4,6 +4,7 @@ pub mod input;
 pub mod loop_controller;
 pub mod router;
 pub mod start;
+pub mod subflow;
 
 use std::{
     collections::BTreeMap,
@@ -26,6 +27,7 @@ pub use input::InputExecutor;
 pub use loop_controller::LoopControllerExecutor;
 pub use router::RouterExecutor;
 pub use start::StartExecutor;
+pub use subflow::SubFlowExecutor;
 
 /// Discriminant key identifying an executable [`NodeKind`] in [`DefaultNodeExecutorRegistry`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -36,6 +38,10 @@ pub enum NodeKindKey {
     Code,
     LoopController,
     Router,
+    /// A step that runs another flow. No default executor: the daemon registers a
+    /// [`SubFlowExecutor`] over its runner; until then a run refuses the node by
+    /// `validate_registered_executors`.
+    SubFlow,
 }
 
 impl NodeKindKey {
@@ -51,6 +57,7 @@ impl NodeKindKey {
             NodeKind::Code { .. } => Some(Self::Code),
             NodeKind::LoopController { .. } => Some(Self::LoopController),
             NodeKind::Router { .. } => Some(Self::Router),
+            NodeKind::SubFlow { .. } => Some(Self::SubFlow),
         }
     }
 }
@@ -72,7 +79,8 @@ pub const fn loop_policy(kind: &NodeKind) -> Option<&LoopPolicy> {
         | NodeKind::Agent { .. }
         | NodeKind::Code { .. }
         | NodeKind::Harness { .. }
-        | NodeKind::Router { .. } => None,
+        | NodeKind::Router { .. }
+        | NodeKind::SubFlow { .. } => None,
     }
 }
 
@@ -87,6 +95,7 @@ const fn node_kind_label(kind: &NodeKind) -> &'static str {
         NodeKind::Code { .. } => "Code",
         NodeKind::LoopController { .. } => "LoopController",
         NodeKind::Router { .. } => "Router",
+        NodeKind::SubFlow { .. } => "SubFlow",
     }
 }
 

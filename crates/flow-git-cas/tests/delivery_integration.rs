@@ -827,6 +827,7 @@ impl Fixture {
             session_id: None,
             folder_id: None,
             cards: Some(vec![flow_contracts::CardId::new("crd_1")]),
+            change_sets: None,
             identity_source: None,
             taken_back: None,
         };

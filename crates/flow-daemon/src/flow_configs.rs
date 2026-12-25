@@ -29,6 +29,9 @@ use flow_contracts::{
     ValidateFlowResponse, ValidationError, WorkspacePaths, YoloConfig, default_ports_for_kind,
     documents_of_record_paths, generate_prefixed_ulid, now_utc_ms,
 };
+use flow_contracts::{FrozenTreeFlow, MAX_CHILD_DEPTH, MAX_TREE_FLOWS, ValidationDiagnostic};
+use flow_engine::session_engine::tree::{lookup_frozen_flow, resolve_frozen_tree};
+use flow_engine::subflow_validation::{flow_uses, subflow_given_warnings, validate_subflow_tree};
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
     conditions::{ConditionError, parse_condition},
@@ -151,7 +154,8 @@ pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonErr
         | NodeKind::Agent { .. }
         | NodeKind::Code { .. }
         | NodeKind::Harness { .. }
-        | NodeKind::LoopController { .. } => None,
+        | NodeKind::LoopController { .. }
+        | NodeKind::SubFlow { .. } => None,
     }))?;
     let checked = graph.ui_meta.as_ref().is_some_and(|meta| {
         meta.turns.iter().any(|turn| {
@@ -560,7 +564,134 @@ pub(crate) async fn validate_flow_graph_with_state(
         installed_harnesses: &installed_harnesses,
         disabled_nodes: &disabled_nodes,
     };
-    Ok(validate_flow_diagnostics(graph, &ctx))
+    let mut response = validate_flow_diagnostics(graph, &ctx);
+    // A graph that is no flow file yet has its own errors above.
+    if (graph.nodes.iter()).any(|n| matches!(n.kind, NodeKind::SubFlow { .. }))
+        && let Ok(config) = TurnRoundFlowEngine.extract_config_file(graph, false)
+    {
+        let loaded = load_subflow_tree(&state.db, &state.data_dir, &config).await?;
+        let load = |id: &FlowId, at: Option<NonZeroU32>| loaded.get(&(id.clone(), at));
+        let found = validate_subflow_tree(&config, &load);
+        response.valid &= found.is_empty();
+        response.errors.extend(found);
+        // A value a step hands that its flow does not take is only a warning (HANDOVER-03C).
+        response
+            .warnings
+            .extend(subflow_given_warnings(&config, &load));
+    }
+    Ok(response)
+}
+
+/// A flow as a flow step names it: its id and the version it pins, if any.
+pub(crate) type FlowAt = (FlowId, Option<NonZeroU32>);
+
+/// The flow a flow step names: at `pinned`, that version of its history; else as it is now (a
+/// created flow, else a template). `None` when there is none.
+pub(crate) async fn load_flow_at(
+    db: &DaemonDb,
+    data_dir: &Path,
+    (flow_id, pinned): &FlowAt,
+) -> Result<Option<FlowConfigFile>, DaemonError> {
+    if let Some(rev) = pinned {
+        let dir = crate::definition_history::flow_history_dir(data_dir, flow_id).ok();
+        let kept = dir.and_then(|d| crate::definition_history::stored_version(&d, rev.get()));
+        let restored = kept.map(|v| compile_restored_flow_config(flow_id, v.definition));
+        return Ok(restored.transpose()?.map(|(config, _)| config));
+    }
+    if let Some(graph) = db.get_flow(flow_id).await? {
+        let doc = load_flow_config_document(data_dir, &graph).await?;
+        return Ok(Some(doc.config));
+    }
+    match load_flow_template_config_document(data_dir, flow_id).await {
+        Ok(doc) => Ok(Some(doc.config)),
+        Err(DaemonError::NotFound(_)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Every flow of the tree below `top` (itself included), read level by level as far as its
+/// checks look: one level past the deepest allowed, one flow past the most allowed.
+async fn load_subflow_tree(
+    db: &DaemonDb,
+    data_dir: &Path,
+    top: &FlowConfigFile,
+) -> Result<BTreeMap<FlowAt, FlowConfigFile>, DaemonError> {
+    let mut loaded = BTreeMap::from([((top.flow_id.clone(), None), top.clone())]);
+    let mut level = vec![top.clone()];
+    for _ in 0..=MAX_CHILD_DEPTH {
+        let mut next = Vec::new();
+        for (_, id, pinned) in level.iter().flat_map(flow_uses) {
+            let at = (id.clone(), pinned);
+            if loaded.len() <= MAX_TREE_FLOWS + 1
+                && !loaded.contains_key(&at)
+                && let Some(flow) = load_flow_at(db, data_dir, &at).await?
+            {
+                loaded.insert(at, flow.clone());
+                next.push(flow);
+            }
+        }
+        level = next;
+    }
+    Ok(loaded)
+}
+
+/// What is wrong with the tree of flows `flow`'s steps run, checked when it is saved and by
+/// `/validate`; nothing for a flow without a flow step.
+pub(crate) async fn check_subflow_tree(
+    db: &DaemonDb,
+    data_dir: &Path,
+    flow: &FlowConfigFile,
+) -> Result<Vec<ValidationDiagnostic>, DaemonError> {
+    if flow_uses(flow).is_empty() {
+        return Ok(Vec::new());
+    }
+    let loaded = load_subflow_tree(db, data_dir, flow).await?;
+    let found = validate_subflow_tree(flow, &|id, at| loaded.get(&(id.clone(), at)));
+    Ok(found)
+}
+
+/// [`check_subflow_tree`] for `flows`, written together (a bundle, a Builder draft): a flow step
+/// finds a flow of `flows` as it is about to be written (at a pin `pinned` names, the flow it
+/// gives), else a saved one; refused (422) on the first problem, before anything is written.
+pub(crate) async fn refuse_broken_flow_trees(
+    db: &DaemonDb,
+    data_dir: &Path,
+    flows: &[FlowConfigFile],
+    pinned: Vec<(FlowAt, FlowConfigFile)>,
+) -> Result<(), DaemonError> {
+    let mut loaded = BTreeMap::new();
+    for flow in flows.iter().filter(|f| !flow_uses(f).is_empty()) {
+        loaded.extend(load_subflow_tree(db, data_dir, flow).await?);
+    }
+    loaded.extend((flows.iter()).map(|f| ((f.flow_id.clone(), None), f.clone())));
+    loaded.extend(pinned);
+    for flow in flows {
+        refuse_first(validate_subflow_tree(flow, &|id, at| {
+            loaded.get(&(id.clone(), at))
+        }))?;
+    }
+    Ok(())
+}
+
+/// The first problem of `found` (each is an error) as a refusal (422).
+fn refuse_first(found: Vec<ValidationDiagnostic>) -> Result<(), DaemonError> {
+    let first = found.into_iter().next();
+    first.map_or(Ok(()), |d| Err(DaemonError::Unprocessable(d.message)))
+}
+
+/// Every flow the tree of `top` runs, as its top session freezes them at its start
+/// (`SessionLaunchSnapshot.tree_flows`), the set checked again as a tree.
+pub(crate) async fn freeze_subflow_tree(
+    db: &DaemonDb,
+    data_dir: &Path,
+    top: &FlowConfigFile,
+) -> Result<Vec<FrozenTreeFlow>, DaemonError> {
+    let loaded = load_subflow_tree(db, data_dir, top).await?;
+    let frozen = resolve_frozen_tree(top, |id, at| loaded.get(&(id.clone(), at)).cloned());
+    let frozen = frozen.map_err(DaemonError::Unprocessable)?;
+    let found = validate_subflow_tree(top, &|id, at| lookup_frozen_flow(&frozen, id, at));
+    refuse_first(found)?;
+    Ok(frozen)
 }
 
 /// The settings of a stored flow file (its current text, if any); None when it has none.
@@ -816,6 +947,7 @@ pub(crate) async fn persist_flow_file_with_settings(
         );
     }
     let (config, body) = build_flow_config(graph, source, previous.as_deref())?;
+    refuse_first(check_subflow_tree(db, data_dir, &config).await?)?;
     let hash = flow_index_hash(&body);
     atomic_write_file(&path, &body).await?;
     if let Err(err) = db.upsert_flow_with_hash(graph, &hash).await {
@@ -1724,6 +1856,9 @@ struct ImportFlowQuery {
 struct ExportFlowQuery {
     #[serde(default)]
     include_warnings: bool,
+    /// The flow with every flow it runs (`FlowTreeBundle`).
+    #[serde(default)]
+    bundle: bool,
 }
 
 fn extract_raw_agent_names(raw_value: &serde_json::Value) -> Vec<Option<String>> {
@@ -1813,7 +1948,7 @@ fn resolve_imported_agent_refs(
     unresolved
 }
 
-async fn prepare_imported_flow(
+pub(crate) async fn prepare_imported_flow(
     state: &AppState,
     raw_value: serde_json::Value,
     is_template: bool,
@@ -1869,6 +2004,7 @@ fn import_flow_http_response(
     graph: FlowGraph,
     quarantine: ImportQuarantineReport,
     include_quarantine: bool,
+    renamed_from: Option<String>,
 ) -> Response {
     if include_quarantine {
         (
@@ -1876,6 +2012,7 @@ fn import_flow_http_response(
             Json(ImportFlowResponse {
                 flow: graph,
                 quarantine,
+                renamed_from,
             }),
         )
             .into_response()
@@ -1890,7 +2027,21 @@ async fn import_flow(
     Json(raw_value): Json<serde_json::Value>,
 ) -> Result<Response, DaemonError> {
     let _write_guard = crate::definition_history::lock_definition_writes().await;
-    let (config, graph, report) = prepare_imported_flow(&state, raw_value, false).await?;
+    if crate::flow_tree_routes::is_flow_bundle(&raw_value) {
+        return crate::flow_tree_routes::import_flow_bundle(&state, raw_value).await;
+    }
+    let (mut config, mut graph, report) = prepare_imported_flow(&state, raw_value, false).await?;
+    // A taken name becomes `Name 2`, `Name 3`, … instead of a second flow with the same name.
+    let existing: Vec<String> = (state.db.list_flows().await?.into_iter())
+        .filter(|f| f.id != graph.id)
+        .map(|f| f.name)
+        .collect();
+    let name = flow_engine::resolve_import_collision_name(&graph.name, &existing);
+    let renamed_from = (name != graph.name.trim()).then(|| graph.name.clone());
+    if renamed_from.is_some() {
+        graph.name.clone_from(&name);
+        config.name = name;
+    }
     let source = FlowFileSource::of(&config);
     persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source), None)
         .await?;
@@ -1898,6 +2049,7 @@ async fn import_flow(
         graph,
         report,
         query.include_quarantine,
+        renamed_from,
     ))
 }
 
@@ -1912,6 +2064,10 @@ async fn export_flow(
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
     };
     let doc = load_flow_config_document(&state.data_dir, &graph).await?;
+    if query.bundle {
+        let bundle = crate::flow_tree_routes::flow_tree_bundle(&state, &doc.config).await?;
+        return Ok(Json(bundle).into_response());
+    }
     if query.include_warnings {
         Ok(Json(doc).into_response())
     } else {
@@ -1937,6 +2093,7 @@ async fn import_flow_template(
         graph,
         report,
         query.include_quarantine,
+        None,
     ))
 }
 
@@ -2083,6 +2240,8 @@ pub(crate) fn parse_create_flow_payload(
                 question_policy: None,
                 max_questions_per_asking: None,
                 repeat: None,
+                interface: None,
+                archived_at_utc_ms: None,
             })
         }
     };
@@ -2119,7 +2278,8 @@ pub(crate) fn parse_create_flow_payload(
 }
 
 /// Deletes a created flow's `{data_dir}/flows/{id}.json` config file first and then its SQLite
-/// index row. Refuses with `409 Conflict` if any session in any known workspace references the flow.
+/// index row. Refuses with `409 Conflict` if another flow or template runs it, or if any session
+/// in any known workspace references the flow.
 /// (Shipped definitions are templates rather than rows in `flows`; a deleted shipped global
 /// definition reappears at the next start unless recorded as hidden.)
 pub async fn delete_flow_handler(
@@ -2132,6 +2292,25 @@ pub async fn delete_flow_handler(
     let Some(existing) = state.db.get_flow(&flow_id).await? else {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")).into());
     };
+    let used_by = crate::flow_tree_routes::flow_used_by(&state, &flow_id).await?;
+    if !used_by.is_empty() {
+        let names: Vec<String> = (used_by.iter())
+            .map(|f| format!("{} ({})", f.name, f.flow_id))
+            .collect();
+        let message = format!(
+            "Flow '{}' ({flow_id}) is run by other flow(s) and cannot be deleted: {}",
+            existing.name,
+            names.join(", ")
+        );
+        return Err(Spec002ApiError::conflict(
+            message.clone(),
+            vec![FieldValidationError {
+                field: "id".to_owned(),
+                code: "flow_in_use_by_flow".to_owned(),
+                message,
+            }],
+        ));
+    }
 
     let mut referencing_sessions = Vec::new();
     let mut entries = state.db.list_workspaces().await?;

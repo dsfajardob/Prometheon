@@ -894,8 +894,8 @@ async fn a_rebuild_during_a_cards_second_loop_round_repeats_no_move() -> TestRes
             .rebuild(Arc::clone(&store), Arc::clone(&runs), s.id.clone())
             .await;
 
-        use BoardColumn::{Backlog, Blocked, InProgress, ToTest};
-        use CardMoveReason::{Checking, Failed, FindingsReturned, Started};
+        use BoardColumn::{Backlog, HumanReview, InProgress, ToTest};
+        use CardMoveReason::{Checking, FindingsReturned, PassedChecks, Started};
         let chain_of = |all: Vec<(String, Vec<Move>)>| -> Vec<_> {
             all.into_iter()
                 .find(|(k, _)| k == "B")
@@ -944,7 +944,9 @@ async fn a_rebuild_during_a_cards_second_loop_round_repeats_no_move() -> TestRes
                 (InProgress, ToTest, Some(Checking)),
                 (ToTest, InProgress, Some(FindingsReturned)),
                 (InProgress, ToTest, Some(Checking)),
-                (ToTest, Blocked, Some(Failed)),
+                // The run went on through the rebuild: its start commit was kept, so its work
+                // goes on the card branch and the card passes (CHANGES-03B).
+                (ToTest, HumanReview, Some(PassedChecks)),
             ]
         );
         Ok(())

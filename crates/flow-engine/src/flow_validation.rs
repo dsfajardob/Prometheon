@@ -18,6 +18,7 @@ use crate::{
     expr::{BinaryOp, Expr, ExprRoot, parse_expr},
     flow_context::node_contracts,
     session_engine::rounds::{repeat_problem_text, repeat_problems},
+    subflow_validation::TALK_LINE_INTO_SUBFLOW,
     validator::validate_flow,
 };
 
@@ -55,10 +56,22 @@ pub fn validate_flow_diagnostics(
     graph: &FlowGraph,
     ctx: &ValidationContext<'_>,
 ) -> ValidateFlowResponse {
+    validate_step_diagnostics(graph, graph, ctx)
+}
+
+/// [`validate_flow_diagnostics`] of `graph`, one step of the session flow `flow` (a slice): what
+/// its flow steps hand their flows may name the nodes of `flow` that run in an earlier step.
+#[must_use]
+pub fn validate_step_diagnostics(
+    graph: &FlowGraph,
+    flow: &FlowGraph,
+    ctx: &ValidationContext<'_>,
+) -> ValidateFlowResponse {
     let turns = graph.ui_meta.as_ref().map_or(&[][..], |m| &m.turns);
     let nodes = graph.nodes.iter().map(|n| (&n.id, n)).collect();
     let mut v = V {
         graph,
+        flow,
         ctx,
         nodes,
         turns,
@@ -100,6 +113,8 @@ pub fn validate_flow_diagnostics(
 
 struct V<'a> {
     graph: &'a FlowGraph,
+    /// The whole flow `graph` is a step of; `graph` itself for a whole flow.
+    flow: &'a FlowGraph,
     ctx: &'a ValidationContext<'a>,
     nodes: BTreeMap<&'a NodeId, &'a FlowNode>,
     turns: &'a [FlowTurnDef],
@@ -193,7 +208,8 @@ impl<'a> V<'a> {
                 NodeKind::Agent { .. }
                 | NodeKind::End {}
                 | NodeKind::Input { .. }
-                | NodeKind::Harness { .. } => {}
+                | NodeKind::Harness { .. }
+                | NodeKind::SubFlow { .. } => {}
             }
         }
         if starts == 0 {
@@ -338,10 +354,17 @@ impl<'a> V<'a> {
         let named = crate::flow_context::context_problems(self.graph, self.ctx.agents, &|n| {
             self.disabled(n)
         });
+        let flow_steps = crate::subflow_validation::subflow_node_problems(
+            self.graph,
+            self.flow,
+            self.ctx.agents,
+            &|n| self.disabled(n),
+        );
         for found in crate::custom_turns::step_problems(self.graph, &|n| self.disabled(n))
             .into_iter()
             .chain(crate::mixed_flow::mixed_step_problems(self.turns))
             .chain(named)
+            .chain(flow_steps)
         {
             match found.severity {
                 ValidationSeverity::Error => self.errors.push(found),
@@ -459,6 +482,9 @@ impl<'a> V<'a> {
                         .iter()
                         .any(|t| t.output_kind == Some(target))
                     || (*output_kind == OutputKind::Any && tk == Some(target))
+            }
+            NodeKind::SubFlow { output_kind, .. } => {
+                *output_kind == target || (*output_kind == OutputKind::Any && tk == Some(target))
             }
             NodeKind::Harness { .. } => tk == Some(target),
             NodeKind::Start {} | NodeKind::End {} | NodeKind::Input { .. } => false,
@@ -707,12 +733,16 @@ impl<'a> V<'a> {
             }
             let mut ok = true;
             for ep in [from, to] {
-                if !self
-                    .nodes
-                    .get(ep)
-                    .is_some_and(|n| matches!(n.kind, NodeKind::Agent { .. }) && !self.disabled(n))
-                {
-                    ok = false;
+                let kind = (self.nodes.get(ep).copied())
+                    .filter(|n| !self.disabled(n))
+                    .map(|n| &n.kind);
+                if matches!(kind, Some(NodeKind::Agent { .. })) {
+                    continue;
+                }
+                ok = false;
+                if ep == to && matches!(kind, Some(NodeKind::SubFlow { .. })) {
+                    err!(self, "talk_line_into_subflow", TALK_LINE_INTO_SUBFLOW, edge_id: Some(id.to_owned()), node_id: Some(ep.clone()), turn_id: turn.cloned());
+                } else {
                     err!(self, "invalid_talk_line_endpoint", format!("Bad '{ep}'"), edge_id: Some(id.to_owned()), node_id: Some(ep.clone()), turn_id: turn.cloned());
                 }
             }

@@ -12,16 +12,18 @@ use std::{
 
 use flow_contracts::{
     Actor, AgentProfile, AgentRuntimeConfig, AssetHandle, AttemptEnd, Blake3Hash, BoardColumn,
-    CardExecutionState, CardId, CreateSessionTurnInput, EventStore, GateDecision,
-    GateDecisionRecord, GateId, GateKind, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus,
-    ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide,
-    ReviewCommentState, RunId, Session, SessionCard, SessionCheckpoint, SessionEvent,
-    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
-    TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
-    session_runtime::CutRunRecord,
+    CardExecutionState, CardId, CreateSessionTurnInput, EventStore, FieldValidationError,
+    GateDecision, GateDecisionRecord, GateId, GateKind, MAX_CHILD_DEPTH, MAX_CHILDREN_PER_SESSION,
+    NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus, ReviewComment,
+    ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide, ReviewCommentState, RunId,
+    Session, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
+    SessionStatus, SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId,
+    TurnStatus, generate_prefixed_ulid, now_utc_ms, session_runtime::CutRunRecord,
 };
 pub use flow_engine::attention::WENT_ON_UNCHECKED;
 use flow_engine::attention::check_failed;
+use flow_engine::session_engine::lifecycle::is_ended;
+use flow_engine::{mask_json_text, mask_secrets};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
@@ -134,10 +136,22 @@ fn row_to_review_comment(row: &SqliteRow) -> Result<ReviewComment, DaemonError> 
     let side_raw: String = row.try_get("side")?;
     let state_raw: String = row.try_get("state")?;
     let anchor_raw: String = row.try_get("anchor_status")?;
+    // A comment on a step's change holds `card_id = ''` (CHANGES-01B).
+    let card_raw: String = row.try_get("card_id")?;
+    let round = row
+        .try_get::<Option<i64>, _>("round")?
+        .map(|raw| {
+            u32::try_from(raw).map_err(|_| DaemonError::Database(format!("invalid round: {raw}")))
+        })
+        .transpose()?;
     Ok(ReviewComment {
         id: ReviewCommentId::new(row.try_get::<String, _>("id")?),
         session_id: SessionId::new(row.try_get::<String, _>("session_id")?),
-        card_id: CardId::new(row.try_get::<String, _>("card_id")?),
+        card_id: (!card_raw.is_empty()).then(|| CardId::new(card_raw)),
+        turn_id: row
+            .try_get::<Option<String>, _>("turn_id")?
+            .map(TurnId::new),
+        round,
         folder_id: row.try_get("folder_id")?,
         commit_sha: row.try_get("commit_sha")?,
         path: row.try_get("path")?,
@@ -152,6 +166,32 @@ fn row_to_review_comment(row: &SqliteRow) -> Result<ReviewComment, DaemonError> 
         created_at_ms: row.try_get("created_at_ms")?,
         updated_at_ms: row.try_get("updated_at_ms")?,
     })
+}
+
+/// What review comments are about: a card, or a step in one round (CHANGES-04D). A card's id
+/// stands for its card, so a card's callers pass `&CardId` as they did.
+#[derive(Clone, Copy, Debug)]
+pub enum CommentSubject<'a> {
+    Card(&'a CardId),
+    Step { turn_id: &'a TurnId, round: u32 },
+}
+
+impl<'a> From<&'a CardId> for CommentSubject<'a> {
+    fn from(card_id: &'a CardId) -> Self {
+        Self::Card(card_id)
+    }
+}
+
+impl<'a> CommentSubject<'a> {
+    /// The `card_id`, `turn_id` and `round` the subject's rows hold, matched by
+    /// `card_id = ?2 AND turn_id IS ?3 AND round IS ?4`: a step's comment holds `card_id = ''`,
+    /// a card's no turn and no round.
+    fn columns(self) -> (&'a str, Option<&'a str>, Option<i64>) {
+        match self {
+            Self::Card(card_id) => (card_id.as_str(), None, None),
+            Self::Step { turn_id, round } => ("", Some(turn_id.as_str()), Some(i64::from(round))),
+        }
+    }
 }
 
 /// Whether the user finished the session: it is completed and carries when they did.
@@ -468,7 +508,7 @@ fn stored_session_json(session: &Session) -> serde_json::Result<String> {
     for card in &mut stored.cards {
         card.chosen_for_round = None;
     }
-    serde_json::to_string(&stored)
+    serde_json::to_string(&stored).map(|raw| mask_json_text(&raw).into_owned())
 }
 
 fn row_to_session(
@@ -524,7 +564,7 @@ const NOT_ENDED: &str =
 impl WorkspaceDb {
     /// Names `branch` as the session's branch in `folder_id` (made from `target`) unless its
     /// binding names one already, and returns the name the binding holds. The binding keeps
-    /// the target it was launched with: the one branch its deliveries go to.
+    /// the target it was launched with: the one branch its deliveries go to (none when empty).
     pub async fn bind_session_branch(
         &self,
         session_id: &SessionId,
@@ -541,11 +581,118 @@ impl WorkspaceDb {
         )
         .bind(session_id.as_str())
         .bind(folder_id)
-        .bind(target)
+        .bind(Some(target).filter(|t| !t.is_empty()))
         .bind(branch)
         .fetch_one(self.pool())
         .await?;
         Ok(held)
+    }
+
+    /// The latest attempt of the child session `parent`'s flow step started for its work
+    /// `run_key` (`RunKey::to_string()`), and how many children `parent` started in all.
+    pub async fn find_child_session(
+        &self,
+        parent: &SessionId,
+        run_key: &str,
+    ) -> Result<(Option<Session>, u32), DaemonError> {
+        let (id, count): (Option<String>, i64) = sqlx::query_as(
+            "SELECT (SELECT id FROM sessions WHERE parent_session_id = ?1 AND parent_run_key = ?2
+             ORDER BY parent_attempt DESC LIMIT 1),
+             (SELECT COUNT(*) FROM sessions WHERE parent_session_id = ?1)",
+        )
+        .bind(parent.as_str())
+        .bind(run_key)
+        .fetch_one(self.pool())
+        .await?;
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        match id {
+            Some(id) => Ok((self.get_session(&SessionId::new(id), None).await?, count)),
+            None => Ok((None, count)),
+        }
+    }
+
+    /// The sessions `parent`'s flow steps started, oldest first, at most
+    /// [`MAX_CHILDREN_PER_SESSION`]; with `live_only` only those that have not ended.
+    pub async fn child_session_ids(
+        &self,
+        parent: &SessionId,
+        live_only: bool,
+    ) -> Result<Vec<SessionId>, DaemonError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM sessions WHERE parent_session_id = ?1 AND (?2 = 0 OR status NOT IN
+             ('Completed', 'Failed', 'Stopped', 'StoppedAtLimit', 'Cancelled'))
+             ORDER BY created_at_utc_ms LIMIT ?3",
+        )
+        .bind(parent.as_str())
+        .bind(live_only)
+        .bind(i64::from(MAX_CHILDREN_PER_SESSION))
+        .fetch_all(self.pool())
+        .await?;
+        Ok(ids.into_iter().map(SessionId::new).collect())
+    }
+
+    /// The tree of the top session `top`: it first, then the sessions inside it a level at a
+    /// time, each level oldest first; at most [`MAX_CHILD_DEPTH`] levels below the top and
+    /// [`MAX_CHILDREN_PER_SESSION`] sessions inside each one. Empty when `top` is gone.
+    pub async fn session_tree(
+        &self,
+        top: &SessionId,
+        project_override: Option<(&ProjectId, &str)>,
+    ) -> Result<Vec<Session>, DaemonError> {
+        let Some(first) = self.get_session(top, project_override).await? else {
+            return Ok(Vec::new());
+        };
+        let (mut tree, mut level) = (vec![first], vec![top.clone()]);
+        for _ in 0..MAX_CHILD_DEPTH {
+            let mut below = Vec::new();
+            for parent in &level {
+                below.extend(self.child_session_ids(parent, false).await?);
+            }
+            for id in &below {
+                tree.extend(self.get_session(id, project_override).await?);
+            }
+            if below.is_empty() {
+                break;
+            }
+            level = below;
+        }
+        Ok(tree)
+    }
+
+    /// What `session` waits for the person on in the store: its open gates and its questions
+    /// not answered yet; nothing once it ended.
+    pub async fn count_waiting(&self, session: &Session) -> Result<u32, DaemonError> {
+        if is_ended(session.status) {
+            return Ok(0);
+        }
+        let gates = self.list_gates(Some(&session.id)).await?;
+        let open =
+            (gates.iter()).filter(|(gate, open)| *open && gate_closed_by(session, gate).is_none());
+        let asked: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM user_questions WHERE session_id = ?1 AND answered_by IS NULL",
+        )
+        .bind(session.id.as_str())
+        .fetch_one(self.pool())
+        .await?;
+        let open = u32::try_from(open.count()).unwrap_or(u32::MAX);
+        Ok(open.saturating_add(u32::try_from(asked).unwrap_or(0)))
+    }
+
+    /// Whether `parent`'s log already tells that its child `child` ended.
+    pub async fn child_end_logged(
+        &self,
+        parent: &SessionId,
+        child: &SessionId,
+    ) -> Result<bool, DaemonError> {
+        let found: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = ?1
+             AND kind = 'session.child_session_ended' AND instr(payload_json, ?2) > 0)",
+        )
+        .bind(parent.as_str())
+        .bind(format!("\"{}\"", child.as_str()))
+        .fetch_one(self.pool())
+        .await?;
+        Ok(found != 0)
     }
 
     /// Raises the round limit of the session's launch snapshot to `max_rounds` (never lowers
@@ -608,6 +755,7 @@ impl WorkspaceDb {
     /// Keeps a CLI run a stop cut, so the work can resume; keeping it again changes nothing.
     pub async fn save_cut_run(&self, cut: &CutRunRecord) -> Result<(), DaemonError> {
         let reason = serde_json::to_value(cut.cut_reason)?;
+        let cli_session_id = cut.cli_session_id.as_deref().map(mask_secrets);
         sqlx::query(
             "INSERT OR IGNORE INTO cut_runs (session_id, run_id, node_id, attempt,
                 cli_session_id, patch_asset_hash, cut_reason, cut_at_utc_ms)
@@ -617,7 +765,7 @@ impl WorkspaceDb {
         .bind(cut.run_id.as_str())
         .bind(cut.node_id.as_str())
         .bind(i64::from(cut.attempt.get()))
-        .bind(cut.cli_session_id.as_deref())
+        .bind(cli_session_id.as_deref())
         .bind(cut.patch_asset_hash.as_ref().map(Blake3Hash::as_str))
         .bind(reason.as_str().unwrap_or_default())
         .bind(cut.cut_at_utc_ms)
@@ -800,13 +948,21 @@ impl WorkspaceDb {
             .launch_snapshot
             .as_ref()
             .map(serde_json::to_string)
+            .transpose()?
+            .map(|raw| mask_json_text(&raw).into_owned());
+        // A child's link, repeated in columns: its events' path runs from the top to it.
+        let link = session.child_of.as_ref();
+        let path = link
+            .map(|l| serde_json::to_string(&l.session_path))
             .transpose()?;
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
             "INSERT INTO sessions (
                 id, status, session_json, spec_id, spec_version, created_at_utc_ms,
-                updated_at_utc_ms, project_id, flow_id, launch_snapshot_json, card_code_high
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                updated_at_utc_ms, project_id, flow_id, launch_snapshot_json, card_code_high,
+                parent_session_id, top_session_id, parent_run_key, parent_attempt, depth,
+                session_path_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         )
         .bind(session.id.as_str())
         .bind(session_status_to_str(session.status))
@@ -819,10 +975,17 @@ impl WorkspaceDb {
         .bind(session.flow_id.as_ref().map(flow_contracts::FlowId::as_str))
         .bind(snapshot_json)
         .bind(i64::from(highest_card_code(&session.cards)))
+        .bind(link.map(|l| l.parent_session_id.as_str()))
+        .bind(link.map(|l| l.top_session_id.as_str()))
+        .bind(link.map(|l| l.parent_run_key.as_str()))
+        .bind(link.map(|l| i64::from(l.attempt.get())))
+        .bind(link.map(|l| i64::from(l.depth.get())))
+        .bind(path)
         .execute(&mut *tx)
         .await?;
 
         for handle in assets {
+            let filename = mask_secrets(&handle.filename);
             sqlx::query(
                 "INSERT INTO assets (
                     hash, kind, mime, size_bytes, filename, producer_node, created_at_ms
@@ -833,7 +996,7 @@ impl WorkspaceDb {
             .bind(asset_kind_to_str(handle.kind))
             .bind(&handle.mime)
             .bind(i64::try_from(handle.size_bytes).unwrap_or(i64::MAX))
-            .bind(&handle.filename)
+            .bind(filename.as_ref())
             .bind(handle.producer_node.as_str())
             .bind(session.created_at_utc_ms)
             .execute(&mut *tx)
@@ -931,7 +1094,7 @@ impl WorkspaceDb {
             .max(read_version.saturating_add(1));
         let session_json = stored_session_json(&session)?;
 
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let result = sqlx::query(
             "UPDATE sessions
              SET status = ?1,
@@ -1083,14 +1246,30 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// Deletes a [`Session`] (and its `session_folders` bindings) by [`SessionId`].
-    /// Returns `true` if a row was removed.
+    /// Deletes a [`Session`], every session inside it (whose `top_session_id` it is), their
+    /// `session_folders` bindings and the handovers of its tree with their folders
+    /// (HANDOVER-03), in one transaction. Returns `true` if the session's own
+    /// row was removed.
     pub async fn delete_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let handed: Vec<(String, String)> = sqlx::query_as(
+            "DELETE FROM handovers
+             WHERE ?1 IN (top_session_id, parent_session_id, child_session_id)
+             RETURNING top_session_id, child_session_id",
+        )
+        .bind(id.as_str())
+        .fetch_all(&mut *tx)
+        .await?;
         for statement in [
-            "DELETE FROM session_folders WHERE session_id = ?1",
-            "DELETE FROM card_file_views WHERE session_id = ?1",
-            "DELETE FROM review_comments WHERE session_id = ?1",
+            "DELETE FROM session_folders WHERE session_id IN
+             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
+            "DELETE FROM card_file_views WHERE session_id IN
+             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
+            "DELETE FROM review_comments WHERE session_id IN
+             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
+            "DELETE FROM change_sets WHERE session_id IN
+             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
+            "DELETE FROM sessions WHERE top_session_id = ?1",
         ] {
             sqlx::query(statement)
                 .bind(id.as_str())
@@ -1102,6 +1281,7 @@ impl WorkspaceDb {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        self.remove_handover_folders(id, &handed).await;
         Ok(result.rows_affected() > 0)
     }
 
@@ -1130,7 +1310,7 @@ impl WorkspaceDb {
         folder_id: &str,
         files: &[flow_contracts::ViewedFile],
     ) -> Result<(), DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         for file in files {
             sqlx::query(
                 "DELETE FROM card_file_views WHERE card_id = ?1 AND folder_id = ?2 AND path = ?3",
@@ -1160,23 +1340,26 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// Lists all inline diff review comments for a card, ordered by path, line, and creation time.
-    /// Read-only: takes no write lock.
+    /// Lists the inline diff review comments of `subject` (a card, or a step in a round),
+    /// ordered by path, line, and creation time. Read-only: takes no write lock.
     pub async fn list_review_comments(
         &self,
         session_id: &SessionId,
-        card_id: &CardId,
+        subject: impl Into<CommentSubject<'_>>,
     ) -> Result<Vec<ReviewComment>, DaemonError> {
+        let (card, turn, round) = subject.into().columns();
         let rows = sqlx::query(
-            "SELECT id, session_id, card_id, folder_id, commit_sha, path, side,
+            "SELECT id, session_id, card_id, turn_id, round, folder_id, commit_sha, path, side,
                     start_line, end_line, line_text, body, state, developer_answer,
                     anchor_status, created_at_ms, updated_at_ms
              FROM review_comments
-             WHERE session_id = ?1 AND card_id = ?2
+             WHERE session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4
              ORDER BY path ASC, start_line ASC, created_at_ms ASC, id ASC",
         )
         .bind(session_id.as_str())
-        .bind(card_id.as_str())
+        .bind(card)
+        .bind(turn)
+        .bind(round)
         .fetch_all(self.pool())
         .await?;
         rows.iter().map(row_to_review_comment).collect()
@@ -1188,9 +1371,9 @@ impl WorkspaceDb {
         insert_review_comment_on(&mut conn, comment).await
     }
 
-    /// Inserts a new inline diff review comment if the card currently holds fewer than
-    /// `max_per_card` comments, in one transaction. Returns `Ok(true)` when inserted and
-    /// `Ok(false)` when the card is already at the cap.
+    /// Inserts a new inline diff review comment if its subject (the card, or the step in the
+    /// round) currently holds fewer than `max_per_card` comments, in one transaction. Returns
+    /// `Ok(true)` when inserted and `Ok(false)` when the subject is already at the cap.
     pub async fn insert_review_comment_capped(
         &self,
         comment: &ReviewComment,
@@ -1201,10 +1384,13 @@ impl WorkspaceDb {
         // writer (a running session) commits in between.
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM review_comments WHERE session_id = ?1 AND card_id = ?2",
+            "SELECT COUNT(*) FROM review_comments
+             WHERE session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4",
         )
         .bind(comment.session_id.as_str())
-        .bind(comment.card_id.as_str())
+        .bind(comment.card_id.as_ref().map_or("", CardId::as_str))
+        .bind(comment.turn_id.as_ref().map(TurnId::as_str))
+        .bind(comment.round.map(i64::from))
         .fetch_one(&mut *tx)
         .await?;
         let count = u64::try_from(count)
@@ -1218,30 +1404,34 @@ impl WorkspaceDb {
     }
 
     /// Updates a review comment's `body` and/or `state`, returning the updated row or `None` if
-    /// no matching comment exists for `(session_id, card_id, comment_id)`.
+    /// `subject` (a card, or a step in a round) has no comment `comment_id`.
     pub async fn update_review_comment(
         &self,
         session_id: &SessionId,
-        card_id: &CardId,
+        subject: impl Into<CommentSubject<'_>>,
         comment_id: &ReviewCommentId,
         body: Option<&str>,
         state: Option<ReviewCommentState>,
         updated_at_ms: i64,
     ) -> Result<Option<ReviewComment>, DaemonError> {
+        let (card, turn, round) = subject.into().columns();
+        let masked_body = body.map(mask_secrets);
         let row = sqlx::query(
             "UPDATE review_comments
-             SET body = COALESCE(?4, body),
-                 state = COALESCE(?5, state),
-                 updated_at_ms = ?6
-             WHERE id = ?1 AND session_id = ?2 AND card_id = ?3
-             RETURNING id, session_id, card_id, folder_id, commit_sha, path, side,
+             SET body = COALESCE(?6, body),
+                 state = COALESCE(?7, state),
+                 updated_at_ms = ?8
+             WHERE id = ?5 AND session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4
+             RETURNING id, session_id, card_id, turn_id, round, folder_id, commit_sha, path, side,
                        start_line, end_line, line_text, body, state, developer_answer,
                        anchor_status, created_at_ms, updated_at_ms",
         )
-        .bind(comment_id.as_str())
         .bind(session_id.as_str())
-        .bind(card_id.as_str())
-        .bind(body)
+        .bind(card)
+        .bind(turn)
+        .bind(round)
+        .bind(comment_id.as_str())
+        .bind(masked_body.as_deref())
         .bind(state.map(review_comment_state_to_str))
         .bind(updated_at_ms)
         .fetch_optional(self.pool())
@@ -1249,82 +1439,115 @@ impl WorkspaceDb {
         row.as_ref().map(row_to_review_comment).transpose()
     }
 
-    /// Records the developer's answer on a review comment. Returns `true` if a row was updated.
+    /// Records the developer's answer on a review comment of `subject`. Returns `true` if a row
+    /// was updated.
     pub async fn set_review_comment_answer(
         &self,
         session_id: &SessionId,
-        card_id: &CardId,
+        subject: impl Into<CommentSubject<'_>>,
         comment_id: &ReviewCommentId,
         developer_answer: &str,
         updated_at_ms: i64,
     ) -> Result<bool, DaemonError> {
+        let (card, turn, round) = subject.into().columns();
+        let masked_answer = mask_secrets(developer_answer);
         let result = sqlx::query(
             "UPDATE review_comments
-             SET developer_answer = ?4, updated_at_ms = ?5
-             WHERE id = ?1 AND session_id = ?2 AND card_id = ?3",
+             SET developer_answer = ?6, updated_at_ms = ?7
+             WHERE id = ?5 AND session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4",
         )
-        .bind(comment_id.as_str())
         .bind(session_id.as_str())
-        .bind(card_id.as_str())
-        .bind(developer_answer)
+        .bind(card)
+        .bind(turn)
+        .bind(round)
+        .bind(comment_id.as_str())
+        .bind(masked_answer.as_ref())
         .bind(updated_at_ms)
         .execute(self.pool())
         .await?;
         Ok(result.rows_affected() > 0)
     }
 
-    /// Deletes one inline review comment. Returns `true` if a row was removed.
+    /// Deletes one inline review comment of `subject`. Returns `true` if a row was removed.
     pub async fn delete_review_comment(
         &self,
         session_id: &SessionId,
-        card_id: &CardId,
+        subject: impl Into<CommentSubject<'_>>,
         comment_id: &ReviewCommentId,
     ) -> Result<bool, DaemonError> {
+        let (card, turn, round) = subject.into().columns();
         let result = sqlx::query(
             "DELETE FROM review_comments
-             WHERE id = ?1 AND session_id = ?2 AND card_id = ?3",
+             WHERE id = ?5 AND session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4",
         )
-        .bind(comment_id.as_str())
         .bind(session_id.as_str())
-        .bind(card_id.as_str())
+        .bind(card)
+        .bind(turn)
+        .bind(round)
+        .bind(comment_id.as_str())
         .execute(self.pool())
         .await?;
         Ok(result.rows_affected() > 0)
     }
 
-    /// Counts a card's [`ReviewCommentState::Open`] comments. Read-only: takes no write lock.
+    /// Counts the [`ReviewCommentState::Open`] comments of `subject`. Read-only: takes no write
+    /// lock.
     pub async fn count_open_review_comments(
         &self,
         session_id: &SessionId,
-        card_id: &CardId,
+        subject: impl Into<CommentSubject<'_>>,
     ) -> Result<u64, DaemonError> {
+        let (card, turn, round) = subject.into().columns();
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM review_comments
-             WHERE session_id = ?1 AND card_id = ?2 AND state = 'Open'",
+             WHERE session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4
+               AND state = 'Open'",
         )
         .bind(session_id.as_str())
-        .bind(card_id.as_str())
+        .bind(card)
+        .bind(turn)
+        .bind(round)
         .fetch_one(self.pool())
         .await?;
         u64::try_from(count).map_err(|_| DaemonError::Database(format!("negative count: {count}")))
     }
 
-    /// Promotes every [`ReviewCommentState::Draft`] comment on a card to
+    /// Promotes every [`ReviewCommentState::Draft`] comment of `subject` to
     /// [`ReviewCommentState::Open`] in one SQL statement. Returns how many rows were promoted.
     pub async fn promote_draft_review_comments(
         &self,
         session_id: &SessionId,
-        card_id: &CardId,
+        subject: impl Into<CommentSubject<'_>>,
         updated_at_ms: i64,
     ) -> Result<u64, DaemonError> {
         let mut conn = self.pool().acquire().await?;
-        promote_draft_review_comments_on(
-            &mut conn,
-            session_id.as_str(),
-            card_id.as_str(),
-            updated_at_ms,
-        )
-        .await
+        let subject = subject.into();
+        promote_draft_review_comments_on(&mut conn, session_id.as_str(), subject, updated_at_ms)
+            .await
+    }
+
+    /// Stores where each of `comments` now stands (its lines and anchor status), in one
+    /// transaction; nothing else of a comment changes (CHANGES-04E).
+    pub async fn store_review_comment_anchors(
+        &self,
+        comments: &[ReviewComment],
+    ) -> Result<(), DaemonError> {
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        for c in comments {
+            sqlx::query(
+                "UPDATE review_comments SET start_line = ?1, end_line = ?2, anchor_status = ?3
+                 WHERE id = ?4 AND session_id = ?5",
+            )
+            .bind(i64::from(c.start_line))
+            .bind(i64::from(c.end_line))
+            .bind(review_comment_anchor_status_to_str(c.anchor_status))
+            .bind(c.id.as_str())
+            .bind(c.session_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Records a gate the driver opened; recording it again changes nothing.
@@ -1416,12 +1639,13 @@ impl WorkspaceDb {
                 closed_note: Some(note.to_owned()),
                 ..gate
             };
+            let gate_json = mask_json_text(&serde_json::to_string(&closed)?).into_owned();
             sqlx::query(
                 "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
                     updated_at_utc_ms = ?3 WHERE gate_id = ?4 AND is_open = 1 AND version = ?5",
             )
             .bind(i64::from(closed.version.get()))
-            .bind(serde_json::to_string(&closed)?)
+            .bind(gate_json)
             .bind(now_utc_ms())
             .bind(closed.gate_id.as_str())
             .bind(i64::from(gate.version.get()))
@@ -1441,8 +1665,19 @@ impl WorkspaceDb {
         record: &GateDecisionRecord,
         pending: &[SessionCheckpoint],
     ) -> Result<Option<(OpenGate, bool)>, DaemonError> {
+        self.decide_gate_with(record, pending, None).await
+    }
+
+    /// As [`Self::decide_gate`]; on a gate with no card a person's send back promotes the drafts
+    /// of `step` instead (CHANGES-04E).
+    pub async fn decide_gate_with(
+        &self,
+        record: &GateDecisionRecord,
+        pending: &[SessionCheckpoint],
+        step: Option<CommentSubject<'_>>,
+    ) -> Result<Option<(OpenGate, bool)>, DaemonError> {
         let version = record.version.saturating_add(1);
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         // Only the version changes in the stored gate: a run that took the gate over meanwhile
         // keeps it.
         let closed_card: Option<(Option<String>,)> = sqlx::query_as(
@@ -1469,6 +1704,7 @@ impl WorkspaceDb {
             })?;
             return Ok(Some((serde_json::from_str(&raw)?, open)));
         };
+        let decision_json = mask_json_text(&serde_json::to_string(record)?).into_owned();
         sqlx::query(
             "INSERT INTO session_gate_decisions (gate_id, session_id, version, decision_json,
                 decided_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1476,7 +1712,7 @@ impl WorkspaceDb {
         .bind(record.gate_id.as_str())
         .bind(record.session_id.as_str())
         .bind(i64::from(record.version.get()))
-        .bind(serde_json::to_string(record)?)
+        .bind(decision_json)
         .bind(record.decided_at_utc_ms)
         .execute(&mut *tx)
         .await?;
@@ -1484,14 +1720,16 @@ impl WorkspaceDb {
             save_checkpoint_on(&mut tx, cp).await?;
         }
         // Only a person's send back releases the person's drafts; the system's own leaves them.
+        let card_id = card_id.filter(|id| !id.is_empty()).map(CardId::new);
+        let drafts = card_id.as_ref().map(CommentSubject::Card).or(step);
         if matches!(record.decision, GateDecision::SendBack { .. })
             && record.by == Actor::User
-            && let Some(card_id) = card_id.as_deref().filter(|id| !id.is_empty())
+            && let Some(subject) = drafts
         {
             promote_draft_review_comments_on(
                 &mut tx,
                 record.session_id.as_str(),
-                card_id,
+                subject,
                 record.decided_at_utc_ms,
             )
             .await?;
@@ -1519,7 +1757,8 @@ impl WorkspaceDb {
         record: &GateDecisionRecord,
         pending: &[SessionCheckpoint],
     ) -> Result<bool, DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let decision_json = mask_json_text(&serde_json::to_string(record)?).into_owned();
         let added = sqlx::query(
             "INSERT OR IGNORE INTO session_gate_decisions (gate_id, session_id, version,
                 decision_json, decided_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1527,7 +1766,7 @@ impl WorkspaceDb {
         .bind(record.gate_id.as_str())
         .bind(record.session_id.as_str())
         .bind(i64::from(record.version.get()))
-        .bind(serde_json::to_string(record)?)
+        .bind(decision_json)
         .bind(record.decided_at_utc_ms)
         .execute(&mut *tx)
         .await?;
@@ -1555,6 +1794,7 @@ pub const RETRY_THE_CHECK: &str = "Retry the check";
 /// Records a gate on `conn`, inside a caller's transaction or on its own; recording it again
 /// changes nothing.
 async fn insert_gate(conn: &mut SqliteConnection, gate: &OpenGate) -> Result<(), DaemonError> {
+    let gate_json = mask_json_text(&serde_json::to_string(gate)?).into_owned();
     sqlx::query(
         "INSERT OR IGNORE INTO session_gates (gate_id, session_id, kind, version, turn_id,
             card_id, node_id, gate_json, updated_at_utc_ms)
@@ -1571,7 +1811,7 @@ async fn insert_gate(conn: &mut SqliteConnection, gate: &OpenGate) -> Result<(),
     .bind(gate.turn_id.as_ref().map(TurnId::as_str))
     .bind(gate.card_id.as_ref().map(CardId::as_str))
     .bind(gate.node_id.as_ref().map(NodeId::as_str))
-    .bind(serde_json::to_string(gate)?)
+    .bind(gate_json)
     .bind(gate.opened_at_utc_ms)
     .execute(&mut *conn)
     .await?;
@@ -1616,12 +1856,13 @@ async fn close_stale_gates(
             closed_note: Some(note.to_owned()),
             ..gate
         };
+        let gate_json = mask_json_text(&serde_json::to_string(&closed)?).into_owned();
         sqlx::query(
             "UPDATE session_gates SET version = ?1, is_open = 0, gate_json = ?2,
                 updated_at_utc_ms = ?3 WHERE gate_id = ?4 AND is_open = 1",
         )
         .bind(i64::from(closed.version.get()))
-        .bind(serde_json::to_string(&closed)?)
+        .bind(gate_json)
         .bind(session.updated_at_utc_ms)
         .bind(closed.gate_id.as_str())
         .execute(&mut *conn)
@@ -1704,31 +1945,46 @@ async fn close_stale_gates(
     Ok(changed)
 }
 
-/// Inserts one review comment on `conn`, inside a caller's transaction or on its own.
+/// Inserts one review comment on `conn`, inside a caller's transaction or on its own. A comment
+/// without exactly one subject (a card, or a step in a round) is refused with the field named.
 async fn insert_review_comment_on(
     conn: &mut SqliteConnection,
     comment: &ReviewComment,
 ) -> Result<(), DaemonError> {
+    if let Some(field) = flow_engine::review_comments::comment_subject_error(comment) {
+        return Err(FieldValidationError {
+            field: field.to_owned(),
+            code: "comment_subject".to_owned(),
+            message: "A comment belongs to one card, or to one step in a round.".to_owned(),
+        }
+        .into());
+    }
+    let line_text = mask_secrets(&comment.line_text);
+    let body = mask_secrets(&comment.body);
+    let developer_answer = comment.developer_answer.as_deref().map(mask_secrets);
     sqlx::query(
         "INSERT INTO review_comments (
-            id, session_id, card_id, folder_id, commit_sha, path, side,
+            id, session_id, card_id, turn_id, round, folder_id, commit_sha, path, side,
             start_line, end_line, line_text, body, state, developer_answer,
             anchor_status, created_at_ms, updated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                   ?17, ?18)",
     )
     .bind(comment.id.as_str())
     .bind(comment.session_id.as_str())
-    .bind(comment.card_id.as_str())
+    .bind(comment.card_id.as_ref().map_or("", CardId::as_str))
+    .bind(comment.turn_id.as_ref().map(TurnId::as_str))
+    .bind(comment.round.map(i64::from))
     .bind(&comment.folder_id)
     .bind(&comment.commit_sha)
     .bind(&comment.path)
     .bind(review_comment_side_to_str(comment.side))
     .bind(i64::from(comment.start_line))
     .bind(i64::from(comment.end_line))
-    .bind(&comment.line_text)
-    .bind(&comment.body)
+    .bind(line_text.as_ref())
+    .bind(body.as_ref())
     .bind(review_comment_state_to_str(comment.state))
-    .bind(comment.developer_answer.as_deref())
+    .bind(developer_answer.as_deref())
     .bind(review_comment_anchor_status_to_str(comment.anchor_status))
     .bind(comment.created_at_ms)
     .bind(comment.updated_at_ms)
@@ -1737,20 +1993,24 @@ async fn insert_review_comment_on(
     Ok(())
 }
 
-/// Promotes every `Draft` review comment of `(session_id, card_id)` to `Open` on `conn`.
+/// Promotes every `Draft` review comment of `subject` in `session_id` to `Open` on `conn`.
 async fn promote_draft_review_comments_on(
     conn: &mut SqliteConnection,
     session_id: &str,
-    card_id: &str,
+    subject: CommentSubject<'_>,
     updated_at_ms: i64,
 ) -> Result<u64, DaemonError> {
+    let (card, turn, round) = subject.columns();
     let result = sqlx::query(
         "UPDATE review_comments
-         SET state = 'Open', updated_at_ms = ?3
-         WHERE session_id = ?1 AND card_id = ?2 AND state = 'Draft'",
+         SET state = 'Open', updated_at_ms = ?5
+         WHERE session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4
+           AND state = 'Draft'",
     )
     .bind(session_id)
-    .bind(card_id)
+    .bind(card)
+    .bind(turn)
+    .bind(round)
     .bind(updated_at_ms)
     .execute(conn)
     .await?;
@@ -1758,7 +2018,7 @@ async fn promote_draft_review_comments_on(
 }
 
 /// Deletes `review_comments` and `card_file_views` rows belonging to cards no longer on
-/// `session`, inside the caller's transaction.
+/// `session`, inside the caller's transaction. A step's comments (`card_id = ''`) are kept.
 async fn delete_removed_card_rows(
     conn: &mut SqliteConnection,
     session: &Session,
@@ -1766,7 +2026,7 @@ async fn delete_removed_card_rows(
     let present: HashSet<&str> = session.cards.iter().map(|c| c.id.as_str()).collect();
     for (select, delete) in [
         (
-            "SELECT DISTINCT card_id FROM review_comments WHERE session_id = ?1",
+            "SELECT DISTINCT card_id FROM review_comments WHERE session_id = ?1 AND card_id <> ''",
             "DELETE FROM review_comments WHERE session_id = ?1 AND card_id = ?2",
         ),
         (
@@ -1798,6 +2058,7 @@ async fn save_checkpoint_on(
     cp: &SessionCheckpoint,
 ) -> Result<(), DaemonError> {
     let state = serde_json::to_value(cp.state)?;
+    let checkpoint_json = mask_json_text(&serde_json::to_string(cp)?).into_owned();
     sqlx::query(
         "INSERT INTO session_checkpoints (session_id, turn_id, card_id, attempt, state,
             checkpoint_json, updated_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -1810,7 +2071,7 @@ async fn save_checkpoint_on(
     .bind(cp.card_id.as_ref().map_or("", CardId::as_str))
     .bind(i64::from(cp.attempt.get()))
     .bind(state.as_str().unwrap_or_default())
-    .bind(serde_json::to_string(cp)?)
+    .bind(checkpoint_json)
     .bind(cp.updated_at_utc_ms)
     .execute(conn)
     .await?;
@@ -2003,6 +2264,7 @@ mod tests {
         card.acceptance_criteria = Some("Passes clippy and all unit tests".to_owned());
 
         let session = Session {
+            child_of: None,
             round_team: None,
             first_estimate: None,
             current_estimate: None,
@@ -2049,6 +2311,7 @@ mod tests {
             created_at_utc_ms: 1_000,
             updated_at_utc_ms: 2_000,
             launch_snapshot: None,
+            settings_snapshot: None,
             pause_reason: None,
             paused_at_utc_ms: None,
             finishing_runs_count: None,
@@ -2195,7 +2458,9 @@ mod tests {
         let c1 = ReviewComment {
             id: ReviewCommentId::generate(),
             session_id: sid.clone(),
-            card_id: card_a.clone(),
+            card_id: Some(card_a.clone()),
+            turn_id: None,
+            round: None,
             folder_id: "fld_1".to_owned(),
             commit_sha: "aaa111".to_owned(),
             path: "src/b.rs".to_owned(),
@@ -2224,7 +2489,7 @@ mod tests {
         };
         let other_card = ReviewComment {
             id: ReviewCommentId::generate(),
-            card_id: card_b.clone(),
+            card_id: Some(card_b.clone()),
             body: "Other card draft".to_owned(),
             ..c1.clone()
         };
@@ -2305,7 +2570,9 @@ mod tests {
         let make_comment = |card_id: &CardId, state: ReviewCommentState| ReviewComment {
             id: ReviewCommentId::generate(),
             session_id: sid.clone(),
-            card_id: card_id.clone(),
+            card_id: Some(card_id.clone()),
+            turn_id: None,
+            round: None,
             folder_id: "fld_1".to_owned(),
             commit_sha: "aaa111".to_owned(),
             path: "src/app.rs".to_owned(),
@@ -2450,7 +2717,9 @@ mod tests {
             db.insert_review_comment(&ReviewComment {
                 id: ReviewCommentId::generate(),
                 session_id: sid.clone(),
-                card_id: card_id.clone(),
+                card_id: Some(card_id.clone()),
+                turn_id: None,
+                round: None,
                 folder_id: "fld_1".to_owned(),
                 commit_sha: "aaa111".to_owned(),
                 path: "src/app.rs".to_owned(),
@@ -2489,14 +2758,98 @@ mod tests {
         assert_eq!(db.list_review_comments(&sid, &card_a.id).await?.len(), 1);
         assert_eq!(db.card_file_views(&card_a.id, "fld_1").await?.len(), 1);
 
-        // The valid write removes card_a's comments and viewed marks while keeping card_b's.
+        // A comment on a step's change in a round is stored with `card_id = ''` and reads back
+        // without a card; a comment with no subject, or with two, is refused naming the field.
+        let on_card = db.list_review_comments(&sid, &card_b.id).await?.remove(0);
+        let on_step = ReviewComment {
+            id: ReviewCommentId::generate(),
+            card_id: None,
+            turn_id: Some(TurnId::new("trn_1")),
+            round: Some(2),
+            ..on_card.clone()
+        };
+        db.insert_review_comment(&on_step).await?;
+        let read_step = || async {
+            let row = sqlx::query("SELECT * FROM review_comments WHERE id = ?1")
+                .bind(on_step.id.as_str())
+                .fetch_one(db.pool())
+                .await?;
+            Ok::<_, Box<dyn std::error::Error>>((
+                row.try_get::<String, _>("card_id")?,
+                row_to_review_comment(&row)?,
+            ))
+        };
+        assert_eq!(read_step().await?, (String::new(), on_step.clone()));
+        for (card_id, turn_id, field) in [
+            (None, None, "card_id"),
+            (
+                Some(card_b.id.clone()),
+                Some(TurnId::new("trn_1")),
+                "turn_id",
+            ),
+        ] {
+            let bad = ReviewComment {
+                id: ReviewCommentId::generate(),
+                card_id,
+                turn_id,
+                round: None,
+                ..on_card.clone()
+            };
+            let err = db
+                .insert_review_comment_capped(&bad, 200)
+                .await
+                .err()
+                .ok_or("no subject check")?;
+            let answer = crate::error::Spec002ApiError::from(err).0;
+            assert_eq!(
+                (answer.status, answer.fields[0].field.as_str()),
+                (422, field)
+            );
+        }
+
+        // The valid write removes card_a's comments and viewed marks while keeping card_b's
+        // and the step's.
         db.update_session(&without_a, 1)
             .await?
             .ok_or("no session")?;
         assert!(db.list_review_comments(&sid, &card_a.id).await?.is_empty());
         assert!(db.card_file_views(&card_a.id, "fld_1").await?.is_empty());
-        assert_eq!(db.list_review_comments(&sid, &card_b.id).await?.len(), 1);
+        assert_eq!(
+            db.list_review_comments(&sid, &card_b.id).await?,
+            vec![on_card]
+        );
         assert_eq!(db.card_file_views(&card_b.id, "fld_1").await?.len(), 1);
+        assert_eq!(read_step().await?.1, on_step);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_comment_stored_before_steps_had_comments_reads_back_with_its_card()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let db =
+            WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(tmp.path()).store_db).await?;
+        sqlx::query(
+            "INSERT INTO review_comments (id, session_id, card_id, folder_id, commit_sha, path,
+                side, start_line, end_line, line_text, body, state, anchor_status, created_at_ms,
+                updated_at_ms)
+             VALUES ('cmt_old', 'ses_old', 'crd_old', 'fld_1', 'aaa111', 'src/a.rs', 'New', 1, 1,
+                'x', 'Old row', 'Open', 'Anchored', 5, 5)",
+        )
+        .execute(db.pool())
+        .await?;
+        let read = db
+            .list_review_comments(&SessionId::new("ses_old"), &CardId::new("crd_old"))
+            .await?;
+        let [old] = read.as_slice() else {
+            return Err("the old row is not listed under its card".into());
+        };
+        assert_eq!(
+            (old.card_id.as_ref(), old.turn_id.as_ref(), old.round),
+            (Some(&CardId::new("crd_old")), None, None)
+        );
+        let wire = serde_json::to_value(old)?;
+        assert!(wire.get("turn_id").is_none() && wire.get("round").is_none());
         Ok(())
     }
 

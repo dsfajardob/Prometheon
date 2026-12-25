@@ -202,3 +202,41 @@ Not prevented:
 
 Nothing is switched off or set, and nothing about what a Hermes run reads from your machine was
 checked.
+
+## What is and is not masked in stored run text
+
+Before Prometheon stores, logs or sends on a run's text (prompts, reasoning, answers, errors,
+tool calls, events, live progress frames and raw CLI stream logs), it replaces values that match
+its known secret shapes (`definitions/secret-patterns.json`) with `[secret removed]`. Masking
+only touches Prometheon's stored and streamed records; your workspace files are not changed.
+
+### Two places under `.prometheon/` that are left as they are
+
+Two kinds of files inside `<workspace>/.prometheon/` can still hold a key and are intentionally
+left untouched:
+
+- **Bytes kept to be put back into your files** — cut patches (`*.cut.patch`), locked documents
+  and code diffs (`CodeDiff`). Prometheon keeps those exact bytes so a cut or rolled-back run
+  can restore your work cleanly and apply diffs without corruption; replacing part of them with
+  `[secret removed]` would either break patch application or overwrite your restored files with
+  `[secret removed]`.
+- **A CLI's own session files under `.prometheon/harness-sessions/`** — written directly to disk
+  by the external CLI process itself rather than by Prometheon.
+
+### Known shape limits and accepted false positives
+
+The masker matches a fixed set of known shapes (`definitions/secret-patterns.json`, `Bearer`
+tokens, upper-case secret variable assignments and PEM private key blocks), not every secret a
+program can print:
+
+- **Shapes not caught:** lower-case or mixed-case names such as `password:` or `token=` in a URL;
+  `bearer` or `BEARER` in lower or all-upper case; header names written with hyphens; a password
+  embedded in a URL; PGP private key blocks; dotted tokens assigned to a key variable whose head
+  before the first dot is shorter than 16 characters (or has no digit); keys or assignments split
+  across an ANSI color code or a line break; and private-key body lines that sit behind a line
+  prefix; a `Bearer` token of letters only (a token must hold a digit, one of `-._~+/` with a
+  letter or digit after it, or end in `=`, so "Bearer authentication" stays a sentence).
+- **Accepted false positives:** a 12-character (or longer) word with such a sign after `Bearer`
+  (`Bearer self-signed-certificates`), and any 16-character (or longer) alphanumeric identifier
+  containing a digit when assigned to an upper-case `*_KEY` (or `*_TOKEN`, `*_SECRET`,
+  `*_PASSWORD`, `*_PASS`, `*_AUTH`, `*_CREDENTIAL`) variable, are masked as `[secret removed]`.

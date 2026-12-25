@@ -732,3 +732,71 @@ async fn an_existing_data_folder_keeps_its_mode() -> TestResult {
     assert_eq!(mode(&existing.join("state.db"))?, 0o600);
     Ok(())
 }
+
+async fn session_ids(
+    daemon: &RunningDaemon,
+    uri: &str,
+) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    let (status, body) = send(daemon, Method::GET, uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids = (body.as_array()).map(|all| all.iter().map(|s| s["id"].clone()).collect());
+    Ok(ids.unwrap_or_default())
+}
+
+/// EPC-018 epic gate R3: a known workspace whose store is older than this Prometheon (schema 45,
+/// before masking) is upgraded once the daemon starts, without any write request, and its
+/// session is listed again. While another process holds its folder lock the pass skips it and a
+/// GET leaves the store as it was.
+#[tokio::test]
+async fn an_older_store_is_upgraded_after_start_without_a_write_and_its_session_is_listed()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let (data_dir, workspace) = (tmp.path().join("data"), tmp.path().join("ws"));
+    std::fs::create_dir_all(&workspace)?;
+    let daemon = boot(&data_dir).await?;
+    let body = json!({ "name": "Old notes", "description": "", "root_path": workspace,
+        "asset_output_subdir": ".", "core_instruction": "" });
+    let (status, project) = send(&daemon, Method::POST, "/api/projects", Some(body)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let pid = project["id"]
+        .as_str()
+        .ok_or("project has no id")?
+        .to_owned();
+    let body = json!({ "project_id": pid, "title": "Old session", "brief": "B",
+        "yolo_enabled": false, "turns": [] });
+    let (status, session) = send(&daemon, Method::POST, "/api/sessions", Some(body)).await?;
+    assert!(status.is_success(), "{status} {session}");
+    let sid = session["id"].clone();
+    daemon.shutdown().await;
+
+    let paths = WorkspacePaths::of(&workspace);
+    let old = "DROP TABLE old_text_scrub; PRAGMA user_version = 45;";
+    sqlite_file(&paths.store_db, old).await?.close().await;
+    let before = std::fs::read(&paths.store_db)?;
+    let uri = format!("/api/sessions?project_id={pid}");
+
+    let held = flow_daemon::acquire_dir_lock(&paths.root)?;
+    let daemon = boot(&data_dir).await?;
+    daemon.boot_upgrades_done().await;
+    assert_eq!(session_ids(&daemon, &uri).await?, Vec::<Value>::new());
+    assert_eq!(
+        std::fs::read(&paths.store_db)?,
+        before,
+        "a GET or a held lock upgraded it"
+    );
+    held.release();
+    daemon.shutdown().await;
+
+    let daemon = boot(&data_dir).await?;
+    daemon.boot_upgrades_done().await;
+    assert_eq!(session_ids(&daemon, &uri).await?, vec![sid]);
+    daemon.shutdown().await;
+    let pool = sqlite_file(&paths.store_db, "SELECT 1").await?;
+    assert_eq!(user_version(&pool).await?, WORKSPACE_SCHEMA_VERSION);
+    let state: String = sqlx::query_scalar("SELECT state FROM old_text_scrub WHERE id = 1")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(state, "done");
+    pool.close().await;
+    Ok(())
+}

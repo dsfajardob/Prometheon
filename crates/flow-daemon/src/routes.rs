@@ -570,6 +570,8 @@ pub struct AppState {
     pub triggers: Arc<crate::triggers_service::TriggerService>,
     /// The Git commit identities read so far, in memory only (IDENTITY-02).
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
+    /// Active command preview process trees and static preview opener (FTR-PREVIEW).
+    pub previews: Arc<crate::preview_manager::PreviewManager>,
     /// `DaemonConfig::plugin_clone_dir`.
     pub plugin_clone_dir: PathBuf,
     /// The run environment catalog in effect and the warnings found at start, both read once
@@ -650,11 +652,25 @@ pub fn build_router(
         .merge(spec002_router())
         .merge(crate::git_identity_routes::git_identity_router())
         .merge(crate::delivery_routes::delivery_router())
+        .merge(crate::subflow_routes::subflow_router())
+        .merge(crate::session_pipeline_routes::session_pipeline_router())
+        .merge(crate::handovers_routes::handovers_router())
+        .merge(crate::change_sets_routes::change_sets_router())
         .merge(crate::card_reviews_routes::card_reviews_router())
         .merge(crate::card_comments_routes::card_comments_router())
+        .merge(crate::step_comments_routes::step_comments_router())
+        .merge(crate::test_results_db::test_results_router())
+        .merge(crate::session_export::session_export_router())
         .merge(crate::diff_routes::diff_router())
+        .merge(crate::preview_routes::preview_router())
+        .merge(crate::timeline_routes::timeline_router())
+        .merge(crate::session_summary_routes::session_summary_router())
+        .merge(crate::dashboard_routes::project_dashboard_router())
+        .merge(crate::dashboard_routes::activity_calendar_router())
+        .merge(crate::ws_routes::watch_router())
         .merge(harness_templates_router())
         .merge(flow_configs_router())
+        .merge(crate::flow_tree_routes::flow_tree_router())
         .merge(code_routes_router())
         .merge(fs_browse_router())
         .merge(sessions_router())
@@ -863,7 +879,27 @@ async fn get_flow_overview(
     let Some(graph) = state.db.get_flow(&flow_id).await? else {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
     };
-    Ok(Json(flow_engine::build_flow_overview(&graph)))
+    // What the flow each flow step runs takes and returns, at the version it is pinned to.
+    let mut interfaces = BTreeMap::new();
+    for node in &graph.nodes {
+        if let flow_contracts::NodeKind::SubFlow {
+            flow_id,
+            pinned_version,
+            ..
+        } = &node.kind
+        {
+            let at = (flow_id.clone(), *pinned_version);
+            let flow = crate::flow_configs::load_flow_at(&state.db, &state.data_dir, &at).await?;
+            interfaces.insert(at, flow.and_then(|f| f.interface).map(|i| *i));
+        }
+    }
+    let interface_of = |id: &FlowId, at: Option<std::num::NonZeroU32>| {
+        interfaces.get(&(id.clone(), at)).cloned().flatten()
+    };
+    Ok(Json(flow_engine::build_flow_overview(
+        &graph,
+        &interface_of,
+    )))
 }
 
 async fn get_flow(

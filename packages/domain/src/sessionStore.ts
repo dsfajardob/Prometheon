@@ -25,6 +25,7 @@ import type {
   ReviseSessionSpecResponse,
   Session,
   SessionCard,
+  SessionEvent,
   SessionId,
   SessionPlanResponse,
   RouteTarget,
@@ -116,6 +117,10 @@ interface SessionStoreData {
    * opens it, reaches the session's workspace only through the view props of the contracts.
    */
   readonly cardDiff: OpenCardDiff | null;
+  /** Per watched session, how many of its events changed its tree (`PIPELINE_EVENT_TYPES`): its pipeline is read again on each. */
+  readonly treeEvents: Readonly<Record<SessionId, number>>;
+  /** The card code of each session's board the person picked, on the Board or on a graph frame's card strip. */
+  readonly boardCardFocus: Readonly<Record<SessionId, string | null>>;
 }
 
 export interface OpenCardDiff {
@@ -209,7 +214,7 @@ const planReads = new Map<SessionId, number>();
 /** The session events after which the delivery status is read again. */
 const DELIVERY_EVENT_TYPES: ReadonlySet<string> = new Set([
   'delivery_started', 'delivery_finished', 'delivery_taken_back', 'target_brought_in', 'conflict_fix_card_added',
-  'card_moved', 'card_merged', 'session_finished', 'session_reopened', 'branches_tidied',
+  'card_moved', 'card_merged', 'session_finished', 'session_reopened', 'branches_tidied', 'change_set_recorded',
 ]);
 
 const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
@@ -258,6 +263,12 @@ export function applyQueueChange(line: readonly QueuedNode[], change: SessionQue
     ? [...rest, { runId: change.runId, nodeId: change.nodeId, position: change.position }]
     : rest;
 }
+
+/** The events a session logs when a child session of one of its flow steps starts or ends: its tree changed. */
+export const CHILD_SESSION_EVENT_TYPES: ReadonlySet<SessionEvent['type']> = new Set<SessionEvent['type']>(['child_session_started', 'child_session_ended']);
+
+/** The events after which a session's pipeline (`GET .../pipeline`) is read again: a child started, ended or handed over. */
+export const PIPELINE_EVENT_TYPES: ReadonlySet<string> = new Set<string>([...CHILD_SESSION_EVENT_TYPES, 'handover_made']);
 
 /** Session events after which no node of the session waits in line (asking for a pause drains the line). */
 const QUEUE_CLEARING_EVENT_TYPES: ReadonlySet<string> = new Set(['session_pausing', 'session_paused', 'session_finished']);
@@ -427,6 +438,8 @@ export interface SessionStoreState extends SessionStoreData {
    * events. Watching the same session again shares the stream; call the returned function to stop.
    */
   readonly watchSession: (sessionId: SessionId) => () => void;
+  /** Picks the card of `sessionId`'s board that the Board and the graph's card strips show; null picks none. */
+  readonly focusBoardCard: (sessionId: SessionId, code: string | null) => void;
   /** Subscribes to `/ws/global` (shared across callers), patching status immediately and coalescing reloads. */
   readonly watchGlobalSessions: () => () => void;
   /** Follows an invocation's ephemeral stream on its session WebSocket (ref-counted); call disposer to unfollow. */
@@ -653,6 +666,8 @@ function createInitialData(): SessionStoreData {
     ownerRouteRefusal: null,
     cardMoves: {},
     cardDiff: null,
+    treeEvents: {},
+    boardCardFocus: {},
   };
 }
 
@@ -1981,6 +1996,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
             if (pendingMoves === null) nextFrame(flushMoves);
             pendingMoves = { ...pendingMoves, [moved.cardId]: moved };
           }
+          if (PIPELINE_EVENT_TYPES.has(frame.type)) set((state) => ({ treeEvents: { ...state.treeEvents, [sessionId]: (state.treeEvents[sessionId] ?? 0) + 1 } }));
           // A move in line changes nothing else of the session; every other event may.
           if (frame.type === 'node_queue_updated') return;
           queueRefresh();
@@ -1990,6 +2006,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       });
       sessionWatches.set(sessionId, { count: 1, stop });
       return release;
+    },
+
+    focusBoardCard(sessionId: SessionId, code: string | null): void {
+      set((state) => ({ boardCardFocus: { ...state.boardCardFocus, [sessionId]: code } }));
     },
 
     watchGlobalSessions(): () => void {
@@ -2021,7 +2041,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         onEvent: (frame): void => {
           if (frame.stream !== 'session') return;
           set((state) => { const patched = applyGlobalSessionEvent(state.sessions, frame); return patched === null ? {} : { sessions: patched }; });
-          if (frame.eventType !== 'node_queue_updated') queueGlobalRefresh();
+          // An agent's start or end (for the watch wall) changes no session of the list.
+          if (frame.eventType !== 'node_queue_updated' && frame.eventType !== 'invocation_started' && frame.eventType !== 'invocation_finished') queueGlobalRefresh();
         },
         onLagged: (): void => {
           queueGlobalRefresh();

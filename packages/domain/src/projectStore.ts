@@ -34,6 +34,7 @@ import type {
 
 export type ProjectWorkspaceTab =
   | 'sessions'
+  | 'dashboard'
   | 'triggers'
   | 'flows'
   | 'agents'
@@ -44,6 +45,7 @@ export type ProjectWorkspaceTab =
 
 export const PROJECT_WORKSPACE_TABS: readonly ProjectWorkspaceTab[] = [
   'sessions',
+  'dashboard',
   'triggers',
   'flows',
   'agents',

@@ -576,7 +576,24 @@ async fn a_cli_limit_hold_lists_since_it_was_first_recorded() -> TestResult {
     d.shutdown().await;
 
     let d = boot(data.path()).await?;
+    // The start-up pass that upgrades older stores writes too: wait for it.
+    d.boot_upgrades_done().await;
     let _ = attention(&d).await?;
+    // At start the daemon tries the held CLI once (it cannot start) and writes the hold's next
+    // try; under load that write may land after the read above: wait for it too.
+    for _ in 0..200 {
+        let lookup = d.state().workspaces.lookup(root.path()).await?;
+        let flow_daemon::WorkspaceLookup::Open(store) = lookup else {
+            break;
+        };
+        let tries: i64 = sqlx::query_scalar("SELECT tries FROM limit_events WHERE id = 'lim_1'")
+            .fetch_one(store.db().pool())
+            .await?;
+        if tries > 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     // The daemon's own start-up write may still be releasing the folder lock: wait for it, so
     // the two pictures compare only what the GET could change.
     let owner = root.path().join(".prometheon/.writer.lock.owner");

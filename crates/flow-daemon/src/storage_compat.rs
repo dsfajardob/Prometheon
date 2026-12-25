@@ -330,6 +330,31 @@ async fn back_up(pool: &SqlitePool, path: &Path, from: u32) -> Result<PathBuf, D
     Ok(backup)
 }
 
+/// Deletes the pre-migration copies beside the store at `path` taken from a schema older than
+/// `schema`, and what a copy stopped half way left of its temporary file.
+pub async fn remove_backups_older_than(path: &Path, schema: u32) -> std::io::Result<()> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return Ok(());
+    };
+    let prefix = format!("{name}{BACKUP_MARKER}");
+    let mut entries = tokio::fs::read_dir(dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        // `<created ms>.v<schema>.bak`, perhaps followed by `.sqlite.tmp`.
+        let from = (file_name.strip_prefix(&prefix)).and_then(|rest| {
+            rest.split('.')
+                .nth(1)?
+                .strip_prefix('v')?
+                .parse::<u32>()
+                .ok()
+        });
+        if from.is_some_and(|from| from < schema) {
+            tokio::fs::remove_file(entry.path()).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Deletes the oldest pre-migration backups beside `kept` (the one just taken) so five remain.
 /// `kept` ranks newest whatever its name says, so it is never deleted.
 async fn prune_backups(kept: &Path) -> std::io::Result<()> {

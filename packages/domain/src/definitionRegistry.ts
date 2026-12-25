@@ -7,6 +7,7 @@ import type {
   FallbackEntry,
   FlowConfigFile,
   FlowGraph,
+  FlowTreeBundle,
   HarnessCommandDef,
   HarnessCommandSpec,
   HarnessDefinitionFile,
@@ -26,7 +27,7 @@ import type {
   TurnOutputSpec,
   Value,
 } from '@prometheon/contracts';
-import { isSafeRelativePath, validateDataFields } from '@prometheon/contracts';
+import { isSafeRelativePath, MAX_CHILD_DEPTH, validateDataFields } from '@prometheon/contracts';
 import { turnRoundFlowEngine } from './flowEngineClass';
 import {
   BUNDLED_AGENT_DEFINITION_FILES,
@@ -36,7 +37,7 @@ import {
 } from './generatedDefinitions';
 import { parseAgentConfigFile, parseFlowConfigFile } from './harnessApiClient';
 import { isFlowCardProducing } from './kanbanRules';
-import { findSecretPatternMatches } from './secretScan';
+import { findSecretPatternMatches, hasBearerToken } from './secretScan';
 import { formatValidationError, validateFlowGraph } from './validation';
 import {
   expectArray,
@@ -66,6 +67,10 @@ export type ParseFlowConfigResult =
       readonly config: FlowConfigFile;
       readonly graph: FlowGraph;
     }
+  | { readonly ok: false; readonly errors: readonly string[] };
+
+export type ParseFlowTreeBundleResult =
+  | { readonly ok: true; readonly bundle: FlowTreeBundle; readonly graphs: readonly FlowGraph[] }
   | { readonly ok: false; readonly errors: readonly string[] };
 
 export type ParseSessionTemplateResult =
@@ -106,11 +111,9 @@ export interface DefinitionRegistry {
 
 export { findSecretPatternMatches };
 
-const BEARER_TOKEN_REGEX = /\bBearer\s+[A-Za-z0-9._~+/-]{12,}/;
-
 function scanDefinitionSecrets(rawText: string): readonly string[] {
   const hits = [...findSecretPatternMatches(rawText)];
-  if (BEARER_TOKEN_REGEX.test(rawText) && !hits.includes('bearer-token')) {
+  if (hasBearerToken(rawText) && !hits.includes('bearer-token')) {
     hits.push('bearer-token');
   }
   return hits;
@@ -632,6 +635,10 @@ export function parseAndValidateFlowConfigJson(
     }
   }
 
+  for (const sub of config.subflow_nodes ?? []) {
+    checkScopeRefs('SubFlow', sub.node_id, sub.turn_id, sub.round_id, sub.parent_loop_id);
+  }
+
   const talkLineIds = new Set<string>();
   for (const talk of config.talk_lines ?? []) {
     if (talk.id.trim().length === 0) errors.push('talk_lines entry id must not be empty.');
@@ -647,6 +654,9 @@ export function parseAndValidateFlowConfigJson(
   for (const [idx, prereq] of (config.prerequisites ?? []).entries()) {
     if (prereq.trim().length === 0) errors.push(`prerequisites[${String(idx)}] must not be empty.`);
   }
+  // What a flow takes follows the rule of a data output's fields; a flow may take nothing.
+  const takes = config.interface?.takes ?? [];
+  if (takes.length > 0) for (const why of Object.values(validateDataFields(takes))) errors.push(`Takes: ${why}`);
 
   errors.push(...validateDefaultPins(config, turnIds));
   // Whether the agent exists is not checked: a flow may be imported before its agents.
@@ -685,6 +695,79 @@ export function parseAndValidateFlowConfigJson(
   }
 
   return { ok: true, config, graph };
+}
+
+/** `FlowTreeBundle::schema_version` this build reads (`FLOW_TREE_BUNDLE_SCHEMA_VERSION`). */
+export const FLOW_TREE_BUNDLE_SCHEMA_VERSION: number = 1;
+/** The most flows one bundle holds, the root counted (`MAX_BUNDLE_FLOWS`). */
+export const MAX_BUNDLE_FLOWS: number = 32;
+
+/**
+ * Twin of the daemon's check of a bundled import (`FlowTreeBundle`), made before any flow is
+ * written: every flow passes `parseAndValidateFlowConfigJson`, each flow is there once and before
+ * the flows that run it (so none runs itself), the root is last, and there are at most
+ * `MAX_BUNDLE_FLOWS` flows and `MAX_CHILD_DEPTH` levels of flows below any of them.
+ */
+export function parseAndValidateFlowTreeBundleJson(rawJson: string, options?: ParseFlowConfigOptions): ParseFlowTreeBundleResult {
+  const secretHits = scanDefinitionSecrets(rawJson);
+  if (secretHits.length > 0) {
+    return { ok: false, errors: [`Flow bundle must not contain credentials or API key patterns (${secretHits.join(', ')}).`] };
+  }
+  let parsed: unknown;
+  try {
+    parsed = parseJsonUnknown(rawJson);
+  } catch (err: unknown) {
+    return { ok: false, errors: [err instanceof Error ? `Invalid JSON in flow bundle: ${err.message}` : 'Invalid JSON in flow bundle.'] };
+  }
+  if (!isRecord(parsed)) return { ok: false, errors: ['A flow bundle must be a JSON object.'] };
+  const errors: string[] = [];
+  if (parsed['schema_version'] !== FLOW_TREE_BUNDLE_SCHEMA_VERSION) {
+    errors.push(`Unsupported flow bundle schema_version ${String(parsed['schema_version'])} (expected ${String(FLOW_TREE_BUNDLE_SCHEMA_VERSION)}).`);
+  }
+  const rootFlowId = typeof parsed['root_flow_id'] === 'string' ? parsed['root_flow_id'] : '';
+  const rawFlows = Array.isArray(parsed['flows']) ? parsed['flows'] : [];
+  if (rawFlows.length === 0 || rawFlows.length > MAX_BUNDLE_FLOWS) {
+    errors.push(`A flow bundle holds 1 to ${String(MAX_BUNDLE_FLOWS)} flows, got ${String(rawFlows.length)}.`);
+  }
+  let secretWarnings: NonNullable<FlowTreeBundle['secret_warnings']> = [];
+  try {
+    secretWarnings = parsed['secret_warnings'] === undefined ? [] : expectArray(parsed['secret_warnings'], 'secret_warnings').map((item, idx) => {
+      const rec = expectRecord(item, `secret_warnings[${String(idx)}]`);
+      return { location: expectString(rec['location'], 'location'), pattern_id: expectString(rec['pattern_id'], 'pattern_id'), message: expectString(rec['message'], 'message') };
+    });
+  } catch (err: unknown) {
+    errors.push(err instanceof Error ? err.message : 'Invalid secret_warnings in flow bundle.');
+  }
+  if (errors.length > 0) return { ok: false, errors };
+
+  const bundled = new Set(rawFlows.map((raw) => (isRecord(raw) && typeof raw['flow_id'] === 'string' ? raw['flow_id'] : '')));
+  // How many levels of flows of the bundle each flow runs below it; a flow from outside counts one.
+  const levels = new Map<string, number>();
+  const flows: FlowConfigFile[] = [];
+  const graphs: FlowGraph[] = [];
+  for (const [idx, raw] of rawFlows.entries()) {
+    const at = `flows[${String(idx)}]`;
+    const result = parseAndValidateFlowConfigJson(JSON.stringify(raw), options);
+    if (!result.ok) {
+      errors.push(...result.errors.map((why) => `${at}: ${why}`));
+      continue;
+    }
+    const { config } = result;
+    if (levels.has(config.flow_id)) errors.push(`${at}: flow "${config.flow_id}" is in the bundle twice.`);
+    let level = 0;
+    for (const step of config.subflow_nodes ?? []) {
+      const below = levels.get(step.flow_id);
+      if (below === undefined && bundled.has(step.flow_id)) errors.push(`${at}: "${config.flow_id}" runs "${step.flow_id}", which must come before it.`);
+      level = Math.max(level, (below ?? 0) + 1);
+    }
+    if (level > MAX_CHILD_DEPTH) errors.push(`${at}: "${config.flow_id}" nests ${String(level)} levels of flows; at most ${String(MAX_CHILD_DEPTH)} are allowed.`);
+    levels.set(config.flow_id, level);
+    flows.push(config);
+    graphs.push(result.graph);
+  }
+  if (errors.length === 0 && flows.at(-1)?.flow_id !== rootFlowId) errors.push(`The root flow "${rootFlowId}" must be the last flow of the bundle.`);
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, bundle: { schema_version: FLOW_TREE_BUNDLE_SCHEMA_VERSION, root_flow_id: rootFlowId, flows, secret_warnings: secretWarnings }, graphs };
 }
 
 function validateDefaultPins(

@@ -3413,6 +3413,47 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(wbChecklist).toBeTruthy();
   });
 
+  it('16b) FlowImportModal says a flow whose name was taken was imported as Name 2 (1440x900)', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockHarness = createMockHarnessClient(starterAgents);
+    const baseGraph = makeCreatedParallelFlow();
+    const config: FlowConfigFile = { ...turnRoundFlowEngine.extractConfigFile(baseGraph), flow_id: 'flw_dup', name: 'Review loop' };
+    const imported = { ...turnRoundFlowEngine.compileConfigToGraph(config), name: 'Review loop 2' };
+    const importWithReport = vi
+      .fn<(c: FlowConfigFile, asTemplate?: boolean) => Promise<ImportFlowResult>>()
+      .mockResolvedValue({ flow: imported, quarantine: { unreviewed_code_node_ids: [], requested_brain_write_node_ids: [], required_env_names: [] }, renamed_from: 'Review loop' });
+    render(
+      <FlowsOverviewPage
+        savedFlows={[]}
+        createdFlows={[baseGraph]}
+        deletedFlowIds={new Set()}
+        activeFlowGraph={baseGraph}
+        templates={[findBuiltInFlowGraphTemplate('tpl_software_factory')]}
+        harnessClient={{ ...mockHarness.client, importFlowConfigWithReport: importWithReport }}
+        onOpenActiveGraph={vi.fn()}
+        onCreateNewFlow={vi.fn()}
+        onOpenCreatedFlow={vi.fn()}
+        onOpenSavedFlow={vi.fn()}
+        onDuplicateFlow={vi.fn()}
+        onDeleteFlow={vi.fn()}
+        onUseTemplate={vi.fn()}
+        onDuplicateTemplate={vi.fn()}
+        onDeleteTemplate={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('flows-import-json-button'));
+    const modal = screen.getByTestId('flow-import-json-modal');
+    fireEvent.change(within(modal).getByTestId('flow-import-json-textarea'), { target: { value: JSON.stringify(config) } });
+    fireEvent.click(within(modal).getByTestId('flow-import-submit'));
+    const notice = await screen.findByTestId('flow-import-renamed-notice');
+    expect(notice.textContent).toBe('Imported as “Review loop 2”: a flow named “Review loop” already exists.');
+    expect(notice.className).toContain('bg-muted');
+    expect(notice.className).not.toMatch(/bg-(zinc|slate|gray|neutral|white|black)/);
+    expect(screen.queryByTestId('flow-import-submit')).toBeNull();
+    fireEvent.click(screen.getByTestId('flow-import-done'));
+    expect(screen.queryByTestId('flow-import-json-modal')).toBeNull();
+  });
+
   it('17) harnessApiClient scans Bearer/sk- warnings, parses document secret_warnings, and supports importFlowConfigWithReport fallback', async () => {
     const baseGraph = makeCreatedParallelFlow();
     const baseConfig = turnRoundFlowEngine.extractConfigFile(baseGraph);
