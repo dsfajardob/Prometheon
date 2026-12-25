@@ -30,6 +30,7 @@ function makeDetail(over: Partial<InvocationDetailResponse> = {}): InvocationDet
       { section: 'system', origin: 'AgentSystem', source: 'agt_dev', content: 'Write clean TypeScript.', size_bytes: 23 },
       { section: 'main', origin: 'HandoffBrief', source: 'agt_arch', content: 'Follow DESIGN.md tokens.', size_bytes: 24 },
       { section: 'main', origin: 'PeerQuestion', source: 'agt_be', content: 'Does the route accept blob hashes?', size_bytes: 34 },
+      { section: 'main', origin: 'ArtDirection', source: null, content: 'Flat shading.', size_bytes: 13 },
     ],
     tool_calls: [{
       id: 'tc_1', invocation_id: 'inv_1', seq: 1, tool: 'ask_agent',
@@ -69,7 +70,7 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
       ['invocation-snapshot-effort', 'high'], ['invocation-card-badge', 'C-1'], ['invocation-iteration', 'Iteration 2'],
       ['invocation-prompt-system-0-origin', 'Agent system'], ['invocation-prompt-main-0-origin', 'Handoff brief'],
       ['invocation-prompt-main-0-source', 'Brief from Architect'], ['invocation-prompt-main-1-origin', 'Peer question'],
-      ['invocation-prompt-main-1-source', 'Question from Backend Dev'],
+      ['invocation-prompt-main-1-source', 'Question from Backend Dev'], ['invocation-prompt-main-2-origin', 'Art direction'],
     ] as const) {
       expect(screen.getByTestId(id).textContent).toBe(text);
     }

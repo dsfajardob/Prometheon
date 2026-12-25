@@ -793,6 +793,11 @@ pub fn collect_types() -> Types {
         .register::<crate::AssetDetailResponse>()
         .register::<crate::FolderAssetRules>()
         .register::<crate::AssetOutputEvidence>()
+        // ART-01: a project's art direction and its route bodies.
+        .register::<crate::ArtDirection>()
+        .register::<crate::ArtDirectionResponse>()
+        .register::<crate::SaveArtDirectionRequest>()
+        .register::<crate::UseAsReferenceRequest>()
         // COACH-01: improvement proposal contracts
         .register::<crate::lab_proposals::LabReviewId>()
         .register::<crate::lab_proposals::CoachTrigger>()
