@@ -1348,7 +1348,12 @@ impl FlowCoordinator {
                         .rollback(wt_path, &prev_snap.hidden_ref)
                         .await?;
 
-                    scheduler.record_body_node_rollback(&body_node_id, step.iteration, &prev_snap);
+                    scheduler.record_body_node_rollback(
+                        topology,
+                        &body_node_id,
+                        step.iteration,
+                        &prev_snap,
+                    );
 
                     self.event_sink
                         .emit(RunEvent::NodeStateChanged {
@@ -1886,6 +1891,11 @@ struct LoopRuntimeState {
     iteration_worst_quota: QuotaStatus,
     iteration_body_outputs: BTreeMap<PortId, FlowValue>,
     executed_in_current_iter: BTreeSet<NodeId>,
+    /// The workspace the body node that finished last in this pass left; cleared when a body
+    /// node is rolled back, so a pass that was undone hands nothing on.
+    latest_workspace: Option<GitSnapshot>,
+    /// What this pass starts from: the latest workspace of an earlier pass (`None` in pass 1).
+    carried_workspace: Option<GitSnapshot>,
 }
 
 impl Default for LoopRuntimeState {
@@ -1900,6 +1910,8 @@ impl Default for LoopRuntimeState {
             iteration_worst_quota: QuotaStatus::Healthy,
             iteration_body_outputs: BTreeMap::new(),
             executed_in_current_iter: BTreeSet::new(),
+            latest_workspace: None,
+            carried_workspace: None,
         }
     }
 }
@@ -2090,6 +2102,8 @@ impl SchedulerState {
                 } else if self.is_non_loop_node_ready(topology, node_id) {
                     let (inputs, workspace_inputs, all_skipped) =
                         self.collect_forward_inputs(topology, node_id);
+                    let workspace_inputs =
+                        self.carry_loop_workspace(topology, node_id, workspace_inputs);
                     self.mark_forward_inputs_consumed(topology, node_id);
                     let next_iteration = self.increment_node_iteration(node_id);
 
@@ -2296,6 +2310,7 @@ impl SchedulerState {
         }
 
         // Update enclosing active LoopControllers that own this body node.
+        let workspace_port = PortId::from(ports::HARNESS_OUT_WORKSPACE);
         for (loop_id, body_nodes) in &topology.loop_body_nodes {
             if body_nodes.contains(node_id)
                 && let Some(loop_state) = self.loop_states.get_mut(loop_id)
@@ -2305,6 +2320,12 @@ impl SchedulerState {
                 loop_state.iteration_worst_quota =
                     merge_quota_status(&loop_state.iteration_worst_quota, &result.quota_status);
                 loop_state.executed_in_current_iter.insert(node_id.clone());
+                if rolled_back {
+                    loop_state.latest_workspace = None;
+                } else if let Some(FlowValue::Workspace(snap)) = result.outputs.get(&workspace_port)
+                {
+                    loop_state.latest_workspace = Some(snap.clone());
+                }
                 for (port_id, val) in &result.outputs {
                     loop_state
                         .iteration_body_outputs
@@ -2366,6 +2387,8 @@ impl SchedulerState {
             loop_state.iteration_worst_quota = QuotaStatus::Healthy;
             loop_state.iteration_body_outputs.clear();
             loop_state.executed_in_current_iter.clear();
+            loop_state.latest_workspace = None;
+            loop_state.carried_workspace = None;
         }
 
         self.publish_loop_continue_step(topology, node_id, entry_value);
@@ -2395,6 +2418,10 @@ impl SchedulerState {
             state.iteration_worst_quota = QuotaStatus::Healthy;
             state.iteration_body_outputs.clear();
             state.executed_in_current_iter.clear();
+            // A pass that left no workspace keeps handing on the one before it.
+            if let Some(latest) = state.latest_workspace.take() {
+                state.carried_workspace = Some(latest);
+            }
         }
 
         self.reset_loop_body_for_next_iteration(topology, node_id);
@@ -2431,10 +2458,18 @@ impl SchedulerState {
 
     fn record_body_node_rollback(
         &mut self,
+        topology: &GraphTopology,
         body_node_id: &NodeId,
         current_iteration: u32,
         prev_snap: &GitSnapshot,
     ) {
+        for (loop_id, body_nodes) in &topology.loop_body_nodes {
+            if body_nodes.contains(body_node_id)
+                && let Some(loop_state) = self.loop_states.get_mut(loop_id)
+            {
+                loop_state.latest_workspace = None;
+            }
+        }
         if let Some(rt) = self.node_runtime.get_mut(body_node_id) {
             rt.last_clean_snapshot = Some(prev_snap.clone());
             rt.rolled_back_at_iter = Some(current_iteration);
@@ -2481,6 +2516,33 @@ impl SchedulerState {
         }
 
         self.publish_loop_exit_step(topology, node_id, exit_value, break_reason_value);
+    }
+
+    /// From the second pass on, a body node that takes no workspace from inside its loop starts
+    /// from the workspace the loop's earlier pass ended with, not from the loop's first base:
+    /// in `A -> B -> loop`, pass 2 of `A` builds on what `B` left in pass 1. The innermost loop
+    /// holding such a workspace wins.
+    fn carry_loop_workspace(
+        &self,
+        topology: &GraphTopology,
+        node_id: &NodeId,
+        workspace_inputs: Vec<(NodeId, GitSnapshot)>,
+    ) -> Vec<(NodeId, GitSnapshot)> {
+        let carried = (topology.loop_body_nodes.iter())
+            .filter(|(_, body)| {
+                body.contains(node_id)
+                    && !workspace_inputs.iter().any(|(src, _)| body.contains(src))
+            })
+            .filter_map(|(loop_id, body)| {
+                let state = self.loop_states.get(loop_id)?;
+                let snap = state.carried_workspace.as_ref()?;
+                (state.phase == LoopPhase::RunningBody).then_some((body.len(), loop_id, snap))
+            })
+            .min_by_key(|(body_len, _, _)| *body_len);
+        match carried {
+            Some((_, loop_id, snap)) => vec![(loop_id.clone(), snap.clone())],
+            None => workspace_inputs,
+        }
     }
 
     fn increment_node_iteration(&mut self, node_id: &NodeId) -> u32 {
@@ -5771,8 +5833,240 @@ mod tests {
             .filter(|a| a.node_id.as_str() == "down")
             .map(|a| a.exclusive_handoff)
             .collect();
-        assert_eq!(up_reuses, vec![false, true, true]);
+        // From round 2 `up` starts from what `down` left, a new base commit every round.
+        assert_eq!(up_reuses, vec![false, false, false]);
         assert_eq!(down_reuses, vec![false, false, false]);
+        Ok(())
+    }
+
+    fn snap_at(hidden_ref: &str) -> GitSnapshot {
+        GitSnapshot {
+            repo_root: PathBuf::from("/repo"),
+            commit_sha: format!("sha:{hidden_ref}"),
+            hidden_ref: hidden_ref.to_owned(),
+            diff_asset: None,
+        }
+    }
+
+    /// `input_ws -> loop_ctrl -> a -> b -> router -> loop_ctrl`, the loop feeding back JSON.
+    /// With `a_takes_input`, `a` also takes the input's workspace directly; without it `a` gets
+    /// a workspace only from the loop's first pass.
+    fn two_writer_loop_graph(root: &Path, a_takes_input: bool) -> FlowGraph {
+        let policy = LoopPolicy {
+            max_iterations: nz(3),
+            max_duration_ms: None,
+            max_loop_tokens: None,
+            max_run_tokens: None,
+            break_on_quota_warning: false,
+            until_data: Vec::new(),
+            exit_when: None,
+        };
+        let fwd = EdgeKind::Forward;
+        let mut edges = vec![
+            make_edge(
+                "e_in",
+                "input_ws",
+                ports::INPUT_OUT,
+                "loop_ctrl",
+                ports::LOOP_IN,
+                fwd,
+            ),
+            make_edge(
+                "e_cont",
+                "loop_ctrl",
+                ports::LOOP_CONTINUE,
+                "a",
+                ports::HARNESS_IN_FEEDBACK,
+                fwd,
+            ),
+            make_edge(
+                "e_ab",
+                "a",
+                ports::HARNESS_OUT_WORKSPACE,
+                "b",
+                ports::HARNESS_IN_WORKSPACE,
+                fwd,
+            ),
+            make_edge(
+                "e_br",
+                "b",
+                ports::HARNESS_OUT_RESULT,
+                "router",
+                ports::ROUTER_IN,
+                fwd,
+            ),
+            make_edge(
+                "e_back",
+                "router",
+                ports::ROUTER_OUT,
+                "loop_ctrl",
+                ports::LOOP_FEEDBACK,
+                EdgeKind::LoopBack,
+            ),
+        ];
+        if a_takes_input {
+            edges.push(make_edge(
+                "e_ws",
+                "input_ws",
+                ports::INPUT_OUT,
+                "a",
+                ports::HARNESS_IN_WORKSPACE,
+                fwd,
+            ));
+        }
+        let input = NodeKind::Input {
+            value: FlowValue::Workspace(base_workspace_snapshot(root)),
+        };
+        let router = NodeKind::Router {
+            route_field: None,
+            routes: Vec::new(),
+        };
+        FlowGraph {
+            id: FlowId::from("two-writer-loop"),
+            name: "Two writers in a loop".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node("input_ws", input),
+                make_node("loop_ctrl", NodeKind::LoopController { policy }),
+                make_harness("a"),
+                make_harness("b"),
+                make_node("router", router),
+            ],
+            edges,
+            ui_meta: None,
+        }
+    }
+
+    #[test]
+    fn a_loop_keeps_its_latest_body_workspace_and_forgets_it_on_a_rollback() {
+        let graph = two_writer_loop_graph(Path::new("/repo"), false);
+        let topology = GraphTopology::from_graph(&graph);
+        let mut scheduler = SchedulerState::new(&topology);
+        let (loop_id, a, b) = (
+            NodeId::from("loop_ctrl"),
+            NodeId::from("a"),
+            NodeId::from("b"),
+        );
+        let wrote = |hidden_ref: &str, rolled_back: bool| NodeExecutionResult {
+            outputs: BTreeMap::from([(
+                PortId::from(ports::HARNESS_OUT_WORKSPACE),
+                FlowValue::Workspace(snap_at(hidden_ref)),
+            )]),
+            checkpoint_ref: Some(hidden_ref.to_owned()),
+            rolled_back_to_ref: rolled_back.then(|| hidden_ref.to_owned()),
+            ..NodeExecutionResult::default()
+        };
+        let state = |s: &SchedulerState| {
+            let st = s.loop_states.get(&loop_id).cloned().unwrap_or_default();
+            let hidden = |snap: Option<GitSnapshot>| snap.map(|s| s.hidden_ref);
+            (hidden(st.latest_workspace), hidden(st.carried_workspace))
+        };
+        let some = |r: &str| Some(r.to_owned());
+
+        scheduler.record_loop_entry_completion(&topology, &loop_id, BTreeMap::new(), clock_now());
+        scheduler.record_standard_completion(&topology, &a, 1, wrote("a1", false));
+        assert_eq!(state(&scheduler), (some("a1"), None));
+        scheduler.record_standard_completion(&topology, &b, 1, wrote("b1", false));
+        assert_eq!(state(&scheduler), (some("b1"), None));
+        let cont = BTreeMap::new();
+        scheduler.record_loop_continue_completion(
+            &topology,
+            &loop_id,
+            1,
+            QuotaStatus::Healthy,
+            cont,
+        );
+        assert_eq!(state(&scheduler), (None, some("b1")));
+
+        // Pass 2: `a` takes nothing from inside the loop, so it starts from `b`'s pass-1 head;
+        // `b` takes `a`'s workspace and keeps it.
+        let carried = scheduler.carry_loop_workspace(&topology, &a, Vec::new());
+        assert_eq!(carried, vec![(loop_id.clone(), snap_at("b1"))]);
+        let from_a = vec![(a.clone(), snap_at("a2"))];
+        assert_eq!(
+            scheduler.carry_loop_workspace(&topology, &b, from_a.clone()),
+            from_a
+        );
+
+        // A rollback forgets the pass's latest workspace, and the next pass starts from the
+        // last one that was not undone.
+        scheduler.record_standard_completion(&topology, &a, 2, wrote("a2", false));
+        scheduler.record_standard_completion(&topology, &b, 2, wrote("b1", true));
+        assert_eq!(state(&scheduler), (None, some("b1")));
+        scheduler.record_standard_completion(&topology, &b, 2, wrote("b2", false));
+        scheduler.record_body_node_rollback(&topology, &b, 2, &snap_at("b1"));
+        assert_eq!(state(&scheduler), (None, some("b1")));
+        let cont = BTreeMap::new();
+        scheduler.record_loop_continue_completion(
+            &topology,
+            &loop_id,
+            2,
+            QuotaStatus::Healthy,
+            cont,
+        );
+        assert_eq!(state(&scheduler), (None, some("b1")));
+    }
+
+    #[tokio::test]
+    async fn each_pass_of_a_two_writer_loop_starts_from_what_the_last_writer_left() -> TestResult {
+        for a_takes_input in [true, false] {
+            let tmp = TempDir::new()?;
+            let worktrees = Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf()));
+            let runs: Arc<Mutex<Vec<(NodeId, u32)>>> = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&runs);
+            let harness = Arc::new(ScriptedHarnessAdapter::new(move |req, _, _| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.lock().await.push((req.node_id.clone(), req.iteration));
+                    Ok(ok_outcome(json!({ "ok": true })))
+                }
+            }));
+            let coordinator = FlowCoordinator::new(
+                CoordinatorConfig::default(),
+                CoordinatorServices {
+                    worktree_driver: Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>,
+                    asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                    harness_adapter: harness,
+                    event_sink: Arc::new(NoopEventSink),
+                },
+            );
+            let report = coordinator
+                .execute_flow(
+                    RunId::from("run-carry"),
+                    WorkspacePaths::of(tmp.path()),
+                    two_writer_loop_graph(tmp.path(), a_takes_input),
+                    CancellationToken::new(),
+                )
+                .await?;
+            assert_eq!(report.status, RunStatus::Succeeded, "{a_takes_input}");
+
+            let acquires = worktrees.acquires.lock().await;
+            let bases = |node: &str| -> Vec<String> {
+                let of_node = acquires.iter().filter(|c| c.node_id.as_str() == node);
+                of_node.map(|c| c.base_ref.clone()).collect()
+            };
+            let refs = |node: &str, iters: &[u32]| -> Vec<String> {
+                let iters = iters.iter();
+                iters
+                    .map(|i| format!("refs/flows/run-carry/{node}/iter_{i}"))
+                    .collect()
+            };
+            let mut want_a = vec!["refs/heads/main".to_owned()];
+            want_a.extend(refs("b", &[1, 2]));
+            assert_eq!(bases("a"), want_a, "{a_takes_input}");
+            assert_eq!(bases("b"), refs("a", &[1, 2, 3]), "{a_takes_input}");
+            drop(acquires);
+            let a_runs: Vec<u32> = (runs.lock().await.iter())
+                .filter(|(n, _)| n.as_str() == "a")
+                .map(|(_, i)| *i)
+                .collect();
+            assert_eq!(a_runs, vec![1, 2, 3], "{a_takes_input}");
+            let loop_snap = report.nodes.get(&NodeId::from("loop_ctrl")).ok_or("loop")?;
+            assert_eq!(
+                loop_snap.break_reason,
+                Some(BreakReason::MaxIterationsReached)
+            );
+        }
         Ok(())
     }
 
