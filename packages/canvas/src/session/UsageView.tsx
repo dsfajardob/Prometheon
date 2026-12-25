@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { BoardColumn, InvocationRecord, Session, SessionUsageReport, UsageTotals } from '@prometheon/contracts';
 import {
@@ -33,8 +33,28 @@ export interface UsageViewProps {
   readonly usageClient?: UsageApiClient | undefined;
 }
 
-/** The daemon's SQL usage report of the session, read again as the session changes. */
-function useUsageReport(client: UsageApiClient | null, sessionId: string, refreshKey: number): SessionUsageReport | null {
+/** How often at most the usage report is read again while the session changes. */
+export const USAGE_REREAD_MS = 3000;
+
+/** `key`, changed at most once every `ms`: the latest change is taken when the wait is over. */
+function useThrottledKey(key: number, ms: number): number {
+  const [shown, setShown] = useState(key);
+  const lastRead = useRef(0);
+  useEffect(() => {
+    if (key === shown) return undefined;
+    const wait = Math.max(0, lastRead.current + ms - Date.now());
+    const timer = setTimeout(() => {
+      lastRead.current = Date.now();
+      setShown(key);
+    }, wait);
+    return (): void => { clearTimeout(timer); };
+  }, [key, shown, ms]);
+  return shown;
+}
+
+/** The daemon's SQL usage report of the session, read again as the session changes (at most every few seconds). */
+function useUsageReport(client: UsageApiClient | null, sessionId: string, changedAt: number): SessionUsageReport | null {
+  const refreshKey = useThrottledKey(changedAt, USAGE_REREAD_MS);
   const [read, setRead] = useState<{ readonly refreshKey: number; readonly report: SessionUsageReport } | null>(null);
   useEffect(() => {
     if (client === null) return undefined;
@@ -177,7 +197,8 @@ export function UsageView(props: UsageViewProps): ReactElement {
   );
   const report = useUsageReport(usageClient, session.id, session.updated_at_utc_ms);
   // The header: the daemon's SQL totals once read (a count not reported stays so), else the session's own.
-  const reported = report?.totals.tokens;
+  // A report of no runs holds no counts at all: nothing has run yet, which is not "not reported".
+  const reported = report !== null && report.totals.invocations > 0 ? report.totals.tokens : undefined;
   const inputTokens = (reported === undefined ? usage.inputTokens : reported.input_tokens ?? null);
   const outputTokens = (reported === undefined ? usage.outputTokens : reported.output_tokens ?? null);
   const cachedTokens = reported === undefined ? usage.cachedTokens : reported.cached_tokens ?? null;
@@ -320,7 +341,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
       {report !== null ? (
         <>
           {report.by_agent.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">No agent usage recorded in this session yet.</p>
+            <p className="text-[13px] text-muted-foreground">Nothing has run in this session yet.</p>
           ) : null}
           <TotalsTable
             title="Agents" testId="usage-by-agent" rows={report.by_agent} label={agentName}
@@ -382,7 +403,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
                     colSpan={14}
                     className="border-t border-border px-3 py-4 text-[13px] text-muted-foreground"
                   >
-                    No agent usage recorded in this session yet.
+                    Nothing has run in this session yet.
                   </td>
                 </tr>
               ) : (

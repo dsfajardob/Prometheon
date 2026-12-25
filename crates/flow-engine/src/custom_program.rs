@@ -45,6 +45,9 @@ pub struct ParsedCustomProgramOutput {
     pub usage: Option<CustomProgramUsage>,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// The counts as the program reported them: `None` is "not reported", never 0 (FTR-USAGE).
+    pub reported_input_tokens: Option<u64>,
+    pub reported_output_tokens: Option<u64>,
     pub cost_usd: Option<f64>,
     pub tool_calls: Vec<CustomAgentReportedToolCall>,
     pub reasoning: Option<String>,
@@ -790,11 +793,11 @@ fn parse_io_fields(v: PyVal, is_output: bool) -> Result<Vec<ContractField>, Stri
 pub fn parse_custom_program_stdout(stdout: &str) -> Result<ParsedCustomProgramOutput, String> {
     let mut map = extract_final_json_object(stdout)?;
     let output_type = json_opt_str(map.remove("type"), "type")?;
-    let (usage, input_tokens, output_tokens, incomplete_metrics) = match map
+    let (usage, reported_input_tokens, reported_output_tokens, incomplete_metrics) = match map
         .remove("usage")
         .filter(|v| !v.is_null())
     {
-        None => (None, 0, 0, true),
+        None => (None, None, None, true),
         Some(Value::Object(u)) => match (
             u.get("input_tokens").and_then(Value::as_u64),
             u.get("output_tokens").and_then(Value::as_u64),
@@ -804,11 +807,11 @@ pub fn parse_custom_program_stdout(stdout: &str) -> Result<ParsedCustomProgramOu
                     input_tokens: i,
                     output_tokens: o,
                 }),
-                i,
-                o,
+                Some(i),
+                Some(o),
                 false,
             ),
-            (i, o) => (None, i.unwrap_or(0), o.unwrap_or(0), true),
+            (i, o) => (None, i, o, true),
         },
         Some(
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_),
@@ -899,8 +902,10 @@ pub fn parse_custom_program_stdout(stdout: &str) -> Result<ParsedCustomProgramOu
     Ok(ParsedCustomProgramOutput {
         output_type,
         usage,
-        input_tokens,
-        output_tokens,
+        input_tokens: reported_input_tokens.unwrap_or(0),
+        output_tokens: reported_output_tokens.unwrap_or(0),
+        reported_input_tokens,
+        reported_output_tokens,
         cost_usd,
         tool_calls,
         reasoning,
@@ -1141,6 +1146,23 @@ progress line
         assert_eq!(
             incomplete.data.get("summary"),
             Some(&Value::String("partial".to_owned()))
+        );
+        assert_eq!(
+            (
+                incomplete.reported_input_tokens,
+                incomplete.reported_output_tokens
+            ),
+            (None, None)
+        );
+        // A count the program left out is not reported, never 0 (FTR-USAGE).
+        let half = parse_custom_program_stdout(r#"{"usage": {"input_tokens": 12}}"#)?;
+        assert_eq!(
+            (
+                half.reported_input_tokens,
+                half.reported_output_tokens,
+                half.incomplete_metrics
+            ),
+            (Some(12), None, true)
         );
         Ok(())
     }

@@ -200,6 +200,7 @@ import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
 import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
+import { parseReportedTokens } from './usageApiClient';
 import { parseHandoverRecord } from './handoversApiClient';
 import { LIMIT_KINDS as LIVE_LIMIT_KINDS, knownWord, parseLiveToolCall, parseWorkerState } from './eventStreamClient';
 import { PROCESS_KIND_WORDS, SUB_AGENT_TOKEN_WORDS, SUB_RUN_MODE_WORDS, SUB_RUN_STATE_WORDS } from './insideRun';
@@ -1210,6 +1211,9 @@ function parseTurnAgentExecution(
       rec['incomplete_metrics'],
       `${field}.incomplete_metrics`,
     ),
+    ...(rec['reported_tokens'] != null
+      ? { reported_tokens: parseReportedTokens(rec['reported_tokens'], `${field}.reported_tokens`) }
+      : {}),
   };
 }
 
