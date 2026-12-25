@@ -42,17 +42,20 @@ use flow_contracts::{
     generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
 };
 use flow_contracts::{
-    DEFAULT_KEPT_ROUNDS, SessionRoundsResponse, SessionStop, StopCause, StopRoundsRequest, StopWhen,
+    DEFAULT_KEPT_ROUNDS, GIVEN_VALUE_MAX_CHARS, GIVEN_VALUES_MAX, SessionRoundsResponse,
+    SessionStop, StopCause, StopRoundsRequest, StopWhen,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
     TurnRoundFlowEngine, ValidationContext, build_turns_from_flow, compute_launch_defaults,
-    derive_session_title, effective_disabled_nodes, evaluate_session_preflight, flow_outputs_code,
+    derive_session_title, effective_disabled_nodes, flow_outputs_code,
     map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
     session_engine::{
+        availability::evaluate_start_node_availability,
         card_loop::loop_limit,
         cards::{CardLocked, Mover, check_delete, check_edit, check_move},
         gates::EngineGate,
+        launch::evaluate_start_preflight,
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
@@ -1097,6 +1100,10 @@ async fn check_flow_launch(
         err.field = format!("given_values.{}", err.field);
         errors.push(err);
     }
+    // A start's values are bounded (STUDIO-02); a child's come from its step, bounded there.
+    if frozen.is_none() {
+        errors.extend(given_bound_errors(req.given_values.as_ref()));
+    }
     let given = |name: &str| (req.given_values.as_ref()).and_then(|g| g.get(name));
     for take in flow.interface.as_deref().map_or(&[][..], |i| &i.takes) {
         if take.required && given(&take.name).is_none_or(|v| v.trim().is_empty()) {
@@ -1163,13 +1170,21 @@ async fn check_flow_launch(
         None => LocalServerProbe::NotConfigured,
     };
     let skipped = skipped_step_ids(&flow, req);
-    let validation = ValidationContext {
+    // The asset workers that cannot work here (their CLI, the Library tools ready here) are
+    // turned off for this start, and the values given must still route each step somewhere.
+    let tools = crate::library_probe::ready_tools_for(&graph, &by_id, &state.data_dir, root);
+    let tools = tools.await;
+    let mut validation = ValidationContext {
         agents: &by_id,
         harnesses: &harnesses,
         installed_harnesses: &installed,
         disabled_nodes: &disabled,
     };
-    let report = evaluate_session_preflight(&PreflightFacts {
+    let auto_off = evaluate_start_node_availability(&graph, &validation, &tools);
+    let mut disabled = disabled.clone();
+    disabled.extend(auto_off.iter().map(|a| a.node_id.clone()));
+    validation.disabled_nodes = &disabled;
+    let facts = PreflightFacts {
         graph: &graph,
         validation: &validation,
         skipped_step_ids: &skipped,
@@ -1178,7 +1193,9 @@ async fn check_flow_launch(
         local_server: &local_server,
         now_utc_ms: now_utc_ms(),
         repeat: resolved_repeat(flow.repeat.as_ref(), req.repeat.as_ref()),
-    });
+    };
+    let given = req.given_values.clone().unwrap_or_default();
+    let report = evaluate_start_preflight(&facts, auto_off, &given);
     Ok(Some(FlowLaunch {
         flow,
         agents,
@@ -1186,6 +1203,33 @@ async fn check_flow_launch(
         disabled,
         node_ids,
     }))
+}
+
+/// A start gives at most [`GIVEN_VALUES_MAX`] values of at most [`GIVEN_VALUE_MAX_CHARS`]
+/// characters each.
+fn given_bound_errors(given: Option<&BTreeMap<String, String>>) -> Vec<FieldValidationError> {
+    let Some(given) = given else {
+        return Vec::new();
+    };
+    let mut errors = Vec::new();
+    if given.len() > GIVEN_VALUES_MAX {
+        errors.push(field_err(
+            "given_values",
+            "too_many_given_values",
+            format!("A start gives at most {GIVEN_VALUES_MAX} values"),
+        ));
+    }
+    let long = given
+        .iter()
+        .filter(|(_, v)| v.chars().count() > GIVEN_VALUE_MAX_CHARS);
+    errors.extend(long.map(|(name, _)| {
+        field_err(
+            format!("given_values.{name}"),
+            "given_value_too_long",
+            format!("A value given is at most {GIVEN_VALUE_MAX_CHARS} characters"),
+        )
+    }));
+    errors
 }
 
 /// Standard base64, with or without a `data:<mime>;base64,` prefix and padding.

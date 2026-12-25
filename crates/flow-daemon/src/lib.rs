@@ -85,6 +85,7 @@ pub mod invocations_db;
 pub mod invocations_routes;
 pub mod library_db;
 pub mod library_fetch;
+pub(crate) mod library_probe;
 pub mod library_routes;
 pub mod limit_holds;
 pub mod limits_routes;
