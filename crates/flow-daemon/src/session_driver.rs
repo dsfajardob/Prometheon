@@ -648,6 +648,8 @@ struct Driver {
     /// The app branch each unit's run started from in the workspace's own repository (`None`
     /// when it started on no branch); a re-awaited run has no record.
     branches: BTreeMap<UnitKey, Option<UnitBranch>>,
+    /// The app branch each unit's run started from in each other writable Git folder.
+    folder_branches: BTreeMap<UnitKey, Vec<UnitBranch>>,
     /// A card of the commands being carried out could not go Done because its merge waits for
     /// the user: the round, and the session, stay open.
     merge_held: bool,
@@ -733,6 +735,8 @@ struct UnitBranch {
     base: String,
     worktree: Option<PathBuf>,
     folder_id: String,
+    /// Another folder than the workspace's own: the run's work there is its `folder_heads`.
+    extra: bool,
 }
 
 /// What [`move_unit_branch`] did: its note for the turn, and the commit it put on the branch with
@@ -2361,6 +2365,7 @@ impl Driver {
             gone: BTreeSet::new(),
             held: Arc::clone(held),
             branches: BTreeMap::new(),
+            folder_branches: BTreeMap::new(),
             merge_held: false,
             replan: false,
             merge_repairs,
@@ -2394,9 +2399,11 @@ impl Driver {
                 stored_round(&log, &session.cards, &id, &run_id)
             });
             driver.records.insert(key.clone(), records);
-            if let Some(branch) = Box::pin(driver.restored_branch(&session, &key, base)).await {
+            let (branch, others) = Box::pin(driver.restored_branch(&session, &key, base)).await;
+            if let Some(branch) = branch {
                 driver.branches.insert(key.clone(), branch);
             }
+            driver.folder_branches.insert(key.clone(), others);
             driver.await_run_from(key, run_id, at);
         }
         // Cards put back from Done on the Backlog in this round wait for the next round
@@ -3810,6 +3817,7 @@ impl Driver {
         self.sync_node_gates().await?;
         self.repairing.remove(key);
         self.branches.remove(key);
+        self.folder_branches.remove(key);
         Ok(true)
     }
 
@@ -4968,15 +4976,22 @@ impl Driver {
             key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
             round_report,
             session_flow: None,
+            folder_bases: BTreeMap::new(),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
-        let branch = match session.as_ref() {
-            Some(s) => {
-                self.branch_base(&key.turn_id, s, context.card.as_ref())
-                    .await
-            }
-            None => Ok(None),
+        let (branch, others) = match session.as_ref() {
+            Some(s) => match self
+                .branch_base(&key.turn_id, s, context.card.as_ref())
+                .await
+            {
+                Ok((branch, others)) => (Ok(branch), others),
+                Err(reason) => (Err(reason), Vec::new()),
+            },
+            None => (Ok(None), Vec::new()),
         };
+        context.folder_bases = (others.iter())
+            .map(|b| (b.folder_id.clone(), b.base.clone()))
+            .collect();
         // A card step whose owners are checked ([`checks_owners`]) runs on its card only that
         // card's owners, chosen by its own owner tag, and the agents that check them; the
         // others hand nothing on ([`card_run_graph`]); any other card step runs whole. The
@@ -5177,6 +5192,7 @@ impl Driver {
                 let started = (Box::pin(start).await).map_err(|e| DaemonError::from(e).to_string());
                 if started.is_ok() {
                     self.branches.insert(key.clone(), branch);
+                    self.folder_branches.insert(key.clone(), others);
                 }
                 started
             }
@@ -5528,14 +5544,15 @@ impl Driver {
     /// Puts the unit on its app branches in every writable Git folder of the session: the
     /// session branch, made from the folder's target branch, and for a card its own branch,
     /// checked out at `WorkspacePaths::card_worktree` (an existing checkout is reused). Returns
-    /// the branch the run starts from when the workspace itself is one of those folders; says
-    /// once in the session that a writable folder without Git runs in the folder itself.
+    /// the branch the run starts from when the workspace itself is one of those folders, and
+    /// those of the other folders; says once in the session that a writable folder without Git
+    /// runs in the folder itself.
     async fn branch_base(
         &self,
         turn_id: &TurnId,
         session: &Session,
         card: Option<&SessionCard>,
-    ) -> Result<Option<UnitBranch>, String> {
+    ) -> Result<(Option<UnitBranch>, Vec<UnitBranch>), String> {
         let store = self.store.as_ref();
         let folders = load_probed_project_folders(store, session.project_id.as_ref(), 0)
             .await
@@ -5543,7 +5560,7 @@ impl Driver {
         let bindings = session.folder_bindings.clone().unwrap_or_default();
         let root = tokio::fs::canonicalize(&store.paths().workspace_root).await;
         let delivery = self.runs.delivery_driver();
-        let mut base = None;
+        let (mut base, mut others) = (None, Vec::new());
         for folder in folders
             .iter()
             .filter(|f| f.access == FolderAccessMode::ReadWrite)
@@ -5634,6 +5651,7 @@ impl Driver {
                         name,
                         worktree: Some(wt.path),
                         folder_id: folder.id.clone(),
+                        extra: false,
                     }
                 }
                 None => UnitBranch {
@@ -5642,34 +5660,43 @@ impl Driver {
                     base: session_branch.head_commit,
                     worktree: None,
                     folder_id: folder.id.clone(),
+                    extra: false,
                 },
             };
             let here = tokio::fs::canonicalize(repo).await;
             if matches!((&here, &root), (Ok(a), Ok(b)) if a == b) {
                 base = Some(unit);
+            } else {
+                others.push(UnitBranch {
+                    extra: true,
+                    ..unit
+                });
             }
         }
-        Ok(base)
+        Ok((base, others))
     }
 
     /// The branch a run still going when the driver was rebuilt started from: found again as
     /// [`Self::branch_base`] finds it, standing at the commit its checkpoint kept (`base`).
     /// `None` leaves it unknown, so the run's success is refused: Git could not be read, or a
-    /// checkpoint written before the commit was kept has none.
+    /// checkpoint written before the commit was kept has none. The other folders' branches are
+    /// found at their heads now.
     async fn restored_branch(
         &self,
         session: &Session,
         key: &UnitKey,
         base: Option<String>,
-    ) -> Option<Option<UnitBranch>> {
+    ) -> (Option<Option<UnitBranch>>, Vec<UnitBranch>) {
         let card_id = self.unit_card_id(key);
         let card = (session.cards.iter()).find(|c| Some(&c.id) == card_id.as_ref());
         match self.branch_base(&key.turn_id, session, card).await {
-            Ok(Some(branch)) => base.map(|base| Some(UnitBranch { base, ..branch })),
-            Ok(None) => Some(None),
+            Ok((Some(branch), others)) => {
+                (base.map(|base| Some(UnitBranch { base, ..branch })), others)
+            }
+            Ok((None, others)) => (Some(None), others),
             Err(err) => {
                 tracing::warn!(session = %self.sid, error = %err, "a run's branch not found again");
-                None
+                (None, Vec::new())
             }
         }
     }
@@ -8623,7 +8650,7 @@ impl Driver {
         }
         // It reads what the writers committed: the session branch's head, never the checkout.
         // Its run moves no branch of the session.
-        let base = self.branch_base(turn_id, &session, None).await?;
+        let (base, others) = self.branch_base(turn_id, &session, None).await?;
         let context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: turn_id.clone(),
@@ -8648,6 +8675,9 @@ impl Driver {
             key_scope: None,
             round_report: None,
             session_flow: None,
+            folder_bases: (others.into_iter())
+                .map(|b| (b.folder_id, b.base))
+                .collect(),
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,
@@ -12887,6 +12917,7 @@ mod merge_tests {
                 base,
                 worktree: Some(wt.clone()),
                 folder_id: "fld".to_owned(),
+                extra: false,
             };
             let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
             let note = (move_unit_branch(&driver, &unit, &details, None, &graph).await?).note;

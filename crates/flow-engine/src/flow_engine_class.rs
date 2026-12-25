@@ -740,6 +740,7 @@ mod tests {
                 commit_sha: "deadbeef".to_owned(),
                 hidden_ref: hidden_ref.to_owned(),
                 diff_asset: None,
+                folder_heads: None,
             })
         }
 

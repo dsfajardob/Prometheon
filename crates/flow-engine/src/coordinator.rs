@@ -3509,6 +3509,7 @@ mod tests {
                 commit_sha,
                 hidden_ref: out_ref,
                 diff_asset: None,
+                folder_heads: None,
             })
         }
 
@@ -3782,6 +3783,7 @@ mod tests {
             commit_sha: "base_commit_0".to_owned(),
             hidden_ref: "refs/heads/main".to_owned(),
             diff_asset: None,
+            folder_heads: None,
         }
     }
 
@@ -4317,6 +4319,7 @@ mod tests {
                 commit_sha: format!("sha:{expected_iter2_ref}"),
                 hidden_ref: expected_iter2_ref.to_owned(),
                 diff_asset: None,
+                folder_heads: None,
             }))
         );
         assert_eq!(
@@ -4918,6 +4921,7 @@ mod tests {
                 commit_sha: format!("sha:{expected_iter1_ref}"),
                 hidden_ref: expected_iter1_ref.to_owned(),
                 diff_asset: None,
+                folder_heads: None,
             }))
         );
 
@@ -5932,6 +5936,7 @@ mod tests {
             commit_sha: format!("sha:{hidden_ref}"),
             hidden_ref: hidden_ref.to_owned(),
             diff_asset: None,
+            folder_heads: None,
         }
     }
 

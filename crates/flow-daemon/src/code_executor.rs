@@ -481,6 +481,7 @@ impl CodeExecutor {
             commit_sha: self.workspace_git_head.clone().unwrap_or_default(),
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         };
         if !self.workspace_is_git {
             base.commit_sha.clear();
@@ -902,6 +903,7 @@ async fn commit_attributed(
         commit_sha,
         hidden_ref: hidden_ref.to_owned(),
         diff_asset,
+        folder_heads: None,
     })
 }
 

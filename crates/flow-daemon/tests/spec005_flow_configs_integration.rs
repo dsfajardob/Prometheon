@@ -377,6 +377,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             commit_sha: String::new(),
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         }),
     };
     let (w_in, w_out) = default_ports_for_kind(&ws_kind);
@@ -686,6 +687,7 @@ fn build_single_agent_test_flow(
             commit_sha: String::new(),
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         }),
     };
     let (w_in, w_out) = default_ports_for_kind(&ws_kind);

@@ -498,6 +498,7 @@ mod tests {
                     commit_sha: "abc123".to_owned(),
                     hidden_ref: "refs/heads/main".to_owned(),
                     diff_asset: None,
+                    folder_heads: None,
                 }),
             },
         );

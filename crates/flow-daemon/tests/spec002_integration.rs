@@ -2650,6 +2650,7 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
                         commit_sha: String::new(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     }),
                 },
             ),

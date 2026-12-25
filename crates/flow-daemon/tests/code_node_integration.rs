@@ -1047,6 +1047,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
                         commit_sha: String::new(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     }),
                 },
                 inputs: vec![],
@@ -1056,6 +1057,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
                         commit_sha: String::new(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     }),
                 })
                 .1,
@@ -1382,6 +1384,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
                 commit_sha: String::new(),
                 hidden_ref: String::new(),
                 diff_asset: None,
+                folder_heads: None,
             }),
             turn_id: Some(step_id.clone()),
             position: NodePosition { x: 140.0, y: 120.0 },

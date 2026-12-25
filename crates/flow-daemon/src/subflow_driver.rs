@@ -819,6 +819,7 @@ async fn deliveries(
             commit_sha: head,
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         });
     }
     (delivered, heads, commits)
