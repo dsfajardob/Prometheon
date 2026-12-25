@@ -247,6 +247,51 @@ async fn context_files_are_kept_read_capped_replaced_and_served() -> TestResult 
         (StatusCode::OK, Some("steps.md"))
     );
     assert!(dir.join("steps.md").is_file() && !dir.join("notes.md").exists());
+    // Names are one in any case: an upload as STEPS.md replaces steps.md and keeps its name, and
+    // a rename may change only the case.
+    let (status, same) = upload(&d, &pid_a, "STEPS.md", b"# Pay in steps".to_vec(), None).await?;
+    assert_eq!(status, StatusCode::OK, "{same}");
+    assert_eq!(
+        (same["id"].as_str(), same["filename"].as_str()),
+        (Some(notes.id.0.as_str()), Some("steps.md"))
+    );
+    let notes_uri = format!("/api/context-files/{}", notes.id.0);
+    for name in ["Steps.md", "steps.md"] {
+        let (status, body) =
+            send_json(&d, Method::PATCH, &notes_uri, &json!({"filename": name})).await?;
+        assert_eq!(
+            (status, body["filename"].as_str()),
+            (StatusCode::OK, Some(name)),
+            "{body}"
+        );
+    }
+    // A key in a file name is refused too: the name goes into prompts.
+    let keyed = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789.md";
+    let (status, body) = upload(&d, &pid_a, keyed, b"x".to_vec(), None).await?;
+    assert_eq!(
+        (status, body["fields"][0]["field"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("filename"))
+    );
+    let (status, _) = send_json(&d, Method::PATCH, &notes_uri, &json!({"filename": keyed})).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    // At most 1 MB of text is kept, without NUL.
+    let (status, long) = upload(&d, &pid_a, "long.txt", vec![b'a'; 1536 * 1024], None).await?;
+    assert_eq!(status, StatusCode::CREATED, "{long}");
+    assert_eq!(long["text_bytes"], 1024 * 1024);
+    assert_eq!(
+        long["extraction_error"],
+        "Only the first 1 MB of text is kept"
+    );
+    let (status, nul) = upload(&d, &pid_a, "zero-byte.txt", b"a\0b".to_vec(), None).await?;
+    assert_eq!(
+        (status, nul["text_bytes"].as_u64()),
+        (StatusCode::CREATED, Some(2))
+    );
+    for gone in [&long, &nul] {
+        let uri = format!("/api/context-files/{}", gone["id"].as_str().ok_or("no id")?);
+        let (status, _) = send(&d, Method::DELETE, &uri, Body::empty(), false).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
     let uri = format!("/api/context-files/{large_id}");
     let (status, _) = send(&d, Method::DELETE, &uri, Body::empty(), false).await?;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -430,4 +475,34 @@ fn a_broken_or_hostile_pdf_ends_in_an_error_never_a_panic() {
         extract_pdf_text(&good, one),
         Err("PDF has too many streams".to_owned())
     );
+}
+
+/// A link planted at the context folder is never written through.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_upload_never_writes_through_a_planted_link() -> TestResult {
+    let (data, ws, outside) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+    let pid = project(&d, "Shop", ws.path()).await?;
+    let paths = WorkspacePaths::of(ws.path());
+    std::fs::create_dir_all(&paths.documents)?;
+    std::os::unix::fs::symlink(outside.path(), paths.context_files_dir())?;
+    let (status, body) = upload(&d, &pid, "notes.md", b"# hi".to_vec(), None).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(std::fs::read_dir(outside.path())?.count(), 0);
+    // A link at the file's own name is refused as well.
+    std::fs::remove_file(paths.context_files_dir())?;
+    std::fs::create_dir(paths.context_files_dir())?;
+    let target = outside.path().join("victim.md");
+    std::fs::write(&target, "keep me")?;
+    std::os::unix::fs::symlink(&target, paths.context_files_dir().join("notes.md"))?;
+    let (status, _) = upload(&d, &pid, "notes.md", b"# hi".to_vec(), None).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(std::fs::read_to_string(&target)?, "keep me");
+    Ok(())
 }

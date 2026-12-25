@@ -300,6 +300,7 @@ export function agentConfigFileToProfile(
       icon_color: config.icon_color ?? null,
       // As the daemon reads a file (`agent_profile_from_config_file`): its own value, false when missing.
       brain_write: config.brain_write ?? false,
+      ...(config.knowledge_enabled != null ? { knowledge_enabled: config.knowledge_enabled } : {}),
       stop_on_repeat: true,
       fallback_models: [...config.fallback_models],
       fallback_when_judging: config.fallback_when_judging,
@@ -1650,6 +1651,7 @@ function buildExportableAgentConfigFile(
     ...(agent.ui_meta?.env_names != null ? { env_names: [...agent.ui_meta.env_names] } : {}),
     ...(agent.ui_meta?.sort_index != null ? { sort_index: agent.ui_meta.sort_index } : {}),
     ...(agent.ui_meta?.brain_write === true ? { brain_write: true } : {}),
+    ...(agent.ui_meta?.knowledge_enabled != null ? { knowledge_enabled: agent.ui_meta.knowledge_enabled } : {}),
     ...(agent.loop_guard != null ? { loop_guard: cloneLoopGuard(agent.loop_guard) } : {}),
     ...(agent.ui_meta?.plugins != null
       ? { plugins: clonePluginOverrides(agent.ui_meta.plugins) }

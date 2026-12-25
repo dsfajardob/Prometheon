@@ -20,6 +20,8 @@ use flow_engine::context_files::{
     CONTEXT_FILE_MAX_BYTES, PINNED_TEXT_MAX_BYTES, check_context_upload, check_pinned_budget,
     context_specs,
 };
+use std::path::{Path, PathBuf};
+
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 
@@ -215,8 +217,135 @@ struct UploadQuery {
     session_id: Option<String>,
 }
 
+/// The most text kept of one file: `open_context` answers 200 KB and pins hold 200 KB in all, and
+/// a scan over more would hold a worker for long (FILES review 1).
+const TEXT_KEEP_MAX_BYTES: usize = 1024 * 1024;
+
+/// A file's text as it is kept: read by its type, without NUL (it cannot be passed to a CLI), at
+/// most [`TEXT_KEEP_MAX_BYTES`], then scanned for a key. Blocking: called off the async workers.
+fn read_text(
+    file_type: ContextFileType,
+    bytes: &[u8],
+    filename: &str,
+) -> Result<(String, Option<String>), FieldValidationError> {
+    let (mut text, mut why) = match ContextTextReader.extract(file_type, bytes) {
+        Ok(text) => (text, None),
+        Err(ContractError::InvalidInput(why)) => (String::new(), Some(why)),
+        Err(other) => (String::new(), Some(other.to_string())),
+    };
+    text.retain(|c| c != '\0');
+    if text.len() > TEXT_KEEP_MAX_BYTES {
+        let end = (0..=TEXT_KEEP_MAX_BYTES)
+            .rev()
+            .find(|i| text.is_char_boundary(*i))
+            .unwrap_or(0);
+        text.truncate(end);
+        why = why.or_else(|| Some("Only the first 1 MB of text is kept".to_owned()));
+    }
+    // The text goes straight into prompts: no credential is kept or passed on (HC2).
+    crate::secret_scan::ensure_no_secret(&text)
+        .map_err(|found| secret_in("file", filename, found))?;
+    Ok((text, why))
+}
+
+fn secret_in(field: &str, filename: &str, mut found: FieldValidationError) -> FieldValidationError {
+    found.field = field.to_owned();
+    found.message = format!(
+        "`{filename}` holds what looks like a secret: {}",
+        found.message
+    );
+    found
+}
+
+fn refused(found: FieldValidationError) -> Spec002ApiError {
+    Spec002ApiError::unprocessable(found.message.clone(), vec![found])
+}
+
+/// A file name is shown in prompts and to `open_context`: it may not hold a key either.
+fn check_name(name: &str) -> Result<(), Spec002ApiError> {
+    crate::secret_scan::ensure_no_secret(&name)
+        .map_err(|found| refused(secret_in("filename", name, found)))
+}
+
+fn io_err(err: &std::io::Error) -> Spec002ApiError {
+    Spec002ApiError::internal(err.to_string())
+}
+
+/// The context folder, made when `create` and missing, refusing a link at `.prometheon`,
+/// `documents`, `context` or at the file `name` itself: a write never leaves the folder (FILES
+/// review 3).
+async fn context_dir(
+    store: &WorkspaceStore,
+    name: &str,
+    create: bool,
+) -> Result<PathBuf, Spec002ApiError> {
+    let paths = store.paths();
+    let dir = paths.context_files_dir();
+    let refuse = |at: &Path| {
+        Spec002ApiError::conflict(
+            format!(
+                "`{}` is a link or not a folder; context files are not written through it",
+                at.display()
+            ),
+            Vec::new(),
+        )
+    };
+    for step in [paths.root.clone(), paths.documents.clone(), dir.clone()] {
+        match tokio::fs::symlink_metadata(&step).await {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err(refuse(&step));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
+                match tokio::fs::create_dir(&step).await {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(io_err(&e)),
+                }
+                let made = tokio::fs::symlink_metadata(&step)
+                    .await
+                    .map_err(|e| io_err(&e))?;
+                if made.file_type().is_symlink() || !made.is_dir() {
+                    return Err(refuse(&step));
+                }
+            }
+            // Nothing to write through: a remove or rename finds no file there.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(io_err(&e)),
+        }
+    }
+    let target = dir.join(name);
+    if tokio::fs::symlink_metadata(&target)
+        .await
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(refuse(&target));
+    }
+    Ok(dir)
+}
+
+/// Writes `bytes` to a new hidden file in `dir` (never through a link: it must not exist), to be
+/// renamed into place once the row is written.
+async fn write_temp(dir: &Path, bytes: &[u8]) -> Result<PathBuf, Spec002ApiError> {
+    use tokio::io::AsyncWriteExt as _;
+    let tmp = dir.join(format!(".{}.upload", generate_prefixed_ulid("tmp")));
+    let mut file = (tokio::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&tmp)
+        .await
+        .map_err(|e| io_err(&e))?;
+    let written = async {
+        file.write_all(bytes).await?;
+        file.sync_all().await
+    };
+    if let Err(e) = written.await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(io_err(&e));
+    }
+    Ok(tmp)
+}
+
 /// `POST /api/projects/{id}/context-files?filename=…`: the body is the file. A file of the same
-/// name is replaced and keeps its id and its pin.
+/// name (in any case) is replaced and keeps its id, its pin and its name.
 async fn upload_file(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -224,24 +353,16 @@ async fn upload_file(
     body: Bytes,
 ) -> Result<(StatusCode, Json<ContextFileRecord>), Spec002ApiError> {
     let project_id = ProjectId::new(id);
+    let root = project_root(&state, &project_id).await?;
     let size = u64::try_from(body.len()).unwrap_or(u64::MAX);
     let file_type =
         check_context_upload(&q.filename, size).map_err(|e| contract_err("filename", e))?;
-    let (text, extraction_error) = match ContextTextReader.extract(file_type, &body) {
-        Ok(text) => (text, None),
-        Err(ContractError::InvalidInput(why)) => (String::new(), Some(why)),
-        Err(other) => (String::new(), Some(other.to_string())),
-    };
-    // The text goes straight into prompts: no credential is kept or passed on (HC2).
-    if let Err(mut found) = crate::secret_scan::ensure_no_secret(&text) {
-        found.field = "file".to_owned();
-        found.message = format!(
-            "`{}` holds what looks like a secret: {}",
-            q.filename, found.message
-        );
-        let detail = found.message.clone();
-        return Err(Spec002ApiError::unprocessable(detail, vec![found]));
-    }
+    check_name(&q.filename)?;
+    let (name, bytes) = (q.filename.clone(), body.clone());
+    let read = tokio::task::spawn_blocking(move || read_text(file_type, &bytes, &name));
+    let (text, extraction_error) = (read.await)
+        .map_err(|e| Spec002ApiError::internal(e.to_string()))?
+        .map_err(refused)?;
     let text_bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
     let source = match q.session_id {
         Some(session_id) => ContextFileSource::Session {
@@ -249,31 +370,36 @@ async fn upload_file(
         },
         None => ContextFileSource::Upload,
     };
-    let store = state
-        .workspaces
-        .open(&project_root(&state, &project_id).await?)
-        .await?;
+    let store = state.workspaces.open(&root).await?;
     let mut tx = store
         .db()
         .pool()
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(DaemonError::from)?;
-    let existing =
-        sqlx::query("SELECT id, pinned, created_at_utc_ms FROM context_files WHERE filename = ?1")
-            .bind(&q.filename)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(DaemonError::from)?;
+    let existing = sqlx::query(
+        "SELECT id, filename, pinned, created_at_utc_ms FROM context_files WHERE filename = ?1",
+    )
+    .bind(&q.filename)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(DaemonError::from)?;
     let now = now_utc_ms();
-    let (file_id, was_pinned, created) = match &existing {
+    let (file_id, filename, was_pinned, created) = match &existing {
         Some(row) => (
             ContextFileId(row.try_get("id").map_err(DaemonError::from)?),
+            row.try_get::<String, _>("filename")
+                .map_err(DaemonError::from)?,
             row.try_get::<i64, _>("pinned").map_err(DaemonError::from)? != 0,
             row.try_get::<i64, _>("created_at_utc_ms")
                 .map_err(DaemonError::from)?,
         ),
-        None => (ContextFileId(generate_prefixed_ulid("ctx")), false, now),
+        None => (
+            ContextFileId(generate_prefixed_ulid("ctx")),
+            q.filename.clone(),
+            false,
+            now,
+        ),
     };
     let pinned = q.pinned.unwrap_or(was_pinned);
     if pinned {
@@ -281,23 +407,19 @@ async fn upload_file(
         check_pinned_budget(&files, &file_id, text_bytes, true)
             .map_err(|e| contract_err("pinned", e))?;
     }
-    let dir = store.paths().context_files_dir();
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|e| Spec002ApiError::internal(e.to_string()))?;
-    tokio::fs::write(dir.join(&q.filename), &body)
-        .await
-        .map_err(|e| Spec002ApiError::internal(e.to_string()))?;
-    sqlx::query(
-        "INSERT INTO context_files (id, filename, file_type, source_json, blake3, size_bytes, text_body,
-            text_size, extraction_error, pinned, indexed_at_utc_ms, created_at_utc_ms, updated_at_utc_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?11)
+    let dir = context_dir(&store, &filename, true).await?;
+    let tmp = write_temp(&dir, &body).await?;
+    let saved = sqlx::query(
+        "INSERT INTO context_files (id, filename, file_type, source_json, blake3, size_bytes,
+            text_size, extraction_error, pinned, indexed_at_utc_ms, created_at_utc_ms,
+            updated_at_utc_ms, text_body)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, ?9, ?10, ?11, ?12, ?11, ?7)
          ON CONFLICT(id) DO UPDATE SET file_type = ?3, source_json = ?4, blake3 = ?5, size_bytes = ?6,
             text_body = ?7, text_size = ?8, extraction_error = ?9, pinned = ?10,
             indexed_at_utc_ms = ?11, updated_at_utc_ms = ?11",
     )
     .bind(&file_id.0)
-    .bind(&q.filename)
+    .bind(&filename)
     .bind(word(&file_type))
     .bind(serde_json::to_string(&source).unwrap_or_default())
     .bind(blake3::hash(&body).to_hex().to_string())
@@ -309,8 +431,18 @@ async fn upload_file(
     .bind(now)
     .bind(created)
     .execute(&mut *tx)
-    .await
-    .map_err(DaemonError::from)?;
+    .await;
+    // The bytes go into place once the row is written; either failing leaves the old file.
+    let placed = match saved {
+        Ok(_) => tokio::fs::rename(&tmp, dir.join(&filename))
+            .await
+            .map_err(|e| io_err(&e)),
+        Err(e) => Err(DaemonError::from(e).into()),
+    };
+    if let Err(e) = placed {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
     tx.commit().await.map_err(DaemonError::from)?;
     let record = find_in(store.db().pool(), &project_id, &file_id).await?;
     let status = if existing.is_some() {
@@ -384,10 +516,15 @@ async fn update_file(
     if let Some(name) = req.filename.filter(|n| *n != file.filename) {
         file.file_type = check_context_upload(&name, file.size_bytes)
             .map_err(|e| contract_err("filename", e))?;
-        let dir = store.paths().context_files_dir();
-        if tokio::fs::try_exists(dir.join(&name))
-            .await
-            .unwrap_or(false)
+        check_name(&name)?;
+        context_dir(&store, &file.filename, false).await?;
+        let dir = context_dir(&store, &name, false).await?;
+        // Only the case changes: on a case-insensitive disk the new name is the file itself.
+        let same = name.to_lowercase() == file.filename.to_lowercase();
+        if !same
+            && tokio::fs::try_exists(dir.join(&name))
+                .await
+                .unwrap_or(false)
         {
             return Err(invalid(
                 "filename",
@@ -427,13 +564,14 @@ async fn delete_file(
     let mut tx =
         (store.db().pool().begin_with("BEGIN IMMEDIATE").await).map_err(DaemonError::from)?;
     let file = find_in(&mut *tx, &project_id, &id).await?;
+    let dir = context_dir(&store, &file.filename, false).await?;
     sqlx::query("DELETE FROM context_files WHERE id = ?1")
         .bind(&id.0)
         .execute(&mut *tx)
         .await
         .map_err(DaemonError::from)?;
     tx.commit().await.map_err(DaemonError::from)?;
-    match tokio::fs::remove_file(store.paths().context_files_dir().join(&file.filename)).await {
+    match tokio::fs::remove_file(dir.join(&file.filename)).await {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(Spec002ApiError::internal(e.to_string())),
@@ -485,7 +623,7 @@ pub async fn open_context(
         for s in &specs {
             out.push_str(&format!("- {} ({})\n", s.title, s.id.0));
         }
-        return Ok(out);
+        return Ok(cut(&out));
     };
     if let Some(f) = files.iter().find(|f| f.filename == name).or_else(|| {
         files

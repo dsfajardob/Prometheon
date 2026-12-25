@@ -2152,36 +2152,43 @@ impl RunManager {
             }
             None => BTreeMap::new(),
         });
-        let (composed_prompts, consult_prompts, plugin_notes, plugin_servers, plugin_holds, mcp, knowledge_off) =
-            if is_trial {
-                Default::default()
-            } else {
-                Box::pin(apply_workspace_library_injection(
-                    &mut flow,
-                    &workspace,
-                    data_dir,
-                    &run_id,
-                    &agents_btree,
-                    &node_overrides,
-                    project_ctx.as_ref().map(|(proj, _)| proj),
-                    self.harness_registry.as_ref(),
-                    NodeToolWiring {
-                        planned: &planned,
-                        question_parts: &question_parts,
-                        endpoint: &self.invocation_runner.endpoint,
-                        helper: &self.invocation_runner.helper,
-                        modules: &self.invocation_runner.tools.host_modules,
-                        plugins: &self.invocation_runner.tools.plugin_offers,
-                        inflight: &self.invocation_runner.tools.plugin_inflight,
-                    },
-                    PluginRunScope {
-                        session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
-                        changes,
-                        is_git_workspace,
-                    },
-                ))
-                .await
-            };
+        let (
+            composed_prompts,
+            consult_prompts,
+            plugin_notes,
+            plugin_servers,
+            plugin_holds,
+            mcp,
+            knowledge_off,
+        ) = if is_trial {
+            Default::default()
+        } else {
+            Box::pin(apply_workspace_library_injection(
+                &mut flow,
+                &workspace,
+                data_dir,
+                &run_id,
+                &agents_btree,
+                &node_overrides,
+                project_ctx.as_ref().map(|(proj, _)| proj),
+                self.harness_registry.as_ref(),
+                NodeToolWiring {
+                    planned: &planned,
+                    question_parts: &question_parts,
+                    endpoint: &self.invocation_runner.endpoint,
+                    helper: &self.invocation_runner.helper,
+                    modules: &self.invocation_runner.tools.host_modules,
+                    plugins: &self.invocation_runner.tools.plugin_offers,
+                    inflight: &self.invocation_runner.tools.plugin_inflight,
+                },
+                PluginRunScope {
+                    session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
+                    changes,
+                    is_git_workspace,
+                },
+            ))
+            .await
+        };
         drop(question_parts);
         // The host modules offered to its nodes end with the run, or here on an early return.
         let svc = &self.invocation_runner.tools;
@@ -2397,9 +2404,16 @@ impl RunManager {
         // the agent's knowledge off (FTR-FILES); never in a trial.
         let mut pinned = pinned;
         if session.is_some() && !is_trial {
-            let files = crate::context_files::pinned_context_texts(store.db().pool())
-                .await
-                .unwrap_or_default();
+            let files = match crate::context_files::pinned_context_texts(store.db().pool()).await {
+                Ok(files) => flow_engine::context_files::pinned_for_prompt(
+                    &files,
+                    flow_engine::context_files::PINNED_PROMPT_MAX_BYTES,
+                ),
+                Err(err) => {
+                    tracing::warn!(run_id = %run_id, error = %err, "pinned context files could not be read");
+                    Vec::new()
+                }
+            };
             if !files.is_empty() {
                 for node in &flow.nodes {
                     if matches!(node.kind, NodeKind::Harness { .. })
@@ -3785,6 +3799,7 @@ async fn apply_workspace_library_injection(
         let consult = resolve(PluginRunKind::Consult);
         let agent_base = AgentOverride {
             brain_write: Some(profile.ui_meta.as_ref().is_some_and(|m| m.brain_write)),
+            knowledge_enabled: profile.ui_meta.as_ref().and_then(|m| m.knowledge_enabled),
             ..AgentOverride::default()
         };
         let mut grant_layers = vec![(OverrideLayer::Agent, &agent_base)];
@@ -3859,9 +3874,33 @@ async fn apply_workspace_library_injection(
         .filter(|(id, _)| used.contains(id))
         .map(|(_, hold)| hold)
         .collect();
-    let knowledge_off: BTreeSet<NodeId> = (node_work_grants.iter())
-        .filter(|(_, g)| !g.knowledge_enabled)
-        .map(|(id, _)| id.clone())
+    // Every agent node, with a plugin or not: the agent's own `knowledge_enabled`, then the
+    // flow node's, the project's and the session's changes (FTR-FILES, FILES review 2).
+    let knowledge_off: BTreeSet<NodeId> = (flow.nodes.iter())
+        .filter_map(|node| {
+            let NodeKind::Harness {
+                agent_id: Some(aid),
+                ..
+            } = &node.kind
+            else {
+                return None;
+            };
+            let profile = agents.get(aid)?;
+            let node_ov = merged_node_ov(node);
+            let base = AgentOverride {
+                knowledge_enabled: profile.ui_meta.as_ref().and_then(|m| m.knowledge_enabled),
+                ..AgentOverride::default()
+            };
+            let mut layers = vec![(OverrideLayer::Agent, &base)];
+            layers.extend((scope.changes).layers(&node.id, Some(&profile.id), node_ov.as_ref()));
+            let grants = flow_engine::plugin_enablement::resolve_host_grants(
+                &layers,
+                PluginRunKind::Work,
+                false,
+                false,
+            );
+            (!grants.knowledge_enabled).then(|| node.id.clone())
+        })
         .collect();
     if !has_refs
         && run_plugins.is_empty()

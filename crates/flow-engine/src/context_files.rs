@@ -49,7 +49,58 @@ pub fn validate_context_filename(name: &str) -> ContractResult<()> {
     }) {
         return bad("must be one file name, without / \\ : * ? \" < > | or control characters");
     }
+    if is_reserved_windows_name(name) {
+        return bad("is a name Windows keeps for a device");
+    }
     Ok(())
+}
+
+/// `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9` and `LPT1`-`LPT9`, with any extension and in any
+/// case: Windows opens a device for these instead of a file.
+fn is_reserved_windows_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|dev| {
+            stem.strip_prefix(dev)
+                .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes().first(), Some(b'1'..=b'9')))
+        })
+}
+
+/// The most pinned text one prompt carries. Several CLIs take the prompt as one argument, which
+/// Linux holds to 128 KB and Windows to 32 K characters for the whole command line, so a platform
+/// keeps room for the rest of the prompt (FILES review 9).
+pub const PINNED_PROMPT_MAX_BYTES: usize = if cfg!(windows) { 24 * 1024 } else { 96 * 1024 };
+
+/// The pinned files as they go into a prompt: in order, whole while they fit in `max` bytes;
+/// the file that does not fit is cut with a note, and the ones after it are left for
+/// `open_context`.
+#[must_use]
+pub fn pinned_for_prompt(files: &[(String, String)], max: usize) -> Vec<(String, String)> {
+    let mut left = max;
+    let mut out = Vec::new();
+    for (name, text) in files {
+        if text.len() <= left {
+            left -= text.len();
+            out.push((name.clone(), text.clone()));
+            continue;
+        }
+        let end = (0..=left)
+            .rev()
+            .find(|i| text.is_char_boundary(*i))
+            .unwrap_or(0);
+        let kept = text.get(..end).unwrap_or_default();
+        out.push((
+            name.clone(),
+            format!("{kept}\n[Cut: the pinned files hold more than this prompt carries; read the rest with open_context.]"),
+        ));
+        break;
+    }
+    out
 }
 
 /// The type of a file by its extension; `None` when it is not one that is accepted.
@@ -162,6 +213,27 @@ mod tests {
     }
 
     #[test]
+    fn pinned_text_is_cut_to_what_a_prompt_carries() {
+        let files = [("a.md", "aaaa"), ("b.md", "bbbbbb"), ("c.md", "c")]
+            .map(|(n, t)| (n.to_owned(), t.to_owned()));
+        assert_eq!(pinned_for_prompt(&files, 100), files.to_vec());
+        let cut = pinned_for_prompt(&files, 7);
+        assert_eq!(cut.len(), 2);
+        assert_eq!(cut.first(), files.first());
+        assert!(
+            cut.get(1)
+                .is_some_and(|(n, t)| n == "b.md" && t.starts_with("bbb\n[Cut:"))
+        );
+        // A cut never splits a character.
+        let wide = [("w.md".to_owned(), "ééé".to_owned())];
+        assert!(
+            pinned_for_prompt(&wide, 3)
+                .first()
+                .is_some_and(|(_, t)| t.starts_with("é\n"))
+        );
+    }
+
+    #[test]
     fn names_and_types() {
         for ok in [
             "notes.md",
@@ -170,6 +242,9 @@ mod tests {
             "data.csv",
             "ä.json",
             "a.b.txt",
+            "console.md",
+            "COM10.txt",
+            "lpt.md",
         ] {
             assert!(validate_context_filename(ok).is_ok(), "{ok}");
             assert!(context_file_type(ok).is_some(), "{ok}");
@@ -187,6 +262,12 @@ mod tests {
             "a\u{0}.md",
             "a.",
             &long,
+            "CON.md",
+            "nul.txt",
+            "Aux.tar.json",
+            "com1.csv",
+            "LPT9.md",
+            "prn .md",
         ] {
             assert!(validate_context_filename(bad).is_err(), "{bad:?}");
         }
