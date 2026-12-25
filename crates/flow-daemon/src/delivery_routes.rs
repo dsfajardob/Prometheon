@@ -22,8 +22,8 @@ use axum::{
 use flow_contracts::{
     APP_BRANCH_PREFIX, DeliverResponse, DeliveryDriver as _, DeliveryId, DeliveryRecord,
     DeliveryWaitInfo, FieldValidationError, FolderAccessMode, FolderDeliveryStatus, MergeOutcome,
-    ProjectId, SessionCommand, SessionDocumentItem, SessionId, TakeBackPreview, TakeBackRequest,
-    WorkspacePaths, generate_prefixed_ulid,
+    ProjectId, Session, SessionCommand, SessionDocumentItem, SessionId, TakeBackPreview,
+    TakeBackRequest, WorkspacePaths, generate_prefixed_ulid,
 };
 use flow_engine::session_engine::delivery::DeliveryWait;
 
@@ -39,6 +39,7 @@ use crate::{
         collect_session_docs, find_session_store, find_session_store_for_write,
         load_probed_project_folders,
     },
+    subflow_driver::DELIVERED_BY_ITS_STEP,
     workspace_stores::{WorkspaceLookup, WorkspaceStore},
 };
 
@@ -79,6 +80,18 @@ async fn ask(
     drivers.ask(store, runs, sid.clone(), commands).await
 }
 
+/// A session inside is never delivered, brought in, tidied or taken back on its own: 409.
+fn refuse_inside(session: &Session) -> Result<(), Spec002ApiError> {
+    match session.child_of {
+        Some(_) => Err(refused(
+            "session_id",
+            "session_inside",
+            DELIVERED_BY_ITS_STEP.to_owned(),
+        )),
+        None => Ok(()),
+    }
+}
+
 pub(crate) fn unexpected() -> Spec002ApiError {
     Spec002ApiError::from(crate::error::DaemonError::Internal(
         "the session's driver gave another answer".to_owned(),
@@ -93,6 +106,7 @@ async fn deliver(
 ) -> Result<Json<DeliverResponse>, Spec002ApiError> {
     let sid = SessionId::new(id);
     let (store, session) = find_session_store_for_write(&state, &sid).await?;
+    refuse_inside(&session)?;
     let folders = session_folders(&store, &session).await?;
     let commands = (folders.into_iter())
         .map(|f| SessionCommand::Deliver {
@@ -120,6 +134,7 @@ async fn bring_target(
 ) -> Result<Json<MergeOutcome>, Spec002ApiError> {
     let sid = SessionId::new(id);
     let (store, session) = find_session_store_for_write(&state, &sid).await?;
+    refuse_inside(&session)?;
     // Refused before any Git work: an ended session is never brought back to life.
     if let Some(why) = bring_target_refusal(session.status) {
         return Err(Spec002ApiError::unprocessable(why, Vec::new()));
@@ -148,7 +163,8 @@ async fn tidy(
     AxumPath((id, folder_id)): AxumPath<(String, String)>,
 ) -> Result<Json<Vec<String>>, Spec002ApiError> {
     let sid = SessionId::new(id);
-    let (store, _) = find_session_store_for_write(&state, &sid).await?;
+    let (store, session) = find_session_store_for_write(&state, &sid).await?;
+    refuse_inside(&session)?;
     let command = SessionCommand::TidyBranches { folder_id };
     let answers = ask(&state, store, &sid, vec![command]).await?;
     match answers.into_iter().next() {
@@ -240,7 +256,8 @@ async fn take_back(
     AxumPath((id, delivery_id)): AxumPath<(String, String)>,
 ) -> Result<Json<DeliveryRecord>, Spec002ApiError> {
     let sid = SessionId::new(id);
-    let (store, _) = find_session_store_for_write(&state, &sid).await?;
+    let (store, session) = find_session_store_for_write(&state, &sid).await?;
+    refuse_inside(&session)?;
     let delivery_id = DeliveryId::new(delivery_id);
     let command = SessionCommand::TakeBack { delivery_id };
     let answers = ask(&state, store, &sid, vec![command]).await?;
