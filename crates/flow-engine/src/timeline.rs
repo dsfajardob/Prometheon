@@ -152,7 +152,86 @@ pub fn project_turn_line(
             Some(SessionEvent::GateResolved { gate_id, .. }) => {
                 open_gates.remove(&gate_id.to_string());
             }
-            _ => {}
+            // Not on the turn line. Named one by one so a new event has to be placed.
+            None
+            | Some(
+                SessionEvent::SessionStarted { .. }
+                | SessionEvent::SettingsChanged { .. }
+                | SessionEvent::SessionPausing { .. }
+                | SessionEvent::SessionPaused { .. }
+                | SessionEvent::SessionResumed { .. }
+                | SessionEvent::SessionFinished { .. }
+                | SessionEvent::SessionReopened { .. }
+                | SessionEvent::RoundStarted { .. }
+                | SessionEvent::RoundEnded { .. }
+                | SessionEvent::StopAsked { .. }
+                | SessionEvent::TurnStarted { .. }
+                | SessionEvent::TurnFinished { .. }
+                | SessionEvent::TurnHeld { .. }
+                | SessionEvent::StepRunStarted { .. }
+                | SessionEvent::StepRunFinished { .. }
+                | SessionEvent::RunCut { .. }
+                | SessionEvent::OutputSubmitted { .. }
+                | SessionEvent::OutputChecked { .. }
+                | SessionEvent::SpecChecked { .. }
+                | SessionEvent::CardCreated { .. }
+                | SessionEvent::CardMoved { .. }
+                | SessionEvent::CardRunStarted { .. }
+                | SessionEvent::CardRunFinished { .. }
+                | SessionEvent::CardMerged { .. }
+                | SessionEvent::QuestionAsked { .. }
+                | SessionEvent::QuestionRouted { .. }
+                | SessionEvent::QuestionAnswered { .. }
+                | SessionEvent::DeliveryStarted { .. }
+                | SessionEvent::DeliveryFinished { .. }
+                | SessionEvent::DeliveryTakeBackStarted { .. }
+                | SessionEvent::DeliveryTakenBack { .. }
+                | SessionEvent::TargetBroughtIn { .. }
+                | SessionEvent::ConflictFixCardAdded { .. }
+                | SessionEvent::IntegrationCardAdded { .. }
+                | SessionEvent::FollowUpCardAdded { .. }
+                | SessionEvent::CardBecameRegression { .. }
+                | SessionEvent::BranchesTidied { .. }
+                | SessionEvent::CardGitUpdated { .. }
+                | SessionEvent::FirstVersionDelivered { .. }
+                | SessionEvent::PlanEstimated { .. }
+                | SessionEvent::AppetiteExceeded { .. }
+                | SessionEvent::GitIdentityChanged { .. }
+                | SessionEvent::DocumentsSynced { .. }
+                | SessionEvent::LimitReached { .. }
+                | SessionEvent::UsageRecorded { .. }
+                | SessionEvent::ConversationRecorded { .. }
+                | SessionEvent::AgentOverrideChanged { .. }
+                | SessionEvent::NodeQueueUpdated { .. }
+                | SessionEvent::NodeQueueAdmitted { .. }
+                | SessionEvent::BreakpointReached { .. }
+                | SessionEvent::BreakpointResolved { .. }
+                | SessionEvent::OrphanProcessTerminated { .. }
+                | SessionEvent::TurnSkipped { .. }
+                | SessionEvent::CardUpdated { .. }
+                | SessionEvent::CardDeleted { .. }
+                | SessionEvent::LoopIteration { .. }
+                | SessionEvent::InvocationStarted { .. }
+                | SessionEvent::InvocationFinished { .. }
+                | SessionEvent::ToolCalled { .. }
+                | SessionEvent::ToolReturned { .. }
+                | SessionEvent::ConsultAsked { .. }
+                | SessionEvent::ConsultAnswered { .. }
+                | SessionEvent::HandoffSent { .. }
+                | SessionEvent::IntegrationResult { .. }
+                | SessionEvent::ArtifactCreated { .. }
+                | SessionEvent::AssetSaved { .. }
+                | SessionEvent::LimitHit { .. }
+                | SessionEvent::LimitCleared { .. }
+                | SessionEvent::SubagentStarted { .. }
+                | SessionEvent::SubagentEnded { .. }
+                | SessionEvent::ProcessLeftRunning { .. }
+                | SessionEvent::ErrorOccurred { .. }
+                | SessionEvent::ProposalMade { .. }
+                | SessionEvent::ProposalSettled { .. }
+                | SessionEvent::ChatMessage { .. }
+                | SessionEvent::OldTextsCleaned { .. },
+            ) => {}
         }
     }
     let mut ordered: Vec<&SessionTurn> = turns.iter().collect();
