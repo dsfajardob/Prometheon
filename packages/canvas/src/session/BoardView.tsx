@@ -60,6 +60,7 @@ import {
 import { formatBoardColumnLabel, formatRelativeTime, formatTokensCompact } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
+import { CardDetailContext } from './CardDetailDrawer';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { motionDuration } from '../settings/applySettings';
 import { AnswerContext } from './AnswerGatePanel';
@@ -360,6 +361,7 @@ function slideIn(el: HTMLElement | null, move: CardMove | undefined, column: Boa
 }
 
 export function BoardView(props: SessionViewProps): ReactElement {
+  const openDetail = useContext(CardDetailContext);
   const { session, agents, onSelectTurn, onOpenView } = props;
 
   const errorMessage = useSessionStore((state) => state.errorMessage);
@@ -828,6 +830,11 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       onDragEnd={() => { setDragging(null); }}
                       onMouseEnter={() => { setHovered(card.code); }}
                       onMouseLeave={() => { setHovered(null); }}
+                      onClick={(e) => {
+                        // A click on one of the card's own controls stays with that control.
+                        const control = e.target instanceof Element ? e.target.closest('button,input,a,summary,textarea,select,label,details') : null;
+                        if (control === null || control === e.currentTarget) openDetail?.(card.id);
+                      }}
                       className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}`}
                     >
                       <div className="flex items-center justify-between">
@@ -850,7 +857,11 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       </div>
 
                       <h4 className="mt-1.5 text-xs font-medium leading-snug text-card-foreground">
-                        {card.title}
+                        {openDetail === null ? card.title : (
+                          <button type="button" data-testid={`board-card-open-${card.code}`} onClick={() => { openDetail(card.id); }} className="cursor-pointer text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                            {card.title}
+                          </button>
+                        )}
                       </h4>
 
                       {card.acceptance_criteria !== null &&

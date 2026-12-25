@@ -1,0 +1,564 @@
+//! Pure projections of what happened, for revisiting it without running anything again
+//! (FTR-TIMELINE): a card's history grouped by iteration, and the frames a session replay plays.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use flow_contracts::session_runtime::InvocationKind;
+use flow_contracts::{
+    AgentId, CardId, CardTimelineEntry, CardTimelineEntryKind, CardTimelineIteration,
+    CardTimelineResponse, EventPayload, FlowValue, InvocationRecord, ReplayFrame, ReplayFrameKind,
+    RunEvent, SessionEvent, SessionReplayResponse, SessionRoundRecord, StoredEvent,
+};
+
+use crate::timeline::wire_name;
+
+/// The longest preview of an emitted value in a replay frame.
+const VALUE_PREVIEW_CHARS: usize = 80;
+
+// ─── Card timeline ──────────────────────────────────────────────────────────
+
+/// A card's history grouped by iteration: its moves, invocations, consults, briefs, output
+/// checks, artifacts, human decisions, integration results and errors, oldest first.
+#[must_use]
+pub fn project_card_timeline(
+    card_id: &CardId,
+    events: &[StoredEvent],
+    invocations: &[InvocationRecord],
+    agent_names: &BTreeMap<AgentId, String>,
+) -> CardTimelineResponse {
+    let records: HashMap<&str, &InvocationRecord> = (invocations.iter())
+        .filter(|r| r.card_id.as_ref() == Some(card_id))
+        .map(|r| (r.id.as_str(), r))
+        .collect();
+    let mut own_invocations: BTreeSet<String> = records.keys().map(|id| (*id).to_owned()).collect();
+    let mut iterations: BTreeMap<u32, Vec<CardTimelineEntry>> = BTreeMap::new();
+    let mut current = 1_u32;
+    for event in events {
+        let EventPayload::Session(session) = &event.payload else {
+            continue;
+        };
+        let on_card = event.card_id.as_ref() == Some(card_id);
+        let entry = |kind, label: String| CardTimelineEntry {
+            seq: event.seq,
+            at_utc_ms: event.ts_utc_ms,
+            kind,
+            label,
+            agent_name: None,
+            invocation_id: None,
+            artifact_id: None,
+            column: None,
+            succeeded: None,
+            duration_ms: None,
+            tokens: None,
+        };
+        let (iteration, item) = match session {
+            SessionEvent::InvocationStarted {
+                invocation_id,
+                card_id: Some(c),
+                iteration,
+                ..
+            } if c == card_id => {
+                own_invocations.insert(invocation_id.clone());
+                current = (*iteration).max(1);
+                continue;
+            }
+            SessionEvent::LoopIteration {
+                card_id: Some(c),
+                iteration,
+                ..
+            } if c == card_id => {
+                current = (*iteration).max(1);
+                continue;
+            }
+            SessionEvent::CardMoved {
+                card_id: c,
+                to,
+                comment,
+                ..
+            } if c == card_id => {
+                let mut item = entry(
+                    CardTimelineEntryKind::Moved,
+                    comment.clone().unwrap_or_default(),
+                );
+                item.column = Some(*to);
+                (current, item)
+            }
+            SessionEvent::InvocationFinished {
+                invocation_id,
+                succeeded,
+                duration_ms,
+                output_summary,
+                ..
+            } if own_invocations.contains(invocation_id) => {
+                let record = records.get(invocation_id.as_str());
+                let consult = record.is_some_and(|r| r.kind == Some(InvocationKind::Consult));
+                let kind = if consult {
+                    CardTimelineEntryKind::Consult
+                } else {
+                    CardTimelineEntryKind::Invocation
+                };
+                let mut item = entry(kind, output_summary.clone().unwrap_or_default());
+                item.invocation_id = Some(invocation_id.clone());
+                item.succeeded = Some(*succeeded);
+                item.duration_ms = Some(*duration_ms);
+                if let Some(r) = record {
+                    item.agent_name = Some(
+                        agent_names
+                            .get(&r.agent_id)
+                            .cloned()
+                            .unwrap_or_else(|| r.agent_id.to_string()),
+                    );
+                    item.tokens = Some(r.input_tokens.saturating_add(r.output_tokens));
+                }
+                (record.map_or(current, |r| r.iteration.max(1)), item)
+            }
+            SessionEvent::ConsultAsked {
+                from_invocation_id,
+                preview,
+                consult_invocation_id,
+                ..
+            } if on_card
+                || from_invocation_id
+                    .as_ref()
+                    .is_some_and(|i| own_invocations.contains(i)) =>
+            {
+                if let Some(id) = consult_invocation_id {
+                    own_invocations.insert(id.clone());
+                }
+                let mut item = entry(CardTimelineEntryKind::Consult, preview.clone());
+                item.invocation_id.clone_from(consult_invocation_id);
+                (current, item)
+            }
+            SessionEvent::HandoffSent {
+                card_id: Some(c),
+                preview,
+                ..
+            } if c == card_id => (
+                current,
+                entry(CardTimelineEntryKind::Brief, preview.clone()),
+            ),
+            SessionEvent::OutputChecked { result, .. } if on_card => {
+                let mut item = entry(CardTimelineEntryKind::OutputCheck, String::new());
+                item.succeeded = Some(result.passed());
+                (current, item)
+            }
+            SessionEvent::ArtifactCreated { artifact }
+                if artifact.card_id.as_ref() == Some(card_id) =>
+            {
+                let mut item = entry(CardTimelineEntryKind::Artifact, artifact.name.clone());
+                item.artifact_id = Some(artifact.id.clone());
+                item.agent_name = Some(artifact.producer.clone());
+                (artifact.iteration.max(1), item)
+            }
+            SessionEvent::GateResolved { decision, .. } if on_card => (
+                current,
+                entry(CardTimelineEntryKind::HumanAction, wire_name(decision)),
+            ),
+            SessionEvent::IntegrationResult {
+                card_id: Some(c),
+                passed,
+                summary,
+                ..
+            } if c == card_id => {
+                let mut item = entry(
+                    CardTimelineEntryKind::Integration,
+                    summary.clone().unwrap_or_default(),
+                );
+                item.succeeded = Some(*passed);
+                (current, item)
+            }
+            SessionEvent::ErrorOccurred { message, .. } if on_card => (
+                current,
+                entry(CardTimelineEntryKind::Error, message.clone()),
+            ),
+            // A variant above whose guard did not hold: not on this card's line.
+            SessionEvent::InvocationStarted { .. }
+            | SessionEvent::LoopIteration { .. }
+            | SessionEvent::CardMoved { .. }
+            | SessionEvent::InvocationFinished { .. }
+            | SessionEvent::ConsultAsked { .. }
+            | SessionEvent::HandoffSent { .. }
+            | SessionEvent::OutputChecked { .. }
+            | SessionEvent::ArtifactCreated { .. }
+            | SessionEvent::GateResolved { .. }
+            | SessionEvent::IntegrationResult { .. }
+            | SessionEvent::ErrorOccurred { .. } => continue,
+            // Never on a card's line. Named one by one so a new event has to be placed.
+            SessionEvent::SessionStarted { .. }
+            | SessionEvent::SettingsChanged { .. }
+            | SessionEvent::SessionPausing { .. }
+            | SessionEvent::SessionPaused { .. }
+            | SessionEvent::SessionResumed { .. }
+            | SessionEvent::SessionFinished { .. }
+            | SessionEvent::SessionReopened { .. }
+            | SessionEvent::RoundStarted { .. }
+            | SessionEvent::RoundEnded { .. }
+            | SessionEvent::StopAsked { .. }
+            | SessionEvent::TurnStarted { .. }
+            | SessionEvent::TurnFinished { .. }
+            | SessionEvent::TurnHeld { .. }
+            | SessionEvent::StepRunStarted { .. }
+            | SessionEvent::StepRunFinished { .. }
+            | SessionEvent::RunCut { .. }
+            | SessionEvent::OutputSubmitted { .. }
+            | SessionEvent::SpecChecked { .. }
+            | SessionEvent::GateOpened { .. }
+            | SessionEvent::CardCreated { .. }
+            | SessionEvent::CardRunStarted { .. }
+            | SessionEvent::CardRunFinished { .. }
+            | SessionEvent::CardMerged { .. }
+            | SessionEvent::QuestionAsked { .. }
+            | SessionEvent::QuestionRouted { .. }
+            | SessionEvent::QuestionAnswered { .. }
+            | SessionEvent::DeliveryStarted { .. }
+            | SessionEvent::DeliveryFinished { .. }
+            | SessionEvent::DeliveryTakeBackStarted { .. }
+            | SessionEvent::DeliveryTakenBack { .. }
+            | SessionEvent::TargetBroughtIn { .. }
+            | SessionEvent::ConflictFixCardAdded { .. }
+            | SessionEvent::IntegrationCardAdded { .. }
+            | SessionEvent::FollowUpCardAdded { .. }
+            | SessionEvent::CardBecameRegression { .. }
+            | SessionEvent::BranchesTidied { .. }
+            | SessionEvent::CardGitUpdated { .. }
+            | SessionEvent::FirstVersionDelivered { .. }
+            | SessionEvent::PlanEstimated { .. }
+            | SessionEvent::AppetiteExceeded { .. }
+            | SessionEvent::GitIdentityChanged { .. }
+            | SessionEvent::DocumentsSynced { .. }
+            | SessionEvent::LimitReached { .. }
+            | SessionEvent::UsageRecorded { .. }
+            | SessionEvent::ConversationRecorded { .. }
+            | SessionEvent::AgentOverrideChanged { .. }
+            | SessionEvent::NodeQueueUpdated { .. }
+            | SessionEvent::NodeQueueAdmitted { .. }
+            | SessionEvent::BreakpointReached { .. }
+            | SessionEvent::BreakpointResolved { .. }
+            | SessionEvent::OrphanProcessTerminated { .. }
+            | SessionEvent::TurnSkipped { .. }
+            | SessionEvent::TurnProgress { .. }
+            | SessionEvent::CardUpdated { .. }
+            | SessionEvent::CardDeleted { .. }
+            | SessionEvent::ToolCalled { .. }
+            | SessionEvent::ToolReturned { .. }
+            | SessionEvent::ConsultAnswered { .. }
+            | SessionEvent::AssetSaved { .. }
+            | SessionEvent::LimitHit { .. }
+            | SessionEvent::LimitCleared { .. }
+            | SessionEvent::SubagentStarted { .. }
+            | SessionEvent::SubagentEnded { .. }
+            | SessionEvent::ProcessLeftRunning { .. }
+            | SessionEvent::ProposalMade { .. }
+            | SessionEvent::ProposalSettled { .. }
+            | SessionEvent::ChatMessage { .. }
+            | SessionEvent::OldTextsCleaned { .. } => continue,
+        };
+        iterations.entry(iteration).or_default().push(item);
+    }
+    let iterations = iterations.into_iter().map(|(iteration, mut entries)| {
+        entries.sort_by_key(|e| e.seq);
+        CardTimelineIteration { iteration, entries }
+    });
+    CardTimelineResponse {
+        card_id: card_id.clone(),
+        iterations: iterations.collect(),
+    }
+}
+
+// ─── Replay ─────────────────────────────────────────────────────────────────
+
+/// The frames a replay plays: nodes lighting up, cards moving, values emitted and turns
+/// starting and ending, in stored order. A round whose details were removed plays as its one
+/// summary line.
+#[must_use]
+pub fn project_replay(
+    events: &[StoredEvent],
+    rounds: &[SessionRoundRecord],
+) -> SessionReplayResponse {
+    let summarized: BTreeMap<u32, &SessionRoundRecord> = (rounds.iter())
+        .filter(|r| r.summary.is_some())
+        .map(|r| (r.number.get(), r))
+        .collect();
+    let mut frames = Vec::new();
+    let mut round = 1_u32;
+    for event in events {
+        let frame = |kind, label: String| ReplayFrame {
+            seq: event.seq,
+            at_utc_ms: event.ts_utc_ms,
+            kind,
+            round,
+            label,
+            node_id: event.node_id.clone(),
+            node_status: None,
+            card_id: event.card_id.clone(),
+            column: None,
+            turn_id: event.turn_id.clone(),
+            round_summary: None,
+        };
+        let item = match &event.payload {
+            EventPayload::Session(SessionEvent::RoundStarted { round: number, .. }) => {
+                round = *number;
+                continue;
+            }
+            _ if summarized.contains_key(&round) => continue,
+            EventPayload::Run(RunEvent::NodeStateChanged {
+                node_id, status, ..
+            }) => {
+                let mut f = frame(ReplayFrameKind::NodeState, wire_name(status));
+                f.node_id = Some(node_id.clone());
+                f.node_status = Some(*status);
+                f
+            }
+            EventPayload::Run(RunEvent::NodeOutputProduced { node_id, value, .. }) => {
+                let mut f = frame(ReplayFrameKind::ValueEmitted, value_preview(value));
+                f.node_id = Some(node_id.clone());
+                f
+            }
+            EventPayload::Session(SessionEvent::CardMoved { card_id, to, .. }) => {
+                let mut f = frame(ReplayFrameKind::CardMoved, wire_name(to));
+                f.card_id = Some(card_id.clone());
+                f.column = Some(*to);
+                f
+            }
+            EventPayload::Session(SessionEvent::TurnStarted { turn_id, .. }) => {
+                let mut f = frame(ReplayFrameKind::TurnStarted, String::new());
+                f.turn_id = Some(turn_id.clone());
+                f
+            }
+            EventPayload::Session(SessionEvent::TurnFinished { turn_id, status }) => {
+                let mut f = frame(ReplayFrameKind::TurnFinished, wire_name(status));
+                f.turn_id = Some(turn_id.clone());
+                f
+            }
+            EventPayload::Run(_) | EventPayload::Session(_) => continue,
+        };
+        frames.push(item);
+    }
+    for record in summarized.values() {
+        frames.push(ReplayFrame {
+            seq: 0,
+            at_utc_ms: record.started_at_utc_ms,
+            kind: ReplayFrameKind::RoundLine,
+            round: record.number.get(),
+            // The round is in `round`; the line says it once.
+            label: String::new(),
+            node_id: None,
+            node_status: None,
+            card_id: None,
+            column: None,
+            turn_id: None,
+            round_summary: record.summary,
+        });
+    }
+    frames.sort_by_key(|f| (f.at_utc_ms, f.seq));
+    SessionReplayResponse { frames }
+}
+
+fn value_preview(value: &FlowValue) -> String {
+    let text = match value {
+        FlowValue::Text(text) => text.clone(),
+        FlowValue::Json(json) => json.to_string(),
+        FlowValue::Asset(asset) => asset.filename.clone(),
+        FlowValue::Workspace(_) => "workspace".to_owned(),
+        FlowValue::Skip => "skipped".to_owned(),
+    };
+    text.chars().take(VALUE_PREVIEW_CHARS).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use flow_contracts::session_runtime::Actor;
+    use flow_contracts::{BoardColumn, NodeId, RoundSummary};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn stored(
+        seq: u64,
+        ts: i64,
+        card: Option<&str>,
+        payload: EventPayload,
+    ) -> Result<StoredEvent, serde_json::Error> {
+        serde_json::from_value(
+            json!({ "seq": seq, "ts_utc_ms": ts, "card_id": card, "payload": payload }),
+        )
+    }
+
+    fn session(seq: u64, ts: i64, event: SessionEvent) -> Result<StoredEvent, serde_json::Error> {
+        stored(seq, ts, None, EventPayload::Session(event))
+    }
+
+    fn invocation(
+        id: &str,
+        node: &str,
+        start: i64,
+        extra: Value,
+    ) -> Result<InvocationRecord, serde_json::Error> {
+        let mut record = json!({
+            "id": id, "run_id": "run1", "node_id": node, "agent_id": format!("agent-{node}"),
+            "iteration": 1, "is_demo": false, "succeeded": true, "started_at_utc_ms": start,
+            "duration_ms": 100, "input_tokens": 10, "output_tokens": 5, "incomplete_metrics": false,
+        });
+        if let (Some(base), Some(more)) = (record.as_object_mut(), extra.as_object()) {
+            base.extend(more.clone());
+        }
+        serde_json::from_value(record)
+    }
+
+    #[test]
+    fn a_card_timeline_groups_by_iteration_and_a_replay_plays_summarized_rounds_as_one_line()
+    -> TestResult {
+        let card = CardId("crd_1".to_owned());
+        let invocations = vec![
+            invocation("i1", "dev", 10, json!({ "card_id": "crd_1" }))?,
+            invocation(
+                "i2",
+                "dev",
+                30,
+                json!({ "card_id": "crd_1", "iteration": 2 }),
+            )?,
+        ];
+        let started = |id: &str, iteration| SessionEvent::InvocationStarted {
+            invocation_id: id.into(),
+            kind: InvocationKind::Work,
+            run_id: "run1".into(),
+            node_id: NodeId::from("dev".to_owned()),
+            agent_id: "agent-dev".into(),
+            turn_id: None,
+            card_id: Some(card.clone()),
+            iteration,
+            harness_id: "h".into(),
+            model: None,
+            expected_output: None,
+        };
+        let finished = |id: &str| SessionEvent::InvocationFinished {
+            invocation_id: id.into(),
+            run_id: "run1".into(),
+            node_id: NodeId::from("dev".to_owned()),
+            succeeded: true,
+            duration_ms: 100,
+            error_class: None,
+            output_summary: None,
+        };
+        let moved = |to| SessionEvent::CardMoved {
+            card_id: card.clone(),
+            from: BoardColumn::Backlog,
+            to,
+            by: Actor::System,
+            previous_branch_head: None,
+            reason: None,
+            comment: None,
+        };
+        let events = vec![
+            session(1, 1, SessionEvent::RoundStarted { round: 1 })?,
+            session(2, 5, moved(BoardColumn::InProgress))?,
+            session(3, 10, started("i1", 1))?,
+            session(4, 20, finished("i1"))?,
+            session(5, 25, SessionEvent::RoundStarted { round: 2 })?,
+            session(6, 30, started("i2", 2))?,
+            session(7, 40, finished("i2"))?,
+            stored(
+                8,
+                41,
+                Some("crd_1"),
+                EventPayload::Session(SessionEvent::ErrorOccurred {
+                    scope: "s".into(),
+                    message: "broke".into(),
+                    details: None,
+                }),
+            )?,
+            session(9, 50, moved(BoardColumn::Done))?,
+        ];
+        let timeline = project_card_timeline(&card, &events, &invocations, &BTreeMap::new());
+        let shape: Vec<(u32, Vec<CardTimelineEntryKind>)> = (timeline.iterations.iter())
+            .map(|i| (i.iteration, i.entries.iter().map(|e| e.kind).collect()))
+            .collect();
+        use CardTimelineEntryKind as E;
+        assert_eq!(
+            shape,
+            [
+                (1, vec![E::Moved, E::Invocation]),
+                (2, vec![E::Invocation, E::Error, E::Moved])
+            ]
+        );
+
+        let one = NonZeroU32::MIN;
+        let rounds = [SessionRoundRecord {
+            number: one,
+            started_at_utc_ms: 1,
+            ended_at_utc_ms: Some(24),
+            ending: None,
+            reason: None,
+            tokens: Default::default(),
+            summary: Some(RoundSummary {
+                outputs: 2,
+                output_bytes: 9,
+            }),
+        }];
+        let replay = project_replay(&events, &rounds);
+        assert_eq!(
+            replay,
+            project_replay(&events, &rounds),
+            "the replay is deterministic"
+        );
+        let kinds: Vec<(ReplayFrameKind, u32)> =
+            replay.frames.iter().map(|f| (f.kind, f.round)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (ReplayFrameKind::RoundLine, 1),
+                (ReplayFrameKind::CardMoved, 2)
+            ]
+        );
+        let line = replay.frames.first().ok_or("a round line")?;
+        assert_eq!(
+            line.round_summary,
+            Some(RoundSummary {
+                outputs: 2,
+                output_bytes: 9
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn two_summarized_rounds_play_as_two_lines_that_name_their_round_once() -> TestResult {
+        let pruned = |number: u32, start: i64, outputs: u32| -> Option<SessionRoundRecord> {
+            Some(SessionRoundRecord {
+                number: NonZeroU32::new(number)?,
+                started_at_utc_ms: start,
+                ended_at_utc_ms: Some(start + 5),
+                ending: None,
+                reason: None,
+                tokens: Default::default(),
+                summary: Some(RoundSummary {
+                    outputs,
+                    output_bytes: 1,
+                }),
+            })
+        };
+        let rounds = [pruned(1, 1, 2), pruned(2, 10, 3)];
+        let rounds: Vec<SessionRoundRecord> = rounds.into_iter().flatten().collect();
+        let events = [
+            session(1, 1, SessionEvent::RoundStarted { round: 1 })?,
+            session(2, 10, SessionEvent::RoundStarted { round: 2 })?,
+        ];
+        let replay = project_replay(&events, &rounds);
+        let lines: Vec<(ReplayFrameKind, u32, &str, Option<u32>)> = (replay.frames.iter())
+            .map(|f| {
+                let outputs = f.round_summary.map(|r| r.outputs);
+                (f.kind, f.round, f.label.as_str(), outputs)
+            })
+            .collect();
+        use ReplayFrameKind::RoundLine;
+        assert_eq!(
+            lines,
+            [(RoundLine, 1, "", Some(2)), (RoundLine, 2, "", Some(3))]
+        );
+        Ok(())
+    }
+}

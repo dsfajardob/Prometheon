@@ -122,6 +122,7 @@ pub mod settings_routes;
 pub mod storage_compat;
 pub(crate) mod stored_files;
 pub mod test_results_db;
+pub mod timeline_routes;
 pub mod tool_service;
 pub mod trial_runs;
 pub mod triggers_routes;

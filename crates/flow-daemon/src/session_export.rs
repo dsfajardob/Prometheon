@@ -158,7 +158,7 @@ async fn export_session(
     Ok(response)
 }
 
-async fn find_session_ro(
+pub(crate) async fn find_session_ro(
     state: &AppState,
     sid: &SessionId,
 ) -> ApiResult<(Arc<WorkspaceStore>, Session)> {
