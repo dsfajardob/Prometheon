@@ -662,7 +662,7 @@ function parseCardDiffFile(value: unknown, field: string): CardDiffFile {
   };
 }
 
-function parseDiffSummary(value: unknown, field: string): DiffSummary {
+export function parseDiffSummary(value: unknown, field: string): DiffSummary {
   const rec = expectRecord(value, field);
   return {
     files: expectArray(rec['files'], `${field}.files`).map((v, i) => {
@@ -675,7 +675,7 @@ function parseDiffSummary(value: unknown, field: string): DiffSummary {
   };
 }
 
-function parseCardDiffResponse(value: unknown, field: string = 'CardDiffResponse'): CardDiffResponse {
+export function parseCardDiffResponse(value: unknown, field: string = 'CardDiffResponse'): CardDiffResponse {
   const rec = expectRecord(value, field);
   return {
     base_sha: expectString(rec['base_sha'], `${field}.base_sha`),
