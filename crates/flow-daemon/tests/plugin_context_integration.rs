@@ -226,6 +226,7 @@ fn apply(
         owner_routes: Vec::new(),
         appetite: None,
         no_appetite: BTreeSet::new(),
+        given: None,
         node_kinds: std::collections::BTreeMap::new(),
         key_scope: None,
     };

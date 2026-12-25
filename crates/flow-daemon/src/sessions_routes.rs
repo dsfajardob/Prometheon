@@ -1091,6 +1091,21 @@ async fn check_flow_launch(
             ));
         }
     }
+    // What the flow takes (HANDOVER-03B): no secret, and each value it needs.
+    if let Err(mut err) = ensure_no_secret(&req.given_values) {
+        err.field = format!("given_values.{}", err.field);
+        errors.push(err);
+    }
+    let given = |name: &str| (req.given_values.as_ref()).and_then(|g| g.get(name));
+    for take in flow.interface.as_deref().map_or(&[][..], |i| &i.takes) {
+        if take.required && given(&take.name).is_none_or(|v| v.trim().is_empty()) {
+            errors.push(field_err(
+                format!("given_values.{}", take.name),
+                flow_engine::handover::MISSING_REQUIRED_GIVEN,
+                format!("The flow needs a value for '{}'", take.name),
+            ));
+        }
+    }
     if !errors.is_empty() {
         return Err(Spec002ApiError::unprocessable(
             "Session launch validation failed",
@@ -1554,6 +1569,17 @@ pub(crate) async fn create_session_as(
     Box::pin(launch_session(state, req, trigger_attribution, None)).await
 }
 
+/// At most [`flow_contracts::MAX_GIVEN_BINDINGS`] values, each cut at a character to at most
+/// [`flow_contracts::SUBFLOW_GIVEN_VALUE_MAX_BYTES`] bytes.
+fn capped_given(given: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let cut = |v: &str| {
+        v[..v.floor_char_boundary(flow_contracts::SUBFLOW_GIVEN_VALUE_MAX_BYTES)].to_owned()
+    };
+    let all = given.iter().take(flow_contracts::MAX_GIVEN_BINDINGS);
+    all.map(|(name, value)| (name.clone(), cut(value)))
+        .collect()
+}
+
 /// What a child session starts with besides its request (NESTED-04): its link to the flow
 /// step that starts it, its flow as its tree froze it, and the step's limits.
 pub(crate) struct ChildLaunch {
@@ -1847,7 +1873,7 @@ pub(crate) async fn launch_session(
         default_max_parallel_cards: cards_at_once_default,
         resolved_yolo: Some(yolo.clone()),
         tree_flows: tree_flows.clone(),
-        given_values: None,
+        given_values: req.given_values.as_ref().map(capped_given),
         launched_at_utc_ms: now,
     });
     // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the

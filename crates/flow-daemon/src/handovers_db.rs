@@ -193,6 +193,15 @@ fn masked(text: &str, max: usize) -> String {
 /// Removes the folder `dir` below `root` unless a part of its path below `root` is a link; a
 /// folder that is not there is no error.
 async fn remove_below(root: &Path, dir: &Path) -> io::Result<()> {
+    if no_link_below(root, dir).await? {
+        tokio::fs::remove_dir_all(dir).await?;
+    }
+    Ok(())
+}
+
+/// Refuses `dir` below `root` when a part of its path below `root` is a link; `Ok(false)` when
+/// a part is not there (yet).
+pub(crate) async fn no_link_below(root: &Path, dir: &Path) -> io::Result<bool> {
     let rest = (dir.strip_prefix(root)).map_err(|_| io::Error::other("outside the workspace"))?;
     let mut at = root.to_path_buf();
     for part in rest.components() {
@@ -202,11 +211,11 @@ async fn remove_below(root: &Path, dir: &Path) -> io::Result<()> {
                 return Err(io::Error::other(format!("{} is a link", at.display())));
             }
             Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(err) => return Err(err),
         }
     }
-    tokio::fs::remove_dir_all(dir).await
+    Ok(true)
 }
 
 fn handover_record(row: &SqliteRow) -> Result<HandoverRecord, DaemonError> {
