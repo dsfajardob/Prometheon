@@ -3,10 +3,11 @@
 Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
-- **2026-12-25 (single Opus agent, no sub-agents, user directive; pace on CPU load only):** B5 `EXPORT`..`CALENDAR` on `dev`; `COMPARE` on `lane-b` (`1bdca6f2`); `dev` synced (`784582a0`); next: `WALL`.
-- **`FTR-PROJECTDASH` done** (4/4, `de3e34d5`, workspace step **49**): `project_tiles` + `session_measures` (kept on every `SessionFinished` in `commit_session_event`; a removed pin still counts); tile CRUD, `GET /projects/{id}/dashboard{,/csv}`, `GET /dashboard/home-strip` (GET audit); Dashboard tab + Home strip. Lines changed not kept until EPC-006 CHANGES (code_diff is not the session's work).
-- **`FTR-CALENDAR` done** (3/3): pure `activity_calendar` (local days, Monday weeks, quartile levels); `GET /api/activity/calendar{,/{day_iso}}` over readable stores (GET audit); Home heatmap, keyboard days, drill-down, table. Plan share stays empty (no stored CLI reading yet).
-- **`FTR-COMPARE` done** (3/3): `Session.settings_snapshot` written at launch (pure `settings_snapshot`, same layering as runs); pure `compare_sessions` (400 across flows); `GET /api/sessions/compare` (GET audit); Compare page from Home/Dashboard menus.
+- **2026-12-25 (single Opus agent, no sub-agents, user directive; pace on CPU load only):** B5 `EXPORT`..`CALENDAR` on `dev`; `COMPARE` (+ fix `a13dd37e`) and `WALL` (`fb740631`) on `lane-b`; all 25 B5 tasks built; next: the H5 epic gate.
+- **`FTR-PROJECTDASH` done** (on `dev`, workspace step **49**): tiles + session measures, dashboard/CSV/home-strip GETs, Dashboard tab + Home strip. Lines changed wait for EPC-006 CHANGES.
+- **`FTR-CALENDAR` done** (on `dev`): pure `activity_calendar`, calendar GETs, Home heatmap + table. Plan share empty (no stored CLI reading).
+- **`FTR-COMPARE` done** (3/3 + fix): `Session.settings_snapshot` by the run path's own resolution; pure `compare_sessions`; `GET /api/sessions/compare`; Compare page.
+- **`FTR-WALL` done** (2/2): `GET /api/watch/active` (GET audit), `useWatchWallStore` (12 followed tiles, overflow), Watch wall page with inspector and second-screen mode.
 - **`FTR-SUMMARY` done** (4/4, on `dev` with Line A's fix): summary + Markdown, `GET /summary`, offline report, Summary sections, gallery, report modal.
 - **Rulings (for review):** summary/report redaction is local to `session_summary_routes.rs`; code_diff "What changed" dropped (Line A ruling), rebuilt from EPC-006 CHANGES later.
 
@@ -16,7 +17,7 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 - `PREVIEW` (`79e0a8c7`, schema `37`): folder preview settings, pure `preview_policy`, `PreviewManager` (ephemeral port, teardown, idle reaper) + routes, `PreviewControlsPanel` (`reviews/PREVIEW.md`).
 
 ## Ready for Line A review
-- `COMPARE` on `lane-b` (`1bdca6f2`).
+- `COMPARE` fix `a13dd37e` and `WALL` `fb740631` on `lane-b`.
 
 ## Questions for Line A
 - (none open; Q1 answered `dca8105a`, Q2 answered & fixed `c1210a39`.)
@@ -40,7 +41,7 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B3 | 012 | PINS | 4 | 4 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B4 | 008 | PREVIEW, RESULTS | 7 | 7 | 100% | done (`lane-b`) | H2 | 2026-12-21 |
-| B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 23 | 92% | through COMPARE on `lane-b`; WALL next | H3 | 2026-12-26 |
+| B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 25 | 100% | all on `lane-b`; epic gate next | H3 | 2026-12-26 |
 | B6 | 011 | SEARCH | 5 | 0 | 0% | waiting | H4 | |
 | B7 | 010 | FILES | 3 | 0 | 0% | waiting | H4 | |
 | B8 | 013 | USAGE, PRICING, METER, CONSUMPTION | 20 | 0 | 0% | waiting | H6 | |
@@ -61,7 +62,8 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | SUMMARY-01..04 | B | feature on `lane-b` (`1f4aed38`) | PASS (`--fast` each) | Line A: 2 blocking, fix by Line A | feature/EPC-012-SUMMARY | 2026-12-25 |
 | PROJECTDASH-01..04 | B | on `dev` | PASS (full, Line A) | MERGE (follow-ups) | feature/EPC-012-PROJECTDASH | 2026-12-25 |
 | CALENDAR-01..03 | B | on `dev` | PASS (full, Line A) | MERGE (follow-ups) | feature/EPC-012-CALENDAR | 2026-12-25 |
-| COMPARE-01..03 | B | feature on `lane-b` (`1bdca6f2`) | PASS (`--fast` each) | epic gate | feature/EPC-012-COMPARE | 2026-12-26 |
+| COMPARE-01..03 | B | on `lane-b` (+ fix `a13dd37e`) | PASS (`--fast`) | MERGE after fix (Line A) | feature/EPC-012-COMPARE | 2026-12-26 |
+| WALL-01..02 | B | feature on `lane-b` (`fb740631`) | PASS (`--fast` each) | epic gate | feature/EPC-012-WALL | 2026-12-26 |
 
 ## Ledger
 - Runs/task (B4): `RESULTS-01..03` 1 ea (Neon XHigh + <25L review fixes); `PREVIEW-01..04` 1 ea (Neon XHigh + <25L review fix on `PREVIEW-03`).
