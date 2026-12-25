@@ -97,6 +97,12 @@ function getNavPageMeta(page: AppPage): NavPageMeta {
         testId: 'nav-item-home',
         icon: <Home className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
+    case 'search':
+      return {
+        label: 'Search',
+        testId: 'nav-item-search',
+        icon: <Search className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
     case 'dashboard':
       return {
         label: 'Dashboard',

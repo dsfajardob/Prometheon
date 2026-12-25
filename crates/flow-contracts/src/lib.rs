@@ -36,6 +36,7 @@ pub mod prompt_lab;
 pub mod questions;
 pub mod repeat;
 pub mod run_keys;
+pub mod search;
 pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
@@ -182,6 +183,7 @@ pub use questions::{
 };
 pub use repeat::*;
 pub use run_keys::{RUN_KEY_ENV_VAR, RunKey, RunKeyScope};
+pub use search::*;
 pub use session_runtime::{
     ActiveNodeState, Actor, AddCardDependencyRequest, AgentDefinitionSnapshot, AgentMessageKind,
     AgentMessageRecord, AvailableRoutesResponse, CardDependencyEdge, CardMoveReason,
