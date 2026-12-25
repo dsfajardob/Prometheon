@@ -446,6 +446,7 @@ function HomePage(props: {
     >
       <HomeOverviewPage
         dashboardClient={spec002Client}
+        activityClient={spec003Client}
         sessions={sessions}
         agents={agents}
         projects={projects}
