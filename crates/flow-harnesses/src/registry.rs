@@ -543,6 +543,7 @@ mod tests {
             HarnessCapabilities {
                 structured_stream: true,
                 plan_windows: true,
+                asset_generation: true,
                 ..HarnessCapabilities::default()
             }
         );
