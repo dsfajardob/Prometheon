@@ -23,9 +23,10 @@ use axum::{
 };
 use flow_contracts::{
     AgentId, CliHarnessBackend, EffortId, EventStore, HarnessDescriptor, HarnessId,
-    HarnessRegistry, InvocationInsideResponse, LiveToolCall, NewEvent, NodeId, ProcessKind, RunId,
-    RunProcessRecord, SessionEvent, SessionId, SubAgentTokenAccounting, SubRunDetailResponse,
-    SubRunId, SubRunRecord, SubRunState, SubRunTokens, WorkspacePaths,
+    HarnessRegistry, InvocationInsideResponse, LiveToolCall, NewEvent, NodeId, ProcessEndedBy,
+    ProcessKind, RunId, RunProcessRecord, SessionEvent, SessionId, SessionSummaryResponse,
+    SubAgentTokenAccounting, SubRunDetailResponse, SubRunId, SubRunRecord, SubRunState,
+    SubRunTokens, SummaryLeftRunningProcess, SummaryRunInside, SummarySubAgentLine, WorkspacePaths,
     session_runtime::InvocationKind,
 };
 use flow_daemon::{
@@ -3569,6 +3570,194 @@ async fn a_running_process_command_is_read_masked_answered_and_kept_nowhere() ->
             "{needle}"
         );
     }
+    daemon.shutdown().await;
+    Ok(())
+}
+
+/// A session of the project whose ended runs are `runs` (agent `agent_a`), its store closed.
+async fn summary_session(
+    router: &Router,
+    daemon: &RunningDaemon,
+    db: &WorkspaceDb,
+    runs: &[&str],
+) -> TestResult<String> {
+    let (_, raw) = get(router, daemon, "/api/projects").await?;
+    let projects: Value = serde_json::from_slice(&raw)?;
+    let body = json!({"project_id": projects[0]["id"], "title": "Inside", "brief": "", "yolo_enabled": false, "turns": []});
+    let (status, raw) = send(
+        router,
+        daemon.addr(),
+        Method::POST,
+        "/api/sessions",
+        Some(body),
+    )
+    .await?;
+    let session: Value = serde_json::from_slice(&raw)?;
+    assert!(status.is_success(), "{status} {session}");
+    let sid = session["id"].as_str().ok_or("no session id")?.to_owned();
+    daemon.state().workspaces.close_all().await;
+    for id in runs {
+        invocation(db, id, "Reporter", None).await?;
+        sqlx::query("UPDATE invocations SET session_id = ?1 WHERE id = ?2")
+            .bind(&sid)
+            .bind(id)
+            .execute(db.pool())
+            .await?;
+    }
+    Ok(sid)
+}
+
+/// The summary's body and the shareable report's HTML of session `sid`.
+async fn summary_and_report(
+    router: &Router,
+    daemon: &RunningDaemon,
+    sid: &str,
+) -> TestResult<(Vec<u8>, String)> {
+    let (status, summary) = get(router, daemon, &format!("/api/sessions/{sid}/summary")).await?;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&summary)
+    );
+    let uri = format!("/api/sessions/{sid}/shareable-report");
+    let (status, html) = send(router, daemon.addr(), Method::POST, &uri, Some(json!({}))).await?;
+    assert_eq!(status, StatusCode::OK);
+    Ok((summary, String::from_utf8(html)?))
+}
+
+/// INSIDE-06E: the summary names each run's sub-agents as lines of the tree with their end and
+/// each process it left running that nothing ended, by kind and program name only, redacted;
+/// the report shows the same lines escaped. A run from before tracing adds nothing.
+#[tokio::test]
+async fn the_session_summary_and_its_report_name_sub_agents_and_processes_left_running()
+-> TestResult {
+    let (fx, daemon, router, db) = project().await?;
+    let sid = summary_session(&router, &daemon, &db, &["inv_tree", "inv_old"]).await?;
+    let home = std::env::var("HOME")?;
+    let mut checker = sub_run("sub_a1", "inv_tree", Some("sub_a"), 20, SubRunState::Failed);
+    checker.name = Some(format!("{home}/checker"));
+    let mut deep = sub_run(
+        "sub_a1x",
+        "inv_tree",
+        Some("sub_a1"),
+        30,
+        SubRunState::EndNotReported,
+    );
+    (deep.depth, deep.name, deep.kind) = (3, None, Some("<Explore>".to_owned()));
+    for record in [
+        sub_run("sub_a", "inv_tree", None, 10, SubRunState::Done),
+        sub_run("sub_b", "inv_tree", None, 15, SubRunState::StoppedWithRun),
+        checker,
+        deep,
+    ] {
+        write(&db, &fx.ws, &record).await?;
+    }
+    columns(&db, "inv_tree", 4, None, 0).await?;
+    let left = |pid, kind, command: &str, ended_by| RunProcessRecord {
+        kind,
+        command: command.to_owned(),
+        left_running: true,
+        ended_by,
+        ..process(pid, i64::from(pid))
+    };
+    let processes = [
+        process(4101, 100),
+        left(4102, ProcessKind::Server, "node", None),
+        left(4103, ProcessKind::Git, "git", None),
+        left(
+            4104,
+            ProcessKind::Tests,
+            "pytest",
+            Some(ProcessEndedBy::Run),
+        ),
+        left(
+            4105,
+            ProcessKind::Build,
+            "cargo",
+            Some(ProcessEndedBy::OrphanCleanup),
+        ),
+    ];
+    db.upsert_run_processes("inv_tree", &processes).await?;
+
+    let (raw, html) = summary_and_report(&router, &daemon, &sid).await?;
+    let summary: SessionSummaryResponse = serde_json::from_slice(&raw)?;
+    let line = |path: &[&str], state| SummarySubAgentLine {
+        path: path.iter().map(|p| (*p).to_owned()).collect(),
+        state,
+    };
+    let named = |kind, program: &str| SummaryLeftRunningProcess {
+        kind,
+        program: program.to_owned(),
+    };
+    let tree = ["sub_a reader", "~/checker"];
+    assert_eq!(
+        summary.inside,
+        Some(vec![SummaryRunInside {
+            invocation_id: "inv_tree".to_owned(),
+            agent_name: "agent_a".to_owned(),
+            sub_agents: vec![
+                line(&tree[..1], SubRunState::Done),
+                line(&tree, SubRunState::Failed),
+                line(
+                    &[tree[0], tree[1], "<Explore>"],
+                    SubRunState::EndNotReported
+                ),
+                line(&["sub_b reader"], SubRunState::StoppedWithRun),
+            ],
+            left_running: vec![
+                named(ProcessKind::Server, "node"),
+                named(ProcessKind::Git, "git")
+            ],
+        }])
+    );
+    for want in [
+        "<h2>Sub-agents and processes</h2><ul><li>agent_a &gt; sub_a reader: Done</li>",
+        "<li>agent_a &gt; sub_a reader &gt; ~/checker: Failed</li>",
+        "<li>agent_a &gt; sub_a reader &gt; ~/checker &gt; &lt;Explore&gt;: End not reported</li>",
+        "<li>agent_a &gt; sub_b reader: Stopped with its run</li>",
+        "<li>agent_a &gt; server (node): Left running</li><li>agent_a &gt; git: Left running</li></ul>",
+    ] {
+        assert!(html.contains(want), "{want} not in {html}");
+    }
+    let text = String::from_utf8_lossy(&raw);
+    for leak in [home.as_str(), "tok_41", "pytest", "<Explore>"] {
+        assert!(!html.contains(leak), "the report holds {leak}");
+    }
+    assert!(!text.contains(&home) && !text.contains("tok_41"), "{text}");
+    daemon.shutdown().await;
+    Ok(())
+}
+
+/// INSIDE-06E: runs with nothing to name (one from before tracing; one with no sub-agent whose
+/// processes ended or were not left running) give the summary they gave before, with no new
+/// field, and a report with no such part.
+#[tokio::test]
+async fn a_session_with_nothing_inside_to_name_gives_the_summary_it_gave_before() -> TestResult {
+    let (_fx, daemon, router, db) = project().await?;
+    let sid = summary_session(&router, &daemon, &db, &["inv_old", "inv_quiet"]).await?;
+    let (before, _) = summary_and_report(&router, &daemon, &sid).await?;
+    columns(&db, "inv_quiet", 0, None, 0).await?;
+    let ended = RunProcessRecord {
+        left_running: true,
+        ended_by: Some(ProcessEndedBy::Run),
+        ..process(4202, 110)
+    };
+    db.upsert_run_processes("inv_quiet", &[process(4201, 100), ended])
+        .await?;
+    let (after, html) = summary_and_report(&router, &daemon, &sid).await?;
+    assert_eq!(
+        String::from_utf8_lossy(&after),
+        String::from_utf8_lossy(&before)
+    );
+    let body: Value = serde_json::from_slice(&after)?;
+    let mut fields: Vec<&str> = body
+        .as_object()
+        .map(|o| o.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    fields.sort_unstable();
+    assert_eq!(fields, ["markdown", "report"], "{body}");
+    assert!(!html.contains("Sub-agents and processes"), "{html}");
     daemon.shutdown().await;
     Ok(())
 }
