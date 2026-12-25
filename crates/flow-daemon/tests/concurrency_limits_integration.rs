@@ -202,6 +202,7 @@ async fn cap_two_is_fair_lets_judges_first_never_blocks_consults_and_keeps_waits
             inner: Arc::new(Fake(Arc::clone(&started))),
             pool: Arc::clone(&pool) as Arc<dyn ExecutionPermitPool>,
             session_id: Some(SessionId::new("d")),
+            top_session_id: None,
             bypass,
             nodes: BTreeMap::from([(NodeId::new("d1"), NodePermitFacts::default())]),
             waits: Arc::default(),

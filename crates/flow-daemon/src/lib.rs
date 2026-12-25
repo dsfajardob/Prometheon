@@ -118,6 +118,7 @@ pub mod settings_portable;
 pub mod settings_routes;
 pub mod storage_compat;
 pub(crate) mod stored_files;
+pub mod subflow_driver;
 pub mod tool_service;
 pub mod trial_runs;
 pub mod triggers_routes;
@@ -224,6 +225,8 @@ pub struct RunningDaemon {
     daily_backup_stop: CancellationToken,
     /// The watch over "Needs you" ([`attention_watch::spawn`]); it stops with the server.
     attention_task: JoinHandle<()>,
+    /// Starts the child sessions of flow steps; the run manager holds it only weakly.
+    _subflows: Arc<subflow_driver::SubFlowDriver>,
     db_lock: StateDbLock,
 }
 
@@ -587,6 +590,12 @@ async fn start_daemon_inner(
         responder
     })));
 
+    // A session's flow steps start their child sessions through the daemon.
+    let subflows = Arc::new(subflow_driver::SubFlowDriver {
+        state: state.clone(),
+    });
+    let _ = (state.run_manager.subflows).set(Arc::downgrade(&subflows));
+
     // Only the restart policy starts the stopped sessions again before the person does; their
     // stores open for writing before the first request reads them.
     recovery::auto_resume_at_boot(&state).await;
@@ -676,6 +685,7 @@ async fn start_daemon_inner(
         daily_backup_task,
         daily_backup_stop,
         attention_task,
+        _subflows: subflows,
         db_lock,
     })
 }

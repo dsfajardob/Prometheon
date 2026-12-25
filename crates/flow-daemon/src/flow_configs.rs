@@ -29,6 +29,9 @@ use flow_contracts::{
     ValidateFlowResponse, ValidationError, WorkspacePaths, YoloConfig, default_ports_for_kind,
     documents_of_record_paths, generate_prefixed_ulid, now_utc_ms,
 };
+use flow_contracts::{FrozenTreeFlow, MAX_CHILD_DEPTH, MAX_TREE_FLOWS, ValidationDiagnostic};
+use flow_engine::session_engine::tree::{lookup_frozen_flow, resolve_frozen_tree};
+use flow_engine::subflow_validation::{flow_uses, validate_subflow_tree};
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
     conditions::{ConditionError, parse_condition},
@@ -561,7 +564,104 @@ pub(crate) async fn validate_flow_graph_with_state(
         installed_harnesses: &installed_harnesses,
         disabled_nodes: &disabled_nodes,
     };
-    Ok(validate_flow_diagnostics(graph, &ctx))
+    let mut response = validate_flow_diagnostics(graph, &ctx);
+    // A graph that is no flow file yet has its own errors above.
+    if (graph.nodes.iter()).any(|n| matches!(n.kind, NodeKind::SubFlow { .. }))
+        && let Ok(config) = TurnRoundFlowEngine.extract_config_file(graph, false)
+    {
+        let found = check_subflow_tree(&state.db, &state.data_dir, &config).await?;
+        response.valid &= found.is_empty();
+        response.errors.extend(found);
+    }
+    Ok(response)
+}
+
+type FlowAt = (FlowId, Option<NonZeroU32>);
+
+/// The flow a flow step names: at `pinned`, that version of its history; else as it is now (a
+/// created flow, else a template). `None` when there is none.
+pub(crate) async fn load_flow_at(
+    db: &DaemonDb,
+    data_dir: &Path,
+    (flow_id, pinned): &FlowAt,
+) -> Result<Option<FlowConfigFile>, DaemonError> {
+    if let Some(rev) = pinned {
+        let dir = crate::definition_history::flow_history_dir(data_dir, flow_id).ok();
+        let kept = dir.and_then(|d| crate::definition_history::stored_version(&d, rev.get()));
+        let restored = kept.map(|v| compile_restored_flow_config(flow_id, v.definition));
+        return Ok(restored.transpose()?.map(|(config, _)| config));
+    }
+    if let Some(graph) = db.get_flow(flow_id).await? {
+        let doc = load_flow_config_document(data_dir, &graph).await?;
+        return Ok(Some(doc.config));
+    }
+    match load_flow_template_config_document(data_dir, flow_id).await {
+        Ok(doc) => Ok(Some(doc.config)),
+        Err(DaemonError::NotFound(_)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Every flow of the tree below `top` (itself included), read level by level as far as its
+/// checks look: one level past the deepest allowed, one flow past the most allowed.
+async fn load_subflow_tree(
+    db: &DaemonDb,
+    data_dir: &Path,
+    top: &FlowConfigFile,
+) -> Result<BTreeMap<FlowAt, FlowConfigFile>, DaemonError> {
+    let mut loaded = BTreeMap::from([((top.flow_id.clone(), None), top.clone())]);
+    let mut level = vec![top.clone()];
+    for _ in 0..=MAX_CHILD_DEPTH {
+        let mut next = Vec::new();
+        for (_, id, pinned) in level.iter().flat_map(flow_uses) {
+            let at = (id.clone(), pinned);
+            if loaded.len() <= MAX_TREE_FLOWS + 1
+                && !loaded.contains_key(&at)
+                && let Some(flow) = load_flow_at(db, data_dir, &at).await?
+            {
+                loaded.insert(at, flow.clone());
+                next.push(flow);
+            }
+        }
+        level = next;
+    }
+    Ok(loaded)
+}
+
+/// What is wrong with the tree of flows `flow`'s steps run, checked when it is saved and by
+/// `/validate`; nothing for a flow without a flow step.
+pub(crate) async fn check_subflow_tree(
+    db: &DaemonDb,
+    data_dir: &Path,
+    flow: &FlowConfigFile,
+) -> Result<Vec<ValidationDiagnostic>, DaemonError> {
+    if flow_uses(flow).is_empty() {
+        return Ok(Vec::new());
+    }
+    let loaded = load_subflow_tree(db, data_dir, flow).await?;
+    let found = validate_subflow_tree(flow, &|id, at| loaded.get(&(id.clone(), at)));
+    Ok(found)
+}
+
+/// The first problem of `found` (each is an error) as a refusal (422).
+fn refuse_first(found: Vec<ValidationDiagnostic>) -> Result<(), DaemonError> {
+    let first = found.into_iter().next();
+    first.map_or(Ok(()), |d| Err(DaemonError::Unprocessable(d.message)))
+}
+
+/// Every flow the tree of `top` runs, as its top session freezes them at its start
+/// (`SessionLaunchSnapshot.tree_flows`), the set checked again as a tree.
+pub(crate) async fn freeze_subflow_tree(
+    db: &DaemonDb,
+    data_dir: &Path,
+    top: &FlowConfigFile,
+) -> Result<Vec<FrozenTreeFlow>, DaemonError> {
+    let loaded = load_subflow_tree(db, data_dir, top).await?;
+    let frozen = resolve_frozen_tree(top, |id, at| loaded.get(&(id.clone(), at)).cloned());
+    let frozen = frozen.map_err(DaemonError::Unprocessable)?;
+    let found = validate_subflow_tree(top, &|id, at| lookup_frozen_flow(&frozen, id, at));
+    refuse_first(found)?;
+    Ok(frozen)
 }
 
 /// The settings of a stored flow file (its current text, if any); None when it has none.
@@ -817,6 +917,7 @@ pub(crate) async fn persist_flow_file_with_settings(
         );
     }
     let (config, body) = build_flow_config(graph, source, previous.as_deref())?;
+    refuse_first(check_subflow_tree(db, data_dir, &config).await?)?;
     let hash = flow_index_hash(&body);
     atomic_write_file(&path, &body).await?;
     if let Err(err) = db.upsert_flow_with_hash(graph, &hash).await {

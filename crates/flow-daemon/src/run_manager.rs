@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock, PoisonError,
+        Arc, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -36,7 +36,9 @@ use flow_engine::{
     coordinator::{
         CutRunProbe, NodePermitFacts, PermitGatedHarness, RunCheckpoint, RunControls, RunEnd,
     },
-    executors::{NodeKindKey, is_visual_only_kind},
+    executors::{
+        NodeKindKey, SubFlowExecutor, is_visual_only_kind, subflow::SUBFLOW_NEEDS_SESSION,
+    },
     find_agents_blocked_by_local_server,
     library_inject::RunPlugin,
     library_scan::scan_library_tree,
@@ -1023,6 +1025,8 @@ pub struct RunManager {
     serial: std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Semaphore>>>,
     /// The session chat replies in flight, cut by Stop now and Cancel of their session.
     coordinator_runs: crate::coordinator_runner::CoordinatorRuns,
+    /// Starts the child sessions of flow steps; weak, since it holds the app's state.
+    pub(crate) subflows: OnceLock<Weak<crate::subflow_driver::SubFlowDriver>>,
 }
 
 /// Lets one agent process or code node of a workspace that is not a Git repository work at a
@@ -1162,7 +1166,7 @@ fn plain_config_disabled_ids(
 /// other flow.
 fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> Option<String> {
     const WAITS_MSG: &str = "This flow has a step that waits for you. Start it as a session.";
-    let (steps, has_human_review) = match launch {
+    let (steps, has_human_review, runs_flow) = match launch {
         RunLaunch::Graph {
             flow,
             session: None,
@@ -1178,7 +1182,9 @@ fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> O
                     && n.ui_meta.as_ref().and_then(|m| m.gate_role)
                         == Some(flow_contracts::FlowGateRole::HumanReview)
             });
-            (steps, review)
+            let runs_flow = (flow.nodes.iter())
+                .any(|n| !off.contains(&n.id) && matches!(n.kind, NodeKind::SubFlow { .. }));
+            (steps, review, runs_flow)
         }
         RunLaunch::Config { config, .. } => {
             let off = plain_config_disabled_ids(config, disabled_nodes);
@@ -1186,13 +1192,19 @@ fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> O
                 !off.contains(&a.node_id)
                     && a.gate_role == Some(flow_contracts::FlowGateRole::HumanReview)
             });
-            (config.turns.as_slice(), review)
+            let runs_flow = (config.subflow_nodes.iter().flatten())
+                .any(|s| s.enabled != Some(false) && !off.contains(&s.node_id));
+            (config.turns.as_slice(), review, runs_flow)
         }
         RunLaunch::Graph {
             session: Some(_), ..
         }
-        | RunLaunch::Trial { .. } => (&[][..], false),
+        | RunLaunch::Trial { .. } => (&[][..], false, false),
     };
+    // A flow step's child needs a session to be its parent.
+    if runs_flow {
+        return Some(SUBFLOW_NEEDS_SESSION.to_owned());
+    }
     if has_human_review || steps.iter().any(flow_contracts::FlowTurnDef::waits_for_me) {
         return Some(WAITS_MSG.to_owned());
     }
@@ -1368,6 +1380,7 @@ impl RunManager {
             stopping: Arc::new(AtomicBool::new(false)),
             serial: std::sync::Mutex::default(),
             coordinator_runs: crate::coordinator_runner::CoordinatorRuns::default(),
+            subflows: OnceLock::new(),
         }
     }
 
@@ -2174,6 +2187,26 @@ impl RunManager {
             .map_err(|err| StartRunError::WorkspaceOpen(workspace.workspace_root.clone(), err))?;
         let db = store.db().clone();
         let session_id = session.as_ref().map(|ctx| ctx.session_id.clone());
+        // A child session's agents wait in line with the rest of its tree.
+        let top_session_id = match &session_id {
+            Some(sid) => (db.get_session(sid, None).await?).and_then(|s| s.child_of),
+            None => None,
+        }
+        .map(|link| link.top_session_id);
+        // Flow steps find or start their child sessions, with the round's values for a brief.
+        let has_subflow = (flow.nodes.iter()).any(|n| matches!(n.kind, NodeKind::SubFlow { .. }));
+        let subflows = match (self.subflows.get().and_then(Weak::upgrade), &session) {
+            (Some(driver), Some(ctx)) if has_subflow => {
+                let round = ctx.key_scope.as_ref().map_or(0, |k| k.round);
+                let context =
+                    crate::subflow_driver::round_context(&db, &ctx.session_id, round).await;
+                let root = workspace.workspace_root.clone();
+                let runner =
+                    crate::subflow_driver::RunSubFlows(driver, root, workspace_git_head.clone());
+                Some((Arc::new(runner), context))
+            }
+            (Some(_) | None, _) => None,
+        };
         let asset_store: Arc<crate::db::PersistingAssetStore> = match (&session_id, &session) {
             (Some(sid), Some(c)) => {
                 Arc::new(store.asset_store().without_on_saved().with_artifact_events(
@@ -2401,6 +2434,7 @@ impl RunManager {
             inner: bridge,
             pool: Arc::clone(&self.permits) as Arc<dyn ExecutionPermitPool>,
             session_id,
+            top_session_id,
             bypass: (is_trial && lab.is_none() && review.is_none())
                 .then_some(PermitBypassReason::Trial),
             nodes: permit_facts,
@@ -2421,6 +2455,14 @@ impl RunManager {
             None => gated,
         };
         let code_waits = Arc::clone(&queue_waits);
+        // A flow step takes no place in a folder's one-at-a-time line: its child's nodes do.
+        let subflow = subflows.map(|(runner, context)| {
+            let step = SubFlowExecutor::new(runner).with_queue_waits(Arc::clone(&queue_waits));
+            let step = context
+                .into_iter()
+                .fold(step, SubFlowExecutor::with_context);
+            RunKeying::wrap(keying.as_ref(), Arc::new(step))
+        });
         let code_identity = self.identity_env();
         let code_env = (
             Arc::clone(&self.invocation_runner.environment),
@@ -2486,6 +2528,9 @@ impl RunManager {
                     None => code,
                 };
                 registry.register(NodeKindKey::Code, code);
+                if let Some(subflow) = subflow {
+                    registry.register(NodeKindKey::SubFlow, subflow);
+                }
             },
         )
         .with_queue_waits(queue_waits);

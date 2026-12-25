@@ -1,0 +1,326 @@
+#![cfg(unix)]
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+//! NESTED-04: a flow step starts one real child session, which works on its own branch from
+//! the parent's base; the child's events carry its tree, its work folds onto the parent's branch
+//! and the user's `main` never moves. A restart, the resume and the step's new run find the same
+//! child. Real git with a sandboxed global config; only a fake CLI runs.
+
+mod support;
+
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode, header},
+};
+use flow_contracts::{
+    CliProviderDetector, EventFilter, EventPayload, EventStore as _, FlowEngineBackend as _,
+    HarnessDetection, SessionEvent, SessionId, StoredEvent,
+};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, start_daemon_with_detector, workspace_stores::WorkspaceLookup,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Detects Hermes at the given script, a fake CLI.
+struct FakeHermes(PathBuf);
+
+#[async_trait::async_trait]
+impl CliProviderDetector for FakeHermes {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: flow_contracts::HarnessId::new("Hermes"),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.0.clone()),
+            login: flow_contracts::LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        }]
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let config = support::test_git_config().ok_or("no sandbox config")?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .output()?;
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+async fn send(
+    d: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    body: Value,
+) -> TestResult<(StatusCode, Value)> {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, d.addr().to_string())
+        .header(header::ORIGIN, d.origin())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))?;
+    let response = d.router().oneshot(request).await?;
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1 << 22).await?;
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+async fn start(root: &Path) -> TestResult<RunningDaemon> {
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(FakeHermes(root.join("hermes")));
+    Ok(start_daemon_with_detector(support::accepted(config), detector).await?)
+}
+
+fn flow(id: &str, step: Value, agents: Value, subflows: Value, to: &str) -> Value {
+    json!({
+        "schema_version": 1, "flow_id": id, "name": id, "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [step], "inputs": [], "loops": [], "agents": agents, "subflow_nodes": subflows,
+        "connections": [{"id": "c", "from_node": "start", "from_port": "out", "to_node": to,
+            "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}],
+    })
+}
+
+async fn save_flow(d: &RunningDaemon, config: Value) -> TestResult<(StatusCode, Value)> {
+    let config: flow_contracts::FlowConfigFile = serde_json::from_value(config)?;
+    let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&config)?;
+    send(d, Method::POST, "/api/flows", serde_json::to_value(graph)?).await
+}
+
+/// The child agent (its prompt says CHILD) waits for `release`, then writes `kid.txt`.
+async fn setup(root: &Path, ws: &Path) -> TestResult<(RunningDaemon, Value)> {
+    use std::os::unix::fs::PermissionsExt;
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *CHILD*)\n  touch '{0}/started'\n  i=0\n  while [ ! -f '{0}/release' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n  echo kid > kid.txt\n  echo done;;\n*) echo top;;\nesac\n",
+        root.display()
+    );
+    std::fs::write(root.join("hermes"), script)?;
+    std::fs::set_permissions(root.join("hermes"), std::fs::Permissions::from_mode(0o755))?;
+    let d = start(root).await?;
+    let agent = flow_contracts::CreateAgentProfileRequest {
+        project_id: None,
+        name: "kid".to_owned(),
+        role: "Writer".to_owned(),
+        avatar_cas_hash: None,
+        runtime: flow_contracts::AgentRuntimeConfig::CliHarness {
+            provider: flow_contracts::HarnessId::from("Hermes"),
+            model: "hermes-default".to_owned(),
+            effort: None,
+            system_prompt: String::new(),
+            main_prompt: "CHILD work.".to_owned(),
+            tools: flow_contracts::ToolPermissions {
+                read: true,
+                edit: true,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+        },
+        output_contract: flow_contracts::OutputContract::Any,
+        budgets: flow_contracts::InvocationBudgets {
+            timeout_secs: std::num::NonZeroU32::MIN.saturating_add(89),
+            max_turns: None,
+            max_consults: None,
+        },
+        ui_meta: None,
+        loop_guard: None,
+    };
+    let agent = serde_json::to_value(agent)?;
+    let (status, agent) = send(&d, Method::POST, "/api/agents", agent).await?;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let step = |id: &str| json!({"id": id, "order_index": 1, "title": id, "description": "", "output_kind": "Any"});
+    let kid = json!([{"node_id": "kid", "label": "kid", "agent_id": agent["id"], "turn_id": "kid", "position": {"x": 1, "y": 0}}]);
+    let (status, body) =
+        save_flow(&d, flow("flw_child", step("kid"), kid, json!([]), "kid")).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let runs = |id: &str| json!([{"node_id": "sub", "label": "sub", "flow_id": id, "output_kind": "Any", "turn_id": "outer", "position": {"x": 1, "y": 0}}]);
+    let top = flow(
+        "flw_top",
+        step("outer"),
+        json!([]),
+        runs("flw_child"),
+        "sub",
+    );
+    let (status, body) = save_flow(&d, top).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // A flow that runs itself is refused when it is saved.
+    let circle = flow(
+        "flw_self",
+        step("outer"),
+        json!([]),
+        runs("flw_self"),
+        "sub",
+    );
+    let (status, body) = save_flow(&d, circle).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let project = json!({"name": "P", "description": "", "root_path": ws});
+    let (_, project) = send(&d, Method::POST, "/api/projects", project).await?;
+    Ok((d, project))
+}
+
+async fn session(d: &RunningDaemon, sid: &str) -> TestResult<Value> {
+    Ok(
+        send(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null)
+            .await?
+            .1,
+    )
+}
+
+async fn wait_for(what: &str, mut done: impl AsyncFnMut() -> TestResult<bool>) -> TestResult {
+    for _ in 0..600 {
+        if done().await? {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("timed out waiting for {what}").into())
+}
+
+async fn log(d: &RunningDaemon, ws: &Path, sid: &SessionId) -> TestResult<Vec<StoredEvent>> {
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let filter = EventFilter {
+        session_id: Some(sid.clone()),
+        run_id: None,
+    };
+    Ok(store
+        .db()
+        .event_store()
+        .replay(&filter, 0, u32::MAX)
+        .await?)
+}
+
+#[tokio::test]
+async fn a_flow_step_runs_one_child_that_folds_onto_the_parent_branch_across_a_restart()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    git(&ws, &["init", "-b", "main"])?;
+    std::fs::write(ws.join("README.md"), "# Repo\n")?;
+    git(&ws, &["add", "-A"])?;
+    git(&ws, &["commit", "-m", "init"])?;
+    let main_before = git(&ws, &["rev-parse", "main"])?;
+    let (d, project) = setup(&root, &ws).await?;
+
+    // A plain run has no session to be the child's parent.
+    let run = json!({"project_id": project["id"]});
+    let (status, body) = send(&d, Method::POST, "/api/flows/flw_top/runs", run).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let folder = &project["linked_folders"][0]["id"];
+    let req = json!({"project_id": project["id"], "flow_id": "flw_top", "title": "s", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "delivery_policy": "Manual",
+        "folder_bindings": [{"folder_id": folder, "target_branch": "main"}]});
+    let (status, top) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{top}");
+    let top_id = SessionId::new(top["id"].as_str().ok_or("no id")?);
+    assert_eq!(
+        top["launch_snapshot"]["tree_flows"][0]["flow_id"],
+        "flw_child"
+    );
+    wait_for("the child's agent", async || {
+        Ok(root.join("started").exists())
+    })
+    .await?;
+    let started = |log: &[StoredEvent]| {
+        (log.iter())
+            .filter_map(|e| match &e.payload {
+                EventPayload::Session(SessionEvent::ChildSessionStarted {
+                    child_session_id,
+                    ..
+                }) => Some(child_session_id.clone()),
+                EventPayload::Session(_) | EventPayload::Run(_) => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let kids = started(&log(&d, &ws, &top_id).await?);
+    let [kid] = kids.as_slice() else {
+        return Err(format!("one child expected: {kids:?}").into());
+    };
+    let kid = kid.clone();
+
+    // A restart while the child works: both are paused, then resumed; the parent's step runs
+    // again and finds the same child.
+    d.shutdown().await;
+    let d = start(&root).await?;
+    for sid in [&top_id, &kid] {
+        let (status, body) = send(
+            &d,
+            Method::POST,
+            &format!("/api/sessions/{sid}/resume"),
+            json!({}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    }
+    std::fs::write(root.join("release"), "")?;
+    wait_for("the parent to complete", async || {
+        let now = session(&d, top_id.as_str()).await?;
+        assert_ne!(now["status"], "Failed", "{now}");
+        Ok(now["status"] == "Completed")
+    })
+    .await?;
+
+    let parent_log = log(&d, &ws, &top_id).await?;
+    assert_eq!(started(&parent_log), std::slice::from_ref(&kid));
+    let ended = (parent_log.iter()).filter(|e| {
+        matches!(&e.payload, EventPayload::Session(SessionEvent::ChildSessionEnded { child_session_id, .. }) if *child_session_id == kid)
+    });
+    assert_eq!(ended.count(), 1);
+    let child = session(&d, kid.as_str()).await?;
+    assert_eq!(child["status"], "Completed", "{child}");
+    assert_eq!(child["child_of"]["parent_session_id"], top_id.as_str());
+    let child_log = log(&d, &ws, &kid).await?;
+    assert!(!child_log.is_empty());
+    for event in &child_log {
+        assert_eq!(event.top_session_id.as_ref(), Some(&top_id), "{event:?}");
+        assert_eq!(
+            event.session_path.as_deref(),
+            Some(&[top_id.clone(), kid.clone()][..])
+        );
+    }
+    d.shutdown().await;
+
+    // The child's work is on the parent's branch; the user's branch and checkout are untouched.
+    let branch = flow_contracts::session_branch_name(&top_id);
+    assert_eq!(git(&ws, &["show", &format!("{branch}:kid.txt")])?, "kid");
+    assert_eq!(git(&ws, &["rev-parse", "main"])?, main_before);
+    assert_eq!(git(&ws, &["status", "--porcelain"])?, "");
+    Ok(())
+}

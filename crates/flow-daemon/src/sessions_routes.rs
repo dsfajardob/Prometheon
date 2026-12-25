@@ -85,8 +85,7 @@ use crate::{
     },
     error::{DaemonError, Spec002ApiError},
     flow_configs::{
-        list_flow_template_graphs, load_flow_config_document, load_flow_template_config_document,
-        read_disabled_nodes_for_flow,
+        freeze_subflow_tree, list_flow_template_graphs, load_flow_at, read_disabled_nodes_for_flow,
     },
     folder_probe::{list_branches_readonly, probe_existing_folder},
     gates_routes::GateRouteError,
@@ -971,15 +970,8 @@ pub(crate) async fn load_launch_flow(
     state: &AppState,
     flow_id: &FlowId,
 ) -> Result<Option<FlowConfigFile>, Spec002ApiError> {
-    if let Some(graph) = state.db.get_flow(flow_id).await? {
-        let doc = load_flow_config_document(&state.data_dir, &graph).await?;
-        return Ok(Some(doc.config));
-    }
-    let template = load_flow_template_config_document(&state.data_dir, flow_id).await;
-    if let Err(DaemonError::NotFound(_)) = template {
-        return Ok(None);
-    }
-    Ok(Some(template?.config))
+    let at = (flow_id.clone(), None);
+    Ok(load_flow_at(&state.db, &state.data_dir, &at).await?)
 }
 
 /// What is wrong with a start's `repeat`, checked as a flow's is (it replaces the flow's
@@ -1045,19 +1037,24 @@ fn limit_hold_of(summary: LimitHoldSummary) -> LimitHold {
     }
 }
 
-/// Checks the request's flow for a launch in the workspace at `root`, writing nothing. The
-/// session's node changes are checked like an agent's and laid over the flow first.
-/// `Ok(None)` when no flow is named or the flow does not exist.
+/// Checks the request's flow (`frozen`, else the flow file as it is now) for a launch in the
+/// workspace at `root`, writing nothing. The session's node changes are checked like an
+/// agent's and laid over the flow first. `Ok(None)` when no flow is named or found.
 async fn check_flow_launch(
     state: &AppState,
     root: &Path,
     project_disabled: &[NodeId],
     req: &CreateSessionRequest,
+    frozen: Option<&FlowConfigFile>,
 ) -> Result<Option<FlowLaunch>, Spec002ApiError> {
     let Some(flow_id) = req.flow_id.as_ref() else {
         return Ok(None);
     };
-    let Some(flow) = load_launch_flow(state, flow_id).await? else {
+    let flow = match frozen {
+        Some(flow) => Some(flow.clone()),
+        None => load_launch_flow(state, flow_id).await?,
+    };
+    let Some(flow) = flow else {
         return Ok(None);
     };
     let mut graph = TurnRoundFlowEngine
@@ -1471,8 +1468,8 @@ pub(crate) async fn preflight_session(
         .and_then(|r| r.settings.as_ref())
         .and_then(|s| s.disabled_node_ids.clone())
         .unwrap_or_default();
-    let Some(launch) = check_flow_launch(&state, &entry.root_path, &project_disabled, &req).await?
-    else {
+    let checked = check_flow_launch(&state, &entry.root_path, &project_disabled, &req, None);
+    let Some(launch) = checked.await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Flow '{flow_id}' not found"
         )));
@@ -1546,8 +1543,27 @@ async fn create_session(
 /// Creates (and for a flow launch starts) a session, marked with the trigger that started it.
 pub(crate) async fn create_session_as(
     state: AppState,
+    req: CreateSessionRequest,
+    trigger_attribution: Option<TriggerAttribution>,
+) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
+    Box::pin(launch_session(state, req, trigger_attribution, None)).await
+}
+
+/// What a child session starts with besides its request (NESTED-04): its link to the flow
+/// step that starts it, its flow as its tree froze it, and the step's limits.
+pub(crate) struct ChildLaunch {
+    pub(crate) link: flow_contracts::ChildSessionLink,
+    pub(crate) flow: FlowConfigFile,
+    pub(crate) limits: Option<flow_contracts::session_runtime::SessionGuardLimits>,
+}
+
+/// The one start of a session, a top session's ([`create_session_as`]) or a child's
+/// (`child`, from a flow step's [`crate::subflow_driver::SubFlowDriver`]).
+pub(crate) async fn launch_session(
+    state: AppState,
     mut req: CreateSessionRequest,
     trigger_attribution: Option<TriggerAttribution>,
+    child: Option<ChildLaunch>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
     // Every session start passes here, a trigger's included (FTR-CONSENT).
     crate::disclaimer::require_accepted(&state).await?;
@@ -1616,7 +1632,8 @@ pub(crate) async fn create_session_as(
             .and_then(|record| record.settings.as_ref())
             .and_then(|settings| settings.disabled_node_ids.clone())
             .unwrap_or_default();
-        check_flow_launch(&state, &entry.root_path, &project_disabled, &req).await?
+        let frozen = child.as_ref().map(|c| &c.flow);
+        check_flow_launch(&state, &entry.root_path, &project_disabled, &req, frozen).await?
     } else {
         None
     };
@@ -1656,6 +1673,14 @@ pub(crate) async fn create_session_as(
         }
         launch_files = decode_attachments(req.attachments.as_deref().unwrap_or_default())?;
     }
+    // A top session freezes every flow its tree runs, checked as a tree, before anything is
+    // written; a child takes its flow from that set.
+    let tree_flows = match (&launch, &child) {
+        (Some(l), None) if !flow_engine::subflow_validation::flow_uses(&l.flow).is_empty() => {
+            Some(freeze_subflow_tree(&state.db, &state.data_dir, &l.flow).await?)
+        }
+        (Some(_) | None, _) => None,
+    };
 
     let now = now_utc_ms();
     let mut promote_spec_to_in_progress = false;
@@ -1682,9 +1707,10 @@ pub(crate) async fn create_session_as(
     let linked_folders = probe_linked_folders(raw_folders).await;
 
     let agents_vec = load_agents_vec_for_scope(&state, Some(&project_id)).await?;
-    let flow_graph = match req.flow_id {
-        Some(ref flow_id) => resolve_flow_graph_for_lookup(&state, flow_id).await,
-        None => None,
+    let flow_graph = match (&child, &req.flow_id) {
+        (Some(c), _) => TurnRoundFlowEngine.compile_config_to_graph(&c.flow).ok(),
+        (None, Some(flow_id)) => resolve_flow_graph_for_lookup(&state, flow_id).await,
+        (None, None) => None,
     };
     let mut flow_returns_code = false;
     if let (Some(flow_id), Some(base_graph)) = (req.flow_id.as_ref(), flow_graph.as_ref()) {
@@ -1815,7 +1841,7 @@ pub(crate) async fn create_session_as(
         attachments: None,
         default_max_parallel_cards: cards_at_once_default,
         resolved_yolo: Some(yolo.clone()),
-        tree_flows: None,
+        tree_flows: tree_flows.clone(),
         launched_at_utc_ms: now,
     });
     // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the
@@ -1844,7 +1870,7 @@ pub(crate) async fn create_session_as(
         }
     };
     let mut session = Session {
-        child_of: None,
+        child_of: child.as_ref().map(|c| c.link.clone()),
         round_team: None,
         first_estimate: None,
         current_estimate: None,
@@ -1886,7 +1912,7 @@ pub(crate) async fn create_session_as(
         paused_at_utc_ms: None,
         finishing_runs_count: None,
         finished_by_user_at_utc_ms: None,
-        guard_limits: None,
+        guard_limits: child.as_ref().and_then(|c| c.limits),
         turns,
         cards: Vec::new(),
         timeline: Vec::new(),
