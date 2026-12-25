@@ -151,6 +151,8 @@ fn row_to_review_comment(row: &SqliteRow) -> Result<ReviewComment, DaemonError> 
         anchor_status: review_comment_anchor_status_from_str(&anchor_raw)?,
         created_at_ms: row.try_get("created_at_ms")?,
         updated_at_ms: row.try_get("updated_at_ms")?,
+        asset_id: None,
+        media_anchor: None,
     })
 }
 
@@ -2209,6 +2211,8 @@ mod tests {
             anchor_status: ReviewCommentAnchorStatus::Anchored,
             created_at_ms: 100,
             updated_at_ms: 100,
+            asset_id: None,
+            media_anchor: None,
         };
         let c2 = ReviewComment {
             id: ReviewCommentId::generate(),
@@ -2319,6 +2323,8 @@ mod tests {
             anchor_status: ReviewCommentAnchorStatus::Anchored,
             created_at_ms: 100,
             updated_at_ms: 100,
+            asset_id: None,
+            media_anchor: None,
         };
         let draft_a = make_comment(&card_a, ReviewCommentState::Draft);
         let resolved_a = make_comment(&card_a, ReviewCommentState::Resolved);
@@ -2464,6 +2470,8 @@ mod tests {
                 anchor_status: ReviewCommentAnchorStatus::Anchored,
                 created_at_ms: 10,
                 updated_at_ms: 10,
+                asset_id: None,
+                media_anchor: None,
             })
             .await?;
             db.set_card_file_views(

@@ -1717,6 +1717,7 @@ mod tests {
                         ],
                         default_effort: None,
                         price_per_mtok: None,
+                        supports_vision: None,
                     },
                     HarnessModelDef {
                         id: "claude-sonnet-4-6".to_owned(),
@@ -1728,6 +1729,7 @@ mod tests {
                         ],
                         default_effort: None,
                         price_per_mtok: None,
+                        supports_vision: None,
                     },
                     HarnessModelDef {
                         id: "claude-haiku-4-5".to_owned(),
@@ -1735,6 +1737,7 @@ mod tests {
                         efforts: Vec::new(),
                         default_effort: None,
                         price_per_mtok: None,
+                        supports_vision: None,
                     },
                 ],
             ),
@@ -1752,6 +1755,7 @@ mod tests {
                     ],
                     default_effort: None,
                     price_per_mtok: None,
+                    supports_vision: None,
                 }],
             ),
             "Antigravity" => ("Antigravity", "agy", Vec::new()),

@@ -141,6 +141,7 @@ async fn asset_detail(
         made,
         scene,
         in_project,
+        used_by: None,
     }))
 }
 

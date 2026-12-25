@@ -58,6 +58,8 @@ fn taken(candidates: Vec<AssetHandle>, taken_index: u32, at_utc_ms: i64) -> Asse
         notice: None,
         at_utc_ms,
         description: None,
+        source_path: None,
+        preview_file: None,
     }
 }
 

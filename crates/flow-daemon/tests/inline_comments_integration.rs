@@ -776,6 +776,8 @@ async fn inline_comment_limits_cross_session_and_card_delete() -> TestResult {
                     anchor_status: ReviewCommentAnchorStatus::Anchored,
                     created_at_ms: 100 + i,
                     updated_at_ms: 100 + i,
+                    asset_id: None,
+                    media_anchor: None,
                 })
                 .await?;
         }

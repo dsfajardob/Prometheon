@@ -1009,6 +1009,9 @@ function validateHarnesses(harnessEntries, errors) {
             errors.push(`${fileName}: model '${String(m.id)}' has invalid price_per_mtok`);
           }
         }
+        if (isNonNullObject(m) && m.supports_vision !== undefined && m.supports_vision !== null && typeof m.supports_vision !== 'boolean') {
+          errors.push(`${fileName}: model '${String(m.id)}' supports_vision must be true or false`);
+        }
       }
     }
     if (data.default_model !== undefined && data.default_model !== null && !modelIds.has(data.default_model)) {

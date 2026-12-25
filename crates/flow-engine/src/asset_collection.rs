@@ -1062,6 +1062,8 @@ mod tests {
                 version: 1,
                 in_lfs: None,
                 collected_at_utc_ms: 0,
+                source_path: None,
+                preview_file: None,
             }
         };
         let picture = AssetMeasures {
