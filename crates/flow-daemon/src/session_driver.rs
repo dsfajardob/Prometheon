@@ -612,6 +612,7 @@ struct Driver {
     sid: SessionId,
     graph: FlowGraph,
     overrides: Vec<SessionNodeOverride>,
+    art_direction: Option<flow_contracts::ArtDirection>,
     state: SessionState,
     entry: EntryInputs,
     running: JoinSet<(UnitKey, RunResult)>,
@@ -1916,6 +1917,7 @@ impl Driver {
         // have been handed. Card planning builds the same graph ([`session_run_graph`]).
         let graph = session_run_graph(&snap)?;
         let overrides = snap.node_overrides.unwrap_or_default();
+        let art_direction = snap.art_direction.filter(|a| !a.is_empty());
         // Each turn runs the step it was launched for ([`turn_steps`]), as the run graph holds
         // it: an entry for a node that is off narrows what stands in for it, its checker's too.
         let steps = graph
@@ -2294,6 +2296,7 @@ impl Driver {
             sid: sid.clone(),
             graph,
             overrides,
+            art_direction,
             state,
             entry,
             running: JoinSet::new(),
@@ -4838,6 +4841,7 @@ impl Driver {
             key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
             handed_in: handed_in_pictures(self.store.db(), &self.sid, &key, unit_card_id.as_ref())
                 .await?,
+            art_direction: self.art_direction.clone(),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -5031,10 +5035,12 @@ impl Driver {
                     session: Some(context),
                 };
                 let base = branch.as_ref().map(|b| b.base.clone());
-                let started = (self
-                    .runs
-                    .start_run_picking_up(launch, pick_up, base, external_talk)
-                    .await)
+                let started =
+                    Box::pin(
+                        self.runs
+                            .start_run_picking_up(launch, pick_up, base, external_talk),
+                    )
+                    .await
                     .map_err(|e| DaemonError::from(e).to_string());
                 if started.is_ok() {
                     self.branches.insert(key.clone(), branch);
@@ -8278,6 +8284,7 @@ impl Driver {
             // A check is no unit's work: it runs unkeyed.
             key_scope: None,
             handed_in: BTreeMap::new(),
+            art_direction: None,
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,

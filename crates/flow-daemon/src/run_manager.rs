@@ -63,7 +63,7 @@ use crate::{
     InvocationRunner,
     agent_configs::build_harness_overviews,
     agent_executor::{
-        AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext,
+        AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext, apply_art_direction,
         apply_session_context_with_answers, apply_talk_roster, grant_asset_tools,
         grant_question_asking, grant_step_app_tools, grant_talk_lines, plan_answer_only_peers,
         plan_nodes, refresh_main_parts, set_system_prompts, talk_lines,
@@ -1792,6 +1792,7 @@ impl RunManager {
         let mut trial_meta = None;
         let mut session = None;
         let mut authored_session_flow = None;
+        let mut plain_node_kinds = BTreeMap::new();
         let mut flow = match launch {
             RunLaunch::Config {
                 config,
@@ -1861,6 +1862,18 @@ impl RunManager {
                     extracted.definition_version = config.definition_version;
                     extracted
                 };
+                plain_node_kinds = (effective_config.agents.iter())
+                    .filter_map(|a| {
+                        let task_kind = a.turn_id.as_ref().and_then(|tid| {
+                            a.turn_tasks
+                                .as_deref()?
+                                .iter()
+                                .find(|t| &t.turn_id == tid)?
+                                .output_kind
+                        });
+                        Some((a.node_id.clone(), task_kind.or(a.output_kind)?))
+                    })
+                    .collect();
                 let mut bound = bind_flow_config(
                     &effective_config,
                     &binding,
@@ -1944,6 +1957,7 @@ impl RunManager {
                     if !effective_disabled.is_empty() {
                         flow = flow_engine::bypass_disabled_nodes(&flow, &effective_disabled);
                     }
+                    plain_node_kinds = crate::agent_executor::node_kinds(&flow);
                 }
                 bind_flow_graph(
                     flow,
@@ -2344,6 +2358,18 @@ impl RunManager {
             }
             None => BTreeMap::new(),
         };
+        let (art_direction, effective_node_kinds) = if is_trial {
+            (None, BTreeMap::new())
+        } else if let Some(ctx) = &session {
+            (ctx.art_direction.clone(), ctx.node_kinds.clone())
+        } else {
+            let art = db
+                .get_art_direction()
+                .await?
+                .map(|(art, _, _)| art)
+                .filter(|art| !art.is_empty());
+            (art, plain_node_kinds)
+        };
         let session = match session.zip(project) {
             Some((ctx, project)) => {
                 let scope = match ctx.card.as_ref() {
@@ -2376,6 +2402,16 @@ impl RunManager {
                 None
             }
         };
+        if let Some(art) = &art_direction {
+            let art_dir = workspace.run_art_dir(&run_id);
+            apply_art_direction(
+                &mut flow,
+                &mut planned,
+                &effective_node_kinds,
+                art,
+                art_dir.as_deref().and_then(Path::to_str),
+            );
+        }
         // The project's read-only folders, as stored and as the system resolves them (on macOS
         // `/tmp` is `/private/tmp`); a folder that is missing is passed as stored.
         let mut read_only_dirs: Vec<PathBuf> = Vec::new();

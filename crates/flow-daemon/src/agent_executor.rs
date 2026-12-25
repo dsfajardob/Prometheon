@@ -83,6 +83,9 @@ const TALK_ROSTER_VAR: &str = "talk.peers";
 /// The template value that tells an asset worker how it makes assets with its tools.
 const ASSET_TOOLS_VAR: &str = "asset.tools";
 
+/// The template value that carries a project's or session's art direction into an asset node.
+const ART_DIRECTION_VAR: &str = "art.direction";
+
 /// How long a flow node's CLI may run.
 // shortcut: flow nodes do not take the agent's session budgets (12 turns, 5 minutes would kill a
 // normal coding node); a flow-level node budget replaces this bound in a later task.
@@ -625,6 +628,8 @@ pub struct SessionRunContext {
     /// The pictures the person handed in for this unit, by the node that asked: each is put in
     /// place in its node's folder before the CLI starts, and named in its prompt.
     pub handed_in: BTreeMap<NodeId, Vec<PictureRequest>>,
+    /// The session's snapshotted art direction (`None` when empty or for a step's verdict check).
+    pub art_direction: Option<ArtDirection>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for
@@ -634,15 +639,69 @@ pub fn node_kinds(flow: &FlowGraph) -> BTreeMap<NodeId, OutputKind> {
     (flow.nodes.iter())
         .filter_map(|n| {
             let NodeKind::Agent {
-                required_output: Some(kind),
-                ..
+                required_output, ..
             } = &n.kind
             else {
                 return None;
             };
-            Some((n.id.clone(), *kind))
+            let task_kind = n.ui_meta.as_ref().and_then(|m| {
+                let tid = m.turn_id.as_ref()?;
+                m.turn_tasks
+                    .as_deref()?
+                    .iter()
+                    .find(|t| &t.turn_id == tid)?
+                    .output_kind
+            });
+            Some((n.id.clone(), task_kind.or(*required_output)?))
         })
         .collect()
+}
+
+/// Puts `art` into the main prompt of every planned work node of `flow` that
+/// [`flow_engine::art_direction::gets_art_direction`] selects (an asset worker, or a node whose
+/// output is [`OutputKind::Asset`]), carried through its own template value so user text in `art`
+/// is never expanded again, and recorded as [`PromptPartOrigin::ArtDirection`] on its bundle.
+pub fn apply_art_direction(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    node_kinds: &BTreeMap<NodeId, OutputKind>,
+    art: &ArtDirection,
+    art_dir: Option<&str>,
+) {
+    let Some(part) = flow_engine::art_direction::art_direction_part(art, art_dir, None) else {
+        return;
+    };
+    let has_prompt_in = prompt_in_targets(flow);
+    for node in &mut flow.nodes {
+        let (
+            NodeKind::Harness {
+                prompt_template,
+                static_vars,
+                output_globs,
+                ..
+            },
+            Some(plan),
+        ) = (&mut node.kind, planned.get_mut(&node.id))
+        else {
+            continue;
+        };
+        let output = node_output_contract(
+            &plan.snapshot.output_contract,
+            node_kinds.get(&node.id).copied(),
+            output_globs,
+        )
+        .kind();
+        let is_worker = plan.snapshot.asset_worker.is_some();
+        if !flow_engine::art_direction::gets_art_direction(is_worker, output, InvocationKind::Work)
+        {
+            continue;
+        }
+        let vars = static_vars.get_or_insert_with(BTreeMap::new);
+        vars.insert(ART_DIRECTION_VAR.to_owned(), part.content.clone());
+        let prompt_in = has_prompt_in.contains(&node.id);
+        *prompt_template = with_slot(prompt_template, ART_DIRECTION_VAR, prompt_in);
+        plan.prompt.main_parts.push(part.clone());
+    }
 }
 
 /// The session side of a step run's invocations: their ids.
