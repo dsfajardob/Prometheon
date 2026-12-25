@@ -602,6 +602,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/flows/{id}/export",
+            "/api/flows/flw_get_audit/export?bundle=true".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/flows/use-counts",
+            "/api/flows/use-counts".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/flows/{id}/pre-run-estimate",
             format!(
                 "/api/flows/flw_get_audit/pre-run-estimate?project_id={}",

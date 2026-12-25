@@ -649,6 +649,27 @@ pub(crate) async fn check_subflow_tree(
     Ok(found)
 }
 
+/// [`check_subflow_tree`] for `flows`, written together (a bundle, a Builder draft): a flow step
+/// finds a flow of `flows` as it is about to be written, else a saved one; refused (422) on the
+/// first problem, before anything is written.
+pub(crate) async fn refuse_broken_flow_trees(
+    db: &DaemonDb,
+    data_dir: &Path,
+    flows: &[FlowConfigFile],
+) -> Result<(), DaemonError> {
+    let mut loaded = BTreeMap::new();
+    for flow in flows.iter().filter(|f| !flow_uses(f).is_empty()) {
+        loaded.extend(load_subflow_tree(db, data_dir, flow).await?);
+    }
+    loaded.extend((flows.iter()).map(|f| ((f.flow_id.clone(), None), f.clone())));
+    for flow in flows {
+        refuse_first(validate_subflow_tree(flow, &|id, at| {
+            loaded.get(&(id.clone(), at))
+        }))?;
+    }
+    Ok(())
+}
+
 /// The first problem of `found` (each is an error) as a refusal (422).
 fn refuse_first(found: Vec<ValidationDiagnostic>) -> Result<(), DaemonError> {
     let first = found.into_iter().next();
@@ -1832,6 +1853,9 @@ struct ImportFlowQuery {
 struct ExportFlowQuery {
     #[serde(default)]
     include_warnings: bool,
+    /// The flow with every flow it runs (`FlowTreeBundle`).
+    #[serde(default)]
+    bundle: bool,
 }
 
 fn extract_raw_agent_names(raw_value: &serde_json::Value) -> Vec<Option<String>> {
@@ -1921,7 +1945,7 @@ fn resolve_imported_agent_refs(
     unresolved
 }
 
-async fn prepare_imported_flow(
+pub(crate) async fn prepare_imported_flow(
     state: &AppState,
     raw_value: serde_json::Value,
     is_template: bool,
@@ -1998,6 +2022,9 @@ async fn import_flow(
     Json(raw_value): Json<serde_json::Value>,
 ) -> Result<Response, DaemonError> {
     let _write_guard = crate::definition_history::lock_definition_writes().await;
+    if crate::flow_tree_routes::is_flow_bundle(&raw_value) {
+        return crate::flow_tree_routes::import_flow_bundle(&state, raw_value).await;
+    }
     let (config, graph, report) = prepare_imported_flow(&state, raw_value, false).await?;
     let source = FlowFileSource::of(&config);
     persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source), None)
@@ -2020,6 +2047,10 @@ async fn export_flow(
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
     };
     let doc = load_flow_config_document(&state.data_dir, &graph).await?;
+    if query.bundle {
+        let bundle = crate::flow_tree_routes::flow_tree_bundle(&state, &doc.config).await?;
+        return Ok(Json(bundle).into_response());
+    }
     if query.include_warnings {
         Ok(Json(doc).into_response())
     } else {
@@ -2227,7 +2258,8 @@ pub(crate) fn parse_create_flow_payload(
 }
 
 /// Deletes a created flow's `{data_dir}/flows/{id}.json` config file first and then its SQLite
-/// index row. Refuses with `409 Conflict` if any session in any known workspace references the flow.
+/// index row. Refuses with `409 Conflict` if another flow or template runs it, or if any session
+/// in any known workspace references the flow.
 /// (Shipped definitions are templates rather than rows in `flows`; a deleted shipped global
 /// definition reappears at the next start unless recorded as hidden.)
 pub async fn delete_flow_handler(
@@ -2240,6 +2272,25 @@ pub async fn delete_flow_handler(
     let Some(existing) = state.db.get_flow(&flow_id).await? else {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")).into());
     };
+    let used_by = crate::flow_tree_routes::flow_used_by(&state, &flow_id).await?;
+    if !used_by.is_empty() {
+        let names: Vec<String> = (used_by.iter())
+            .map(|f| format!("{} ({})", f.name, f.flow_id))
+            .collect();
+        let message = format!(
+            "Flow '{}' ({flow_id}) is run by other flow(s) and cannot be deleted: {}",
+            existing.name,
+            names.join(", ")
+        );
+        return Err(Spec002ApiError::conflict(
+            message.clone(),
+            vec![FieldValidationError {
+                field: "id".to_owned(),
+                code: "flow_in_use_by_flow".to_owned(),
+                message,
+            }],
+        ));
+    }
 
     let mut referencing_sessions = Vec::new();
     let mut entries = state.db.list_workspaces().await?;
