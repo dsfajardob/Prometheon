@@ -663,6 +663,7 @@ pub fn build_router(
         .merge(crate::dashboard_routes::project_dashboard_router())
         .merge(crate::dashboard_routes::activity_calendar_router())
         .merge(crate::ws_routes::watch_router())
+        .merge(crate::search_routes::search_router())
         .merge(harness_templates_router())
         .merge(flow_configs_router())
         .merge(code_routes_router())

@@ -52,6 +52,8 @@ import {
   PageContainer,
   PageHeader,
   SectionHeading,
+  VirtualList,
+  groupByMonth,
   StatTile,
 } from '@prometheon/ui';
 import { formatSessionStop } from '../session/sessionFormatters';
@@ -335,6 +337,14 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     () => computeContinueSessions(resumableSessions),
     [resumableSessions],
   );
+
+  // Every session, newest change first, 50 more at a time (SEARCH-05).
+  const [historyShown, setHistoryShown] = useState(0);
+  const history = useMemo(() => {
+    const all = [...sessions].sort((a, b) => b.updated_at_utc_ms - a.updated_at_utc_ms);
+    const page = all.slice(0, historyShown);
+    return { page, total: all.length, months: groupByMonth(page.map((s) => s.updated_at_utc_ms)) };
+  }, [sessions, historyShown]);
 
   const displayedSessions = useMemo<readonly Session[]>(() => {
     if (continueSessions.length > 0) {
@@ -970,6 +980,30 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               })}
             </ul>
           )}
+          {sessions.length > 0 ? (
+            historyShown === 0 ? (
+              <Button variant="ghost" size="sm" testId="home-history-show" onClick={(): void => { setHistoryShown(50); }}>
+                <span className="tabular-nums">{`All sessions (${String(sessions.length)})`}</span>
+              </Button>
+            ) : (
+              <VirtualList
+                items={history.page} months={history.months} rowHeight={40} ariaLabel="All sessions" testId="home-history"
+                className="h-[420px]" rowKey={(session): string => session.id}
+                hasMore={history.page.length < history.total}
+                onLoadMore={(): void => { setHistoryShown((n) => n + 50); }}
+                renderRow={(session): ReactElement => (
+                  <button
+                    type="button" data-testid={`home-history-row-${session.id}`} onClick={(): void => { onOpenSession(session.id); }}
+                    className="flex h-full w-full cursor-pointer items-center gap-3 px-4 text-left text-[13px] transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  >
+                    <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${getSessionStatusLightClass(session.status)}`} />
+                    <span className="min-w-0 truncate font-medium text-card-foreground">{session.title}</span>
+                    <span className="ml-auto min-w-0 shrink-0 truncate text-xs text-muted-foreground">{session.project_name}</span>
+                  </button>
+                )}
+              />
+            )
+          ) : null}
         </section>
 
         {/* 3. The last 30 days */}

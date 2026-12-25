@@ -4,6 +4,7 @@ import type { HarnessId, SessionViewTab } from '@prometheon/contracts';
 
 export type AppPage =
   | 'home'
+  | 'search'
   | 'dashboard'
   | 'watch'
   | 'agents'
@@ -16,6 +17,7 @@ export type AppPage =
 
 export const APP_PAGES: readonly AppPage[] = [
   'home',
+  'search',
   'dashboard',
   'watch',
   'agents',
