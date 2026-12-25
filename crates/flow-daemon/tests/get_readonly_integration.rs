@@ -926,6 +926,26 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/sessions/{id}/turn-line",
+            format!("/api/sessions/{}/turn-line", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/timeline",
+            format!("/api/sessions/{}/timeline", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/replay",
+            format!("/api/sessions/{}/replay", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/cards/{id}/timeline",
+            format!("/api/cards/{card_id}/timeline"),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/deliveries",
             format!("/api/sessions/{}/deliveries", session.id),
             StatusCode::OK,
