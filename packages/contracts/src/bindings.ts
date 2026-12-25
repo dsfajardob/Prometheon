@@ -4121,6 +4121,11 @@ export type ImportCustomAgentRequest = {
 export type ImportFlowResponse = {
 	flow: FlowGraph,
 	quarantine: ImportQuarantineReport,
+	/**
+	 *  The flow's name in the imported file when another flow already had it: the flow was
+	 *  saved as `Name 2` (or the next free number) instead (EPC-012 FTR-EXPORT).
+	 */
+	renamed_from?: string | null,
 };
 
 export type ImportProjectSpecRequest = {

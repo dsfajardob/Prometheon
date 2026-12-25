@@ -64,6 +64,7 @@ pub mod question_rules;
 pub mod replay_keys;
 pub mod review_comments;
 pub mod run_processes;
+pub mod sanitize;
 pub mod secret_mask;
 pub mod secret_mask_json;
 pub mod session_engine;
@@ -239,6 +240,10 @@ pub use replay_keys::{
 };
 pub use review_comments::{open_comments_brief, reanchor_comments};
 pub use run_processes::{DEFAULT_PROCESS_KINDS, ProcessKindRow, describe_process};
+pub use sanitize::{
+    ENV_VALUE_MARK, HOME_MARK, MIN_ENV_VALUE_LEN, RedactionContext, redact_json, redact_text,
+    resolve_import_collision_name,
+};
 pub use secret_mask::{MaskedStream, SECRET_REMOVED_MARK, mask_secrets};
 pub use secret_mask_json::{mask_json_text, mask_json_value, mend_masked_json};
 pub use session_engine::gates::{

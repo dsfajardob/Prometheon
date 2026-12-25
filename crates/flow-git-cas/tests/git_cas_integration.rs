@@ -17,11 +17,13 @@ use flow_contracts::{
     WorkspacePaths, WorktreeDriver, WorktreeOptions, card_branch_name, session_branch_name,
 };
 use flow_git_cas::{
-    DiffFrom, FsAssetStore, GitDeliveryDriver, GitWorktreeDriver, MAX_WINDOW_LINES,
-    SharedRepoLocks, WorktreeLease, card_diff, commit_on_submit, confirm_git_init, file_lines,
-    file_raw, get_lease, init_worktree_leases_schema, inspect_repo_facts, list_branches,
-    list_expired_leases, list_leases_for_run, now_unix_ms, parse_producer_node_from_ref,
-    preview_git_init, upsert_lease, validate_blake3_hash, validate_hidden_ref,
+    BundleOmitReason, DiffFrom, ExportBundleOutcome, ExportBundleRequest, FsAssetStore,
+    GitDeliveryDriver, GitWorktreeDriver, MAX_WINDOW_LINES, SharedRepoLocks, WorktreeLease,
+    card_diff, commit_on_submit, confirm_git_init, create_export_bundle, file_lines, file_raw,
+    get_lease, init_worktree_leases_schema, inspect_repo_facts, is_session_created_repo,
+    list_branches, list_expired_leases, list_leases_for_run, now_unix_ms,
+    parse_producer_node_from_ref, preview_git_init, upsert_lease, validate_blake3_hash,
+    validate_hidden_ref,
 };
 use sqlx::{
     SqlitePool,
@@ -2453,5 +2455,118 @@ async fn file_raw_and_lines_refuse_missing_path_and_submodule_plainly() -> TestR
             );
         }
     }
+    Ok(())
+}
+
+/// The prerequisite commits a bundle file names (`-<sha>` lines of its header).
+async fn bundle_prerequisites(bundle: &Path) -> TestResult<Vec<String>> {
+    let bytes = tokio::fs::read(bundle).await?;
+    let header_end = bytes
+        .windows(2)
+        .position(|w| w == b"\n\n")
+        .ok_or("bundle header has no end")?;
+    let header = String::from_utf8_lossy(&bytes[..header_end]).into_owned();
+    Ok(header
+        .lines()
+        .filter_map(|l| l.strip_prefix('-'))
+        .map(|l| l.split_whitespace().next().unwrap_or_default().to_owned())
+        .collect())
+}
+
+#[tokio::test]
+async fn export_bundle_holds_session_commits_only_and_refuses_user_history() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path().join("user-repo");
+    let base = init_temp_git_repo(&repo).await?;
+    let out = tmp.path().join("workspace.bundle");
+
+    // A session ref that holds nothing of its own, then a user branch asked for: omitted.
+    run_git_test(&repo, &["branch", "prometheon/session-0a1b2c3d"]).await?;
+    let refs = vec!["prometheon/session-0a1b2c3d".to_owned()];
+    let req = ExportBundleRequest {
+        repo: &repo,
+        session_refs: &refs,
+        session_created_repo: false,
+        out_file: &out,
+    };
+    assert_eq!(
+        create_export_bundle(req).await?,
+        ExportBundleOutcome::Omitted(BundleOmitReason::NoSessionCommits)
+    );
+    let user = vec!["main".to_owned()];
+    let asked_user = ExportBundleRequest {
+        session_refs: &user,
+        ..req
+    };
+    assert_eq!(
+        create_export_bundle(asked_user).await?,
+        ExportBundleOutcome::Omitted(BundleOmitReason::RefNotSessionScoped)
+    );
+    assert!(!out.exists(), "an omitted bundle writes no file");
+
+    // The session commits on its branch: the bundle holds that commit, cut at the user's head.
+    run_git_test(&repo, &["switch", "-q", "prometheon/session-0a1b2c3d"]).await?;
+    tokio::fs::write(
+        repo.join("src/lib.rs"),
+        "pub fn value() -> i32 {\n    1\n}\n",
+    )
+    .await?;
+    run_git_test(&repo, &["commit", "-qam", "session work"]).await?;
+    let outcome = create_export_bundle(req).await?;
+    assert_eq!(
+        outcome,
+        ExportBundleOutcome::Bundled {
+            refs: vec!["refs/heads/prometheon/session-0a1b2c3d".to_owned()],
+            user_history_excluded: true,
+        }
+    );
+    assert_eq!(
+        bundle_prerequisites(&out).await?,
+        vec![base.commit_sha.clone()]
+    );
+    let heads = run_git_test(&repo, &["bundle", "list-heads", &out.to_string_lossy()]).await?;
+    assert!(!heads.contains("refs/heads/main"), "{heads}");
+
+    // Not a session-created repository: its root commit is older than a session started now.
+    assert!(!is_session_created_repo(&repo, i64::MAX / 2).await);
+    assert!(is_session_created_repo(&repo, 0).await);
+    assert!(!is_session_created_repo(tmp.path(), 0).await);
+    Ok(())
+}
+
+#[tokio::test]
+async fn export_bundle_of_a_session_created_repo_holds_its_whole_history() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path().join("made-by-session");
+    init_temp_git_repo(&repo).await?;
+    let out = tmp.path().join("workspace.bundle");
+    let req = ExportBundleRequest {
+        repo: &repo,
+        session_refs: &[],
+        session_created_repo: true,
+        out_file: &out,
+    };
+    let ExportBundleOutcome::Bundled {
+        refs,
+        user_history_excluded,
+    } = create_export_bundle(req).await?
+    else {
+        return Err("a session-created repository is bundled".into());
+    };
+    assert!(refs.iter().any(|r| r == "refs/heads/main"), "{refs:?}");
+    assert!(!user_history_excluded);
+    assert!(bundle_prerequisites(&out).await?.is_empty());
+
+    let plain = tmp.path().join("plain");
+    tokio::fs::create_dir_all(&plain).await?;
+    let not_git = ExportBundleRequest {
+        repo: &plain,
+        session_created_repo: false,
+        ..req
+    };
+    assert_eq!(
+        create_export_bundle(not_git).await?,
+        ExportBundleOutcome::Omitted(BundleOmitReason::NotAGitRepository)
+    );
     Ok(())
 }

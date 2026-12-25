@@ -1459,6 +1459,10 @@ pub struct ImportQuarantineReport {
 pub struct ImportFlowResponse {
     pub flow: FlowGraph,
     pub quarantine: ImportQuarantineReport,
+    /// The flow's name in the imported file when another flow already had it: the flow was
+    /// saved as `Name 2` (or the next free number) instead (EPC-012 FTR-EXPORT).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

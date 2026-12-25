@@ -12,7 +12,7 @@ import {
 } from '@prometheon/domain';
 import type { QuestionApiClient } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
-import { AlertTriangle, Copy, Download, FileText, Share2 } from 'lucide-react';
+import { AlertTriangle, Archive, Copy, Download, FileText, Share2 } from 'lucide-react';
 import {
   ActionMenu,
   AlertDialog,
@@ -215,6 +215,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
   const { session, questionClient } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
   const [showPlainText, setShowPlainText] = useState<boolean>(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [loadedDecisions, setLoadedDecisions] = useState<{
     readonly sessionId: string;
     readonly updatedAt: number;
@@ -337,6 +338,28 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     setFeedback(`Saved summary file (${session.id}-summary.md).`);
   };
 
+  const exportSession = client?.exportSession;
+  const handleExportSession = (): void => {
+    if (exportSession === undefined) return;
+    const filename = `session-${session.id}.zip`;
+    setExportError(null);
+    void exportSession(session.id)
+      .then((blob) => {
+        if (typeof URL.createObjectURL === 'function') {
+          const url = URL.createObjectURL(blob);
+          const anchor = document.createElement('a');
+          anchor.href = url;
+          anchor.download = filename;
+          anchor.click();
+          URL.revokeObjectURL(url);
+        }
+        setFeedback(`Exported ${filename}: home folders, environment values and keys removed.`);
+      })
+      .catch((err: unknown) => {
+        setExportError(err instanceof Error ? err.message : 'The session could not be exported.');
+      });
+  };
+
   const handleWriteAsText = (): void => {
     setShowPlainText((prev) => !prev);
     setFeedback('Generated deterministic plain-text summary.');
@@ -405,6 +428,14 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
                 Save as a file
               </span>
             </DropdownMenuItem>
+            {exportSession !== undefined ? (
+              <DropdownMenuItem testId="summary-export-session" onSelect={handleExportSession}>
+                <span className="inline-flex items-center gap-2">
+                  <Archive />
+                  Export session (.zip)
+                </span>
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuItem
               testId="summary-write-text"
               onSelect={handleWriteAsText}
@@ -427,6 +458,12 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
         </div>
       </div>
 
+      {exportError !== null ? (
+        <p data-testid="summary-export-error" role="alert" className="flex items-center gap-1.5 text-xs text-status-error">
+          <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+          {exportError}
+        </p>
+      ) : null}
       {feedback !== null ? (
         <div
           data-testid="summary-feedback-banner"
