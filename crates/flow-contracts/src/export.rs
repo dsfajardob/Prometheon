@@ -898,6 +898,11 @@ pub fn collect_types() -> Types {
         .register::<crate::search::SearchQuery>()
         .register::<crate::search::SearchResponse>()
         .register::<crate::search::PageParams>()
+        // USAGE-01: one usage record per invocation, and the totals of each group
+        .register::<crate::usage::ReportedTokens>()
+        .register::<crate::usage::UsageRecord>()
+        .register::<crate::usage::UsageGroupBy>()
+        .register::<crate::usage::UsageTotals>()
         .register::<crate::search::PageMonth>()
         .register::<crate::search::PagedResponse<crate::search::SearchHit>>()
         .register::<crate::chat::ChatRole>()

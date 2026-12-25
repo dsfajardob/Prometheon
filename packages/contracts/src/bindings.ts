@@ -7690,6 +7690,14 @@ export type ReportMeter = {
 /**  How a fact or meter should read at a glance. Maps to the `--status-*` tokens in the UI. */
 export type ReportTone = "neutral" | "good" | "warning" | "critical";
 
+/**  The token counts as a CLI reported them: each one `None` when it was not reported. */
+export type ReportedTokens = {
+	input_tokens?: number | null,
+	output_tokens?: number | null,
+	/**  Input tokens read from the CLI's prompt cache (`cached_tokens`, `cache_read_input_tokens`). */
+	cached_tokens?: number | null,
+};
+
 /**
  *  Which taken-back cards go back from Done to the Backlog: every one when `card_ids` is
  *  `None`.
@@ -10752,6 +10760,11 @@ export type TurnAgentExecution = {
 	note?: string | null,
 	consult_targets: string[],
 	incomplete_metrics: boolean,
+	/**
+	 *  The counts as the CLI reported them, each `None` when not reported (FTR-USAGE). Absent on
+	 *  rows kept before it: `tokens` and `cached_tokens` are then the only counts.
+	 */
+	reported_tokens?: ReportedTokens | null,
 	/**  Set when a person changed this run at a breakpoint. */
 	override_audit?: RunOverrideAudit | null,
 };
@@ -10976,11 +10989,83 @@ export type UpsertProjectAgentOverridesRequest = {
 	updates: ProjectAgentOverrideUpdate[],
 };
 
+/**  What usage totals are grouped by: one SQL view each (`usage_by_<group>`). */
+export type UsageGroupBy = "agent" | "harness" | "card" | "turn" | "round" | "session" | "flow";
+
+/**  One finished invocation's usage, as the store's `usage_records` row holds it. */
+export type UsageRecord = {
+	/**  The invocation's id (`invocations.id`): one record per invocation. */
+	invocation_id: string,
+	run_id: RunId,
+	node_id: NodeId,
+	agent_id: AgentId,
+	/**  The CLI harness that ran it; `None` for a custom program. */
+	harness_id?: HarnessId | null,
+	model?: string | null,
+	effort?: EffortId | null,
+	flow_id?: FlowId | null,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	/**  The session round it ran in. */
+	round?: number | null,
+	/**  The loop iteration of its node, from 1. */
+	iteration: number,
+	/**  A consult's asker: the invocation whose agent asked. */
+	parent_invocation_id?: string | null,
+	/**
+	 *  Set on a consult: the node that was asked (with `parent_invocation_id`, one cell of the
+	 *  consult matrix).
+	 */
+	consult_target?: NodeId | null,
+	tokens: ReportedTokens,
+	/**  When it was queued to run; `None` when it started at once. */
+	queued_at_utc_ms?: number | null,
+	started_at_utc_ms: number,
+	first_output_at_utc_ms?: number | null,
+	finished_at_utc_ms?: number | null,
+	/**  The agent turns the CLI reported (`num_turns`); `None` when not reported. */
+	agent_turns?: number | null,
+	/**  The tool calls seen; `None` when the CLI's output shows none it could count. */
+	tool_calls?: number | null,
+	/**  The output passed its check; `None` when no check ran. */
+	valid_output?: boolean | null,
+	/**  It ended on a CLI usage limit. */
+	limit_hit: boolean,
+	/**  A demo run's record: kept, never counted in the totals. */
+	is_demo: boolean,
+	custom_kpis?: CustomAgentKpi[],
+};
+
 /**
  *  Whether a usage figure is what was spent since the previous usage event or the running
  *  total of the invocation. A harness reports whichever its CLI prints; the runner folds both.
  */
 export type UsageScope = "delta" | "total";
+
+/**
+ *  One row of a `usage_by_<group>` view. A sum is `None` when no record of the group reported
+ *  that count; the `*_not_reported` counts say how many records left it out.
+ */
+export type UsageTotals = {
+	/**
+	 *  The group's key (agent id, harness id, card id, turn id, `<session id>:<round>`, session
+	 *  id or flow id); `None` for records without one (a run outside a session, say).
+	 */
+	key?: string | null,
+	invocations: number,
+	tokens: ReportedTokens,
+	input_not_reported: number,
+	output_not_reported: number,
+	cached_not_reported: number,
+	/**  Summed over the records that finished. */
+	duration_ms: number,
+	tool_calls?: number | null,
+	/**  Outputs checked, and how many of them passed. */
+	checked_outputs: number,
+	valid_outputs: number,
+	limit_hits: number,
+};
 
 /**  Why an estimate has no USD range. */
 export type UsdMissing = 
