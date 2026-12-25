@@ -23,17 +23,21 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, ApiErrorEnvelope, AssetFolder, AssetKind, AssetStore, CheckDirectoryRequest,
-    CheckDirectoryResponse, CliProviderDetector, DEFAULT_CHAT_ID_PREFIX, FlowGraph, FlowId,
-    FlowNode, FlowTemplateId, FlowValue, GitSnapshot, HarnessDefinitionFile, HarnessDetection,
-    HarnessOverview, LoginState, NodeId, NodeKind, NodePosition, Project, ProjectFlowBinding,
-    ProjectSpecDetail, ReviewComment, ReviewCommentAnchorStatus, RunDetailsResponse, RunStatus,
-    Session, StartRunResponse, TurnId, WorkspacePaths, default_ports_for_kind,
+    AgentProfile, ApiErrorEnvelope, AssetFolder, AssetKind, AssetMadeBy, AssetStore,
+    CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, DEFAULT_CHAT_ID_PREFIX,
+    FlowGraph, FlowId, FlowNode, FlowTemplateId, FlowValue, GitSnapshot, HarnessDefinitionFile,
+    HarnessDetection, HarnessOverview, LoginState, NodeId, NodeKind, NodePosition, Project,
+    ProjectFlowBinding, ProjectSpecDetail, ReviewComment, ReviewCommentAnchorStatus,
+    RunDetailsResponse, RunStatus, Session, StartRunResponse, TurnId, WorkspacePaths,
+    default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, LOCK_OWNER_FILE_NAME, PersistingAssetStore, RunningDaemon, WorkspaceDb,
-    WorkspaceLookup, acquire_dir_lock, agent_configs::agent_config_path,
-    flow_configs::flow_config_path, picture_requests_db::NewPictureRequest,
+    WorkspaceLookup, acquire_dir_lock,
+    agent_configs::agent_config_path,
+    asset_catalog_db::{CollectedFile, CollectedNodeRun},
+    flow_configs::flow_config_path,
+    picture_requests_db::NewPictureRequest,
     start_daemon_with_detector,
 };
 use flow_harnesses::HostCliProviderDetector;
@@ -561,6 +565,31 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             target_stem: "art/fox".to_owned(),
         })
         .await?;
+    // A collected file of the session, kept at `art/fox.png` (which holds other bytes).
+    let catalog_row = CollectedNodeRun {
+        session_id: Some(session.id.clone()),
+        turn_id: None,
+        card_id: None,
+        run_id: started.run_id.clone(),
+        node_id: NodeId::from("in_1"),
+        iteration: 1,
+        invocation_id: None,
+        agent_id: None,
+        folder_id: None,
+    };
+    let collected = CollectedFile {
+        relative_path: "art/fox.png".to_owned(),
+        file: asset.clone(),
+        measures: None,
+        scene: None,
+        description: None,
+        made_by: AssetMadeBy::NotReported,
+        in_lfs: false,
+    };
+    let catalog = seed_db
+        .keep_collected_assets(&catalog_row, vec![collected])
+        .await?;
+    let catalog_id = catalog.first().ok_or("no catalog row")?.id.clone();
     seed_db.pool().close().await;
     drop(seed_db);
 
@@ -1172,6 +1201,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
                 "/api/sessions/{}/picture-requests/{}/watched/fox.png",
                 session.id, picture.id
             ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets",
+            format!("/api/sessions/{}/assets", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets/{asset_id}",
+            format!("/api/sessions/{}/assets/{catalog_id}", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets/{asset_id}/content",
+            format!("/api/sessions/{}/assets/{catalog_id}/content", session.id),
             StatusCode::OK,
         ),
         (
