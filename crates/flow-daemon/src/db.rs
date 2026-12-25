@@ -123,6 +123,14 @@ const MIGRATION_EPC012_PROJECT_DASHBOARD: &str =
 const MIGRATION_EPC011_SEARCH_INDEX: &str = include_str!("../migrations/search_index.sql");
 const MIGRATION_EPC010_CONTEXT_FILES: &str = include_str!("../migrations/epc010_context_files.sql");
 const MIGRATION_EPC013_USAGE_RECORDS: &str = include_str!("../migrations/epc013_usage_records.sql");
+const MIGRATION_EPC013_PRICING: &str = include_str!("../migrations/epc013_pricing.sql");
+/// A run's cost is frozen once set (FTR-PRICING): its own statement, as a trigger body holds `;`.
+const USAGE_COST_FROZEN_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS usage_records_cost_frozen
+    BEFORE UPDATE OF cost_usd, cost_source, price_date, billing_class ON usage_records
+    WHEN OLD.cost_source IS NOT NULL AND (NEW.cost_usd IS NOT OLD.cost_usd
+        OR NEW.cost_source IS NOT OLD.cost_source OR NEW.price_date IS NOT OLD.price_date
+        OR NEW.billing_class IS NOT OLD.billing_class)
+    BEGIN SELECT RAISE(ABORT, 'a run''s cost does not change once it is set'); END";
 const MIGRATION_EPC006_CHANGE_SETS: &str = include_str!("../migrations/epc006_change_sets.sql");
 const MIGRATION_EPC006_CHILD_SESSIONS: &str =
     include_str!("../migrations/epc006_child_sessions.sql");
@@ -132,7 +140,7 @@ const MIGRATION_EPC006_SESSION_MEASURES_TREE: &str =
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 56;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 57;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1506,6 +1514,9 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // One usage record per finished invocation and the totals of each group (EPC-013
     // FTR-USAGE, step 56; written as 55 on the task).
     apply_additive_migration(pool, MIGRATION_EPC013_USAGE_RECORDS).await?;
+    // Each usage record's frozen cost and the user's plan prices (EPC-013 FTR-PRICING, step 57).
+    apply_additive_migration(pool, MIGRATION_EPC013_PRICING).await?;
+    sqlx::query(USAGE_COST_FROZEN_TRIGGER).execute(pool).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2945,7 +2956,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -3018,7 +3029,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -3065,7 +3076,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',
@@ -3104,7 +3115,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%'",
         )
@@ -3169,7 +3180,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
 
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'project_linked_folders'",
@@ -3562,7 +3573,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let nullable: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('sessions') WHERE \"notnull\" = 0 \
              AND cid >= (SELECT cid FROM pragma_table_info('sessions') \
@@ -3639,7 +3650,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let key: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('handovers') WHERE pk > 0 ORDER BY pk",
         )
@@ -3828,7 +3839,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         // The same shape as a new store, and a second pass changes nothing.
         assert_eq!(store_shape(pool).await?, want);
         run_workspace_migrations(pool).await?;

@@ -258,6 +258,8 @@ mod tests {
             limit_hit: false,
             is_demo: demo,
             custom_kpis: Vec::new(),
+            used_library_tool: false,
+            cost: None,
         }
     }
 

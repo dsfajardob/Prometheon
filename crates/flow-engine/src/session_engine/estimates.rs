@@ -413,6 +413,8 @@ mod tests {
         input: 3.0,
         output: 15.0,
         cached_input: Some(0.3),
+        source: None,
+        effective_date: None,
     };
 
     fn context<'a>(

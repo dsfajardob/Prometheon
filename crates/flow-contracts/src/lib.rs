@@ -31,6 +31,7 @@ pub mod mixed;
 pub mod overrides;
 pub mod plugins;
 pub mod preferences;
+pub mod pricing;
 pub mod processes;
 pub mod projects_agents;
 pub mod prompt_lab;
@@ -46,6 +47,10 @@ pub mod tools;
 pub mod traits;
 pub mod trials;
 pub mod triggers;
+pub use pricing::{
+    BillingClass, BillingMode, CostCeilingSettings, CostSource, DEFAULT_ARTIFACT_LIMIT_BYTES,
+    MoneyBreakdown, PlanPriceEntry, PlanWorthSummary, PriceDate, PriceSource, RunCostSnapshot,
+};
 pub mod usage;
 pub mod versions;
 pub mod workspace;

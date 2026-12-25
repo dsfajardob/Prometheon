@@ -69,6 +69,12 @@ pub struct UsageRecord {
     pub harness_id: Option<HarnessId>,
     #[serde(default)]
     pub source: UsageSource,
+    /// What it cost, frozen when it finished (FTR-PRICING); `None` before a cost was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<crate::RunCostSnapshot>,
+    /// It used a tool from the user's library (a library skill or agent).
+    #[serde(default)]
+    pub used_library_tool: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

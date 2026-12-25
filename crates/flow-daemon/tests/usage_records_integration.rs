@@ -183,3 +183,90 @@ async fn usage_views_keep_not_reported_apart_from_zero_and_skip_demos() -> TestR
     assert_eq!(indexes, 8);
     Ok(())
 }
+
+/// PRICING-01: a usage record's cost is set once and then frozen; the user's plan prices are
+/// one per CLI and day.
+#[tokio::test]
+async fn a_run_cost_is_frozen_once_set_and_plan_prices_are_one_per_day() -> TestResult {
+    let ws = TempDir::new()?;
+    let paths = WorkspacePaths::of(ws.path());
+    std::fs::create_dir_all(&paths.root)?;
+    let db = WorkspaceDb::connect(&paths.store_db).await?;
+    let pool = db.pool();
+    sqlx::query(
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, started_at_utc_ms)
+         VALUES ('inv_p', 'run_p', 'n', 'agt_a', 0)",
+    )
+    .execute(pool)
+    .await?;
+    let used: (i64, Option<f64>) =
+        sqlx::query_as("SELECT used_library_tool, cost_usd FROM usage_records")
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(used, (0, None));
+    let set = "UPDATE usage_records SET cost_usd = ?1, cost_source = ?2, price_date = '2026-12-01',
+        billing_class = 'plan' WHERE invocation_id = 'inv_p'";
+    sqlx::query(set)
+        .bind(0.42)
+        .bind("catalog")
+        .execute(pool)
+        .await?;
+    // The same cost again changes nothing; another one is refused.
+    sqlx::query(set)
+        .bind(0.42)
+        .bind("catalog")
+        .execute(pool)
+        .await?;
+    let changed = sqlx::query(set)
+        .bind(0.5)
+        .bind("catalog")
+        .execute(pool)
+        .await;
+    assert!(changed.is_err_and(|e| e.to_string().contains("does not change")));
+    // Other columns still change.
+    sqlx::query("UPDATE usage_records SET used_library_tool = 1")
+        .execute(pool)
+        .await?;
+    let bad =
+        sqlx::query("UPDATE usage_records SET billing_class = 'free' WHERE cost_source IS NULL")
+            .execute(pool)
+            .await;
+    assert!(bad.is_ok(), "no row without a cost: nothing to check");
+    let unknown = sqlx::query(
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, started_at_utc_ms,
+            billing_class) VALUES ('inv_q', 'run_p', 'n', 'agt_a', 0, 'free')",
+    )
+    .execute(pool)
+    .await;
+    assert!(unknown.is_err(), "a billing class is plan or billed");
+
+    let plan = "INSERT INTO plan_prices (harness_id, plan_name, monthly_usd, effective_from,
+        created_at_utc_ms) VALUES ('ClaudeCode', 'Max', ?1, ?2, 0)";
+    sqlx::query(plan)
+        .bind(100.0)
+        .bind("2026-12-01")
+        .execute(pool)
+        .await?;
+    sqlx::query(plan)
+        .bind(200.0)
+        .bind("2027-01-01")
+        .execute(pool)
+        .await?;
+    assert!(
+        sqlx::query(plan)
+            .bind(90.0)
+            .bind("2026-12-01")
+            .execute(pool)
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query(plan)
+            .bind(-1.0)
+            .bind("2027-02-01")
+            .execute(pool)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
