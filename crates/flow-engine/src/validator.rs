@@ -13,6 +13,37 @@ use petgraph::{
     graph::{DiGraph, NodeIndex},
 };
 
+/// Whether `edge` hands its value on within the round, so that it may close a cycle: a forward
+/// handoff. A talk line (`Conversation`) feeds a conversation and a `NextRound` edge the next
+/// round (also from a node to itself), so neither does; a `LoopBack` edge is a loop's own.
+#[must_use]
+pub fn hands_on_within_round(edge: &flow_contracts::FlowEdge) -> bool {
+    edge.kind == EdgeKind::Forward
+        && edge.interaction.unwrap_or_default() == EdgeInteraction::OutputHandoff
+}
+
+/// Whether a plain run (no session, so no rounds and no conversations) of a flow with these
+/// forward links `(source, target, interaction)` would leave a node waiting for good: a plain
+/// run hands every link on as a value, so a `NextRound` link, or a talk line that leads back to
+/// where it starts, is an input that never comes.
+#[must_use]
+pub fn plain_run_waits_forever(links: &[(&NodeId, &NodeId, EdgeInteraction)]) -> bool {
+    if links
+        .iter()
+        .any(|(_, _, i)| *i == EdgeInteraction::NextRound)
+    {
+        return true;
+    }
+    let mut graph = DiGraph::<&NodeId, ()>::new();
+    let mut index = BTreeMap::new();
+    for &(from, to, _) in links {
+        let a = *index.entry(from).or_insert_with(|| graph.add_node(from));
+        let b = *index.entry(to).or_insert_with(|| graph.add_node(to));
+        graph.add_edge(a, b, ());
+    }
+    petgraph::algo::is_cyclic_directed(&graph)
+}
+
 /// Validates a `FlowGraph` for structural integrity, port type compatibility,
 /// `LoopBack` target constraints, and absence of unguarded cycles. A cycle is one of handoffs
 /// within one round: a talk line (`Conversation`) and a handoff to the next round (`NextRound`,
@@ -124,12 +155,8 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
 
         match edge.kind {
             EdgeKind::Forward => {
-                let within_round = match edge.interaction.unwrap_or_default() {
-                    EdgeInteraction::OutputHandoff => true,
-                    EdgeInteraction::Conversation | EdgeInteraction::NextRound => false,
-                };
                 if let (true, Some(&src_idx), Some(&dst_idx)) = (
-                    within_round,
+                    hands_on_within_round(edge),
                     node_indices.get(&edge.source_node),
                     node_indices.get(&edge.target_node),
                 ) {

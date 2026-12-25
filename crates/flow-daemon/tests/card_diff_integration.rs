@@ -671,6 +671,14 @@ async fn a_key_block_in_a_window_of_lines_and_a_key_in_a_path_are_masked() -> Te
     for part in body {
         assert!(!lines.to_string().contains(part), "{lines}");
     }
+    // A window that starts inside the block, its BEGIN line left out, shows none of its body.
+    let inside = format!("{base}/lines?path=id.pem&commit={head}&start=2&count=2");
+    let (st, lines) = call(&d, Method::POST, &inside, Value::Null).await?;
+    assert_eq!(st, StatusCode::OK, "{lines}");
+    assert_eq!(lines["lines"].as_array().map(Vec::len), Some(2), "{lines}");
+    for part in body {
+        assert!(!lines.to_string().contains(part), "{lines}");
+    }
     // One file of the diff: its summary lists every path, masked as the files are.
     let (st, one) = call(
         &d,

@@ -112,7 +112,9 @@ describe('Flow editor: a step runs before or after the card rounds (1440x900)', 
     expect(stepOf('research')).toMatchObject({ segment: 'after', after_cadence: 'session_end' });
     expect(order()).toEqual(['plan', 'build', 'notes', 'research']);
     expect(screen.getByText("Step 'Research' moved to position 4.")).toBeTruthy();
-    expect(screen.getByTestId('step-inspector-cadence-note').textContent).toBe("Its brief receives the session's finished cards and deliveries.");
+    expect(screen.getByTestId('step-inspector-cadence-note').textContent).toBe(
+      "Its brief receives the session's finished cards and deliveries. It does not run if the session is stopped or reaches its round limit, and runs again when Finish session picks up requeued cards or the session is reopened.",
+    );
     expect(markOf('research')).toBe('Once · at end');
     fireEvent.mouseEnter(screen.getByTestId('timeline-turn-research'));
     expect(screen.getByTestId('timeline-step-preview').textContent).toContain('Once · at end');

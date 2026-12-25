@@ -581,6 +581,82 @@ mod tests {
 
     /// A handoff to the next round leads on to nothing this round, inside the step or from a
     /// later one, and still brings its value in reach, also a value of the step's own.
+    /// One case of `tests/fixtures/next-round-cases.json`, which the editor's twin reads too.
+    #[derive(serde::Deserialize)]
+    struct NextRoundCase {
+        name: String,
+        steps: Vec<(String, String)>,
+        nodes: Vec<(String, String)>,
+        edges: Vec<Vec<String>>,
+        inputs: BTreeMap<String, Vec<String>>,
+        cycle: bool,
+        last: BTreeMap<String, Vec<String>>,
+        unused: Vec<(String, String)>,
+    }
+
+    #[test]
+    fn every_shared_next_round_case_holds() -> TestResult {
+        let text = include_str!("../../../tests/fixtures/next-round-cases.json");
+        let file: Value = serde_json::from_str(text)?;
+        let cases: Vec<NextRoundCase> = serde_json::from_value(file["cases"].clone())?;
+        assert!(!cases.is_empty());
+        for case in cases {
+            let nodes = (case.nodes.iter())
+                .map(|(id, step)| agent(id, step))
+                .collect();
+            let mut edges = Vec::new();
+            for link in &case.edges {
+                let [from, to, how @ ..] = link.as_slice() else {
+                    return Err(format!("{}: an edge has a source and a target", case.name).into());
+                };
+                let kind = if how.first().is_some_and(|h| h == "LoopBack") {
+                    "LoopBack"
+                } else {
+                    "Forward"
+                };
+                let mut e = edge(from, to, kind);
+                if let Some(how) = how.first().filter(|h| *h != "LoopBack") {
+                    e["interaction"] = json!(how);
+                }
+                edges.push(e);
+            }
+            let steps: Vec<(&str, &str)> = (case.steps.iter())
+                .map(|(id, name)| (id.as_str(), name.as_str()))
+                .collect();
+            let mut graph = flow(&steps, nodes, edges)?;
+            for step in &mut graph.ui_meta.as_mut().ok_or("no steps")?.turns {
+                let given = case.inputs.get(step.id.as_str()).into_iter().flatten();
+                let given: Vec<Value> = given
+                    .map(|s| json!({ "mode": "whole", "source": s }))
+                    .collect();
+                step.inputs = (!given.is_empty())
+                    .then(|| serde_json::from_value(Value::Array(given)))
+                    .transpose()?;
+            }
+            let errors = crate::validator::validate_flow(&graph)
+                .err()
+                .unwrap_or_default();
+            let cycle = (errors.iter())
+                .any(|e| matches!(e, flow_contracts::ValidationError::UnguardedCycle { .. }));
+            assert_eq!(cycle, case.cycle, "{}: {errors:?}", case.name);
+            for (step, want) in &case.last {
+                let last: Vec<&str> =
+                    step_last_nodes(&graph, &StepId::from(step.as_str()), &|_| false)
+                        .into_iter()
+                        .map(|n| n.id.as_str())
+                        .collect();
+                assert_eq!(last, *want, "{}: step {step}", case.name);
+            }
+            let unused: Vec<(String, String)> = step_problems(&graph, &|_| false)
+                .into_iter()
+                .filter(|d| d.code == "step_input_unused")
+                .map(|d| (d.turn_id.map(|id| id.0).unwrap_or_default(), d.message))
+                .collect();
+            assert_eq!(unused, case.unused, "{}", case.name);
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_handoff_to_the_next_round_ends_no_step_and_is_in_reach() -> TestResult {
         let next = |from: &str, to: &str| {

@@ -7,6 +7,7 @@ import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
   flowUses,
+  stepLastNodes,
   subflowGivenWarnings,
   validateSubflowTree,
 } from '@prometheon/contracts';
@@ -862,6 +863,60 @@ describe('validateFlowDiagnostics repeat (twin of repeat_problems and break_rule
     // A node that is switched off gives no value either.
     expect(codes(validateFlowDiagnostics(graph({ mode: { kind: 'once' }, rules: [{ when: 'risk.verdict == "fail"', ends: 'session' }] }), { agents, disabledNodes: new Set(['risk']) })))
       .toEqual([['error', 'break_rule_name', "Rule 1: No agent or code node 'risk' is in this flow, or it is switched off"]]);
+  });
+});
+
+describe('handoffs to the next round and talk lines (twin of custom_turns, the shared cases)', () => {
+  // `tests/fixtures/next-round-cases.json` is the file the engine's test reads too; its `about` says how a case is read.
+  const object = (value: unknown): Record<string, unknown> => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(`not an object: ${JSON.stringify(value)}`);
+    return Object.fromEntries(Object.entries(value));
+  };
+  const texts = (value: unknown): string[] => {
+    if (!Array.isArray(value) || value.some((v) => typeof v !== 'string')) throw new Error(`not a list of texts: ${JSON.stringify(value)}`);
+    return value.map(String);
+  };
+  const pairs = (value: unknown): (readonly [string, string])[] => {
+    if (!Array.isArray(value)) throw new Error(`not a list: ${JSON.stringify(value)}`);
+    return value.map((item) => {
+      const [a = '', b = '', ...rest] = texts(item);
+      if (rest.length > 0) throw new Error(`not a pair: ${JSON.stringify(item)}`);
+      return [a, b] as const;
+    });
+  };
+  const edgeOf = (link: unknown): FlowEdge => {
+    const [from = '', to = '', how] = texts(link);
+    const base: FlowEdge = { id: `${from}>${to}`, source_node: from, source_port: CANONICAL_PORTS.HARNESS_OUT_TEXT, target_node: to, target_port: CANONICAL_PORTS.HARNESS_IN_PROMPT, kind: how === 'LoopBack' ? 'LoopBack' : 'Forward' };
+    switch (how) {
+      case undefined:
+      case 'LoopBack':
+        return base;
+      case 'OutputHandoff':
+      case 'Conversation':
+      case 'NextRound':
+        return { ...base, interaction: how };
+      default:
+        throw new Error(`not an edge interaction: ${how}`);
+    }
+  };
+  const fixture = object(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'tests', 'fixtures', 'next-round-cases.json'), 'utf8')));
+  const cases = (Array.isArray(fixture['cases']) ? fixture['cases'] : []).map(object);
+
+  it.each(cases.map((c) => [String(c['name']), c] as const))('%s', (_name, c) => {
+    const inputs = object(c['inputs']);
+    const turns = pairs(c['steps']).map(([id, title], i) => {
+      const given = id in inputs ? texts(inputs[id]).map((source) => ({ mode: 'whole' as const, source })) : [];
+      return makeTurn(id, i + 1, given.length > 0 ? { title, inputs: given } : { title });
+    });
+    const nodes = pairs(c['nodes']).map(([id, step]) => makeAgentNode(id, 'writer', step, id));
+    const edges = (Array.isArray(c['edges']) ? c['edges'] : []).map(edgeOf);
+    const graph: FlowGraph = { id: 'f', name: 'F', description: '', nodes, edges, ui_meta: { is_template: false, turns } };
+    expect(validateFlowGraph(graph).some((e) => 'UnguardedCycle' in e)).toBe(c['cycle']);
+    for (const [step, want] of Object.entries(object(c['last']))) {
+      expect(stepLastNodes(graph, step, () => false).map((n) => n.id)).toEqual(texts(want));
+    }
+    const unused = validateFlowDiagnostics(graph).warnings.filter((d) => d.code === 'step_input_unused').map((d) => [d.turn_id ?? '', d.message]);
+    expect(unused).toEqual(pairs(c['unused']).map(([step, message]) => [step, message]));
   });
 });
 
