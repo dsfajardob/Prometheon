@@ -87,6 +87,7 @@ import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, isRepeatField, launchRepeat, setNodeEnabled } from './launchFormHelpers';
 import { RepeatLaunchSection } from './RepeatLaunchSection';
 import { SubFlowLaunchPreview } from './SubFlowLaunchPreview';
+import { StudioLaunchReadiness, isStartAvailabilityCheck } from './StudioLaunchReadiness';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { EstimateRanges } from './EstimateRanges';
 import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatAppetiteMinutes } from './estimateFormat';
@@ -185,6 +186,8 @@ const LABEL_CLASS = 'text-xs font-medium text-muted-foreground';
 
 /** The launch choices a flow launch adds to the request; title, brief and turns are unused. */
 const EMPTY_CHOICES: CreateSessionRequest = { title: '', brief: '', yolo_enabled: false, turns: [] };
+/** How long the checks wait after the last letter of a typed value before running again. */
+export const GIVEN_RECHECK_DELAY_MS = 300;
 
 const IMPACT_BY_STATUS: Record<FolderPreflightStatus, DisabledImpactSeverity> = {
   Fail: 'breaks_flow',
@@ -813,6 +816,8 @@ function NewSessionModalBody(
   const preflightKey = launchReq === null ? '' : JSON.stringify({ ...launchReq, title: '', brief: '', named_inputs: null, attachments: null });
 
   const launchReqRef = useRef<CreateSessionRequest | null>(launchReq);
+  // A given value is being typed: the next checks wait for a pause instead of running per letter.
+  const givenTypedRef = useRef<boolean>(false);
   useEffect(() => {
     launchReqRef.current = launchReq;
   });
@@ -833,15 +838,18 @@ function NewSessionModalBody(
     );
   }, [spec003Client]);
 
-  // Checks run again whenever a launch choice changes; typed text does not re-run them.
+  // Checks run again whenever a launch choice changes; typed entry inputs do not re-run them, and
+  // a typed given value re-runs them once typing pauses. An answer a newer change replaced is dropped.
   useEffect(() => {
+    const typed = givenTypedRef.current;
+    givenTypedRef.current = false;
     const current = launchReqRef.current;
     if (preflightKey.length === 0 || current === null) return undefined;
     // Checks never need the files themselves.
     const { attachments: _files, ...req } = current;
     let cancelled = false;
     const seedKey = `${req.project_id ?? ''}:${req.flow_id ?? ''}`;
-    void runChecks(req).then((checked) => {
+    const check = (): void => { void runChecks(req).then((checked) => {
       if (cancelled || checked === null) return;
       setPreflight(checked.answer);
       setPreflightRefusal(checked.refusal);
@@ -863,9 +871,12 @@ function NewSessionModalBody(
       }));
       if (d.delivery_policy != null && !userToggledYoloRef.current) setYoloEnabled(d.yolo_enabled);
       if (d.selected_folder_ids != null) setCheckedFolderIds(new Set(d.selected_folder_ids));
-    });
+    }); };
+    const timer = typed ? setTimeout(check, GIVEN_RECHECK_DELAY_MS) : null;
+    if (timer === null) check();
     return () => {
       cancelled = true;
+      if (timer !== null) clearTimeout(timer);
     };
   }, [preflightKey, runChecks, launchReqRef]);
 
@@ -1199,12 +1210,18 @@ function NewSessionModalBody(
                     <AlertDescription>{preflightRefusal}</AlertDescription>
                   </Alert>
                 ) : null}
-                {(preflight?.report.checks ?? []).filter((c) => c.status !== 'Pass').map((c) => (
+                {(preflight?.report.checks ?? []).filter((c) => c.status !== 'Pass' && !isStartAvailabilityCheck(c)).map((c) => (
                   <Alert key={c.id} variant={c.status === 'Fail' ? 'destructive' : 'warning'} testId={`new-session-preflight-${c.id}`}>
                     <AlertTitle>{c.summary}</AlertTitle>
                     {c.remediation != null ? <AlertDescription>{c.remediation}</AlertDescription> : null}
                   </Alert>
                 ))}
+                {selectedFlow !== undefined ? (
+                  <StudioLaunchReadiness
+                    flow={selectedFlow} agents={agents} choices={choices} report={preflight?.report ?? null}
+                    onGivenChange={(given, typed): void => { givenTypedRef.current = typed; setChoices((c) => ({ ...c, given_values: given })); }}
+                  />
+                ) : null}
                 {selectedFlow !== undefined ? <SubFlowLaunchPreview flow={selectedFlow} flows={resolvedFlows} /> : null}
                 <div className="flex items-start justify-between gap-3">
                   <p data-testid="new-session-launch-summary" className="text-xs text-muted-foreground">{launchSummary.join(' ')}</p>
