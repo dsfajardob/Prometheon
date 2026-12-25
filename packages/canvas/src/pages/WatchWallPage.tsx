@@ -1,8 +1,9 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { LiveLimitKind, WatchActiveInvocation } from '@prometheon/contracts';
+import type { LiveLimitKind, LiveWorkerState, WatchActiveInvocation } from '@prometheon/contracts';
 import { liveStateLabel, useWatchWallStore } from '@prometheon/domain';
-import type { Spec003ApiClient, WatchWallReader, WatchWallStream } from '@prometheon/domain';
+import type { Spec003ApiClient, WatchLive, WatchWallReader, WatchWallStream } from '@prometheon/domain';
+import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { LimitRing } from '@prometheon/nodes';
 import { Button, IdenticonAvatar, PageContainer, PageHeader } from '@prometheon/ui';
@@ -11,6 +12,36 @@ import { formatLastAction, formatLiveElapsed } from '../session/sessionFormatter
 import { useLiveClock } from '../session/useLiveClock';
 
 const LazyInvocationInspectorDrawer = lazy(() => loadInvocationInspectorDrawer());
+
+type LiveActivityView = NonNullable<InvocationInspectorDrawerProps['live']>;
+
+/** The dot of a state: stuck is an error, waiting for the person a warning; only work pulses. */
+function stateDot(state: LiveWorkerState | null | undefined): string {
+  switch (state?.kind) {
+    case 'stuck': return 'bg-status-error';
+    case 'waiting_answer': case 'waiting_plan': return 'bg-status-warning';
+    case 'starting': case 'thinking': case 'writing': case 'tool_call': case 'checking_output': case undefined:
+      return 'animate-pulse bg-status-running';
+    default: return state satisfies never;
+  }
+}
+
+/** What the inspector shows of an agent at work, from the wall's own live picture of it. */
+export function wallLiveView(agent: WatchActiveInvocation, live: WatchLive | undefined, now: number): LiveActivityView {
+  return {
+    stateLabel: agent.state == null ? null : liveStateLabel(agent.state),
+    elapsedLabel: formatLiveElapsed(Math.max(agent.elapsed_ms, now - agent.running.started_at_utc_ms)),
+    tokens: live?.tokens ?? null,
+    lastAction: agent.last_action == null ? null : formatLastAction(agent.last_action),
+    text: live?.text ?? '',
+    reasoning: '',
+    toolCalls: live?.toolCalls ?? [],
+    toolCallsTotal: live?.toolCallsTotal ?? null,
+    incomplete: live?.incomplete ?? false,
+    agentName: agent.agent_name,
+    cardCode: agent.active_card_code ?? null,
+  };
+}
 
 const LIMIT_WORDS: Readonly<Record<LiveLimitKind, string>> = {
   time: 'Time limit', turns: 'Turn limit', questions: 'Question limit', plan_window: 'Plan window',
@@ -39,14 +70,17 @@ function cardLine(agent: WatchActiveInvocation): string | null {
   return agent.active_card_title == null ? agent.active_card_code : `${agent.active_card_code} · ${agent.active_card_title}`;
 }
 
+const NO_TAIL: readonly string[] = [];
+
 function WallTile(props: {
   readonly agent: WatchActiveInvocation;
-  readonly tail: readonly string[];
   readonly now: number;
   readonly onOpen: () => void;
 }): ReactElement {
-  const { agent, tail, now } = props;
+  const { agent, now } = props;
   const id = agent.running.invocation_id;
+  // Each tile reads its own tail: a streamed word renders that tile only.
+  const tail = useWatchWallStore((s) => s.tails[id]) ?? NO_TAIL;
   const card = cardLine(agent);
   const elapsed = Math.max(agent.elapsed_ms, now - agent.running.started_at_utc_ms);
   return (
@@ -71,7 +105,7 @@ function WallTile(props: {
         ) : null}
       </div>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span aria-hidden="true" className="size-2 shrink-0 animate-pulse rounded-full bg-status-running" />
+        <span aria-hidden="true" data-testid={`wall-dot-${id}`} className={`size-2 shrink-0 rounded-full ${stateDot(agent.state)}`} />
         <span className="truncate">{agent.state == null ? 'Working' : liveStateLabel(agent.state)}</span>
         <span className="ml-auto tabular-nums">{formatLiveElapsed(elapsed)}</span>
       </div>
@@ -106,17 +140,33 @@ function useSecondScreen(on: boolean, onExit: () => void): void {
         (): void => { /* no wake lock here */ },
       );
     }
-    // Leaving fullscreen with Esc leaves second-screen mode too.
+    // Leaving fullscreen with Esc leaves second-screen mode too; where the browser gave no
+    // fullscreen, Esc itself leaves it.
     let wasFull = document.fullscreenElement != null;
     const onChange = (): void => {
       const full = document.fullscreenElement != null;
       if (wasFull && !full) exitRef.current();
       wasFull = full;
     };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && document.fullscreenElement == null) exitRef.current();
+    };
+    // The browser drops a wake lock when the page is hidden: ask again when it shows.
+    const onVisible = (): void => {
+      if (document.visibilityState !== 'visible' || done || typeof navigator.wakeLock?.request !== 'function') return;
+      navigator.wakeLock.request('screen').then(
+        (sentinel) => { if (done) void sentinel.release(); else { if (lock !== null) void lock.release(); lock = sentinel; } },
+        (): void => { /* no wake lock here */ },
+      );
+    };
     document.addEventListener('fullscreenchange', onChange);
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('visibilitychange', onVisible);
     return (): void => {
       done = true;
       document.removeEventListener('fullscreenchange', onChange);
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('visibilitychange', onVisible);
       if (lock !== null) void lock.release();
       if (document.fullscreenElement != null && typeof document.exitFullscreen === 'function') {
         document.exitFullscreen().catch((): void => { /* already left */ });
@@ -129,13 +179,19 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
   const { reader, stream, secondScreen, onSecondScreenChange } = props;
   const tiles = useWatchWallStore((s) => s.tiles);
   const overflow = useWatchWallStore((s) => s.overflow);
-  const tails = useWatchWallStore((s) => s.tails);
   const loading = useWatchWallStore((s) => s.loading);
   const error = useWatchWallStore((s) => s.error);
   const [inspected, setInspected] = useState<string | null>(null);
   const now = useLiveClock(tiles.length > 0);
   useEffect(() => useWatchWallStore.getState().start(reader, stream), [reader, stream]);
   useSecondScreen(secondScreen, () => { onSecondScreenChange(false); });
+  // Leaving the page leaves second-screen mode: the workbench shows its sidebar again.
+  const leaveRef = useRef(onSecondScreenChange);
+  useEffect(() => { leaveRef.current = onSecondScreenChange; });
+  useEffect(() => (): void => { leaveRef.current(false); }, []);
+  const inspectedAgent = useWatchWallStore((s) => (inspected === null ? undefined
+    : [...s.tiles, ...s.overflow].find((a) => a.running.invocation_id === inspected)));
+  const inspectedLive = useWatchWallStore((s) => (inspected === null ? undefined : s.live[inspected]));
 
   const toggle = (
     <Button
@@ -181,7 +237,6 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
                 <WallTile
                   key={agent.running.invocation_id}
                   agent={agent}
-                  tail={tails[agent.running.invocation_id] ?? []}
                   now={now}
                   onOpen={(): void => { setInspected(agent.running.invocation_id); }}
                 />
@@ -211,16 +266,21 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
         </div>
       </div>
       {inspected !== null ? (
-        <Suspense fallback={null}>
-          <LazyInvocationInspectorDrawer
-            key={inspected}
-            invocationId={inspected}
-            loadInvocationDetail={props.loadInvocationDetail}
-            apiBaseUrl={props.apiBaseUrl}
-            onInspectInvocation={setInspected}
-            onClose={(): void => { setInspected(null); }}
-          />
-        </Suspense>
+        <div className="fixed inset-y-0 right-0 z-40 flex">
+          <Suspense fallback={null}>
+            <LazyInvocationInspectorDrawer
+              key={inspected}
+              invocationId={inspected}
+              loadInvocationDetail={props.loadInvocationDetail}
+              apiBaseUrl={props.apiBaseUrl}
+              onInspectInvocation={setInspected}
+              // While the agent works its record is not written yet: the inspector shows the
+              // wall's live picture of it. Once it ended, it reads the record.
+              live={inspectedAgent === undefined ? undefined : wallLiveView(inspectedAgent, inspectedLive, now)}
+              onClose={(): void => { setInspected(null); }}
+            />
+          </Suspense>
+        </div>
       ) : null}
     </main>
   );

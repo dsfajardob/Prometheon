@@ -323,3 +323,31 @@ async fn session_socket_ends_when_a_write_replaces_its_read_only_store() -> Test
     d.shutdown().await;
     Ok(())
 }
+
+/// The global stream carries each agent's start and end (WALL fix round): the watch wall
+/// learns from them which tiles to add and to take away, without polling.
+#[tokio::test]
+async fn global_socket_carries_a_real_runs_invocation_starts_and_ends() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let (d, session) = boot_and_launch(data.path(), ws.path()).await?;
+    let mut global = ws_open(&d, "/ws/global?since_seq=0").await??;
+    let mut seen = Vec::new();
+    while let Some(event) = next_event(&mut global, Duration::from_secs(30)).await? {
+        let done = is_session_finished(&event);
+        assert_eq!(event.session_id.as_ref(), Some(&session.id));
+        match event.payload {
+            EventPayload::Session(SessionEvent::InvocationStarted { node_id, .. }) => {
+                seen.push(format!("start {node_id}"));
+            }
+            EventPayload::Session(SessionEvent::InvocationFinished { node_id, .. }) => {
+                seen.push(format!("end {node_id}"));
+            }
+            EventPayload::Session(_) | EventPayload::Run(_) => {}
+        }
+        if done {
+            break;
+        }
+    }
+    assert_eq!(seen, ["start n_s1", "end n_s1", "start n_s2", "end n_s2"]);
+    Ok(())
+}
