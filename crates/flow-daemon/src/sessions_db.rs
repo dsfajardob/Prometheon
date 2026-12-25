@@ -955,7 +955,7 @@ impl WorkspaceDb {
         let path = link
             .map(|l| serde_json::to_string(&l.session_path))
             .transpose()?;
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
             "INSERT INTO sessions (
                 id, status, session_json, spec_id, spec_version, created_at_utc_ms,
@@ -1094,7 +1094,7 @@ impl WorkspaceDb {
             .max(read_version.saturating_add(1));
         let session_json = stored_session_json(&session)?;
 
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let result = sqlx::query(
             "UPDATE sessions
              SET status = ?1,
@@ -1251,7 +1251,7 @@ impl WorkspaceDb {
     /// (HANDOVER-03), in one transaction. Returns `true` if the session's own
     /// row was removed.
     pub async fn delete_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let handed: Vec<(String, String)> = sqlx::query_as(
             "DELETE FROM handovers
              WHERE ?1 IN (top_session_id, parent_session_id, child_session_id)
@@ -1310,7 +1310,7 @@ impl WorkspaceDb {
         folder_id: &str,
         files: &[flow_contracts::ViewedFile],
     ) -> Result<(), DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         for file in files {
             sqlx::query(
                 "DELETE FROM card_file_views WHERE card_id = ?1 AND folder_id = ?2 AND path = ?3",
@@ -1532,7 +1532,7 @@ impl WorkspaceDb {
         &self,
         comments: &[ReviewComment],
     ) -> Result<(), DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         for c in comments {
             sqlx::query(
                 "UPDATE review_comments SET start_line = ?1, end_line = ?2, anchor_status = ?3
@@ -1677,7 +1677,7 @@ impl WorkspaceDb {
         step: Option<CommentSubject<'_>>,
     ) -> Result<Option<(OpenGate, bool)>, DaemonError> {
         let version = record.version.saturating_add(1);
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         // Only the version changes in the stored gate: a run that took the gate over meanwhile
         // keeps it.
         let closed_card: Option<(Option<String>,)> = sqlx::query_as(
@@ -1757,7 +1757,7 @@ impl WorkspaceDb {
         record: &GateDecisionRecord,
         pending: &[SessionCheckpoint],
     ) -> Result<bool, DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let decision_json = mask_json_text(&serde_json::to_string(record)?).into_owned();
         let added = sqlx::query(
             "INSERT OR IGNORE INTO session_gate_decisions (gate_id, session_id, version,
