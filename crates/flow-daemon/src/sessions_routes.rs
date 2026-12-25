@@ -1819,7 +1819,11 @@ pub(crate) async fn create_session_as(
         launched_at_utc_ms: now,
     });
     let settings_snapshot = match &launch_snapshot {
-        Some(snap) => Some(launch_settings(&state, &store, &project_id, snap).await?),
+        Some(snap) => {
+            let delivery = req.delivery_policy.unwrap_or_default();
+            let author = req.commit_author_mode.unwrap_or_default();
+            Some(launch_settings(&state, &store, &project_id, snap, &delivery, &author).await?)
+        }
         None => None,
     };
     // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the
@@ -1983,26 +1987,26 @@ pub(crate) async fn create_session_as(
 
 /// Each agent's prompt, model and effort and the flow's settings as this launch resolves them,
 /// kept on the session so it can be compared after later edits (COMPARE-02).
+/// The session's settings snapshot, by the run path's own resolution
+/// ([`flow_engine::session_compare::settings_snapshot`]).
 async fn launch_settings(
     state: &AppState,
     store: &WorkspaceStore,
     project_id: &ProjectId,
     launch: &SessionLaunchSnapshot,
+    delivery: &flow_contracts::DeliveryPolicy,
+    commit_author: &flow_contracts::CommitAuthorMode,
 ) -> Result<flow_contracts::SessionSettingsSnapshot, Spec002ApiError> {
     let mut agents = state.db.list_agents().await?;
     agents.extend(store.db().list_project_agents(project_id).await?);
-    let (all, rows) = store.db().list_project_agent_overrides().await?;
-    let by_agent: Vec<(AgentId, AgentOverride)> = rows
-        .into_iter()
-        .filter_map(|row| row.agent_id.map(|id| (id, row.override_patch)))
-        .collect();
-    let project = flow_engine::session_compare::ProjectOverrides {
-        all_agents: all.as_ref().map(|row| &row.override_patch),
-        by_agent: &by_agent,
+    let bindings = store.db().get_project_flow_bindings(project_id).await?;
+    let choices = flow_engine::session_compare::LaunchChoices {
+        delivery,
+        commit_author,
+        bindings: &bindings,
     };
-    let (harnesses, installed) = crate::overrides_routes::harness_context(state).await;
     Ok(flow_engine::session_compare::settings_snapshot(
-        launch, &agents, &project, &harnesses, &installed,
+        launch, &agents, &choices,
     ))
 }
 

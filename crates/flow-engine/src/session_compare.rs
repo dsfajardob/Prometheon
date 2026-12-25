@@ -4,12 +4,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use std::num::NonZeroU32;
+
 use flow_contracts::{
-    AgentId, AgentOverride, AgentProfile, AgentSettingsSnapshot, BoardColumn, CompareSessionSide,
-    CompareTurnSide, ComparedTurn, HarnessDescriptor, HarnessId, OutputKind, OverrideLayer,
-    Session, SessionCompareResponse, SessionLaunchSnapshot, SessionSettingsSnapshot, SessionTurn,
-    SettingDifference,
+    AgentId, AgentOverride, AgentProfile, AgentSettingsSnapshot, BoardColumn, CommitAuthorMode,
+    CompareSessionSide, CompareTurnSide, ComparedTurn, DeliveryPolicy, FlowNode, NodeKind,
+    OutputKind, OverrideLayer, ProjectFlowBinding, Session, SessionCompareResponse,
+    SessionLaunchSnapshot, SessionSettingsSnapshot, SessionTurn, SettingDifference,
 };
+
+use crate::agent_binding::resolve_agent;
 
 /// Why two sessions cannot be compared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,100 +256,69 @@ pub fn compare_sessions(
     })
 }
 
-/// The project's override rows an agent's settings fold in: the one for every agent, and the
-/// per-agent ones by agent id.
-pub struct ProjectOverrides<'a> {
-    pub all_agents: Option<&'a AgentOverride>,
-    pub by_agent: &'a [(AgentId, AgentOverride)],
+/// What the session's launch set besides its launch snapshot: the values a session runs with
+/// that the flow file does not decide, and the project's slot assignments, which swap a node's
+/// agent when a run starts.
+pub struct LaunchChoices<'a> {
+    pub delivery: &'a DeliveryPolicy,
+    pub commit_author: &'a CommitAuthorMode,
+    pub bindings: &'a [ProjectFlowBinding],
 }
 
 fn value_text<T: serde::Serialize>(value: &T) -> Option<String> {
     serde_json::to_string(value).ok()
 }
 
-/// What a session's agents and flow were set to when it launched: every enabled agent node of
-/// the launched flow resolved the way its runs resolve it (agent, the flow node's changes, the
-/// project's, then this session's), and the flow's own settings by name.
+/// What a session's turns run with, resolved by the run path's own steps, called rather than
+/// copied: the graph the session runs (its nodes turned off and back on), the session's changes
+/// over each node's overrides as the turn slice lays them, the project's slot assignments as a
+/// run applies them, then [`resolve_agent`] with that one flow-node layer. The flow's settings
+/// are the ones the session driver plans with, and delivery and commit author the session's own.
 #[must_use]
 pub fn settings_snapshot(
     launch: &SessionLaunchSnapshot,
     agents: &[AgentProfile],
-    project: &ProjectOverrides<'_>,
-    harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
-    installed: &BTreeSet<HarnessId>,
+    choices: &LaunchChoices<'_>,
 ) -> SessionSettingsSnapshot {
-    let disabled = launch.disabled_node_ids.as_deref().unwrap_or_default();
-    let clean = |ov: &AgentOverride| AgentOverride {
-        enabled: None,
-        ..ov.clone()
-    };
     let mut snapshot_agents = Vec::new();
-    for binding in &launch.flow.agents {
-        if binding.enabled == Some(false) || disabled.contains(&binding.node_id) {
-            continue;
-        }
-        let profile = binding
-            .agent_id
-            .as_ref()
-            .and_then(|id| agents.iter().find(|a| &a.id == id));
-        let label = if binding.label.trim().is_empty() {
-            profile.map_or_else(|| binding.node_id.as_str().to_owned(), |p| p.name.clone())
-        } else {
-            binding.label.clone()
-        };
-        let Some(profile) = profile else {
-            snapshot_agents.push(AgentSettingsSnapshot {
-                node_id: binding.node_id.clone(),
-                label,
-                agent_id: binding.agent_id.clone(),
-                harness: None,
-                model: None,
-                effort: None,
-                prompt: None,
-            });
-            continue;
-        };
-        let mut owned: Vec<(OverrideLayer, AgentOverride)> = Vec::new();
-        for ov in [&binding.overrides, &binding.override_patch]
-            .into_iter()
-            .flatten()
-        {
-            owned.push((OverrideLayer::FlowNode, clean(ov)));
-        }
-        if let Some(all) = project.all_agents {
-            owned.push((OverrideLayer::ProjectAllAgents, clean(all)));
-        }
-        for (aid, patch) in project.by_agent {
-            if aid == &profile.id {
-                owned.push((OverrideLayer::Project, clean(patch)));
+    if let Ok(mut graph) = crate::session_engine::run_graph::session_run_graph(launch) {
+        let changes = launch.node_overrides.as_deref().unwrap_or_default();
+        let laid = crate::session_engine::slice_compiler::apply_session_overrides(
+            &mut graph.nodes,
+            changes,
+        );
+        if laid.is_ok() {
+            crate::project_rules::apply_slot_assignments(&mut graph, choices.bindings);
+            for node in &graph.nodes {
+                let NodeKind::Agent {
+                    agent_id,
+                    overrides,
+                    ..
+                } = &node.kind
+                else {
+                    continue;
+                };
+                snapshot_agents.push(agent_settings(
+                    node,
+                    agent_id.as_ref(),
+                    overrides.as_ref(),
+                    agents,
+                ));
             }
         }
-        for ov in launch.node_overrides.iter().flatten() {
-            if ov.node_id == binding.node_id {
-                owned.push((OverrideLayer::Session, clean(&ov.changes)));
-            }
-        }
-        let layers: Vec<(OverrideLayer, &AgentOverride)> =
-            owned.iter().map(|(l, o)| (*l, o)).collect();
-        let resolved =
-            crate::overrides::resolve_agent_settings(profile, &layers, harnesses, installed);
-        let prompt = [resolved.system_prompt.trim(), resolved.main_prompt.trim()]
-            .into_iter()
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        snapshot_agents.push(AgentSettingsSnapshot {
-            node_id: binding.node_id.clone(),
-            label,
-            agent_id: Some(profile.id.clone()),
-            harness: Some(resolved.provider.as_str().to_owned()),
-            model: resolved.model.clone(),
-            effort: resolved.effort.as_ref().map(|e| e.as_str().to_owned()),
-            prompt: (!prompt.is_empty()).then_some(prompt),
-        });
     }
     let flow = &launch.flow;
-    let settings = flow.settings.as_ref();
+    let flow_rounds = flow.settings.as_ref().and_then(|s| s.max_rounds);
+    let repeat = crate::session_engine::rounds::resolved_repeat(
+        flow.repeat.as_ref(),
+        launch.repeat.as_ref(),
+    );
+    let max_rounds = repeat
+        .map(crate::session_engine::rounds::round_plan)
+        .map_or(
+            launch.max_rounds.or(flow_rounds).unwrap_or(NonZeroU32::MIN),
+            |plan| plan.max_rounds,
+        );
     let mut flow_settings = BTreeMap::new();
     let mut put = |name: &str, value: Option<String>| {
         if let Some(v) = value {
@@ -356,14 +329,8 @@ pub fn settings_snapshot(
         "flow_version",
         flow.definition_version.map(|v| format!("v{v}")),
     );
-    put(
-        "max_rounds",
-        launch
-            .max_rounds
-            .or_else(|| settings.and_then(|s| s.max_rounds))
-            .map(|n| n.to_string()),
-    );
-    put("repeat", launch.repeat.as_ref().and_then(value_text));
+    put("max_rounds", Some(max_rounds.to_string()));
+    put("repeat", repeat.and_then(value_text));
     put("cards_by", launch.cards_by.as_ref().and_then(value_text));
     put(
         "cards_at_once",
@@ -377,22 +344,58 @@ pub fn settings_snapshot(
             .or(launch.yolo.as_ref())
             .and_then(value_text),
     );
-    put(
-        "delivery",
-        settings
-            .and_then(|s| s.delivery_policy.as_ref())
-            .and_then(value_text),
-    );
-    put(
-        "commit_author",
-        settings
-            .and_then(|s| s.commit_author_mode.as_ref())
-            .and_then(value_text),
-    );
+    put("delivery", value_text(choices.delivery));
+    put("commit_author", value_text(choices.commit_author));
     SessionSettingsSnapshot {
         agents: snapshot_agents,
         flow_settings,
         taken_at_utc_ms: launch.launched_at_utc_ms,
+    }
+}
+
+/// One agent node of the graph a session runs, resolved as its run resolves it.
+fn agent_settings(
+    node: &FlowNode,
+    agent_id: Option<&AgentId>,
+    overrides: Option<&AgentOverride>,
+    agents: &[AgentProfile],
+) -> AgentSettingsSnapshot {
+    let profile = agent_id.and_then(|id| agents.iter().find(|a| &a.id == id));
+    let label = if node.label.trim().is_empty() {
+        profile.map_or_else(|| node.id.as_str().to_owned(), |p| p.name.clone())
+    } else {
+        node.label.clone()
+    };
+    let Some(profile) = profile else {
+        return AgentSettingsSnapshot {
+            node_id: node.id.clone(),
+            label,
+            agent_id: agent_id.cloned(),
+            harness: None,
+            model: None,
+            effort: None,
+            prompt: None,
+        };
+    };
+    let layers: Vec<(OverrideLayer, &AgentOverride)> = overrides
+        .map(|ov| (OverrideLayer::FlowNode, ov))
+        .into_iter()
+        .collect();
+    let resolved = resolve_agent(profile, &layers);
+    let prompt = [resolved.system_prompt.trim(), resolved.main_prompt.trim()]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    AgentSettingsSnapshot {
+        node_id: node.id.clone(),
+        label,
+        agent_id: Some(profile.id.clone()),
+        harness: (!resolved.harness_id.as_str().is_empty())
+            .then(|| resolved.harness_id.as_str().to_owned()),
+        model: resolved.model,
+        effort: resolved.effort.map(|e| e.as_str().to_owned()),
+        prompt: (!prompt.is_empty()).then_some(prompt),
     }
 }
 
