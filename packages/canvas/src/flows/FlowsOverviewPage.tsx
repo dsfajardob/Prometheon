@@ -698,6 +698,8 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
         isOpen={isNewFlowModalOpen}
         templates={templates}
         harnessClient={harnessClient}
+        flows={savedFlows}
+        onCreateFromFlows={onOpenCreatedFlow}
         onClose={(): void => {
           setIsNewFlowModalOpen(false);
         }}
