@@ -951,6 +951,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/watch/active",
+            "/api/watch/active".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/activity/calendar/{day_iso}",
             format!(
                 "/api/activity/calendar/{}",
