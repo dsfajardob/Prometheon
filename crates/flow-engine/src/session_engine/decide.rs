@@ -18,7 +18,7 @@ use flow_contracts::{
 
 use super::{
     gates::{GateStep, card_gate_step, declared_gates, gate_step},
-    integration::{IntegrationEnd, all_settled, integration_due},
+    integration::{IntegrationEnd, all_settled, done_in_round, integration_due},
     rounds::{after_round, go_on_after_failure},
     state::{PlannedTurn, SessionState, UnitKey, UnitPhase},
 };
@@ -410,6 +410,16 @@ fn open_turns(state: &SessionState) -> Vec<&PlannedTurn> {
     let Some(first) = rest.next() else {
         return Vec::new();
     };
+    // A rejected whole review ends the round's work, but a step after each round still runs
+    // for the cards that went Done in it (else they would reach no round's report).
+    if state.is_whole_review(first) && state.rejected(first) {
+        let went_done = (state.cards.iter())
+            .any(|c| c.column == BoardColumn::Done && done_in_round(state, &c.id));
+        let each_round =
+            |t: &&PlannedTurn| t.step.effective_after_cadence() == Some(AfterCadence::EachRound);
+        let after = rest.filter(each_round).find(|t| !state.is_completed(t));
+        return vec![after.filter(|_| went_done).unwrap_or(first)];
+    }
     let mut open = vec![first];
     if first.per_card() {
         open.extend(rest.take_while(|t| t.per_card()));
@@ -422,8 +432,16 @@ fn open_turns(state: &SessionState) -> Vec<&PlannedTurn> {
 fn nothing_to_report(state: &SessionState, turn: &PlannedTurn) -> bool {
     turn.step.effective_after_cadence() == Some(AfterCadence::EachRound)
         && state.current_unit(&turn.turn_id, None).is_none()
+        && !asked_this_round(state, turn)
         && all_settled(state)
         && integration_due(state).is_none()
+}
+
+/// Whether the step's "Wait for me" gate opened this round: from then on the step is open (it
+/// waits for the person, or they let it go) whatever the round's cards do, as a started step is.
+fn asked_this_round(state: &SessionState, turn: &PlannedTurn) -> bool {
+    let (before, _) = declared_gates(turn);
+    before.is_some_and(|kind| gate_step(state, &turn.turn_id, kind) != GateStep::Open(kind))
 }
 
 /// Whether `turn` runs once when the session ends and has not started in this round, while the
@@ -434,6 +452,7 @@ fn nothing_to_report(state: &SessionState, turn: &PlannedTurn) -> bool {
 fn not_the_end(state: &SessionState, turn: &PlannedTurn) -> bool {
     turn.step.effective_after_cadence() == Some(AfterCadence::SessionEnd)
         && state.current_unit(&turn.turn_id, None).is_none()
+        && !asked_this_round(state, turn)
         && round_over(state) != EngineCommand::FinishSession
 }
 
@@ -1788,6 +1807,82 @@ pub(super) mod tests {
             turn_id: TurnId::new("trn_qa"),
         };
         assert_eq!(decide(&s), [qa_done]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_rejected_whole_review_still_runs_the_step_after_each_round_for_its_done_cards() -> Res<()>
+    {
+        let turns = vec![
+            turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?,
+            turn("qa", 2, json!({ "output_kind": "Verdict" }))?,
+            turn("notes", 3, json!({ "segment": "after" }))?,
+        ];
+        let s = SessionState::new(turns, NonZeroU32::new(2).ok_or("rounds")?);
+        let s = run(s, &[card("C1", &[]), card("C2", &["C1"])])?;
+        let s = run(s, &[EngineEvent::RoundStarted { round: 1 }])?;
+        let s = pass(s, &key("impl", Some("C1"), 1)?)?;
+        let impl_done = EngineEvent::TurnCompleted {
+            turn_id: TurnId::new("trn_impl"),
+        };
+        let s = run(s, &[impl_done])?;
+        let review = |s: SessionState, attempt: u32, approved: bool| -> Res<SessionState> {
+            let k = key("qa", None, attempt)?;
+            let s = pass(s, &k)?;
+            run(s, &[EngineEvent::VerdictGiven { key: k, approved }])
+        };
+        // The review passes C1, which goes Done; it rejects C2 on its second look.
+        let s = review(s, 1, true)?;
+        let to_done = EngineEvent::CardMoved {
+            card_id: CardId::new("crd_C1"),
+            to: BoardColumn::Done,
+        };
+        let s = run(s, &[to_done])?;
+        let s = pass(s, &key("impl", Some("C2"), 1)?)?;
+        let s = review(s, 2, false)?;
+        // The round's notes still run for C1 before the next round starts.
+        assert_eq!(started(&decide(&s)), [("trn_notes".into(), None, 1)]);
+        let s = pass(s, &key("notes", None, 1)?)?;
+        let notes_done = EngineEvent::TurnCompleted {
+            turn_id: TurnId::new("trn_notes"),
+        };
+        let s = run(s, &[notes_done])?;
+        assert_eq!(decide(&s), [EngineCommand::StartRound { round: 2 }]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_at_the_end_waiting_for_the_person_holds_the_round_when_a_card_comes() -> Res<()> {
+        let end =
+            json!({ "segment": "after", "after_cadence": "session_end", "wait_for_me": true });
+        let turns = vec![
+            turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?,
+            turn("wrap", 2, end)?,
+        ];
+        let s = SessionState::new(turns, NonZeroU32::new(3).ok_or("rounds")?);
+        let s = run(s, &[card("C1", &[])])?;
+        let s = run(s, &[EngineEvent::RoundStarted { round: 1 }])?;
+        let s = pass(s, &key("impl", Some("C1"), 1)?)?;
+        let to_done = EngineEvent::CardMoved {
+            card_id: CardId::new("crd_C1"),
+            to: BoardColumn::Done,
+        };
+        let impl_done = EngineEvent::TurnCompleted {
+            turn_id: TurnId::new("trn_impl"),
+        };
+        let s = run(s, &[to_done, impl_done])?;
+        let asks = EngineCommand::OpenGate {
+            turn_id: TurnId::new("trn_wrap"),
+            kind: GateKind::PreTurnWaitForMe,
+            card_id: None,
+        };
+        assert!(decide(&s).contains(&asks), "{:?}", decide(&s));
+        let s = run(s, &[opened("g1", "wrap", GateKind::PreTurnWaitForMe)?])?;
+        // A card put on the board meanwhile starts no round past the open question.
+        let s = run(s, &[card("C2", &[])])?;
+        let next = decide(&s);
+        let round = |c: &EngineCommand| matches!(c, EngineCommand::StartRound { .. });
+        assert!(!next.iter().any(round), "{next:?}");
         Ok(())
     }
 

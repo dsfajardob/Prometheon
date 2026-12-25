@@ -286,7 +286,8 @@ fn render_runtime_footer(peers: &[ConsultablePeer<'_>], contract: &OutputContrac
 
 /// The contract an agent node's prompt is composed for, which names its expected output: the
 /// agent's own when the node asks for no other kind (none, `Any` or the agent's kind), else the
-/// node's kind; for Text, the exact safe paths among the node's `output_globs` (never a pattern).
+/// node's kind; for Text, the exact safe paths among the node's `output_globs` (never a pattern),
+/// which also stand for the agent's own paths when the node names any: the step's file wins.
 #[must_use]
 pub fn node_output_contract(
     agent: &OutputContract,
@@ -295,7 +296,19 @@ pub fn node_output_contract(
 ) -> OutputContract {
     let differs = |kind: &OutputKind| *kind != OutputKind::Any && *kind != agent.kind();
     let Some(kind) = node_kind.filter(differs) else {
-        return agent.clone();
+        let own = protectable_documents(&[], node_globs);
+        return match agent {
+            OutputContract::Text { .. } if !own.is_empty() => OutputContract::Text {
+                expected_files: own,
+            },
+            OutputContract::Any
+            | OutputContract::Text { .. }
+            | OutputContract::Code { .. }
+            | OutputContract::Data { .. }
+            | OutputContract::Verdict
+            | OutputContract::Asset { .. }
+            | OutputContract::Cards { .. } => agent.clone(),
+        };
     };
     match kind {
         OutputKind::Any => OutputContract::Any,
@@ -789,8 +802,10 @@ mod tests {
                 &text,
                 Some(OutputKind::Text),
                 globs(&["x.md"]),
-                "text, written to docs/a.md",
+                "text, written to x.md",
             ),
+            (&text, None, globs(&["x.md"]), "text, written to x.md"),
+            (&text, None, globs(&[]), "text, written to docs/a.md"),
             (
                 &code,
                 Some(OutputKind::Code),

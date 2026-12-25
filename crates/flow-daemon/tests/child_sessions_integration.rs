@@ -1416,3 +1416,147 @@ async fn a_cancel_reaches_a_live_session_below_one_that_ended() -> TestResult {
     d.shutdown().await;
     Ok(())
 }
+
+/// MIXED (6): a child whose flow has a step after the rounds hands its step the output of its
+/// work, not of that report; and the report tells it the step that runs it delivers after.
+#[tokio::test]
+async fn a_mixed_child_hands_back_its_work_and_its_report_waits_for_its_step() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (_ws, d, project) = tree_daemon(&root).await?;
+    std::fs::remove_file(root.join("hold"))?;
+    let r = root.display();
+    let card = r#"[{"code":"K-1","title":"A","brief":"x","size":"S"}]"#;
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{card}';;\n*BUILD_WORK*) echo BUILT-OUTPUT;;\n*NOTES_WORK*) printf '%s' \"$*\" > '{r}/notes-args'; echo NOTES-OUTPUT;;\n*READ_WORK*) printf '%s' \"$*\" > '{r}/read-args'; echo read;;\n*) echo top;;\nesac\n"
+    );
+    std::fs::write(root.join("hermes"), script)?;
+    std::fs::set_permissions(root.join("hermes"), std::fs::Permissions::from_mode(0o755))?;
+    let on = |node: &str, agent: &Value, turn: &str| json!({"node_id": node, "label": node, "agent_id": agent, "turn_id": turn, "position": {"x": 1, "y": 0}});
+    let step = |id: &str, n: u32, more: Value| {
+        let mut step = json!({"id": id, "order_index": n, "title": id, "description": "", "output_kind": "Any"});
+        for (key, value) in more.as_object().into_iter().flatten() {
+            step[key] = value.clone();
+        }
+        step
+    };
+    let planner = agent(&d, "planner", "MAKE_CARDS").await?;
+    let builder = agent(&d, "builder", "BUILD_WORK").await?;
+    let notes = agent(&d, "notes", "NOTES_WORK").await?;
+    let reader = agent(&d, "reader", "READ_WORK").await?;
+    let steps = json!([
+        step("plan", 1, json!({"output_kind": "Cards"})),
+        step("build", 2, json!({"step_mode": "per_card_loop"})),
+        step("notes", 3, json!({"segment": "after"})),
+    ]);
+    let agents = json!([
+        on("pl", &planner, "plan"),
+        on("bd", &builder, "build"),
+        on("nt", &notes, "notes")
+    ]);
+    let links = [
+        ("start", "out", "pl"),
+        ("pl", "text", "bd"),
+        ("bd", "text", "nt"),
+    ];
+    let child = flow("flw_kid_mixed", steps, agents, json!([]), &links);
+    let (status, body) = save_flow(&d, child).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let steps = json!([step("outer", 1, json!({})), step("read", 2, json!({}))]);
+    let sub = json!([{"node_id": "sub", "label": "sub", "flow_id": "flw_kid_mixed", "output_kind": "Any", "turn_id": "outer", "position": {"x": 1, "y": 0}}]);
+    let links = [("start", "out", "sub"), ("sub", "text", "rd")];
+    let top = flow(
+        "flw_top_mixed",
+        steps,
+        json!([on("rd", &reader, "read")]),
+        sub,
+        &links,
+    );
+    let (status, body) = save_flow(&d, top).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let top = start_session(&d, &project, "flw_top_mixed").await?;
+    wait_for("the parent to complete", async || {
+        let now = session(&d, top.as_str()).await?;
+        assert_ne!(now["status"], "Failed", "{now}");
+        Ok(now["status"] == "Completed")
+    })
+    .await?;
+    let read = std::fs::read_to_string(root.join("read-args"))?;
+    assert!(
+        read.contains("BUILT-OUTPUT") && !read.contains("NOTES-OUTPUT"),
+        "{read}"
+    );
+    let told = std::fs::read_to_string(root.join("notes-args"))?;
+    assert!(told.contains("Delivery happens after this step."), "{told}");
+    assert!(!told.contains("Nothing was delivered."), "{told}");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// MIXED sync (a): a step after the rounds that runs a flow tells its child the round's report,
+/// as an agent of that step is told it.
+#[tokio::test]
+async fn a_flow_step_after_the_rounds_tells_its_child_the_round_report() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (_ws, d, project) = tree_daemon(&root).await?;
+    std::fs::remove_file(root.join("hold"))?;
+    let r = root.display();
+    let card = r#"[{"code":"K-1","title":"Paint the door","brief":"x","size":"S"}]"#;
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *MAKE_CARDS*) printf '%s\\n' '{card}';;\n*REPORT_WORK*) printf '%s' \"$*\" > '{r}/report-args'; echo reported;;\n*) echo top;;\nesac\n"
+    );
+    std::fs::write(root.join("hermes"), script)?;
+    std::fs::set_permissions(root.join("hermes"), std::fs::Permissions::from_mode(0o755))?;
+    let on = |node: &str, agent: &Value, turn: &str| json!({"node_id": node, "label": node, "agent_id": agent, "turn_id": turn, "position": {"x": 1, "y": 0}});
+    let step = |id: &str, n: u32, more: Value| {
+        let mut step = json!({"id": id, "order_index": n, "title": id, "description": "", "output_kind": "Any"});
+        for (key, value) in more.as_object().into_iter().flatten() {
+            step[key] = value.clone();
+        }
+        step
+    };
+    let writer = agent(&d, "writer", "REPORT_WORK").await?;
+    let kid = flow(
+        "flw_report_kid",
+        json!([step("w", 1, json!({}))]),
+        json!([on("w", &writer, "w")]),
+        json!([]),
+        &[("start", "out", "w")],
+    );
+    assert_eq!(save_flow(&d, kid).await?.0, StatusCode::CREATED);
+    let planner = agent(&d, "planner", "MAKE_CARDS").await?;
+    let builder = agent(&d, "builder", "BUILD").await?;
+    let steps = json!([
+        step("plan", 1, json!({"output_kind": "Cards"})),
+        step("build", 2, json!({"step_mode": "per_card_loop"})),
+        step("notes", 3, json!({"segment": "after"})),
+    ]);
+    let agents = json!([on("pl", &planner, "plan"), on("bd", &builder, "build")]);
+    let sub = json!([{"node_id": "sub", "label": "sub", "flow_id": "flw_report_kid", "output_kind": "Any", "turn_id": "notes", "position": {"x": 2, "y": 0}}]);
+    let links = [
+        ("start", "out", "pl"),
+        ("pl", "text", "bd"),
+        ("bd", "text", "sub"),
+    ];
+    let top = flow("flw_report_top", steps, agents, sub, &links);
+    let (status, body) = save_flow(&d, top).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let top = start_session(&d, &project, "flw_report_top").await?;
+    wait_for("the parent to complete", async || {
+        let now = session(&d, top.as_str()).await?;
+        assert_ne!(now["status"], "Failed", "{now}");
+        Ok(now["status"] == "Completed")
+    })
+    .await?;
+    let told = std::fs::read_to_string(root.join("report-args"))?;
+    assert!(told.contains("## The finished work in round 1"), "{told}");
+    assert!(
+        told.contains("Card K-1 (round 1): Paint the door"),
+        "{told}"
+    );
+    d.shutdown().await;
+    Ok(())
+}

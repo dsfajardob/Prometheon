@@ -749,14 +749,24 @@ async fn canonical(path: &Path) -> PathBuf {
     found.unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// What the child returned: the outputs of the last node of the last step it finished.
+/// What the child returned: the outputs of the last node of the last step of its work it
+/// finished (a step after the rounds only reports on that work), else of the last step it did.
 async fn final_outputs(
     db: &WorkspaceDb,
     child: &Session,
 ) -> ContractResult<BTreeMap<PortId, FlowValue>> {
-    let done = (child.turns.iter().rev()).find(|t| t.status == TurnStatus::Done);
-    let step = done.and_then(|t| Some((t, t.step_id.as_ref()?)));
-    let (Some((turn, step)), Some(snapshot)) = (step, child.launch_snapshot.as_ref()) else {
+    let Some(snapshot) = child.launch_snapshot.as_ref() else {
+        return Ok(BTreeMap::new());
+    };
+    let work = |t: &&&flow_contracts::SessionTurn| {
+        let step = (snapshot.flow.turns.iter()).find(|s| Some(&s.id) == t.step_id.as_ref());
+        step.is_none_or(|s| s.effective_segment() == flow_contracts::StepSegment::Main)
+    };
+    let done: Vec<_> = (child.turns.iter().rev())
+        .filter(|t| t.status == TurnStatus::Done)
+        .collect();
+    let done = done.iter().find(work).or(done.first()).copied();
+    let Some((turn, step)) = done.and_then(|t| Some((t, t.step_id.as_ref()?))) else {
         return Ok(BTreeMap::new());
     };
     let checkpoints = db.list_checkpoints(&child.id).await.map_err(said)?;
@@ -842,7 +852,7 @@ async fn child_brief(db: &WorkspaceDb, parent: &Session, req: &SubFlowRunRequest
     });
     if let Some(template) = template.filter(|t| !t.trim().is_empty()) {
         let brief = render_subflow_input_template(template, &context);
-        return with_feedback(brief, req.feedback.as_deref());
+        return with_feedback(brief, req.round_report.as_deref(), req.feedback.as_deref());
     }
     let mut brief = build_default_subflow_input(&graph, &req.node_id, &context, &|_| false);
     let own = step_of(&req.node_id);
@@ -854,17 +864,20 @@ async fn child_brief(db: &WorkspaceDb, parent: &Session, req: &SubFlowRunRequest
     if own.is_some() && in_step && !handed.is_empty() && handed != context.input.trim() {
         brief.push_str(&format!("\n\nHanded on in this step:\n{}", fenced(handed)));
     }
-    with_feedback(brief, req.feedback.as_deref())
+    with_feedback(brief, req.round_report.as_deref(), req.feedback.as_deref())
 }
 
-/// `brief`, then what the loop's check handed back (fenced, under the heading an agent sees
+/// `brief`, then the round's report of a step after the rounds (as it is: it has its heading
+/// and fence), then what the loop's check handed back (fenced, under the heading an agent sees
 /// it under), at most [`SUBFLOW_INPUT_MAX_CHARS`] characters: the brief gives way first.
-fn with_feedback(brief: String, feedback: Option<&str>) -> String {
-    let Some(found) = feedback.map(str::trim).filter(|f| !f.is_empty()) else {
-        return brief.chars().take(SUBFLOW_INPUT_MAX_CHARS).collect();
-    };
+fn with_feedback(brief: String, report: Option<&str>, feedback: Option<&str>) -> String {
+    let report = report.map(str::trim).filter(|r| !r.is_empty());
+    let found = feedback.map(str::trim).filter(|f| !f.is_empty());
     let heading = flow_engine::project_rules::HANDED_BACK_HEADING;
-    let tail: String = format!("\n\n{heading}\n{}", fenced(found))
+    let report = report.map(|r| format!("\n\n{r}"));
+    let found = found.map(|f| format!("\n\n{heading}\n{}", fenced(f)));
+    let tail: String = (report.into_iter().chain(found))
+        .collect::<String>()
         .chars()
         .take(SUBFLOW_INPUT_MAX_CHARS)
         .collect();
@@ -899,16 +912,29 @@ mod tests {
 
     #[test]
     fn what_the_loop_found_follows_the_brief_and_the_brief_gives_way() {
-        assert_eq!(with_feedback("Draw it".to_owned(), None), "Draw it");
+        assert_eq!(with_feedback("Draw it".to_owned(), None, None), "Draw it");
         let heading = flow_engine::project_rules::HANDED_BACK_HEADING;
-        let told = with_feedback("Draw it".to_owned(), Some(" too dark "));
+        let told = with_feedback("Draw it".to_owned(), None, Some(" too dark "));
         assert_eq!(
             told,
             format!("Draw it\n\n{heading}\n{}", fenced("too dark"))
         );
         let long = "x".repeat(SUBFLOW_INPUT_MAX_CHARS);
-        let told = with_feedback(long, Some("too dark"));
+        let told = with_feedback(long, None, Some("too dark"));
         assert_eq!(told.chars().count(), SUBFLOW_INPUT_MAX_CHARS);
         assert!(told.ends_with(&fenced("too dark")), "{told}");
+    }
+
+    #[test]
+    fn a_step_after_the_rounds_tells_its_child_the_round_report_after_the_brief() {
+        let report = "## The finished work in round 1\nCard K-1 (round 1): A";
+        let heading = flow_engine::project_rules::HANDED_BACK_HEADING;
+        let told = with_feedback("Sum it up".to_owned(), Some(report), Some("shorter"));
+        let want = format!("Sum it up\n\n{report}\n\n{heading}\n{}", fenced("shorter"));
+        assert_eq!(told, want);
+        let long = "x".repeat(SUBFLOW_INPUT_MAX_CHARS);
+        let told = with_feedback(long, Some(report), None);
+        assert_eq!(told.chars().count(), SUBFLOW_INPUT_MAX_CHARS);
+        assert!(told.ends_with(report), "{told}");
     }
 }

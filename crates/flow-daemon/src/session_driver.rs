@@ -5804,9 +5804,11 @@ impl Driver {
             &deliveries,
             round_report_text,
         );
-        // Under `AfterFinalTurn` a session-end step runs before the session's delivery.
-        let delivery_after =
-            scope.is_none() && s.delivery_policy == flow_contracts::DeliveryPolicy::AfterFinalTurn;
+        // Under `AfterFinalTurn` a session-end step runs before the session's delivery; a
+        // session inside never delivers on its own: the step that runs it hands its work on after.
+        let delivery_after = s.child_of.is_some()
+            || (scope.is_none()
+                && s.delivery_policy == flow_contracts::DeliveryPolicy::AfterFinalTurn);
         Ok(flow_engine::session_engine::mixed::format_round_report_part(&report, delivery_after))
     }
 

@@ -35,6 +35,7 @@ pub struct SubFlowExecutor {
     runner: Arc<dyn SubFlowRunner>,
     context: Option<FlowContextSnapshot>,
     waits: Option<Arc<QueueWaits>>,
+    round_report: Option<String>,
 }
 
 impl SubFlowExecutor {
@@ -44,7 +45,16 @@ impl SubFlowExecutor {
             runner,
             context: None,
             waits: None,
+            round_report: None,
         }
+    }
+
+    /// What the round (or the session) finished and delivered, for a step after the rounds:
+    /// handed to the child with its brief.
+    #[must_use]
+    pub fn with_round_report(mut self, report: Option<String>) -> Self {
+        self.round_report = report;
+        self
     }
 
     /// The values of the round the run belongs to, which the `{name}` places of the step's
@@ -143,6 +153,7 @@ impl NodeExecutor for SubFlowExecutor {
             skip_spec_if_card_is_spec: *skip_spec_if_card_is_spec,
             workspace_inputs: req.workspace_inputs.clone(),
             feedback,
+            round_report: self.round_report.clone(),
         };
         // The runner gets the run's cancel token, so a stop reaches the child; the wait ends on
         // it at once whatever the runner does.
