@@ -13,6 +13,7 @@ use flow_contracts::{
     CONTEXT_ROOT_ROUND, ChangeSetRecord, ContextNodeValue, ContextRef, DashboardPinSource,
     FLOW_INPUT_SOURCE, FlowContextSnapshot, FlowGraph, FlowNode, FlowValue, NodeId, NodeKind,
     OutputContract, OutputKind, StepId, StepInputDef, ValidationDiagnostic, ValidationSeverity,
+    is_safe_relative_path,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -38,6 +39,9 @@ const ROOTS: [&str; 4] = [
 /// The parts of a node that returns code: what it said, and what it changed
 /// ([`ContextNodeValue::Changes`]).
 const CODE_PARTS: [&str; 5] = ["text", "summary", "files", "lines", "commit"];
+/// How the subject of the commit the app makes of a node's work opens (`flow-git-cas`
+/// `worktree.rs`, `flow checkpoint <hidden ref>`): it never gives a change set's summary.
+const CHECKPOINT_SUBJECT: &str = "flow checkpoint ";
 
 /// Why a name of the flow context is refused. Serialized as `tests/fixtures/context-name-cases.json`
 /// writes it (`code` and the fields).
@@ -524,12 +528,19 @@ pub fn context_problems(
 }
 
 /// One recorded value read by its contract: data as its top-level fields (an object only), a
-/// verdict as pass or fail with its findings, an asset as nothing, every other kind as text.
-/// `None` for an asset or a value that cannot be read.
+/// verdict as pass or fail with its findings, an asset as nothing, code as what its change set
+/// gave ([`changes_value`], as the session's round reads it) or else as text, every other kind
+/// as text. `None` for an asset or a value that cannot be read.
 #[must_use]
 pub fn context_value(sample: &RoundOutputSample) -> Option<ContextNodeValue> {
     let value = &sample.value;
     let kind = (sample.contract.as_ref()).map_or(OutputKind::Any, OutputContract::kind);
+    if kind == OutputKind::Code
+        && value.get("kind").and_then(Value::as_str) == Some("changes")
+        && let Ok(changes) = serde_json::from_value(value.clone())
+    {
+        return Some(changes);
+    }
     match kind {
         OutputKind::Data => value.as_object().map(|map| ContextNodeValue::Data {
             fields: map.clone().into_iter().collect(),
@@ -556,17 +567,23 @@ pub fn context_value(sample: &RoundOutputSample) -> Option<ContextNodeValue> {
 }
 
 /// What a change set of a node that returns code gives as its value: the subject of its newest
-/// commit (empty when it lists none), the paths it lists, its lines added plus removed and the
-/// commit it ended at.
+/// commit that is not the app's checkpoint (empty when it lists none), the paths it lists that are relative to its folder (never
+/// an absolute or `..` path), its lines added plus removed, the commit it ended at and `text`,
+/// what the node said.
 #[must_use]
-pub fn changes_value(record: &ChangeSetRecord) -> ContextNodeValue {
-    let summary = record.commits.first().map(|c| c.subject.clone());
-    let files = record.summary.files.iter().take(CHANGE_SET_MAX_FILES);
+pub fn changes_value(record: &ChangeSetRecord, text: Option<String>) -> ContextNodeValue {
+    let summary = (record.commits.iter())
+        .find(|c| !c.subject.starts_with(CHECKPOINT_SUBJECT))
+        .map(|c| c.subject.clone());
+    let files = (record.summary.files.iter())
+        .filter(|f| is_safe_relative_path(&f.path))
+        .take(CHANGE_SET_MAX_FILES);
     ContextNodeValue::Changes {
         summary: summary.unwrap_or_default(),
         files: files.map(|f| f.path.clone()).collect(),
         lines: (record.summary.insertions).saturating_add(record.summary.deletions),
         commit: record.head_sha.clone(),
+        text,
     }
 }
 
@@ -620,7 +637,13 @@ pub fn resolve_context_ref(name: &ContextRef, snapshot: &FlowContextSnapshot) ->
         (ContextNodeValue::Verdict { findings, .. }, "findings") => {
             Some(Value::from(findings.join("\n")))
         }
-        (ContextNodeValue::Text { text }, "text") => Some(Value::from(text.as_str())),
+        (ContextNodeValue::Text { text }, "text")
+        | (
+            ContextNodeValue::Changes {
+                text: Some(text), ..
+            },
+            "text",
+        ) => Some(Value::from(text.as_str())),
         (ContextNodeValue::Changes { summary, .. }, "summary") => {
             Some(Value::from(summary.as_str()))
         }
@@ -1074,19 +1097,26 @@ mod tests {
         let parser = ["src/parse.rs", "README.md"];
         type Case<'a> = (&'a [&'a str], &'a [&'a str], (u32, u32));
         type Want<'a> = (&'a str, &'a [&'a str], u32);
-        let cases: [(Case, Want); 3] = [
+        let outside = ["/etc/passwd", "../up.rs", "src/ok.rs", "a/../../b.rs"];
+        let checkpoint = "flow checkpoint refs/flows/run/builder/iter_1";
+        let cases: [(Case, Want); 6] = [
             (
                 (&["Add the parser", "Start the parser"], &parser, (9, 3)),
                 ("Add the parser", &parser, 12),
             ),
             ((&[], &[], (0, 0)), ("", &[], 0)),
+            // Only the folder's own relative paths are kept (CHANGES-04F).
+            ((&["Fix"], &outside, (1, 0)), ("Fix", &["src/ok.rs"], 1)),
+            // The app's checkpoint of the node's work never gives the summary.
+            ((&[checkpoint, "Fix"], &[], (0, 0)), ("Fix", &[], 0)),
+            ((&[checkpoint], &[], (0, 0)), ("", &[], 0)),
             (
                 (&["Rename every file"], &many, (u32::MAX, 1)),
                 ("Rename every file", &many[..CHANGE_SET_MAX_FILES], u32::MAX),
             ),
         ];
         for ((subjects, paths, lines), (summary, files, total)) in cases {
-            let value = changes_value(&change_set(subjects, paths, lines)?);
+            let value = changes_value(&change_set(subjects, paths, lines)?, None);
             let files = files.iter().map(|&p| p.to_owned()).collect();
             let summary = summary.to_owned();
             let (lines, commit) = (total, HEAD.to_owned());
@@ -1095,6 +1125,7 @@ mod tests {
                 files,
                 lines,
                 commit,
+                text: None,
             };
             assert_eq!(value, expected);
         }
@@ -1153,9 +1184,10 @@ mod tests {
             &["src/parse.rs", "README.md"],
             (9, 3),
         )?;
+        let text = Some("Parser added".to_owned());
         second
             .previous
-            .insert(NodeId::from("builder"), changes_value(&parser));
+            .insert(NodeId::from("builder"), changes_value(&parser, text));
         assert_eq!(serde_json::to_value(&second)?, cases["snapshot"]);
         for case in group(&cases, "resolve")? {
             let text = case["text"].as_str().ok_or("text")?;

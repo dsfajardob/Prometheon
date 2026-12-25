@@ -60,12 +60,15 @@ pub enum ContextNodeValue {
     /// Code: what the node's newest change set put on the session branch. `summary` is the
     /// subject of its newest commit, `files` the paths it lists (at most
     /// `CHANGE_SET_MAX_FILES`), `lines` the lines added plus removed, `commit` the commit it
-    /// ended at. A node that changed nothing has no value.
+    /// ended at. A node that changed nothing has no value. `text` is what the node said, so
+    /// `<node>.text` still reads it; `None` when it said nothing.
     Changes {
         summary: String,
         files: Vec<String>,
         lines: u32,
         commit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
 }
 
