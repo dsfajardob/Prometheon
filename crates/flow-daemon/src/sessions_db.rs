@@ -518,6 +518,14 @@ fn apply_session_folder_bindings(
     }
 }
 
+/// The keyset of a page of sessions: those after the `(updated_at_utc_ms, id)` bound to `?1`
+/// and `?2` in [`WorkspaceDb::list_sessions`] order (no bound: from the newest).
+const PAGE_AFTER: &str =
+    "WHERE (?1 IS NULL OR updated_at_utc_ms < ?1 OR (updated_at_utc_ms = ?1 AND id > ?2))";
+
+/// The binds of a page of sessions: the keyset of the last one shown, and the limit.
+type SessionPage = (Option<i64>, Option<String>, i64);
+
 /// The sessions that have not ended: a failed one keeps its failed turn and is kept.
 const NOT_ENDED: &str =
     "WHERE status NOT IN ('Completed', 'Stopped', 'StoppedAtLimit', 'Cancelled')";
@@ -682,7 +690,44 @@ impl WorkspaceDb {
         &self,
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Vec<Session>, DaemonError> {
-        self.read_sessions(project_override, "").await
+        self.read_sessions(project_override, "", None).await
+    }
+
+    /// At most `limit` sessions in the order of [`Self::list_sessions`], those after `after`
+    /// (the `updated_at_utc_ms` and id of the last session a page showed).
+    pub async fn list_sessions_page(
+        &self,
+        project_override: Option<(&ProjectId, &str)>,
+        after: Option<(i64, String)>,
+        limit: u32,
+    ) -> Result<Vec<Session>, DaemonError> {
+        let page = (
+            after.as_ref().map(|a| a.0),
+            after.map(|a| a.1),
+            i64::from(limit),
+        );
+        self.read_sessions(project_override, PAGE_AFTER, Some(page))
+            .await
+    }
+
+    /// At most `limit` runs of this store, the newest first, those after `after` (the start
+    /// time and id of the last run a page showed).
+    pub async fn list_runs_page(
+        &self,
+        after: Option<(i64, String)>,
+        limit: u32,
+    ) -> Result<Vec<flow_contracts::RunSummary>, DaemonError> {
+        let rows = sqlx::query(
+            "SELECT id, flow_id, status, started_at_ms, finished_at_ms, input_tokens, output_tokens
+             FROM runs WHERE (?1 IS NULL OR started_at_ms < ?1 OR (started_at_ms = ?1 AND id > ?2))
+             ORDER BY started_at_ms DESC, id ASC LIMIT ?3",
+        )
+        .bind(after.as_ref().map(|a| a.0))
+        .bind(after.map(|a| a.1))
+        .bind(i64::from(limit))
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter().map(crate::db::row_to_run_summary).collect()
     }
 
     /// The sessions that have not ended, ordered as [`Self::list_sessions`]: a failed one is
@@ -691,33 +736,41 @@ impl WorkspaceDb {
         &self,
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Vec<Session>, DaemonError> {
-        self.read_sessions(project_override, NOT_ENDED).await
+        self.read_sessions(project_override, NOT_ENDED, None).await
     }
 
-    /// The sessions `filter` (a constant `WHERE` clause, or empty) keeps, with their folders.
+    /// The sessions `filter` (a constant `WHERE` clause, or empty) keeps, with their folders;
+    /// with `page`, the binds of [`PAGE_AFTER`] and at most its limit of them.
     async fn read_sessions(
         &self,
         project_override: Option<(&ProjectId, &str)>,
         filter: &'static str,
+        page: Option<SessionPage>,
     ) -> Result<Vec<Session>, DaemonError> {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        let tail = if page.is_some() { "LIMIT ?3" } else { "" };
+        let ids = format!(
+            "SELECT id FROM sessions {filter} ORDER BY updated_at_utc_ms DESC, id ASC {tail}"
+        );
+        let sql = format!(
             "SELECT session_json, spec_id, spec_version, launch_snapshot_json,
              first_version_at_utc_ms
              FROM sessions {filter}
-             ORDER BY updated_at_utc_ms DESC, id ASC"
-        )))
-        .fetch_all(self.pool())
-        .await?;
-
+             ORDER BY updated_at_utc_ms DESC, id ASC {tail}"
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        let folder_sql = format!(
+            "SELECT session_id, folder_id, target_branch, session_branch
+             FROM session_folders WHERE session_id IN ({ids})
+             ORDER BY session_id ASC, rowid ASC"
+        );
+        let mut folders = sqlx::query_as(sqlx::AssertSqlSafe(folder_sql));
+        if let Some((ms, id, limit)) = page {
+            query = query.bind(ms).bind(id.clone()).bind(limit);
+            folders = folders.bind(ms).bind(id).bind(limit);
+        }
+        let rows = query.fetch_all(self.pool()).await?;
         let folder_rows: Vec<(String, String, Option<String>, Option<String>)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT session_id, folder_id, target_branch, session_branch
-                 FROM session_folders
-                 WHERE session_id IN (SELECT id FROM sessions {filter})
-                 ORDER BY session_id ASC, rowid ASC"
-            )))
-            .fetch_all(self.pool())
-            .await?;
+            folders.fetch_all(self.pool()).await?;
 
         let mut bindings_by_session: HashMap<String, Vec<SessionFolderBinding>> = HashMap::new();
         for (sid, folder_id, target_branch, session_branch) in folder_rows {
