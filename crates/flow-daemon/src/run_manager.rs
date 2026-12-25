@@ -3325,7 +3325,7 @@ fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId
 /// What the project's settings file changes in its agents (`agent_overrides`): its change for
 /// every agent and its change for each. A file that cannot be read changes nothing, as for the
 /// nodes it switches off.
-async fn read_project_agent_changes(
+pub(crate) async fn read_project_agent_changes(
     settings_file: &Path,
 ) -> (Option<AgentOverride>, Vec<(AgentId, AgentOverride)>) {
     match crate::overrides_db::read_settings_file_overrides(settings_file).await {

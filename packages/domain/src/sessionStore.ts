@@ -2041,7 +2041,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         onEvent: (frame): void => {
           if (frame.stream !== 'session') return;
           set((state) => { const patched = applyGlobalSessionEvent(state.sessions, frame); return patched === null ? {} : { sessions: patched }; });
-          if (frame.eventType !== 'node_queue_updated') queueGlobalRefresh();
+          // An agent's start or end (for the watch wall) changes no session of the list.
+          if (frame.eventType !== 'node_queue_updated' && frame.eventType !== 'invocation_started' && frame.eventType !== 'invocation_finished') queueGlobalRefresh();
         },
         onLagged: (): void => {
           queueGlobalRefresh();

@@ -167,17 +167,7 @@ pub fn compile_turn_slice(
             ..edge.clone()
         });
     }
-    for ov in overrides {
-        let Some(node) = nodes.iter_mut().find(|n| n.id == ov.node_id) else {
-            continue;
-        };
-        let NodeKind::Agent { overrides, .. } = &mut node.kind else {
-            return Err(SliceError::OverrideOnNonAgent {
-                node_id: ov.node_id.clone(),
-            });
-        };
-        *overrides = Some(layer_override(overrides.as_ref(), &ov.changes));
-    }
+    apply_session_overrides(&mut nodes, overrides)?;
     let mut slice = FlowGraph {
         nodes,
         edges,
@@ -365,6 +355,26 @@ fn entry_node(id: NodeId, source: &FlowNode, value: &FlowValue, taken: FlowValue
         outputs,
         ui_meta: None,
     }
+}
+
+/// Lays the session's changes over each agent node's own `overrides`, in order: what a turn of
+/// the session runs each agent with. Also what a session's settings snapshot records.
+pub fn apply_session_overrides(
+    nodes: &mut [FlowNode],
+    overrides: &[SessionNodeOverride],
+) -> Result<(), SliceError> {
+    for ov in overrides {
+        let Some(node) = nodes.iter_mut().find(|n| n.id == ov.node_id) else {
+            continue;
+        };
+        let NodeKind::Agent { overrides, .. } = &mut node.kind else {
+            return Err(SliceError::OverrideOnNonAgent {
+                node_id: ov.node_id.clone(),
+            });
+        };
+        *overrides = Some(layer_override(overrides.as_ref(), &ov.changes));
+    }
+    Ok(())
 }
 
 /// `top` over `base`, field by field: a field `top` sets replaces the one below it.

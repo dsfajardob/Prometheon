@@ -73,8 +73,7 @@ use flow_engine::{
         lifecycle::{GuardUsage, Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
         rounds::{
-            AfterStep, RoundPlan, StepFacts, after_step, limit_reason, resolved_repeat,
-            round_ending, round_plan,
+            AfterStep, RoundPlan, StepFacts, after_step, limit_reason, round_ending, round_plan,
         },
         routing::{
             card_run_graph, checks_owners, compute_round_team, merge_round_team,
@@ -1976,14 +1975,15 @@ impl Driver {
                 }
             }
         }
-        let flow_rounds = snap.flow.settings.as_ref().and_then(|s| s.max_rounds);
-        let max_rounds = snap.max_rounds.or(flow_rounds).unwrap_or(NonZeroU32::MIN);
         // The start's repeat replaces the flow's whole; a flow that repeats counts its rounds
         // from it only.
-        let repeat = resolved_repeat(snap.flow.repeat.as_ref(), snap.repeat.as_ref());
+        let (repeat, max_rounds) = flow_engine::session_engine::rounds::planned_rounds(
+            &snap.flow,
+            snap.max_rounds,
+            snap.repeat.as_ref(),
+        );
         let rules = (repeat.and_then(|r| r.rules.clone())).unwrap_or_default();
         let repeat = repeat.map(round_plan);
-        let max_rounds = repeat.map_or(max_rounds, |plan| plan.max_rounds);
         let mut state = SessionState::new(planned, max_rounds);
         state.repeat = repeat;
         state.set_integration_from_graph(&graph);

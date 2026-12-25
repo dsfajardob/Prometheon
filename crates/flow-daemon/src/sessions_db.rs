@@ -2311,6 +2311,7 @@ mod tests {
             created_at_utc_ms: 1_000,
             updated_at_utc_ms: 2_000,
             launch_snapshot: None,
+            settings_snapshot: None,
             pause_reason: None,
             paused_at_utc_ms: None,
             finishing_runs_count: None,

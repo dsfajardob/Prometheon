@@ -11,6 +11,8 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { QuestionApiClient } from '@prometheon/domain';
+import { PROCESS_KIND_WORDS, SUB_RUN_STATE_WORDS } from '@prometheon/domain';
+import type { SummaryRunInside } from '@prometheon/contracts';
 import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, Archive, Copy, Download, FileText, Share2, X } from 'lucide-react';
 import {
@@ -271,6 +273,18 @@ function FactList(props: { readonly title: string; readonly testId: string; read
       </ul>
     </section>
   );
+}
+
+/** "Agent > reader > checker: Done" and "Agent > server (vite): Left running", as the report says them. */
+function insideLines(runs: readonly SummaryRunInside[]): { readonly key: string; readonly text: string }[] {
+  return runs.flatMap((run) => [
+    ...run.sub_agents.map((s, i) => ({ key: `${run.invocation_id}-s${String(i)}`, text: `${run.agent_name} > ${s.path.join(' > ')}: ${SUB_RUN_STATE_WORDS[s.state]}` })),
+    ...run.left_running.map((p, i) => {
+      const kind = PROCESS_KIND_WORDS[p.kind];
+      const named = p.program.length === 0 || p.program === kind ? kind : `${kind} (${p.program})`;
+      return { key: `${run.invocation_id}-p${String(i)}`, text: `${run.agent_name} > ${named}: Left running` };
+    }),
+  ]);
 }
 
 /** The facts the daemon computed from the stored records, in its fixed order. */
@@ -667,6 +681,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
 
       <ChildFlowsPanel session={session} />
       {server !== null ? <ServerFacts report={server.report} contentUrl={contentUrl} /> : null}
+      <FactList title="Sub-agents and processes" testId="summary-inside" lines={insideLines(server?.inside ?? [])} />
 
       {decidedQuestions.length > 0 ? (
         <section data-testid="summary-decided-for-you" className="space-y-1">

@@ -22,3 +22,10 @@ Separately, Line A checks in the epic 006 close whether the run path ignoring pr
 11. `sessions_routes.rs:2025-2027`: a missing session answers 409, not 404, when another known workspace is unavailable or outdated.
 
 Passed: the GET is read-only (`for_write=false`; sessions from two workspaces compare; an Outdated store answers 409 and is not upgraded); the snapshot holds no secret, env value or path (prompts cloned from the agent and override layers only, masked on store); one write site, never rewritten on resume/retry, nothing assumes no parent; a missing snapshot gives `settings_unknown`; no unwrap/expect/wildcard/`match Some`; the field is optional with serde default/skip; boundaries and tokens clean, `ariaLabel` used; fake harness only; no re-fetch per update; self-compare prevented in the page.
+
+## Fix round (Line B, fix/lane-b-compare 557e4706) — Fable check: MERGE
+Blockers 1-3 and follow-up 4 fixed: the snapshot calls `session_run_graph`, the extracted `slice_compiler::apply_session_overrides` (verbatim, same call point), `apply_slot_assignments` (same function, order and table as run_manager) and `resolve_agent` with one FlowNode layer; delivery/commit_author use the same `unwrap_or_default()` as the persisted fields; max_rounds/repeat call `resolved_repeat` + `round_plan`. New follow-ups (Line B):
+- `SC:312-321` retypes the fallback order around `resolved_repeat`/`round_plan` from `session_driver.rs:1946-1952` — move it into one shared helper; bind the delivery/commit expression once (`sessions_routes.rs:1823-1824` vs `:1882-1883`).
+- `SC:284`, `SC:290` swallow errors: a session change on a non-agent node passes launch and leaves a snapshot with no agents while `settings_unknown` is false — set `settings_unknown` (or record the error) instead.
+- `SC:363` takes the first agent with an id (global) where the run's map takes the last (project, `run_manager.rs:1746`) — use the same map.
+- Tests not yet pinned: a per-agent project override, `override_patch`, the `repeat` value, commit author, and the default when delivery is omitted; a node turned back on and a slot swap.

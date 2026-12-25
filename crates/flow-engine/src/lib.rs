@@ -71,6 +71,7 @@ pub mod run_processes;
 pub mod sanitize;
 pub mod secret_mask;
 pub mod secret_mask_json;
+pub mod session_compare;
 pub mod session_engine;
 pub mod session_summary;
 pub mod spec_rules;

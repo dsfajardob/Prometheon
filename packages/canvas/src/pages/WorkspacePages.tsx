@@ -56,6 +56,7 @@ import type {
   AttentionRow,
   CatalogApiClient,
   EstimateApiClient,
+  EventStreamClient,
   FlowApiClient,
   GitDeliveryApiClient,
   HarnessConfigApiClient,
@@ -69,8 +70,10 @@ import type {
   WorkerApiClient,
 } from '@prometheon/domain';
 import {
+  ActionMenu,
   Badge,
   Button,
+  DropdownMenuItem,
   NodeStatusBadge,
   PageContainer,
   PageHeader,
@@ -90,6 +93,8 @@ import { HomeOverviewPage } from '../home';
 import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
+import { SessionComparePage } from './SessionComparePage';
+import { WatchWallPage } from './WatchWallPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 import { describeSessionRounds } from '../workspace/ProjectSessionsTab';
 import { LocalChatModelsProvider } from '@prometheon/nodes';
@@ -135,6 +140,9 @@ export interface WorkspacePagesProps {
     | ((session: Session) => ReactElement)
     | undefined;
   readonly onOpenNewSessionModal?: (() => void) | undefined;
+  /** The Watch wall's second-screen mode, held by the workbench, which hides its sidebar. */
+  readonly watchSecondScreen?: boolean | undefined;
+  readonly onWatchSecondScreenChange?: ((on: boolean) => void) | undefined;
 }
 
 function HomePage(props: {
@@ -446,6 +454,7 @@ function HomePage(props: {
       className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
     >
       <HomeOverviewPage
+        onOpenCompare={(): void => { useNavigationStore.getState().setActivePage('compare'); }}
         dashboardClient={spec002Client}
         activityClient={spec003Client}
         sessions={sessions}
@@ -578,6 +587,45 @@ function DashboardActiveRunCard(props: {
   );
 }
 
+/** The Watch wall over the daemon's cross-session feed; the reader and stream are kept stable. */
+function WatchWallRoute(props: {
+  readonly stream: EventStreamClient;
+  readonly getWatchActive: NonNullable<Spec003ApiClient['getWatchActive']>;
+  readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly secondScreen: boolean;
+  readonly onSecondScreenChange?: ((on: boolean) => void) | undefined;
+}): ReactElement {
+  const { getWatchActive, onSecondScreenChange } = props;
+  const reader = useMemo(() => ({ getWatchActive }), [getWatchActive]);
+  const apiBaseUrl = useMemo(() => resolveApiBaseUrl(), []);
+  return (
+    <WatchWallPage
+      reader={reader}
+      stream={props.stream}
+      apiBaseUrl={apiBaseUrl}
+      loadInvocationDetail={props.spec003Client?.getInvocationDetail}
+      secondScreen={props.secondScreen}
+      onSecondScreenChange={(on): void => { onSecondScreenChange?.(on); }}
+    />
+  );
+}
+
+/** The compare page over the sessions loaded in the app. */
+function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | undefined }): ReactElement {
+  const sessions = useSessionStore((state) => state.sessions);
+  const client = props.spec003Client;
+  if (client === undefined) {
+    return <p data-testid="page-compare" className="p-6 text-xs text-muted-foreground">Comparing needs the daemon.</p>;
+  }
+  return (
+    <SessionComparePage
+      client={client}
+      sessions={sessions}
+      onOpenSession={(id) => { useNavigationStore.getState().openSession(id); }}
+    />
+  );
+}
+
 function DashboardPage(props: {
   readonly onOpenFlows: () => void;
 }): ReactElement {
@@ -602,6 +650,13 @@ function DashboardPage(props: {
           title="Dashboard"
           meta={
             <span className="text-xs text-muted-foreground">Last 30 days</span>
+          }
+          actions={
+            <ActionMenu ariaLabel="More for the dashboard" testId="dashboard-menu">
+              <DropdownMenuItem testId="dashboard-open-compare" onSelect={(): void => { useNavigationStore.getState().setActivePage('compare'); }}>
+                Compare sessions
+              </DropdownMenuItem>
+            </ActionMenu>
           }
         />
 
@@ -1153,8 +1208,21 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
       );
     case 'dashboard':
       return <DashboardPage onOpenFlows={onOpenFlows} />;
-    case 'watch':
-      return <WatchPage onOpenFlows={onOpenFlows} />;
+    case 'watch': {
+      const stream = apiClient?.eventStreamClient?.();
+      const getWatchActive = spec003Client?.getWatchActive;
+      // Without a daemon that serves the wall (tests, an older daemon) the run view stays.
+      if (stream === undefined || getWatchActive === undefined) return <WatchPage onOpenFlows={onOpenFlows} />;
+      return (
+        <WatchWallRoute
+          stream={stream}
+          getWatchActive={getWatchActive}
+          spec003Client={spec003Client}
+          secondScreen={props.watchSecondScreen === true}
+          onSecondScreenChange={props.onWatchSecondScreenChange}
+        />
+      );
+    }
     case 'agents':
       return (
         <AgentsPage
@@ -1207,6 +1275,8 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           registry={registry}
         />
       );
+    case 'compare':
+      return <ComparePageRoute spec003Client={spec003Client} />;
     default:
       return activePage satisfies never;
   }

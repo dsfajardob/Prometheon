@@ -262,6 +262,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const [edgeInteraction, setEdgeInteraction] =
     useState<EdgeInteraction>('OutputHandoff');
   const [hideTalkLines, setHideTalkLines] = useState<boolean>(false);
+  // The Watch wall's second-screen mode: no sidebar while it is on the Watch page.
+  const [watchSecondScreen, setWatchSecondScreen] = useState<boolean>(false);
+  const chromeless = watchSecondScreen && activePage === 'watch';
   const [activeTurnFilter, setActiveTurnFilter] = useState<string | null>(null);
   const [createdFlows, setCreatedFlows] = useState<readonly FlowGraph[]>([]);
   const [deletedFlowIds, setDeletedFlowIds] = useState<ReadonlySet<FlowId>>(
@@ -1230,6 +1233,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           data-testid="flow-workbench"
           className="flex h-screen w-screen overflow-hidden bg-background text-foreground"
         >
+{chromeless ? null : (
           <AppSidebar
             savedFlows={savedFlows}
             activeFlowId={flowId}
@@ -1242,6 +1246,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             onBrowseDirectory={handleBrowseDirectory}
             onCreateDirectory={handleCreateDirectory}
           />
+          )}
 
           <div className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
             <RecoveryBannerStrip client={resolvedSpec003Client} />
@@ -1343,6 +1348,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 onCreateDirectory={handleCreateDirectory}
                 renderSessionWorkspace={effectiveRenderSessionWorkspace}
                 onOpenNewSessionModal={effectiveOpenNewSessionModal}
+                watchSecondScreen={chromeless}
+                onWatchSecondScreenChange={setWatchSecondScreen}
               />
             )}
           </div>

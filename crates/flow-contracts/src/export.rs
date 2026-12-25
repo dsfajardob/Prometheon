@@ -302,7 +302,17 @@ pub fn collect_types() -> Types {
         .register::<crate::SummaryDelivery>()
         .register::<crate::SummaryImage>()
         .register::<crate::SessionSummaryReport>()
+        .register::<crate::SummarySubAgentLine>()
+        .register::<crate::SummaryLeftRunningProcess>()
+        .register::<crate::SummaryRunInside>()
         .register::<crate::SessionSummaryResponse>()
+        .register::<crate::AgentSettingsSnapshot>()
+        .register::<crate::SessionSettingsSnapshot>()
+        .register::<crate::SettingDifference>()
+        .register::<crate::CompareSessionSide>()
+        .register::<crate::CompareTurnSide>()
+        .register::<crate::ComparedTurn>()
+        .register::<crate::SessionCompareResponse>()
         .register::<crate::ActivityMetric>()
         .register::<crate::ActivityLevels>()
         .register::<crate::ActivityDay>()
@@ -940,6 +950,8 @@ pub fn collect_types() -> Types {
         .register::<crate::inside::ProcessCommandLineResponse>()
         // LIVE-07: the invocations that run now
         .register::<crate::live::LiveRunningInvocation>()
+        .register::<crate::live::WatchActiveInvocation>()
+        .register::<crate::live::WatchActiveResponse>()
         // KEYS-01: the key of a piece of work in a session run.
         .register::<crate::RunKey>()
         // CONTEXT-01: the names of a flow's values and what one round holds under them.
