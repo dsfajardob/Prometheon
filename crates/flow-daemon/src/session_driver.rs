@@ -11546,10 +11546,10 @@ async fn unit_git(
         let Some(FlowValue::Workspace(snap)) = node.outputs.get(&workspace) else {
             continue;
         };
-        // In another folder, the node's head there.
+        // In another folder, the node's head there; one it left as it was is no checkpoint.
         let heads = snap.folder_heads.as_ref();
         let head = if unit.extra {
-            heads.and_then(|h| h.get(&unit.folder_id))
+            (heads.and_then(|h| h.get(&unit.folder_id))).filter(|h| **h != unit.base)
         } else {
             Some(&snap.commit_sha)
         };
