@@ -1116,7 +1116,20 @@ async fn cancel_run(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<CancelRunResponse>, DaemonError> {
     let run_id = RunId::new(id);
+    // A flow step of the run stops the session inside it waits for, with what runs inside that.
+    let subflows = state
+        .run_manager
+        .subflows
+        .get()
+        .and_then(std::sync::Weak::upgrade);
+    let inside = subflows.map(|s| s.waited_by(&run_id)).unwrap_or_default();
     let response = state.run_manager.cancel_run(&run_id).await?;
+    for (store, child) in &inside {
+        Box::pin(crate::sessions_routes::stop_with_parent(
+            &state, store, child,
+        ))
+        .await;
+    }
     Ok(Json(response))
 }
 

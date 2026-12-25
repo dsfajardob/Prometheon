@@ -311,7 +311,10 @@ pub use triggers::{
     evaluate_trigger_fire, file_idempotency_key, local_time_to_utc, render_trigger_input,
     render_trigger_launch, schedule_idempotency_key, validate_trigger_config,
 };
-pub use validator::{validate_authored_flow, validate_conditions, validate_flow};
+pub use validator::{
+    hands_on_within_round, plain_run_waits_forever, validate_authored_flow, validate_conditions,
+    validate_flow,
+};
 
 pub mod lab_review;
 pub use lab_review::{

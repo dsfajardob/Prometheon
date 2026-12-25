@@ -81,7 +81,8 @@ impl WorkspaceDb {
             .with_node(record.parent_node_id.clone());
         let log = self.event_store();
         let _writer = log.lock_writes().await;
-        let mut tx = self.pool().begin().await?;
+        // The store's write lock from the start, as every write of the session tree takes it.
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let inserted = sqlx::query(
             "INSERT INTO handovers (child_session_id, parent_session_id, top_session_id,
                  parent_node_id, parent_round, parent_iteration, attempt, flow_id, status, reason,

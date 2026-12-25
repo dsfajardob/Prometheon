@@ -627,9 +627,7 @@ async fn start_daemon_inner(
     })));
 
     // A session's flow steps start their child sessions through the daemon.
-    let subflows = Arc::new(subflow_driver::SubFlowDriver {
-        state: state.clone(),
-    });
+    let subflows = Arc::new(subflow_driver::SubFlowDriver::new(state.clone()));
     let _ = (state.run_manager.subflows).set(Arc::downgrade(&subflows));
 
     // Only the restart policy starts the stopped sessions again before the person does; their
