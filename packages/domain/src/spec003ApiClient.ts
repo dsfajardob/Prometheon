@@ -144,6 +144,7 @@ import type { AttentionLists, AttentionRow } from './attentionApiClient';
 import { parseSessionEstimate } from './estimateApiClient';
 import { parseEnvAuditSummary } from './environmentApiClient';
 import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
+import { parseReviewCommentMediaFields } from './mediaReviewApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseFlowRepeat, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
@@ -549,7 +550,7 @@ const REVIEW_COMMENT_SIDES: readonly ReviewCommentSide[] = ['Old', 'New'];
 const REVIEW_COMMENT_STATES: readonly ReviewCommentState[] = ['Draft', 'Open', 'Resolved'];
 const REVIEW_COMMENT_ANCHOR_STATUSES: readonly ReviewCommentAnchorStatus[] = ['Anchored', 'LineChanged'];
 
-function parseReviewComment(value: unknown, field: string): ReviewComment {
+export function parseReviewComment(value: unknown, field: string): ReviewComment {
   const rec = expectRecord(value, field);
   const side = REVIEW_COMMENT_SIDES.find((s) => s === rec['side']);
   if (side === undefined) throw new Error(`${field}.side must be Old or New`);
@@ -574,6 +575,7 @@ function parseReviewComment(value: unknown, field: string): ReviewComment {
     anchor_status,
     created_at_ms: expectNumber(rec['created_at_ms'], `${field}.created_at_ms`),
     updated_at_ms: expectNumber(rec['updated_at_ms'], `${field}.updated_at_ms`),
+    ...parseReviewCommentMediaFields(rec, field),
   };
 }
 
