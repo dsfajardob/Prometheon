@@ -32,6 +32,7 @@ export const STARTER_INSPECTOR_PLUGINS: readonly InspectorPlugin[] = [
 
 export {
   STARTER_OUTPUT_RENDERER_PLUGINS,
+  assetOutputRendererPlugin,
   dataOutputRendererPlugin,
   defaultOutputRendererPlugin,
   textOutputRendererPlugin,
@@ -82,6 +83,20 @@ export { UnifiedDiffViewer } from './outputs/UnifiedDiffViewer';
 export type { UnifiedDiffViewerProps } from './outputs/UnifiedDiffViewer';
 export { ArtifactPreviewDrawer } from './outputs/ArtifactPreviewDrawer';
 export type { ArtifactPreviewDrawerProps } from './outputs/ArtifactPreviewDrawer';
+export { AssetMediaViewer, MediaRangePlayer } from './outputs/AssetOutputRenderer';
+export type {
+  AssetMediaViewerProps,
+  MediaRangePlayerProps,
+  TimestampPinAnchor,
+} from './outputs/AssetOutputRenderer';
+export { MediaCompareSlider } from './outputs/MediaCompareSlider';
+export type { MediaCompareMode, MediaCompareSliderProps } from './outputs/MediaCompareSlider';
+export { MediaPinOverlay } from './outputs/MediaPinOverlay';
+export type {
+  MediaCandidateOption,
+  MediaPinItem,
+  MediaPinOverlayProps,
+} from './outputs/MediaPinOverlay';
 export { PluginViewBody, PluginViewRenderer } from './pluginViews/PluginViewRenderer';
 export type { PluginViewRendererProps } from './pluginViews/PluginViewRenderer';
 export type { PluginTracePanelProps } from './pluginViews/PluginTracePanel';
