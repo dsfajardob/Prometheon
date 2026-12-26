@@ -12,7 +12,7 @@ fn percent(value: Option<&Value>, scale: f64) -> Option<f64> {
 
 /// A reset time since 1970, as milliseconds: in seconds (a decimal too), or already in
 /// milliseconds from 1e11 up; 0 or less is no time.
-fn reset_ms(value: Option<&Value>) -> Option<i64> {
+pub(super) fn reset_ms(value: Option<&Value>) -> Option<i64> {
     let at = value?.as_f64().filter(|v| v.is_finite() && *v > 0.0)?;
     let ms = if at >= 1e11 { at } else { at * 1000.0 };
     // A real time fits easily: anything past i64 is no time.
