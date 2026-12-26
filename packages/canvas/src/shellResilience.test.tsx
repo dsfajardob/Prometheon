@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonHealth } from '@prometheon/contracts';
 import {
   OFFLINE_REASON,
+  SIDEBAR_PREFS_STORAGE_KEY,
   createEventStreamClient,
   createFlowApiClient,
   useConnectionStore,
@@ -174,8 +175,28 @@ describe('shell resilience at 1440x900', () => {
     renderShell({ status: 'ok' }, null);
     await flush();
     expect(useNavigationStore.getState().sidebarCollapsed).toBe(true);
+    // The fold is view state: the saved choice stays open.
+    expect(window.localStorage.getItem(SIDEBAR_PREFS_STORAGE_KEY) ?? '').not.toContain('"collapsed":true');
+    // Opened by hand in the narrow window, it stays open at the next resize there.
+    act(() => { useNavigationStore.getState().toggleSidebar(); });
+    window.innerWidth = 1150;
+    act(() => { window.dispatchEvent(new Event('resize')); });
+    expect(useNavigationStore.getState().sidebarCollapsed).toBe(false);
     window.innerWidth = 1440;
     act(() => { window.dispatchEvent(new Event('resize')); });
+    expect(useNavigationStore.getState().sidebarCollapsed).toBe(false);
+    cleanup();
+    // The next visit, wide, starts open.
+    window.localStorage.clear();
+    useNavigationStore.getState().resetNavigation();
+    window.innerWidth = 1100;
+    renderShell({ status: 'ok' }, null);
+    await flush();
+    cleanup();
+    window.innerWidth = 1440;
+    useNavigationStore.getState().resetNavigation();
+    renderShell({ status: 'ok' }, null);
+    await flush();
     expect(useNavigationStore.getState().sidebarCollapsed).toBe(false);
   });
 

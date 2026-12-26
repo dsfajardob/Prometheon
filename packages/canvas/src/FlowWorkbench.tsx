@@ -494,12 +494,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   }, [healthClient, resolvedApiBaseUrl, resolvedApiClient, clientVersion]);
   const offline = useConnectionStore((state) => state.reach === 'offline');
   // From 1024 to 1199px the sidebar is its icon rail; it opens again when the window grows back.
+  // Only crossing 1200px folds or unfolds it, as view state: the person's own toggle wins in between.
   useEffect(() => {
-    let folded = false;
+    let wasNarrow: boolean | null = null;
     const fit = (): void => {
-      const nav = useNavigationStore.getState(), narrow = window.innerWidth < 1200;
-      if (narrow && !nav.sidebarCollapsed) { folded = true; nav.setSidebarCollapsed(true); }
-      else if (!narrow && folded) { folded = false; nav.setSidebarCollapsed(false); }
+      const narrow = window.innerWidth < 1200;
+      if (narrow === wasNarrow) return;
+      wasNarrow = narrow;
+      useNavigationStore.getState().fitSidebarToWindow(narrow);
     };
     fit();
     window.addEventListener('resize', fit);

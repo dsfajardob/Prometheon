@@ -43,7 +43,10 @@ export interface NavigationStoreState {
   readonly settingsSectionId: string | null;
   /** The Glossary term to show and focus; kept in the store only, never in the address. */
   readonly glossaryTermId: string | null;
+  /** The sidebar as drawn: the person's choice, or folded to its rail while the window is narrow. */
   readonly sidebarCollapsed: boolean;
+  /** The person's own choice, the one saved; a narrow window never writes it. */
+  readonly sidebarCollapsedPreference: boolean;
   readonly sidebarWidthPx: number;
   readonly pinnedProjectIds: readonly ProjectId[];
   readonly pinnedFlowIds: readonly FlowId[];
@@ -66,7 +69,10 @@ export interface NavigationStoreState {
   readonly openGlossary: (termId: string | null) => void;
   readonly toggleSidebar: () => void;
   readonly setSidebarCollapsed: (collapsed: boolean) => void;
-  readonly setSidebarWidth: (px: number) => void;
+  /** The window crossed the narrow width: fold to the rail (narrow) or back to the saved choice. Saves nothing. */
+  readonly fitSidebarToWindow: (narrow: boolean) => void;
+  /** `persist: false` while dragging: the width is saved once, when the drag ends. */
+  readonly setSidebarWidth: (px: number, persist?: boolean) => void;
   readonly togglePinnedProject: (projectId: ProjectId) => void;
   readonly togglePinnedFlow: (flowId: FlowId) => void;
   readonly toggleExpandedProject: (projectId: ProjectId) => void;
@@ -160,10 +166,11 @@ function writeTurnQuery(turnId: string | null): void {
 
 function sidebarFields(prefs: SidebarPrefs): Pick<
   NavigationStoreState,
-  'sidebarCollapsed' | 'sidebarWidthPx' | 'pinnedProjectIds' | 'pinnedFlowIds' | 'expandedProjectIds' | 'showArchived'
+  'sidebarCollapsed' | 'sidebarCollapsedPreference' | 'sidebarWidthPx' | 'pinnedProjectIds' | 'pinnedFlowIds' | 'expandedProjectIds' | 'showArchived'
 > {
   return {
     sidebarCollapsed: prefs.collapsed,
+    sidebarCollapsedPreference: prefs.collapsed,
     sidebarWidthPx: prefs.sidebarWidthPx,
     pinnedProjectIds: prefs.pinnedProjectIds,
     pinnedFlowIds: prefs.pinnedFlowIds,
@@ -174,7 +181,7 @@ function sidebarFields(prefs: SidebarPrefs): Pick<
 
 function saveSidebar(state: NavigationStoreState): void {
   writeSidebarPrefs(getLocalStorage(), {
-    collapsed: state.sidebarCollapsed,
+    collapsed: state.sidebarCollapsedPreference,
     sidebarWidthPx: state.sidebarWidthPx,
     pinnedProjectIds: state.pinnedProjectIds,
     pinnedFlowIds: state.pinnedFlowIds,
@@ -281,18 +288,21 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     },
 
     toggleSidebar(): void {
-      set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed }));
-      saveSidebar(get());
+      get().setSidebarCollapsed(!get().sidebarCollapsed);
     },
 
     setSidebarCollapsed(collapsed: boolean): void {
-      set({ sidebarCollapsed: collapsed });
+      set({ sidebarCollapsed: collapsed, sidebarCollapsedPreference: collapsed });
       saveSidebar(get());
     },
 
-    setSidebarWidth(px: number): void {
+    fitSidebarToWindow(narrow: boolean): void {
+      set((state) => ({ sidebarCollapsed: narrow || state.sidebarCollapsedPreference }));
+    },
+
+    setSidebarWidth(px: number, persist = true): void {
       set({ sidebarWidthPx: clampSidebarWidth(px) });
-      saveSidebar(get());
+      if (persist) saveSidebar(get());
     },
 
     togglePinnedProject(projectId: ProjectId): void {
