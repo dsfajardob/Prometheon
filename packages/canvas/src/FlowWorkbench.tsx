@@ -896,27 +896,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [disconnectRunStream, loadFlow],
   );
 
-  const handleApplyProjectRepo = useCallback(
-    (project: Project): void => {
-      useFlowGraphStore.getState().applyProjectRepoPath(project.root_path);
-      setFlowsSubView('graph');
-      setActivePage('flows');
-    },
-    [setActivePage],
-  );
-
-  const handleCreateNewFlowForProject = useCallback(
-    (project: Project): void => {
-      disconnectRunStream();
-      useRunTelemetryStore.getState().reset();
-      setApiErrors([]);
-      loadFlow(createBlankTurnAwareFlow(undefined, project.root_path));
-      setFlowsSubView('graph');
-      setActivePage('flows');
-    },
-    [disconnectRunStream, loadFlow, setActivePage],
-  );
-
   const handleOpenFlows = useCallback((): void => {
     setFlowsSubView('directory');
     setActivePage('flows');
@@ -1332,13 +1311,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             savedFlows={savedFlows}
             activeFlowId={flowId}
             onSelectFlow={handleSelectSavedFlow}
-            onCreateNewFlowForProject={handleCreateNewFlowForProject}
-            onApplyProjectRepo={handleApplyProjectRepo}
             onSelectWorkspaceProject={handleSelectWorkspaceProject}
             onOpenAgentLibrary={handleOpenAgentLibrary}
             spec002Client={resolvedSpec002Client}
-            onBrowseDirectory={handleBrowseDirectory}
-            onCreateDirectory={handleCreateDirectory}
           />
           )}
 

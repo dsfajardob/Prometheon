@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   APP_PAGES,
+  anySidebarItemArchived,
+  projectRowSessions,
+  sidebarListItems,
   useNavigationStore,
 } from './navigationStore';
+import type { Session } from '@prometheon/contracts';
 import type { AppPage } from './navigationStore';
 import { computeRunningNowStrips } from './sessionRules';
 import { SIDEBAR_PREFS_STORAGE_KEY, parseSidebarPrefs, sortPinnedFirst } from './sidebarPrefs';
@@ -251,5 +255,40 @@ describe('useNavigationStore', () => {
     const statuses = ['Running', 'Pausing', 'BetweenRounds', 'Paused', 'NeedsYou', 'Completed'] as const;
     const sessions = statuses.map((status) => makeSession({ id: `ses_${status}`, status }));
     expect(computeRunningNowStrips(sessions, 0).map((strip) => strip.session.status)).toEqual(['Running', 'Pausing', 'BetweenRounds']);
+  });
+
+  it('lists sidebar items by search, archive mark and pins, never a deleted one', () => {
+    const items = [
+      { id: 'a', name: 'Alpha', path: '/src/alpha' },
+      { id: 'b', name: 'Beta', path: '/src/beta', archived_at_utc_ms: 5 },
+      { id: 'c', name: 'Gamma', path: '/src/gamma' },
+      { id: 'd', name: 'Delta', path: '/src/delta', deleted_at_utc_ms: 7 },
+    ];
+    const ids = (query: string, showArchived: boolean, pinnedIds: readonly string[]): readonly string[] =>
+      sidebarListItems(items, { query, showArchived, pinnedIds, searchText: (item) => item.path }).map((item) => item.id);
+    expect(ids('', false, [])).toEqual(['a', 'c']);
+    expect(ids('', true, ['c'])).toEqual(['c', 'a', 'b']);
+    expect(ids('  GAM ', true, [])).toEqual(['c']);
+    expect(ids('/src/b', true, [])).toEqual(['b']);
+    expect(ids('delta', true, [])).toEqual([]);
+    expect(anySidebarItemArchived(items)).toBe(true);
+    expect(anySidebarItemArchived([{ id: 'a', name: 'A' }, { id: 'e', name: 'E', archived_at_utc_ms: 1, deleted_at_utc_ms: 2 }])).toBe(false);
+  });
+
+  it('shows a project row\'s top sessions, those still going on first, then the newest', () => {
+    const own = (id: string, status: Session['status'], updated: number, extra: Partial<Session> = {}): Session =>
+      makeSession({ id, status, project_id: 'prj_a', updated_at_utc_ms: updated, ...extra });
+    const sessions = [
+      own('ses_old', 'Completed', 1),
+      own('ses_new', 'Failed', 9),
+      own('ses_run', 'Running', 2),
+      own('ses_needs', 'NeedsYou', 3),
+      own('ses_child', 'Running', 10, { child_of: { parent_session_id: 'ses_run', top_session_id: 'ses_run', parent_node_id: 'n1', parent_run_key: 'k', attempt: 1, depth: 1, session_path: ['ses_run'], start_commits: {} } }),
+      own('ses_gone', 'Running', 10, { deleted_at_utc_ms: 4 }),
+      makeSession({ id: 'ses_other', status: 'Running', project_id: 'prj_b' }),
+    ];
+    const { shown, total } = projectRowSessions(sessions, 'prj_a', 3);
+    expect(shown.map((s) => s.id)).toEqual(['ses_needs', 'ses_run', 'ses_new']);
+    expect(total).toBe(4);
   });
 });

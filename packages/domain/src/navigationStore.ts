@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
-import type { FlowId, HarnessId, ProjectId, SessionViewTab } from '@prometheon/contracts';
-import { clampSidebarWidth, readSidebarPrefs, toggleId, writeSidebarPrefs } from './sidebarPrefs';
+import type { FlowId, HarnessId, ProjectId, Session, SessionStatus, SessionViewTab } from '@prometheon/contracts';
+import { clampSidebarWidth, readSidebarPrefs, sortPinnedFirst, toggleId, writeSidebarPrefs } from './sidebarPrefs';
 import type { SidebarPrefs } from './sidebarPrefs';
 
 export type AppPage =
@@ -86,6 +86,51 @@ export function getLocalStorage(): Storage | null {
   } catch {
     return null;
   }
+}
+
+/** What the sidebar lists of a project or a flow. */
+export interface SidebarListItem {
+  readonly id: string;
+  readonly name: string;
+  readonly archived_at_utc_ms?: number | null;
+  readonly deleted_at_utc_ms?: number | null;
+}
+
+export interface SidebarListOptions<T> {
+  readonly query: string;
+  readonly showArchived: boolean;
+  readonly pinnedIds: readonly string[];
+  /** More text the search looks in besides the name. */
+  readonly searchText?: (item: T) => string;
+}
+
+/** One sidebar list: never a deleted item, an archived one only when asked, those the search matches, pinned first. */
+export function sidebarListItems<T extends SidebarListItem>(items: readonly T[], options: SidebarListOptions<T>): readonly T[] {
+  const query = options.query.trim().toLowerCase();
+  const shown = items.filter((item) =>
+    item.deleted_at_utc_ms == null &&
+    (options.showArchived || item.archived_at_utc_ms == null) &&
+    (query.length === 0 || `${item.name} ${options.searchText?.(item) ?? ''}`.toLowerCase().includes(query)));
+  return sortPinnedFirst(shown, options.pinnedIds, (item) => item.id);
+}
+
+/** Some listed item is archived: only then does the sidebar offer Show archived. */
+export function anySidebarItemArchived(items: readonly SidebarListItem[]): boolean {
+  return items.some((item) => item.deleted_at_utc_ms == null && item.archived_at_utc_ms != null);
+}
+
+const GOING_ON: readonly SessionStatus[] = ['Running', 'Pausing', 'BetweenRounds', 'NeedsYou', 'BlockedNeedsYou'];
+
+/** The top sessions an expanded project row shows: those still going on first, then the newest. */
+export function projectRowSessions(
+  sessions: readonly Session[],
+  projectId: ProjectId,
+  limit: number,
+): { readonly shown: readonly Session[]; readonly total: number } {
+  const own = sessions
+    .filter((s) => s.project_id === projectId && s.child_of == null && s.deleted_at_utc_ms == null && s.archived_at_utc_ms == null)
+    .sort((a, b) => Number(GOING_ON.includes(b.status)) - Number(GOING_ON.includes(a.status)) || b.updated_at_utc_ms - a.updated_at_utc_ms);
+  return { shown: own.slice(0, limit), total: own.length };
 }
 
 const TURN_QUERY = 'turn';
