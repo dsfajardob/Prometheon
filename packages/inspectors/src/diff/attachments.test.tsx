@@ -9,7 +9,7 @@ const HASH = 'b'.repeat(64);
 const shot = (): File => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', { type: 'image/png' });
 const paste = (target: Element): void => {
   const file = shot();
-  fireEvent.paste(target, { clipboardData: { files: [file], items: [{ kind: 'file', getAsFile: () => file }] } });
+  fireEvent.paste(target, { clipboardData: { files: [file], items: [{ kind: 'file', getAsFile: () => file }], getData: () => '' } });
 };
 
 afterEach(() => { cleanup(); });

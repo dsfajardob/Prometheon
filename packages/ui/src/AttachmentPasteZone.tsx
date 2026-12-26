@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, Context, ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
 
@@ -61,20 +61,26 @@ export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactEleme
   const { upload, attachments, onAttachmentsChange, disabled = false, testId = 'attachment-paste-zone', className, children } = props;
   const [uploading, setUploading] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
+  // The list as it is now: an upload that ends late adds to it, never to the list of its paste.
+  const latest = useRef(attachments);
+  useEffect(() => { latest.current = attachments; }, [attachments]);
 
   const onPaste = (event: ClipboardEvent<HTMLDivElement>): void => {
     if (event.defaultPrevented || disabled) return;
     const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'));
-    if (images.length === 0) return;
+    // Cells from a spreadsheet or text from a document come with a rendered picture: the text is pasted.
+    if (images.length === 0 || event.clipboardData.getData('text/plain').trim().length > 0) return;
     event.preventDefault();
     if (upload === null) { setNotice(STRINGS.noProject); return; }
     const accepted = images.filter((file) => PICTURE_TYPES.includes(file.type));
     setNotice(accepted.length < images.length ? STRINGS.unsupported : null);
-    let added: readonly PastedAttachment[] = attachments;
     for (const file of accepted) {
       setUploading((count) => count + 1);
       void upload(file)
-        .then((stored) => { added = [...added, stored]; onAttachmentsChange(added); })
+        .then((stored) => {
+          latest.current = [...latest.current.filter((kept) => kept.hash !== stored.hash), stored];
+          onAttachmentsChange(latest.current);
+        })
         .catch((err: unknown) => { setNotice(err instanceof Error && err.message.trim().length > 0 ? err.message : STRINGS.failed); })
         .finally(() => { setUploading((count) => count - 1); });
     }
