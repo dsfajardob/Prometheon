@@ -218,12 +218,7 @@ async fn get_art_direction(
     match state.workspaces.lookup(&root).await? {
         WorkspaceLookup::Open(store) => {
             let response = match store.db().get_art_direction().await? {
-                Some((art_direction, revision, updated_at_utc_ms)) => ArtDirectionResponse {
-                    art_direction,
-                    revision,
-                    updated_at_utc_ms: Some(updated_at_utc_ms),
-                    assets_made_before: None,
-                },
+                Some(loaded) => build_response(&store, loaded).await?,
                 None => empty_response(),
             };
             Ok(Json(response))
@@ -394,15 +389,26 @@ fn resolve_label(raw: Option<&str>, fallback: Option<&str>, probed: ProbedFile) 
     format!("reference.{ext}")
 }
 
-fn to_response(
+async fn build_response(
+    store: &WorkspaceStore,
     (art_direction, revision, updated_at_utc_ms): (ArtDirection, u32, i64),
-) -> ArtDirectionResponse {
-    ArtDirectionResponse {
+) -> ApiResult<ArtDirectionResponse> {
+    let assets_made_before = if revision == 0 {
+        None
+    } else {
+        Some(
+            store
+                .db()
+                .count_assets_made_before(updated_at_utc_ms)
+                .await?,
+        )
+    };
+    Ok(ArtDirectionResponse {
         art_direction,
         revision,
         updated_at_utc_ms: Some(updated_at_utc_ms),
-        assets_made_before: None,
-    }
+        assets_made_before,
+    })
 }
 
 async fn load_after_save(
@@ -415,7 +421,7 @@ async fn load_after_save(
         .get_art_direction()
         .await?
         .unwrap_or((fallback, rev, now_utc_ms()));
-    Ok(to_response(loaded))
+    build_response(store, loaded).await
 }
 
 async fn inspect_existing_blob(
@@ -465,7 +471,10 @@ where
             .map(|(a, _, _)| a.clone())
             .unwrap_or_default();
         let Some(status) = edit(&mut art)? else {
-            let resp = existing.map_or_else(empty_response, to_response);
+            let resp = match existing {
+                Some(loaded) => build_response(store, loaded).await?,
+                None => empty_response(),
+            };
             return Ok((StatusCode::OK, Json(resp)));
         };
         match store.db().save_art_direction(&art, Some(current_rev)).await {
@@ -519,11 +528,11 @@ async fn upload_reference(
     let hash = Blake3Hash::new(blake3::hash(&bytes).to_hex().to_string());
 
     let store = open_project_store_for_write(&state, &root).await?;
-    if let Some((art, rev, ts)) = store.db().get_art_direction().await? {
-        if art.references.iter().any(|r| r.file.hash == hash) {
-            return Ok((StatusCode::OK, Json(to_response((art, rev, ts)))));
+    if let Some(loaded) = store.db().get_art_direction().await? {
+        if loaded.0.references.iter().any(|r| r.file.hash == hash) {
+            return Ok((StatusCode::OK, Json(build_response(&store, loaded).await?)));
         }
-        if art.references.len() >= ART_REFERENCES_MAX as usize {
+        if loaded.0.references.len() >= ART_REFERENCES_MAX as usize {
             return Err(too_many());
         }
     }
