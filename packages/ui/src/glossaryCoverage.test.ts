@@ -91,6 +91,13 @@ describe('glossary coverage', () => {
     expect(hintedTerms('<TermHint term="gate">gate</TermHint> <TermHint term="nope" />')).toEqual(['gate', 'nope']);
   });
 
+  it('delivery says that every timing but Manual merges without asking', () => {
+    const { explanation } = GLOSSARY_TERMS.delivery;
+    expect(explanation).not.toMatch(/always waits/i);
+    expect(explanation).toMatch(/After each card, it happens without asking you/);
+    expect(explanation).toMatch(/with Manual, it waits for you/);
+  });
+
   it('docs/GLOSSARY.md matches GLOSSARY_TERMS', () => {
     const doc = parseGlossaryDoc(readFileSync(join(ROOT, 'docs', 'GLOSSARY.md'), 'utf8'));
     expect(doc).toEqual(Object.values(GLOSSARY_TERMS).map(({ id, label, explanation }) => ({ id, label, explanation })));

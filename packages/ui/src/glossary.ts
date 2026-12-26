@@ -120,7 +120,7 @@ export const GLOSSARY_TERMS: Readonly<Record<GlossaryTermId, GlossaryTerm>> = {
     id: 'delivery',
     label: 'Delivery',
     explanation:
-      'How finished work reaches your project, such as merging it into your branch. Delivery always waits for you.',
+      'How the finished work of a session reaches your project: it is merged into your branch at the time you choose. After each card, it happens without asking you; with Manual, it waits for you.',
   },
   worktree: {
     id: 'worktree',
