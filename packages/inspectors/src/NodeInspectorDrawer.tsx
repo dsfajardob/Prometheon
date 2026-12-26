@@ -1,8 +1,13 @@
-import { useId, useRef, useState } from 'react';
+import { useContext, useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import {
+  PlanWindowsContext,
+  WINDOW_NOT_REPORTED,
   describeNodeAgent,
+  flowNodeHarnessId,
   getNodeKindTag,
+  levelTone,
+  windowShare,
 } from '@prometheon/contracts';
 import type {
   AgentPerformanceCardPayload,
@@ -422,6 +427,40 @@ function StuckDetailsNotice(props: { readonly stuck: StuckDetails }): ReactEleme
   );
 }
 
+const PLAN_FILL = { calm: 'bg-status-success', amber: 'bg-status-warning', red: 'bg-status-error', none: 'bg-muted-foreground/30' } as const;
+
+/** The plan windows of the node's CLI as it printed them, beside the run's other limits; "not
+ *  reported" for a share never printed (or no longer true after a reset), nothing before the
+ *  windows are read. */
+function PlanWindowBars(props: { readonly harnessId: string | null }): ReactElement | null {
+  const windows = useContext(PlanWindowsContext);
+  if (windows === null || props.harnessId === null) return null;
+  const own = windows.filter((w) => w.harness_id === props.harnessId);
+  if (own.length === 0) {
+    return <p data-testid="inspector-plan-windows" className="text-xs text-muted-foreground">{`Plan windows: ${WINDOW_NOT_REPORTED}`}</p>;
+  }
+  return (
+    <ul data-testid="inspector-plan-windows" aria-label="Plan windows" className="space-y-1.5">
+      {own.map((w) => {
+        const share = windowShare(w);
+        const tone = share === null ? 'none' : levelTone(w.level);
+        const shown = share === null ? WINDOW_NOT_REPORTED : `${String(Math.round(share))}% used`;
+        return (
+          <li key={w.sample.window_key} className="space-y-1">
+            <div className="flex items-baseline justify-between gap-2 text-xs">
+              <span className="text-muted-foreground">{`Plan · ${w.sample.label}`}</span>
+              <span className="tabular-nums text-foreground">{shown}</span>
+            </div>
+            <div className="h-1 w-full overflow-hidden rounded-full bg-muted-foreground/15">
+              {share === null ? null : <div className={`h-full rounded-full ${PLAN_FILL[tone]}`} style={{ width: `${String(share)}%` }} />}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 export function NodeInspectorDrawer(
   props: NodeInspectorDrawerProps,
 ): ReactElement {
@@ -551,6 +590,7 @@ export function NodeInspectorDrawer(
               Run this flow to stream live telemetry and terminal logs.
             </span>
           </div>
+          {isAgentNode ? <div className="pt-2.5"><PlanWindowBars harnessId={flowNodeHarnessId(node, rosterAgents ?? [])} /></div> : null}
         </Panel>
       );
     }
@@ -590,6 +630,8 @@ export function NodeInspectorDrawer(
               {invocationFacts(invocation)}
             </p>
           ) : null}
+
+          {isAgentNode ? <PlanWindowBars harnessId={flowNodeHarnessId(node, rosterAgents ?? [])} /> : null}
 
           {runtime.status === 'Running' && runtime.guardWarning != null ? (
             <p data-testid="inspector-guard-warning" className="text-xs tabular-nums text-status-warning">

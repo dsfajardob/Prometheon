@@ -24,6 +24,7 @@ import type {
   Session,
   StartRunResponse,
 } from '@prometheon/contracts';
+import { PlanWindowsContext } from '@prometheon/contracts';
 import {
   FlowApiError,
   createBlankTurnAwareFlow,
@@ -53,6 +54,7 @@ import {
   useProjectStore,
   useRunTelemetryStore,
   useSessionStore,
+  usePlanMeterStore,
 } from '@prometheon/domain';
 import type {
   CatalogApiClient,
@@ -240,6 +242,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const rosterAgents = useAgentRosterStore((state) => state.agents);
   const rosterHarnesses = useAgentRosterStore((state) => state.harnesses);
   const limitHolds = useRunTelemetryStore((state) => state.limitHolds);
+  // The plan windows the sidebar strip reads (GET /api/plans), for node rings, the inspector and the start dialog.
+  const planWindows = usePlanMeterStore((state) => state.overview?.windows ?? null);
   const savedCatalog = useCatalogStore((state) => state.saved);
 
   const flowId = useFlowGraphStore((state) => state.flowId);
@@ -1285,6 +1289,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     <ThemeProvider>
       <TooltipProvider>
         <LimitHoldsProvider holds={limitHolds} loadInvocation={invocationsClient?.getInvocation ?? null}>
+        <PlanWindowsContext.Provider value={planWindows}>
         <div
           data-testid="flow-workbench"
           className="flex h-screen w-screen overflow-hidden bg-background text-foreground"
@@ -1458,6 +1463,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           />
           <Toaster />
         </div>
+        </PlanWindowsContext.Provider>
         </LimitHoldsProvider>
       </TooltipProvider>
     </ThemeProvider>

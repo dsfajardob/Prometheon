@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { LoginState, PlanCliFacts, PlanMeterThresholds, PlanWindowState, ProviderLimitEvent } from '@prometheon/contracts';
-import {
-  WINDOW_NOT_REPORTED, levelTone, thresholdsError, usePlanMeterStore, useAgentRosterStore, windowNotes, windowShare,
-} from '@prometheon/domain';
-import type { MeterTone, PlanMeterClient, WorkerApiClient } from '@prometheon/domain';
+import { WINDOW_NOT_REPORTED, levelTone, windowNotes, windowShare } from '@prometheon/contracts';
+import type { MeterTone } from '@prometheon/contracts';
+import { thresholdsError, usePlanMeterStore, useAgentRosterStore } from '@prometheon/domain';
+import type { PlanMeterClient, WorkerApiClient } from '@prometheon/domain';
 import { Badge, Button, Input, PageContainer, PageHeader, SectionHeading } from '@prometheon/ui';
 import PlansPricesSection from '../settings/PlansPricesSection';
 import { SettingsClientsContext } from '../settings/SettingsPage';

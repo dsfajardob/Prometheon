@@ -37,6 +37,7 @@ import {
 } from './agentHelpers';
 import { joinClassNames } from './classNames';
 import { ModelControl } from './ModelControl';
+import { PlanWindowsLine } from './PlanMeterRing';
 
 export interface AgentCardProps {
   readonly agent: AgentProfile;
@@ -1038,6 +1039,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           ) : null}
 
           {selectsElement}
+          {cliRuntime !== null ? <PlanWindowsLine harnessId={cliRuntime.provider} testId={`agent-card-plan-${agent.id}`} /> : null}
 
           {showLibraryRow ? (
             <div
