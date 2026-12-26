@@ -1,8 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { AssetCatalogRecord, AssetDetailResponse, AssetHandle, SessionId } from '@prometheon/contracts';
-import type { AssetCatalogApiClient } from '@prometheon/domain';
-import { DrawerShell, ErrorBanner, SectionHeading } from '@prometheon/ui';
+import type {
+  ArtDirectionResponse,
+  AssetCatalogRecord,
+  AssetDetailResponse,
+  AssetHandle,
+  Blake3Hash,
+  ProjectId,
+  SessionId,
+} from '@prometheon/contracts';
+import { isArtReferenceMime } from '@prometheon/contracts';
+import type { ArtDirectionApiClient, AssetCatalogApiClient } from '@prometheon/domain';
+import { Spec002ApiError } from '@prometheon/domain';
+import { Button, DrawerShell, ErrorBanner, FieldErrorText, SectionHeading } from '@prometheon/ui';
 import {
   formatAssetInProject,
   formatAssetKindLabel,
@@ -18,6 +28,21 @@ const SHOWN_PICTURE_MIMES: ReadonlySet<string> = new Set(['image/png', 'image/jp
 function isShownPicture(file: AssetHandle): boolean {
   const essence = (file.mime.split(';')[0] ?? '').trim().toLowerCase();
   return file.kind === 'Image' && SHOWN_PICTURE_MIMES.has(essence);
+}
+
+function isReferenceablePicture(file: AssetHandle): boolean {
+  return file.kind === 'Image' && isArtReferenceMime(file.mime);
+}
+
+function referenceErrorMessage(err: unknown): string {
+  if (err instanceof Spec002ApiError) {
+    const fieldMessage = err.fields[0]?.message;
+    if (fieldMessage !== undefined && fieldMessage.length > 0) return fieldMessage;
+    if (err.detail.length > 0) return err.detail;
+  }
+  return err instanceof Error && err.message.length > 0
+    ? err.message
+    : 'Could not add this picture as a reference.';
 }
 
 /** Kind, size, measures and, when there are earlier ones, the version: one line in `tabular-nums`. */
@@ -48,11 +73,21 @@ type DetailState =
   | { readonly id: string; readonly kind: 'loaded'; readonly detail: AssetDetailResponse }
   | { readonly id: string; readonly kind: 'error'; readonly message: string };
 
+type ReferenceActionState =
+  | { readonly id: string; readonly kind: 'adding' }
+  | { readonly id: string; readonly kind: 'added' }
+  | { readonly id: string; readonly kind: 'error'; readonly message: string };
+
 export interface AssetDetailPanelProps {
   readonly sessionId: SessionId;
   readonly asset: AssetCatalogRecord;
   readonly client: AssetCatalogApiClient;
   readonly onClose: () => void;
+  /** Project owning the session; paired with `artDirectionClient`, enables "Use as reference" on raster pictures. */
+  readonly projectId?: ProjectId | null | undefined;
+  readonly artDirectionClient?: ArtDirectionApiClient | null | undefined;
+  readonly inReferences?: boolean | undefined;
+  readonly onReferenceAdded?: ((projectId: ProjectId, response: ArtDirectionResponse, addedHash: Blake3Hash) => void) | undefined;
 }
 
 function MadeLine(props: { readonly detail: AssetDetailResponse }): ReactElement {
@@ -75,8 +110,24 @@ function MadeLine(props: { readonly detail: AssetDetailResponse }): ReactElement
  * No file's text is put into the page.
  */
 export function AssetDetailPanel(props: AssetDetailPanelProps): ReactElement {
-  const { sessionId, asset, client, onClose } = props;
+  const {
+    sessionId,
+    asset,
+    client,
+    onClose,
+    projectId = null,
+    artDirectionClient = null,
+    inReferences = false,
+    onReferenceAdded,
+  } = props;
   const [state, setState] = useState<DetailState | null>(null);
+  const [refAction, setRefAction] = useState<ReferenceActionState | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return (): void => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -90,11 +141,41 @@ export function AssetDetailPanel(props: AssetDetailPanelProps): ReactElement {
   }, [client, sessionId, asset.id]);
 
   const current = state !== null && state.id === asset.id ? state : null;
+  const currentRefAction = refAction !== null && refAction.id === asset.id ? refAction : null;
   const contentUrl = client.assetContentUrl(sessionId, asset.id);
   const shown = isShownPicture(asset.file);
+  const targetProjectId = projectId !== null && projectId.length > 0 ? projectId : null;
+  const canUseAsReference =
+    targetProjectId !== null && artDirectionClient !== null && isReferenceablePicture(asset.file);
+  const isAdding = currentRefAction?.kind === 'adding';
+  const justAdded = currentRefAction?.kind === 'added';
+  const referenceError = currentRefAction?.kind === 'error' ? currentRefAction.message : null;
   const description = asset.description ?? '';
   const folderLine = current?.kind === 'loaded' ? formatAssetInProject(current.detail.in_project) : null;
   const versions = current?.kind === 'loaded' ? [...current.detail.versions].sort((a, b) => b.version - a.version) : [];
+
+  const handleUseAsReference = (): void => {
+    if (targetProjectId === null || artDirectionClient === null || inReferences || isAdding) return;
+    const targetId = asset.id;
+    const targetHash = asset.file.hash;
+    const promoteAsset = artDirectionClient.useAssetAsReference.bind(artDirectionClient);
+    setRefAction({ id: targetId, kind: 'adding' });
+    void promoteAsset(targetProjectId, { hash: targetHash, name: asset.file.filename }).then(
+      (response) => {
+        onReferenceAdded?.(targetProjectId, response, targetHash);
+        if (mountedRef.current) {
+          setRefAction((prev) => (prev?.id === targetId ? { id: targetId, kind: 'added' } : prev));
+        }
+      },
+      (err: unknown) => {
+        if (mountedRef.current) {
+          setRefAction((prev) =>
+            prev?.id === targetId ? { id: targetId, kind: 'error', message: referenceErrorMessage(err) } : prev,
+          );
+        }
+      },
+    );
+  };
 
   return (
     <div className="fixed inset-y-0 right-0 z-40 flex">
@@ -114,6 +195,28 @@ export function AssetDetailPanel(props: AssetDetailPanelProps): ReactElement {
             {description.length > 0 ? <p data-testid="asset-detail-line">{description}</p> : null}
             {folderLine !== null ? <p data-testid="asset-detail-folder" className="text-status-warning">{folderLine}</p> : null}
           </div>
+          {canUseAsReference ? (
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={inReferences || isAdding}
+                  ariaBusy={isAdding}
+                  testId="asset-detail-use-as-reference"
+                  onClick={handleUseAsReference}
+                >
+                  {inReferences ? 'In references' : isAdding ? 'Adding…' : 'Use as reference'}
+                </Button>
+                {justAdded ? (
+                  <p role="status" data-testid="asset-detail-reference-added" className="text-xs text-status-success">
+                    Now a reference picture of the project.
+                  </p>
+                ) : null}
+              </div>
+              <FieldErrorText message={referenceError} testId="asset-detail-reference-error" />
+            </div>
+          ) : null}
           {current === null ? <p className="text-muted-foreground">Loading…</p> : null}
           {current?.kind === 'error' ? <ErrorBanner title="Could not read this file" messages={[current.message]} /> : null}
           {current?.kind === 'loaded' ? (
