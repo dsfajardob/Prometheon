@@ -164,6 +164,7 @@ pub mod trial_runs;
 pub mod triggers_routes;
 pub mod triggers_service;
 pub mod usage_db;
+pub mod usage_kept;
 pub mod usage_routes;
 pub mod workspace_stores;
 pub mod ws_routes;

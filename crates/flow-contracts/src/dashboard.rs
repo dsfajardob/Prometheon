@@ -152,6 +152,9 @@ pub enum OmittedRunReason {
     TokensNotReported,
     /// A removed project whose folder or store is no longer on disk.
     StoreMissing,
+    /// A live project whose store could not be read (unreadable, locked past the read timeout,
+    /// or of a version this daemon cannot read): never left out without saying so.
+    StoreUnavailable,
 }
 
 /// A disclosure under the big numbers: how many runs a figure leaves out, and why. `run_ids`
