@@ -14,6 +14,7 @@ import {
   DropdownMenuItem,
   RunStatusBadge,
   TokenChip,
+  isDialogOpen,
   isEditableElementFocused,
 } from '@prometheon/ui';
 import {
@@ -238,7 +239,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   useEffect(() => {
     function handleRedoKeyDown(event: globalThis.KeyboardEvent): void {
       if (event.defaultPrevented || isEditableElementFocused(event.target)) return;
-      if (typeof document !== 'undefined' && document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+      if (isDialogOpen()) return;
       const hasMod = (event.metaKey || event.ctrlKey) && !event.altKey;
       const key = event.key.toLowerCase();
       if ((hasMod && event.shiftKey && key === 'z') || (hasMod && !event.shiftKey && key === 'y')) {

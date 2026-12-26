@@ -40,7 +40,7 @@ import {
 import type { RunningInvocation } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isEditableElementFocused } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isDialogOpen, isEditableElementFocused } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
@@ -427,7 +427,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     const onKey = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableElementFocused(event.target)) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+      if (isDialogOpen()) return;
       if ((event.key === 'j' || event.key === 'k') && !singleKeyShortcutsEnabled()) return;
       if (event.key === 'ArrowDown' || event.key === 'j') {
         event.preventDefault();

@@ -26,6 +26,7 @@ export type { ButtonProps, ButtonSize, ButtonVariant } from './Button';
 export {
   FIELD_CLASS,
   cn,
+  isDialogOpen,
   isEditableElementFocused,
   joinClassNames,
 } from './classNames';

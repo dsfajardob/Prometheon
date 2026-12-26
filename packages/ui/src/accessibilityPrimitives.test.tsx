@@ -150,12 +150,12 @@ describe('LiveAnnouncer', () => {
     expect(region.textContent).toBe('');
     rerender(<><LiveAnnouncer /><Run state="Paused" seconds={4} /></>);
     expect(region.textContent).toBe('Paused · 0:04');
-    // A tick in the same state, then the same words again: nothing new is said.
-    const node = region.firstChild;
+    // A tick in the same state: nothing new is said.
     rerender(<><LiveAnnouncer /><Run state="Paused" seconds={5} /></>);
-    act(() => { announce('Paused · 0:04'); });
     expect(region.textContent).toBe('Paused · 0:04');
-    expect(region.firstChild).toBe(node);
+    // The same words said again (a second change) are new text to the region, so they are read.
+    act(() => { announce('Paused · 0:04'); });
+    expect(region.textContent).toBe('Paused · 0:04\u00a0');
     act(() => { announce('Run finished'); });
     expect(region.textContent).toBe('Run finished');
     expect(screen.getAllByRole('status')).toHaveLength(1);

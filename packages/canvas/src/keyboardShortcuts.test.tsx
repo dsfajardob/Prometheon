@@ -117,6 +117,8 @@ describe('keyboard shortcuts (ACCESS-02, 1440x900)', () => {
     expect(Array.from(modal.querySelectorAll('section')).map((s) => s.getAttribute('aria-label'))).toEqual(['Everywhere', 'Go to', 'In a session', 'On a flow canvas']);
     expect(screen.getByTestId('shortcuts-scope-go-to').textContent).toContain('Library');
     expect(screen.getByTestId('shortcut-canvas-add').textContent).toContain('/');
+    // The chat's C and a card's changes' C, J and K are listed too.
+    for (const id of ['chat-toggle', 'diff-comment', 'diff-next-file', 'diff-previous-file']) expect(screen.getByTestId(`shortcut-${id}`)).toBeTruthy();
     fireEvent.keyDown(document.activeElement ?? window, { key: 'Escape' });
     expect(screen.queryByTestId('keyboard-shortcuts-modal')).toBeNull();
     expect(document.activeElement).toBe(opener);
@@ -143,11 +145,25 @@ describe('keyboard shortcuts (ACCESS-02, 1440x900)', () => {
     const watcher = new MutationObserver(() => { heard.push(said()); });
     watcher.observe(screen.getByTestId('live-announcer'), { childList: true, subtree: true, characterData: true });
     act(() => { for (let s = 2; s < 6; s += 1) useConnectionStore.setState({ nowUtcMs: s * 1_000 }); });
-    act(() => { useConnectionStore.setState({ reach: 'online', caughtUpAtUtcMs: 6_000 }); });
+    // Back online is said by its toast only; a store reset says nothing either.
+    act(() => { useConnectionStore.setState({ reach: 'online', backOnlineAtUtcMs: 6_000, caughtUpAtUtcMs: 6_000 }); });
+    act(() => { useConnectionStore.setState({ backOnlineAtUtcMs: null, caughtUpAtUtcMs: null }); });
     watcher.disconnect();
-    expect(said()).toBe('Back online. Caught up on what happened while the daemon was away.');
-    expect(heard.filter((h) => h !== said())).toEqual([]);
+    expect(heard).toEqual([]);
     expect(before).not.toBe(said());
+    // Offline a second time is said again, even with nothing said between.
+    act(() => { useConnectionStore.setState({ reach: 'offline' }); });
+    expect(said().trim()).toBe('Offline: live views are paused.');
+    expect(said()).not.toBe('Offline: live views are paused.');
+    // Opening another session is no change of its turn: nothing is said.
+    const other = makeTurn({ id: 'trn_2', title: 'Build', status: 'Running' });
+    act(() => {
+      useSessionStore.setState({ sessions: [makeSession({ id: 'ses_1', turns: [turn], active_turn_id: 'trn_1' }), makeSession({ id: 'ses_2', turns: [other], active_turn_id: 'trn_2' })] });
+      useNavigationStore.setState({ activeSessionId: 'ses_2' });
+    });
+    expect(said().trim()).toBe('Offline: live views are paused.');
+    act(() => { useSessionStore.setState({ sessions: [makeSession({ id: 'ses_2', turns: [{ ...other, status: 'Done' }], active_turn_id: 'trn_2' })] }); });
+    expect(said()).toBe('Turn “Build” is done.');
   });
 
   it('Settings > Keyboard lists the registry and turns single keys off in this browser', () => {

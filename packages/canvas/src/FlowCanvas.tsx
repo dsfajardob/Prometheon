@@ -53,6 +53,7 @@ import {
   PopoverTrigger,
   TermHint,
   cn,
+  isDialogOpen,
   isEditableElementFocused,
   toast,
   useTheme,
@@ -6188,10 +6189,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       if (isEditableElementFocused(event.target)) {
         return;
       }
-      if (
-        typeof document !== 'undefined' &&
-        document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
-      ) {
+      if (isDialogOpen()) {
         return;
       }
 

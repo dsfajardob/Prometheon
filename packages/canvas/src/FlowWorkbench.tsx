@@ -97,7 +97,7 @@ import { createDefaultPluginRegistry } from './registry';
 import { GlobalCommandPalette } from './search/GlobalCommandPalette';
 import type { PaletteEntry } from './search/GlobalCommandPalette';
 import type { FlowsStartWith } from './flows/FlowsOverviewPage';
-import { KeyboardShortcutsModal, useAppShortcuts } from './search/KeyboardShortcutsModal';
+import { KeyboardShortcutsModal, useAppShortcuts, useOpenKeyboardShortcutsRequest } from './search/KeyboardShortcutsModal';
 import { NewSessionModal, SessionWorkspace } from './session';
 import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from './versions/UndoBanner';
 
@@ -193,7 +193,7 @@ export function ShellAnnouncements(): null {
     const session = state.sessions.find((s) => s.id === sessionId);
     return session?.turns.find((t) => t.id === session.active_turn_id) ?? null;
   });
-  useAnnounceTransition(turn === null ? '' : `${turn.id}:${turn.status}`, turn === null ? '' : `Turn “${turn.title}” ${TURN_WORDS[turn.status]}.`);
+  useAnnounceTransition(turn === null ? '' : `${turn.id}:${turn.status}`, turn === null ? '' : `Turn “${turn.title}” ${TURN_WORDS[turn.status]}.`, sessionId ?? '');
   const offline = useConnectionStore((state) => state.reach === 'offline');
   // "Back online" is said by its toast, which is read out: said once, never twice.
   useAnnounceTransition(offline ? 'offline' : 'reachable', offline ? 'Offline: live views are paused.' : '');
@@ -1265,9 +1265,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   // The shell's shortcuts (one registry, ACCESS-02): the palette jumps where a screen's own control goes.
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const showShortcuts = useCallback((): void => { setShortcutsOpen(true); }, []);
+  useOpenKeyboardShortcutsRequest(showShortcuts);
   useAppShortcuts({
     onPalette: () => { setPaletteOpen((was) => !was); },
-    onShortcuts: () => { setShortcutsOpen(true); },
+    onShortcuts: showShortcuts,
     onSidebar: toggleSidebarFromKeyboard,
     onGo: setActivePage,
   });

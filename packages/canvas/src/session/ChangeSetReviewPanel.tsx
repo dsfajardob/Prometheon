@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type {
   CardDiffResponse, ChangeSetRecord, NewReviewComment, ReviewComment, ReviewCommentId, ReviewCommentPatch, Session, SessionTurn,
 } from '@prometheon/contracts';
-import { createChangeSetsApiClient, useProjectStore } from '@prometheon/domain';
+import { createChangeSetsApiClient, singleKeyShortcutsEnabled, useProjectStore } from '@prometheon/domain';
 import type { ChangeSetsApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
 import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@prometheon/ui';
@@ -78,6 +78,7 @@ function ChangeSetDiff(props: ChangeSetDiffProps): ReactElement {
                   onCreateComment={onCreateComment}
                   onUpdateComment={onUpdateComment}
                   onDeleteComment={onDeleteComment}
+                  singleKeysEnabled={singleKeyShortcutsEnabled}
                 />
               </Suspense>
             </div>

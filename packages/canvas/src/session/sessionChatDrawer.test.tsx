@@ -7,7 +7,7 @@ import type {
   SessionChatsResponse, SessionViewTab,
 } from '@prometheon/contracts';
 import {
-  COORDINATOR_NODE_ID, createSpec003ApiClient, createStarterAgents, useAgentRosterStore, useChatStore, useNavigationStore, useSessionStore,
+  COORDINATOR_NODE_ID, KEYBOARD_PREFS_STORAGE_KEY, createSpec003ApiClient, createStarterAgents, useAgentRosterStore, useChatStore, useNavigationStore, useSessionStore,
 } from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, DurableEventFrame, EventStreamClient, EventStreamListener } from '@prometheon/domain';
 import { makeHarnessOverviewsFromDefinitions, makeSession, makeTurn } from '@prometheon/domain/testing';
@@ -426,6 +426,17 @@ describe('Session chat drawer (1440x900)', () => {
     expect(screen.queryByTestId('chat-mention-list')).toBeNull();
     type('@dev');
     expect(screen.getByTestId('chat-mention-list')).toBeTruthy();
+  });
+
+  it('c does not toggle the chat while the Keyboard setting has single keys off', () => {
+    const onToggle = vi.fn();
+    render(<SessionChatToggle open={false} onToggle={onToggle} />);
+    window.localStorage.setItem(KEYBOARD_PREFS_STORAGE_KEY, JSON.stringify({ singleKeys: false }));
+    fireEvent.keyDown(document.body, { key: 'c' });
+    expect(onToggle).not.toHaveBeenCalled();
+    window.localStorage.removeItem(KEYBOARD_PREFS_STORAGE_KEY);
+    fireEvent.keyDown(document.body, { key: 'c' });
+    expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
   it('gives the focus back to the composer after New chat, attaching and removing a file; c on a drawer button is no shortcut', async () => {
