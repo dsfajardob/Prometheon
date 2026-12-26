@@ -2832,6 +2832,7 @@ function parseSessionTreeRow(value: unknown, field: string): SessionTreeRow {
     waiting_count: expectNumber(rec['waiting_count'], `${field}.waiting_count`),
     cards_count: expectNumber(rec['cards_count'], `${field}.cards_count`),
     tokens: parseTokenUsage(rec['tokens'], `${field}.tokens`),
+    ...(rec['tokens_not_reported'] === true ? { tokens_not_reported: true } : {}),
     active_ms: expectNumber(rec['active_ms'], `${field}.active_ms`),
   };
 }

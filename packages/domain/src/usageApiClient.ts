@@ -1,5 +1,5 @@
 import type {
-  BoardColumn, ColumnDuration, ConsultCell, GateWaitTime, ReportedTokens, SessionUsageReport, UsageTotals,
+  BoardColumn, ColumnDuration, ConsultCell, GateWaitTime, InvocationRecord, ReportedTokens, SessionUsageReport, UsageTotals,
 } from '@prometheon/contracts';
 import {
   expectArray, expectBoolean, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString,
@@ -26,6 +26,22 @@ export function formatReported(value: number | null | undefined, format: (n: num
  */
 export function shownTotal(counted: number, reported: ReportedTokens | null | undefined): number | null {
   return counted === 0 && reported != null && reportedTotal(reported) === null ? null : counted;
+}
+
+/** One count as a record keeps it: what it counted, or `null` when it counted none and the CLI never reported it. */
+export function shownCount(counted: number, reported: number | null | undefined): number | null {
+  return counted === 0 && reported === null ? null : counted;
+}
+
+/**
+ * An invocation's tokens for one total: as {@link shownTotal} reads its usage record; a record kept before usage
+ * records were says "not reported" only when it is incomplete and counted none.
+ */
+export function invocationTotal(inv: InvocationRecord): number | null {
+  const counted = inv.input_tokens + inv.output_tokens;
+  return inv.reported_tokens === undefined
+    ? (counted === 0 && inv.incomplete_metrics ? null : counted)
+    : shownTotal(counted, inv.reported_tokens);
 }
 
 /** Input plus output, when both were reported; with one missing the sum would fall short. */

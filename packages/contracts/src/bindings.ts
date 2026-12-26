@@ -9647,6 +9647,11 @@ export type SessionTreeRow = {
 	waiting_count: number,
 	cards_count: number,
 	tokens: TokenUsage,
+	/**
+	 *  Its agents counted no tokens and a CLI left a count out: "not reported", never 0
+	 *  (FTR-USAGE).
+	 */
+	tokens_not_reported?: boolean,
 	active_ms: number,
 };
 

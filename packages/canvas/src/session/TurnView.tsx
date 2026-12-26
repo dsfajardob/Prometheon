@@ -25,6 +25,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   NOT_REPORTED,
+  invocationTotal,
   shownTotal,
   specCheckWaits,
   parseStructuredCardsPayload,
@@ -1262,10 +1263,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
  * so; a record kept before usage records were, when it is incomplete.
  */
 export function invocationTokens(inv: InvocationRecord): string {
-  const counted = inv.input_tokens + inv.output_tokens;
-  const total = inv.reported_tokens === undefined
-    ? (counted === 0 && inv.incomplete_metrics ? null : counted)
-    : shownTotal(counted, inv.reported_tokens);
+  const total = invocationTotal(inv);
   return total === null ? NOT_REPORTED : `${formatTokensCompact(total)} tok`;
 }
 

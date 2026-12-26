@@ -230,6 +230,8 @@ pub struct SessionTreeCounts {
     pub waiting_count: u32,
     pub cards_count: u32,
     pub tokens: TokenUsage,
+    /// It counted no tokens and a CLI left a count out.
+    pub tokens_not_reported: bool,
     pub active_ms: u64,
 }
 
@@ -294,6 +296,7 @@ pub fn build_session_tree_rows(
             waiting_count: own.waiting_count,
             cards_count: own.cards_count,
             tokens: own.tokens,
+            tokens_not_reported: own.tokens_not_reported,
             active_ms: own.active_ms,
         });
         if depth >= MAX_CHILD_DEPTH {
@@ -599,6 +602,7 @@ mod tests {
                 output_tokens: o,
             },
             active_ms: ms,
+            tokens_not_reported: false,
         };
         let by_session = BTreeMap::from([
             (id("top"), counts(1, 2, 10, 1, 100)),

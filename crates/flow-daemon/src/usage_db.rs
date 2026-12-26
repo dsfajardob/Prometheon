@@ -121,7 +121,8 @@ pub(crate) async fn insert_trial_record(
 
 /// Fills the usage records once from the invocations a store held before it had them (step
 /// 56). An old row's counts are reported only where it counted some: a row that counted none
-/// keeps both NULL ("not reported"), never 0. A record already there is left as it is.
+/// keeps both NULL ("not reported"), never 0. An old cached count of 0 is how a row without one
+/// read, so it is NULL too. A record already there is left as it is.
 pub(crate) async fn backfill_from_invocations(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
     let round = ROUND_OF
         .replace("{s}", "i.session_id")
@@ -144,8 +145,8 @@ pub(crate) async fn backfill_from_invocations(pool: &SqlitePool) -> Result<u64, 
             CASE WHEN i.kind = 'consult' THEN i.node_id END,
             CASE WHEN {counted} THEN i.input_tokens END,
             CASE WHEN {counted} THEN i.output_tokens END,
-            CASE WHEN {counted} THEN (SELECT SUM(u.cached_input_tokens) FROM invocation_usage AS u
-                WHERE u.invocation_id = i.id) END,
+            CASE WHEN {counted} THEN (SELECT NULLIF(SUM(u.cached_input_tokens), 0)
+                FROM invocation_usage AS u WHERE u.invocation_id = i.id) END,
             i.started_at_utc_ms, i.first_output_at_utc_ms, i.started_at_utc_ms + i.duration_ms,
             CASE WHEN json_valid(i.output_validation_json)
                 AND json_array_length(i.output_validation_json) > 0

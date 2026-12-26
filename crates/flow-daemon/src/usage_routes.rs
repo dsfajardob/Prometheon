@@ -50,12 +50,14 @@ struct UsageQuery {
     since_utc_ms: Option<i64>,
     /// Records started before this time.
     until_utc_ms: Option<i64>,
-    /// How many groups are listed (default 200); the rest are summed as one row.
+    /// How many groups are listed (default 200, at most 1000); the rest are summed as one row.
     limit: Option<u32>,
 }
 
 /// How many groups a read lists unless it asks for another number.
 const DEFAULT_GROUP_LIMIT: u32 = 200;
+/// The most groups a read lists, whatever it asks: the rest are summed as one row.
+const MAX_GROUP_LIMIT: u32 = 1000;
 
 /// `group_by` as the query gives it: `agent`, `provider` (or `harness`), `card`, `turn`,
 /// `round`, `session`, `flow` or `source`.
@@ -111,7 +113,8 @@ async fn get_usage(
         since_utc_ms: q.since_utc_ms,
         until_utc_ms: q.until_utc_ms,
     };
-    let limit = usize::try_from(q.limit.unwrap_or(DEFAULT_GROUP_LIMIT)).unwrap_or(usize::MAX);
+    let limit = q.limit.unwrap_or(DEFAULT_GROUP_LIMIT).min(MAX_GROUP_LIMIT);
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
     let mut totals = UsageTotals::default();
     let mut groups: BTreeMap<Option<String>, UsageTotals> = BTreeMap::new();
     for entry in state.db.list_workspaces().await? {

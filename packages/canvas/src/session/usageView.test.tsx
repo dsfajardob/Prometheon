@@ -60,6 +60,14 @@ describe('Session usage from the SQL report (USAGE-04)', () => {
     expect(screen.getByTestId('usage-total-tokens').textContent).not.toBe('not reported');
   });
 
+  it('an empty report while an agent runs says its usage comes when it finishes, not that nothing ran', async () => {
+    const none: SessionUsageReport = { ...report, totals: { ...report.totals, invocations: 0 }, by_agent: [] };
+    const busy = makeSession({ id: 'ses_1', turns: [makeTurn({ id: 'trn_1', status: 'Running', agents: [makeExec({ status: 'Running' })] })] });
+    render(<UsageView session={busy} usageClient={{ sessionUsage: () => Promise.resolve(none) }} />);
+    expect(await screen.findByText('Agents are running: their usage shows here when they finish.')).toBeTruthy();
+    expect(screen.queryByText('Nothing has run in this session yet.')).toBeNull();
+  });
+
   it('shows no SQL tables until the report is read', async () => {
     render(<UsageView session={session} usageClient={{ sessionUsage: () => Promise.reject(new Error('offline')) }} />);
     await waitFor(() => { expect(screen.getByTestId('session-view-usage')).toBeTruthy(); });

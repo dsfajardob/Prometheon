@@ -7,6 +7,7 @@ import {
   buildRunPriceLookup,
   computeSessionUsage,
   createUsageApiClient,
+  NOT_REPORTED,
   formatReported,
   reportedTotal,
   useAgentRosterStore,
@@ -196,6 +197,8 @@ export function UsageView(props: UsageViewProps): ReactElement {
     [props.usageClient, storeClient],
   );
   const report = useUsageReport(usageClient, session.id, session.updated_at_utc_ms);
+  // A record is kept when a run ends: while one runs, an empty report is not "nothing ran".
+  const running = session.turns.some((t) => t.status === 'Running' || t.agents.some((a) => a.status === 'Running'));
   // The header: the daemon's SQL totals once read (a count not reported stays so), else the session's own.
   // A report of no runs holds no counts at all: nothing has run yet, which is not "not reported".
   const reported = report !== null && report.totals.invocations > 0 ? report.totals.tokens : undefined;
@@ -328,7 +331,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
                       {childSessionState(row, undefined).text}
                     </span>
                   </td>
-                  <td className="px-2.5 py-1.5 text-right">{formatTokensInteger(row.tokens.input_tokens + row.tokens.output_tokens)}</td>
+                  <td className="px-2.5 py-1.5 text-right">{row.tokens_not_reported === true ? NOT_REPORTED : formatTokensInteger(row.tokens.input_tokens + row.tokens.output_tokens)}</td>
                   <td className="px-2.5 py-1.5 text-right">{formatDurationCompact(row.active_ms)}</td>
                   <td className="px-3 py-1.5 text-right">{String(row.cards_count)}</td>
                 </tr>
@@ -341,7 +344,9 @@ export function UsageView(props: UsageViewProps): ReactElement {
       {report !== null ? (
         <>
           {report.by_agent.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">Nothing has run in this session yet.</p>
+            <p className="text-[13px] text-muted-foreground">
+              {running ? 'Agents are running: their usage shows here when they finish.' : 'Nothing has run in this session yet.'}
+            </p>
           ) : null}
           <TotalsTable
             title="Agents" testId="usage-by-agent" rows={report.by_agent} label={agentName}
