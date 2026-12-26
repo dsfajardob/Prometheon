@@ -7649,22 +7649,8 @@ impl Driver {
     /// (FTR-PRICING): the one a person set for it, else the app's. Running work finishes; a
     /// resume goes on only once the limit was raised. True when nothing may start.
     async fn paused_at_cost_limit(&mut self) -> Result<bool, DaemonError> {
-        let pool = self.store.db().pool();
-        let own = crate::pricing_db::session_cost_limit(pool, &self.sid).await?;
-        let max = match own {
-            Some(max) => Some(max),
-            None => match self.runs.data_dir() {
-                Some(dir) => (crate::settings::read_user_settings(dir).await.ok())
-                    .and_then(|s| s.cost_limits)
-                    .and_then(|l| l.max_session_billed_usd),
-                None => None,
-            },
-        };
-        if max.is_none() {
-            return Ok(false);
-        }
-        let billed = crate::pricing_db::session_billed_usd(pool, &self.sid).await?;
-        if !flow_engine::pricing::over_cost_limit(billed, max) {
+        let (pool, dir) = (self.store.db().pool(), self.runs.data_dir());
+        if !crate::pricing_db::over_cost_limit(pool, dir, &self.sid).await? {
             return Ok(false);
         }
         let kind = LimitKind::BilledCost;

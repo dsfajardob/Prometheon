@@ -1248,6 +1248,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         ("/api/limits", "/api/limits".to_owned(), StatusCode::OK),
+        ("/api/plans/prices", "/api/plans/prices".to_owned(), StatusCode::OK),
         ("/api/plugins", "/api/plugins".to_owned(), StatusCode::OK),
         (
             "/api/plugins/{id}/data/{*path}",

@@ -3374,7 +3374,22 @@ async fn control_session_moved(
     if control == SessionControl::Resume {
         crate::disclaimer::require_accepted(state).await?;
     }
-    let (store, _) = find_session_store_for_write(state, &sid).await?;
+    let (store, session) = find_session_store_for_write(state, &sid).await?;
+    // A session paused at its cost limit goes on only once the limit was raised (FTR-PRICING).
+    let at_limit = PauseReason::Limit {
+        kind: flow_contracts::session_runtime::LimitKind::BilledCost,
+    };
+    if control == SessionControl::Resume && session.pause_reason.as_ref() == Some(&at_limit) {
+        let over =
+            crate::pricing_db::over_cost_limit(store.db().pool(), Some(&state.data_dir), &sid);
+        if over
+            .await
+            .map_err(|e| Spec002ApiError::internal(e.to_string()))?
+        {
+            let detail = "Raise this session's limit first.";
+            return Err(Spec002ApiError::conflict(detail, Vec::new()));
+        }
+    }
     let one = control_one(state, &store, sid.clone(), control, reason.clone(), false);
     let moved = Box::pin(one).await?;
     Box::pin(control_inside(state, &store, &sid, control, &reason)).await;

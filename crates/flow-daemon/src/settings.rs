@@ -946,8 +946,8 @@ mod tests {
             kept_rounds: Some(NonZeroU32::MIN),
             // Not a setting: only `POST /api/disclaimer/accept` writes it.
             disclaimer_acceptance: None,
-            plan_prices: None,
-            cost_limits: None,
+            plan_prices: Some(Vec::new()),
+            cost_limits: Some(flow_contracts::CostCeilingSettings::default()),
         };
         let value = serde_json::to_value(&full)?;
         let obj = value
@@ -972,6 +972,9 @@ mod tests {
             "default_orchestrator_harness",
             "builder_billing_opt_in",
             "process_watch",
+            // None: no plan price and no cost limit until the user sets one.
+            "plan_prices",
+            "cost_limits",
         ]);
         assert_eq!(covered, known_keys);
         Ok(())

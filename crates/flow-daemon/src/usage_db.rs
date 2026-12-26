@@ -372,7 +372,9 @@ pub async fn groups(
                 + COALESCE(output_tokens, 0) DESC, key) AS rn FROM g)
          SELECT * FROM (SELECT key, invocations, input_tokens, output_tokens, cached_tokens,
                 input_not_reported, output_not_reported, cached_not_reported, duration_ms,
-                tool_calls, checked_outputs, valid_outputs, limit_hits, rn FROM r WHERE rn <= {limit}
+                tool_calls, checked_outputs, valid_outputs, limit_hits, billed_usd,
+                api_equivalent_usd, unpriced_runs, unknown_billing, library_tool_runs, rn
+                FROM r WHERE rn <= {limit}
             UNION ALL
             SELECT NULL AS key, {TOTALS_OF_GROUPS}, {rest} AS rn FROM r WHERE rn > {limit})
          ORDER BY rn",

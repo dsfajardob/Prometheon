@@ -59,10 +59,7 @@ fn reported_cost(usage: &[InvocationModelUsage]) -> Option<f64> {
 }
 
 /// What the session's billed runs cost so far, from their frozen records.
-pub(crate) async fn session_billed_usd(
-    pool: &SqlitePool,
-    sid: &SessionId,
-) -> Result<f64, sqlx::Error> {
+async fn session_billed_usd(pool: &SqlitePool, sid: &SessionId) -> Result<f64, sqlx::Error> {
     let sum: Option<f64> = sqlx::query_scalar(
         "SELECT SUM(cost_usd) FROM usage_records WHERE session_id = ?1
             AND billing_class = 'billed' AND is_demo = 0",
@@ -74,7 +71,7 @@ pub(crate) async fn session_billed_usd(
 }
 
 /// The billed cost limit a person set for the session, over the app's.
-pub(crate) async fn session_cost_limit(
+async fn session_cost_limit(
     pool: &SqlitePool,
     sid: &SessionId,
 ) -> Result<Option<f64>, sqlx::Error> {
@@ -101,4 +98,27 @@ pub(crate) async fn set_session_cost_limit(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Whether the session's billed runs reached its limit: the one a person set for it, else the
+/// app's `cost_limits.max_session_billed_usd` in the settings of `data_dir`.
+pub(crate) async fn over_cost_limit(
+    pool: &SqlitePool,
+    data_dir: Option<&std::path::Path>,
+    sid: &SessionId,
+) -> Result<bool, sqlx::Error> {
+    let max = match session_cost_limit(pool, sid).await? {
+        Some(max) => Some(max),
+        None => match data_dir {
+            Some(dir) => (crate::settings::read_user_settings(dir).await.ok())
+                .and_then(|s| s.cost_limits)
+                .and_then(|l| l.max_session_billed_usd),
+            None => None,
+        },
+    };
+    if max.is_none() {
+        return Ok(false);
+    }
+    let billed = session_billed_usd(pool, sid).await?;
+    Ok(flow_engine::pricing::over_cost_limit(billed, max))
 }

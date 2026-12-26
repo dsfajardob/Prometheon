@@ -256,5 +256,45 @@ async fn prices_are_written_to_the_users_files_and_limits_are_checked() -> TestR
         .fetch_one(store.db().pool())
         .await?;
     assert_eq!(own, 5.0);
+    // Paused at its limit and still over it, it does not resume until the limit is raised.
+    let db = store.db();
+    db.record_invocation(
+        &plan("inv_x", &sid, ws.path())?,
+        &result("inv_x", 9, cost(6.0, BillingClass::Billed))?,
+    )
+    .await?;
+    let session = db
+        .get_session(&SessionId::new(sid.clone()), None)
+        .await?
+        .ok_or("no session")?;
+    let paused = Session {
+        status: SessionStatus::Paused,
+        pause_reason: Some(session_runtime::PauseReason::Limit {
+            kind: session_runtime::LimitKind::BilledCost,
+        }),
+        ..session.clone()
+    };
+    db.update_session(&paused, session.updated_at_utc_ms)
+        .await?
+        .ok_or("not written")?;
+    let resume = format!("/api/sessions/{sid}/resume");
+    let (status, body) = send(&d, Method::POST, &resume, Value::Null).await?;
+    assert_eq!(
+        (status, body["detail"].as_str()),
+        (
+            StatusCode::CONFLICT,
+            Some("Raise this session's limit first.")
+        )
+    );
+    assert_eq!(
+        send(&d, Method::PUT, &uri, json!({"max_billed_usd": 10.0}))
+            .await?
+            .0,
+        StatusCode::OK
+    );
+    assert_ne!(
+        send(&d, Method::POST, &resume, Value::Null).await?.0,
+        StatusCode::CONFLICT
+    );
     Ok(())
 }
