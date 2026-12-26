@@ -2989,6 +2989,12 @@ impl Driver {
             EngineCommand::DispatchAutoAnswer { invocation_id } => {
                 return Box::pin(self.dispatch_auto_answer(invocation_id)).await;
             }
+            // A CLI's plan is used up. Nothing reports it to the engine yet (PRICING-03 sends
+            // QuotaChanged and pauses that CLI's runs): no progress here.
+            EngineCommand::PauseRuns { harness_id, .. } => {
+                tracing::info!(session_id = %self.sid, harness = %harness_id, "plan used up");
+                return Ok(false);
+            }
             EngineCommand::EndSession { status } => {
                 if !std::mem::replace(&mut self.finished, true) {
                     (self.ended, self.ends_tree) = (Some(status), true);
@@ -7605,6 +7611,9 @@ impl Driver {
             HoldReason::NoCards => "waiting for cards to work on".to_owned(),
             HoldReason::WaitingDelivery => "waiting for the delivery to be decided".to_owned(),
             HoldReason::PlanLimit => "waiting for a plan limit to clear".to_owned(),
+            HoldReason::CostCeiling => {
+                "the session's billed runs reached its cost limit".to_owned()
+            }
             HoldReason::Answers(codes) if codes.is_empty() => "waiting for your answer".to_owned(),
             // Every card may wait at once (a card that asked holds no place): name the first five.
             HoldReason::Answers(codes) => {
@@ -9862,7 +9871,8 @@ const fn closes_round(command: &EngineCommand) -> bool {
         | EngineCommand::Hold { .. }
         | EngineCommand::OpenGate { .. }
         | EngineCommand::BlockSession { .. }
-        | EngineCommand::DispatchAutoAnswer { .. } => false,
+        | EngineCommand::DispatchAutoAnswer { .. }
+        | EngineCommand::PauseRuns { .. } => false,
     }
 }
 
@@ -9871,7 +9881,8 @@ const fn settles(command: &EngineCommand) -> bool {
         EngineCommand::CheckOutput { .. }
         | EngineCommand::CompleteTurn { .. }
         | EngineCommand::MoveCard { .. }
-        | EngineCommand::Hold { .. } => true,
+        | EngineCommand::Hold { .. }
+        | EngineCommand::PauseRuns { .. } => true,
         EngineCommand::StartRound { .. }
         | EngineCommand::StartTurn { .. }
         | EngineCommand::RepairOutput { .. }

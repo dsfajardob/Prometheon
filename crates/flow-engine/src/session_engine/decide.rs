@@ -12,8 +12,9 @@
 use std::num::NonZeroU32;
 
 use flow_contracts::{
-    AfterCadence, BoardColumn, CardId, CardKind, GateKind, SessionStatus, StepId, TurnId,
-    session_runtime::GateId,
+    AfterCadence, BoardColumn, CardId, CardKind, GateKind, HarnessId, QuotaStatus, SessionStatus,
+    StepId, TurnId,
+    session_runtime::{GateId, PauseReason},
 };
 
 use super::{
@@ -93,6 +94,11 @@ pub enum EngineCommand {
     DispatchAutoAnswer {
         invocation_id: String,
     },
+    /// Pause the session's runs on one CLI: its plan is used up (FTR-PRICING).
+    PauseRuns {
+        harness_id: HarnessId,
+        reason: PauseReason,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +117,8 @@ pub enum HoldReason {
     WaitingDelivery,
     /// YOLO starts no model work while a plan limit holds.
     PlanLimit,
+    /// The session's billed runs reached its cost ceiling: no more work starts.
+    CostCeiling,
     /// A per-card turn has no cards to work on yet.
     NoCards,
     /// Units of the turn wait for the person's answers: the codes of its cards that asked,
@@ -121,6 +129,30 @@ pub enum HoldReason {
 /// The commands that move the session on from `state`.
 #[must_use]
 pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
+    // Each CLI whose plan is used up has its runs paused; a session over its cost ceiling starts
+    // nothing more (its running work ends as it would).
+    let mut out: Vec<EngineCommand> = (state.quotas.iter())
+        .filter(|(_, status)| matches!(status, QuotaStatus::Exhausted { .. }))
+        .map(|(harness_id, status)| EngineCommand::PauseRuns {
+            harness_id: harness_id.clone(),
+            reason: PauseReason::Quota {
+                status: status.clone(),
+            },
+        })
+        .collect();
+    if state.over_cost_ceiling() && !state.stopped {
+        out.push(EngineCommand::Hold {
+            turn_id: None,
+            reason: HoldReason::CostCeiling,
+        });
+        return out;
+    }
+    out.extend(decide_work(state));
+    out
+}
+
+/// What the session's work does next, its plan and cost limits apart.
+fn decide_work(state: &SessionState) -> Vec<EngineCommand> {
     if state.stopped {
         return vec![EngineCommand::EndSession {
             status: SessionStatus::Stopped,
@@ -756,6 +788,114 @@ pub(super) mod tests {
         let s = SessionState::new(turns, NonZeroU32::MIN);
         let s = run(s, cards)?;
         run(s, &[EngineEvent::RoundStarted { round: 1 }])
+    }
+
+    /// FTR-PRICING: a used-up plan pauses that CLI's runs (one command per CLI, also while work
+    /// goes on); billed runs at the session's ceiling start nothing more; a stopped session
+    /// still ends.
+    #[test]
+    fn a_used_up_plan_pauses_its_cli_and_a_cost_ceiling_stops_new_work() -> Res<()> {
+        let quota = |h: &str, status: QuotaStatus| EngineEvent::QuotaChanged {
+            harness_id: HarnessId::new(h),
+            status,
+        };
+        let exhausted = QuotaStatus::Exhausted {
+            provider: "claude".to_owned(),
+            reset_unix_ms: None,
+        };
+        let warning = QuotaStatus::Warning {
+            message: "80%".to_owned(),
+        };
+        let start = sess(vec![turn("build", 1, json!({}))?], &[])?;
+        let starts = |cmds: &[EngineCommand]| {
+            cmds.iter()
+                .any(|c| matches!(c, EngineCommand::StartTurn { .. }))
+        };
+        let paused = |cmds: &[EngineCommand]| -> Vec<String> {
+            cmds.iter()
+                .filter_map(|c| {
+                    let EngineCommand::PauseRuns { harness_id, .. } = c else {
+                        return None;
+                    };
+                    Some(harness_id.0.clone())
+                })
+                .collect()
+        };
+        let ceiling = |cmds: &[EngineCommand]| {
+            cmds.iter().any(|c| {
+                matches!(
+                    c,
+                    EngineCommand::Hold {
+                        reason: HoldReason::CostCeiling,
+                        turn_id: None
+                    }
+                )
+            })
+        };
+        // Events, ceiling, CLIs paused, held at the ceiling, a turn started.
+        type Case<'a> = (&'a [EngineEvent], Option<f64>, &'a [&'a str], bool, bool);
+        let cases: [Case<'_>; 6] = [
+            (&[], None, &[], false, true),
+            (&[quota("Codex", warning.clone())], None, &[], false, true),
+            (
+                &[
+                    quota("ClaudeCode", exhausted.clone()),
+                    quota("Codex", exhausted.clone()),
+                ],
+                None,
+                &["ClaudeCode", "Codex"],
+                false,
+                true,
+            ),
+            (
+                &[
+                    quota("ClaudeCode", exhausted.clone()),
+                    quota("ClaudeCode", QuotaStatus::Healthy),
+                ],
+                None,
+                &[],
+                false,
+                true,
+            ),
+            (
+                &[
+                    EngineEvent::BilledCost { usd: 3.0 },
+                    EngineEvent::BilledCost { usd: 2.0 },
+                ],
+                Some(5.0),
+                &[],
+                true,
+                false,
+            ),
+            (
+                &[
+                    EngineEvent::BilledCost { usd: 4.0 },
+                    EngineEvent::BilledCost { usd: f64::NAN },
+                ],
+                Some(5.0),
+                &[],
+                false,
+                true,
+            ),
+        ];
+        for (i, (events, max, pauses, held, started)) in cases.into_iter().enumerate() {
+            let mut s = run(start.clone(), events)?;
+            s.max_billed_usd = max;
+            let cmds = decide(&s);
+            assert_eq!(paused(&cmds), pauses, "case {i}: {cmds:?}");
+            assert_eq!(
+                (ceiling(&cmds), starts(&cmds)),
+                (held, started),
+                "case {i}: {cmds:?}"
+            );
+        }
+        let mut stopped = run(start, &[EngineEvent::BilledCost { usd: 9.0 }])?;
+        (stopped.max_billed_usd, stopped.stopped) = (Some(1.0), true);
+        assert!(matches!(
+            decide(&stopped).as_slice(),
+            [EngineCommand::EndSession { .. }]
+        ));
+        Ok(())
     }
 
     #[test]

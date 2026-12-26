@@ -212,6 +212,7 @@ mod tests {
         assert!(start.contains(&HarnessStreamEvent::SessionStarted {
             session_id: "ses_hermes_1".to_owned(),
             model: Some("hermes-default".to_owned()),
+            billing: None,
         }));
 
         let ok = HermesHarness.parse_stream_line(

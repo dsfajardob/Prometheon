@@ -404,6 +404,10 @@ pub enum HarnessStreamEvent {
         session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// How the CLI says this run is paid (FTR-PRICING), derived by its class: `Unknown` for
+        /// a value it does not recognise. Absent when the CLI says nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billing: Option<crate::BillingClass>,
     },
     /// The final answer of the invocation.
     Result {
@@ -775,6 +779,7 @@ mod tests {
             HarnessStreamEvent::SessionStarted {
                 session_id: "sess_1".to_owned(),
                 model: Some("gpt-5.4".to_owned()),
+                billing: None,
             },
             HarnessStreamEvent::Result {
                 text: "done".to_owned(),

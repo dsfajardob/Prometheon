@@ -92,9 +92,9 @@ use crate::catalog::{
     ModelCatalogOverridesFile, RemovedModelWarning,
 };
 use crate::environment::{
-    BillingEnvVar, DaemonHealth, EnvAuditSummary, EnvCatalogFile, EnvCliReadName, EnvHeldBack,
-    EnvHeldBackReason, EnvNameRules, EnvScope, EnvStartPreview, HarnessEnvFacts, ProjectEnvPolicy,
-    ProjectEnvironmentResponse, StartupWarning, StartupWarningKind,
+    BillingEnvVar, BillingSignalDef, DaemonHealth, EnvAuditSummary, EnvCatalogFile, EnvCliReadName,
+    EnvHeldBack, EnvHeldBackReason, EnvNameRules, EnvScope, EnvStartPreview, HarnessEnvFacts,
+    ProjectEnvPolicy, ProjectEnvironmentResponse, StartupWarning, StartupWarningKind,
 };
 use crate::invocations::*;
 use crate::library::*;
@@ -889,6 +889,7 @@ pub fn collect_types() -> Types {
         .register::<EnvHeldBack>()
         .register::<EnvAuditSummary>()
         .register::<BillingEnvVar>()
+        .register::<BillingSignalDef>()
         .register::<HarnessEnvFacts>()
         .register::<ProjectEnvironmentResponse>()
         .register::<EnvCliReadName>()
@@ -922,6 +923,7 @@ pub fn collect_types() -> Types {
         .register::<crate::pricing::RunCostSnapshot>()
         .register::<crate::pricing::PlanPriceEntry>()
         .register::<crate::pricing::PlanWorthSummary>()
+        .register::<crate::pricing::PlanWorthOmitted>()
         .register::<crate::pricing::MoneyBreakdown>()
         .register::<crate::pricing::CostCeilingSettings>()
         .register::<crate::usage::UsageResponse>()
