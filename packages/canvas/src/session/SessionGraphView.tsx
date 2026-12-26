@@ -35,7 +35,7 @@ import { LiveNodeBadge, LiveOverflowNote } from './LiveNodeBadge';
 import { InsideNodeMark } from './InsideNodeFrame';
 import { buildNestedLayer, composeSessionTree, useLiveNestedPipeline } from './useLiveNestedPipeline';
 import type { NestedOpenNode } from './useLiveNestedPipeline';
-import { handoverChipsByTurn, useSessionHandovers } from './ChildHandoversSection';
+import { handoverChipsByTurn, handoverFlowName, useSessionHandovers } from './ChildHandoversSection';
 import type { HandoverChip, SessionHandovers } from './ChildHandoversSection';
 import { SubFlowFrameFlowNodeView } from '@prometheon/nodes';
 import type { SubFlowFrameFlowNode } from '@prometheon/nodes';
@@ -2304,7 +2304,7 @@ function NestedHandoverDrawer(props: {
     <div className="fixed inset-y-0 right-0 z-40 flex">
       <Suspense fallback={null}>
         <LazyHandoverDrawer
-          handover={record} apiBaseUrl={apiBaseUrl} loopPassLimit={loop?.policy.max_iterations} catalogAssets={childAssets}
+          handover={record} flowName={handoverFlowName(session, record)} apiBaseUrl={apiBaseUrl} loopPassLimit={loop?.policy.max_iterations} catalogAssets={childAssets}
           assetContentUrl={assetContentUrl} assetPrompts={promptsState?.childId === childId ? promptsState.map : undefined}
           onWriteAsText={write} writingText={writing} onClose={onClose}
         />
