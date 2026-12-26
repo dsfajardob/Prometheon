@@ -1030,6 +1030,9 @@ function validateHarnesses(harnessEntries, errors) {
             errors.push(`${fileName}: model '${String(m.id)}' has invalid price_per_mtok`);
           }
         }
+        if (isNonNullObject(m) && m.local !== undefined && m.local !== null && typeof m.local !== 'boolean') {
+          errors.push(`${fileName}: model '${String(m.id)}' local must be true or false`);
+        }
       }
     }
     if (data.default_model !== undefined && data.default_model !== null && !modelIds.has(data.default_model)) {

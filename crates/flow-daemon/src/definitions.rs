@@ -770,24 +770,35 @@ pub async fn harness_pricing(
     data_dir: Option<PathBuf>,
     harness: HarnessId,
     model: Option<String>,
-) -> (Option<ModelPrice>, BillingMode) {
+) -> HarnessPricing {
     let read = tokio::task::spawn_blocking(move || {
         let defs = load_harness_definitions(data_dir.as_deref());
         let def = defs
             .into_iter()
             .find(|d| d.definition.harness_id == harness)?;
-        let price = (def.definition.models.iter())
-            .find(|m| Some(&m.id) == model.as_ref())
-            .and_then(|m| m.price_per_mtok);
-        Some((
-            price,
-            def.definition.billing_mode.unwrap_or(BillingMode::Auto),
-        ))
+        let entry = (def.definition.models.iter()).find(|m| Some(&m.id) == model.as_ref());
+        Some(HarnessPricing {
+            price: entry.and_then(|m| m.price_per_mtok),
+            mode: def.definition.billing_mode.unwrap_or(BillingMode::Auto),
+            local: entry.and_then(|m| m.local).unwrap_or(false),
+        })
     });
-    read.await
-        .ok()
-        .flatten()
-        .unwrap_or((None, BillingMode::Auto))
+    read.await.ok().flatten().unwrap_or(HarnessPricing {
+        price: None,
+        mode: BillingMode::Auto,
+        local: false,
+    })
+}
+
+/// What a harness file says about paying for one model's runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HarnessPricing {
+    /// Its price per million tokens, when the file sets one.
+    pub price: Option<ModelPrice>,
+    /// How the user says the CLI's runs are paid.
+    pub mode: BillingMode,
+    /// The model runs on this computer (`local: true`).
+    pub local: bool,
 }
 
 /// Sets the user's price of `model` in `{data_dir}/harnesses/<harness>.json`, every other key of
@@ -1260,7 +1271,8 @@ mod tests {
                 "{id} unexpected checked_versions"
             );
             // Size defaults are our own rough heuristics, labelled as such, so every harness
-            // ships them; prices are claims about a provider and are never shipped (below).
+            // ships them; a price is a claim about a provider, shipped only as read from its
+            // published list and dated (below).
             assert!(
                 entry.definition.estimate_defaults.is_some(),
                 "{id} must ship estimate_defaults"
@@ -1276,11 +1288,14 @@ mod tests {
                     "{id}/{} unexpected default_effort",
                     model.id
                 );
-                assert!(
-                    model.price_per_mtok.is_none(),
-                    "{id}/{} must not ship price_per_mtok",
-                    model.id
-                );
+                if let Some(price) = model.price_per_mtok {
+                    assert!(
+                        price.source == Some(flow_contracts::PriceSource::ProviderList)
+                            && price.effective_date.is_some(),
+                        "{id}/{} ships a price that is not the provider's dated list",
+                        model.id
+                    );
+                }
             }
             for cmd in &entry.definition.commands {
                 let expected_parser = match (id, cmd.command.as_str()) {

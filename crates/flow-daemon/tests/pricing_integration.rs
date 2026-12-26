@@ -309,3 +309,31 @@ async fn prices_are_written_to_the_users_files_and_limits_are_checked() -> TestR
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn shipped_prices_are_the_providers_and_a_local_model_is_marked()
+-> Result<(), Box<dyn std::error::Error>> {
+    use flow_contracts::{HarnessId, PriceSource};
+    use flow_daemon::definitions::harness_pricing;
+    let pricing = |h: &str, m: &str| harness_pricing(None, HarnessId::new(h), Some(m.to_owned()));
+    let opus = pricing("ClaudeCode", "claude-opus-4-6").await;
+    let price = opus.price.ok_or("opus ships a price")?;
+    assert_eq!(
+        (price.input, price.output, price.cached_input),
+        (5.0, 25.0, Some(0.5))
+    );
+    assert_eq!(price.source, Some(PriceSource::ProviderList));
+    assert!(!opus.local);
+    // A price that rises for long prompts cannot be one flat rate: it ships unpriced.
+    for (h, m) in [
+        ("ClaudeCode", "claude-haiku-5-5"),
+        ("Codex", "gpt-5.4"),
+        ("Codex", "gpt-6.2-sol"),
+    ] {
+        assert_eq!(pricing(h, m).await.price, None, "{m}");
+    }
+    let qwen = pricing("OpenCode", "qwen3.5-4b-agentic-coder-v4-mlx").await;
+    assert!(qwen.local);
+    assert_eq!(pricing("Hermes", "hermes-default").await.price, None);
+    Ok(())
+}

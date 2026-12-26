@@ -394,6 +394,7 @@ mod tests {
                         source: None,
                         effective_date: None,
                     }),
+                    local: None,
                 })
                 .into_iter()
                 .collect(),

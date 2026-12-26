@@ -4746,6 +4746,8 @@ export type HarnessModelDef = {
 	efforts: EffortId[],
 	default_effort?: EffortId | null,
 	price_per_mtok?: ModelPrice | null,
+	/**  The model runs on this computer: its runs are billed as local and cost nothing. */
+	local?: boolean | null,
 };
 
 /**  One harness's descriptor paired with its detected state on this computer. */

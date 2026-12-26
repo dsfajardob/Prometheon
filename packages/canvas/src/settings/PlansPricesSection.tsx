@@ -241,7 +241,14 @@ export function ModelPriceCatalogEditor(props: { readonly harnesses: readonly Ha
           <p className="text-xs font-medium text-muted-foreground">{h.descriptor.display_name}</p>
           <ul className="flex flex-col gap-1.5">
             {h.descriptor.models.map((m) => (
-              <ModelPriceRow key={m.id} harnessId={h.descriptor.harness_id} modelId={m.id} label={m.label} price={m.price_per_mtok} client={client} />
+              m.local === true ? (
+                <li key={m.id} data-testid={`model-price-${h.descriptor.harness_id}-${m.id}`} className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="w-44 truncate text-foreground" title={m.id}>{m.label}</span>
+                  <span className="text-muted-foreground">Runs on this computer: its runs cost nothing.</span>
+                </li>
+              ) : (
+                <ModelPriceRow key={m.id} harnessId={h.descriptor.harness_id} modelId={m.id} label={m.label} price={m.price_per_mtok} client={client} />
+              )
             ))}
           </ul>
         </div>

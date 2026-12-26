@@ -196,6 +196,9 @@ pub struct HarnessModelDef {
     pub default_effort: Option<EffortId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_per_mtok: Option<ModelPrice>,
+    /// The model runs on this computer: its runs are billed as local and cost nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<bool>,
 }
 
 /// One personalized command of a CLI as its definition file declares it. The registry turns it
