@@ -989,7 +989,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
                       <div className="md:col-span-9">
-                        <AttachmentPasteZone key={activeDocKey} upload={pictureUpload} attachments={docPictures[activeDocKey] ?? []} onAttachmentsChange={(next) => { setDocPictures((all) => ({ ...all, [activeDocKey]: next })); }} disabled={submittingUpdate} testId="spec-editor-pictures">
+                        <AttachmentPasteZone listKey={activeDocKey} upload={pictureUpload} attachments={docPictures[activeDocKey] ?? []} onAttachmentsChange={(next) => { setDocPictures((all) => ({ ...all, [activeDocKey]: next })); }} disabled={submittingUpdate} testId="spec-editor-pictures">
                         <PromptTextarea id="spec-editor-body" label={`Markdown (${activeDoc.path})`} value={draftBody} onChange={(nextValue: string): void => { patchEditorOverride({ documents: draftDocs.map((d) => d.path === activeDoc.path ? { ...d, content: nextValue } : d) }); }} rows={14} disabled={submittingUpdate} showMetrics error={bodyError} hint={`Saving appends v${String(activeSpecDetail.spec.current_version + 1)} without overwriting prior versions.`} testId="spec-editor-body" />
                         <PictureThumbnails text={draftBody} pictureUrl={pictureHost?.url ?? null} testId="spec-editor-picture-lines" />
                         </AttachmentPasteZone>

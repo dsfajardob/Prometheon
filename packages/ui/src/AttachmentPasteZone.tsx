@@ -47,6 +47,8 @@ export interface AttachmentPasteZoneProps {
   readonly upload: AttachmentUpload | null;
   readonly attachments: readonly PastedAttachment[];
   readonly onAttachmentsChange: (next: readonly PastedAttachment[]) => void;
+  /** Which list `attachments` is (one zone over several documents): an upload ends in the list it was pasted into. */
+  readonly listKey?: string | undefined;
   readonly disabled?: boolean | undefined;
   readonly testId?: string | undefined;
   readonly className?: string | undefined;
@@ -58,12 +60,12 @@ export interface AttachmentPasteZoneProps {
  * removed chip only leaves the list; the stored picture stays until it is collected.
  */
 export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactElement {
-  const { upload, attachments, onAttachmentsChange, disabled = false, testId = 'attachment-paste-zone', className, children } = props;
+  const { upload, attachments, onAttachmentsChange, listKey = '', disabled = false, testId = 'attachment-paste-zone', className, children } = props;
   const [uploading, setUploading] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
-  // The list as it is now: an upload that ends late adds to it, never to the list of its paste.
-  const latest = useRef(attachments);
-  useEffect(() => { latest.current = attachments; }, [attachments]);
+  // Each list as it is now: an upload that ends late adds to it, never to the list as it was at its paste.
+  const latest = useRef(new Map<string, readonly PastedAttachment[]>());
+  useEffect(() => { latest.current.set(listKey, attachments); }, [listKey, attachments]);
 
   const onPaste = (event: ClipboardEvent<HTMLDivElement>): void => {
     if (event.defaultPrevented || disabled) return;
@@ -74,12 +76,14 @@ export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactEleme
     if (upload === null) { setNotice(STRINGS.noProject); return; }
     const accepted = images.filter((file) => PICTURE_TYPES.includes(file.type));
     setNotice(accepted.length < images.length ? STRINGS.unsupported : null);
+    const key = listKey;
     for (const file of accepted) {
       setUploading((count) => count + 1);
       void upload(file)
         .then((stored) => {
-          latest.current = [...latest.current.filter((kept) => kept.hash !== stored.hash), stored];
-          onAttachmentsChange(latest.current);
+          const next = [...(latest.current.get(key) ?? []).filter((kept) => kept.hash !== stored.hash), stored];
+          latest.current.set(key, next);
+          onAttachmentsChange(next);
         })
         .catch((err: unknown) => { setNotice(err instanceof Error && err.message.trim().length > 0 ? err.message : STRINGS.failed); })
         .finally(() => { setUploading((count) => count - 1); });
