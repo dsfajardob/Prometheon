@@ -59,6 +59,7 @@ export * from './gitDeliveryApiClient';
 export * from './changeSetsApiClient';
 export * from './modelPrices';
 export * from './estimateApiClient';
+export * from './promptPartsClient';
 export * from './usageApiClient';
 export * from './dashboardApiClient';
 export * from './dashboardUrlState';

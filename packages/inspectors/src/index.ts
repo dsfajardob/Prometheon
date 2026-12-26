@@ -80,6 +80,7 @@ export type {
   CustomMetricsSectionProps,
   PluginTraceEntry,
 } from './CustomMetricsSection';
+export { PROMPT_SOURCE_LABEL, PromptPartsBreakdown, PromptSourceShares } from './PromptSourcesPanel';
 export { TrialRunPanel } from './TrialRunPanel';
 export type { TrialRunPanelProps } from './TrialRunPanel';
 export {
