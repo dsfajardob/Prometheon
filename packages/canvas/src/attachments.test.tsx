@@ -1,0 +1,126 @@
+import type { ReactElement, ReactNode } from 'react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
+import type { AgentProfile, CreateAgentProfileRequest, PostChatMessageRequest, Project, UpdateAgentProfileRequest, UserQuestion } from '@prometheon/contracts';
+import { createFakeQuestionApiClient, createStarterAgents, useChatStore, useQuestionStore } from '@prometheon/domain';
+import type { ChatApiClient } from '@prometheon/domain';
+import { makeHarnessOverviewsFromDefinitions } from '@prometheon/domain/testing';
+import { AgentProfileForm } from '@prometheon/nodes';
+import { AttachmentHostContext } from '@prometheon/ui';
+import type { AttachmentHost } from '@prometheon/ui';
+import { AnswerContext, AnswerGatePanel } from './session/AnswerGatePanel';
+import { SessionChatDrawer } from './session/SessionChatDrawer';
+import { SpecsTab } from './workspace/SpecsTab';
+
+const FORBIDDEN = /\b(?:bg|text|border|ring|from|to|via)-(?:zinc|slate|gray|neutral|black|white)\b|#[0-9a-fA-F]{3,8}\b|\bdark:|transition-all/;
+const HASH = 'a'.repeat(64);
+const LINK = `![shot.png](cas:${HASH})`;
+const picture = (name: string, type = 'image/png'): File => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], name, { type });
+const urlOf = (input: RequestInfo | URL | undefined): string => (typeof input === 'string' ? input : input instanceof URL ? input.href : (input?.url ?? ''));
+const paste = (target: Element, file: File): void => {
+  fireEvent.paste(target, { clipboardData: { files: [file], items: [{ kind: 'file', getAsFile: () => file }] } });
+};
+
+function fakeHost(): AttachmentHost & { readonly upload: ReturnType<typeof vi.fn<AttachmentHost['upload']>> } {
+  return { upload: vi.fn<AttachmentHost['upload']>((file) => Promise.resolve({ hash: HASH, name: file.name })), url: (hash) => `http://daemon.test/api/assets/${hash}` };
+}
+const withHost = (host: AttachmentHost | null, node: ReactNode): ReactElement => <AttachmentHostContext value={host}>{node}</AttachmentHostContext>;
+
+beforeEach(() => {
+  window.innerWidth = 1440;
+  window.innerHeight = 900;
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); useChatStore.setState({ sessions: {}, threads: {} }); useQuestionStore.setState({ sessions: {} }); });
+
+describe('pasted pictures (1440x900)', () => {
+  it('uploads a pasted spec screenshot by POST /api/assets, says why a picture is refused, and saves it as a link', async () => {
+    const fetchSpy = vi.fn<typeof fetch>((input) => {
+      const big = urlOf(input).includes('name=big.png');
+      const body = big ? { status: 413, detail: 'The picture is larger than 10 MB.', fields: [] } : { hash: HASH, kind: 'Image', mime: 'image/png', size_bytes: 4, filename: 'shot.png', producer_node: 'upload' };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: big ? 413 : 201 }));
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const project: Project = { id: 'prj_1', name: 'P', description: '', root_path: '/w', asset_output_subdir: 'outputs', linked_folders: [], core_instruction: DEFAULT_CORE_INSTRUCTION, created_at_utc_ms: 1, updated_at_utc_ms: 1 };
+    const onCreateSpec = vi.fn(() => Promise.resolve(null));
+    render(<SpecsTab project={project} specs={[]} activeSpecDetail={null} includeArchived={false} onToggleIncludeArchived={vi.fn()} onSelectSpec={vi.fn()} onCreateSpec={onCreateSpec} onUpdateSpec={vi.fn()} onCopyToProject={vi.fn(() => Promise.resolve(null))} />);
+    fireEvent.click(screen.getByTestId('new-spec-button'));
+    fireEvent.change(screen.getByLabelText(/Title/i), { target: { value: 'Spec' } });
+    const body = screen.getByTestId('new-spec-body');
+    paste(body, picture('shot.png'));
+    await screen.findByTestId(`attachment-chip-${HASH}`);
+    const [url, init] = fetchSpy.mock.calls[0] ?? [];
+    expect(urlOf(url)).toMatch(/\/api\/assets\?project_id=prj_1&name=shot\.png$/);
+    expect(init?.method).toBe('POST');
+    paste(body, picture('anim.gif', 'image/gif'));
+    expect(screen.getByTestId('new-spec-pictures-notice').textContent).toBe('Paste a PNG, JPEG or WebP picture.');
+    paste(body, picture('big.png'));
+    await waitFor(() => { expect(screen.getByTestId('new-spec-pictures-notice').textContent).toBe('The picture is larger than 10 MB.'); });
+    expect(FORBIDDEN.test(screen.getByTestId('new-spec-pictures').outerHTML)).toBe(false);
+    fireEvent.click(screen.getByTestId('new-spec-submit'));
+    await waitFor(() => { expect(onCreateSpec).toHaveBeenCalledWith(expect.objectContaining({ markdown_body: LINK })); });
+  });
+
+  it('links pasted pictures to an answer and a chat message (comments: inspectors diff/attachments.test.tsx)', async () => {
+    const host = fakeHost();
+    // An answer in free text.
+    const question: UserQuestion = { id: 'qst_1', session_id: 'ses_1', turn_id: 'trn_1', node_id: 'n', invocation_id: 'inv_1', round_number: 1, dedup_key: 'k', prompt_text: 'Which layout?', rationale: 'Why', choices: [], default_answer: 'Grid', asked_at_utc_ms: 1 };
+    useQuestionStore.setState({ sessions: { ses_1: { questions: [question], loaded: true, error: null, refusal: null } } });
+    const fake = createFakeQuestionApiClient({ questions: [question] });
+    const answerQuestions = vi.fn(fake.answerQuestions);
+    const answers = render(withHost(host, (
+      <AnswerContext value={{ client: { ...fake, answerQuestions }, focusQuestionId: null, focusQuestion: vi.fn() }}>
+        <AnswerGatePanel sessionId="ses_1" scope={{ kind: 'turn', turnId: 'trn_1' }} />
+      </AnswerContext>
+    )));
+    fireEvent.click(screen.getByRole('radio', { name: 'Something else' }));
+    paste(screen.getByTestId('answer-text-qst_1'), picture('shot.png'));
+    await screen.findByTestId(`attachment-chip-${HASH}`);
+    fireEvent.click(screen.getByTestId('answer-send'));
+    await waitFor(() => { expect(answerQuestions).toHaveBeenCalledWith('ses_1', { answers: [{ question_id: 'qst_1', mode: 'free_text', answer: LINK }] }); });
+    answers.unmount();
+
+    // A chat message: the picture is uploaded, then goes with the message as its file.
+    const chatId = 'cht_default_ses_1';
+    const postMessage = vi.fn((_id: string, request: PostChatMessageRequest) => Promise.resolve({
+      message: { id: 'cmg_1', chat_id: chatId, role: 'user' as const, content: request.content, attachment_ids: ['art_0'], created_at_utc_ms: 1 },
+      route: { kind: 'default_responder' as const }, dispatched: false,
+    }));
+    const chat: ChatApiClient = {
+      listChats: () => Promise.resolve({ chats: [{ id: chatId, session_id: 'ses_1', title: 'Chat', is_default: true, created_at_utc_ms: 1 }], mention_targets: [], limits: { max_chars: 100, max_attachments: 2, max_attachment_bytes: 1024 } }),
+      createChat: vi.fn(), listMessages: () => Promise.resolve({ messages: [] }), postMessage,
+    };
+    render(withHost(host, <SessionChatDrawer sessionId="ses_1" client={chat} streamClient={null} onClose={vi.fn()} />));
+    await screen.findByTestId('chat-new-thread');
+    paste(screen.getByTestId('chat-composer'), picture('shot.png'));
+    const chip = await screen.findByTestId(`attachment-chip-${HASH}`);
+    expect(within(screen.getByTestId('chat-pictures')).getByText('shot.png')).toBe(within(chip).getByText('shot.png'));
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => { expect(postMessage).toHaveBeenCalledTimes(1); });
+    expect(postMessage.mock.calls[0]?.[1].attachments?.map((file) => [file.name, file.kind])).toEqual([['shot.png', 'Image']]);
+    expect(host.upload).toHaveBeenCalledTimes(2);
+    expect(FORBIDDEN.test(document.body.innerHTML)).toBe(false);
+  });
+
+  it('uploads a project agent picture to avatar_cas_hash with a live preview, and resets to the identicon', async () => {
+    const host = fakeHost();
+    const starter = createStarterAgents(1)[0];
+    if (starter === undefined) throw new Error('a starter agent');
+    const agent: AgentProfile = { ...starter, project_id: 'prj_1' };
+    const onSubmit = vi.fn<(payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void>();
+    render(withHost(host, <AgentProfileForm initialAgent={agent} projectId="prj_1" harnesses={makeHarnessOverviewsFromDefinitions()} existingAgents={[agent]} onSubmit={onSubmit} onCancel={vi.fn()} />));
+    const file = picture('face.png');
+    fireEvent.change(screen.getByTestId('agent-avatar-file-input'), { target: { files: [file] } });
+    await waitFor(() => { expect(screen.getByTestId('agent-identity-icon-preview').getAttribute('src')).toBe(`http://daemon.test/api/assets/${HASH}`); });
+    expect(host.upload).toHaveBeenCalledWith(file);
+    fireEvent.submit(screen.getByTestId('agent-profile-form'));
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ avatar_cas_hash: HASH });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Picture' }));
+    fireEvent.click(screen.getByTestId('agent-avatar-remove-btn'));
+    await waitFor(() => { expect(screen.getByTestId('agent-identity-icon-preview').tagName).toBe('svg'); });
+    fireEvent.submit(screen.getByTestId('agent-profile-form'));
+    expect(onSubmit.mock.calls[1]?.[0]).toMatchObject({ avatar_cas_hash: null });
+    expect(FORBIDDEN.test(screen.getByTestId('agent-profile-form').outerHTML)).toBe(false);
+  });
+});

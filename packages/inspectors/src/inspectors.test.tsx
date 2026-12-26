@@ -419,6 +419,9 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
 
     // Live streamed logs present (Stdout + Stderr)
     const logViewer = screen.getByTestId('inspector-xterm-logs');
+    const failureSummary = screen.getByTestId('run-failure-summary');
+    expect(failureSummary.textContent).toContain('codex reached its usage limit, so Prometheon rolled this step back');
+    expect(failureSummary.compareDocumentPosition(logViewer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(logViewer.textContent).toContain('Running cargo test --workspace');
     expect(logViewer.textContent).toContain(
       'HTTP 429 quota exhausted for codex',

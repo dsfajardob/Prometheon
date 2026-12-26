@@ -31,6 +31,7 @@ import {
   createBlankTurnAwareFlow,
   createChatApiClient,
   createDisclaimerApiClient,
+  createEnvironmentApiClient,
   createEstimateApiClient,
   createFlowApiClient,
   createGitDeliveryApiClient,
@@ -49,6 +50,7 @@ import {
   useAgentRosterStore,
   useAttentionStore,
   useCatalogStore,
+  useConnectionStore,
   useDisclaimerStore,
   useFlowGraphStore,
   useNavigationStore,
@@ -61,6 +63,7 @@ import type {
   ArtifactsApiClient,
   AttentionStoreState,
   DisclaimerApiClient,
+  EnvironmentApiClient,
   InvocationsApiClient,
   LimitsApiClient,
   FlowApiClient,
@@ -74,7 +77,8 @@ import type {
   WorkerApiClient,
 } from '@prometheon/domain';
 import { LimitHoldsProvider } from '@prometheon/nodes';
-import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
+import { ErrorBoundary, ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
+import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
@@ -116,6 +120,10 @@ export interface FlowWorkbenchProps {
     | ((session: Session) => ReactElement)
     | undefined;
   readonly onOpenNewSessionModal?: (() => void) | undefined;
+  /** Reads the daemon's version (`GET /api/health`); defaults to the daemon at `apiBaseUrl`. */
+  readonly healthClient?: Pick<EnvironmentApiClient, 'getHealth'> | undefined;
+  /** The version this page was built as; defaults to the build's own. */
+  readonly clientVersion?: string | null | undefined;
 }
 
 type FlowsSubView = 'directory' | 'graph';
@@ -176,6 +184,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
+    healthClient,
+    clientVersion,
   } = props;
 
   const resolvedApiBaseUrl = useMemo<string>(
@@ -431,6 +441,28 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     () => useAttentionStore.getState().watch(resolvedSpec003Client, resolvedApiClient.eventStreamClient?.() ?? null),
     [resolvedSpec003Client, resolvedApiClient],
   );
+  // Offline, catch-up and version prompts follow the same global socket's reconnects.
+  useEffect(() => {
+    const health = healthClient ?? createEnvironmentApiClient(resolvedApiBaseUrl);
+    return useConnectionStore.getState().watch({
+      stream: resolvedApiClient.eventStreamClient?.() ?? null,
+      readHealth: () => health.getHealth(),
+      clientVersion: clientVersion === undefined ? readBuildVersion() : clientVersion,
+    });
+  }, [healthClient, resolvedApiBaseUrl, resolvedApiClient, clientVersion]);
+  const offline = useConnectionStore((state) => state.reach === 'offline');
+  // From 1024 to 1199px the sidebar is its icon rail; it opens again when the window grows back.
+  useEffect(() => {
+    let folded = false;
+    const fit = (): void => {
+      const nav = useNavigationStore.getState(), narrow = window.innerWidth < 1200;
+      if (narrow && !nav.sidebarCollapsed) { folded = true; nav.setSidebarCollapsed(true); }
+      else if (!narrow && folded) { folded = false; nav.setSidebarCollapsed(false); }
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return (): void => { window.removeEventListener('resize', fit); };
+  }, []);
   // The tab counts it as the sidebar does, without rendering the app again.
   useEffect(() => {
     const showCount = (state: AttentionStoreState): void => {
@@ -1310,13 +1342,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           />
           )}
 
-          <div className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div data-live={offline ? 'offline' : 'online'} className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
+            <ConnectionStatusStrip />
             <RecoveryBannerStrip client={resolvedSpec003Client} />
             <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />
             <ExecutionDisclaimerDialog />
             <LimitHoldStrip client={limitsClient} harnesses={rosterHarnesses} agents={rosterAgents} catalog={savedCatalog} />
             {activePage === 'flows' ? (
-              flowsSubView === 'directory' ? (
+              <ErrorBoundary key={`flows-${flowsSubView}`} onHome={(): void => { setActivePage('home'); }} testId="page-error-boundary">
+              {flowsSubView === 'directory' ? (
                 <FlowsOverviewPage
                   savedFlows={savedFlows}
                   createdFlows={createdFlows}
@@ -1384,7 +1418,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   onDeleteNode={removeNode}
                   onDismissBanner={handleDismissBanner}
                 />
-              )
+              )}
+              </ErrorBoundary>
             ) : (
               <WorkspacePages
                 activePage={activePage}

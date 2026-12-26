@@ -68,6 +68,7 @@ import {
   useSessionStore,
   withYoloFlips,
   createPlansApiClient,
+  createAssetCatalogApiClient,
 } from '@prometheon/domain';
 import type {
   ChatApiClient,
@@ -83,7 +84,8 @@ import type {
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton, toast } from '@prometheon/ui';
+import { ActionMenu, AttachmentHostContext, Button, DropdownMenuItem, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, toast } from '@prometheon/ui';
+import { projectPictureHost } from '../pictureHost';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -483,6 +485,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const closeChat = useCallback((): void => { setChatOpen(false); }, []);
   const [chatDrafts] = useState<ChatDrafts>(() => new Map());
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
+  // Pictures pasted in the chat, an answer or a review comment go to the session's project.
+  const pictureHost = useMemo(() => projectPictureHost(session.project_id, createAssetCatalogApiClient(resolvedApiBaseUrl)), [session.project_id, resolvedApiBaseUrl]);
   // Picture requests: read again whenever the session changes, and taken from the daemon's frames.
   const pictureClient = useMemo<PictureRequestApiClient | null>(
     () => pictureClientProp ?? (effectiveClient !== null ? createPictureRequestApiClient(resolvedApiBaseUrl) : null),
@@ -756,6 +760,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
 
   return (
+    <AttachmentHostContext value={pictureHost}>
     <div
       data-testid="session-workspace"
       className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto text-foreground"
@@ -1187,13 +1192,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       <main className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
         {activeView === undefined || diffExpanded ? null : (
           <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}><CardDetailContext value={openCardDetail}>
-            <Suspense fallback={<SessionViewFallback />}>
-              <SessionViewSlot
-                key={activeView.id}
-                Component={getLazySessionView(activeView)}
-                viewProps={viewProps}
-              />
-            </Suspense>
+            <ErrorBoundary key={activeView.id} onHome={onBackToHome} testId="session-tab-error-boundary">
+              <Suspense fallback={<SessionViewFallback />}>
+                <SessionViewSlot Component={getLazySessionView(activeView)} viewProps={viewProps} />
+              </Suspense>
+            </ErrorBoundary>
           </CardDetailContext></EstimateClientContext></SessionInvocationContext>
         )}
         {diffCard === undefined ? null : (
@@ -1276,5 +1279,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         </div>
       ) : null}
     </div>
+    </AttachmentHostContext>
   );
 }

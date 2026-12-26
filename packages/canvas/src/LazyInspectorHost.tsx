@@ -37,6 +37,7 @@ import {
   usePluginsStore,
   useProjectStore,
   useRunTelemetryStore,
+  useNavigationStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type { FlowApiClient, InvocationsApiClient, PluginsApiClient, VersionsApiClient } from '@prometheon/domain';
@@ -49,7 +50,7 @@ import {
 import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './workspace/ProjectAgentsOverridesView';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
-import { Button, DrawerShell, toast } from '@prometheon/ui';
+import { Button, DrawerShell, ErrorBoundary, toast } from '@prometheon/ui';
 import {
   ArrowLeftRight,
   Copy,
@@ -581,6 +582,8 @@ export function LazyInspectorHost(
             </FlowStepsProvider>
           </DrawerShell>
         ) : activeInspector !== undefined ? (
+          // A crashing inspector panel stays inside its own boundary; the graph beside it keeps working.
+          <ErrorBoundary key={`${activeInspector.id}:${node.id}`} onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="inspector-error-boundary">
           <Suspense
             fallback={
               <InspectorSuspenseFallback
@@ -611,6 +614,7 @@ export function LazyInspectorHost(
               projectFolders,
             })}
           </Suspense>
+          </ErrorBoundary>
         ) : (
           <DrawerShell
             title={resolvedNodeTitle}

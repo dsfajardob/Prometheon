@@ -2296,6 +2296,9 @@ async fn create_agent(
         };
     crate::library_routes::check_agent_lib_ids(&state, req.project_id.as_ref(), &req.runtime)
         .await?;
+    if let Some(hash) = req.avatar_cas_hash.as_deref() {
+        check_avatar_blob(&state, target_entry.as_ref(), hash).await?;
+    }
 
     let now = now_utc_ms();
     let profile = AgentProfile {
@@ -2366,6 +2369,11 @@ async fn update_agent(
     }
     crate::library_routes::check_agent_lib_ids(&state, existing.project_id.as_ref(), &req.runtime)
         .await?;
+    if let Some(hash) = (req.avatar_cas_hash.as_deref())
+        .filter(|hash| existing.avatar_cas_hash.as_deref() != Some(*hash))
+    {
+        check_avatar_blob(&state, entry_opt.as_ref(), hash).await?;
+    }
     let runtime = locked_agent_runtime(&existing.runtime, req.runtime)?;
 
     let existing_avatar_file = existing
@@ -2416,6 +2424,39 @@ async fn update_agent(
     )
     .await?;
     Ok((etag_header(new_rev), Json(saved)).into_response())
+}
+
+/// A picture an agent names by its CAS address: only a project agent may name one, and only one
+/// stored in its own project's workspace. A global agent's picture is part of its definition
+/// (its picture file beside it), never a blob of some project. Anything else is a 422 on
+/// `avatar_cas_hash`.
+async fn check_avatar_blob(
+    state: &AppState,
+    entry_opt: Option<&WorkspaceListEntry>,
+    hash: &str,
+) -> Result<(), Spec002ApiError> {
+    use flow_contracts::AssetStore as _;
+    let refused = |code: &str, message: &str| {
+        Spec002ApiError::unprocessable(
+            message.to_owned(),
+            vec![FieldValidationError {
+                field: "avatar_cas_hash".to_owned(),
+                code: code.to_owned(),
+                message: message.to_owned(),
+            }],
+        )
+    };
+    let Some(entry) = entry_opt else {
+        let message = "A global agent keeps its picture beside its definition: upload it as the agent's picture file instead.";
+        return Err(refused("avatar_global_agent", message));
+    };
+    let store = open_project_store_for_write(state, &entry.root_path).await?;
+    let hash = flow_contracts::Blake3Hash::new(hash);
+    if store.asset_store().blob_path(&hash).is_ok() {
+        return Ok(());
+    }
+    let message = "Upload the picture to this project first: it holds no picture at this address.";
+    Err(refused("avatar_not_stored", message))
 }
 
 /// Deletes an agent profile. For global agents, removes `{data_dir}/agents/{id}.json` first and

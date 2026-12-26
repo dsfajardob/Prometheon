@@ -59,6 +59,7 @@ import { countAgentTurnsInGraph } from './agentTurns';
 import { PromptSourcesPanel, isComposedPromptPart } from './PromptSourcesPanel';
 import { ToolCallsPanel } from './ToolCallsPanel';
 import { NodeAssetThumbnails } from './NodeAssetThumbnails';
+import { RunFailureSummary } from './outputs/RunFailureSummary';
 
 export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly invocation?: InvocationRecord | null | undefined;
@@ -683,6 +684,16 @@ export function NodeInspectorDrawer(
                   <Button variant="secondary" size="xs" testId="inspector-sub-agents-open" onClick={(): void => { onInspectInvocation(inspectableInvocationId); }}>See them</Button>
                 ) : null}
               </div>
+            ) : null}
+            {runtime !== undefined ? (
+              <RunFailureSummary
+                status={runtime.status}
+                error={runtime.error ?? invocation?.error_message ?? null}
+                errorClass={invocation?.error_class}
+                breakReason={runtime.breakReason}
+                quotaStatus={runtime.quotaStatus}
+                stuckReason={invocation?.stuck?.reason}
+              />
             ) : null}
             {runtime !== undefined &&
             runtime.error !== null &&

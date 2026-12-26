@@ -3,7 +3,8 @@ import type { Context, KeyboardEvent, ReactElement } from 'react';
 import type { AnswerQuestionsRequest, CardId, QuestionAnswerInput, SessionId, TurnId, UserQuestion } from '@prometheon/contracts';
 import { isQuestionPending, selectCardQuestions, selectTurnQuestions, useQuestionStore } from '@prometheon/domain';
 import type { QuestionApiClient } from '@prometheon/domain';
-import { Button, Textarea } from '@prometheon/ui';
+import { AttachmentPasteZone, Button, Textarea, useAttachmentHost, withAttachmentLinks } from '@prometheon/ui';
+import type { PastedAttachment } from '@prometheon/ui';
 import { MessageCircleQuestionMark } from 'lucide-react';
 
 /** The contract's `QUESTION_TEXT_MAX_CHARS`, counted in code points as the daemon counts. */
@@ -29,8 +30,9 @@ export function invocationAsked(questions: readonly UserQuestion[], invocationId
 /** A turn's own questions (those of no card), answered on the session's route, or one card's, answered on its route. */
 export type AnswerScope = { readonly kind: 'turn'; readonly turnId: TurnId } | { readonly kind: 'card'; readonly cardId: CardId };
 
-interface Draft { readonly pick: string; readonly text: string }
-const NO_DRAFT: Draft = { pick: '', text: '' };
+/** `pictures`: pasted into a free-text answer, sent as Markdown picture lines after its text. */
+interface Draft { readonly pick: string; readonly text: string; readonly pictures: readonly PastedAttachment[] }
+const NO_DRAFT: Draft = { pick: '', text: '', pictures: [] };
 const CHOICE = 'choice:';
 
 /** What a question offers, in order. The daemon takes free text for every question, one with choices too. */
@@ -43,7 +45,7 @@ function optionsOf(question: UserQuestion): readonly { readonly value: string; r
 /** The answer a draft makes; null while it makes none (nothing chosen, or a text that is empty or too long). */
 function answerOf(question: UserQuestion, draft: Draft): QuestionAnswerInput | null {
   const { pick } = draft;
-  const text = draft.text.trim();
+  const text = withAttachmentLinks(draft.text.trim(), draft.pictures);
   switch (pick) {
     case '':
       return null;
@@ -80,6 +82,7 @@ export interface AnswerGatePanelProps {
 export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | null {
   const { sessionId, scope } = props;
   const context = useContext(AnswerContext);
+  const pictureHost = useAttachmentHost();
   const cardId = scope.kind === 'card' ? scope.cardId : null;
   const questions = useQuestionStore(scope.kind === 'card' ? selectCardQuestions(sessionId, scope.cardId) : selectTurnQuestions(sessionId, scope.turnId));
   const refusal = useQuestionStore((state) => state.sessions[sessionId]?.refusal ?? null);
@@ -165,7 +168,7 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
             {pending.map((question, at) => {
               const id = `${baseId}-${String(at)}`;
               const draft = drafts[question.id] ?? NO_DRAFT;
-              const tooLong = draft.pick === 'free_text' && Array.from(draft.text.trim()).length > ANSWER_MAX_CHARS;
+              const tooLong = draft.pick === 'free_text' && Array.from(withAttachmentLinks(draft.text.trim(), draft.pictures)).length > ANSWER_MAX_CHARS;
               return (
                 <div key={question.id} data-testid={`answer-question-${question.id}`} className="space-y-1.5">
                   <p id={`${id}-text`} className="whitespace-pre-wrap break-words font-medium text-foreground">{question.prompt_text}</p>
@@ -190,6 +193,7 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
                     ))}
                   </div>
                   {draft.pick === 'free_text' ? (
+                    <AttachmentPasteZone upload={pictureHost?.upload ?? null} attachments={draft.pictures} disabled={busy} testId={`answer-pictures-${question.id}`} onAttachmentsChange={(pictures) => { setDraft(question.id, { pictures }); }}>
                     <Textarea
                       ariaLabel="Your answer"
                       ariaDescribedBy={`${id}-text`}
@@ -205,6 +209,7 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
                         send(false);
                       }}
                     />
+                    </AttachmentPasteZone>
                   ) : null}
                   {tooLong ? <p className="text-muted-foreground">An answer holds at most 2000 characters.</p> : null}
                   {own !== null && refusedId === question.id ? <p role="alert" className="whitespace-pre-wrap break-words text-status-error">{own.detail}</p> : null}
