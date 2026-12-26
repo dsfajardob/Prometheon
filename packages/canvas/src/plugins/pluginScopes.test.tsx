@@ -179,7 +179,7 @@ describe('plugin scopes (1440x900)', () => {
     expect(usePluginsStore.getState().installed[0]?.manifest).toEqual(manifest);
 
     useProjectStore.setState({ projects: [project], activeProjectId: null });
-    render(<AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} onCreateNewFlowForProject={vi.fn()} onApplyProjectRepo={vi.fn()} />);
+    render(<AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} />);
     expect(screen.getByTestId('nav-item-plugin-p-page')).toBeTruthy();
     cleanup();
     render(<ProjectPluginsBlock project={project} client={api} />);

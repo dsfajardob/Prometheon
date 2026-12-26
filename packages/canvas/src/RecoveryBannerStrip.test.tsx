@@ -118,7 +118,7 @@ describe('Stop everything', () => {
   function renderBoth(client: FakeClient): void {
     render(
       <>
-        <AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} onCreateNewFlowForProject={vi.fn()} onApplyProjectRepo={vi.fn()} recoveryClient={client} />
+        <AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} recoveryClient={client} />
         <RecoveryBannerStrip client={client} />
       </>,
     );
