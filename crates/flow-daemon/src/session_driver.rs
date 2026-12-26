@@ -5297,23 +5297,8 @@ impl Driver {
                     None if plain => (PickUp::AfterFailure, Vec::new()),
                     None => (PickUp::Start, Vec::new()),
                 };
-                if let (Some(b), PickUp::Cut(cp)) = (&branch, &mut pick_up) {
-                    let ws_port =
-                        flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
-                    for snap in cp.completed.values_mut() {
-                        if let Some(FlowValue::Workspace(ws)) = snap.outputs.get_mut(&ws_port)
-                            && !ws.commit_sha.is_empty()
-                            && ws.commit_sha != b.base
-                            && git_text(
-                                &b.repo,
-                                &["merge-base", "--is-ancestor", &ws.commit_sha, &b.base],
-                            )
-                            .await
-                            .is_ok()
-                        {
-                            ws.commit_sha.clone_from(&b.base);
-                        }
-                    }
+                if let PickUp::Cut(cp) = &mut pick_up {
+                    Box::pin(follow_branch_bases(cp, branch.as_ref(), &others)).await;
                 }
                 for node in fresh {
                     let text = format!(
@@ -12804,6 +12789,41 @@ async fn git_out(
 }
 
 /// [`git_out`] with no ceiling: its output, or why it failed.
+/// A cut run picked up again goes on from its branches: a completed node's workspace whose
+/// commit the unit's branch base already holds starts at that base, and so does each other
+/// folder's head at its own folder's base, so the run never goes back behind what was handed on.
+async fn follow_branch_bases(
+    cp: &mut flow_engine::coordinator::RunCheckpoint,
+    main: Option<&UnitBranch>,
+    others: &[UnitBranch],
+) {
+    let ws_port = PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
+    for snap in cp.completed.values_mut() {
+        let Some(FlowValue::Workspace(ws)) = snap.outputs.get_mut(&ws_port) else {
+            continue;
+        };
+        if let Some(b) = main
+            && behind_base(&b.repo, &ws.commit_sha, &b.base).await
+        {
+            ws.commit_sha.clone_from(&b.base);
+        }
+        for (folder, head) in ws.folder_heads.iter_mut().flatten() {
+            let Some(b) = others.iter().find(|b| &b.folder_id == folder) else {
+                continue;
+            };
+            if behind_base(&b.repo, head, &b.base).await {
+                head.clone_from(&b.base);
+            }
+        }
+    }
+}
+
+/// Whether `head` is an earlier commit of `base` in `repo`.
+async fn behind_base(repo: &Path, head: &str, base: &str) -> bool {
+    let args = ["merge-base", "--is-ancestor", head, base];
+    !head.is_empty() && head != base && git_text(repo, &args).await.is_ok()
+}
+
 pub(crate) async fn git_text(dir: &Path, args: &[&str]) -> Result<String, String> {
     match git_out(dir, args, None).await? {
         (true, out, _) => Ok(out),
@@ -13294,7 +13314,10 @@ mod merge_tests {
     use flow_contracts::{CommitAuthorMode, FlowGraph, RunDetailsResponse};
     use flow_git_cas::{GitDeliveryDriver, SharedRepoLocks};
 
-    use super::{CardMerge, Refusal, UnitBranch, merge_all_or_none, move_unit_branch, unit_git};
+    use super::{
+        CardMerge, Refusal, UnitBranch, follow_branch_bases, merge_all_or_none, move_unit_branch,
+        unit_git,
+    };
 
     type Res = Result<(), Box<dyn std::error::Error>>;
 
@@ -13349,6 +13372,109 @@ mod merge_tests {
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && text.contains("1 passed"), "{text}");
         Ok(false)
+    }
+
+    /// A cut run picked up again starts every folder at its branch's base when that base holds
+    /// the head the cut run left there, not only the workspace's own; a head the base does not
+    /// hold, or a folder with no branch, is left as it was.
+    #[tokio::test]
+    async fn a_cut_run_picks_every_folder_up_at_its_branch_base() -> Res {
+        use std::collections::BTreeMap;
+
+        use flow_contracts::{
+            FlowValue, GitSnapshot, NodeExecutionSnapshot, NodeId, NodeRunStatus, PortId, ports,
+        };
+
+        let tmp = tempfile::TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let mut commits = Vec::new();
+        for name in ["main", "site"] {
+            let repo = root.join(name);
+            std::fs::create_dir_all(&repo)?;
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["config", "user.name", "T"],
+                &["config", "user.email", "t@example.invalid"],
+                &["commit", "-q", "--allow-empty", "-m", "one"],
+            ] {
+                git(&repo, args)?;
+            }
+            let first = git(&repo, &["rev-parse", "HEAD"])?;
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"])?;
+            commits.push((repo.clone(), first, git(&repo, &["rev-parse", "HEAD"])?));
+        }
+        let [
+            (main_repo, main_first, main_base),
+            (site_repo, site_first, site_base),
+        ] = <[_; 2]>::try_from(commits).map_err(|_| "two repositories")?;
+        let branch = |repo: &Path, folder: &str, base: &str| UnitBranch {
+            repo: repo.to_path_buf(),
+            name: "prometheon/session-t".to_owned(),
+            base: base.to_owned(),
+            worktree: None,
+            folder_id: folder.to_owned(),
+            extra: folder != "f_main",
+        };
+        let main = branch(&main_repo, "f_main", &main_base);
+        let others = [branch(&site_repo, "f_site", &site_base)];
+        let heads = BTreeMap::from([
+            ("f_site".to_owned(), site_first.clone()),
+            ("f_gone".to_owned(), site_first.clone()),
+        ]);
+        let ws_port = PortId::from(ports::HARNESS_OUT_WORKSPACE);
+        let workspace = GitSnapshot {
+            repo_root: main_repo.clone(),
+            commit_sha: main_first,
+            hidden_ref: String::new(),
+            diff_asset: None,
+            folder_heads: Some(heads),
+        };
+        let done = NodeExecutionSnapshot {
+            node_id: NodeId::new("dev"),
+            status: NodeRunStatus::Succeeded,
+            iteration: 1,
+            token_usage: Default::default(),
+            quota_status: Default::default(),
+            break_reason: None,
+            outputs: BTreeMap::from([(ws_port.clone(), FlowValue::Workspace(workspace))]),
+            log_asset: None,
+            error: None,
+            composed_prompt: None,
+        };
+        let mut cp = flow_engine::coordinator::RunCheckpoint::default();
+        cp.completed.insert(NodeId::new("dev"), done);
+        follow_branch_bases(&mut cp, Some(&main), &others).await;
+        let workspace_of = |s: &NodeExecutionSnapshot| {
+            if let Some(FlowValue::Workspace(ws)) = s.outputs.get(&ws_port) {
+                Some(ws.clone())
+            } else {
+                None
+            }
+        };
+        let ws = cp.completed.values().find_map(workspace_of);
+        let ws = ws.ok_or("the workspace output")?;
+        let heads = ws.folder_heads.unwrap_or_default();
+        assert_eq!(
+            (
+                ws.commit_sha.as_str(),
+                heads.get("f_site"),
+                heads.get("f_gone")
+            ),
+            (main_base.as_str(), Some(&site_base), Some(&site_first))
+        );
+        // A base that does not hold the head (here: the head is newer) leaves it.
+        let older = [branch(&site_repo, "f_site", &site_first)];
+        let mut again = flow_engine::coordinator::RunCheckpoint::default();
+        let mut snap = cp.completed.remove(&NodeId::new("dev")).ok_or("dev")?;
+        if let Some(FlowValue::Workspace(ws)) = snap.outputs.get_mut(&ws_port) {
+            ws.folder_heads = Some(BTreeMap::from([("f_site".to_owned(), site_base.clone())]));
+        }
+        again.completed.insert(NodeId::new("dev"), snap);
+        follow_branch_bases(&mut again, None, &older).await;
+        let kept = again.completed.values().find_map(workspace_of);
+        let kept = kept.and_then(|ws| ws.folder_heads);
+        assert_eq!(kept.unwrap_or_default().get("f_site"), Some(&site_base));
+        Ok(())
     }
 
     /// Two cards finish together and the second is refused (a forbidden file, or a conflict
