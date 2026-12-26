@@ -1684,6 +1684,7 @@ function parseStartNodeDisableReason(value: unknown, field: string): StartNodeDi
   switch (value) {
     case 'no_picture_maker':
     case 'no_library_tool':
+    case 'cli_not_installed':
       return value;
     default:
       throw new Error(`Invalid StartNodeDisableReason for ${field}`);

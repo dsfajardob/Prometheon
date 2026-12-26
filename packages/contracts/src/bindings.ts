@@ -10605,12 +10605,14 @@ export type SpecVersionDiff = {
 	total_removed_lines: number,
 };
 
-/**  Why a start turned a node off: one per way of its asset worker that cannot work here. */
+/**  Why a start turned a node off: what blocks the ways of its asset worker here. */
 export type StartNodeDisableReason = 
 /**  Its CLI cannot make pictures itself (`HarnessCapabilities::asset_generation`). */
 "no_picture_maker" | 
 /**  No tool from the Library it may use is on, set up and found on this computer. */
-"no_library_tool";
+"no_library_tool" | 
+/**  The CLI it works with is not installed on this computer: no way of its works here. */
+"cli_not_installed";
 
 /**  The screen the app opens on. */
 export type StartPage = "home" | "flows" | "builder" | "agents" | "library" | "watch" | "dashboard";

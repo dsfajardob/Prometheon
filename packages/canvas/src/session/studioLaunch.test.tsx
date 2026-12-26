@@ -83,6 +83,7 @@ describe('starting a studio flow (STUDIO-03, 1440x900)', () => {
       ['both sent', { ...base, defaults: { ...base.defaults, given_values: { way: 'all' } } }, { ...base, defaults: { ...base.defaults, given_values: { way: 'all' } } }],
       ['none sent', { ...base, report: { can_launch: true, skipped_step_ids: [], checks: [] } }, { ...base, report: { can_launch: true, skipped_step_ids: [], checks: [] } }],
       ['null kept', { ...base, report: { ...base.report, auto_disabled_nodes: null }, defaults: { ...base.defaults, given_values: null } }, { ...base, report: { ...base.report, auto_disabled_nodes: null }, defaults: { ...base.defaults, given_values: null } }],
+      ['a CLI not installed', { ...base, report: { ...base.report, auto_disabled_nodes: [{ ...OFF, reasons: ['cli_not_installed'] }] } }, { ...base, report: { ...base.report, auto_disabled_nodes: [{ ...OFF, reasons: ['cli_not_installed'] }] } }],
       ['unknown reason', { ...base, report: { ...base.report, auto_disabled_nodes: [{ ...OFF, reasons: ['no_gpu'] }] } }, null],
     ];
     for (const [label, raw, parsed] of cases) {
