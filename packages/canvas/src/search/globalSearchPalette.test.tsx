@@ -50,7 +50,7 @@ function Harness(props: { readonly search?: (q: string) => Promise<SearchRespons
 }
 
 describe('global search palette (SEARCH-04)', () => {
-  it('opens on Cmd-K and Ctrl-K outside text fields, and each row does what its screen control does', () => {
+  it('opens on Cmd-K and Ctrl-K from anywhere, and each row does what its screen control does', () => {
     const calls: string[] = [];
     render(<Harness calls={calls} />);
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
@@ -60,12 +60,9 @@ describe('global search palette (SEARCH-04)', () => {
     expect(calls).toEqual(['needs:att_1']);
     expect(screen.queryByTestId('global-command-palette')).toBeNull();
 
-    // Like every shortcut, Ctrl-K is not taken from a text field (ACCESS-02).
+    // Ctrl-K opens it even while a text field has focus.
     screen.getByLabelText('Notes').focus();
     fireEvent.keyDown(screen.getByLabelText('Notes'), { key: 'K', ctrlKey: true });
-    expect(screen.queryByTestId('global-command-palette')).toBeNull();
-    screen.getByLabelText('Notes').blur();
-    fireEvent.keyDown(window, { key: 'K', ctrlKey: true });
     fireEvent.click(screen.getByTestId('palette-page-flows'));
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
     fireEvent.click(screen.getByTestId('palette-new-session'));

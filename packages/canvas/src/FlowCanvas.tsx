@@ -27,7 +27,7 @@ import type {
   OutputKind,
   PluginRegistry,
 } from '@prometheon/contracts';
-import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isAutoGate, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore, shouldConfirm, useAppSettingsStore } from '@prometheon/domain';
+import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isAutoGate, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore, shouldConfirm, singleKeyShortcutsEnabled, useAppSettingsStore } from '@prometheon/domain';
 import type {
   ConnectEdgeResult,
   ExpandedPipeline,
@@ -6196,6 +6196,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       const keyLower = event.key.toLowerCase();
       const hasPrimaryMod = (event.metaKey || event.ctrlKey) && !event.altKey;
       const hasNoMod = !event.metaKey && !event.ctrlKey && !event.altKey;
+      if (hasNoMod && (keyLower === 'f' || event.key === '/') && !singleKeyShortcutsEnabled()) return;
 
       if (event.key === 'Escape') {
         if (quickAddState !== null) {

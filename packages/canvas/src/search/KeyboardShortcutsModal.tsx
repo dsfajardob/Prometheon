@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { ReactElement } from 'react';
 import type { AppPage } from '@prometheon/domain';
-import { SHORTCUT_SCOPE_LABELS, getLocalStorage, readSingleKeyShortcuts, resolveShortcut, shortcutsByScope } from '@prometheon/domain';
+import { SHORTCUT_SCOPE_LABELS, resolveShortcut, shortcutsByScope, singleKeyShortcutsEnabled } from '@prometheon/domain';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, isEditableElementFocused } from '@prometheon/ui';
 
 /** The modifier key's name where the app runs: ⌘ on a Mac, Ctrl elsewhere. */
@@ -39,7 +39,7 @@ export function useAppShortcuts(handlers: AppShortcutHandlers): void {
         key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey,
         editable: isEditableElementFocused(event.target),
         dialogOpen: document.querySelector('[role="dialog"], [role="alertdialog"]') !== null,
-      }, pendingGo, readSingleKeyShortcuts(getLocalStorage()));
+      }, pendingGo, singleKeyShortcutsEnabled());
       clearTimer();
       pendingGo = result.pendingGo;
       if (pendingGo) timer = setTimeout(() => { pendingGo = false; timer = null; }, GO_SEQUENCE_TIMEOUT_MS);

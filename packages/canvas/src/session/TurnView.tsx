@@ -31,6 +31,7 @@ import {
   parseStructuredCardsPayload,
   runningInvocationOf,
   selectSessionQuestions,
+  singleKeyShortcutsEnabled,
   useAppSettingsStore,
   useProjectStore,
   useQuestionStore,
@@ -427,6 +428,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableElementFocused(event.target)) return;
       if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+      if ((event.key === 'j' || event.key === 'k') && !singleKeyShortcutsEnabled()) return;
       if (event.key === 'ArrowDown' || event.key === 'j') {
         event.preventDefault();
         setSelectedReviewIndex((i) => Math.min(Math.max(i, 0) + 1, reviewQueue.length - 1));

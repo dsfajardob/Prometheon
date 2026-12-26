@@ -1,3 +1,4 @@
+import { getLocalStorage } from './navigationStore';
 import type { AppPage } from './navigationStore';
 
 /** Where a shortcut works; the shortcuts list groups by it. */
@@ -87,18 +88,17 @@ export interface ShortcutResolution {
 }
 
 /**
- * The shell's one decision for a key press. No shortcut fires while typing. Single keys never fire
- * with a modifier held, over a dialog, or when the Keyboard setting has turned them off.
+ * The shell's one decision for a key press. Single keys never fire while typing, with a modifier
+ * held, over a dialog, or when the Keyboard setting has turned them off.
  */
 export function resolveShortcut(input: ShortcutKeyInput, pendingGo: boolean, singleKeysOn: boolean): ShortcutResolution {
   const none: ShortcutResolution = { action: null, pendingGo: false };
-  if (input.editable) return none;
   const key = input.key;
-  const lower = key.toLowerCase();
+  // A Cmd or Ctrl chord types nothing, so it passes the text-field guard; a single key never does.
   if ((input.metaKey || input.ctrlKey) && !input.altKey) {
-    return { action: lower === 'k' ? { kind: 'palette' } : null, pendingGo: false };
+    return { action: key.toLowerCase() === 'k' ? { kind: 'palette' } : null, pendingGo: false };
   }
-  if (input.metaKey || input.ctrlKey || input.altKey || input.dialogOpen || !singleKeysOn) return none;
+  if (input.editable || input.metaKey || input.ctrlKey || input.altKey || input.dialogOpen || !singleKeysOn) return none;
   if (pendingGo) {
     const go = KEYBOARD_SHORTCUTS.find((s) => s.scope === 'go-to' && s.keys[1]?.toLowerCase() === key);
     if (go?.action !== undefined) return { action: go.action, pendingGo: false };
@@ -121,6 +121,11 @@ export function readSingleKeyShortcuts(storage: Storage | null): boolean {
   } catch {
     return true;
   }
+}
+
+/** Read by every listener that answers a single key (the shell, the flow canvas, a session's review keys). */
+export function singleKeyShortcutsEnabled(): boolean {
+  return readSingleKeyShortcuts(getLocalStorage());
 }
 
 export function writeSingleKeyShortcuts(storage: Storage | null, on: boolean): void {

@@ -16,7 +16,7 @@ export default function KeyboardSection(props: SettingsSectionProps): ReactEleme
   return (
     <div className="flex max-w-2xl flex-col" data-testid="settings-section-keyboard">
       <SettingRow
-        label="Single-key shortcuts" description="?, [ and the G keys. Off, only shortcuts with ⌘ or Ctrl answer."
+        label="Single-key shortcuts" description="Keys pressed alone, such as ?, [, G H, F, / and J. Off, only shortcuts with ⌘ or Ctrl answer."
         source={singleKeys ? 'app_default' : 'user'} testId="settings-single-keys" focused={focusedEntryId === 'single-keys'}
         onReset={singleKeys ? undefined : (): void => { writeSingleKeyShortcuts(getLocalStorage(), true); setSingleKeys(true); }}
       >

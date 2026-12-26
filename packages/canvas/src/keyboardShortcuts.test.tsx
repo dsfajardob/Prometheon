@@ -9,6 +9,8 @@ import type { AppPage, ShortcutKeyInput } from '@prometheon/domain';
 import { makeSession, makeTurn } from '@prometheon/domain/testing';
 import { LiveAnnouncer } from '@prometheon/ui';
 import { AppSidebar, toggleSidebarFromKeyboard } from './AppSidebar';
+import { FlowCanvas } from './FlowCanvas';
+import { createDefaultPluginRegistry } from './registry';
 import { ShellAnnouncements } from './FlowWorkbench';
 import KeyboardSection from './settings/KeyboardSection';
 import { GO_SEQUENCE_TIMEOUT_MS, KeyboardShortcutsModal, useAppShortcuts } from './search/KeyboardShortcutsModal';
@@ -42,10 +44,10 @@ function Shell(props: { readonly calls: string[] }): ReactElement {
 }
 
 describe('keyboard shortcuts (ACCESS-02, 1440x900)', () => {
-  it('guards every shortcut: nothing while typing, single keys never with a modifier, over a dialog or when turned off', () => {
+  it('guards every shortcut: Cmd/Ctrl chords pass a text field, single keys never fire while typing, with a modifier, over a dialog or when turned off', () => {
     const cases: readonly [ShortcutKeyInput, boolean, boolean, string | null][] = [
       [press('k', { metaKey: true }), false, true, 'palette'],
-      [press('k', { ctrlKey: true, editable: true }), false, true, null],
+      [press('k', { ctrlKey: true, editable: true }), false, true, 'palette'],
       [press('?'), false, true, 'shortcuts'],
       [press('?', { editable: true }), false, true, null],
       [press('[', { ctrlKey: true }), false, true, null],
@@ -153,5 +155,15 @@ describe('keyboard shortcuts (ACCESS-02, 1440x900)', () => {
     expect(screen.getByTestId('settings-shortcut-list').textContent).toContain('Fold or open the sidebar');
     fireEvent.click(screen.getByTestId('settings-single-keys-switch'));
     expect(window.localStorage.getItem(KEYBOARD_PREFS_STORAGE_KEY)).toBe('{"singleKeys":false}');
+  });
+
+  it('with single keys off, the flow canvas does not answer its single keys', () => {
+    render(<div style={{ width: 1200, height: 800 }}><FlowCanvas registry={createDefaultPluginRegistry()} edgeMode="Forward" /></div>);
+    window.localStorage.setItem(KEYBOARD_PREFS_STORAGE_KEY, JSON.stringify({ singleKeys: false }));
+    fireEvent.keyDown(window, { key: '/' });
+    expect(screen.queryByTestId('flow-canvas-quick-add-popover')).toBeNull();
+    window.localStorage.removeItem(KEYBOARD_PREFS_STORAGE_KEY);
+    fireEvent.keyDown(window, { key: '/' });
+    expect(screen.getByTestId('flow-canvas-quick-add-popover')).toBeTruthy();
   });
 });
