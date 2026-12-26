@@ -5,7 +5,7 @@
 
 use flow_contracts::{
     BoardColumn, CardId, CardKind, CardSize, FlowGraph, FlowTurnDef, FlowValue, NodeId,
-    SessionCard, SessionId, StepId, StepMode,
+    SessionCard, SessionId, StepId, StepMode, StepSegment,
 };
 use serde_json::Value;
 
@@ -70,7 +70,7 @@ fn is_per_card(step: &FlowTurnDef) -> bool {
 /// The first step after the per-card line that is not per-card and whose loop has at least one
 /// checker (`card_loop(graph, &step.id)` with `checkers` non-empty). Its checkers are the
 /// verifiers and its writers the fixers; `None` when the flow has none. A whole review (a
-/// `Verdict` step without a loop) is not one.
+/// `Verdict` step without a loop) is not one, nor is a step marked before or after the rounds.
 #[must_use]
 pub fn integration_step(graph: &FlowGraph, steps: &[FlowTurnDef]) -> Option<IntegrationStep> {
     let mut ordered: Vec<&FlowTurnDef> = steps.iter().collect();
@@ -79,7 +79,7 @@ pub fn integration_step(graph: &FlowGraph, steps: &[FlowTurnDef]) -> Option<Inte
         .into_iter()
         .skip_while(|s| !is_per_card(s))
         .skip_while(|s| is_per_card(s))
-        .filter(|s| !is_per_card(s))
+        .filter(|s| !is_per_card(s) && s.effective_segment() == StepSegment::Main)
         .find_map(|step| {
             let CardLoop {
                 loop_node,
@@ -117,7 +117,7 @@ fn is_settled(state: &SessionState, card: &EngineCard) -> bool {
     }
 }
 
-fn done_in_round(state: &SessionState, card_id: &CardId) -> bool {
+pub(super) fn done_in_round(state: &SessionState, card_id: &CardId) -> bool {
     state.units.iter().any(|((_, cid), unit)| {
         cid.as_ref() == Some(card_id)
             && unit.round == state.round
@@ -579,6 +579,26 @@ mod tests {
             }
         }
         assert_eq!(integration_step(&graph, &before_only), None);
+        Ok(())
+    }
+
+    /// A step marked before or after the rounds is never the integration step, whatever its
+    /// loop; marked main it is, as unmarked.
+    #[test]
+    fn a_marked_step_with_a_checked_loop_is_not_integration() -> Res<()> {
+        let graph = team()?;
+        for (segment, found) in [
+            (StepSegment::Main, true),
+            (StepSegment::After, false),
+            (StepSegment::Before, false),
+        ] {
+            let mut all = steps(&graph);
+            for s in all.iter_mut().filter(|s| s.id.as_str() == "turn_5_ship") {
+                s.segment = Some(segment);
+            }
+            let found_id = integration_step(&graph, &all).map(|i| i.step_id);
+            assert_eq!(found_id.is_some(), found, "{segment:?}");
+        }
         Ok(())
     }
 

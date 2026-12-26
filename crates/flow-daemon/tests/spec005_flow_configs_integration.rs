@@ -169,7 +169,7 @@ async fn flow_graph_templates_seed_json_files_with_start_end_rounds_and_turns() 
     let (status, templates): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(templates.len(), 16);
+    assert_eq!(templates.len(), 18);
 
     let templates_dir = data_dir.path().join(FLOW_TEMPLATES_SUBDIR);
     assert!(templates_dir.join(".seeded").exists());
@@ -315,7 +315,7 @@ async fn duplicate_and_delete_flow_template_persists_on_disk_and_stays_deleted()
     let (list_status, all_templates): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(list_status, StatusCode::OK);
-    assert_eq!(all_templates.len(), 17);
+    assert_eq!(all_templates.len(), 19);
     assert!(all_templates.iter().any(|t| t.id == duplicated.id));
 
     // Delete the duplicated template and verify it stays deleted across subsequent GETs.
@@ -342,7 +342,7 @@ async fn duplicate_and_delete_flow_template_persists_on_disk_and_stays_deleted()
     let (after_del_status, remaining): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(after_del_status, StatusCode::OK);
-    assert_eq!(remaining.len(), 15);
+    assert_eq!(remaining.len(), 17);
     assert!(!remaining.iter().any(|t| t.id == duplicated.id));
     assert!(
         !remaining
@@ -377,6 +377,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             commit_sha: String::new(),
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         }),
     };
     let (w_in, w_out) = default_ports_for_kind(&ws_kind);
@@ -470,6 +471,8 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
+                segment: None,
+                after_cadence: None,
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,
@@ -685,6 +688,7 @@ fn build_single_agent_test_flow(
             commit_sha: String::new(),
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         }),
     };
     let (w_in, w_out) = default_ports_for_kind(&ws_kind);
@@ -761,6 +765,8 @@ fn build_single_agent_test_flow(
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
+                segment: None,
+                after_cadence: None,
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,

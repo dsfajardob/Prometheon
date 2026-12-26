@@ -477,6 +477,7 @@ async fn validation_errors_404_422_and_non_trial_run_404() -> TestResult {
             commit_sha: String::new(),
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         }),
     };
     let (inputs, outputs) = default_ports_for_kind(&kind);

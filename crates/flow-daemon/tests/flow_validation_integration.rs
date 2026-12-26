@@ -244,6 +244,8 @@ fn turn_meta(turn_id: &str) -> FlowGraphUiMeta {
     FlowGraphUiMeta {
         turns: vec![FlowTurnDef {
             wait_for_me: None,
+            segment: None,
+            after_cadence: None,
             inputs: None,
             allow_subflow: None,
             allow_off_round_consults: None,
@@ -337,6 +339,7 @@ fn valid_authored_flow(flow_id: &str, ws_root: &Path, max_iterations: u32) -> Fl
                         commit_sha: String::new(),
                         hidden_ref: "refs/heads/main".to_owned(),
                         diff_asset: None,
+                        folder_heads: None,
                     }),
                 },
                 None,
@@ -444,6 +447,7 @@ async fn draft_validate_checks_unsaved_and_stored_without_persistence_or_probes(
                         commit_sha: String::new(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     }),
                 },
                 None,

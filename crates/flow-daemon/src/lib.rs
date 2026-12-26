@@ -44,6 +44,7 @@ pub mod code_executor;
 pub mod code_routes;
 pub mod concurrency_pool;
 pub mod consultations;
+pub mod context_files;
 pub mod conversations_db;
 pub mod conversations_routes;
 pub mod coordinator_runner;
@@ -124,6 +125,8 @@ pub mod rounds_db;
 pub mod routes;
 pub mod run_manager;
 pub mod scene_routes;
+pub mod search_db;
+pub mod search_routes;
 pub mod secret_scan;
 pub mod security;
 pub mod session_driver;
@@ -634,9 +637,7 @@ async fn start_daemon_inner(
     })));
 
     // A session's flow steps start their child sessions through the daemon.
-    let subflows = Arc::new(subflow_driver::SubFlowDriver {
-        state: state.clone(),
-    });
+    let subflows = Arc::new(subflow_driver::SubFlowDriver::new(state.clone()));
     let _ = (state.run_manager.subflows).set(Arc::downgrade(&subflows));
 
     // Only the restart policy starts the stopped sessions again before the person does; their

@@ -303,6 +303,7 @@ export function agentConfigFileToProfile(
       icon_color: config.icon_color ?? null,
       // As the daemon reads a file (`agent_profile_from_config_file`): its own value, false when missing.
       brain_write: config.brain_write ?? false,
+      ...(config.knowledge_enabled != null ? { knowledge_enabled: config.knowledge_enabled } : {}),
       stop_on_repeat: true,
       fallback_models: [...config.fallback_models],
       fallback_when_judging: config.fallback_when_judging,
@@ -851,6 +852,8 @@ function validateDefaultPins(
 // whitelist of `crates/flow-engine/src/conditions.rs`.
 const STEP_SKIP_CONDITIONS: ReadonlySet<unknown> = new Set(['input_is_spec', 'user_authored_cards']);
 const STEP_MODES: ReadonlySet<unknown> = new Set(['standard', 'per_card_loop']);
+const STEP_SEGMENTS: ReadonlySet<unknown> = new Set(['before', 'main', 'after']);
+const AFTER_CADENCES: ReadonlySet<unknown> = new Set(['each_round', 'session_end']);
 const MAX_CONDITION_LEN = 512;
 const CONDITION_WORDS: ReadonlySet<string> = new Set([
   'output', 'card', 'tag', 'iteration', 'context', 'verdict', 'approved', 'given', 'true', 'false', 'null',
@@ -914,9 +917,9 @@ export function findConditionProblem(raw: string): string | null {
 }
 
 /**
- * Checks the optional step fields `skippable_when`, `step_mode`, `prerequisite_outputs` and
- * `max_parallel_cards`, the edge field `when` and router route conditions, on a raw flow
- * definition.
+ * Checks the optional step fields `skippable_when`, `step_mode`, `segment`, `after_cadence`,
+ * `prerequisite_outputs` and `max_parallel_cards`, the edge field `when` and router route
+ * conditions, on a raw flow definition.
  */
 export function validateStepTransitionFields(raw: unknown): string[] {
   const errors: string[] = [];
@@ -931,6 +934,14 @@ export function validateStepTransitionFields(raw: unknown): string[] {
     const mode = turn['step_mode'];
     if (mode !== undefined && mode !== null && !STEP_MODES.has(mode)) {
       errors.push(`Turn "${id}" step_mode must be standard or per_card_loop.`);
+    }
+    const segment = turn['segment'];
+    if (segment !== undefined && segment !== null && !STEP_SEGMENTS.has(segment)) {
+      errors.push(`Turn "${id}" segment must be before, main or after.`);
+    }
+    const cadence = turn['after_cadence'];
+    if (cadence !== undefined && cadence !== null && !AFTER_CADENCES.has(cadence)) {
+      errors.push(`Turn "${id}" after_cadence must be each_round or session_end.`);
     }
     const maxCards = turn['max_parallel_cards'];
     if (
@@ -1663,6 +1674,7 @@ function buildExportableAgentConfigFile(
     ...(agent.ui_meta?.env_names != null ? { env_names: [...agent.ui_meta.env_names] } : {}),
     ...(agent.ui_meta?.sort_index != null ? { sort_index: agent.ui_meta.sort_index } : {}),
     ...(agent.ui_meta?.brain_write === true ? { brain_write: true } : {}),
+    ...(agent.ui_meta?.knowledge_enabled != null ? { knowledge_enabled: agent.ui_meta.knowledge_enabled } : {}),
     ...(agent.loop_guard != null ? { loop_guard: cloneLoopGuard(agent.loop_guard) } : {}),
     ...(agent.runtime.asset_worker != null
       ? { asset_worker: { ...agent.runtime.asset_worker, ways: [...agent.runtime.asset_worker.ways] } }

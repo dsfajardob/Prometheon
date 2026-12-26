@@ -30,6 +30,7 @@ pub mod code_output;
 pub mod concurrency_queue;
 pub mod conditions;
 pub mod consultations;
+pub mod context_files;
 pub mod coordinator;
 pub mod custom_program;
 pub mod custom_turns;
@@ -58,6 +59,7 @@ pub mod library_scan;
 pub mod local_models;
 pub mod loop_eval;
 pub mod loop_guard;
+pub mod mixed_flow;
 pub mod orphan_reaper;
 pub mod output_checks;
 pub mod overrides;
@@ -136,7 +138,8 @@ pub use consultations::{
 };
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
-    RunExecutionReport, compute_result_branches, loop_body_nodes_map,
+    RunExecutionReport, compute_folder_result_branches, compute_result_branches,
+    loop_body_nodes_map,
 };
 pub use custom_program::{
     CustomProgramUsage, ParsedCustomProgramOutput, ParsedPythonAgentDeclaration,
@@ -162,7 +165,7 @@ pub use documents_sync::{
 pub use executors::{
     AgentExecutor, DefaultNodeExecutorRegistry, FlowGateRequest, GateExecutor, GateHook,
     InputExecutor, LeaseTrackingWorktreeDriver, LoopControllerExecutor, NodeKindKey,
-    RouterExecutor, RunGates, StartExecutor, UnregisteredNodeKindError,
+    RouterExecutor, RunFolder, RunGates, StartExecutor, UnregisteredNodeKindError,
     format_unregistered_executor_errors, validate_registered_executors, wait_for_me_steps,
 };
 pub use expr::{Expr, eval_expr, eval_when, parse_expr};
@@ -314,7 +317,10 @@ pub use triggers::{
     evaluate_trigger_fire, file_idempotency_key, local_time_to_utc, render_trigger_input,
     render_trigger_launch, schedule_idempotency_key, validate_trigger_config,
 };
-pub use validator::{validate_authored_flow, validate_conditions, validate_flow};
+pub use validator::{
+    hands_on_within_round, plain_run_waits_forever, validate_authored_flow, validate_conditions,
+    validate_flow,
+};
 
 pub mod lab_review;
 pub use lab_review::{

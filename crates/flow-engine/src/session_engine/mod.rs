@@ -5,7 +5,8 @@
 //! session estimates, the plan's card waves, owner routing along the flow's router edges, what a
 //! step takes of the values in its reach, the graph a session runs, the rounds a session
 //! repeats, the rules of a session tree, the change sets a step without a card puts on the
-//! session branch, and the nodes a start turns off because they cannot work here (HC7, zero I/O).
+//! session branch, the report of the finished cards an after step is told, and the nodes a start
+//! turns off because they cannot work here (HC7, zero I/O).
 
 pub mod advice;
 pub mod appetite;
@@ -24,6 +25,7 @@ pub mod gates;
 pub mod integration;
 pub mod launch;
 pub mod lifecycle;
+pub mod mixed;
 pub mod progress;
 pub mod recovery;
 pub mod resolve_agent;

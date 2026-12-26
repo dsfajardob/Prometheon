@@ -385,7 +385,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
     )
     .await?;
     assert_eq!(flows_status, StatusCode::OK);
-    assert_eq!(flows.len(), 16);
+    assert_eq!(flows.len(), 18);
     assert_eq!(flows[0].template.id.as_str(), "tpl_software_factory");
     assert!(
         flows
@@ -1500,6 +1500,8 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         template_ids,
         vec![
             "tpl_software_factory",
+            "tpl_research_then_build",
+            "tpl_build_then_release_notes",
             "tpl_small_fix",
             "tpl_nano_banana_studio",
             "tpl_review_my_code",
@@ -1566,13 +1568,13 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         None,
     )
     .await?;
-    assert_eq!(initial_flows.len(), 16);
+    assert_eq!(initial_flows.len(), 18);
     // A flow made of flow steps only has no agent slot to bind.
     let with_slots = initial_flows
         .iter()
         .filter(|f| !f.slot_readiness.is_empty());
     assert!(with_slots.clone().all(|f| !f.ready_to_run));
-    assert_eq!(with_slots.count(), 14);
+    assert_eq!(with_slots.count(), 16);
 
     // Create a Text agent and a Code agent
     let (_, text_agent): (StatusCode, AgentProfile) = send_json(
@@ -2664,6 +2666,7 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
                         commit_sha: String::new(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     }),
                 },
             ),
@@ -2981,6 +2984,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
     .await?;
 
     let valid_settings = ProjectSettings {
+        include_specs_as_context: None,
         documents_folder_id: None,
         documents_of_record: None,
         rag_strategy: Some("fts".to_owned()),

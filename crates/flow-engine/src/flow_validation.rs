@@ -19,7 +19,7 @@ use crate::{
     flow_context::node_contracts,
     session_engine::rounds::{repeat_problem_text, repeat_problems},
     subflow_validation::TALK_LINE_INTO_SUBFLOW,
-    validator::validate_flow,
+    validator::{hands_on_within_round, validate_flow},
 };
 
 /// Recommended upper bound on `LoopPolicy.max_iterations`; higher values emit a warning.
@@ -362,6 +362,7 @@ impl<'a> V<'a> {
         );
         for found in crate::custom_turns::step_problems(self.graph, &|n| self.disabled(n))
             .into_iter()
+            .chain(crate::mixed_flow::mixed_step_problems(self.turns))
             .chain(named)
             .chain(flow_steps)
         {
@@ -615,7 +616,10 @@ impl<'a> V<'a> {
         let imap: BTreeMap<&NodeId, _> =
             self.nodes.keys().map(|&id| (id, g.add_node(id))).collect();
         let mut lb_self = BTreeSet::new();
-        for e in &self.graph.edges {
+        // The edges that may close a loop: as the validator counts them (a talk line and a
+        // handoff to the next round close none), and the loops' own.
+        let closes = |e: &&FlowEdge| e.kind == EdgeKind::LoopBack || hands_on_within_round(e);
+        for e in self.graph.edges.iter().filter(closes) {
             if let (Some(&s), Some(&t)) = (imap.get(&e.source_node), imap.get(&e.target_node)) {
                 if e.source_node == e.target_node && e.kind == EdgeKind::LoopBack {
                     lb_self.insert(&e.source_node);
@@ -1002,6 +1006,8 @@ mod tests {
     ) -> FlowTurnDef {
         FlowTurnDef {
             wait_for_me: None,
+            segment: None,
+            after_cadence: None,
             inputs: None,
             allow_subflow: None,
             allow_off_round_consults: None,
@@ -1559,6 +1565,26 @@ mod tests {
     }
 
     #[test]
+    fn a_next_round_edge_into_a_looped_step_puts_no_node_in_the_loop() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let mut next = mk_edge(
+            "e_next",
+            "qa",
+            ports::HARNESS_OUT_TEXT,
+            "pm",
+            ports::HARNESS_IN_PROMPT,
+            EdgeKind::Forward,
+        );
+        next.interaction = Some(EdgeInteraction::NextRound);
+        g.edges.push(next);
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        let codes: Vec<&str> = res.errors.iter().map(|e| e.code.as_str()).collect();
+        assert!(!codes.contains(&"loop_uncontained_member"), "{codes:?}");
+        assert!(!codes.contains(&"unguarded_cycle"), "{codes:?}");
+    }
+
+    #[test]
     fn disabled_agent_with_uninstalled_cli_permitted_while_enabled_errors() {
         let mut env = TestEnv::new();
         env.installed.remove(&HarnessId::from("Codex"));
@@ -1973,6 +1999,38 @@ mod tests {
         first.step_mode = Some(StepMode::PerCardLoop);
         let res = validate_flow_diagnostics(&g, &env.ctx());
         assert!(res.errors.iter().any(|e| e.code == "repeat_with_cards"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_marked_step_is_checked_beside_the_other_step_rules() -> Result<(), String> {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let meta = g.ui_meta.as_mut().ok_or("ui meta")?;
+        for step in &mut meta.turns {
+            match step.id.as_str() {
+                "t1" => step.segment = Some(flow_contracts::StepSegment::Before),
+                "t2" => step.after_cadence = Some(flow_contracts::AfterCadence::SessionEnd),
+                _ => {}
+            }
+        }
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        let mixed = |found: &[ValidationDiagnostic]| -> Vec<(String, Option<StepId>)> {
+            (found.iter())
+                .filter(|d| d.code.starts_with("segment_") || d.code.starts_with("after_cadence"))
+                .map(|d| (d.code.clone(), d.turn_id.clone()))
+                .collect()
+        };
+        assert!(!res.valid);
+        let step = |id: &str| Some(StepId::from(id));
+        assert_eq!(
+            mixed(&res.errors),
+            [("segment_without_cards".to_owned(), step("t1"))]
+        );
+        assert_eq!(
+            mixed(&res.warnings),
+            [("after_cadence_without_after".to_owned(), step("t2"))]
+        );
         Ok(())
     }
 

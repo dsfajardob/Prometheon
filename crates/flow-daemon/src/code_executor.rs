@@ -23,7 +23,7 @@ use flow_contracts::{
 use flow_engine::{
     code_output::{ParsedCodeOutput, parse_code_output},
     custom_program::is_valid_env_var_name,
-    executors::LeaseTrackingWorktreeDriver,
+    executors::{LeaseTrackingWorktreeDriver, RunFolder, acquire_folders, checkpoint_folders},
     output_checks::data_field_findings,
 };
 use flow_git_cas::IdentityEnv;
@@ -98,6 +98,9 @@ pub struct CodeExecutor {
     /// The run environment catalog and the harness registry; a code node runs no CLI, so no
     /// billing rule applies to it. `None`: no catalog (the project's own rules still apply).
     environment: Option<(Arc<StartupEnvironment>, Arc<dyn HarnessRegistry>)>,
+    /// The run's other writable Git folders: a node that writes code works on each in a
+    /// worktree of its own.
+    folders: Vec<RunFolder>,
 }
 
 /// How a Code node reaches the tools of the plugins on for it: the `prometheon-tool` helper first
@@ -145,7 +148,15 @@ impl CodeExecutor {
             identity_env: IdentityEnv::Process,
             plugin_tools: None,
             environment: None,
+            folders: Vec::new(),
         }
+    }
+
+    /// The run's other writable Git folders ([`RunFolder`]).
+    #[must_use]
+    pub fn with_folders(mut self, folders: Vec<RunFolder>) -> Self {
+        self.folders = folders;
+        self
     }
 
     /// Filters the variables each node inherits with `environment`'s catalog and the project's
@@ -346,6 +357,24 @@ impl NodeExecutor for CodeExecutor {
             }
         }
 
+        // A node that writes code works on each other folder in its own worktree of it.
+        let handed: Vec<_> = std::iter::once((NodeId::from("workspace"), base_snap.clone()))
+            .chain(req.workspace_inputs.iter().skip(1).cloned())
+            .collect();
+        let folders = if writes_code {
+            &self.folders[..]
+        } else {
+            &[][..]
+        };
+        let driver = self.worktree_driver.as_ref();
+        let trees = match acquire_folders(driver, &req, folders, &handed).await {
+            Ok(trees) => trees,
+            Err(NodeExecutionFailure::Execution(msg)) => {
+                return Ok(self.fail(&req, wt_path, None, false, msg).await);
+            }
+            Err(NodeExecutionFailure::Contract(err)) => return Err(err),
+        };
+
         let ng_snap = (!self.workspace_is_git && !writes_code)
             .then(|| scratch.join(format!("snap_{}", req.iteration)));
         if let Some(ref snap) = ng_snap {
@@ -378,6 +407,13 @@ impl NodeExecutor for CodeExecutor {
             workspace_root: workdir.clone(),
             inputs: req.inputs.clone(),
             prompt,
+            folders: (!trees.is_empty()).then(|| {
+                let at = |t: &flow_engine::executors::FolderTree<'_>| t.path.clone();
+                trees
+                    .iter()
+                    .map(|t| (t.folder.slug.clone(), at(t)))
+                    .collect()
+            }),
         })
         .map_err(|e| ContractError::InvalidInput(format!("stdin JSON: {e}")))?;
         stdin.push(b'\n');
@@ -432,7 +468,7 @@ impl NodeExecutor for CodeExecutor {
             Err(msg) => return Ok(self.fail(&req, wt_path, log_asset, writes_code, msg).await),
         };
 
-        let (out_snap, checkpoint_ref) = self
+        let (mut out_snap, checkpoint_ref) = self
             .finalize_workspace(
                 &req,
                 wt_path.as_deref(),
@@ -441,6 +477,9 @@ impl NodeExecutor for CodeExecutor {
                 output_kind,
             )
             .await?;
+        if !trees.is_empty() {
+            out_snap.folder_heads = checkpoint_folders(driver, &req, &trees).await?;
+        }
         let out_text = if let FlowValue::Text(s) = &parsed.value {
             s.clone()
         } else {
@@ -484,6 +523,7 @@ impl CodeExecutor {
             commit_sha: self.workspace_git_head.clone().unwrap_or_default(),
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         };
         if !self.workspace_is_git {
             base.commit_sha.clear();
@@ -905,6 +945,7 @@ async fn commit_attributed(
         commit_sha,
         hidden_ref: hidden_ref.to_owned(),
         diff_asset,
+        folder_heads: None,
     })
 }
 

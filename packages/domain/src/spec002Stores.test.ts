@@ -1239,6 +1239,7 @@ describe('project settings wire (SCOPES-01)', () => {
       documents_folder_id: 'fld_docs',
       env_names: ['PATH'],
       disabled_node_ids: ['node_a'],
+      include_specs_as_context: false,
       preferences: { default_cli: { harness_id: 'Codex', model: null, effort: 'high' }, default_max_parallel_cards: 2 },
     } satisfies Required<ProjectSettings>;
     const parsed = parseProjectSettings(every, 'settings');

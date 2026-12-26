@@ -39,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     branch_gate::{BranchGate, BranchSlot, QueueWaits},
     executors::{
-        DefaultNodeExecutorRegistry, GateHook, LeaseTrackingWorktreeDriver, RunGates,
+        DefaultNodeExecutorRegistry, GateHook, LeaseTrackingWorktreeDriver, RunFolder, RunGates,
         format_unregistered_executor_errors, is_visual_only_kind, loop_policy,
         validate_registered_executors,
     },
@@ -50,7 +50,7 @@ use crate::{
         lifecycle::{GuardUsage, guard_breach, guard_cut},
         recovery::CONTINUATION_PORT,
     },
-    validator::validate_flow,
+    validator::{hands_on_within_round, validate_flow},
 };
 
 const fn default_true() -> bool {
@@ -70,6 +70,9 @@ pub struct CoordinatorConfig {
     pub workspace_git_head: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_output_subdirs: BTreeMap<NodeId, String>,
+    /// The run's other writable Git folders: their result branches go in their repositories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<RunFolder>,
 }
 
 impl Default for CoordinatorConfig {
@@ -79,6 +82,7 @@ impl Default for CoordinatorConfig {
             workspace_is_git: true,
             workspace_git_head: None,
             node_output_subdirs: BTreeMap::new(),
+            folders: Vec::new(),
         }
     }
 }
@@ -876,25 +880,39 @@ impl FlowCoordinator {
             return Err(err);
         }
 
-        let result_branches = if self.config.workspace_is_git && controls.is_some() {
+        let mut result_branches = if self.config.workspace_is_git {
+            compute_result_branches(&run_id, &graph, &scheduler.snapshots)
+        } else {
+            Vec::new()
+        };
+        let folders = &self.config.folders;
+        result_branches.extend(compute_folder_result_branches(
+            &run_id,
+            &graph,
+            &scheduler.snapshots,
+            folders,
+        ));
+        // The repository each branch goes in: its folder's, else the workspace's.
+        let repo_of = |rb: &RunResultBranch| {
+            let folder = (folders.iter()).find(|f| rb.folder_id.as_ref() == Some(&f.id));
+            folder.map_or(workspace.workspace_root.as_path(), |f| f.repo.as_path())
+        };
+        if controls.is_some() {
             // A session's run publishes no branch: the session puts its work on its own branch
             // (and a card's), so the run's record names each snapshot's commit only.
-            let mut branches = compute_result_branches(&run_id, &graph, &scheduler.snapshots);
-            branches.iter_mut().for_each(|rb| rb.branch.clear());
-            branches
-        } else if self.config.workspace_is_git {
-            let branches = compute_result_branches(&run_id, &graph, &scheduler.snapshots);
-            let mut published: Vec<&RunResultBranch> = Vec::with_capacity(branches.len());
-            for rb in &branches {
+            result_branches.iter_mut().for_each(|rb| rb.branch.clear());
+        } else {
+            let mut published: Vec<&RunResultBranch> = Vec::with_capacity(result_branches.len());
+            for rb in &result_branches {
                 if let Err(err) = self
                     .lease_tracker
-                    .publish_branch(&workspace.workspace_root, &rb.branch, &rb.commit)
+                    .publish_branch(repo_of(rb), &rb.branch, &rb.commit)
                     .await
                 {
                     for prev in published.into_iter().rev() {
                         if let Err(del_err) = self
                             .lease_tracker
-                            .delete_branch(&workspace.workspace_root, &prev.branch, &prev.commit)
+                            .delete_branch(repo_of(prev), &prev.branch, &prev.commit)
                             .await
                         {
                             tracing::warn!(
@@ -918,10 +936,7 @@ impl FlowCoordinator {
                 }
                 published.push(rb);
             }
-            branches
-        } else {
-            Vec::new()
-        };
+        }
 
         self.event_sink
             .emit(RunEvent::RunStateChanged {
@@ -1743,8 +1758,11 @@ impl GraphTopology {
         }
 
         for edge in &graph.edges {
+            // A talk line or a handoff to the next round hands nothing on within the run, as the
+            // validator's cycle check reads them: no node waits for one (a session hands them on).
             if visual_only_ids.contains(&edge.source_node)
                 || visual_only_ids.contains(&edge.target_node)
+                || (edge.kind == EdgeKind::Forward && !hands_on_within_round(edge))
             {
                 continue;
             }
@@ -1881,6 +1899,7 @@ fn compute_loop_body_nodes(
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // one per edge of a run; boxing the value buys nothing
 enum EdgeDelivery {
     Pending,
     LoopDormantSkip,
@@ -3077,6 +3096,66 @@ pub fn compute_result_branches(
     graph: &FlowGraph,
     nodes: &BTreeMap<NodeId, NodeExecutionSnapshot>,
 ) -> Vec<RunResultBranch> {
+    let heads = (unconsumed_workspaces(graph, nodes).into_iter())
+        .filter(|(_, snap)| !snap.commit_sha.trim().is_empty())
+        .map(|(node_id, snap)| (node_id.clone(), snap.commit_sha.clone()));
+    name_result_branches(run_id, None, heads.collect())
+}
+
+/// [`compute_result_branches`] in each of the run's other folders: the head each such node left
+/// there (its snapshot's `folder_heads`) when it moved from the folder's base, on
+/// `prometheon/run-<first8>/<folder slug>` in that folder's repository (`-<folder slug>` in the
+/// workspace's own), with `/<node_id>` after it when several nodes left one there.
+#[must_use]
+pub fn compute_folder_result_branches(
+    run_id: &RunId,
+    graph: &FlowGraph,
+    nodes: &BTreeMap<NodeId, NodeExecutionSnapshot>,
+    folders: &[RunFolder],
+) -> Vec<RunResultBranch> {
+    let last = unconsumed_workspaces(graph, nodes);
+    let in_folder = |folder: &RunFolder| {
+        let heads = (last.iter()).filter_map(|(node_id, snap)| {
+            let head = snap.folder_heads.as_ref()?.get(&folder.id)?;
+            (*head != folder.base).then(|| ((*node_id).clone(), head.clone()))
+        });
+        name_result_branches(run_id, Some(folder), heads.collect())
+    };
+    folders.iter().flat_map(in_folder).collect()
+}
+
+fn name_result_branches(
+    run_id: &RunId,
+    folder: Option<&RunFolder>,
+    heads: Vec<(NodeId, String)>,
+) -> Vec<RunResultBranch> {
+    let short_run: String = run_id.as_str().chars().take(8).collect();
+    let base = match folder {
+        Some(f) if f.in_workspace_repo => format!("prometheon/run-{short_run}-{}", f.slug),
+        Some(f) => format!("prometheon/run-{short_run}/{}", f.slug),
+        None => format!("prometheon/run-{short_run}"),
+    };
+    let multi = heads.len() > 1;
+    (heads.into_iter())
+        .map(|(node_id, commit)| RunResultBranch {
+            branch: if multi {
+                format!("{base}/{node_id}")
+            } else {
+                base.clone()
+            },
+            node_id,
+            commit,
+            folder_id: folder.map(|f| f.id.clone()),
+        })
+        .collect()
+}
+
+/// The last snapshot of every agent/harness node, code node that writes code and flow step
+/// whose `workspace` output no other executed node consumes.
+fn unconsumed_workspaces<'a>(
+    graph: &FlowGraph,
+    nodes: &'a BTreeMap<NodeId, NodeExecutionSnapshot>,
+) -> Vec<(&'a NodeId, &'a GitSnapshot)> {
     let agent_node_ids: BTreeSet<&NodeId> = graph
         .nodes
         .iter()
@@ -3100,7 +3179,7 @@ pub fn compute_result_branches(
             .is_some_and(|snap| snap.status != NodeRunStatus::Skipped)
     };
 
-    let mut unconsumed: Vec<(NodeId, String)> = Vec::new();
+    let mut unconsumed = Vec::new();
     for (node_id, snap) in nodes {
         if !agent_node_ids.contains(node_id) {
             continue;
@@ -3117,12 +3196,9 @@ pub fn compute_result_branches(
         else {
             continue;
         };
-        if ws_snap.commit_sha.trim().is_empty() {
-            continue;
-        }
 
         let consumed_forward = graph.edges.iter().any(|e| {
-            e.kind == EdgeKind::Forward
+            hands_on_within_round(e)
                 && &e.source_node == node_id
                 && e.source_port.as_str() == ports::HARNESS_OUT_WORKSPACE
                 && &e.target_node != node_id
@@ -3142,27 +3218,10 @@ pub fn compute_result_branches(
         });
 
         if !consumed_forward && !consumed_via_loop_exit {
-            unconsumed.push((node_id.clone(), ws_snap.commit_sha.clone()));
+            unconsumed.push((node_id, ws_snap));
         }
     }
-
-    let short_run: String = run_id.as_str().chars().take(8).collect();
-    let multi = unconsumed.len() > 1;
     unconsumed
-        .into_iter()
-        .map(|(node_id, commit)| {
-            let branch = if multi {
-                format!("prometheon/run-{short_run}/{node_id}")
-            } else {
-                format!("prometheon/run-{short_run}")
-            };
-            RunResultBranch {
-                node_id,
-                branch,
-                commit,
-            }
-        })
-        .collect()
 }
 
 fn build_skip_outputs(node: &FlowNode) -> BTreeMap<PortId, FlowValue> {
@@ -3472,8 +3531,8 @@ mod tests {
     };
 
     use flow_contracts::{
-        AssetHandle, AssetKind, Blake3Hash, ContractResult, DataPredicate, FlowId, HarnessOutcome,
-        HarnessRequest, LogStream, LoopPolicy, NodeKind, NodePosition, RawLogChunk,
+        AssetHandle, AssetKind, Blake3Hash, ContractResult, DataPredicate, EdgeInteraction, FlowId,
+        HarnessOutcome, HarnessRequest, LogStream, LoopPolicy, NodeKind, NodePosition, RawLogChunk,
         default_ports_for_kind, traits::ExecutionPermit,
     };
     use serde_json::json;
@@ -3585,6 +3644,7 @@ mod tests {
                 commit_sha,
                 hidden_ref: out_ref,
                 diff_asset: None,
+                folder_heads: None,
             })
         }
 
@@ -3858,6 +3918,7 @@ mod tests {
             commit_sha: "base_commit_0".to_owned(),
             hidden_ref: "refs/heads/main".to_owned(),
             diff_asset: None,
+            folder_heads: None,
         }
     }
 
@@ -4393,6 +4454,7 @@ mod tests {
                 commit_sha: format!("sha:{expected_iter2_ref}"),
                 hidden_ref: expected_iter2_ref.to_owned(),
                 diff_asset: None,
+                folder_heads: None,
             }))
         );
         assert_eq!(
@@ -4639,6 +4701,82 @@ mod tests {
             Some(NodeRunStatus::Skipped)
         );
 
+        Ok(())
+    }
+
+    /// fix/006-tail (ii): a talk line back and a handoff to the next round hand nothing on
+    /// within the run (as the validator reads them): `a` does not wait for `b`'s talk line, nor
+    /// `b` for its own next round, so both run once.
+    #[tokio::test]
+    async fn talk_lines_and_next_round_links_leave_no_node_waiting() -> TestResult {
+        let tmp = TempDir::new()?;
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let inv_clone = Arc::clone(&invocations);
+        let harness = Arc::new(ScriptedHarnessAdapter::new(
+            move |_req, _log_tx, _cancel| {
+                let inv = Arc::clone(&inv_clone);
+                async move {
+                    inv.fetch_add(1, Ordering::SeqCst);
+                    Ok(HarnessOutcome {
+                        exit_code: 0,
+                        token_usage: TokenUsage::default(),
+                        quota_status: QuotaStatus::Healthy,
+                        stdout_json: None,
+                        stdout_text: "said".to_owned(),
+                        captured_files: Vec::new(),
+                    })
+                }
+            },
+        ));
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig::default(),
+            CoordinatorServices {
+                worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf())),
+                asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                harness_adapter: harness,
+                event_sink: Arc::new(RecordingEventSink::new()),
+            },
+        );
+        let (text, prompt, feedback) = (
+            ports::HARNESS_OUT_TEXT,
+            ports::HARNESS_IN_PROMPT,
+            ports::HARNESS_IN_FEEDBACK,
+        );
+        let mut talk_back = make_edge("e2", "b", text, "a", feedback, EdgeKind::Forward);
+        talk_back.interaction = Some(EdgeInteraction::Conversation);
+        let mut next_round = make_edge("e3", "b", text, "b", feedback, EdgeKind::Forward);
+        next_round.interaction = Some(EdgeInteraction::NextRound);
+        let graph = FlowGraph {
+            id: FlowId::from("talk-back"),
+            name: "Talk back".to_owned(),
+            description: String::new(),
+            nodes: vec![make_harness("a"), make_harness("b")],
+            edges: vec![
+                make_edge("e1", "a", text, "b", prompt, EdgeKind::Forward),
+                talk_back,
+                next_round,
+            ],
+            ui_meta: None,
+        };
+
+        let report = coordinator
+            .execute_flow(
+                RunId::from("run-talk-back"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
+            .await?;
+
+        assert_eq!(report.status, RunStatus::Succeeded);
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+        for id in ["a", "b"] {
+            assert_eq!(
+                report.nodes.get(&NodeId::from(id)).map(|s| s.status),
+                Some(NodeRunStatus::Succeeded),
+                "{id}"
+            );
+        }
         Ok(())
     }
 
@@ -4918,6 +5056,7 @@ mod tests {
                 commit_sha: format!("sha:{expected_iter1_ref}"),
                 hidden_ref: expected_iter1_ref.to_owned(),
                 diff_asset: None,
+                folder_heads: None,
             }))
         );
 
@@ -5932,6 +6071,7 @@ mod tests {
             commit_sha: format!("sha:{hidden_ref}"),
             hidden_ref: hidden_ref.to_owned(),
             diff_asset: None,
+            folder_heads: None,
         }
     }
 
@@ -7222,6 +7362,7 @@ mod tests {
                     commit_sha: commit.to_owned(),
                     hidden_ref: format!("refs/flows/run/{id}/iter_1"),
                     diff_asset: None,
+                    folder_heads: None,
                 }),
             )]);
             let snapshot = NodeExecutionSnapshot {
@@ -7244,6 +7385,7 @@ mod tests {
             node_id: NodeId::from("render"),
             branch: "prometheon/run-run-asse".to_owned(),
             commit: "render_1".to_owned(),
+            folder_id: None,
         };
         assert_eq!(got, [want]);
     }
@@ -7322,6 +7464,7 @@ mod tests {
                         node_id: art,
                         branch: String::new(),
                         commit: "child_head".to_owned(),
+                        folder_id: None,
                     };
                     assert_eq!(report.result_branches, [want]);
                     assert_eq!(report.total_tokens, TokenUsage::default());

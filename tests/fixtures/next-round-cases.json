@@ -1,0 +1,48 @@
+{
+  "about": "Read by flow-engine (custom_turns tests: validate_flow's cycle edges, step_last_nodes and step_problems' step_input_unused) and by the editor (validation.test.ts: validateFlowGraph, stepLastNodes and validateFlowDiagnostics). Each case is a flow of agents: nodes are [id, step], edges are [from, to] or [from, to, how], where how is an EdgeInteraction of a forward edge or LoopBack. cycle says whether the flow has an unguarded cycle, last gives the nodes each step ends in, and unused the steps whose given input is out of reach, with the warning's sentence.",
+  "cases": [
+    {
+      "name": "a handoff to the next round closes no cycle, ends no step and brings a value in reach",
+      "steps": [["s", "S"], ["t", "T"]],
+      "nodes": [["dev", "s"], ["qa", "s"], ["x", "t"]],
+      "edges": [["dev", "qa"], ["qa", "dev", "NextRound"], ["qa", "qa", "NextRound"], ["x", "dev", "NextRound"]],
+      "inputs": { "s": ["qa", "x", "dev"] },
+      "cycle": false,
+      "last": { "s": ["qa"], "t": ["x"] },
+      "unused": [["s", "Step 'S' narrows 'dev', which nothing hands to it"]]
+    },
+    {
+      "name": "a talk line back closes no cycle, ends no step and brings nothing in reach",
+      "steps": [["s", "S"], ["t", "T"]],
+      "nodes": [["a", "s"], ["b", "s"], ["c", "t"]],
+      "edges": [["a", "b", "OutputHandoff"], ["b", "a", "Conversation"], ["c", "b", "Conversation"]],
+      "inputs": { "s": ["b", "c"] },
+      "cycle": false,
+      "last": { "s": ["b"], "t": ["c"] },
+      "unused": [
+        ["s", "Step 'S' narrows 'b', which nothing hands to it"],
+        ["s", "Step 'S' narrows 'c', which nothing hands to it"]
+      ]
+    },
+    {
+      "name": "handoffs round in a circle within the round close a cycle and leave the step no end",
+      "steps": [["s", "S"]],
+      "nodes": [["a", "s"], ["b", "s"]],
+      "edges": [["a", "b"], ["b", "a", "OutputHandoff"]],
+      "inputs": {},
+      "cycle": true,
+      "last": { "s": [] },
+      "unused": []
+    },
+    {
+      "name": "a loop's edge back closes no unguarded cycle and leads nowhere this round",
+      "steps": [["s", "S"], ["t", "T"]],
+      "nodes": [["a", "s"], ["b", "s"], ["x", "t"]],
+      "edges": [["a", "b"], ["b", "a", "LoopBack"], ["b", "x"]],
+      "inputs": { "t": ["b", "a"] },
+      "cycle": false,
+      "last": { "s": ["b"], "t": ["x"] },
+      "unused": [["t", "Step 'T' narrows 'a', which nothing hands to it"]]
+    }
+  ]
+}

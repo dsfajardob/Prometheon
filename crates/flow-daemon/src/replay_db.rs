@@ -326,7 +326,9 @@ mod tests {
             node_kinds: BTreeMap::new(),
             key_scope,
             handed_in: BTreeMap::new(),
+            round_report: None,
             session_flow: None,
+            folder_bases: Default::default(),
         }
     }
 
@@ -437,6 +439,7 @@ mod tests {
                 commit_sha: sha.to_owned(),
                 hidden_ref: "refs/flows/r/a/iter_1".to_owned(),
                 diff_asset: None,
+                folder_heads: None,
             })
         };
         let map = |pairs: &[(&str, FlowValue)]| -> BTreeMap<PortId, FlowValue> {

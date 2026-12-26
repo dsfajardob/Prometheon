@@ -265,6 +265,8 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
+                segment: None,
+                after_cadence: None,
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,
@@ -467,6 +469,7 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
             icon_glyph: None,
             icon_color: None,
             brain_write: false,
+            knowledge_enabled: None,
             stop_on_repeat: false,
             fallback_models: Vec::new(),
             fallback_when_judging: false,

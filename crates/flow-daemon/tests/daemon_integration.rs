@@ -127,6 +127,7 @@ async fn init_temp_git_repo(dir: &Path) -> TestResult<GitSnapshot> {
         commit_sha,
         hidden_ref: "refs/heads/main".to_owned(),
         diff_asset: None,
+        folder_heads: None,
     })
 }
 
@@ -2300,6 +2301,7 @@ async fn run_without_workspace_or_with_relative_path_is_refused() -> TestResult 
                         commit_sha: String::new(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     }),
                 },
             ));
@@ -3097,6 +3099,7 @@ async fn run_in_unlisted_folder_registers_workspace_survives_restart_and_validat
                         commit_sha: String::new(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     }),
                 },
             ),
@@ -3382,6 +3385,7 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
                         commit_sha: String::new(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     }),
                 },
             ),
@@ -4417,6 +4421,7 @@ async fn non_git_workspace_runs_agents_in_folder_one_after_another() -> TestResu
         commit_sha: String::new(),
         hidden_ref: String::new(),
         diff_asset: None,
+        folder_heads: None,
     };
     let plain_store = daemon.state().workspaces.open(&canonical_ws).await?;
     let asset_handle = plain_store
@@ -6030,6 +6035,7 @@ async fn agent_nodes_run_through_the_invocation_runner_and_their_records_are_rea
         commit_sha: String::new(),
         hidden_ref: String::new(),
         diff_asset: None,
+        folder_heads: None,
     });
     let task = |file: &str| format!("#fake edit={file} content=done tokens=40 tokens_out=7\ngo");
     let flow = FlowGraph {

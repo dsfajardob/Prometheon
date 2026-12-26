@@ -479,6 +479,7 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
         icon_glyph: Some("cpu".to_owned()),
         icon_color: Some("#10b981".to_owned()),
         brain_write: false,
+        knowledge_enabled: None,
         stop_on_repeat: true,
         fallback_models: vec!["claude-opus-4-6".to_owned()],
         fallback_when_judging: false,
@@ -741,10 +742,12 @@ async fn flow_graph_templates_returns_4_templates_that_all_pass_put_flows_valida
     let (status, templates): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(templates.len(), 16);
+    assert_eq!(templates.len(), 18);
 
     for expected_id in [
         "tpl_software_factory",
+        "tpl_research_then_build",
+        "tpl_build_then_release_notes",
         "tpl_small_fix",
         "tpl_nano_banana_studio",
         "tpl_review_my_code",

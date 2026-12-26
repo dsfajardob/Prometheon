@@ -304,7 +304,9 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         key_scope: None,
         given: None,
         handed_in: Default::default(),
+        round_report: None,
         session_flow: None,
+        folder_bases: Default::default(),
     };
     let launch = RunLaunch::Graph {
         flow,

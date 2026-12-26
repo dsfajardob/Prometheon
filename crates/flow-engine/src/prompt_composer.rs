@@ -45,6 +45,13 @@ pub struct InvocationPromptInput<'a> {
     /// `(<plugin>/<provider>, text)`. Untrusted plugin output: it opens the main prompt and
     /// never enters the system prompt.
     pub plugin_context: &'a [(&'a str, &'a str)],
+    /// The project's pinned context files, as `(file name, text)`: they open a worker's main
+    /// prompt (FTR-FILES), never the system prompt.
+    pub pinned_files: &'a [(&'a str, &'a str)],
+    /// Leaves the pinned files out of the orchestrator's own prompts.
+    pub is_orchestrator: bool,
+    /// The agent's `knowledge_enabled`; off leaves the pinned files out.
+    pub knowledge_enabled: bool,
     pub is_trial_run: bool,
     pub main_prompt: &'a str,
     /// Template values other than `brief` and `card.*`, which the composer fills itself.
@@ -111,13 +118,23 @@ pub fn compose_invocation_prompt(input: &InvocationPromptInput<'_>) -> ComposedP
     vars.insert("brief", brief_value);
 
     let rendered = render_agent_main_prompt(input.main_prompt, &vars);
-    let mut main_parts: Vec<ComposedPromptPart> = (input.plugin_context.iter())
-        .filter(|(_, text)| !text.trim().is_empty())
-        .filter_map(|&(source, text)| {
-            let framed = frame_plugin_context(source, text);
-            part(PromptPartOrigin::PluginContext, source, &framed)
+    // Pinned files first, for workers only: never in a trial or the orchestrator's prompts.
+    let pinned = !input.is_trial_run && !input.is_orchestrator && input.knowledge_enabled;
+    let mut main_parts: Vec<ComposedPromptPart> = (input.pinned_files.iter())
+        .filter(|(_, text)| pinned && !text.trim().is_empty())
+        .filter_map(|&(name, text)| {
+            let framed = format!("## Project context file: {}\n{}", name.trim(), text.trim());
+            part(PromptPartOrigin::PinnedContext, name, &framed)
         })
         .collect();
+    main_parts.extend(
+        (input.plugin_context.iter())
+            .filter(|(_, text)| !text.trim().is_empty())
+            .filter_map(|&(source, text)| {
+                let framed = frame_plugin_context(source, text);
+                part(PromptPartOrigin::PluginContext, source, &framed)
+            }),
+    );
     main_parts.extend(part(PromptPartOrigin::MainTemplate, "", &rendered));
     if !slots.contains("brief")
         && let Some(brief) = brief
@@ -269,7 +286,8 @@ fn render_runtime_footer(peers: &[ConsultablePeer<'_>], contract: &OutputContrac
 
 /// The contract an agent node's prompt is composed for, which names its expected output: the
 /// agent's own when the node asks for no other kind (none, `Any` or the agent's kind), else the
-/// node's kind; for Text, the exact safe paths among the node's `output_globs` (never a pattern).
+/// node's kind; for Text, the exact safe paths among the node's `output_globs` (never a pattern),
+/// which also stand for the agent's own paths when the node names any: the step's file wins.
 #[must_use]
 pub fn node_output_contract(
     agent: &OutputContract,
@@ -278,7 +296,19 @@ pub fn node_output_contract(
 ) -> OutputContract {
     let differs = |kind: &OutputKind| *kind != OutputKind::Any && *kind != agent.kind();
     let Some(kind) = node_kind.filter(differs) else {
-        return agent.clone();
+        let own = protectable_documents(&[], node_globs);
+        return match agent {
+            OutputContract::Text { .. } if !own.is_empty() => OutputContract::Text {
+                expected_files: own,
+            },
+            OutputContract::Any
+            | OutputContract::Text { .. }
+            | OutputContract::Code { .. }
+            | OutputContract::Data { .. }
+            | OutputContract::Verdict
+            | OutputContract::Asset { .. }
+            | OutputContract::Cards { .. } => agent.clone(),
+        };
     };
     match kind {
         OutputKind::Any => OutputContract::Any,
@@ -488,6 +518,9 @@ mod tests {
             attached_rules: &[],
             library_skills: &[("tdd", "Write the test first.")],
             plugin_context,
+            pinned_files: &[],
+            is_orchestrator: false,
+            knowledge_enabled: true,
             is_trial_run,
             main_prompt,
             vars: &vars,
@@ -620,6 +653,79 @@ mod tests {
     }
 
     #[test]
+    fn pinned_files_open_a_workers_main_prompt_and_nothing_else() {
+        let project = project();
+        let vars = HashMap::new();
+        let contract = OutputContract::Text {
+            expected_files: Vec::new(),
+        };
+        let worker = InvocationPromptInput {
+            agent_system_prompt: "You build things.",
+            agent_name: Some("Builder"),
+            project: &project,
+            attached_rules: &[],
+            library_skills: &[],
+            plugin_context: &[("brain/notes", "A note.")],
+            pinned_files: &[("style.md", " Use tabs. "), ("empty.txt", "  ")],
+            is_orchestrator: false,
+            knowledge_enabled: true,
+            is_trial_run: false,
+            main_prompt: "Work.",
+            vars: &vars,
+            effective_brief: None,
+            card: None,
+            consultable_peers: &[],
+            output_contract: &contract,
+            owner_routes: &[],
+        };
+        let bundle = compose_invocation_prompt(&worker);
+        let origins: Vec<_> = bundle.main_parts.iter().map(|p| p.origin).collect();
+        assert_eq!(
+            origins.get(..3),
+            Some(
+                &[
+                    PromptPartOrigin::PinnedContext,
+                    PromptPartOrigin::PluginContext,
+                    PromptPartOrigin::MainTemplate
+                ][..]
+            )
+        );
+        let first = bundle.main_parts.first();
+        assert_eq!(first.and_then(|p| p.source.as_deref()), Some("style.md"));
+        assert_eq!(
+            first.map(|p| p.content.as_str()),
+            Some("## Project context file: style.md\nUse tabs.")
+        );
+        assert!(bundle.system_parts.iter().all(
+            |p| p.origin != PromptPartOrigin::PinnedContext && !p.content.contains("Use tabs")
+        ));
+        // A trial, the orchestrator and an agent with knowledge off get none.
+        for input in [
+            InvocationPromptInput {
+                is_trial_run: true,
+                ..worker
+            },
+            InvocationPromptInput {
+                is_orchestrator: true,
+                ..worker
+            },
+            InvocationPromptInput {
+                knowledge_enabled: false,
+                ..worker
+            },
+        ] {
+            let bundle = compose_invocation_prompt(&input);
+            assert!(
+                bundle
+                    .main_parts
+                    .iter()
+                    .chain(&bundle.system_parts)
+                    .all(|p| !p.content.contains("Use tabs"))
+            );
+        }
+    }
+
+    #[test]
     fn plugin_context_opens_the_main_prompt_and_is_cut_to_its_budget() {
         let plain = compose("Do {{brief}}.", Some("b"), None, false);
         let context = [("p/c", "  pinned facts "), ("p/empty", " ")];
@@ -696,8 +802,10 @@ mod tests {
                 &text,
                 Some(OutputKind::Text),
                 globs(&["x.md"]),
-                "text, written to docs/a.md",
+                "text, written to x.md",
             ),
+            (&text, None, globs(&["x.md"]), "text, written to x.md"),
+            (&text, None, globs(&[]), "text, written to docs/a.md"),
             (
                 &code,
                 Some(OutputKind::Code),
@@ -785,6 +893,9 @@ mod tests {
             attached_rules: &[],
             library_skills: &[],
             plugin_context: &[],
+            pinned_files: &[],
+            is_orchestrator: false,
+            knowledge_enabled: true,
             is_trial_run: false,
             main_prompt: "Work.",
             vars: &HashMap::new(),

@@ -743,6 +743,7 @@ mod tests {
             commit_sha: "abc".into(),
             hidden_ref: "refs/x".into(),
             diff_asset: None,
+            folder_heads: None,
         };
         let cmd = CheckCommandEvidence {
             command: "cargo test".into(),

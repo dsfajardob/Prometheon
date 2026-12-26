@@ -46,8 +46,9 @@ const FAKE_CLI: &str = r#"#!/usr/bin/env node
 // CLI's own output. A maker writes its file into the folder its prompt names (`agent-<way>` for
 // the folder's `{way}`); the Model and Sprite makers call the Library tool of their MCP config
 // through the fake MCP asset tool; the PM answers the cards of `plan.json` (with `later_once` the first time), QA as `qa` says, the
-// Game dev commits `src/hop.js`, the Copywriter writes `launch.md` into the site folder its prompt
-// names; any other node answers that it is done. A maker first waits
+// Game dev commits `src/hop-<card code>.js` (one file per card, so two cards never conflict), the
+// Copywriter writes `launch.md` (its pid in it, so each pass changes it) into the site folder its
+// prompt names; any other node answers that it is done. A maker first waits
 // `plan.maker_ms` (from `plan.json`). Every run is logged to `runs.jsonl`, its prompt to
 // `prompts/<node>.<pid>.txt`.
 const fs = require('fs');
@@ -127,17 +128,18 @@ function answer() {
       return JSON.stringify({ cards: [...(plan.cards ?? []), ...later] });
     }
     case 'agent-game-dev': {
-      put('src/hop.js', `// hop ${process.pid}\n`);
+      const card = ((prompt.match(/## Card ([^:\s]+):/) ?? [])[1] ?? 'card').replace(/[^\w-]/g, '_');
+      const file = put(`src/hop-${card}.js`, `// hop ${process.pid}\n`);
       const id = ['-c', 'user.name=Fake Dev', '-c', 'user.email=dev@example.invalid'];
       execFileSync('git', ['add', '-A'], { stdio: 'ignore' });
       execFileSync('git', [...id, 'commit', '-qm', 'Hop'], { stdio: 'ignore' });
-      return 'Built src/hop.js and committed it.';
+      return `Built ${file} and committed it.`;
     }
     case 'agent-marketer':
       return JSON.stringify({ tagline: 'One button, ten levels.', features: ['Ten levels', 'One button'] });
     case 'agent-copywriter': {
       const site = (prompt.match(/\*\*site\*\* \(`([^`]+)`\)/) ?? [])[1] ?? 'site';
-      return `Wrote ${put(path.join(site, 'launch.md'), '# Hop\nOne button, ten levels.\n')}.`;
+      return `Wrote ${put(path.join(site, 'launch.md'), `# Hop\nOne button, ten levels.\n<!-- ${process.pid} -->\n`)}.`;
     }
     case 'agent-qa':
       return qa();
@@ -643,7 +645,7 @@ async fn game_dev_sends_art_cards_to_image_assets_children_and_keeps_both_on_a_s
 /// (3) Game studio makes the art, builds the game in the `game` folder and writes its launch copy
 /// in the `site` folder: each folder's session branch holds its part, neither checkout is touched.
 #[tokio::test]
-#[ignore = "fix/studio-handover (C): a run has a worktree of the primary folder only; its prompt names the writable `site` folder at the person's checkout, so the Copywriter writes launch.md there and its Code step makes no commit. Needs a decision: where a run's worktree of another folder lives, how its work reaches that folder's branch, how a flow step hands back more than one head"]
+#[ignore = "dev bug: a Code agent without a shell has its work committed on submit in its own run worktree only (flow-daemon agent_executor.rs:1346-1358), so the Copywriter's launch.md in the site folder's run worktree stays uncommitted and Launch's Copy step fails 'Uncommitted changes are left in the working folder'; passes once every folder's run worktree is committed on submit, as the asking path above it does"]
 async fn game_studio_delivers_the_game_and_its_site_into_their_own_folders() -> TestResult {
     let b = bench().await?;
     let folders: Vec<Value> = (b.project["linked_folders"].as_array().into_iter().flatten())
@@ -659,7 +661,7 @@ async fn game_studio_delivers_the_game_and_its_site_into_their_own_folders() -> 
         .run(b.start("tpl_game_studio", json!({"way": "template"})))
         .await?;
     assert_eq!(s["status"], "Completed", "{}", said(&s));
-    for (repo, file) in [(&b.game, "src/hop.js"), (&b.site, "launch.md")] {
+    for (repo, file) in [(&b.game, "src/hop-G-1.js"), (&b.site, "launch.md")] {
         let path = repo.display().to_string();
         let folder = folders
             .iter()
@@ -688,7 +690,7 @@ async fn game_studio_delivers_the_game_and_its_site_into_their_own_folders() -> 
 /// (4) Game studio loop runs Game studio again while it leaves points open: pass 1 leaves a card
 /// for later open and loops back, pass 2 leaves none and the loop ends (at most two passes).
 #[tokio::test]
-#[ignore = "fix/studio-handover (C): each pass is a Game studio, whose Launch step writes into the person's `site` checkout as in (3). Also seen: pass 1 builds its `later` card G-2, whose src/hop.js (the fake writes its pid) conflicts with G-1's, so Game dev waits for the person"]
+#[ignore = "dev bug as in (3): each pass's Launch step is a Copywriter (no shell) writing into the site folder's run worktree, never committed on submit (agent_executor.rs:1346-1358); passes with that fix"]
 async fn game_studio_loop_runs_again_for_its_open_points_and_ends_on_pass_two() -> TestResult {
     let b = bench().await?;
     let folders = b.project["linked_folders"].as_array().into_iter().flatten();
@@ -769,7 +771,7 @@ async fn a_code_flow_step_delivers_its_childs_branch_head_as_its_work() -> TestR
     let branch = bound["session_branch"]
         .as_str()
         .ok_or("no session branch")?;
-    for file in ["src/hop.js", "assets/template/badge.svg"] {
+    for file in ["src/hop-G-1.js", "assets/template/badge.svg"] {
         git(&b.game, &["cat-file", "-e", &format!("{branch}:{file}")])?;
     }
     assert_eq!(git(&b.game, &["status", "--porcelain"])?, "");

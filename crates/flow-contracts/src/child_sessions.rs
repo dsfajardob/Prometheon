@@ -220,6 +220,10 @@ pub struct SubFlowRunRequest {
     /// What a loop handed back on the step's feedback port, from its second pass on: a text as
     /// it is, anything else as compact JSON. Told to the child after its brief.
     pub feedback: Option<String>,
+    /// What the parent's round (or, at its end, the session) finished and delivered, when the
+    /// step is one after the rounds: told to the child after its brief, as an agent of the step
+    /// is told it. `None` for every other step.
+    pub round_report: Option<String>,
 }
 
 /// How the wait for a child session ended.

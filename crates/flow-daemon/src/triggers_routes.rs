@@ -292,6 +292,8 @@ async fn dry_run_trigger(
 #[derive(Debug, Deserialize)]
 struct RunsQuery {
     limit: Option<u32>,
+    /// How many of the newest runs to pass over: the count of runs the pages before showed.
+    cursor: Option<u32>,
 }
 
 async fn trigger_runs(
@@ -300,8 +302,18 @@ async fn trigger_runs(
     Query(query): Query<RunsQuery>,
 ) -> Result<Json<Vec<TriggerRunRecord>>, Spec002ApiError> {
     let (store, _) = find_trigger(&state, &id, false).await?;
-    let limit = query.limit.unwrap_or(30).clamp(1, 200);
-    Ok(Json(list_runs(store.db(), &id, i64::from(limit)).await?))
+    // At most 50 to a page (SEARCH-03); the answer stays a bare array.
+    let limit = query
+        .limit
+        .unwrap_or(30)
+        .clamp(1, flow_contracts::PAGE_LIMIT_MAX);
+    let skip = query.cursor.unwrap_or(0);
+    let read = list_runs(store.db(), &id, i64::from(skip) + i64::from(limit)).await?;
+    Ok(Json(
+        read.into_iter()
+            .skip(usize::try_from(skip).unwrap_or(usize::MAX))
+            .collect(),
+    ))
 }
 
 /// The launch a trigger made from `session` starts: its flow (or its hand-written turns), brief

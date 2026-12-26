@@ -384,6 +384,12 @@ fn render_project_folders_summary(project: &Project) -> String {
             if folder.is_primary_output {
                 let _ = write!(out, " [primary output]");
             }
+            if folder.access == FolderAccessMode::ReadWrite && folder.is_git_repo == Some(false) {
+                let _ = write!(
+                    out,
+                    " (not a Git repository: work there lands in the folder itself, one run at a time)"
+                );
+            }
             if let Some(branch) = &folder.git_branch {
                 let trimmed_branch = branch.trim();
                 if !trimmed_branch.is_empty() {
@@ -2905,6 +2911,7 @@ mod tests {
                         commit_sha: "HEAD".to_owned(),
                         hidden_ref: "HEAD".to_owned(),
                         diff_asset: None,
+                        folder_heads: None,
                     })
                 }
             );
@@ -3176,6 +3183,8 @@ mod tests {
             )],
             vec![FlowTurnDef {
                 wait_for_me: None,
+                segment: None,
+                after_cadence: None,
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,
@@ -3520,6 +3529,9 @@ mod tests {
             attached_rules: &[("design-rules", "Follow OKLCH tokens.")],
             library_skills: &[("tdd", "Add focused unit tests.")],
             plugin_context: &[("docs/index", "Schema v2 is active.")],
+            pinned_files: &[],
+            is_orchestrator: false,
+            knowledge_enabled: true,
             is_trial_run: false,
             main_prompt: "Complete the task for {{project.name}}.",
             vars: &vars,

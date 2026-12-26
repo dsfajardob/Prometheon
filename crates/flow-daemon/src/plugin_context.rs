@@ -331,6 +331,9 @@ pub struct ContextNode<'a> {
 pub struct PinnedContext {
     pub parts: Vec<(String, String)>,
     pub warnings: Vec<String>,
+    /// The project's pinned context files as `(file name, text)`, for a node whose agent has
+    /// knowledge on (FTR-FILES); they open its main prompt ahead of the plugin parts.
+    pub files: Vec<(String, String)>,
 }
 
 fn opts_in(layer: Option<&PluginOverrides>) -> bool {
@@ -517,7 +520,14 @@ pub async fn pinned_plugin_context(
             }
         }
         if !parts.is_empty() || !warnings.is_empty() {
-            out.insert(node_id.clone(), PinnedContext { parts, warnings });
+            out.insert(
+                node_id.clone(),
+                PinnedContext {
+                    parts,
+                    warnings,
+                    files: Vec::new(),
+                },
+            );
         }
     }
     out

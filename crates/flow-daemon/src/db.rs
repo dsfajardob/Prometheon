@@ -120,6 +120,8 @@ const MIGRATION_EPC008_FOLDER_PREVIEW: &str =
     include_str!("../migrations/epc008_folder_preview.sql");
 const MIGRATION_EPC012_PROJECT_DASHBOARD: &str =
     include_str!("../migrations/epc012_project_dashboard.sql");
+const MIGRATION_EPC011_SEARCH_INDEX: &str = include_str!("../migrations/search_index.sql");
+const MIGRATION_EPC010_CONTEXT_FILES: &str = include_str!("../migrations/epc010_context_files.sql");
 const MIGRATION_EPC006_CHANGE_SETS: &str = include_str!("../migrations/epc006_change_sets.sql");
 const MIGRATION_EPC006_CHILD_SESSIONS: &str =
     include_str!("../migrations/epc006_child_sessions.sql");
@@ -132,7 +134,7 @@ const MIGRATION_EPC015_ASSET_COLLECTION: &str =
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 55;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 57;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1479,15 +1481,21 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC006_HANDOVERS).await?;
     // The top session of a session's tree on its kept numbers (EPC-006 close, step 53).
     apply_additive_migration(pool, MIGRATION_EPC006_SESSION_MEASURES_TREE).await?;
-    // EPC-015's two steps below are PROVISIONAL: 54 and 55 here, after `dev`'s 53. Line B's
-    // SEARCH (54) and FILES (55) reach `dev` first, so renumber these two (to 56 and 57, or the
-    // next free steps) when this branch is merged onto that `dev`. Both are additive and run on
-    // every store below the app's number, so a store that already has them is unchanged.
-    // Asset tries and picture requests (EPC-015 FTR-ASSET, step 54; written as 38 on its feature
-    // branch, then 48 at the first `dev` sync).
+    // The search index of the workspace and the triggers that keep it current (EPC-011
+    // FTR-SEARCH, step 54; written as 50 on lane-b).
+    apply_additive_migration(pool, MIGRATION_EPC011_SEARCH_INDEX).await?;
+    crate::search_db::install(pool).await?;
+    // A project's context files (EPC-010 FTR-FILES, step 55; written as 51 on the feature).
+    apply_additive_migration(pool, MIGRATION_EPC010_CONTEXT_FILES).await?;
+    // EPC-015's two steps below are PROVISIONAL: 56 and 57 here, after `dev`'s 55. Line B's
+    // USAGE (56) and PRICING (57) reach `dev` first, so renumber these two again (to the next
+    // free steps after them) when this branch is merged onto that `dev`. Both are additive and
+    // run on every store below the app's number, so a store that already has them is unchanged.
+    // Asset tries and picture requests (EPC-015 FTR-ASSET, step 56; written as 38 on its feature
+    // branch, then 48 and 54 at the `dev` syncs).
     apply_additive_migration(pool, MIGRATION_EPC015_ASSET_WORK).await?;
     // The catalog of collected files and a linked folder's asset rules (EPC-015 FTR-ASSETPATH,
-    // step 55; written as 49, after ASSET's 48).
+    // step 57; written as 49, then 55, after ASSET's step).
     apply_additive_migration(pool, MIGRATION_EPC015_ASSET_COLLECTION).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1634,7 +1642,7 @@ fn row_to_flow_summary(row: &SqliteRow) -> Result<FlowSummary, DaemonError> {
     })
 }
 
-fn row_to_run_summary(row: &SqliteRow) -> Result<RunSummary, DaemonError> {
+pub(crate) fn row_to_run_summary(row: &SqliteRow) -> Result<RunSummary, DaemonError> {
     let id: String = row.try_get("id")?;
     let flow_id: String = row.try_get("flow_id")?;
     let status_raw: String = row.try_get("status")?;
@@ -2963,7 +2971,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (55, 55));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -3036,7 +3044,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (55, 55));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -3083,7 +3091,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (55, 55));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',
@@ -3122,7 +3130,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (55, 55));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%'",
         )
@@ -3187,7 +3195,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (55, 55));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
 
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'project_linked_folders'",
@@ -3580,7 +3588,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (55, 55));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let nullable: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('sessions') WHERE \"notnull\" = 0 \
              AND cid >= (SELECT cid FROM pragma_table_info('sessions') \
@@ -3657,7 +3665,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (55, 55));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let key: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('handovers') WHERE pk > 0 ORDER BY pk",
         )
@@ -3846,7 +3854,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (55, 55));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         // The same shape as a new store, and a second pass changes nothing.
         assert_eq!(store_shape(pool).await?, want);
         run_workspace_migrations(pool).await?;
@@ -3870,7 +3878,7 @@ mod tests {
         Ok(())
     }
 
-    /// The rows a store at `dev`'s step 53 holds in its own tables, one line each.
+    /// The rows a store at `dev`'s step 55 holds in its own tables, one line each.
     async fn rows_of_dev(pool: &SqlitePool) -> Result<Vec<String>, DaemonError> {
         Ok(sqlx::query_scalar(
             "SELECT 'session ' || id || ' ' || COALESCE(top_session_id, '-') FROM sessions
@@ -3880,17 +3888,20 @@ mod tests {
                  FROM handovers
              UNION ALL SELECT 'measure ' || session_id || ' ' || top_session_id || ' ' || value
                  FROM session_measures
+             UNION ALL SELECT 'context ' || id || ' ' || filename || ' ' || text_body
+                 FROM context_files
              ORDER BY 1",
         )
         .fetch_all(pool)
         .await?)
     }
 
-    /// EPC-015's steps (54 asset work, 55 asset collection) on a store `dev` left at step 53
-    /// with rows of its own: the store takes the new tables and column, keeps every row, and a
-    /// second pass changes nothing.
+    /// EPC-015's steps (56 asset work, 57 asset collection; provisional until USAGE and PRICING
+    /// take 56 and 57 on `dev`) on a store `dev` left at its last step, 55, with rows of its own:
+    /// the store takes the new tables and column, keeps every row, and a second pass changes
+    /// nothing.
     #[tokio::test]
-    async fn a_store_at_53_from_dev_takes_the_epic_015_steps_and_keeps_its_rows()
+    async fn a_store_at_the_last_dev_step_takes_the_epic_015_steps_and_keeps_its_rows()
     -> Result<(), Box<dyn std::error::Error>> {
         let (fresh_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
         let fresh = WorkspaceDb::connect(&WorkspacePaths::of(fresh_tmp.path()).store_db).await?;
@@ -3916,11 +3927,14 @@ mod tests {
              INSERT INTO project_linked_folders (id, path, label, is_primary_output, access,
                  description, junit_report_path, preview_command)
                  VALUES ('fld_app', '/w/app', 'app', 1, 'ReadWrite', '', 'out/junit.xml', 'serve');
-             PRAGMA user_version = 53",
+             INSERT INTO context_files (id, filename, file_type, source_json, blake3, size_bytes,
+                 text_size, created_at_utc_ms, updated_at_utc_ms, text_body)
+                 VALUES ('ctx_1', 'brief.md', 'markdown', '{}', 'h', 5, 5, 1, 2, 'Brief');
+             PRAGMA user_version = 55",
         )
         .execute(ws_db.pool())
         .await?;
-        let at_53 = store_shape(ws_db.pool()).await?;
+        let at_55 = store_shape(ws_db.pool()).await?;
         let epic_015 = [
             "asset_tries",
             "picture_requests",
@@ -3928,13 +3942,13 @@ mod tests {
             "asset_rules_json",
         ];
         assert!(
-            at_53
+            at_55
                 .iter()
                 .all(|t| epic_015.iter().all(|n| !t.contains(n))),
-            "{at_53:?}"
+            "{at_55:?}"
         );
         let rows = rows_of_dev(ws_db.pool()).await?;
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 6);
         ws_db.pool().close().await;
         drop(ws_db);
 
@@ -3943,7 +3957,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (55, 55));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         assert_eq!(store_shape(pool).await?, want);
         assert_eq!(rows_of_dev(pool).await?, rows);
         let (asset_rows, rules): (i64, Option<String>) = sqlx::query_as(

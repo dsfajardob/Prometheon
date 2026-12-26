@@ -32,7 +32,7 @@ use flow_engine::{
     compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     effective_question_policy,
-    executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
+    executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver, RunFolder},
     invocation_rules::may_consult,
     is_ask_user_enabled,
     overrides::RunAgentChanges,
@@ -75,7 +75,8 @@ const ASSETS_BEFORE_VAR: &str = "assets.before";
 /// Where the list of files made before goes, until the node starts.
 const ASSETS_BEFORE_MARK: &str = "\u{2063}files made before you\u{2063}";
 
-/// The template value that opens a session node's prompt with its pinned plugin context.
+/// The template value that opens a session node's prompt with its pinned context files and its
+/// pinned plugin context.
 const PLUGIN_CONTEXT_VAR: &str = "plugin.context";
 
 /// The template value that lists a node's consultable peers in a run without a session.
@@ -625,6 +626,12 @@ pub struct SessionRunContext {
     /// The whole session flow this step's run is a slice of: what its flow steps hand their
     /// flows may name the nodes of its earlier steps. `None` checks the run as a flow of its own.
     pub session_flow: Option<Arc<FlowGraph>>,
+    /// What the round (or, at the session's end, the session) finished and delivered, told
+    /// only to the agents of an after step; `None` for every other run.
+    pub round_report: Option<ComposedPromptPart>,
+    /// The commit each other writable Git folder of the unit starts at (folder id → its card's
+    /// or session's branch head there): the folders its run works on in run worktrees.
+    pub folder_bases: BTreeMap<String, String>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for
@@ -719,11 +726,12 @@ fn planned_feeders(
     fed
 }
 
-/// Puts the session's brief, card, consultable peers, send-back feedback and repair message into the prompt of
-/// every planned agent node of `flow`, through the invocation prompt composer: each node's
-/// bundle gets them as parts, and its template slots and session context value carry them to
-/// the CLI. A node's pinned plugin context opens those parts and its warnings go on its bundle.
-/// Returns what the bridge needs for the session's invocations.
+/// Puts the session's brief, card, consultable peers, an after step's round report, send-back
+/// feedback and repair message into the prompt of every planned agent node of `flow`, through
+/// the invocation prompt composer: each node's bundle gets them as parts, and its template
+/// slots and session context value carry them to the CLI. A node's pinned plugin context opens
+/// those parts and its warnings go on its bundle. Returns what the bridge needs for the
+/// session's invocations.
 pub fn apply_session_context(
     flow: &mut FlowGraph,
     planned: &mut BTreeMap<NodeId, PlannedNode>,
@@ -822,6 +830,9 @@ pub fn apply_session_context_with_answers(
         let plugin_context: Vec<(&str, &str)> = (pin.iter().flat_map(|p| &p.parts))
             .map(|(source, text)| (source.as_str(), text.as_str()))
             .collect();
+        let pinned_files: Vec<(&str, &str)> = (pin.iter().flat_map(|p| &p.files))
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect();
         let bundle = compose_invocation_prompt(&InvocationPromptInput {
             agent_system_prompt: "",
             agent_name: None,
@@ -829,6 +840,9 @@ pub fn apply_session_context_with_answers(
             attached_rules: &[],
             library_skills: &[],
             plugin_context: &plugin_context,
+            pinned_files: &pinned_files,
+            is_orchestrator: false,
+            knowledge_enabled: true,
             is_trial_run: false,
             main_prompt: prompt_template,
             vars: &HashMap::new(),
@@ -841,16 +855,23 @@ pub fn apply_session_context_with_answers(
             output_contract: &contract,
             owner_routes: &ctx.owner_routes,
         });
-        // Plugin context opens the prompt through its own value, never through session.context.
+        // Pinned files, then plugin context, open the prompt through their own value, never
+        // through session.context.
         let (plugin_parts, mut extra): (Vec<_>, Vec<_>) = (bundle.main_parts.into_iter())
             .filter(|p| p.origin != PromptPartOrigin::MainTemplate)
-            .partition(|p| p.origin == PromptPartOrigin::PluginContext);
+            .partition(|p| {
+                matches!(
+                    p.origin,
+                    PromptPartOrigin::PinnedContext | PromptPartOrigin::PluginContext
+                )
+            });
         extra.extend(
             ctx.appetite
                 .clone()
                 .filter(|_| !ctx.no_appetite.contains(&node.id)),
         );
         extra.extend(ctx.given.clone());
+        extra.extend(ctx.round_report.clone());
         extra.extend(feedback.clone());
         extra.extend(repair.clone());
         extra.extend(
@@ -921,6 +942,8 @@ pub struct InvocationBridge {
     plugin_servers: BTreeMap<NodeId, WiredPluginServer>,
     /// The run's event sink, so a cancelled asking run still records its token telemetry on the run.
     event_sink: Option<Arc<crate::run_manager::DaemonEventSink>>,
+    /// The run's other writable Git folders, committed with the node's own worktree when it asks.
+    folders: Vec<RunFolder>,
 }
 
 impl InvocationBridge {
@@ -941,6 +964,7 @@ impl InvocationBridge {
             submit_commits: false,
             plugin_servers: BTreeMap::new(),
             event_sink: None,
+            folders: Vec::new(),
         }
     }
 
@@ -954,8 +978,9 @@ impl InvocationBridge {
     /// With `on` (a run in a Git workspace), commits the run worktree changes of each code
     /// agent that cannot run a shell (so cannot commit) once its CLI succeeded.
     #[must_use]
-    pub fn with_submit_commits(mut self, on: bool) -> Self {
+    pub fn with_submit_commits(mut self, on: bool, folders: Vec<RunFolder>) -> Self {
         self.submit_commits = on;
+        self.folders = folders;
         self
     }
 
@@ -1269,18 +1294,29 @@ impl HarnessAdapter for InvocationBridge {
                             .await;
                     }
                     if self.submit_commits {
-                        let runs = self.store.paths().worktrees.join("runs");
+                        let paths = self.store.paths();
+                        let runs = paths.worktrees.join("runs");
                         let hidden = format!("refs/flows/{run_id}/{node_id}/ask_{iteration}");
+                        // Each other folder under its own ref (`<node>@<folder id>`).
+                        let folders = (self.folders.iter()).filter_map(|f| {
+                            let tree = paths.run_folder_worktree(&run_id, &node_id, &f.slug)?;
+                            let node = folder_worktree_node(&node_id, &f.id);
+                            Some((tree, format!("refs/flows/{run_id}/{node}/ask_{iteration}")))
+                        });
                         let driver = self.store.worktree_driver().as_ref();
-                        if let Err(err) =
-                            flow_git_cas::commit_on_submit(driver, &runs, &workdir, &hidden).await
+                        for (tree, hidden) in
+                            std::iter::once((workdir.clone(), hidden)).chain(folders)
                         {
-                            tracing::warn!(
-                                %run_id,
-                                %node_id,
-                                error = %err,
-                                "pre-ask worktree snapshot not saved"
-                            );
+                            let saved =
+                                flow_git_cas::commit_on_submit(driver, &runs, &tree, &hidden).await;
+                            if let Err(err) = saved {
+                                tracing::warn!(
+                                    %run_id,
+                                    %node_id,
+                                    error = %err,
+                                    "pre-ask worktree snapshot not saved"
+                                );
+                            }
                         }
                     }
                 }
@@ -1470,11 +1506,17 @@ impl AgentExecutor {
         worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
         asset_store: Arc<dyn AssetStore>,
         event_sink: Arc<dyn RunEventSink>,
-        workspace: (bool, Option<String>, BTreeMap<NodeId, String>),
+        workspace: (
+            bool,
+            Option<String>,
+            BTreeMap<NodeId, String>,
+            Vec<RunFolder>,
+        ),
     ) -> Self {
-        let (is_git, git_head, output_subdirs) = workspace;
+        let (is_git, git_head, output_subdirs, folders) = workspace;
         let inner = EngineAgentExecutor::new(worktree_driver, asset_store, adapter, event_sink)
-            .with_workspace_config(is_git, git_head, output_subdirs);
+            .with_workspace_config(is_git, git_head, output_subdirs)
+            .with_folders(folders);
         Self { inner }
     }
 }

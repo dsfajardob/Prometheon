@@ -12,6 +12,7 @@
 //! holds until Retry turn, and a retry of an earlier round's failure waits behind the new
 //! round's gate; a step takes only what it asks for, also of a node that is off; in a card line
 //! the gate opens once the first card can enter; a plain run of such a flow is refused.
+//! An after step is told what its delivered round finished, and no other step is (MIXED-03).
 
 mod support;
 
@@ -149,8 +150,8 @@ async fn boot(root: &Path, answers: &[(&str, &str)]) -> TestResult<(RunningDaemo
     Ok((d, project["id"].clone()))
 }
 
-/// Saves the flow `id` of `steps`, its agents `(node, marker, step)` and its hand-offs
-/// `(from, to, to_port)` (from a node's text, or `start`).
+/// Saves the flow `id` of `steps`, its agents `(node, marker, step)` (a step's checker returns
+/// a Verdict) and its hand-offs `(from, to, to_port)` (from a node's text, or `start`).
 async fn save_flow(
     d: &RunningDaemon,
     id: &str,
@@ -158,10 +159,17 @@ async fn save_flow(
     agents: &[(&str, &str, &str)],
     links: &[(&str, &str, &str)],
 ) -> TestResult {
+    let checkers: Vec<&str> = (steps.as_array().into_iter().flatten())
+        .filter_map(|s| s["check_by"].as_str())
+        .collect();
     let agents: Vec<Value> = (agents.iter().enumerate())
         .map(|(x, (node, marker, step))| {
-            json!({"node_id": node, "label": node, "turn_id": step,
-            "agent_id": format!("agt_{}", marker.to_lowercase()), "position": {"x": x, "y": 0}})
+            let mut agent = json!({"node_id": node, "label": node, "turn_id": step,
+            "agent_id": format!("agt_{}", marker.to_lowercase()), "position": {"x": x, "y": 0}});
+            if checkers.contains(node) {
+                agent["output_kind"] = json!("Verdict");
+            }
+            agent
         })
         .collect();
     let links: Vec<Value> = (links.iter())
@@ -917,5 +925,119 @@ async fn card_line(d: &RunningDaemon, root: &Path, project: &Value) -> TestResul
             "{code}: {qa:?}"
         );
     }
+    Ok(())
+}
+
+/// MIXED-03: an after step starts once its round was delivered and is told what the round (a
+/// once-at-the-end step: the session) finished, each Done card with the files it changed and
+/// the delivery; no other step is told it, and the later asks deliver nothing a second time.
+/// A marked step and its checker run although their own runs hold no card step.
+#[tokio::test]
+async fn an_after_step_is_told_its_delivered_round_and_no_other_step_is() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&ws)
+            .args(["-c", "user.name=T", "-c", "user.email=t@x.invalid"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+    let commit = "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\nprintf 'x\\n' > built.txt\n\
+        git add -A && git -c user.name=F -c user.email=f@x.invalid commit -q -m build\necho built";
+    let answers = [
+        ("MWCHECK_STEP", "echo approved"),
+        ("MREPORT_STEP", "echo reported"),
+        ("MWRAP_STEP", "echo wrapped"),
+        (
+            "MPLAN_STEP",
+            r#"echo '[{"code":"K-1","title":"One","brief":"x"}]'"#,
+        ),
+        ("MBUILD_STEP", commit),
+    ];
+    let (d, project) = boot(&root, &answers).await?;
+    let outcome = after_steps(&d, &root, &project).await;
+    d.shutdown().await;
+    outcome
+}
+
+async fn after_steps(d: &RunningDaemon, root: &Path, project: &Value) -> TestResult {
+    let step = |id: &str, i: u32, title: &str, more: Value| {
+        let mut step = json!({"id": id, "order_index": i, "title": title, "description": "",
+            "output_kind": "Text"});
+        if let (Some(step), Some(more)) = (step.as_object_mut(), more.as_object()) {
+            step.extend(more.clone());
+        }
+        step
+    };
+    let steps = json!([
+        step("s_plan", 1, "Plan", json!({"output_kind": "Cards"})),
+        step(
+            "s_build",
+            2,
+            "Build",
+            json!({"output_kind": "Any", "step_mode": "per_card_loop"})
+        ),
+        step("s_report", 3, "Report", json!({"segment": "after"})),
+        step(
+            "s_wrap",
+            4,
+            "Wrap",
+            json!({"segment": "after", "after_cadence": "session_end", "check_by": "n_wcheck"})
+        ),
+    ]);
+    let agents = [
+        ("n_plan", "MPLAN_STEP", "s_plan"),
+        ("n_build", "MBUILD_STEP", "s_build"),
+        ("n_report", "MREPORT_STEP", "s_report"),
+        ("n_wrap", "MWRAP_STEP", "s_wrap"),
+        ("n_wcheck", "MWCHECK_STEP", "s_wrap"),
+    ];
+    let links = [
+        ("start", "n_plan", "prompt"),
+        ("n_plan", "n_build", "prompt"),
+        ("n_build", "n_report", "prompt"),
+        ("n_report", "n_wrap", "prompt"),
+        ("n_wrap", "n_wcheck", "prompt"),
+    ];
+    save_flow(d, "flw_after", steps, &agents, &links).await?;
+    let more = json!({"delivery_policy": "AfterEachRoundIntegration"});
+    let sid = launch(d, project, "flw_after", 1, more).await?;
+    let seen = wait_for(d, root, &sid, |s| s.s.status == SessionStatus::Completed).await?;
+    let card = seen.s.cards.iter().find(|c| c.code == "K-1");
+    assert!(card.is_some_and(|c| c.column == flow_contracts::BoardColumn::Done));
+    let (report, wrap) = (log(root, "MREPORT_STEP"), log(root, "MWRAP_STEP"));
+    for (text, scope) in [(&report, "in round 1"), (&wrap, "in this session")] {
+        for line in [
+            format!("## The finished work {scope}"),
+            "Card K-1 (round 1): One".to_owned(),
+            "  Summary: built".to_owned(),
+            "    built.txt".to_owned(),
+            "Delivered to main".to_owned(),
+        ] {
+            assert!(text.contains(&line), "{line:?} missing: {text}");
+        }
+    }
+    // A marked step runs, and its checker checks it, as a flow of its own with no card step.
+    for other in ["MPLAN_STEP", "MBUILD_STEP", "MWCHECK_STEP"] {
+        let text = log(root, other);
+        assert!(
+            !text.is_empty() && !text.contains("The finished work"),
+            "{text}"
+        );
+    }
+    let store = store_of(d, root).await?;
+    let deliveries = store.db().list_session_deliveries(&sid).await?;
+    assert_eq!(deliveries.len(), 1, "{deliveries:?}");
     Ok(())
 }

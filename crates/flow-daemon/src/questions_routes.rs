@@ -345,6 +345,7 @@ async fn ensure_pending_resume_checkpoints(
                 ended_by: None,
                 round: cp.round,
                 base_sha: None,
+                folder_bases: None,
                 updated_at_utc_ms: now,
             })
             .await?;

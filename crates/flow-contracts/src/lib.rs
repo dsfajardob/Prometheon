@@ -29,6 +29,7 @@ pub mod invocations;
 pub mod lab_proposals;
 pub mod library;
 pub mod live;
+pub mod mixed;
 pub mod overrides;
 pub mod plugins;
 pub mod preferences;
@@ -38,6 +39,7 @@ pub mod prompt_lab;
 pub mod questions;
 pub mod repeat;
 pub mod run_keys;
+pub mod search;
 pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
@@ -120,6 +122,7 @@ pub use invocations::*;
 pub use lab_proposals::*;
 pub use library::*;
 pub use live::*;
+pub use mixed::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
     FieldProvenance, OverrideLayer, PredictDisabledEffectsRequest, ProjectAgentOverride,
@@ -156,14 +159,16 @@ pub use processes::{
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
-    ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest,
-    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DashboardBucket, DashboardFilterOption,
-    DashboardSeries, DashboardSeriesPoint, FallbackEntry, FallbackList, FieldValidationError,
-    FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FolderAccessMode,
-    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
-    FolderPreflightStatus, GitInitPreview, HarnessCommandSpec, HomeStripDay, HomeStripResponse,
-    ImportProjectSpecRequest, InvocationBudgets, LinkedFolder, LinkedFolderInput, MAX_FALLBACKS,
+    ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, ContextFileId,
+    ContextFileListResponse, ContextFileRecord, ContextFileSource, ContextFileType,
+    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DashboardBucket,
+    DashboardFilterOption, DashboardSeries, DashboardSeriesPoint, FallbackEntry, FallbackList,
+    FieldValidationError, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack, FlowTemplate,
+    FlowTemplateId, FolderAccessMode, FolderLinkStatus, FolderPreflightCategory,
+    FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, GitInitPreview,
+    HarnessCommandSpec, HomeStripDay, HomeStripResponse, ImportProjectSpecRequest,
+    InvocationBudgets, LinkedFolder, LinkedFolderInput, MAX_FALLBACKS, OpenContextToolArgs,
     OutputContract, OutputKind, OutputValidationRecord, PlanQuotaWindow, Project,
     ProjectDashboardFilter, ProjectDashboardResponse, ProjectFlowBinding, ProjectFlowView,
     ProjectId, ProjectMeasure, ProjectSettings, ProjectSpecDetail, ProjectSpecStatus,
@@ -173,9 +178,9 @@ pub use projects_agents::{
     SessionMeasureRecord, SlotReadiness, SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind,
     SpecDocument, SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport,
     SpecVersionDiff, SubmitOutputPayload, SubmittedOutput, ToolPermissions,
-    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
-    UpdateProjectSpecRequest, generate_linked_folder_id, generate_prefixed_ulid,
-    generate_spec_version_id, now_utc_ms,
+    UpdateAgentProfileRequest, UpdateContextFileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
+    generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use prompt_lab::*;
 pub use questions::{
@@ -187,6 +192,7 @@ pub use questions::{
 };
 pub use repeat::*;
 pub use run_keys::{RUN_KEY_ENV_VAR, RunKey, RunKeyScope};
+pub use search::*;
 pub use session_runtime::{
     ActiveNodeState, Actor, AddCardDependencyRequest, AgentDefinitionSnapshot, AgentMessageKind,
     AgentMessageRecord, AvailableRoutesResponse, CardDependencyEdge, CardMoveReason,
@@ -253,11 +259,11 @@ pub use tools::{
 };
 pub use traits::{
     AgentToolService, AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector,
-    ContractError, ContractResult, DeliveryDriver, EventStore, FlowEngineBackend, HarnessAdapter,
-    HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionFailure,
-    NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
-    PlatformServices, ProcessTree, ProcessWatchPolicy, RunEventSink, SessionCommandRunner,
-    WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
+    ContextTextExtractor, ContractError, ContractResult, DeliveryDriver, EventStore,
+    FlowEngineBackend, HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest,
+    KeepAwakeGuard, NodeExecutionFailure, NodeExecutionRequest, NodeExecutionResult, NodeExecutor,
+    NodeExecutorRegistry, OutputCheck, PlatformServices, ProcessTree, ProcessWatchPolicy,
+    RunEventSink, SessionCommandRunner, WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
 pub use triggers::{
@@ -271,7 +277,8 @@ pub use versions::{
     VersionedEntityKind,
 };
 pub use workspace::{
-    WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, is_safe_relative_path,
+    WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, folder_worktree_node,
+    is_safe_relative_path,
 };
 
 macro_rules! impl_branded_id {
@@ -518,6 +525,11 @@ pub struct GitSnapshot {
     pub commit_sha: String,
     pub hidden_ref: String,
     pub diff_asset: Option<AssetHandle>,
+    /// The head of each other writable Git folder of the run (folder id → commit in that
+    /// folder's repository), worked on in its own run worktree; `commit_sha` stays the
+    /// primary folder's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_heads: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1044,6 +1056,14 @@ pub struct FlowTurnDef {
     /// `question_policy` ([`QuestionAskingPolicy`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_policy: Option<QuestionAskingPolicy>,
+    /// Where this step stands against the card rounds. `None` means `Main`. Read it through
+    /// [`FlowTurnDef::effective_segment`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment: Option<StepSegment>,
+    /// When an `After` step runs. `None` means `EachRound`. Read it through
+    /// [`FlowTurnDef::effective_after_cadence`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_cadence: Option<AfterCadence>,
 }
 
 impl FlowTurnDef {
@@ -1268,6 +1288,10 @@ pub struct CodeNodeStdinPayload {
     pub inputs: BTreeMap<PortId, FlowValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// A node that writes code: each other writable Git folder of the run, by its name in the
+    /// run (the slug of its label), in the node's worktree of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<BTreeMap<String, PathBuf>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1918,6 +1942,9 @@ pub struct RunResultBranch {
     pub node_id: NodeId,
     pub branch: String,
     pub commit: String,
+    /// The linked folder whose repository holds the branch; `None` for the primary folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -2422,6 +2449,8 @@ mod tests {
             turns: vec![
                 FlowTurnDef {
                     wait_for_me: None,
+                    segment: None,
+                    after_cadence: None,
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,
@@ -2450,6 +2479,8 @@ mod tests {
                 },
                 FlowTurnDef {
                     wait_for_me: None,
+                    segment: None,
+                    after_cadence: None,
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,

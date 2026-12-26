@@ -50,7 +50,9 @@ use crate::{
     round_outputs::load_checked_round_samples,
     routes::AppState,
     session_driver::{git_text, session_folders},
-    sessions_routes::{ChildLaunch, launch_session, pause_with_parent, wake_driver},
+    sessions_routes::{
+        ChildLaunch, launch_session, pause_with_parent, resume_with_parent, wake_driver,
+    },
     workspace_stores::WorkspaceStore,
 };
 
@@ -64,13 +66,78 @@ const READ_ONLY_MODIFIED: &str = "subflow_readonly_folder_modified";
 pub(crate) const DELIVERED_BY_ITS_STEP: &str =
     "A session inside is delivered by the step that runs it, not on its own.";
 
+/// A session inside a flow step waits for, with the store it is in.
+type Inside = (Arc<WorkspaceStore>, SessionId);
+
 /// Starts and finds the child sessions of flow steps (the run manager holds it weakly).
 pub struct SubFlowDriver {
     pub state: AppState,
+    /// The sessions inside the flow steps of each live run wait for: a cancel of that run on
+    /// its own stops them ([`SubFlowDriver::waited_by`]).
+    waiting: std::sync::Mutex<BTreeMap<RunId, Vec<Inside>>>,
 }
 
-/// The flow steps of one run, which works in the folder `.1` from the commit `.2`.
-pub(crate) struct RunSubFlows(pub Arc<SubFlowDriver>, pub PathBuf, pub Option<String>);
+impl SubFlowDriver {
+    #[must_use]
+    pub fn new(state: AppState) -> Self {
+        Self {
+            state,
+            waiting: std::sync::Mutex::default(),
+        }
+    }
+
+    /// The sessions inside that the flow steps of the run `run_id` wait for now.
+    pub(crate) fn waited_by(&self, run_id: &RunId) -> Vec<Inside> {
+        let waiting = self.waiting.lock();
+        let waiting = waiting.unwrap_or_else(std::sync::PoisonError::into_inner);
+        waiting.get(run_id).cloned().unwrap_or_default()
+    }
+}
+
+/// A flow step's wait for its child, listed in [`SubFlowDriver::waiting`] while it lasts.
+struct Waiting<'a>(&'a SubFlowDriver, RunId, SessionId);
+
+impl<'a> Waiting<'a> {
+    fn new(
+        driver: &'a SubFlowDriver,
+        store: &Arc<WorkspaceStore>,
+        run: &RunId,
+        child: &SessionId,
+    ) -> Self {
+        let mut waiting = driver
+            .waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = waiting.entry(run.clone()).or_default();
+        entry.push((Arc::clone(store), child.clone()));
+        Self(driver, run.clone(), child.clone())
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let Self(driver, run, child) = self;
+        let mut waiting = driver
+            .waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = waiting.get_mut(run) {
+            entry.retain(|(_, c)| c != child);
+            if entry.is_empty() {
+                waiting.remove(run);
+            }
+        }
+    }
+}
+
+/// The flow steps of one run, which works in the folder `.1` from the commit `.2`, and in each
+/// other writable Git folder from its commit in `.3` (folder id → commit).
+pub(crate) struct RunSubFlows(
+    pub Arc<SubFlowDriver>,
+    pub PathBuf,
+    pub Option<String>,
+    pub BTreeMap<String, String>,
+);
 
 fn said(err: impl Display) -> ContractError {
     ContractError::Other(err.to_string())
@@ -83,7 +150,7 @@ impl SubFlowRunner for RunSubFlows {
         req: SubFlowRunRequest,
         cancel: CancellationToken,
     ) -> ContractResult<SubFlowRunOutcome> {
-        let Self(driver, root, base) = self;
+        let Self(driver, root, base, bases) = self;
         let store = driver.state.workspaces.open(root).await.map_err(said)?;
         let db = store.db().clone();
         let parent_id = req.run_key.scope.session_id.clone();
@@ -95,7 +162,8 @@ impl SubFlowRunner for RunSubFlows {
         let child = match found {
             Some(child) => child,
             None => {
-                let start = driver.start_child(&store, root, base.as_deref(), &req, &key, started);
+                let at = (root.as_path(), base.as_deref(), bases);
+                let start = driver.start_child(&store, at, &req, &key, started);
                 Box::pin(start).await?
             }
         };
@@ -107,7 +175,9 @@ impl SubFlowRunner for RunSubFlows {
             }
             wake_driver(&driver.state, &store, &child.id).await;
         }
-        let child = wait_settled(&db, &parent_id, &child.id, &mut events, &cancel).await?;
+        let _waiting = Waiting::new(driver, &store, &req.run_id, &child.id);
+        let at = (&driver.state, &store);
+        let child = wait_settled(at, &parent_id, &child.id, &mut events, &cancel).await?;
         let attempt = (child.child_of.as_ref()).map_or(NonZeroU32::MIN, |l| l.attempt);
         if tree::subflow_terminal_action(child.status, None).is_none() {
             // Paused while its parent pauses: the step leaves the line and finds it on resume.
@@ -413,22 +483,30 @@ fn plain_name(filename: &str, hash: &str, taken: &mut BTreeSet<String>) -> Strin
 
 /// The child once it ended, or once it is paused while its parent pauses (the parent's run
 /// drains, so its step leaves the line); read again on each event of the child, on each session
-/// event of the parent (or every [`RECHECK`]).
+/// event of the parent (or every [`RECHECK`]). A child held with its parent while the parent
+/// goes on (its step runs again after its pass failed) is resumed.
 async fn wait_settled(
-    db: &WorkspaceDb,
+    (state, store): (&AppState, &Arc<WorkspaceStore>),
     parent_id: &SessionId,
     child_id: &SessionId,
     events: &mut Receiver<StoredEvent>,
     cancel: &CancellationToken,
 ) -> ContractResult<Session> {
+    let db = store.db();
     loop {
         let child = db.get_session(child_id, None).await.map_err(said)?;
         let child =
             child.ok_or_else(|| said(format!("The session inside ({child_id}) is gone.")))?;
-        if tree::subflow_terminal_action(child.status, None).is_some()
-            || (child.status == SessionStatus::Paused && parent_pauses(db, parent_id).await?)
-        {
+        if tree::subflow_terminal_action(child.status, None).is_some() {
             return Ok(child);
+        }
+        if child.status == SessionStatus::Paused {
+            if parent_pauses(db, parent_id).await? {
+                return Ok(child);
+            }
+            if tree::parent_resume_lifts(&child) {
+                Box::pin(resume_with_parent(state, store, child_id)).await;
+            }
         }
         let sleep = tokio::time::sleep(RECHECK);
         tokio::pin!(sleep);
@@ -472,8 +550,7 @@ impl SubFlowDriver {
     async fn start_child(
         &self,
         store: &Arc<WorkspaceStore>,
-        root: &Path,
-        base: Option<&str>,
+        (root, base, bases): (&Path, Option<&str>, &BTreeMap<String, String>),
         req: &SubFlowRunRequest,
         key: &str,
         started: u32,
@@ -531,7 +608,10 @@ impl SubFlowDriver {
             }
             // A folder it may only read keeps its head, which its end is checked against.
             let at = match given.access {
-                FolderAccessMode::ReadWrite => start_commit(folder, &parent, root, base, req).await,
+                FolderAccessMode::ReadWrite => {
+                    let bases = (base, bases.get(&folder.id).map(String::as_str));
+                    start_commit(folder, &parent, root, bases, req).await
+                }
                 FolderAccessMode::ReadOnly => head_of(&folder.path, "HEAD").await,
             };
             if let Some(at) = at {
@@ -674,13 +754,14 @@ async fn launch_child(
     Ok(child)
 }
 
-/// The commit the child starts from in `folder`: the work the step was handed there, else the
-/// run's base in the run's own folder, else the head of the parent's branch (or checkout) there.
+/// The commit the child starts from in `folder`: the work the step was handed there (in another
+/// folder than the run's own, its snapshot's `folder_heads`), else the run's base there (`.0` in
+/// the run's own folder, else `.1`), else the head of the parent's branch (or checkout) there.
 async fn start_commit(
     folder: &LinkedFolder,
     parent: &Session,
     root: &Path,
-    base: Option<&str>,
+    (base, folder_base): (Option<&str>, Option<&str>),
     req: &SubFlowRunRequest,
 ) -> Option<String> {
     let path = canonical(&folder.path).await;
@@ -688,9 +769,13 @@ async fn start_commit(
     if let Some((_, snap)) = handed {
         return Some(snap.commit_sha.clone());
     }
-    if path == canonical(root).await
-        && let Some(base) = base
-    {
+    let own = path == canonical(root).await;
+    let in_folder =
+        (req.workspace_inputs.iter()).find_map(|(_, s)| s.folder_heads.as_ref()?.get(&folder.id));
+    if let Some(head) = in_folder.filter(|_| !own) {
+        return Some(head.clone());
+    }
+    if let Some(base) = if own { base } else { folder_base } {
         return Some(base.to_owned());
     }
     let binding = (parent.folder_bindings.iter().flatten()).find(|b| b.folder_id == folder.id);
@@ -713,14 +798,24 @@ async fn canonical(path: &Path) -> PathBuf {
     found.unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// What the child returned: the outputs of the last node of the last step it finished.
+/// What the child returned: the outputs of the last node of the last step of its work it
+/// finished (a step after the rounds only reports on that work), else of the last step it did.
 async fn final_outputs(
     db: &WorkspaceDb,
     child: &Session,
 ) -> ContractResult<BTreeMap<PortId, FlowValue>> {
-    let done = (child.turns.iter().rev()).find(|t| t.status == TurnStatus::Done);
-    let step = done.and_then(|t| Some((t, t.step_id.as_ref()?)));
-    let (Some((turn, step)), Some(snapshot)) = (step, child.launch_snapshot.as_ref()) else {
+    let Some(snapshot) = child.launch_snapshot.as_ref() else {
+        return Ok(BTreeMap::new());
+    };
+    let work = |t: &&&flow_contracts::SessionTurn| {
+        let step = (snapshot.flow.turns.iter()).find(|s| Some(&s.id) == t.step_id.as_ref());
+        step.is_none_or(|s| s.effective_segment() == flow_contracts::StepSegment::Main)
+    };
+    let done: Vec<_> = (child.turns.iter().rev())
+        .filter(|t| t.status == TurnStatus::Done)
+        .collect();
+    let done = done.iter().find(work).or(done.first()).copied();
+    let Some((turn, step)) = done.and_then(|t| Some((t, t.step_id.as_ref()?))) else {
         return Ok(BTreeMap::new());
     };
     let checkpoints = db.list_checkpoints(&child.id).await.map_err(said)?;
@@ -747,6 +842,7 @@ async fn deliveries(
 ) -> (Vec<HandoverBranchDelivery>, Vec<GitSnapshot>, u32) {
     let starts = child.child_of.as_ref().map(|l| &l.start_commits);
     let (mut delivered, mut heads, mut commits) = (Vec::new(), Vec::new(), 0_u32);
+    let mut changed = BTreeMap::new();
     for binding in child.folder_bindings.iter().flatten() {
         let folder = folders.iter().find(|f| f.id == binding.folder_id);
         let (Some(folder), Some(name)) = (folder, binding.session_branch.as_deref()) else {
@@ -762,6 +858,9 @@ async fn deliveries(
         let count = git_text(&folder.path, &["rev-list", "--count", &range]).await;
         commits =
             commits.saturating_add(count.ok().and_then(|c| c.trim().parse().ok()).unwrap_or(0));
+        if start.as_deref() != Some(head.as_str()) {
+            changed.insert(folder.id.clone(), head.clone());
+        }
         delivered.push(HandoverBranchDelivery {
             folder_id: folder.id.clone(),
             branch: name.to_owned(),
@@ -773,8 +872,14 @@ async fn deliveries(
             commit_sha: head,
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         });
     }
+    // Each head names the head of every folder the child changed: the step hands them on.
+    let changed = (!changed.is_empty()).then_some(changed);
+    heads
+        .iter_mut()
+        .for_each(|h| h.folder_heads.clone_from(&changed));
     (delivered, heads, commits)
 }
 
@@ -806,7 +911,7 @@ async fn child_brief(db: &WorkspaceDb, parent: &Session, req: &SubFlowRunRequest
     });
     if let Some(template) = template.filter(|t| !t.trim().is_empty()) {
         let brief = render_subflow_input_template(template, &context);
-        return with_feedback(brief, req.feedback.as_deref());
+        return with_feedback(brief, req.round_report.as_deref(), req.feedback.as_deref());
     }
     let mut brief = build_default_subflow_input(&graph, &req.node_id, &context, &|_| false);
     let own = step_of(&req.node_id);
@@ -818,17 +923,20 @@ async fn child_brief(db: &WorkspaceDb, parent: &Session, req: &SubFlowRunRequest
     if own.is_some() && in_step && !handed.is_empty() && handed != context.input.trim() {
         brief.push_str(&format!("\n\nHanded on in this step:\n{}", fenced(handed)));
     }
-    with_feedback(brief, req.feedback.as_deref())
+    with_feedback(brief, req.round_report.as_deref(), req.feedback.as_deref())
 }
 
-/// `brief`, then what the loop's check handed back (fenced, under the heading an agent sees
+/// `brief`, then the round's report of a step after the rounds (as it is: it has its heading
+/// and fence), then what the loop's check handed back (fenced, under the heading an agent sees
 /// it under), at most [`SUBFLOW_INPUT_MAX_CHARS`] characters: the brief gives way first.
-fn with_feedback(brief: String, feedback: Option<&str>) -> String {
-    let Some(found) = feedback.map(str::trim).filter(|f| !f.is_empty()) else {
-        return brief.chars().take(SUBFLOW_INPUT_MAX_CHARS).collect();
-    };
+fn with_feedback(brief: String, report: Option<&str>, feedback: Option<&str>) -> String {
+    let report = report.map(str::trim).filter(|r| !r.is_empty());
+    let found = feedback.map(str::trim).filter(|f| !f.is_empty());
     let heading = flow_engine::project_rules::HANDED_BACK_HEADING;
-    let tail: String = format!("\n\n{heading}\n{}", fenced(found))
+    let report = report.map(|r| format!("\n\n{r}"));
+    let found = found.map(|f| format!("\n\n{heading}\n{}", fenced(f)));
+    let tail: String = (report.into_iter().chain(found))
+        .collect::<String>()
         .chars()
         .take(SUBFLOW_INPUT_MAX_CHARS)
         .collect();
@@ -863,16 +971,29 @@ mod tests {
 
     #[test]
     fn what_the_loop_found_follows_the_brief_and_the_brief_gives_way() {
-        assert_eq!(with_feedback("Draw it".to_owned(), None), "Draw it");
+        assert_eq!(with_feedback("Draw it".to_owned(), None, None), "Draw it");
         let heading = flow_engine::project_rules::HANDED_BACK_HEADING;
-        let told = with_feedback("Draw it".to_owned(), Some(" too dark "));
+        let told = with_feedback("Draw it".to_owned(), None, Some(" too dark "));
         assert_eq!(
             told,
             format!("Draw it\n\n{heading}\n{}", fenced("too dark"))
         );
         let long = "x".repeat(SUBFLOW_INPUT_MAX_CHARS);
-        let told = with_feedback(long, Some("too dark"));
+        let told = with_feedback(long, None, Some("too dark"));
         assert_eq!(told.chars().count(), SUBFLOW_INPUT_MAX_CHARS);
         assert!(told.ends_with(&fenced("too dark")), "{told}");
+    }
+
+    #[test]
+    fn a_step_after_the_rounds_tells_its_child_the_round_report_after_the_brief() {
+        let report = "## The finished work in round 1\nCard K-1 (round 1): A";
+        let heading = flow_engine::project_rules::HANDED_BACK_HEADING;
+        let told = with_feedback("Sum it up".to_owned(), Some(report), Some("shorter"));
+        let want = format!("Sum it up\n\n{report}\n\n{heading}\n{}", fenced("shorter"));
+        assert_eq!(told, want);
+        let long = "x".repeat(SUBFLOW_INPUT_MAX_CHARS);
+        let told = with_feedback(long, Some(report), None);
+        assert_eq!(told.chars().count(), SUBFLOW_INPUT_MAX_CHARS);
+        assert!(told.ends_with(report), "{told}");
     }
 }

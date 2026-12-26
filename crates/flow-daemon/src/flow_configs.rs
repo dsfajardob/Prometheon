@@ -2191,6 +2191,8 @@ pub(crate) fn parse_create_flow_payload(
                 requested_brain_write_node_ids: None,
                 turns: vec![FlowTurnDef {
                     wait_for_me: None,
+                    segment: None,
+                    after_cadence: None,
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,
@@ -3034,7 +3036,7 @@ mod tests {
         let tmp = TempDir::new()?;
         ensure_flow_templates_seeded(tmp.path()).await?;
         let templates = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(templates.len(), 16);
+        assert_eq!(templates.len(), 18);
         assert!(
             tmp.path()
                 .join(FLOW_TEMPLATES_SUBDIR)
@@ -3051,7 +3053,7 @@ mod tests {
         delete_flow_template_on_disk(tmp.path(), &FlowId::from("tpl_direct_cli_harness")).await?;
         ensure_flow_templates_seeded(tmp.path()).await?;
         let remaining = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(remaining.len(), 15);
+        assert_eq!(remaining.len(), 17);
         assert!(
             !remaining
                 .iter()
@@ -3102,7 +3104,7 @@ mod tests {
 
         ensure_flow_templates_seeded(tmp.path()).await?;
         let migrated = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(migrated.len(), 15);
+        assert_eq!(migrated.len(), 17);
         assert!(
             !migrated
                 .iter()

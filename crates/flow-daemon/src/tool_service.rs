@@ -28,11 +28,11 @@ use flow_contracts::{
     AgentId, AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AskAgentToolArgs,
     AskUserToolInput, AssetKind, AssetStore, Blake3Hash, CardId, DashboardPointRecord,
     FlowAgentBindingDef, FlowConfigFile, FlowGraph, GetArtifactToolArgs, NodeId, NodeKind,
-    OutputContract, OutputEvidence, PluginCallReason, PluginId, PluginRunKind, PluginToolOutcome,
-    QUESTION_ID_PREFIX, QuestionAnswerMode, QuestionId, ReportKpiToolArgs, RunId, RunTicket,
-    SaveArtifactToolArgs, Session, SessionId, SessionStatus, SubAgentEnd, SubAgentStart,
-    SubAgentStreamEvent, SubmitOutputToolArgs, TaskProgressToolArgs, ToolCallRecord, ToolGrantSet,
-    TurnId, UserQuestion, WORKSPACE_DIR_NAME, WorkspacePaths, generate_prefixed_ulid,
+    OpenContextToolArgs, OutputContract, OutputEvidence, PluginCallReason, PluginId, PluginRunKind,
+    PluginToolOutcome, QUESTION_ID_PREFIX, QuestionAnswerMode, QuestionId, ReportKpiToolArgs,
+    RunId, RunTicket, SaveArtifactToolArgs, Session, SessionId, SessionStatus, SubAgentEnd,
+    SubAgentStart, SubAgentStreamEvent, SubmitOutputToolArgs, TaskProgressToolArgs, ToolCallRecord,
+    ToolGrantSet, TurnId, UserQuestion, WORKSPACE_DIR_NAME, WorkspacePaths, generate_prefixed_ulid,
     is_safe_relative_path, now_utc_ms,
     projects_agents::SubmitOutputPayload,
     session_runtime::{InspectableBlobRef, InspectedToolCall, InvocationKind},
@@ -232,17 +232,6 @@ fn is_hidden_char(c: char) -> bool {
         || matches!(c, '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}')
 }
 
-fn has_hidden_char(value: &Value) -> bool {
-    match value {
-        Value::String(s) => s.chars().any(is_hidden_char),
-        Value::Array(items) => items.iter().any(has_hidden_char),
-        Value::Object(map) => map
-            .iter()
-            .any(|(k, v)| k.chars().any(is_hidden_char) || has_hidden_char(v)),
-        Value::Null | Value::Bool(_) | Value::Number(_) => false,
-    }
-}
-
 fn strip_hidden_chars(value: &mut Value) {
     match value {
         Value::String(s) => s.retain(|c| !is_hidden_char(c)),
@@ -251,65 +240,6 @@ fn strip_hidden_chars(value: &mut Value) {
             for (mut k, mut v) in std::mem::take(map) {
                 k.retain(|c| !is_hidden_char(c));
                 strip_hidden_chars(&mut v);
-                map.insert(k, v);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
-
-fn scrub_secret_text(s: &str) -> String {
-    if crate::secret_scan::detect_secret_pattern(s).is_none() {
-        return s.to_owned();
-    }
-    if flow_engine::has_secret_line_marker(s) {
-        return SECRET_MARK.to_owned();
-    }
-    let joined = s
-        .split('\n')
-        .map(|line| {
-            if crate::secret_scan::detect_secret_pattern(line).is_none() {
-                return line.to_owned();
-            }
-            let masked = line
-                .split(' ')
-                .map(|w| {
-                    if crate::secret_scan::detect_secret_pattern(w).is_some() {
-                        SECRET_MARK
-                    } else {
-                        w
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            if crate::secret_scan::detect_secret_pattern(&masked).is_some() {
-                SECRET_MARK.to_owned()
-            } else {
-                masked
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    if crate::secret_scan::detect_secret_pattern(&joined).is_some() {
-        SECRET_MARK.to_owned()
-    } else {
-        joined
-    }
-}
-
-fn scrub_value_in_place(value: &mut Value) {
-    match value {
-        Value::String(s) => *s = scrub_secret_text(s),
-        Value::Array(items) => items.iter_mut().for_each(scrub_value_in_place),
-        Value::Object(map) => {
-            for (mut k, mut v) in std::mem::take(map) {
-                scrub_value_in_place(&mut v);
-                if crate::secret_scan::detect_secret_pattern(&k).is_some() {
-                    k = SECRET_MARK.to_owned();
-                }
-                if crate::secret_scan::ensure_no_secret(&serde_json::json!({ &k: &v })).is_err() {
-                    v = Value::String(SECRET_MARK.to_owned());
-                }
                 map.insert(k, v);
             }
         }
@@ -328,25 +258,27 @@ fn value_has_line_marker(value: &Value) -> bool {
     }
 }
 
+/// `value` as the log keeps it, read with its hidden characters taken out: a private key's line
+/// marker anywhere withholds it whole; otherwise each key-shaped value is masked by
+/// `mask_secrets` ([`mask_json_value`]), so a key or a `Bearer` token that hidden characters
+/// split is masked too. What the scan still finds after that is withheld whole.
 fn scrub_tool_json(value: &Value) -> std::borrow::Cow<'_, Value> {
-    if !has_hidden_char(value) && crate::secret_scan::ensure_no_secret(value).is_ok() {
-        let raw = serde_json::to_string(value).unwrap_or_default();
-        if crate::secret_scan::detect_secret_pattern(&raw).is_none() {
-            return std::borrow::Cow::Borrowed(value);
-        }
-    }
+    let withheld = || std::borrow::Cow::Owned(serde_json::json!({ "withheld": SECRET_MARK }));
     let mut clean = value.clone();
     strip_hidden_chars(&mut clean);
-    let pre_raw = serde_json::to_string(&clean).unwrap_or_default();
-    if value_has_line_marker(&clean) || flow_engine::has_secret_line_marker(&pre_raw) {
-        return std::borrow::Cow::Owned(serde_json::json!({ "withheld": SECRET_MARK }));
+    let raw = serde_json::to_string(&clean).unwrap_or_default();
+    if value_has_line_marker(&clean) || flow_engine::has_secret_line_marker(&raw) {
+        return withheld();
     }
-    scrub_value_in_place(&mut clean);
+    let clean = mask_json_value(clean);
+    if clean == *value {
+        return std::borrow::Cow::Borrowed(value);
+    }
     let raw = serde_json::to_string(&clean).unwrap_or_default();
     if crate::secret_scan::ensure_no_secret(&clean).is_err()
         || crate::secret_scan::detect_secret_pattern(&raw).is_some()
     {
-        clean = serde_json::json!({ "withheld": SECRET_MARK });
+        return withheld();
     }
     std::borrow::Cow::Owned(clean)
 }
@@ -474,8 +406,8 @@ fn withheld_whole(value: &Value) -> bool {
 /// What the log keeps of a JSON object: a file body under `body_key` becomes its size and hash
 /// (the file itself is in the workspace); a value with a key's line marker is withheld whole;
 /// otherwise every key-shaped value is masked (`mask_secrets`, the mark `[secret removed]`) and
-/// what the mask cannot see (a key split by hidden characters) is withheld by
-/// [`scrub_tool_json`]; the text is masked once more and only then is `preview` cut to
+/// what the mask cannot see (a key split by hidden characters) is masked by [`scrub_tool_json`]
+/// once they are out; the text is masked once more and only then is `preview` cut to
 /// [`LOGGED_ARGS_MAX_BYTES`]; `full` (when `body_key` is empty) preserves >64 KB payloads.
 fn logged_json(value: &Value, body_key: &str) -> (Option<String>, String) {
     let mut logged = value.clone();
@@ -909,9 +841,21 @@ impl AgentToolService {
             AgentToolName::MakePicture => make_picture(&store, &ctx, args).await,
             AgentToolName::AskForPicture => ask_for_picture(&store, &ctx, args).await,
             AgentToolName::SaveAsset => save_asset(&store, &ctx, args).await,
+            AgentToolName::OpenContext => match parse::<OpenContextToolArgs>(args) {
+                Ok(args) => match crate::context_files::open_context(&store, args).await {
+                    Ok(text) => reply(
+                        &AgentToolResult::Answer {
+                            text,
+                            conversation_id: None,
+                        },
+                        false,
+                    ),
+                    Err(err) => refused(format!("The context could not be read: {err}")),
+                },
+                Err(reply) => reply,
+            },
             AgentToolName::StateGet
             | AgentToolName::StateSet
-            | AgentToolName::OpenContext
             | AgentToolName::HostModuleTool
             | AgentToolName::PluginTool
             | AgentToolName::CoordinatorCommand => {
@@ -2193,6 +2137,25 @@ mod tests {
         });
         let scrubbed_keys = serde_json::to_string(&*scrub_tool_json(&c0_c1)).unwrap_or_default();
         assert!(!scrubbed_keys.contains("abcdefghijklmnopqrstuvwxyz0123456789"));
+    }
+
+    /// fix/006-tail (iii): a `Bearer` token in a plugin tool's output is masked in its log, also
+    /// one that a hidden character splits (the old scan knew no `Bearer`).
+    #[test]
+    fn a_bearer_token_in_a_plugin_tools_output_is_masked_in_its_log() {
+        let token = "abcdefghij0123456789XYZ";
+        for said in [
+            format!("Authorization: Bearer {token}"),
+            format!("Authorization: Bea\u{200b}rer {token}"),
+        ] {
+            let output = serde_json::json!({ "content": [{ "type": "text", "text": said }] });
+            let scrubbed = serde_json::to_string(&*scrub_tool_json(&output)).unwrap_or_default();
+            assert!(!scrubbed.contains(token), "{scrubbed}");
+            assert!(scrubbed.contains(SECRET_MARK), "{scrubbed}");
+            let (full, preview) = logged_json(&output, "");
+            assert!(!preview.contains(token), "{preview}");
+            assert!(full.is_some_and(|f| !f.contains(token)));
+        }
     }
 
     #[tokio::test]

@@ -417,6 +417,8 @@ async fn put_agent_overrides_sparse_merges_syncs_settings_and_resolves_provenanc
         ui_meta: Some(FlowGraphUiMeta {
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
+                segment: None,
+                after_cadence: None,
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,
@@ -691,6 +693,8 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
             turns: vec![
                 FlowTurnDef {
                     wait_for_me: None,
+                    segment: None,
+                    after_cadence: None,
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,
@@ -719,6 +723,8 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                 },
                 FlowTurnDef {
                     wait_for_me: None,
+                    segment: None,
+                    after_cadence: None,
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,
@@ -747,6 +753,8 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                 },
                 FlowTurnDef {
                     wait_for_me: None,
+                    segment: None,
+                    after_cadence: None,
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,

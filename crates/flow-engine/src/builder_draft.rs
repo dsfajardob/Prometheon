@@ -856,6 +856,7 @@ mod tests {
 
     fn sample_agent_config(id: &str, name: &str) -> AgentConfigFile {
         AgentConfigFile {
+            knowledge_enabled: None,
             definition_version: None,
             extra: Default::default(),
             plugins: None,
@@ -947,6 +948,8 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
+                segment: None,
+                after_cadence: None,
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,

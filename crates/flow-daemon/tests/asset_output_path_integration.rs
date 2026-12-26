@@ -169,7 +169,9 @@ fn session(
         key_scope: None,
         given: None,
         handed_in: Default::default(),
+        round_report: None,
         session_flow: None,
+        folder_bases: Default::default(),
     })
 }
 

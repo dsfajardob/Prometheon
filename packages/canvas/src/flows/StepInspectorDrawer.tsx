@@ -1,7 +1,18 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import { FLOW_INPUT_SOURCE, describeNodeAgent, nodeContracts, stepNameRefusal, stepWaitsForMe } from '@prometheon/contracts';
+import {
+  FLOW_INPUT_SOURCE,
+  describeNodeAgent,
+  flowHasCardSteps,
+  isCardWorkStep,
+  nodeContracts,
+  stepAfterCadence,
+  stepNameRefusal,
+  stepSegment,
+  stepWaitsForMe,
+} from '@prometheon/contracts';
 import type {
+  AfterCadence,
   AgentId,
   AgentProfile,
   DataFieldDef,
@@ -16,6 +27,7 @@ import type {
   OutputContract,
   OutputKind,
   StepInputDef,
+  StepSegment,
 } from '@prometheon/contracts';
 import {
   createOverridesApiClient,
@@ -25,7 +37,7 @@ import {
   resolveFlowStepOutputSpec,
   useFlowGraphStore,
 } from '@prometheon/domain';
-import type { FlowGraphStoreState, OverridesApiClient } from '@prometheon/domain';
+import type { FlowGraphStoreState, FlowStepPatch, OverridesApiClient } from '@prometheon/domain';
 import { Badge, Button, DrawerShell, FieldErrorText, Input, ToggleGroup, ToggleGroupItem, cn, toast } from '@prometheon/ui';
 import {
   ArrowDownRight,
@@ -83,29 +95,111 @@ interface UpstreamDataSourceRow {
   readonly handoffMode: HandoffMode;
 }
 
-/** The canvas's delete notice: its Undo brings back this delete only, and it closes once the history moves on. */
-function noticeStepRemoved(stepId: string, name: string): void {
-  const atDelete = useFlowGraphStore.getState();
-  if (atDelete.flowUiMeta?.turns.some((turn) => turn.id === stepId) !== false) return;
-  const depth = atDelete.undoStack.length;
-  const snapshot = atDelete.undoStack[depth - 1];
-  const stillThisDelete = (state: FlowGraphStoreState): boolean =>
-    state.flowId === atDelete.flowId && state.undoStack.length === depth && state.undoStack[depth - 1] === snapshot;
+/** A notice whose Undo takes back the change just made only, and that closes once the history moves on. */
+function noticeUndoable(message: string): void {
+  const atChange = useFlowGraphStore.getState();
+  const depth = atChange.undoStack.length;
+  const snapshot = atChange.undoStack[depth - 1];
+  const stillThisChange = (state: FlowGraphStoreState): boolean =>
+    state.flowId === atChange.flowId && state.undoStack.length === depth && state.undoStack[depth - 1] === snapshot;
   let stopWatching = (): void => undefined;
-  const toastId = toast.info(`Step '${name}' was removed.`, {
+  const toastId = toast.info(message, {
     action: {
       label: 'Undo',
       onClick: (): void => {
         stopWatching();
-        if (stillThisDelete(useFlowGraphStore.getState())) useFlowGraphStore.getState().undoGraphMutation();
+        if (stillThisChange(useFlowGraphStore.getState())) useFlowGraphStore.getState().undoGraphMutation();
       },
     },
   });
   const unsubscribe = useFlowGraphStore.subscribe((state) => {
-    if (!stillThisDelete(state)) { stopWatching(); toast.dismiss(toastId); }
+    if (!stillThisChange(state)) { stopWatching(); toast.dismiss(toastId); }
   });
   const expiry = setTimeout(() => { stopWatching(); }, 4500);
   stopWatching = (): void => { unsubscribe(); clearTimeout(expiry); };
+}
+
+/** The canvas's delete notice: its Undo brings back this delete only. */
+function noticeStepRemoved(stepId: string, name: string): void {
+  if (useFlowGraphStore.getState().flowUiMeta?.turns.some((turn) => turn.id === stepId) !== false) return;
+  noticeUndoable(`Step '${name}' was removed.`);
+}
+
+const SEGMENT_OPTIONS: readonly { readonly value: StepSegment; readonly label: string }[] = [
+  { value: 'before', label: 'Before cards' },
+  { value: 'main', label: 'With the rounds' },
+  { value: 'after', label: 'After rounds' },
+];
+
+/** When a step set to run once at the end runs, as the session driver runs it (MIXED-04). */
+const SESSION_END_RUNS = "It does not run if the session is stopped or reaches its round limit, and runs again when Finish session picks up requeued cards or the session is reopened.";
+
+const CADENCE_OPTIONS: readonly { readonly value: AfterCadence; readonly label: string }[] = [
+  { value: 'each_round', label: 'After each round' },
+  { value: 'session_end', label: 'At session end' },
+];
+
+/** Where the step stands in the flow, 0-based; -1 once it is gone. */
+function stepPlace(stepId: string): number {
+  const turns = useFlowGraphStore.getState().flowUiMeta?.turns ?? [];
+  return [...turns].sort((a, b) => a.order_index - b.order_index).findIndex((turn) => turn.id === stepId);
+}
+
+/** When a step runs against the card rounds. The store moves a marked step into place in the same undo entry. */
+function StepSegmentControl(props: { readonly step: FlowTurnDef }): ReactElement {
+  const { step } = props;
+  const cadence = stepAfterCadence(step);
+  const mark = (patch: FlowStepPatch): void => {
+    const from = stepPlace(step.id);
+    useFlowGraphStore.getState().updateFlowStep(step.id, patch);
+    const to = stepPlace(step.id);
+    if (to >= 0 && to !== from) noticeUndoable(`Step '${step.title}' moved to position ${String(to + 1)}.`);
+  };
+  return (
+    <div className="space-y-1.5">
+      <span className="block text-xs font-medium text-foreground">When this step runs</span>
+      <ToggleGroup
+        size="xs"
+        value={stepSegment(step)}
+        ariaLabel="When this step runs"
+        testId="step-inspector-segment"
+        onValueChange={(next): void => {
+          const segment = SEGMENT_OPTIONS.find((option) => option.value === next)?.value;
+          if (segment !== undefined) mark({ segment });
+        }}
+      >
+        {SEGMENT_OPTIONS.map((option) => (
+          <ToggleGroupItem key={option.value} value={option.value} testId={`step-inspector-segment-${option.value}`}>{option.label}</ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+      {cadence !== null ? (
+        <>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs font-medium text-foreground">Runs</span>
+            <ToggleGroup
+              size="xs"
+              value={cadence}
+              ariaLabel="When this step runs after the rounds"
+              testId="step-inspector-cadence"
+              onValueChange={(next): void => {
+                const afterCadence = CADENCE_OPTIONS.find((option) => option.value === next)?.value;
+                if (afterCadence !== undefined) mark({ after_cadence: afterCadence });
+              }}
+            >
+              {CADENCE_OPTIONS.map((option) => (
+                <ToggleGroupItem key={option.value} value={option.value} testId={`step-inspector-cadence-${option.value}`}>{option.label}</ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </div>
+          <p data-testid="step-inspector-cadence-note" className="text-[11px] text-muted-foreground">
+            {cadence === 'session_end'
+              ? `Its brief receives the session's finished cards and deliveries. ${SESSION_END_RUNS}`
+              : "Its brief receives the round's finished cards and deliveries."}
+          </p>
+        </>
+      ) : null}
+    </div>
+  );
 }
 
 const DATA_FIELD_TYPE_LABELS: Readonly<Record<DataFieldType, string>> = {
@@ -534,6 +628,8 @@ export function StepInspectorDrawer(
   const outputSummary = formatFlowStepOutputBadge(resolvedOutput);
 
   const otherStepNames = orderedSteps.filter((entry) => entry.id !== step.id).map((entry) => entry.title);
+  // Only a step beside the card steps is marked; a stray mark stays visible so it can be taken off.
+  const showsSegment = stepSegment(step) !== 'main' || (!isCardWorkStep(step) && flowHasCardSteps(orderedSteps));
   const isFirstStep = stepIndex <= 1;
   const isLastStep = stepIndex >= orderedSteps.length;
 
@@ -765,6 +861,8 @@ export function StepInspectorDrawer(
               className="size-3.5 shrink-0 accent-primary"
             />
           </label>
+
+          {showsSegment ? <StepSegmentControl step={step} /> : null}
 
           <label className="flex cursor-pointer items-center justify-between gap-3">
             <span className="flex min-w-0 flex-col gap-0.5">
