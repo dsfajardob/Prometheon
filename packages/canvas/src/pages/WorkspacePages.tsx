@@ -106,6 +106,7 @@ import { PlansPage } from '../plans/PlansPage';
 import { SessionComparePage } from './SessionComparePage';
 import { WatchWallPage } from './WatchWallPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
+import type { FlowsStartWith } from '../flows/FlowsOverviewPage';
 import { describeSessionRounds } from '../workspace/ProjectSessionsTab';
 import { LocalChatModelsProvider } from '@prometheon/nodes';
 
@@ -126,6 +127,8 @@ export interface WorkspacePagesProps {
   readonly catalogClient?: CatalogApiClient | null | undefined;
   readonly registry: PluginRegistry;
   readonly onOpenFlows: () => void;
+  /** Opens Flows with its New flow or Import JSON dialog, as Home's actions ask. */
+  readonly onOpenFlowsWith?: ((startWith: FlowsStartWith) => void) | undefined;
   readonly onOpenWatch: () => void;
   readonly onSelectFlow: (flowId: FlowId) => void;
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
@@ -171,6 +174,9 @@ function HomePage(props: {
   readonly identityClient?: GitDeliveryApiClient | undefined;
   readonly estimateClient?: EstimateApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly savedFlows: readonly FlowSummary[];
+  readonly onSelectFlow: (flowId: FlowId) => void;
+  readonly onOpenFlowsWith?: ((startWith: FlowsStartWith) => void) | undefined;
   readonly onOpenWatch: () => void;
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
   readonly onRunSingleAgentFlow: (
@@ -497,6 +503,9 @@ function HomePage(props: {
         onCreateDirectory={onCreateDirectory}
         identityClient={identityClient}
         definitionUpdatesClient={harnessClient}
+        flows={props.savedFlows}
+        onOpenFlow={props.onSelectFlow}
+        onOpenFlows={props.onOpenFlowsWith}
       />
     </div>
   );
@@ -1218,6 +1227,9 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           identityClient={identityClient}
           estimateClient={estimateClient}
           harnessClient={harnessClient}
+          savedFlows={props.savedFlows}
+          onSelectFlow={props.onSelectFlow}
+          onOpenFlowsWith={props.onOpenFlowsWith}
           onOpenWatch={onOpenWatch}
           onSelectWorkspaceProject={onSelectWorkspaceProject}
           onRunSingleAgentFlow={onRunSingleAgentFlow}

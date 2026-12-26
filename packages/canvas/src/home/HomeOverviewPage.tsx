@@ -7,6 +7,7 @@ import type {
   CreateProjectRequest,
   FlowGraph,
   FlowId,
+  FlowSummary,
   PictureRequest,
   Project,
   ProjectId,
@@ -73,10 +74,14 @@ import {
   Play,
   Plus,
   Sparkles,
+  Upload,
 } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { RecentMoneyTile, useRecentUsageTotals } from '../session/RecentMoneyTile';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
+import { FlowRunFacts } from '../flows/FlowsOverviewPage';
+import type { FlowsStartWith } from '../flows/FlowsOverviewPage';
+import { RunningNowSection } from './RunningNowSection';
 import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import { CommitIdentityChip, ProjectIdentityNote, useIdentityOverviews } from './CommitIdentityChip';
@@ -137,6 +142,11 @@ export interface HomeOverviewPageProps {
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
     | undefined;
   readonly templates?: readonly FlowGraph[] | undefined;
+  /** The flows the daemon lists, with their run counts; none listed without it. */
+  readonly flows?: readonly FlowSummary[] | undefined;
+  readonly onOpenFlow?: ((flowId: FlowId) => void) | undefined;
+  /** Opens Flows, with its New flow or Import JSON dialog; without it Home offers neither. */
+  readonly onOpenFlows?: ((startWith: FlowsStartWith) => void) | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   /** Reads the offers of newer shipped templates; without it none are read. */
   readonly definitionUpdatesClient?: HarnessConfigApiClient | undefined;
@@ -279,6 +289,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     onCheckDirectory,
     onCreateDirectory,
     templates,
+    flows = [],
+    onOpenFlow,
+    onOpenFlows,
     harnessClient,
     definitionUpdatesClient,
     builderClient,
@@ -378,7 +391,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
 
   const displayedSessions = useMemo<readonly Session[]>(() => {
     if (continueSessions.length > 0) {
-      return continueSessions;
+      return continueSessions.slice(0, 3);
     }
     return [...resumableSessions]
       .sort((a, b) => b.updated_at_utc_ms - a.updated_at_utc_ms)
@@ -395,6 +408,16 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents),
       ),
     [sessions, harnesses, agents],
+  );
+
+  // The flows used last first, at most five; an archived or deleted one is not offered here.
+  const visibleFlows = useMemo<readonly FlowSummary[]>(
+    () =>
+      flows
+        .filter((f) => f.archived_at_utc_ms == null && f.deleted_at_utc_ms == null)
+        .sort((a, b) => (b.last_run_at_utc_ms ?? b.updated_at_ms) - (a.last_run_at_utc_ms ?? a.updated_at_ms))
+        .slice(0, 5),
+    [flows],
   );
 
   const sortedProjects = useMemo<readonly Project[]>(
@@ -607,18 +630,6 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                 checking={identity.checking}
                 onCheckAgain={identity.checkAgain}
               />
-              <Button
-                variant="secondary"
-                size="md"
-                ariaPressed={isCreateFormVisible}
-                onClick={(): void => {
-                  setShowNewProjectForm((prev) => !prev);
-                }}
-                testId="home-open-project-button"
-              >
-                <FolderOpen aria-hidden="true" />
-                <span>Open project</span>
-              </Button>
               <Button
                 variant="primary"
                 size="md"
@@ -909,13 +920,14 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             onClose={() => { setWantedPicture(null); }}
           />
         ) : null}
-        <WhatHappenedSection onOpenSession={onOpenSession} />
+        <RunningNowSection sessions={sessions} agents={agents} onOpenSession={onOpenSession} />
 
-        {/* 2. Continue */}
+        {/* 2. Continue: left out when there is nothing to continue and nothing went wrong */}
+        {displayedSessions.length === 0 && sessions.length === 0 && (sessionErrorMessage === null || sessionErrorMessage.trim().length === 0) ? null : (
         <section
           data-testid="home-section-continue"
           aria-label="Continue"
-          className="space-y-2"
+          className="space-y-1"
         >
           <SectionHeading
             title="Continue"
@@ -937,15 +949,10 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                 it&apos;s back.
               </p>
             ) : (
-              <p
-                data-testid="home-continue-empty"
-                className="text-[13px] text-muted-foreground"
-              >
-                No sessions yet. Start one to put an agent or a team to work.
-              </p>
+              null
             )
           ) : (
-            <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
+            <ul>
               {displayedSessions.map((session) => {
                 // A stopped session says where and why in place of where it stands.
                 const standSummary = formatSessionStop(session) ?? describeSessionStand(session);
@@ -954,7 +961,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                   <li
                     key={session.id}
                     data-testid={`home-continue-card-${session.id}`}
-                    className="flex items-center gap-3 px-4 py-3"
+                    className="flex items-center gap-3 rounded-md px-2 py-1.5"
                   >
                     <span
                       aria-hidden="true"
@@ -1012,7 +1019,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     <FlowStepSegments top={session} inside={sessionsInside.get(session.id)} />
 
                     <Button
-                      variant="secondary"
+                      variant="ghost"
                       size="sm"
                       testId={`home-continue-session-${session.id}`}
                       onClick={(): void => {
@@ -1052,6 +1059,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             )
           ) : null}
         </section>
+        )}
 
         {/* 3. The last 30 days */}
         <section
@@ -1192,6 +1200,20 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             title="Projects"
             count={sortedProjects.length > 0 ? sortedProjects.length : undefined}
             countTestId="project-count-badge"
+            actions={
+              <Button
+                variant="ghost"
+                size="sm"
+                ariaPressed={isCreateFormVisible}
+                onClick={(): void => {
+                  setShowNewProjectForm((prev) => !prev);
+                }}
+                testId="home-open-project-button"
+              >
+                <FolderOpen aria-hidden="true" />
+                <span>Open project</span>
+              </Button>
+            }
           />
 
           {loadingProjects ? (
@@ -1209,10 +1231,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               No projects yet. Pick a local folder to start one.
             </p>
           ) : (
-            <div
-              data-testid="projects-list"
-              className="grid grid-cols-1 gap-3 md:grid-cols-2"
-            >
+            <div data-testid="projects-list">
               {sortedProjects.map((project) => {
                 const primaryFolder = getPrimaryFolder(project);
                 const gitBranch = primaryFolder?.git_branch ?? null;
@@ -1233,8 +1252,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     data-available={isUnavailable ? 'false' : 'true'}
                     className={
                       isActive
-                        ? 'relative flex flex-col gap-1.5 rounded-lg border border-border bg-card px-4 py-3.5 shadow-card ring-1 ring-primary/50 transition-[box-shadow,border-color]'
-                        : 'relative flex flex-col gap-1.5 rounded-lg border border-border bg-card px-4 py-3.5 shadow-card transition-[box-shadow,border-color] hover:border-border-strong hover:shadow-raised'
+                        ? 'relative flex flex-col gap-0.5 rounded-md bg-accent/60 px-2 py-1.5'
+                        : 'relative flex flex-col gap-0.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent/60'
                     }
                   >
                     <div className="flex items-center gap-2">
@@ -1251,7 +1270,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                           onClick={(): void => {
                             void onOpenProject(project.id);
                           }}
-                          className="cursor-pointer text-left after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring/50"
+                          className="cursor-pointer text-left after:absolute after:inset-0 after:rounded-md after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring/50"
                         >
                           {project.name}
                         </button>
@@ -1323,16 +1342,47 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           )}
         </section>
 
+        {/* 5. Flows and templates */}
         <section
-          data-testid="home-section-starter-templates"
-          aria-label="Starter templates"
-          className="space-y-3"
+          data-testid="home-section-flows"
+          aria-label="Flows and templates"
+          className="space-y-2"
         >
           <SectionHeading
-            title="Starter templates"
-            count={sortedStarterTemplates.length}
-            countTestId="home-starter-templates-count"
+            title="Flows and templates"
+            actions={
+              onOpenFlows !== undefined ? (
+                <>
+                  <Button variant="ghost" size="sm" testId="home-import-flow" onClick={(): void => { onOpenFlows('import_json'); }}>
+                    <Upload aria-hidden="true" />
+                    <span>Import JSON</span>
+                  </Button>
+                  <Button variant="ghost" size="sm" testId="home-new-flow" onClick={(): void => { onOpenFlows('new_flow'); }}>
+                    <Plus aria-hidden="true" />
+                    <span>New flow</span>
+                  </Button>
+                </>
+              ) : undefined
+            }
           />
+          {visibleFlows.length > 0 ? (
+            <ul data-testid="home-flows-list">
+              {visibleFlows.map((flow) => (
+                <li key={flow.id} data-testid={`home-flow-${flow.id}`} className="flex items-center gap-3 rounded-md px-2 py-1.5 text-[13px]">
+                  <button
+                    type="button"
+                    title={flow.name}
+                    disabled={onOpenFlow === undefined}
+                    onClick={(): void => { onOpenFlow?.(flow.id); }}
+                    className="min-w-0 flex-1 cursor-pointer truncate rounded-sm text-left font-medium text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default"
+                  >
+                    {flow.name}
+                  </button>
+                  <FlowRunFacts flowId={flow.id} summary={flow} graph={null} />
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <FlowTemplateGallery
             templates={sortedStarterTemplates}
             compact
@@ -1342,6 +1392,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             onInstallUpdate={(tpl, offer): Promise<void> => definitionUpdates.install('flow_template', offer, tpl.name)}
           />
         </section>
+
+        {/* 6. What happened */}
+        <WhatHappenedSection onOpenSession={onOpenSession} />
       </PageContainer>
 
       <FolderPickerModal
