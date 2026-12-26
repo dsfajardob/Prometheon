@@ -114,7 +114,7 @@ describe('Settings > Plans and prices (PRICING-04)', () => {
     const patchSettings = vi.fn((patch: object) => Promise.resolve(patch));
     render(<CostLimitsEditor workerClient={{ getSettings: () => Promise.resolve({}), patchSettings }} />);
     const mb = screen.getByTestId('cost-limit-artifact-mb');
-    await waitFor(() => { expect((mb as HTMLInputElement).value).toBe('200'); });
+    await waitFor(() => { expect(mb instanceof HTMLInputElement ? mb.value : null).toBe('200'); });
     fireEvent.change(screen.getByTestId('cost-limit-session-usd'), { target: { value: '10' } });
     fireEvent.click(screen.getByTestId('cost-limits-save'));
     await waitFor(() => { expect(patchSettings).toHaveBeenCalledTimes(1); });
