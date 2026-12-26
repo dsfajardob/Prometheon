@@ -27,11 +27,14 @@ const GUARDED_FILES: readonly string[] = [
   'packages/canvas/src/session/YoloSwitchesPopover.tsx',
   'packages/canvas/src/flows/FlowUpperTimelineHeader.tsx',
   'packages/canvas/src/flows/StepInspectorDrawer.tsx',
+  'packages/canvas/src/FlowCanvas.tsx',
+  'packages/canvas/src/workspace/ContextFilesSection.tsx',
   'packages/nodes/src/AgentProfileForm.tsx',
+  'packages/nodes/src/OutputContractEditor.tsx',
 ];
 
 /** A hint never goes inside a control's label or a link, so their words are not label text here. */
-const CONTROLS = /<(button|Button|a|ToggleGroupItem|PopoverTrigger|DropdownMenuItem|TermHint)\b[\s\S]*?<\/\1>/g;
+const CONTROLS = /<(button|Button|a|option|ToggleGroupItem|PopoverTrigger|DropdownMenuItem|TermHint)\b[\s\S]*?<\/\1>/g;
 
 /** The JSX text of a source file that is not a control's label nor already a hint. */
 function labelTexts(source: string): readonly string[] {

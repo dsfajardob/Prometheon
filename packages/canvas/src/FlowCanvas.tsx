@@ -51,6 +51,7 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  TermHint,
   cn,
   isEditableElementFocused,
   toast,
@@ -1178,7 +1179,8 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                   className="h-3 w-3 shrink-0 text-status-accent"
                   aria-hidden="true"
                 />
-                <span className="truncate">Can talk to</span>
+                {/* Not truncated: the hint opens below the word and would be clipped. */}
+                <span>Can <TermHint term="talk-line">talk</TermHint> to</span>
               </div>
               <div className="truncate text-[10px] text-muted-foreground">
                 {`Peers ${nodeLabel} may consult`}
