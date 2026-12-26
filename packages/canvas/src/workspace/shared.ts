@@ -180,8 +180,11 @@ export interface AssetRulesDraft {
 }
 
 export interface CheckedAssetRules {
-  /** What saving sends, or null when nothing is set and the folder keeps the defaults. */
-  readonly rules: FolderAssetRules | null;
+  /**
+   * What saving sends: `{}` when nothing is set, which puts the folder back on the defaults (a save
+   * that leaves `asset_rules` out keeps the stored rules).
+   */
+  readonly rules: FolderAssetRules;
   readonly pathsError: string | null;
   readonly sizeError: string | null;
   readonly ok: boolean;
@@ -206,7 +209,7 @@ export function checkAssetRulesDraft(draft: AssetRulesDraft): CheckedAssetRules 
   const errors = validateFolderAssetRules(0, rules);
   const messageAt = (part: string): string | null => errors.find((e) => e.field.includes(`.${part}`))?.message ?? null;
   return {
-    rules: paths.length > 0 || mb.length > 0 ? rules : null,
+    rules,
     pathsError: messageAt('asset_paths'),
     sizeError: messageAt('max_file_bytes'),
     ok: errors.length === 0,

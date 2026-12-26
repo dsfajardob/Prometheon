@@ -475,7 +475,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
       preview_command_read_at_utc_ms: trimmedPreviewCmd.length > 0 ? (samePreviewCmd && editedFolder?.preview_command_read_at_utc_ms != null ? editedFolder.preview_command_read_at_utc_ms : Date.now()) : null,
       preview_first_start_warned_at_utc_ms: samePreviewCmd ? (editedFolder?.preview_first_start_warned_at_utc_ms ?? null) : null,
       hooks_enabled: dialogDraft.hooksEnabled, allow_submodule_commits: dialogDraft.allowSubmoduleCommits, ignored_files_to_copy: [...dialogDraft.ignoredFilesToCopy],
-      ...(assetRules.rules !== null ? { asset_rules: assetRules.rules } : {}),
+      asset_rules: assetRules.rules,
     };
     try {
       if (dialogDraft.editingId !== null) {
