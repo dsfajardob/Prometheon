@@ -15,13 +15,14 @@ use flow_contracts::{
     ContractResult, ConversationMode, EphemeralEvent, EventPayload, EventStore,
     FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
     HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LabReviewId,
-    LabRunRef, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile,
-    LocalServerProbe, LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodeRunStatus, OutputContract, OutputKind, OverrideLayer, PluginId, PluginRunKind, PluginState,
-    Project, ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus,
-    RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, SessionId, StartRunResponse,
-    StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView, TurnId,
-    ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    LabRunRef, LibraryItemId, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord,
+    LibrarySourcesConfigFile, LocalServerProbe, LogStream, McpServerSpec, NewEvent,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputContract, OutputKind,
+    OverrideLayer, PluginId, PluginRunKind, PluginState, Project, ProjectAgentOverride,
+    ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus, RunDetailsResponse,
+    RunEvent, RunEventSink, RunId, RunStatus, SessionId, StartRunResponse, StoredEvent, TokenUsage,
+    ToolEndpoint, ToolGrantSet, TrialRunView, TurnId, ValidationDiagnostic, ValidationError,
+    WorkspacePaths, WorktreeDriver, is_safe_relative_path,
     session_runtime::{
         CutRunReason, ExecutionLane, InvocationKind, PermitBypassReason, SessionGuardLimits,
     },
@@ -31,6 +32,8 @@ use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, InstalledPluginInput,
     LOCAL_MODEL_PREFIX, LibraryInjectionItem, PluginLayerInputs, PluginOverrides, PluginRunContext,
     ProjectAgentChanges, RunAgentChanges, RunFolder, ValidationContext, assemble_library_injection,
+    asset_paths::{output_path_problem, resolve_output_path},
+    asset_worker::{AgentKind, agent_kind},
     bind_flow_config, bind_flow_graph,
     branch_gate::QueueWaits,
     compose_system_prompt_with_runtime_parts,
@@ -54,6 +57,7 @@ use flow_git_cas::{
 use flow_harnesses::{
     LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR, tool_transport::plan_tool_run,
 };
+use futures_util::future::BoxFuture;
 use tokio::{
     sync::{Mutex, RwLock, Semaphore, broadcast, watch},
     time::{Instant, MissedTickBehavior},
@@ -64,10 +68,11 @@ use crate::{
     InvocationRunner,
     agent_configs::build_harness_overviews,
     agent_executor::{
-        AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext,
-        apply_session_context_with_answers, apply_talk_roster, grant_question_asking,
-        grant_step_app_tools, grant_talk_lines, plan_answer_only_peers, plan_nodes,
-        refresh_main_parts, set_system_prompts, talk_lines,
+        AgentExecutor, InvocationBridge, PlannedNode, ReworkMediaContext, SessionRunContext,
+        apply_art_direction, apply_session_context_with_media, apply_talk_roster,
+        grant_asset_tools, grant_question_asking, grant_step_app_tools, grant_talk_lines,
+        plan_answer_only_peers, plan_nodes, refresh_main_parts, resolve_planned_asset_generation,
+        resolve_planned_vision, set_system_prompts, talk_lines,
     },
     code_executor::CodeExecutor,
     concurrency_pool::GlobalConcurrencyPool,
@@ -90,6 +95,7 @@ use crate::{
     recovery::CasCutProbe,
     replay_db::RunKeying,
     routes::HarnessDetectionCache,
+    run_art::{materialize_run_art_dirs, project_art_direction, run_has_asset_node},
     session_storage::run_docs_snapshot,
     settings::read_local_model_server_url,
     trial_runs::{field_err, map_trial_bind_errors, start_trial_repo, store_trial_check},
@@ -100,6 +106,80 @@ use crate::{
 };
 
 const CANCEL_WAIT_TIMEOUT_MS: u64 = 1_900;
+
+struct RunMediaPrep {
+    catalog: Option<flow_contracts::catalog::ModelCatalogOverridesFile>,
+    rework: Option<ReworkMediaContext>,
+    has_session_assets: bool,
+}
+
+/// Loads user catalog overrides and, for non-trial session runs, existing session catalog assets
+/// plus open review comments for rework briefs. Boxed to keep `start_run`'s stack frame small.
+fn prepare_run_media_context<'a>(
+    data_dir: Option<&'a Path>,
+    db: &'a WorkspaceDb,
+    session: Option<&'a SessionRunContext>,
+    is_trial: bool,
+) -> BoxFuture<'a, RunMediaPrep> {
+    Box::pin(async move {
+        let catalog = match data_dir {
+            Some(dir) => crate::catalog_routes::read_catalog(dir).await.ok(),
+            None => None,
+        };
+        let Some(ctx) = session.filter(|_| !is_trial) else {
+            return RunMediaPrep {
+                catalog,
+                rework: None,
+                has_session_assets: false,
+            };
+        };
+        let assets: Vec<flow_contracts::AssetCatalogRecord> = db
+            .list_session_assets(&ctx.session_id, None, flow_contracts::ASSETS_IN_BRIEF_MAX)
+            .await
+            .map(|page| page.assets)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|rec| {
+                ctx.card
+                    .as_ref()
+                    .is_none_or(|c| rec.card_id.as_ref().is_none_or(|rc| rc == &c.id))
+            })
+            .collect();
+        let has_session_assets = !assets.is_empty();
+        let rework = if ctx.feedback.is_some() {
+            let comments = match ctx.card.as_ref() {
+                Some(card) => db
+                    .list_review_comments(&ctx.session_id, &card.id)
+                    .await
+                    .unwrap_or_default(),
+                None => {
+                    let round = ctx.key_scope.as_ref().map_or(1, |k| k.round);
+                    let step = crate::sessions_db::CommentSubject::Step {
+                        turn_id: &ctx.turn_id,
+                        round,
+                    };
+                    db.list_review_comments(&ctx.session_id, step)
+                        .await
+                        .unwrap_or_default()
+                }
+            };
+            (!comments.is_empty() || assets.iter().any(|a| a.source_path.is_some())).then_some(
+                ReworkMediaContext {
+                    comments,
+                    assets,
+                    asset_generation: BTreeMap::new(),
+                },
+            )
+        } else {
+            None
+        };
+        RunMediaPrep {
+            catalog,
+            rework,
+            has_session_assets,
+        }
+    })
+}
 
 /// Pure predicate returning `true` when `status` is a terminal run lifecycle state.
 #[must_use]
@@ -866,6 +946,8 @@ pub struct ActiveRunHandle {
     workspace_root: PathBuf,
     workspace_db: WorkspaceDb,
     worktree_driver: Arc<dyn WorktreeDriver>,
+    /// The CLI and agent of each of its agent nodes (FTR-METER).
+    clis: Vec<(HarnessId, AgentId)>,
 }
 
 impl ActiveRunHandle {
@@ -1390,6 +1472,17 @@ impl RunManager {
             .map(|h| (h.workspace_db.clone(), h.session_id.clone()))
     }
 
+    /// The CLIs the runs going on now use: each with the run's session and the agent on it.
+    pub async fn active_clis(&self) -> Vec<(HarnessId, Option<SessionId>, AgentId)> {
+        let reg = self.registry.read().await;
+        (reg.handles.values())
+            .flat_map(|h| {
+                (h.clis.iter())
+                    .map(|(cli, agent)| (cli.clone(), h.session_id.clone(), agent.clone()))
+            })
+            .collect()
+    }
+
     /// Returns the set of currently active run IDs managed by this daemon.
     pub async fn active_run_ids(&self) -> BTreeSet<RunId> {
         let reg = self.registry.read().await;
@@ -1668,6 +1761,19 @@ impl RunManager {
         Ok(Box::pin(started).await?.0)
     }
 
+    /// [`Self::start_run_picking_up`], built and boxed in its own frame: a session driver's
+    /// start of a run is on its deepest call chain and keeps only a pointer (a debug build keeps
+    /// every future it builds in its frame).
+    pub fn start_run_picking_up_boxed(
+        &self,
+        launch: RunLaunch,
+        from: PickUp,
+        base: Option<String>,
+        external_talk: ExternalTalk,
+    ) -> BoxFuture<'_, Result<(StartRunResponse, Vec<NodeId>), StartRunError>> {
+        Box::pin(self.start_run_picking_up(launch, from, base, external_talk))
+    }
+
     /// [`Self::start_run_from`], picking up as `from` says, with the nodes a retry after a plain
     /// failure took from their records ([`PickUp::AfterFailure`]; none otherwise).
     pub async fn start_run_picking_up(
@@ -1852,6 +1958,7 @@ impl RunManager {
         let mut trial_meta = None;
         let mut session = None;
         let mut authored_session_flow = None;
+        let mut plain_node_kinds = BTreeMap::new();
         let mut flow = match launch {
             RunLaunch::Config {
                 config,
@@ -1921,6 +2028,18 @@ impl RunManager {
                     extracted.definition_version = config.definition_version;
                     extracted
                 };
+                plain_node_kinds = (effective_config.agents.iter())
+                    .filter_map(|a| {
+                        let task_kind = a.turn_id.as_ref().and_then(|tid| {
+                            a.turn_tasks
+                                .as_deref()?
+                                .iter()
+                                .find(|t| &t.turn_id == tid)?
+                                .output_kind
+                        });
+                        Some((a.node_id.clone(), task_kind.or(a.output_kind)?))
+                    })
+                    .collect();
                 let mut bound = bind_flow_config(
                     &effective_config,
                     &binding,
@@ -2010,6 +2129,7 @@ impl RunManager {
                     if !effective_disabled.is_empty() {
                         flow = flow_engine::bypass_disabled_nodes(&flow, &effective_disabled);
                     }
+                    plain_node_kinds = crate::agent_executor::node_kinds(&flow);
                 }
                 bind_flow_graph(
                     flow,
@@ -2126,9 +2246,11 @@ impl RunManager {
                 if let NodeKind::Harness {
                     agent_id: Some(id), ..
                 } = &node.kind
-                    && agents_btree
-                        .get(id)
-                        .is_some_and(|p| p.output_contract.kind() == OutputKind::Asset)
+                    && agents_btree.get(id).is_some_and(|p| {
+                        // An asset worker names its own folder (`output_path`): never nested.
+                        p.output_contract.kind() == OutputKind::Asset
+                            && agent_kind(&p.runtime) != AgentKind::AssetWorker
+                    })
                 {
                     node_output_subdirs.insert(node.id.clone(), sub.to_owned());
                 }
@@ -2159,6 +2281,13 @@ impl RunManager {
             self.harness_registry.as_ref(),
             changes,
         );
+        let project_changes = project_agent_overrides(&workspace.settings_file, &planned).await;
+        place_output_paths(
+            &mut planned,
+            &node_overrides,
+            &project_changes,
+            session.as_ref().map(|c| &c.node_overrides),
+        )?;
         let mut answer_only_peers = if is_trial {
             BTreeMap::new()
         } else {
@@ -2177,6 +2306,9 @@ impl RunManager {
             talk_lines(&flow, &planned, &external_talk.lines, &answer_only_peers)
         };
         grant_talk_lines(&mut planned, &answer_only_peers, &mut talk);
+        if !is_trial {
+            grant_asset_tools(&mut flow, &mut planned, session.is_some());
+        }
         grant_step_app_tools(&flow, &mut planned);
         let question_parts = Box::new(match authored_session_flow.take() {
             Some(authored) => {
@@ -2205,6 +2337,7 @@ impl RunManager {
             plugin_servers,
             plugin_holds,
             mcp,
+            one_at_a_time,
             knowledge_off,
         ) = if is_trial {
             Default::default()
@@ -2325,7 +2458,7 @@ impl RunManager {
             let events = Arc::clone(db.event_store()) as Arc<dyn EventStore>;
             self.permits.watch_run(run_id.clone(), sid, events)
         });
-        let permit_facts = node_permit_facts(&planned);
+        let permit_facts = node_permit_facts(&planned, one_at_a_time);
         let mut sink_val = DaemonEventSink::new(
             run_id.clone(),
             session_id.clone(),
@@ -2481,6 +2614,24 @@ impl RunManager {
                 }
             }
         }
+        let (art_direction, effective_node_kinds) = if is_trial {
+            (None, BTreeMap::new())
+        } else if let Some(ctx) = &session {
+            (ctx.art_direction.clone(), ctx.node_kinds.clone())
+        } else {
+            (project_art_direction(&db).await?, plain_node_kinds)
+        };
+        let mut media_prep =
+            prepare_run_media_context(data_dir, &db, session.as_ref(), is_trial).await;
+        let supports_vision = resolve_planned_vision(
+            &planned,
+            media_prep.catalog.as_ref(),
+            self.harness_registry.as_ref(),
+        );
+        if let Some(rework) = &mut media_prep.rework {
+            rework.asset_generation =
+                resolve_planned_asset_generation(&planned, self.harness_registry.as_ref());
+        }
         let session = match session.zip(project) {
             Some((ctx, project)) => {
                 let scope = match ctx.card.as_ref() {
@@ -2497,7 +2648,7 @@ impl RunManager {
                         answered.insert(node_id.clone(), rows);
                     }
                 }
-                Some(apply_session_context_with_answers(
+                Some(apply_session_context_with_media(
                     &mut flow,
                     &mut planned,
                     &answer_only_peers,
@@ -2506,12 +2657,35 @@ impl RunManager {
                     &talk,
                     &pinned,
                     &answered,
+                    media_prep.rework.as_ref(),
+                    media_prep.has_session_assets,
                 ))
             }
             None => {
                 apply_talk_roster(&mut flow, &mut planned, &answer_only_peers, &talk);
                 None
             }
+        };
+        let (run_art, art_dirs) = match art_direction
+            .as_ref()
+            .filter(|_| run_has_asset_node(&flow, &planned, &effective_node_kinds))
+        {
+            Some(art) => {
+                let assets = store.asset_store().as_ref();
+                let made = materialize_run_art_dirs(&workspace, assets, &run_id, art);
+                let (materialized, dirs) = made.await.map_err(DaemonError::Unprocessable)?;
+                let art_dir = materialized.as_ref().and_then(|a| a.dir.to_str());
+                apply_art_direction(
+                    &mut flow,
+                    &mut planned,
+                    &effective_node_kinds,
+                    art,
+                    art_dir,
+                    &supports_vision,
+                );
+                (materialized, dirs)
+            }
+            None => (None, Vec::new()),
         };
         // The project's read-only folders, as stored and as the system resolves them (on macOS
         // `/tmp` is `/private/tmp`); a folder that is missing is passed as stored.
@@ -2536,12 +2710,30 @@ impl RunManager {
             let canonical = tokio::fs::canonicalize(&docs.dir).await.ok();
             read_only_dirs.extend(std::iter::once(docs.dir.clone()).chain(canonical));
         }
+        // The CLI and agent of each planned node, for the Plans page while the run goes on.
+        let clis = (planned.values())
+            .map(|p| (p.snapshot.provider.clone(), p.snapshot.agent_id.clone()))
+            .collect();
+        // A run of a session's tree reads what its sessions inside handed over beside the code.
+        if let Some(top) = top_session_id.as_ref().or(session_id.as_ref()) {
+            for dir in crate::handover_assets::tree_handover_read_only(&workspace, top).await {
+                if !read_only_dirs.contains(&dir) {
+                    read_only_dirs.push(dir);
+                }
+            }
+        }
+        for dir in art_dirs {
+            if !read_only_dirs.contains(&dir) {
+                read_only_dirs.push(dir);
+            }
+        }
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
                 .with_session(session)
                 .with_talk(talk)
                 .with_answer_only_peers(answer_only_peers)
                 .with_read_only(read_only_dirs)
+                .with_supports_vision(supports_vision)
                 .with_submit_commits(is_git_workspace, run_folders.clone())
                 .with_plugin_servers(plugin_servers)
                 .with_event_sink(Arc::clone(&sink)),
@@ -2722,6 +2914,8 @@ impl RunManager {
             .await?;
         db.set_run_composed_prompts(&run_id, &composed_prompts)
             .await?;
+        let run_media_cleanup =
+            crate::run_media::RunMediaCleanupGuard::new(workspace.clone(), run_id.clone());
         let (exec_workspace, trial_exec) = match trial_meta {
             Some(meta) => {
                 let (ws, ctx) = start_trial_repo(&workspace, &db, &run_id, meta).await?;
@@ -2760,6 +2954,7 @@ impl RunManager {
                     workspace_root: store.paths().workspace_root.clone(),
                     workspace_db: db.clone(),
                     worktree_driver: Arc::clone(&worktree_driver),
+                    clis,
                 },
             );
         }
@@ -2777,6 +2972,8 @@ impl RunManager {
             let _done_guard = DoneGuard { done_tx, active };
             let _run_guard = run_guard;
             let _run_docs = run_docs;
+            let run_art = run_art;
+            let run_media_cleanup = run_media_cleanup;
             let _queue_watch = queue_watch;
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
@@ -2842,6 +3039,8 @@ impl RunManager {
                 }
             };
 
+            drop(run_art);
+            run_media_cleanup.finish().await;
             flusher_stop.cancel();
             let _ = flusher_handle.await;
             sink.flush_logs().await;
@@ -3415,9 +3614,12 @@ fn compose_agent_and_skills_without_project(
     Some(ComposedSystemPrompt { parts, rendered })
 }
 
-/// What the permit pool needs of each agent node: a judge (verdict output) goes first, and a
-/// local model counts against the local cap.
-fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId, NodePermitFacts> {
+/// What the permit pool needs of each agent node: a judge (verdict output) goes first, a local
+/// model counts against the local cap, and a node holds the one-at-a-time tools of its agent.
+fn node_permit_facts(
+    planned: &BTreeMap<NodeId, PlannedNode>,
+    mut one_at_a_time: BTreeMap<NodeId, Vec<LibraryItemId>>,
+) -> BTreeMap<NodeId, NodePermitFacts> {
     (planned.iter())
         .map(|(id, node)| {
             let judge = node.snapshot.output_contract.kind() == OutputKind::Verdict;
@@ -3428,6 +3630,7 @@ fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId
                     ExecutionLane::Normal
                 },
                 local_model: node.snapshot.model.starts_with(LOCAL_MODEL_PREFIX),
+                exclusive_items: one_at_a_time.remove(id).unwrap_or_default(),
             };
             (id.clone(), facts)
         })
@@ -3614,9 +3817,79 @@ type InjectionOutput = (
     Vec<PluginHold>,
     // The library and plugin MCP servers each node's command line was built with.
     BTreeMap<NodeId, Vec<McpServerSpec>>,
+    // The local tools with "one at a time" on that each node's agent has (after its overrides).
+    BTreeMap<NodeId, Vec<LibraryItemId>>,
     // The nodes whose layers turn `knowledge_enabled` off: no pinned context files (FTR-FILES).
     BTreeSet<NodeId>,
 );
+
+/// The project's changes to its agents (`agent_overrides` of `.prometheon/settings.json`),
+/// read only when an asset worker is planned. A file that cannot be read replaces nothing.
+async fn project_agent_overrides(
+    settings: &Path,
+    planned: &BTreeMap<NodeId, PlannedNode>,
+) -> Vec<ProjectAgentOverride> {
+    if !planned.values().any(|p| p.snapshot.asset_worker.is_some()) {
+        return Vec::new();
+    }
+    let raw = tokio::fs::read_to_string(settings)
+        .await
+        .unwrap_or_default();
+    (serde_json::from_str::<ProjectSettingsFile>(&raw).ok())
+        .and_then(|ps| ps.agent_overrides)
+        .unwrap_or_default()
+}
+
+/// Pure. Each planned asset worker's output path: its agent's own, or the last layer that
+/// replaces it (the flow node, the project for every agent and for this one, the session's
+/// start). The winner goes into the node's snapshot; one a run cannot use fails the start with
+/// its sentence.
+fn place_output_paths(
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    node_overrides: &BTreeMap<NodeId, AgentOverride>,
+    project: &[ProjectAgentOverride],
+    session: Option<&BTreeMap<NodeId, AgentOverride>>,
+) -> Result<(), StartRunError> {
+    let changes_of = |id: &str| {
+        (project.iter())
+            .find(|o| o.agent_id.as_str() == id)
+            .map(|o| &o.changes)
+    };
+    let mut fields = Vec::new();
+    for (node_id, plan) in planned.iter_mut() {
+        let agent_id = plan.snapshot.agent_id.as_str();
+        let Some(worker) = plan.snapshot.asset_worker.as_mut() else {
+            continue;
+        };
+        let layers: Vec<_> = [
+            (OverrideLayer::FlowNode, node_overrides.get(node_id)),
+            (
+                OverrideLayer::ProjectAllAgents,
+                changes_of(ALL_AGENTS_SCOPE_KEY),
+            ),
+            (OverrideLayer::Project, changes_of(agent_id)),
+            (OverrideLayer::Session, session.and_then(|s| s.get(node_id))),
+        ]
+        .into_iter()
+        .filter_map(|(layer, ov)| ov.map(|ov| (layer, ov)))
+        .collect();
+        let (path, _) = resolve_output_path(&worker.output_path, &layers);
+        if let Some((code, message)) = output_path_problem(&path) {
+            fields.push(FieldValidationError {
+                field: format!("nodes.{node_id}.asset_output_path"),
+                code: code.to_owned(),
+                message,
+            });
+        }
+        worker.output_path = path;
+    }
+    match fields.first().map(|f| f.message.clone()) {
+        Some(message) => Err(StartRunError::Spec002(Spec002ApiError::unprocessable(
+            message, fields,
+        ))),
+        None => Ok(()),
+    }
+}
 
 /// Pure. The installed plugins some layer of this run turns on (the app, the project, the
 /// project's change to its agents, an agent file of the flow, a flow node): only these can be
@@ -4042,6 +4315,30 @@ async fn apply_workspace_library_injection(
             run_plugins.insert(node.id.clone(), work);
         }
     }
+    // A node holds each tool of its agent that only one run may use at a time: an enabled local
+    // MCP server with "one at a time" on, unless the node's override takes it away.
+    let exclusive: Vec<&LibraryItemId> = (cfg.local_mcp_servers.iter())
+        .filter(|m| m.enabled && m.one_at_a_time == Some(true))
+        .map(|m| &m.id)
+        .collect();
+    let one_at_a_time: BTreeMap<NodeId, Vec<LibraryItemId>> = (flow.nodes.iter())
+        .filter(|_| !exclusive.is_empty())
+        .filter_map(|n| {
+            let NodeKind::Harness {
+                agent_id: Some(aid),
+                ..
+            } = &n.kind
+            else {
+                return None;
+            };
+            let ids = res_agent(agents.get(aid)?, &n.id).tools.library_item_ids;
+            let held: Vec<LibraryItemId> = (exclusive.iter())
+                .filter(|tool| ids.iter().any(|id| id == tool.as_str()))
+                .map(|tool| (*tool).clone())
+                .collect();
+            (!held.is_empty()).then(|| (n.id.clone(), held))
+        })
+        .collect();
     let has_refs = flow.nodes.iter().any(|n| matches!(&n.kind, NodeKind::Harness { agent_id: Some(aid), .. } if agents.get(aid).is_some_and(|p| !res_agent(p, &n.id).tools.library_item_ids.is_empty())));
     let any_granted = (flow.nodes.iter()).any(|n| tools.granted(run_id, &n.id).is_some());
     // Only the plugins some node's work, consult or Code node uses stay held for the run.
@@ -4095,6 +4392,7 @@ async fn apply_workspace_library_injection(
             BTreeMap::new(),
             holds,
             BTreeMap::new(),
+            one_at_a_time,
             knowledge_off,
         );
     }
@@ -4432,6 +4730,7 @@ async fn apply_workspace_library_injection(
         plugin_servers,
         holds,
         node_servers,
+        one_at_a_time,
         knowledge_off,
     )
 }
@@ -4622,7 +4921,7 @@ mod tests {
         let endpoint = ToolEndpoint {
             base_url: String::new(),
         };
-        let (work, consult, notes, _, _, _, _) = apply_workspace_library_injection(
+        let (work, consult, notes, _, _, _, _, _) = apply_workspace_library_injection(
             &mut flow,
             &WorkspacePaths::of(&ws),
             Some(&data),

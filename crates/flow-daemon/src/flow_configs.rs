@@ -2242,6 +2242,7 @@ pub(crate) fn parse_create_flow_payload(
                 repeat: None,
                 interface: None,
                 archived_at_utc_ms: None,
+                given: None,
             })
         }
     };
@@ -3035,7 +3036,7 @@ mod tests {
         let tmp = TempDir::new()?;
         ensure_flow_templates_seeded(tmp.path()).await?;
         let templates = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(templates.len(), 12);
+        assert_eq!(templates.len(), 18);
         assert!(
             tmp.path()
                 .join(FLOW_TEMPLATES_SUBDIR)
@@ -3052,7 +3053,7 @@ mod tests {
         delete_flow_template_on_disk(tmp.path(), &FlowId::from("tpl_direct_cli_harness")).await?;
         ensure_flow_templates_seeded(tmp.path()).await?;
         let remaining = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(remaining.len(), 11);
+        assert_eq!(remaining.len(), 17);
         assert!(
             !remaining
                 .iter()
@@ -3103,7 +3104,7 @@ mod tests {
 
         ensure_flow_templates_seeded(tmp.path()).await?;
         let migrated = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(migrated.len(), 11);
+        assert_eq!(migrated.len(), 17);
         assert!(
             !migrated
                 .iter()

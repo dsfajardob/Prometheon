@@ -534,12 +534,15 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     useAttentionStore.getState().reset();
     let onAttention: ((frame: AttentionFrame) => void) | undefined;
     const unsubscribe = vi.fn();
-    const subscribeGlobal = vi.fn((listener: EventStreamListener) => { onAttention = listener.onAttention; return unsubscribe; });
+    // The plan meter listens on the same global stream (for `plans_changed`): only the attention
+    // watch is counted here.
+    const subscribeGlobal = vi.fn((listener: EventStreamListener) => { onAttention = listener.onAttention ?? onAttention; return unsubscribe; });
+    const attentionWatches = (): number => subscribeGlobal.mock.calls.filter(([l]) => l.onAttention !== undefined).length;
     const stream: EventStreamClient = { ...createEventStreamClient({ baseUrl: 'http://127.0.0.1:4310' }), subscribeGlobal };
     const apiClient = { ...createFlowApiClient('http://127.0.0.1:4310'), eventStreamClient: (): EventStreamClient => stream };
     const view = render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={apiClient} />);
     view.rerender(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={apiClient} />);
-    expect(subscribeGlobal).toHaveBeenCalledTimes(1);
+    expect(attentionWatches()).toBe(1);
     expect(document.title).toBe('Prometheon');
     const waits = (id: string): AttentionRow => ({ id, kind: 'BlockedCard', session_id: 'ses_x', session_title: 'S', project_name: 'P', sentence: `Card ${id} is blocked`, action_label: 'Look', waiting_since_utc_ms: 1 });
     act(() => { onAttention?.({ seq: 0, ts_utc_ms: 1, attention: { items: [waits('a'), waits('b')], notices: [{ ...waits('n'), kind: 'QuotaWarning' }], activity: [] } }); });
@@ -550,7 +553,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     expect(document.title).toBe('Prometheon');
     expect(screen.queryByTestId('nav-home-attention-count')).toBeNull();
     view.unmount();
-    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(unsubscribe).toHaveBeenCalledTimes(subscribeGlobal.mock.calls.length);
   });
 
   it('opens the built-in 9-view SessionWorkspace and NewSessionModal directly from FlowWorkbench Home without Retrospective', async () => {

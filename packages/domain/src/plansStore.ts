@@ -1,11 +1,15 @@
+import { create } from 'zustand';
+import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
-  ModelPrice, MoneyBreakdown, PlanPriceEntry, PlanWorthOmitted, PlanWorthResponse, PlanWorthRow, PlanWorthSummary,
-  PriceSource, SessionCostLimit, SessionCostLimitView, UsageTotals,
+  LoginState, ModelPrice, MoneyBreakdown, PlanCliFacts, PlanMeterThresholds, PlanPriceEntry, PlanWindowLevel,
+  PlanWindowSample, PlanWindowState, PlanWorthOmitted, PlanWorthResponse, PlanWorthRow, PlanWorthSummary,
+  PlansOverviewResponse, PriceSource, ProviderLimitEvent, SessionCostLimit, SessionCostLimitView, UsageTotals,
 } from '@prometheon/contracts';
 import {
   expectArray, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString, fetchJson,
   normalizeBaseUrl,
 } from './wireHelpers';
+import type { EventStreamClient } from './eventStreamClient';
 
 /** The daemon's money routes: plan prices, plan worth, a model's price and a session's cost limit. */
 export interface PlansApiClient {
@@ -213,3 +217,155 @@ export function pastWholeMonths(nowUtcMs: number, count: number): readonly { rea
     return { label, fromUtcMs: from, toUtcMs: to };
   });
 }
+
+// ── Plan windows (FTR-METER): only what the CLIs printed, as the daemon keeps it ──
+
+/** The daemon's plan-window routes: the overview over the known workspaces and the thresholds. */
+export interface PlanMeterClient {
+  readonly plans: () => Promise<PlansOverviewResponse>;
+  /** The daemon refuses anything but 0 < warning < critical <= 100. */
+  readonly savePlanThresholds: (thresholds: PlanMeterThresholds) => Promise<PlanMeterThresholds>;
+}
+
+const LEVELS: readonly PlanWindowLevel[] = ['ok', 'warning', 'critical', 'exhausted', 'unknown'];
+const LOGINS: readonly LoginState[] = ['signed_in', 'signed_out', 'unknown'];
+
+function parseThresholds(value: unknown, field: string): PlanMeterThresholds {
+  const rec = expectRecord(value, field);
+  return {
+    warn_percent: expectNumber(rec['warn_percent'], `${field}.warn_percent`),
+    critical_percent: expectNumber(rec['critical_percent'], `${field}.critical_percent`),
+  };
+}
+
+function parseSample(value: unknown, field: string): PlanWindowSample {
+  const rec = expectRecord(value, field);
+  return {
+    window_key: expectString(rec['window_key'], `${field}.window_key`),
+    label: expectString(rec['label'], `${field}.label`),
+    used_percent: expectNullableNumber(rec['used_percent'], `${field}.used_percent`),
+    resets_at_utc_ms: expectNullableNumber(rec['resets_at_utc_ms'], `${field}.resets_at_utc_ms`),
+  };
+}
+
+function parseWindow(value: unknown, field: string): PlanWindowState {
+  const rec = expectRecord(value, field);
+  return {
+    harness_id: expectString(rec['harness_id'], `${field}.harness_id`),
+    sample: parseSample(rec['sample'], `${field}.sample`),
+    read_at_utc_ms: expectNumber(rec['read_at_utc_ms'], `${field}.read_at_utc_ms`),
+    level: LEVELS.find((l) => l === rec['level']) ?? 'unknown',
+    stale: rec['stale'] === true,
+    reset_since: rec['reset_since'] === true,
+    exhausted_until_utc_ms: expectNullableNumber(rec['exhausted_until_utc_ms'], `${field}.exhausted_until_utc_ms`),
+  };
+}
+
+function parseHit(value: unknown, field: string): ProviderLimitEvent {
+  const rec = expectRecord(value, field);
+  return {
+    harness_id: expectString(rec['harness_id'], `${field}.harness_id`),
+    window_key: expectNullableString(rec['window_key'], `${field}.window_key`),
+    message: expectNullableString(rec['message'], `${field}.message`),
+    resets_at_utc_ms: expectNullableNumber(rec['resets_at_utc_ms'], `${field}.resets_at_utc_ms`),
+    hit_at_utc_ms: expectNumber(rec['hit_at_utc_ms'], `${field}.hit_at_utc_ms`),
+    session_id: expectNullableString(rec['session_id'], `${field}.session_id`),
+    tokens_before: expectNullableNumber(rec['tokens_before'], `${field}.tokens_before`),
+  };
+}
+
+function parseCli(value: unknown, field: string): PlanCliFacts {
+  const rec = expectRecord(value, field);
+  const ids = (key: string): string[] => list(rec[key] ?? [], `${field}.${key}`, expectString);
+  return {
+    harness_id: expectString(rec['harness_id'], `${field}.harness_id`),
+    login: LOGINS.find((l) => l === rec['login']) ?? 'unknown',
+    active_sessions: ids('active_sessions'),
+    active_agents: ids('active_agents'),
+    last_limit_at_utc_ms: expectNullableNumber(rec['last_limit_at_utc_ms'], `${field}.last_limit_at_utc_ms`),
+    tokens_since_last_limit: expectNullableNumber(rec['tokens_since_last_limit'], `${field}.tokens_since_last_limit`),
+    at_limit_until_utc_ms: expectNullableNumber(rec['at_limit_until_utc_ms'], `${field}.at_limit_until_utc_ms`),
+  };
+}
+
+export function parsePlansOverview(value: unknown): PlansOverviewResponse {
+  const rec = expectRecord(value, 'plans');
+  return {
+    windows: list(rec['windows'], 'plans.windows', parseWindow),
+    limit_events: list(rec['limit_events'], 'plans.limit_events', parseHit),
+    thresholds: parseThresholds(rec['thresholds'], 'plans.thresholds'),
+    clis: list(rec['clis'] ?? [], 'plans.clis', parseCli),
+    stores_left_out: typeof rec['stores_left_out'] === 'number' ? rec['stores_left_out'] : 0,
+  };
+}
+
+export function createPlanMeterClient(baseUrl: string): PlanMeterClient {
+  const root = `${normalizeBaseUrl(baseUrl)}/api/plans`;
+  return {
+    plans: () => fetchJson(root, { method: 'GET' }, parsePlansOverview),
+    savePlanThresholds: (thresholds) => fetchJson(`${root}/thresholds`, json('PUT', thresholds), (raw) => parseThresholds(raw, 'thresholds')),
+  };
+}
+
+/** Why the thresholds cannot be saved, or `null`. */
+export function thresholdsError(t: PlanMeterThresholds): string | null {
+  const whole = Number.isInteger(t.warn_percent) && Number.isInteger(t.critical_percent);
+  return whole && t.warn_percent > 0 && t.warn_percent < t.critical_percent && t.critical_percent <= 100
+    ? null
+    : 'The warning comes before critical, both whole percents from 1 to 100.';
+}
+
+/** Saves that come together (a stream's windows, then its hit) are read once, this long after the first. */
+export const PLANS_READ_JOIN_MS = 750;
+
+export interface PlanMeterStoreState {
+  readonly overview: PlansOverviewResponse | null;
+  readonly error: string | null;
+  /** Reads the overview again. */
+  readonly load: (client: PlanMeterClient) => Promise<void>;
+  /**
+   * Reads it now, again whenever the daemon says readings or a hit were saved (bursts joined
+   * into one read) and when the global socket comes back. Returns the stop.
+   */
+  readonly watch: (client: PlanMeterClient, stream: Pick<EventStreamClient, 'subscribeGlobal'> | null) => () => void;
+  readonly setThresholds: (thresholds: PlanMeterThresholds) => void;
+}
+
+export const usePlanMeterStore: UseBoundStore<StoreApi<PlanMeterStoreState>> = create<PlanMeterStoreState>()((set, get) => ({
+  overview: null,
+  error: null,
+  async load(client: PlanMeterClient): Promise<void> {
+    try {
+      set({ overview: await client.plans(), error: null });
+    } catch (err: unknown) {
+      set({ error: err instanceof Error ? err.message : 'The plan windows could not be read.' });
+    }
+  },
+  watch(client: PlanMeterClient, stream: Pick<EventStreamClient, 'subscribeGlobal'> | null): () => void {
+    void get().load(client);
+    if (stream === null) return (): void => {};
+    let joined: ReturnType<typeof setTimeout> | null = null;
+    const readSoon = (): void => {
+      if (joined !== null) return;
+      joined = setTimeout((): void => { joined = null; void get().load(client); }, PLANS_READ_JOIN_MS);
+    };
+    // The first connect is covered by the read above; a reconnect may have missed saves.
+    let connected = false;
+    const stop = stream.subscribeGlobal({
+      onPlansChanged: readSoon,
+      onStateChange: (state) => {
+        if (state !== 'connected') return;
+        if (connected) readSoon();
+        connected = true;
+      },
+    });
+    return (): void => {
+      if (joined !== null) clearTimeout(joined);
+      stop();
+    };
+  },
+  setThresholds(thresholds: PlanMeterThresholds): void {
+    const { overview } = get();
+    if (overview !== null) set({ overview: { ...overview, thresholds } });
+  },
+}));

@@ -865,6 +865,8 @@ async fn oversized_payloads_offload_to_cas_with_truncated_previews_and_asset_dow
         turn_id: None,
         card_id: None,
         workspace_root: fx.ws.clone(),
+        working_dir: fx.ws.clone(),
+        asset_worker: None,
         grants: ToolGrantSet::default(),
         output_contract: OutputContract::Any,
     };

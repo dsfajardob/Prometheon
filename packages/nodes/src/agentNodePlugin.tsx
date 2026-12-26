@@ -1,6 +1,7 @@
 import { createContext, useContext, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import {
+  agentKindOf,
   createDefaultPortsForKind,
   describeNodeAgent,
   getFlowNodeAgentId,
@@ -31,7 +32,10 @@ import {
   NodeStatusBadge,
 } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
-import { ArrowLeftRight, Play, Terminal, User } from 'lucide-react';
+import { ArrowLeftRight, FolderOpen, Play, Terminal, User } from 'lucide-react';
+import { AssetWayBadges } from './AgentCard';
+import { PlanMeterRing } from './PlanMeterRing';
+import { flowNodeHarnessId } from '@prometheon/contracts';
 import { getOutputKindBadgeStyle } from './agentHelpers';
 import { joinClassNames } from './classNames';
 import { ModelControl } from './ModelControl';
@@ -482,6 +486,16 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
   }
 
   const described = describeNodeAgent(node, rosterAgents);
+  const rosterAgent = rosterAgents?.find((a) => a.id === described.agentId);
+  const isAssetWorker =
+    rosterAgent !== undefined && agentKindOf(rosterAgent.runtime) === 'asset_worker';
+  const workerBlock =
+    rosterAgent?.runtime.runtime_kind === 'cli_harness' ? rosterAgent.runtime.asset_worker : undefined;
+  // An asset worker's path: the node's own replacement first, then the worker's.
+  const assetOutputPath =
+    workerBlock != null
+      ? (('Agent' in node.kind ? node.kind.Agent.overrides?.asset_output_path : null) ?? workerBlock.output_path)
+      : null;
   const outputGlobs =
     'Agent' in node.kind
       ? node.kind.Agent.output_globs
@@ -520,7 +534,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
     );
   }
 
-  return (
+  const card = (
     <NodeCardShell
       node={node}
       nodeId={node.id}
@@ -539,11 +553,14 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
       minHeightClass="min-h-[82px]"
       agentId={described.agentId}
       headerRight={
-        <span
-          title={`Produces ${outputStyle.label}`}
-          className="font-mono text-[11px] font-medium leading-none text-muted-foreground"
-        >
-          {`→ ${outputStyle.label}`}
+        <span className="inline-flex items-center gap-1.5">
+          <PlanMeterRing harnessId={flowNodeHarnessId(node, rosterAgents ?? [])} testId={`agent-node-plan-ring-${node.id}`} />
+          <span
+            title={`Produces ${outputStyle.label}`}
+            className="font-mono text-[11px] font-medium leading-none text-muted-foreground"
+          >
+            {`→ ${outputStyle.label}`}
+          </span>
         </span>
       }
       middleSlot={
@@ -567,6 +584,25 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
             {described.subtitle}
           </span>
         </div>
+
+        {rosterAgent !== undefined ? (
+          <AssetWayBadges
+            runtime={rosterAgent.runtime}
+            testId={`agent-node-asset-ways-${node.id}`}
+            className="pt-0.5"
+          />
+        ) : null}
+
+        {assetOutputPath !== null ? (
+          <p
+            data-testid={`agent-node-output-path-${node.id}`}
+            title={`Saves files in ${assetOutputPath}`}
+            className="flex min-w-0 items-center gap-1 text-[11px] leading-4 text-muted-foreground"
+          >
+            <FolderOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 truncate font-mono">{assetOutputPath}</span>
+          </p>
+        ) : null}
 
         {runtime === undefined && promptPreviewText !== null ? (
           <p
@@ -593,7 +629,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
 
         <GuardWarningBadge runtime={runtime} nodeId={node.id} />
         <NodeFallbackBadge
-          agent={rosterAgents?.find((a) => a.id === described.agentId)}
+          agent={rosterAgent}
           testId={`agent-node-fallback-badge-${node.id}`}
           invocationId={runtime?.invocationId ?? null}
           status={runtime?.status}
@@ -610,6 +646,19 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         </div>
       </div>
     </NodeCardShell>
+  );
+
+  // The shell's border shows the run status, so an asset worker's own frame is a tinted mat around it.
+  return isAssetWorker ? (
+    <div
+      data-testid={`agent-node-asset-frame-${node.id}`}
+      data-agent-kind="asset_worker"
+      className="rounded-2xl bg-status-warning/12 p-[3px]"
+    >
+      {card}
+    </div>
+  ) : (
+    card
   );
 }
 

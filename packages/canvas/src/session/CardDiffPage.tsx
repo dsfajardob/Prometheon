@@ -1,24 +1,17 @@
-import { Fragment, Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type {
-  Blake3Hash,
-  CardDiffFile,
-  CardDiffResponse,
-  DiffLinesResponse,
-  LinkedFolder,
-  NewReviewComment,
-  ReviewComment,
-  ReviewCommentId,
-  ReviewCommentPatch,
-  Session,
-  SessionCard,
+  AssetCatalogId, AssetCatalogRecord, Blake3Hash, CardDiffFile, CardDiffResponse, DiffLinesResponse, LinkedFolder,
+  NewReviewComment, ReviewComment, ReviewCommentId, ReviewCommentPatch, SelectCandidateRequest, SelectCandidateResponse,
+  Session, SessionCard,
 } from '@prometheon/contracts';
-import { cardKindLabel, diffRefusal, relatedCards, useSessionStore } from '@prometheon/domain';
-import type { Spec003ApiClient } from '@prometheon/domain';
+import { cardKindLabel, createAssetCatalogApiClient, createMediaReviewApiClient, diffRefusal, relatedCards, useSessionStore } from '@prometheon/domain';
+import type { AssetCatalogApiClient, MediaReviewApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
-import type { DiffSide } from '@prometheon/inspectors';
+import type { CardDiffViewerProps, DiffSide } from '@prometheon/inspectors';
 import { Badge, Button, DrawerShell, FIELD_CLASS, isEditableElementFocused } from '@prometheon/ui';
 import { Maximize2, Minimize2 } from 'lucide-react';
+import { resolveApiBaseUrl } from '../origin';
 
 const CardDiffViewer = lazy(loadCardDiffViewer);
 
@@ -40,15 +33,34 @@ export interface CardDiffPageProps {
   readonly onCommentsChange?: ((comments: readonly ReviewComment[]) => void) | undefined;
   /** Bump to reload comments from the daemon (e.g. after a send back promotes drafts). */
   readonly commentsVersion?: number | undefined;
+  /** Optional daemon origin override for asset catalog and media review routes. */
+  readonly apiBaseUrl?: string | undefined;
+  /** Optional injected asset catalog client (defaults to daemon origin when `client` is present). */
+  readonly assetCatalogClient?: AssetCatalogApiClient | undefined;
+  /** Optional injected media review client (defaults to daemon origin when `client` is present). */
+  readonly mediaReviewClient?: MediaReviewApiClient | undefined;
+}
+
+function deriveBaseUrl(client: Spec003ApiClient | null, sessionId: Session['id'], cardId: SessionCard['id'], override?: string): string {
+  if (override !== undefined && override.trim().length > 0) return override.replace(/\/+$/, '');
+  const probe = client?.cardDiffRawUrl?.(sessionId, cardId, { folder: null, path: '', commit: '' }) ?? '';
+  const idx = probe.indexOf('/api/sessions/');
+  return idx > 0 ? probe.slice(0, idx) : resolveApiBaseUrl().replace(/\/+$/, '');
 }
 
 /** A card's diff in the drawer or as the full page; the parent keeps it at one place, so a switch keeps the loaded diff. */
 export function CardDiffPage(props: CardDiffPageProps): ReactElement {
-  const { session, card, folders, client, expanded, topBar, onCommentsChange, commentsVersion } = props;
+  const {
+    session, card, folders, client, expanded, topBar, onCommentsChange, commentsVersion,
+    apiBaseUrl, assetCatalogClient: assetCatalogClientProp, mediaReviewClient: mediaReviewClientProp,
+  } = props;
   const [folder, setFolder] = useState<string | null>(card.folder_id ?? null);
   const [since, setSince] = useState(false);
   const [diff, setDiff] = useState<CardDiffResponse | null>(null);
   const [comments, setComments] = useState<readonly ReviewComment[]>([]);
+  const [sessionAssets, setSessionAssets] = useState<readonly AssetCatalogRecord[]>([]);
+  const stream = useSessionStore((s) => s.eventStreamClient);
+  const assetsReq = useRef(0);
   const [notice, setNotice] = useState<string | null>(null);
   // A `diff_changed` loads the diff again once; a second before a read succeeds shows its sentence.
   const changedInRow = useRef(false);
@@ -92,6 +104,46 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
       setNotice(diffRefusal(err).sentence);
     });
   }, [client, session.id, card.id, folder, since]);
+
+  const baseUrl = useMemo<string>(() => deriveBaseUrl(client, session.id, card.id, apiBaseUrl), [client, session.id, card.id, apiBaseUrl]);
+  const catalogClient = useMemo<AssetCatalogApiClient | null>(
+    () => assetCatalogClientProp ?? (client !== null ? createAssetCatalogApiClient(baseUrl) : null),
+    [assetCatalogClientProp, client, baseUrl],
+  );
+  const mediaClient = useMemo<MediaReviewApiClient | null>(
+    () => mediaReviewClientProp ?? (client !== null ? createMediaReviewApiClient(baseUrl) : null),
+    [mediaReviewClientProp, client, baseUrl],
+  );
+
+  // Only the latest read of the session's assets lands; the card keeping files reads them again.
+  const fetchAssets = useCallback((): void => {
+    if (catalogClient === null) return;
+    assetsReq.current += 1;
+    const asked = assetsReq.current;
+    void catalogClient.listSessionAssets(session.id).then(
+      (page) => { if (asked === assetsReq.current) setSessionAssets(page.assets); },
+      () => undefined,
+    );
+  }, [catalogClient, session.id]);
+
+  useEffect(() => {
+    fetchAssets();
+    return (): void => { assetsReq.current += 1; };
+  }, [fetchAssets]);
+
+  // A swapped candidate lands when the driver applies it: the open drawer shows it then.
+  useEffect(() => {
+    const handle = stream?.openSessionStream(session.id, {
+      onEvent: (frame) => {
+        if (frame.stream !== 'session' || frame.eventType !== 'assets_collected') return;
+        if (frame.card_id != null && frame.card_id !== card.id) return;
+        fetchAssets();
+        fetchDiff();
+        void fetchComments();
+      },
+    });
+    return (): void => { handle?.close(); };
+  }, [stream, session.id, card.id, fetchAssets, fetchDiff, fetchComments]);
 
   useEffect(() => {
     fetchDiff();
@@ -192,9 +244,47 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     await fetchComments();
   };
 
+  const selectCandidate = useCallback(async (req: SelectCandidateRequest): Promise<SelectCandidateResponse> => {
+    if (mediaClient === null) throw new Error('Candidate switching needs the Prometheon daemon.');
+    const response = await mediaClient.selectCandidate(session.id, card.id, req);
+    await fetchComments();
+    if (client !== null) void useSessionStore.getState().loadGates(client);
+    return response;
+  }, [mediaClient, session.id, card.id, fetchComments, client]);
+
   const folderComments = folders.length > 1 && shownFolder !== null
     ? comments.filter((c) => c.folder_id === shownFolder)
     : comments;
+
+  const folderAssets = useMemo<readonly AssetCatalogRecord[]>(() => {
+    const scoped = folders.length > 1 && shownFolder !== null
+      ? sessionAssets.filter((a) => a.folder_id === shownFolder || a.folder_id == null)
+      : sessionAssets;
+    const byPath = new Map<string, AssetCatalogRecord>();
+    for (const item of scoped) {
+      const prev = byPath.get(item.relative_path);
+      const itemOnCard = item.card_id === card.id;
+      const prevOnCard = prev?.card_id === card.id;
+      if (prev === undefined || (itemOnCard && !prevOnCard) || (itemOnCard === prevOnCard && item.version > prev.version)) {
+        byPath.set(item.relative_path, item);
+      }
+    }
+    return [...byPath.values()];
+  }, [folders.length, shownFolder, sessionAssets, card.id]);
+
+  const mediaSupport = useMemo<CardDiffViewerProps['media']>(() => {
+    if (catalogClient === null && mediaClient === null) return undefined;
+    return {
+      assets: folderAssets,
+      ...(mediaClient !== null ? { loadDiffPair: (id: AssetCatalogId) => mediaClient.getAssetDiffPair(session.id, id), onSelectCandidate: selectCandidate } : {}),
+      ...(catalogClient !== null ? {
+        loadAssetDetail: (id: AssetCatalogId) => catalogClient.getSessionAsset(session.id, id),
+        assetContentUrl: (id: AssetCatalogId) => catalogClient.assetContentUrl(session.id, id),
+        assetSceneUrl: (id: AssetCatalogId, entry: string) => `${baseUrl}/api/sessions/${encodeURIComponent(session.id)}/assets/${encodeURIComponent(id)}/scene/${entry.split('/').map(encodeURIComponent).join('/')}`,
+      } : {}),
+      blobUrl: (hash: Blake3Hash) => `${baseUrl}/api/assets/${encodeURIComponent(hash)}`,
+    };
+  }, [catalogClient, mediaClient, folderAssets, session.id, baseUrl, selectCandidate]);
 
   const kindLabel = cardKindLabel(card.kind);
   const related = relatedCards(card, session.cards.length > 0 ? session.cards : (storeCards ?? session.cards));
@@ -262,6 +352,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
                 onCreateComment={client?.createCardComment === undefined ? undefined : createComment}
                 onUpdateComment={client?.updateCardComment === undefined ? undefined : updateComment}
                 onDeleteComment={client?.deleteCardComment === undefined ? undefined : deleteComment}
+                media={mediaSupport}
               />
             </Suspense>
           </div>

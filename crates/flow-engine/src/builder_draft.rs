@@ -254,6 +254,7 @@ pub fn draft_agent_to_provisional_profile(c: &AgentConfigFile, now: i64) -> Agen
             system_prompt: c.system_prompt.clone(),
             main_prompt: c.main_prompt.clone(),
             tools: c.tools.clone(),
+            asset_worker: None,
         }
     };
     let ui = AgentUiMetadata {
@@ -841,6 +842,7 @@ mod tests {
                     efforts: vec![EffortId::new("medium"), EffortId::new("high")],
                     default_effort: Some(EffortId::new("medium")),
                     price_per_mtok: None,
+                    supports_vision: None,
                     local: None,
                 }],
                 default_model: Some("claude-sonnet-4-6".to_owned()),
@@ -912,6 +914,7 @@ mod tests {
             declared_inputs: None,
             declared_outputs: None,
             loop_guard: None,
+            asset_worker: None,
         }
     }
 

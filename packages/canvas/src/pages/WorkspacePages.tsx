@@ -34,7 +34,9 @@ import type {
 } from '@prometheon/contracts';
 import {
   buildRunPriceLookup,
+  createAssetCatalogApiClient,
   createContextFilesApiClient,
+  createPlanMeterClient,
   createSearchApiClient,
   createSettingsApiClient,
   computeLast30DaysOverview,
@@ -57,6 +59,7 @@ import { RecentMoneyTile, useRecentUsageTotals } from '../session/RecentMoneyTil
 import type {
   AppPage,
   AttentionResolutionDecision,
+  PlanMeterClient,
   AttentionRow,
   CatalogApiClient,
   EstimateApiClient,
@@ -98,6 +101,7 @@ import { HomeOverviewPage } from '../home';
 import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
+import { PlansPage } from '../plans/PlansPage';
 import { SessionComparePage } from './SessionComparePage';
 import { WatchWallPage } from './WatchWallPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
@@ -629,6 +633,8 @@ function WatchWallRoute(props: {
 /** The compare page over the sessions loaded in the app. */
 function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | undefined }): ReactElement {
   const sessions = useSessionStore((state) => state.sessions);
+  const apiBaseUrl = useMemo(() => resolveApiBaseUrl().replace(/\/+$/, ''), []);
+  const catalogClient = useMemo(() => createAssetCatalogApiClient(apiBaseUrl), [apiBaseUrl]);
   const client = props.spec003Client;
   if (client === undefined) {
     return <p data-testid="page-compare" className="p-6 text-xs text-muted-foreground">Comparing needs the daemon.</p>;
@@ -638,6 +644,8 @@ function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | u
       client={client}
       sessions={sessions}
       onOpenSession={(id) => { useNavigationStore.getState().openSession(id); }}
+      assetCatalogClient={catalogClient}
+      blobUrl={(hash) => `${apiBaseUrl}/api/assets/${encodeURIComponent(hash)}`}
     />
   );
 }
@@ -1194,6 +1202,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
     if (catalogClient !== undefined && catalogClient !== null) useCatalogStore.getState().ensureLoaded(catalogClient);
   }, [catalogClient]);
   const settingsApiClient = useMemo<SettingsApiClient>(() => createSettingsApiClient(resolveApiBaseUrl()), []);
+  const planMeterClient = useMemo<PlanMeterClient>(() => createPlanMeterClient(resolveApiBaseUrl()), []);
 
   switch (activePage) {
     case 'home':
@@ -1288,6 +1297,8 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
       );
     case 'compare':
       return <ComparePageRoute spec003Client={spec003Client} />;
+    case 'plans':
+      return <PlansPage client={workerClient === undefined ? null : planMeterClient} workerClient={workerClient} />;
     default:
       return activePage satisfies never;
   }

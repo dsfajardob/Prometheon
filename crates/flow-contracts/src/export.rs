@@ -861,6 +861,37 @@ pub fn collect_types() -> Types {
         .register::<LabScoreCaution>()
         .register::<VariantScore>()
         .register::<LabAdoptResponse>()
+        // ASSET-01: asset workers, templates, tries and picture requests. Each line also
+        // registers every type it is made of.
+        .register::<crate::AssetWorkerConfig>()
+        .register::<crate::AssetTemplate>()
+        .register::<crate::AssetTemplatesResponse>()
+        .register::<crate::FillTemplateToolArgs>()
+        .register::<crate::MakePictureToolArgs>()
+        .register::<crate::AskForPictureToolArgs>()
+        .register::<crate::SaveAssetToolArgs>()
+        .register::<crate::AssetTry>()
+        .register::<crate::PictureRequestDetail>()
+        .register::<crate::SessionPictureRequestsResponse>()
+        .register::<crate::PickWatchedFileRequest>()
+        // ASSETPATH-02: collected files, a folder's asset rules and what the look found.
+        .register::<crate::AssetCatalogRecord>()
+        .register::<crate::SessionAssetsResponse>()
+        .register::<crate::AssetDetailResponse>()
+        .register::<crate::FolderAssetRules>()
+        .register::<crate::AssetOutputEvidence>()
+        // ART-01: a project's art direction and its route bodies.
+        .register::<crate::ArtDirection>()
+        .register::<crate::ArtDirectionResponse>()
+        .register::<crate::SaveArtDirectionRequest>()
+        .register::<crate::UseAsReferenceRequest>()
+        // MEDIA-01: media review anchors, compares, candidate swaps, usage links and reports.
+        .register::<crate::MediaCommentAnchor>()
+        .register::<crate::AssetDiffPair>()
+        .register::<crate::SelectCandidateRequest>()
+        .register::<crate::SelectCandidateResponse>()
+        .register::<crate::AssetUsedBy>()
+        .register::<crate::SessionReportAssetManifest>()
         // COACH-01: improvement proposal contracts
         .register::<crate::lab_proposals::LabReviewId>()
         .register::<crate::lab_proposals::CoachTrigger>()
@@ -925,6 +956,15 @@ pub fn collect_types() -> Types {
         .register::<crate::pricing::PlanWorthSummary>()
         .register::<crate::pricing::PlanWorthOmitted>()
         .register::<crate::pricing::PlanWorthRow>()
+        .register::<crate::plans::PlanWindowSample>()
+        .register::<crate::plans::PlanReadingSource>()
+        .register::<crate::plans::PlanWindowReading>()
+        .register::<crate::plans::PlanWindowLevel>()
+        .register::<crate::plans::PlanWindowState>()
+        .register::<crate::plans::ProviderLimitEvent>()
+        .register::<crate::plans::PlanMeterThresholds>()
+        .register::<crate::plans::PlansOverviewResponse>()
+        .register::<crate::plans::PlanCliFacts>()
         .register::<crate::pricing::PlanWorthResponse>()
         .register::<crate::pricing::SessionCostLimitView>()
         .register::<crate::pricing::SessionCostLimit>()
@@ -1065,6 +1105,11 @@ pub fn collect_types() -> Types {
         .register::<crate::ChangeSetRecord>()
         .register::<crate::ChangeSetEntry>()
         .register::<crate::ChangeSetsResponse>()
+        // STUDIO-01: nodes a start turns off, and the assets a child's tree hands over.
+        .register::<crate::StartNodeDisableReason>()
+        .register::<crate::AutoDisabledNode>()
+        .register::<crate::HandoverAssetEntry>()
+        .register::<crate::HandoverAssetManifest>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

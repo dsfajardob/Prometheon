@@ -103,12 +103,15 @@ impl RecordFollower {
     }
 
     async fn follow(mut self) -> Vec<HarnessStreamEvent> {
+        // The session id first: a run shorter than one look has both by its end, and its
+        // record is still read once.
         let session_id = tokio::select! {
-            () = self.stop.cancelled() => return Vec::new(),
+            biased;
             id = &mut self.session => match id {
                 Ok(id) => id,
                 Err(_) => return Vec::new(),
             },
+            () = self.stop.cancelled() => return Vec::new(),
         };
         let Some(locator) = self.backend.session_record_locator(&session_id) else {
             return Vec::new();
@@ -124,32 +127,30 @@ impl RecordFollower {
         };
         let (mut found, started) = (None, self.run_started);
         for look in 0..MAX_LOOKS {
-            if look > 0 && wait_or_stop(&self.stop).await {
-                return Vec::new();
-            }
+            // Once the run stops, one last look: a run shorter than a look made its record by now.
+            let stopped = look > 0 && wait_or_stop(&self.stop).await;
             let (dir, suffix) = (dir.clone(), locator.file_name_suffix.clone());
             let search = move || find_record(&dir, &suffix, started);
             found = tokio::task::spawn_blocking(search).await.ok().flatten();
-            if found.is_some() {
+            if found.is_some() || stopped {
                 break;
             }
         }
-        // A record made before the run is a resumed session's: its counts are the whole
-        // session's, not this run's, so the run's count is not reported until the end.
-        let Some(Some(mut record)) = found else {
+        let Some(mut record) = found else {
             return Vec::new();
         };
-        let mut sent = Picture::default();
+        let mut sent = Vec::new();
         loop {
             let stopped = wait_or_stop(&self.stop).await;
             record.read_new(self.backend.as_ref()).await;
             if stopped {
-                return record.picture.events();
+                return record.events();
             }
-            if record.picture != sent {
-                sent = record.picture.clone();
+            let now = record.events();
+            if now != sent {
+                sent = now;
                 let note = HarnessTelemetryNote {
-                    events: sent.events(),
+                    events: sent.clone(),
                     partial: None,
                     times: None,
                 };
@@ -197,6 +198,8 @@ async fn wait_or_stop(stop: &CancellationToken) -> bool {
 struct Picture {
     usage: Option<HarnessStreamEvent>,
     quota: Option<HarnessStreamEvent>,
+    /// The newest reading of each plan window, by its key (FTR-METER).
+    windows: Vec<HarnessStreamEvent>,
 }
 
 impl Picture {
@@ -206,11 +209,19 @@ impl Picture {
             self.usage = Some(event);
         } else if matches!(event, HarnessStreamEvent::Quota { .. }) {
             self.quota = Some(event);
+        } else if let HarnessStreamEvent::PlanWindow { sample } = &event {
+            let key = sample.window_key.clone();
+            self.windows.retain(|kept| {
+                !matches!(kept, HarnessStreamEvent::PlanWindow { sample } if sample.window_key == key)
+            });
+            self.windows.push(event);
         }
     }
 
     fn events(&self) -> Vec<HarnessStreamEvent> {
-        self.usage.iter().chain(&self.quota).cloned().collect()
+        (self.usage.iter().chain(&self.quota).chain(&self.windows))
+            .cloned()
+            .collect()
     }
 }
 
@@ -223,9 +234,21 @@ struct Record {
     /// An overlong line's start was dropped: the rest of it, to its line break, is dropped too.
     skipping: bool,
     picture: Picture,
+    /// A record made before the run (a resumed session's): read from where it ended when the
+    /// run started, and only its plan windows are given, its counts being the whole session's.
+    windows_only: bool,
 }
 
 impl Record {
+    /// What the record shows of this run.
+    fn events(&self) -> Vec<HarnessStreamEvent> {
+        if self.windows_only {
+            self.picture.windows.clone()
+        } else {
+            self.picture.events()
+        }
+    }
+
     /// Reads what the CLI added since the last read. A line counts once it is complete.
     async fn read_new(&mut self, backend: &dyn CliHarnessBackend) {
         let Ok(mut file) = tokio::fs::File::open(&self.path).await else {
@@ -267,25 +290,26 @@ impl Record {
 }
 
 /// The newest file whose name ends with `suffix` below `dir`: `None` while there is none,
-/// `Some(None)` when it was made before the run (it is not followed), else the record to read
-/// from its start. On a file system that keeps whole seconds a new record can look older than
-/// the run, and one that keeps no creation time cannot tell: neither is followed, and the run's
-/// count waits for its end.
-fn find_record(dir: &Path, suffix: &str, run_started: SystemTime) -> Option<Option<Record>> {
+/// The record to follow: from its start when it was made during the run, else (a resumed
+/// session's) from its size now, for its plan windows only. It is found as soon as the stream
+/// names its session, which Codex does before a model turn writes its first count line. On a file system that keeps whole
+/// seconds a new record can look older than the run, and one that keeps no creation time
+/// cannot tell: both are read as resumed, and the run's count waits for its end.
+fn find_record(dir: &Path, suffix: &str, run_started: SystemTime) -> Option<Record> {
     let (mut budget, mut newest) = (MAX_ENTRIES_PER_LOOK, None);
     walk(dir, suffix, MAX_SEARCH_DEPTH, &mut budget, &mut newest);
     let (_, path) = newest?;
     let meta = std::fs::metadata(&path).ok()?;
     let made = meta.created().ok();
-    Some(
-        (!made.is_none_or(|made| made < run_started)).then(|| Record {
-            path,
-            offset: 0,
-            pending: Vec::new(),
-            skipping: false,
-            picture: Picture::default(),
-        }),
-    )
+    let resumed = made.is_none_or(|made| made < run_started);
+    Some(Record {
+        path,
+        offset: if resumed { meta.len() } else { 0 },
+        pending: Vec::new(),
+        skipping: false,
+        picture: Picture::default(),
+        windows_only: resumed,
+    })
 }
 
 fn walk(
@@ -712,7 +736,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_record_is_found_below_the_resolved_folder_and_one_made_before_the_run_is_not_followed()
+    fn a_record_is_found_below_the_resolved_folder_and_one_made_before_the_run_is_read_from_its_end()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = tempfile::TempDir::new()?;
         let mut cmd = std::process::Command::new("cli");
@@ -731,13 +755,16 @@ mod tests {
             std::fs::create_dir_all(file.parent().ok_or("no folder")?)?;
             std::fs::write(file, "an earlier run\n")?;
         }
-        // Made before the run: a resumed session, whose counts are the whole session's.
+        // Made before the run: a resumed session, whose counts are the whole session's: read
+        // from its end, for its windows only.
         let found = find_record(&sessions, "-thr_1.jsonl", SystemTime::now()).ok_or("none")?;
-        assert!(found.is_none());
+        assert_eq!((found.offset, found.windows_only), (15, true));
         // Made during the run: all of it is this run's.
         let found = find_record(&sessions, "-thr_1.jsonl", SystemTime::UNIX_EPOCH).ok_or("-")?;
-        let found = found.ok_or("not followed")?;
-        assert_eq!((found.path, found.offset), (record, 0));
+        assert_eq!(
+            (found.path, found.offset, found.windows_only),
+            (record, 0, false)
+        );
         assert!(find_record(&sessions, "-thr_2.jsonl", SystemTime::now()).is_none());
         assert!(find_record(&sessions, "-thr_9.jsonl", SystemTime::now()).is_none());
         Ok(())

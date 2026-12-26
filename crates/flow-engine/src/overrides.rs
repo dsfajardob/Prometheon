@@ -8,11 +8,13 @@ use flow_contracts::{
     ToolPermissions,
 };
 
+use crate::asset_paths::resolve_output_path;
+
 #[rustfmt::skip]
-const KEYS: [&str; 16] = [
+const KEYS: [&str; 17] = [
     "provider", "model", "effort", "temperature", "system_prompt", "main_prompt", "tools",
     "sub_agents", "library_item_ids", "knowledge_enabled", "brain_write", "budgets",
-    "fallback_models", "context_mode", "env_names", "enabled",
+    "fallback_models", "context_mode", "env_names", "enabled", "asset_output_path",
 ];
 
 fn set_layer(prov: &mut BTreeMap<String, FieldProvenance>, key: &str, layer: OverrideLayer) {
@@ -186,6 +188,7 @@ fn base_settings(profile: &AgentProfile) -> (ResolvedAgentSettings, bool) {
         enabled: true,
         runnable: false,
         not_runnable_reason: None,
+        asset_output_path: None,
         provenance,
     };
     let is_custom = match &profile.runtime {
@@ -196,6 +199,7 @@ fn base_settings(profile: &AgentProfile) -> (ResolvedAgentSettings, bool) {
             system_prompt,
             main_prompt,
             tools,
+            asset_worker: _,
         } => {
             s.provider = provider.clone();
             s.model = (!model.trim().is_empty()).then(|| model.clone());
@@ -357,6 +361,15 @@ pub fn resolve_agent_settings(
         ov_clone!(ov.env_names, s.env_names, "env_names");
         ov_set!(ov.enabled, s.enabled, "enabled");
     }
+    if let AgentRuntimeConfig::CliHarness {
+        asset_worker: Some(worker),
+        ..
+    } = &profile.runtime
+    {
+        let (path, layer) = resolve_output_path(&worker.output_path, layers);
+        s.asset_output_path = Some(path);
+        set_layer(&mut s.provenance, "asset_output_path", layer);
+    }
 
     s.tools.library_item_ids = s
         .library_item_ids
@@ -413,6 +426,7 @@ mod tests {
                     web: false,
                     library_item_ids: vec!["skill-a".to_owned(), "skill-a".to_owned()],
                 },
+                asset_worker: None,
             },
             output_contract: OutputContract::Any,
             budgets: InvocationBudgets {
@@ -461,6 +475,7 @@ mod tests {
                         ],
                         default_effort: Some(EffortId::new("high")),
                         price_per_mtok: None,
+                        supports_vision: None,
                         local: None,
                     },
                     HarnessModelDef {
@@ -469,6 +484,7 @@ mod tests {
                         efforts: vec![EffortId::new("low"), EffortId::new("high")],
                         default_effort: Some(EffortId::new("high")),
                         price_per_mtok: None,
+                        supports_vision: None,
                         local: None,
                     },
                 ],
@@ -500,6 +516,7 @@ mod tests {
                     efforts: Vec::new(),
                     default_effort: None,
                     price_per_mtok: None,
+                    supports_vision: None,
                     local: None,
                 }],
                 default_model: Some("oc-default".to_owned()),
@@ -708,5 +725,53 @@ mod tests {
             disabled_missing.not_runnable_reason.as_deref(),
             Some("Agent is disabled")
         );
+    }
+
+    #[test]
+    fn an_asset_workers_output_path_names_the_layer_it_came_from()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut worker = test_profile();
+        if let AgentRuntimeConfig::CliHarness { asset_worker, .. } = &mut worker.runtime {
+            *asset_worker = Some(serde_json::from_value(
+                serde_json::json!({"ways": ["code"], "output_path": "art"}),
+            )?);
+        }
+        let path = |raw: &str| -> Result<AgentOverride, String> {
+            Ok(AgentOverride {
+                asset_output_path: Some(flow_contracts::AssetFolder::new(raw)?),
+                ..AgentOverride::default()
+            })
+        };
+        let (node, project) = (path("node/{card}")?, path("project")?);
+        let cases = [
+            (&worker, vec![], Some("art"), OverrideLayer::Agent),
+            (
+                &worker,
+                vec![
+                    (OverrideLayer::Project, &project),
+                    (OverrideLayer::FlowNode, &node),
+                ],
+                Some("project"),
+                OverrideLayer::Project,
+            ),
+            (
+                &test_profile(),
+                vec![(OverrideLayer::FlowNode, &node)],
+                None,
+                OverrideLayer::Agent,
+            ),
+        ];
+        let (harnesses, installed) = (test_harnesses(), BTreeSet::new());
+        for (profile, layers, wanted, layer) in cases {
+            let resolved = resolve_agent_settings(profile, &layers, &harnesses, &installed);
+            let got = resolved.asset_output_path.as_ref().map(|p| p.as_str());
+            assert_eq!(got, wanted);
+            let origin = resolved
+                .provenance
+                .get("asset_output_path")
+                .map(|p| p.layer);
+            assert_eq!(origin, Some(layer));
+        }
+        Ok(())
     }
 }

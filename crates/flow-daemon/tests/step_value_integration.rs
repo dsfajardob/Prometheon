@@ -318,7 +318,7 @@ async fn a_checker_verdict_is_read_from_its_answer() -> TestResult {
 }
 
 #[test]
-fn every_shipped_flows_step_value_node_is_pinned_and_the_eight_id_order_mismatches_are_listed()
+fn every_shipped_flows_step_value_node_is_pinned_and_the_id_order_mismatches_are_listed()
 -> TestResult {
     let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions");
     let mut agents = std::collections::BTreeMap::<AgentId, OutputContract>::new();
@@ -378,6 +378,15 @@ fn every_shipped_flows_step_value_node_is_pinned_and_the_eight_id_order_mismatch
             "tpl_code_qa_loop/turn_2_verify -> agent-qa",
             "tpl_code_qa_loop/turn_3_docs -> agent-writer",
             "tpl_direct_cli_harness/turn_1_exec -> agent-antigravity",
+            "tpl_game_dev/turn_1_plan -> agent-pm",
+            "tpl_game_dev/turn_2_build -> agent-qa",
+            "tpl_game_studio/turn_1_art -> team-art",
+            "tpl_game_studio/turn_2_game -> team-game",
+            "tpl_game_studio/turn_3_launch -> team-marketing",
+            "tpl_game_studio_loop/turn_1_passes -> team-studio",
+            "tpl_image_assets/turn_1_make -> agent-code",
+            "tpl_marketing/turn_1_message -> agent-marketer",
+            "tpl_marketing/turn_2_copy -> agent-copywriter",
             "tpl_nano_banana_studio/turn_1_brief -> agent-pm",
             "tpl_nano_banana_studio/turn_2_studio -> agent-qa",
             "tpl_nano_banana_studio/turn_3_integrate -> agent-frontend-dev",
@@ -401,9 +410,10 @@ fn every_shipped_flows_step_value_node_is_pinned_and_the_eight_id_order_mismatch
             "tpl_software_factory/turn_3_impl -> agent-qa",
             "tpl_software_factory/turn_4_assets -> agent-review-gate",
             "tpl_software_factory/turn_5_ship -> agent-qa-int",
+            "tpl_tool_assets/turn_1_make -> agent-model",
         ]
     );
-    // The 14 of 36 steps where sorting by node id named another node, with the right node.
+    // The 17 of 46 steps where sorting by node id named another node, with the right node.
     assert_eq!(
         id_mismatches,
         [
@@ -412,6 +422,8 @@ fn every_shipped_flows_step_value_node_is_pinned_and_the_eight_id_order_mismatch
             "tpl_build_then_release_notes/turn_3_impl: impl-router -> agent-qa",
             "tpl_build_then_release_notes/turn_5_ship: int-loop -> agent-qa-int",
             "tpl_code_qa_loop/turn_2_verify: verify-loop -> agent-qa",
+            "tpl_game_dev/turn_2_build: flow-art-tool -> agent-qa",
+            "tpl_image_assets/turn_1_make: code-svg-png -> agent-code",
             "tpl_nano_banana_studio/turn_2_studio: asset-loop -> agent-qa",
             "tpl_parallel_fanout/turn_1_branches: harness-branch-b -> harness-branch-a",
             "tpl_research_then_build/turn_1_spec: agent-qa-spec -> agent-architect",
@@ -421,6 +433,7 @@ fn every_shipped_flows_step_value_node_is_pinned_and_the_eight_id_order_mismatch
             "tpl_software_factory/turn_1_spec: agent-qa-spec -> agent-architect",
             "tpl_software_factory/turn_3_impl: impl-router -> agent-qa",
             "tpl_software_factory/turn_5_ship: int-loop -> agent-qa-int",
+            "tpl_tool_assets/turn_1_make: agent-sprite -> agent-model",
         ]
     );
 

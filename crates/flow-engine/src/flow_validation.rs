@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, EdgeInteraction, EdgeKind, FlowEdge,
-    FlowGraph, FlowNode, FlowNodeTurnTask, FlowTurnDef, HarnessDescriptor, HarnessId, NodeId,
-    NodeKind, OutputKind, OverrideLayer, PortDataType, StepId, StepMode, ValidateFlowResponse,
-    ValidationDiagnostic, ValidationError, ValidationSeverity,
+    FlowGraph, FlowNode, FlowNodeTurnTask, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
+    NodeId, NodeKind, OutputKind, OverrideLayer, PortDataType, StepId, StepMode,
+    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity, ports,
 };
 use petgraph::{algo::tarjan_scc, graph::DiGraph};
 use serde_json::Value;
@@ -14,16 +14,24 @@ use serde_json::Value;
 use crate::{
     agent_binding::resolve_agent,
     break_rules::break_rule_problems,
+    catalog_rules::model_supports_vision,
     custom_program::is_valid_env_var_name,
     expr::{BinaryOp, Expr, ExprRoot, parse_expr},
     flow_context::node_contracts,
-    session_engine::rounds::{repeat_problem_text, repeat_problems},
+    session_engine::{
+        advice::is_adviser,
+        rounds::{repeat_problem_text, repeat_problems},
+    },
     subflow_validation::TALK_LINE_INTO_SUBFLOW,
     validator::{hands_on_within_round, validate_flow},
 };
 
 /// Recommended upper bound on `LoopPolicy.max_iterations`; higher values emit a warning.
 pub const MAX_RECOMMENDED_LOOP_ITERATIONS: u32 = 10;
+
+/// Non-blocking warning code emitted when an enabled agent reviewing visual assets uses a model
+/// explicitly marked `supports_vision: false`.
+pub const REVIEWER_MODEL_LACKS_VISION_CODE: &str = "reviewer_model_lacks_vision";
 
 /// External read-only context required by [`validate_flow_diagnostics`].
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +56,15 @@ macro_rules! warn {
     ($v:expr, $c:expr, $m:expr $(, $f:ident : $val:expr)* $(,)?) => {
         diag!($v, ValidationSeverity::Warning, $c, $m $(, $f : $val)*)
     };
+}
+
+/// A node as a sentence names it: its label, else its id (the editor's `n.label || n.id`).
+fn label_or_id(node: &FlowNode) -> &str {
+    if node.label.is_empty() {
+        node.id.as_str()
+    } else {
+        &node.label
+    }
 }
 
 /// Pure semantic validation of a [`FlowGraph`] against [`ValidationContext`].
@@ -406,7 +423,9 @@ impl<'a> V<'a> {
         {
             return k;
         }
-        if let NodeKind::Code { output_kind, .. } = &node.kind {
+        if let NodeKind::Code { output_kind, .. } | NodeKind::SubFlow { output_kind, .. } =
+            &node.kind
+        {
             return *output_kind;
         }
         let NodeKind::Agent {
@@ -492,6 +511,14 @@ impl<'a> V<'a> {
     }
 
     fn check_branches(&mut self) {
+        let loops: Vec<_> = (self.graph.nodes.iter())
+            .filter(|n| matches!(n.kind, NodeKind::LoopController { .. }))
+            .map(|n| loop_members(n, self.graph))
+            .collect();
+        // A condition inside a loop needs no default: what it holds back ends the round.
+        let in_loop = |e: &FlowEdge| {
+            (loops.iter()).any(|m| m.contains(&e.source_node) && m.contains(&e.target_node))
+        };
         for e in &self.graph.edges {
             let src = self.nodes.get(&e.source_node).copied();
             let dt = src
@@ -533,11 +560,17 @@ impl<'a> V<'a> {
                 .iter()
                 .filter_map(|e| non_empty_str(e.when.as_deref()))
                 .collect();
-            if !conds.is_empty()
+            let leaves =
+                (fwd.iter()).any(|e| non_empty_str(e.when.as_deref()).is_some() && !in_loop(e));
+            if leaves
                 && !fwd.iter().any(|e| e.is_default == Some(true))
                 && !is_exhaustive_verdict(&conds)
             {
-                err!(self, "non_exhaustive_conditional_branches", "Lacks default", node_id: Some(node.id.clone()), turn_id: t.clone());
+                let msg = format!(
+                    "Conditional branches from \"{}\" need a default or approved/rejected verdict paths.",
+                    label_or_id(node)
+                );
+                err!(self, "non_exhaustive_conditional_branches", msg, node_id: Some(node.id.clone()), turn_id: t.clone());
             }
             if let NodeKind::Router { routes, .. } = &node.kind {
                 let whens: Vec<_> = routes
@@ -553,7 +586,11 @@ impl<'a> V<'a> {
                     && !routes.iter().any(|r| r.is_default)
                     && !is_exhaustive_verdict(&whens)
                 {
-                    err!(self, "non_exhaustive_conditional_branches", "Router lacks default", node_id: Some(node.id.clone()), turn_id: t);
+                    let msg = format!(
+                        "Router \"{}\" needs a default route or approved/rejected verdict routes.",
+                        label_or_id(node)
+                    );
+                    err!(self, "non_exhaustive_conditional_branches", msg, node_id: Some(node.id.clone()), turn_id: t);
                 }
             }
         }
@@ -814,7 +851,23 @@ impl<'a> V<'a> {
                     && let Some(ef) = &res.effort
                     && (cat.efforts.is_empty() || !cat.efforts.contains(ef))
                 {
-                    err!(self, "unsupported_effort", format!("Unsupported '{ef}'"), node_id: Some(n.id.clone()), turn_id: t);
+                    err!(self, "unsupported_effort", format!("Unsupported '{ef}'"), node_id: Some(n.id.clone()), turn_id: t.clone());
+                }
+                if model_supports_vision(mid, None, Some(&desc.models)) == Some(false)
+                    && self.node_needs_vision(n, prof)
+                {
+                    let node_name = non_empty_str(Some(n.label.as_str())).unwrap_or(n.id.as_str());
+                    let agent_name =
+                        non_empty_str(Some(prof.name.as_str())).unwrap_or(prof.id.as_str());
+                    warn!(
+                        self,
+                        REVIEWER_MODEL_LACKS_VISION_CODE,
+                        format!(
+                            "{node_name} (agent '{agent_name}') uses model '{mid}', which lacks vision to review visual assets."
+                        ),
+                        node_id: Some(n.id.clone()),
+                        turn_id: t,
+                    );
                 }
             }
             AgentRuntimeConfig::CustomProgram {
@@ -828,6 +881,167 @@ impl<'a> V<'a> {
             }
         }
     }
+
+    fn node_needs_vision(&self, n: &FlowNode, prof: &AgentProfile) -> bool {
+        is_self_reviewing_asset_worker(prof)
+            || self.node_receives_asset(n)
+            || (is_adviser(self.graph, n)
+                && turn_of(n).is_some_and(|sid| self.step_is_asset_fed(sid)))
+    }
+
+    fn node_receives_asset(&self, n: &FlowNode) -> bool {
+        let direct = self.graph.edges.iter().any(|e| {
+            e.target_node == n.id
+                && e.source_node != n.id
+                && self.edge_delivers_asset(e, &mut BTreeSet::new())
+        });
+        if direct {
+            return true;
+        }
+        turn_of(n)
+            .into_iter()
+            .chain(turn_tasks(n).iter().map(|t| &t.turn_id))
+            .any(|sid| self.step_receives_asset_output(sid))
+    }
+
+    fn edge_delivers_asset(&self, e: &FlowEdge, seen: &mut BTreeSet<NodeId>) -> bool {
+        if !is_fwd_edge(e) {
+            return false;
+        }
+        let Some(src) = self.nodes.get(&e.source_node).copied() else {
+            return false;
+        };
+        if self.disabled(src) {
+            return false;
+        }
+        let src_asset_port = src
+            .outputs
+            .iter()
+            .find(|p| p.id == e.source_port)
+            .is_some_and(|p| p.data_type == PortDataType::Asset);
+        let dst_asset_port = self
+            .nodes
+            .get(&e.target_node)
+            .and_then(|dst| dst.inputs.iter().find(|p| p.id == e.target_port))
+            .is_some_and(|p| p.data_type == PortDataType::Asset);
+        if src_asset_port || dst_asset_port {
+            return true;
+        }
+        if !seen.insert(src.id.clone()) {
+            return false;
+        }
+        match &src.kind {
+            NodeKind::Input { value } => matches!(value, FlowValue::Asset(_)),
+            NodeKind::LoopController { .. } => {
+                if e.source_port.as_str() == ports::LOOP_CONTINUE {
+                    self.graph
+                        .edges
+                        .iter()
+                        .any(|inc| inc.target_node == src.id && self.edge_delivers_asset(inc, seen))
+                } else {
+                    self.produces(src, OutputKind::Asset, &mut BTreeSet::new())
+                }
+            }
+            NodeKind::Router { .. } => {
+                self.produces(src, OutputKind::Asset, &mut BTreeSet::new())
+                    || self
+                        .graph
+                        .edges
+                        .iter()
+                        .any(|inc| inc.target_node == src.id && self.edge_delivers_asset(inc, seen))
+            }
+            NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::SubFlow { .. }
+            | NodeKind::Start {}
+            | NodeKind::End {} => self.produces(src, OutputKind::Asset, &mut BTreeSet::new()),
+        }
+    }
+
+    fn step_produces_asset(&self, step_id: &StepId) -> bool {
+        let Some((_, step)) = self.tmap.get(step_id) else {
+            return false;
+        };
+        match step.output_kind {
+            Some(OutputKind::Asset) => true,
+            Some(OutputKind::Any) | None => self.graph.nodes.iter().any(|m| {
+                in_turn_active(m, step_id, self.disabled(m))
+                    && self.produces(m, OutputKind::Asset, &mut BTreeSet::new())
+            }),
+            Some(
+                OutputKind::Text
+                | OutputKind::Code
+                | OutputKind::Data
+                | OutputKind::Verdict
+                | OutputKind::Cards,
+            ) => false,
+        }
+    }
+
+    fn step_receives_asset_output(&self, step_id: &StepId) -> bool {
+        let Some((_, step)) = self.tmap.get(step_id) else {
+            return false;
+        };
+        if step
+            .requires
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|req| self.step_produces_asset(req))
+        {
+            return true;
+        }
+        step.prerequisite_outputs
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|name| {
+                self.turns.iter().any(|u| {
+                    u.order_index < step.order_index
+                        && u.output_name.as_ref() == Some(name)
+                        && self.step_produces_asset(&u.id)
+                })
+            })
+    }
+
+    fn step_is_asset_fed(&self, step_id: &StepId) -> bool {
+        if self.step_receives_asset_output(step_id)
+            || self
+                .tmap
+                .get(step_id)
+                .is_some_and(|(_, t)| t.output_kind == Some(OutputKind::Asset))
+        {
+            return true;
+        }
+        let in_step = |m: &FlowNode| {
+            !self.disabled(m)
+                && (turn_of(m) == Some(step_id)
+                    || turn_tasks(m).iter().any(|t| &t.turn_id == step_id))
+        };
+        if self.graph.nodes.iter().any(|m| {
+            in_turn_active(m, step_id, self.disabled(m))
+                && self.produces(m, OutputKind::Asset, &mut BTreeSet::new())
+        }) {
+            return true;
+        }
+        self.graph.edges.iter().any(|e| {
+            self.nodes
+                .get(&e.target_node)
+                .is_some_and(|dst| in_step(dst))
+                && self.edge_delivers_asset(e, &mut BTreeSet::new())
+        })
+    }
+}
+
+fn is_self_reviewing_asset_worker(profile: &AgentProfile) -> bool {
+    matches!(
+        &profile.runtime,
+        AgentRuntimeConfig::CliHarness {
+            asset_worker: Some(aw),
+            ..
+        } if aw.max_tries.get() > 1 || aw.candidate_count.get() > 1
+    )
 }
 
 fn matches_kind(exp: OutputKind, actual: OutputKind) -> bool {
@@ -863,7 +1077,10 @@ fn has_verdict_expr(raw: &str) -> bool {
 fn in_turn_active(n: &FlowNode, tid: &StepId, dis: bool) -> bool {
     matches!(
         n.kind,
-        NodeKind::Agent { .. } | NodeKind::Code { .. } | NodeKind::Harness { .. }
+        NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::SubFlow { .. }
     ) && !dis
         && (turn_of(n) == Some(tid) || turn_tasks(n).iter().any(|t| &t.turn_id == tid))
 }
@@ -1048,6 +1265,7 @@ mod tests {
                     web: false,
                     library_item_ids: Vec::new(),
                 },
+                asset_worker: None,
             },
             output_contract: contract,
             budgets: InvocationBudgets {
@@ -1076,6 +1294,7 @@ mod tests {
                 efforts: efforts.iter().map(|e| EffortId::from(*e)).collect(),
                 default_effort: efforts.first().map(|e| EffortId::from(*e)),
                 price_per_mtok: None,
+                supports_vision: None,
                 local: None,
             }],
             default_model: Some(model.to_owned()),
@@ -1360,6 +1579,69 @@ mod tests {
             "{:?}",
             res2.errors
         );
+    }
+
+    /// Twin: `validation.test.ts`, "counts a flow step toward its step's output ...".
+    #[test]
+    fn a_flow_step_counts_for_its_step_and_a_condition_inside_its_loop_needs_no_default() {
+        let env = TestEnv::new();
+        let found = |g: &FlowGraph, code: &str| -> Vec<Option<NodeId>> {
+            let res = validate_flow_diagnostics(g, &env.ctx());
+            (res.errors.into_iter())
+                .filter(|e| e.code == code)
+                .map(|e| e.node_id)
+                .collect()
+        };
+        let flow_step = |output_kind| NodeKind::SubFlow {
+            flow_id: FlowId::from("flw_child"),
+            pinned_version: None,
+            output_kind,
+            input_template: None,
+            given_bindings: None,
+            folder_access: None,
+            yolo: None,
+            limits: None,
+            skip_spec_if_card_is_spec: None,
+        };
+        let mismatches = |step_kind: Option<OutputKind>| {
+            let mut g = base_valid_graph();
+            if let Some(ui) = g.ui_meta.as_mut() {
+                ui.turns[0].output_kind = Some(OutputKind::Asset);
+            }
+            g.nodes
+                .extend(step_kind.map(|k| mk_node("art", flow_step(k), Some("t1"))));
+            found(&g, "turn_incompatible_output").len()
+        };
+        let kinds = [None, Some(OutputKind::Code), Some(OutputKind::Asset)];
+        assert_eq!(kinds.map(mismatches), [1, 1, 0]);
+
+        let mut g = base_valid_graph();
+        for e in g.edges.iter_mut().filter(|e| e.id == "e_dev_qa") {
+            e.when = Some("output.open == true".to_owned());
+        }
+        let inside = found(&g, "non_exhaustive_conditional_branches");
+        g.nodes.push(mk_agent_node(
+            "post",
+            Some("agt_dev"),
+            Some("t3"),
+            Some(OutputKind::Code),
+        ));
+        if let Some(ui) = g.ui_meta.as_mut() {
+            ui.turns
+                .push(mk_turn("t3", 3, Some("final"), Some(OutputKind::Code)));
+        }
+        let mut out = mk_edge(
+            "e_out",
+            "dev",
+            ports::HARNESS_OUT_RESULT,
+            "post",
+            ports::HARNESS_IN_FEEDBACK,
+            EdgeKind::Forward,
+        );
+        out.when = Some("output.open == false".to_owned());
+        g.edges.push(out);
+        let leaving = found(&g, "non_exhaustive_conditional_branches");
+        assert_eq!((inside, leaving), (vec![], vec![Some(NodeId::from("dev"))]));
     }
 
     #[test]
@@ -1995,6 +2277,318 @@ mod tests {
                 ),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn reviewer_model_lacks_vision_warns_only_when_model_is_false_and_node_reviews_assets()
+    -> Result<(), String> {
+        use flow_contracts::{AssetFolder, AssetWay, AssetWays, AssetWorkerConfig, CandidateCount};
+        let mut env = TestEnv::new();
+        let mdef = |id: &str, v: Option<bool>| HarnessModelDef {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            efforts: Vec::new(),
+            default_effort: None,
+            price_per_mtok: None,
+            supports_vision: v,
+            local: None,
+        };
+        env.harnesses.insert(
+            HarnessId::from("LocalCli"),
+            HarnessDescriptor {
+                models: vec![
+                    mdef("blind-m", Some(false)),
+                    mdef("vis-m", Some(true)),
+                    mdef("unset-m", None),
+                ],
+                ..mk_harness("LocalCli", "blind-m", &[])
+            },
+        );
+        env.installed.insert(HarnessId::from("LocalCli"));
+        let add_ag = |env: &mut TestEnv,
+                      id: &str,
+                      model: &str,
+                      contract,
+                      aw: Option<(u32, u8)>|
+         -> Result<(), String> {
+            let mut p = mk_profile(id, id, "LocalCli", model, None, contract);
+            if let (Some((t, c)), AgentRuntimeConfig::CliHarness { asset_worker, .. }) =
+                (aw, &mut p.runtime)
+            {
+                *asset_worker = Some(AssetWorkerConfig {
+                    ways: AssetWays::new([AssetWay::Template])?,
+                    output_path: AssetFolder::new("assets")?,
+                    max_tries: NonZeroU32::new(t).ok_or("t")?,
+                    candidate_count: CandidateCount::new(c)?,
+                    watch_folder: None,
+                });
+            }
+            env.agents.insert(AgentId::new(id), p);
+            Ok(())
+        };
+        let asset_c = || OutputContract::Asset {
+            accepted_mimes: Vec::new(),
+        };
+        add_ag(&mut env, "a_one", "blind-m", asset_c(), Some((1, 1)))?;
+        add_ag(&mut env, "a_tries", "blind-m", asset_c(), Some((2, 1)))?;
+        add_ag(&mut env, "a_cands", "blind-m", asset_c(), Some((1, 3)))?;
+        add_ag(
+            &mut env,
+            "a_blind",
+            "blind-m",
+            OutputContract::Verdict,
+            None,
+        )?;
+        add_ag(&mut env, "a_vis", "vis-m", OutputContract::Verdict, None)?;
+        add_ag(
+            &mut env,
+            "a_unset",
+            "unset-m",
+            OutputContract::Verdict,
+            None,
+        )?;
+
+        let mk_g = |turns, nodes: Vec<FlowNode>, edges| FlowGraph {
+            id: FlowId::from("flw_vis"),
+            name: "Vis".to_owned(),
+            description: String::new(),
+            nodes: [mk_node("start", NodeKind::Start {}, None)]
+                .into_iter()
+                .chain(nodes)
+                .collect(),
+            edges,
+            ui_meta: Some(FlowGraphUiMeta {
+                turns,
+                ..Default::default()
+            }),
+        };
+        let gate = |id, k| {
+            let mut t = mk_turn(id, 2, Some("o"), Some(k));
+            t.step_mode = Some(StepMode::PerCardLoop);
+            t.gate = serde_json::from_value(serde_json::json!({"kind": "approve_card"})).ok();
+            t
+        };
+        let mut req_t = mk_turn("t2", 2, Some("v"), Some(OutputKind::Verdict));
+        req_t.requires = Some(vec![StepId::from("t1")]);
+        let mut prereq_t = mk_turn("t2", 2, Some("v"), Some(OutputKind::Verdict));
+        prereq_t.prerequisite_outputs = Some(vec!["art".to_owned()]);
+        let mut off_rev = mk_agent_node(
+            "rev_off",
+            Some("a_blind"),
+            Some("t2"),
+            Some(OutputKind::Verdict),
+        );
+        if let Some(m) = off_rev.ui_meta.as_mut() {
+            m.enabled = Some(false);
+        }
+        let t_art = || mk_turn("t1", 1, Some("art"), Some(OutputKind::Asset));
+        let t_ver = || mk_turn("t2", 2, Some("v"), Some(OutputKind::Verdict));
+        let ag = |id, a, t, k| mk_agent_node(id, Some(a), Some(t), Some(k));
+        let fwd = |id, s, sp, d, dp| mk_edge(id, s, sp, d, dp, EdgeKind::Forward);
+
+        let cases: [(&str, FlowGraph, &[&str]); 9] = [
+            (
+                "asset edge to blind",
+                mk_g(
+                    vec![t_art(), t_ver()],
+                    vec![
+                        ag("art", "a_one", "t1", OutputKind::Asset),
+                        ag("rev", "a_blind", "t2", OutputKind::Verdict),
+                    ],
+                    vec![fwd(
+                        "e1",
+                        "art",
+                        ports::HARNESS_OUT_TEXT,
+                        "rev",
+                        ports::HARNESS_IN_PROMPT,
+                    )],
+                ),
+                &["rev"],
+            ),
+            (
+                "vision=true and None silent",
+                mk_g(
+                    vec![t_art(), t_ver()],
+                    vec![
+                        ag("art", "a_one", "t1", OutputKind::Asset),
+                        ag("ok", "a_vis", "t2", OutputKind::Verdict),
+                        ag("un", "a_unset", "t2", OutputKind::Verdict),
+                    ],
+                    vec![
+                        fwd(
+                            "e1",
+                            "art",
+                            ports::HARNESS_OUT_ASSET,
+                            "ok",
+                            ports::HARNESS_IN_ASSET,
+                        ),
+                        fwd(
+                            "e2",
+                            "art",
+                            ports::HARNESS_OUT_ASSET,
+                            "un",
+                            ports::HARNESS_IN_ASSET,
+                        ),
+                    ],
+                ),
+                &[],
+            ),
+            (
+                "requires asset step",
+                mk_g(
+                    vec![t_art(), req_t],
+                    vec![
+                        ag("art", "a_one", "t1", OutputKind::Asset),
+                        ag("rev", "a_blind", "t2", OutputKind::Verdict),
+                    ],
+                    vec![],
+                ),
+                &["rev"],
+            ),
+            (
+                "prerequisite_outputs asset step",
+                mk_g(
+                    vec![t_art(), prereq_t],
+                    vec![
+                        ag("art", "a_one", "t1", OutputKind::Asset),
+                        ag("rev", "a_blind", "t2", OutputKind::Verdict),
+                    ],
+                    vec![],
+                ),
+                &["rev"],
+            ),
+            (
+                "adviser on asset gate",
+                mk_g(
+                    vec![gate("tg", OutputKind::Asset)],
+                    vec![
+                        ag("art", "a_one", "tg", OutputKind::Asset),
+                        ag("adv", "a_blind", "tg", OutputKind::Verdict),
+                    ],
+                    vec![],
+                ),
+                &["adv"],
+            ),
+            (
+                "adviser on code gate silent",
+                mk_g(
+                    vec![gate("tg", OutputKind::Code)],
+                    vec![
+                        ag("dev", "agt_dev", "tg", OutputKind::Code),
+                        ag("adv", "a_blind", "tg", OutputKind::Verdict),
+                    ],
+                    vec![],
+                ),
+                &[],
+            ),
+            (
+                "self-reviewing workers vs 1x1",
+                mk_g(
+                    vec![t_art()],
+                    vec![
+                        ag("w1", "a_one", "t1", OutputKind::Asset),
+                        ag("w2", "a_tries", "t1", OutputKind::Asset),
+                        ag("w3", "a_cands", "t1", OutputKind::Asset),
+                    ],
+                    vec![],
+                ),
+                &["w2", "w3"],
+            ),
+            (
+                "disabled reviewer silent",
+                mk_g(
+                    vec![t_art(), t_ver()],
+                    vec![ag("art", "a_one", "t1", OutputKind::Asset), off_rev],
+                    vec![fwd(
+                        "e1",
+                        "art",
+                        ports::HARNESS_OUT_ASSET,
+                        "rev_off",
+                        ports::HARNESS_IN_ASSET,
+                    )],
+                ),
+                &[],
+            ),
+            (
+                "loop exit warns, continue silent",
+                {
+                    let mut lc = mk_node(
+                        "lp",
+                        NodeKind::LoopController {
+                            policy: LoopPolicy {
+                                max_iterations: NonZeroU32::MIN,
+                                max_duration_ms: None,
+                                max_loop_tokens: None,
+                                max_run_tokens: None,
+                                break_on_quota_warning: false,
+                                until_data: Vec::new(),
+                                exit_when: None,
+                            },
+                        },
+                        Some("t1"),
+                    );
+                    if let Some(m) = lc.ui_meta.as_mut() {
+                        m.loop_member_ids = Some(vec![NodeId::from("art")]);
+                    }
+                    mk_g(
+                        vec![t_art(), t_ver()],
+                        vec![
+                            lc,
+                            ag("art", "a_one", "t1", OutputKind::Asset),
+                            ag("rev", "a_blind", "t2", OutputKind::Verdict),
+                        ],
+                        vec![
+                            fwd(
+                                "e1",
+                                "lp",
+                                ports::LOOP_CONTINUE,
+                                "art",
+                                ports::HARNESS_IN_FEEDBACK,
+                            ),
+                            fwd(
+                                "e2",
+                                "lp",
+                                ports::LOOP_EXIT,
+                                "rev",
+                                ports::HARNESS_IN_FEEDBACK,
+                            ),
+                        ],
+                    )
+                },
+                &["rev"],
+            ),
+        ];
+        for (label, g, want) in cases {
+            let res = validate_flow_diagnostics(&g, &env.ctx());
+            assert!(
+                !res.errors
+                    .iter()
+                    .any(|e| e.code == REVIEWER_MODEL_LACKS_VISION_CODE),
+                "{label}"
+            );
+            let warns: Vec<_> = res
+                .warnings
+                .iter()
+                .filter(|w| w.code == REVIEWER_MODEL_LACKS_VISION_CODE)
+                .collect();
+            let got: Vec<&str> = warns
+                .iter()
+                .filter_map(|w| w.node_id.as_ref().map(NodeId::as_str))
+                .collect();
+            assert_eq!(got, want, "{label}: {warns:?}");
+            for w in warns {
+                assert!(
+                    w.message.contains("blind-m")
+                        && w.message.contains("agent '")
+                        && w.node_id
+                            .as_ref()
+                            .is_some_and(|id| w.message.contains(id.as_str())),
+                    "{label}: {}",
+                    w.message
+                );
+            }
+        }
         Ok(())
     }
 }

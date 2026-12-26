@@ -13,8 +13,16 @@ pub mod agent_configs;
 pub mod agent_executor;
 pub mod appetite_overrun;
 pub mod appetite_planning;
+pub mod art_direction_db;
+pub mod art_direction_routes;
 pub mod artifacts_db;
 pub mod artifacts_routes;
+pub mod asset_catalog_db;
+pub mod asset_catalog_routes;
+pub mod asset_collector;
+pub mod asset_templates;
+pub mod asset_tools;
+pub mod asset_tries_db;
 pub mod attention_routes;
 pub mod attention_watch;
 pub mod avatar;
@@ -25,6 +33,7 @@ pub mod builder_db;
 pub mod builder_mcp;
 pub mod builder_routes;
 pub mod builder_runner;
+pub mod candidate_swaps_db;
 pub mod card_comments_routes;
 pub(crate) mod card_git;
 pub mod card_reviews_routes;
@@ -70,6 +79,7 @@ pub mod gates_routes;
 pub mod git_identity_cache;
 pub mod git_identity_routes;
 pub mod git_init_routes;
+pub mod handover_assets;
 pub mod handovers_db;
 pub mod handovers_routes;
 pub mod inside_db;
@@ -80,18 +90,23 @@ pub mod invocations_db;
 pub mod invocations_routes;
 pub mod library_db;
 pub mod library_fetch;
+pub(crate) mod library_probe;
 pub mod library_routes;
 pub mod limit_holds;
 pub mod limits_routes;
 pub mod live_progress;
 pub mod lock;
 pub mod mcp_routes;
+pub mod media_routes;
 pub mod node_review_gates;
 pub mod old_text_scrub;
 pub mod orphan_reaper;
 pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
+pub mod picture_requests_db;
+pub mod picture_requests_routes;
+pub mod plans_db;
 pub mod plans_routes;
 pub mod plugin_check;
 pub mod plugin_context;
@@ -115,7 +130,10 @@ pub mod round_compaction;
 pub mod round_outputs;
 pub mod rounds_db;
 pub mod routes;
+pub mod run_art;
 pub mod run_manager;
+pub mod run_media;
+pub mod scene_routes;
 pub mod search_db;
 pub mod search_routes;
 pub mod secret_scan;
@@ -189,7 +207,9 @@ pub use routes::{
     AppState, HarnessDetectionCache, NormalizedOrigin, OriginDecision, OriginPolicy,
     TAURI_APP_ORIGINS, build_router, evaluate_origin_request,
 };
+pub use run_art::{RunArt, materialize_run_art, remove_run_art};
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
+pub use run_media::{RunMedia, materialize_run_media, remove_run_media};
 pub use tool_service::{AgentToolService, ToolContext};
 pub use workspace_stores::{WorkspaceLookup, WorkspaceStore, WorkspaceStores};
 
@@ -480,6 +500,7 @@ async fn start_daemon_inner(
     // The host modules compiled into this daemon, built once; dormant until their plugin is on.
     let mut tool_service = tool_service::AgentToolService::default();
     tool_service.host_modules = Arc::new(plugin_modules::HostModuleRegistry::compiled());
+    tool_service.data_dir = Some(config.data_dir.clone());
     let helper_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from));

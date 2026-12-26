@@ -15,8 +15,9 @@ use flow_contracts::{
     ACTIVITY_FEED_MAX_ITEMS, ActivityFeedItem, ActivityKind, Actor, AgentId, AgentProfile,
     AppetiteChoice, AttentionItem, AttentionKind as Kind, AttentionSnapshot, BoardColumn, CardId,
     DeliveryOutcome, EventPayload, FlowId, GateDecision, GateId, GateKind, LimitKind, OpenGate,
-    PauseReason, ProjectId, Session, SessionCard, SessionEvent, SessionId, SessionStatus,
-    SessionTurn, SpecCheckAttempt, StoredEvent, TurnId, TurnStatus, UserQuestion,
+    PauseReason, PictureRequest, PictureRequestState, ProjectId, Session, SessionCard,
+    SessionEvent, SessionId, SessionStatus, SessionTurn, SpecCheckAttempt, StoredEvent, TurnId,
+    TurnStatus, UserQuestion,
     catalog::RemovedModelWarning,
     session_runtime::{BreakpointTarget, HeldBreakpoint, LimitHoldReason, LimitHoldSummary},
     triggers::TriggerId,
@@ -53,6 +54,8 @@ pub struct AttentionSources<'a> {
     pub agents: &'a [AgentProfile],
     /// The stored events "What happened" is read from.
     pub feed: &'a [FeedEvent],
+    /// The pictures agents asked the person to make that are not handed in yet.
+    pub pictures: &'a [PictureRequest],
 }
 
 /// How the latest delivery of a session's work into one folder's target branch ended. A
@@ -673,6 +676,30 @@ fn breakpoint_row(held: &HeldBreakpoint, s: &Session) -> AttentionItem {
     of_session(item, s)
 }
 
+/// Rule 15: a picture an agent asked the person to make. The reason is the agent's name: its
+/// profile's, else its label in the flow as launched.
+fn picture_row(p: &PictureRequest, s: &Session, agents: &[AgentProfile]) -> AttentionItem {
+    let profile = agents.iter().find(|a| a.id == p.agent_id).map(|a| &a.name);
+    let mut in_flow = s.launch_snapshot.iter().flat_map(|l| &l.flow.agents);
+    let node = in_flow.find(|a| a.node_id == p.node_id || a.agent_id.as_ref() == Some(&p.agent_id));
+    let sentence = format!("Make this picture: {}", name(&p.name));
+    let id = format!("att_pic_{}", p.id);
+    let mut item = row(
+        id,
+        Kind::PictureWanted,
+        sentence,
+        "Hand in",
+        p.asked_at_utc_ms,
+    );
+    let who = profile.or(node.map(|a| &a.label));
+    item.reason = who.map(|n| name(n)).filter(|n| !n.is_empty());
+    item.turn_id = Some(p.turn_id.clone());
+    item.card_code = find_card(s, p.card_id.as_ref()).map(|c| c.code.clone());
+    item.card_id.clone_from(&p.card_id);
+    item.agent_id = Some(p.agent_id.clone());
+    of_session(item, s)
+}
+
 /// Notice N1: a session that has not ended went past its size. Work goes on.
 fn size_notice(s: &Session) -> Option<AttentionItem> {
     let since = (s.appetite_warned_at_utc_ms).filter(|_| !is_ended(s.status))?;
@@ -741,7 +768,7 @@ fn ordered(mut rows: Vec<AttentionItem>, max: usize) -> Vec<AttentionItem> {
 }
 
 /// Everything that waits for the person (`items`, by the sixteen rules of the FTR-ATTENTION
-/// note, §3.1), what they should only know (`notices`, never counted: a passed size, a quota
+/// note, §3.1, and a wanted picture), what they should only know (`notices`, never counted: a passed size, a quota
 /// window nearly used up) and "What happened" ([`derive_activity_feed`] of `src.feed`).
 ///
 /// A session that ended gives only its delivery rows; a failed one keeps its failed turn. A
@@ -763,15 +790,22 @@ pub fn derive_attention_snapshot(src: &AttentionSources<'_>) -> AttentionSnapsho
         .filter(|q| q.answered_by.is_none())
         .filter_map(|q| Some((q, live(&q.session_id)?)))
         .collect();
+    let pictures: Vec<_> = (src.pictures.iter())
+        .filter(|p| p.state == PictureRequestState::Pending)
+        .filter_map(|p| Some((p, live(&p.session_id)?)))
+        .collect();
     let turns: BTreeSet<&TurnId> = (gates.iter().filter_map(|(g, _)| g.turn_id.as_ref()))
         .chain(pending.iter().map(|(q, _)| &q.turn_id))
+        .chain(pictures.iter().map(|(p, _)| &p.turn_id))
         .collect();
     let cards: BTreeSet<&CardId> = (gates.iter().filter_map(|(g, _)| g.card_id.as_ref()))
         .chain(pending.iter().filter_map(|(q, _)| q.card_id.as_ref()))
+        .chain(pictures.iter().filter_map(|(p, _)| p.card_id.as_ref()))
         .collect();
 
     let mut items: Vec<AttentionItem> = gates.iter().map(|(g, s)| gate_row(g, s)).collect();
     items.extend(question_rows(&pending));
+    items.extend(pictures.iter().map(|(p, s)| picture_row(p, s, src.agents)));
     for s in sessions.values().copied().filter(|s| is_live(s.status)) {
         items.extend(s.turns.iter().filter_map(|t| turn_row(s, t, &turns)));
         items.extend(s.cards.iter().filter_map(|c| card_row(s, c, &cards)));
@@ -815,8 +849,9 @@ pub fn derive_attention_snapshot(src: &AttentionSources<'_>) -> AttentionSnapsho
 #[cfg(test)]
 mod tests {
     use flow_contracts::{
-        AppetiteChoice, AttentionKind, DeliveryId, FindingSeverity, GateKind, HarnessId, LimitKind,
-        NodeId, OutputFinding, OutputKind, PlanQuotaWindow, QuestionAnsweredBy, QuestionId,
+        AppetiteChoice, AssetHandle, AssetKind, AttentionKind, Blake3Hash, DeliveryId,
+        FindingSeverity, GateKind, HarnessId, LimitKind, NodeId, OutputFinding, OutputKind,
+        PictureHandedInBy, PictureRequestId, PlanQuotaWindow, QuestionAnsweredBy, QuestionId,
         QuotaStatus, RunEvent, RunId, RunStatus, TokenUsage, TurnActivityItem,
         TurnOutputRequirement, TurnOutputSpec,
         session_runtime::{BreakpointId, HeldBreakpointState, LimitWaitingInvocation},
@@ -1091,9 +1126,11 @@ mod tests {
         programs: Vec<UnreadProgramFact>,
         code: Vec<UnreadCodeFact>,
         agents: Vec<AgentProfile>,
+        pictures: Vec<PictureRequest>,
         card: SessionCard,
         question: UserQuestion,
         agent: AgentProfile,
+        picture: PictureRequest,
     }
 
     impl World {
@@ -1137,6 +1174,12 @@ mod tests {
                     "icon_color": null, "brain_write": false, "stop_on_repeat": false,
                     "fallback_models": [], "fallback_when_judging": false, "quota_windows": []},
                 "created_at_utc_ms": 1, "updated_at_utc_ms": 4});
+            let picture = json!({"id": "pic_0", "session_id": "ses_1", "turn_id": "trn_1",
+                "card_id": null, "run_id": "run_1", "node_id": "nod_1", "invocation_id": "inv_1",
+                "agent_id": "agt_9", "try_id": "atr_1", "name": "Hero banner",
+                "prompt": "A fox", "size": null, "references": [], "watch_folder": null,
+                "target_stem": "assets/hero", "asked_at_utc_ms": 0,
+                "state": {"state": "pending"}});
             Ok(Self {
                 sessions: vec![serde_json::from_value(session)?],
                 gates: Vec::new(),
@@ -1149,9 +1192,11 @@ mod tests {
                 programs: Vec::new(),
                 code: Vec::new(),
                 agents: Vec::new(),
+                pictures: Vec::new(),
                 card: serde_json::from_value(card)?,
                 question: serde_json::from_value(question)?,
                 agent: serde_json::from_value(agent)?,
+                picture: serde_json::from_value(picture)?,
             })
         }
 
@@ -1214,6 +1259,36 @@ mod tests {
             });
         }
 
+        fn want_picture(&mut self, id: &str, turn: &str, card: Option<&str>, at: i64) {
+            self.pictures.push(PictureRequest {
+                id: PictureRequestId::new(id),
+                turn_id: TurnId::new(turn),
+                card_id: card.map(CardId::new),
+                asked_at_utc_ms: at,
+                ..self.picture.clone()
+            });
+        }
+
+        /// Every wanted picture handed in.
+        fn hand_in(&mut self) {
+            let file = AssetHandle {
+                hash: Blake3Hash::new("h"),
+                kind: AssetKind::Image,
+                mime: "image/png".to_owned(),
+                size_bytes: 1,
+                filename: "hero.png".to_owned(),
+                producer_node: NodeId::new("nod_1"),
+            };
+            for p in &mut self.pictures {
+                p.state = PictureRequestState::Fulfilled {
+                    file: file.clone(),
+                    by: PictureHandedInBy::Upload,
+                    original_name: "hero.png".to_owned(),
+                    at_utc_ms: 90,
+                };
+            }
+        }
+
         fn watch_quota(&mut self, windows: Vec<PlanQuotaWindow>) {
             let mut agent = self.agent.clone();
             if let Some(meta) = agent.ui_meta.as_mut() {
@@ -1236,6 +1311,7 @@ mod tests {
                 unread_code: &self.code,
                 agents: &self.agents,
                 feed: &[],
+                pictures: &self.pictures,
             })
         }
     }
@@ -1331,7 +1407,7 @@ mod tests {
     fn each_kind_comes_with_its_record_and_goes_when_it_is_settled() -> TestResult {
         use AttentionKind as K;
         let first_turn: Edit = |w| w.s().turns[0].status = TurnStatus::Done;
-        let cases: [(Edit, Edit, Row<'_>); 18] = [
+        let cases: [(Edit, Edit, Row<'_>); 19] = [
             (
                 |w| {
                     w.add_turn("trn_1", TurnStatus::Running);
@@ -1627,6 +1703,18 @@ mod tests {
                     "'Writer' has used 96% of 'Weekly' (resets Monday)",
                     "Look",
                     None,
+                ),
+            ),
+            (
+                |w| w.want_picture("pic_1", "trn_1", None, 70),
+                World::hand_in,
+                (
+                    false,
+                    "att_pic_pic_1",
+                    K::PictureWanted,
+                    "Make this picture: Hero banner",
+                    "Hand in",
+                    Some("Writer"),
                 ),
             ),
         ];
@@ -1992,6 +2080,56 @@ mod tests {
             "'Checkout' waits at a breakpoint before it runs",
         ];
         assert_eq!(got, want);
+        Ok(())
+    }
+
+    /// A wanted picture is one row per request, named by its agent and carrying its session,
+    /// turn, card and agent; the turn and the card it stands for give no row of their own, a
+    /// picture of an ended session gives none, and the rows keep the one order.
+    #[test]
+    fn a_wanted_picture_stands_for_its_turn_and_card() -> TestResult {
+        let mut w = World::new()?;
+        w.add_turn("trn_1", TurnStatus::WaitingForYou);
+        w.add_turn("trn_2", TurnStatus::WaitingForYou);
+        w.add_card("crd_1", BoardColumn::Blocked);
+        w.add_card("crd_2", BoardColumn::HumanReview);
+        w.want_picture("pic_b", "trn_1", None, 50);
+        w.want_picture("pic_a", "trn_1", Some("crd_1"), 50);
+        w.want_picture("pic_c", "trn_9", Some("crd_2"), 60);
+        w.agents.push(w.agent.clone());
+        w.pictures[2].agent_id = AgentId::new("agt_1");
+        let mut ended = w.picture.clone();
+        (ended.id, ended.session_id) = (PictureRequestId::new("pic_x"), SessionId::new("ses_2"));
+        w.pictures.push(ended);
+        let mut halted = w.sessions[0].clone();
+        (halted.id, halted.status) = (SessionId::new("ses_2"), SessionStatus::Stopped);
+        w.sessions.push(halted);
+
+        let snap = w.derive();
+        let got: Vec<_> = (snap.items.iter())
+            .map(|i| (i.id.as_str(), i.card_code.as_deref(), i.reason.as_deref()))
+            .collect();
+        let want = [
+            ("att_pic_pic_c", Some("C-1"), Some("Writer")),
+            ("att_pic_pic_a", Some("C-1"), Some("Writer")),
+            ("att_pic_pic_b", None, Some("Writer")),
+            ("att_turn_trn_2", None, None),
+        ];
+        assert_eq!(got, want);
+        let a = &snap.items[1];
+        let about = (&a.session_id, &a.turn_id, &a.card_id, &a.agent_id);
+        let ids = (Some(TurnId::new("trn_1")), Some(CardId::new("crd_1")));
+        let want = (
+            &SessionId::new("ses_1"),
+            &ids.0,
+            &ids.1,
+            &Some(AgentId::new("agt_9")),
+        );
+        assert_eq!(about, want);
+        assert_eq!(
+            (a.project_name.as_str(), a.waiting_since_utc_ms),
+            ("Shop", 50)
+        );
         Ok(())
     }
 

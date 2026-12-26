@@ -9,6 +9,7 @@ import type {
   AgentConfigFileDocument,
   AgentOverride,
   AgentProfile,
+  AssetWorkerConfig,
   CodeNodeTestRunRequest,
   CodeNodeTestRunResponse,
   CustomAgentContractInput,
@@ -325,7 +326,7 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
 
   it('verifies getNodeCardDimensions, zero overlap across all 4 built-in templates + blank flow, and autoLayoutFlowGraph from (0, 0)', () => {
     const templates = listBuiltInFlowGraphTemplates('/tmp/prometheon-repo');
-    expect(templates).toHaveLength(12);
+    expect(templates).toHaveLength(18);
 
     for (const tpl of [...templates, createBlankTurnAwareFlow('Blank Check')]) {
       expect(hasNodeCardOverlap(tpl)).toBe(false);
@@ -451,8 +452,8 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
   it('defines 4 valid FlowConfigFile templates with Start, End, Rounds, and Turns', () => {
     const defs = listBuiltInFlowConfigDefinitions('/tmp/repo');
     const graphs = listBuiltInFlowGraphTemplates('/tmp/repo');
-    expect(defs).toHaveLength(12);
-    expect(graphs).toHaveLength(12);
+    expect(defs).toHaveLength(18);
+    expect(graphs).toHaveLength(18);
 
     for (const def of defs) {
       expect(def.schema_version).toBe(1);
@@ -1089,6 +1090,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       fallbacks: [{ harness_id: 'claude', model: 'sonnet', effort: 'low' }], fallback_when_judging: true, context_mode: 'fresh',
       env_names: ['HOME'], enabled: true,
       plugins: { plg_notes: { enabled: true, settings: { depth: 2, tags: ['a'] }, context_providers: ['recent'] } },
+      asset_output_path: 'assets/{agent}',
     };
     const agent: Required<FlowAgentBindingDef> = {
       node_id: 'agent_1', label: 'Reviewer', agent_id: 'agt_reviewer', output_kind: 'Verdict', turn_id: 'turn_1', round_id: 'round_1',
@@ -1190,6 +1192,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
   const loopGuard: Required<LoopGuardConfig> = { enabled: true, repeat_threshold: 3 };
   const budgets: Required<InvocationBudgets> = { timeout_secs: 300, max_turns: 12, max_consults: 3 };
   // Typed Required: a field added to the generated type fails to compile until it is given here.
+  const assetWorker: Required<AssetWorkerConfig> = { ways: ['code', 'by_hand'], output_path: 'art', max_tries: 4, candidate_count: 2, watch_folder: 'inbox' };
   const fullAgent: Required<AgentConfigFile> = {
     schema_version: 1, agent_id: 'agt_writer', name: 'Writer', role: 'Writes docs', category: 'Writer', backing_kind: 'ConfigFile',
     harness_class: 'ClaudeCodeHarness', provider: 'ClaudeCode', model: 'claude-opus-4-6', effort: 'high', system_prompt: 'Be brief.',
@@ -1200,7 +1203,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     source_path: 'agents/writer', approved_hash: 'abc123', recognized_framework: 'plain', custom_program_enabled: false,
     library_item_id: 'lib_writer', entry_rel_path: 'main.py', declared_env_names: ['PATH'], declared_timeout_secs: 60,
     model_hint: 'small', declaration_hash: 'def456', declared_inputs: [contractInput], declared_outputs: [contractOutput],
-    loop_guard: loopGuard, definition_version: 2, plugins: { plg_notes: plugin },
+    loop_guard: loopGuard, asset_worker: assetWorker, definition_version: 2, plugins: { plg_notes: plugin },
     coordinator_commands: ['session_state', 'request_cards_step'],
   };
 
@@ -1211,6 +1214,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     for (const [key, bad] of [
       ['fallbacks', [{ model: 'x' }]], ['context_mode', 'later'], ['env_names', 'HOME'], ['sort_index', 'x'], ['brain_write', 'yes'], ['knowledge_enabled', 'no'],
       ['custom_program_enabled', 1], ['declared_inputs', [{}]], ['loop_guard', { enabled: 'x' }], ['plugins', { plg_notes: { enabled: 'x' } }],
+      ['asset_worker', { ways: ['paint'], output_path: 'art' }],
       ['coordinator_commands', ['approve']],
     ] as const) {
       expect(() => parseAgentConfigFile({ ...fullAgent, [key]: bad })).toThrow(new RegExp(`AgentConfigFile\\.${key}`));
@@ -1297,8 +1301,9 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
   });
 
   it("an agent file imported through the UI's own path reaches the daemon whole, and a key in a kept field is refused", async () => {
-    // `fullAgent` sets every key, so it is a custom program: one may carry the key, empty only.
-    const importable = { ...fullAgent, coordinator_commands: [] };
+    // `fullAgent` sets every key, so it is a custom program: an import refuses its asset settings
+    // and takes its coordinator_commands key only empty.
+    const importable = { ...fullAgent, asset_worker: null, coordinator_commands: [] };
     const imported = parseAndValidateAgentConfigJson(JSON.stringify(importable), 1);
     if (!imported.ok) throw new Error(imported.errors.join('; '));
     let posted: unknown = null;

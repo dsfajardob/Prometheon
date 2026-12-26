@@ -419,9 +419,15 @@ async fn workspace_needs_sweep(
             return true;
         }
     }
-    !collect_sweepable_scratch_dirs(paths, db, active_source, &HashSet::new())
+    !collect_sweepable_run_subdirs(paths, db, active_source, &HashSet::new(), "scratch")
         .await
         .is_empty()
+        || !collect_sweepable_run_subdirs(paths, db, active_source, &HashSet::new(), "art")
+            .await
+            .is_empty()
+        || !collect_sweepable_run_subdirs(paths, db, active_source, &HashSet::new(), "media")
+            .await
+            .is_empty()
 }
 
 fn has_dead_lock_owner(lock_dir: &Path) -> bool {
@@ -622,7 +628,7 @@ async fn sweep_workspace_db_with_source(
         .collect();
     protected_runs.extend(failed_terminate_runs.iter().cloned());
     for (scratch, run_id) in
-        collect_sweepable_scratch_dirs(paths, db, active_source, &protected_runs).await
+        collect_sweepable_run_subdirs(paths, db, active_source, &protected_runs, "scratch").await
     {
         if active_source.read().await.contains(&run_id)
             || protected_runs.contains(&run_id)
@@ -638,7 +644,37 @@ async fn sweep_workspace_db_with_source(
         }
         if !active_source.read().await.contains(&run_id) && !protected_runs.contains(&run_id) {
             crate::session_storage::remove_run_docs(paths, &run_id).await;
+            crate::run_art::remove_run_art(paths, &run_id).await;
+            crate::run_media::remove_run_media(paths, &run_id).await;
         }
+    }
+    for (_, run_id) in
+        collect_sweepable_run_subdirs(paths, db, active_source, &protected_runs, "art").await
+    {
+        if active_source.read().await.contains(&run_id)
+            || protected_runs.contains(&run_id)
+            || matches!(
+                db.get_run_status(&run_id).await,
+                Ok(Some(RunStatus::Queued | RunStatus::Running)) | Err(_)
+            )
+        {
+            continue;
+        }
+        crate::run_art::remove_run_art(paths, &run_id).await;
+    }
+    for (_, run_id) in
+        collect_sweepable_run_subdirs(paths, db, active_source, &protected_runs, "media").await
+    {
+        if active_source.read().await.contains(&run_id)
+            || protected_runs.contains(&run_id)
+            || matches!(
+                db.get_run_status(&run_id).await,
+                Ok(Some(RunStatus::Queued | RunStatus::Running)) | Err(_)
+            )
+        {
+            continue;
+        }
+        crate::run_media::remove_run_media(paths, &run_id).await;
     }
     Ok(report)
 }
@@ -693,6 +729,8 @@ async fn interrupt_crashed_runs_live(
             interrupted += 1;
             if !active_source.read().await.contains(&run_id) && !skip_runs.contains(&run_id) {
                 crate::session_storage::remove_run_docs(paths, &run_id).await;
+                crate::run_art::remove_run_art(paths, &run_id).await;
+                crate::run_media::remove_run_media(paths, &run_id).await;
             }
         }
     }
@@ -872,11 +910,12 @@ async fn record_orphan_terminated_activity(
     Ok(())
 }
 
-async fn collect_sweepable_scratch_dirs(
+async fn collect_sweepable_run_subdirs(
     paths: &WorkspacePaths,
     db: &WorkspaceDb,
     active_source: ActiveRunsSource<'_>,
     protected_runs: &HashSet<RunId>,
+    subdir_name: &str,
 ) -> Vec<(PathBuf, RunId)> {
     let is_real_dir = |m: std::fs::Metadata| m.is_dir() && !m.file_type().is_symlink();
     if !tokio::fs::symlink_metadata(&paths.runs)
@@ -897,12 +936,12 @@ async fn collect_sweepable_scratch_dirs(
         if !tokio::fs::symlink_metadata(&p).await.is_ok_and(is_real_dir) {
             continue;
         }
-        let scratch = p.join("scratch");
-        if tokio::fs::symlink_metadata(&scratch)
+        let subdir = p.join(subdir_name);
+        if tokio::fs::symlink_metadata(&subdir)
             .await
             .is_ok_and(is_real_dir)
         {
-            candidates.push((scratch, RunId::new(name)));
+            candidates.push((subdir, RunId::new(name)));
         }
     }
     if candidates.is_empty() {

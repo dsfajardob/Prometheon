@@ -55,6 +55,7 @@ import {
 } from 'lucide-react';
 import { DisableImpactConfirmModal } from './DisableImpactConfirmModal';
 import { QuestionPolicyField } from './FlowDefaultPinsDialog';
+import { AssetOutputPathOverride, withOutputPath } from '../workspace/ProjectAgentsOverridesView';
 
 const STEP_OUTPUT_KIND_OPTIONS: readonly OutputKind[] = [
   'Text',
@@ -208,6 +209,7 @@ const DATA_FIELD_TYPE_LABELS: Readonly<Record<DataFieldType, string>> = {
   list: 'List',
   object: 'Object',
   date_time: 'Date & time',
+  assets: 'Assets',
 };
 
 function resolveDeclaredFieldsForSources(
@@ -1308,6 +1310,15 @@ export function StepInspectorDrawer(
                           className="h-6 max-w-48 font-mono text-[10.5px]"
                         />
                       </div>
+                    ) : null}
+                    {'Agent' in member.kind ? (
+                      <AssetOutputPathOverride
+                        id={`step-inspector-output-path-${member.id}`} className="px-2 pb-1" boundLayer="flow_node"
+                        agent={rosterAgents.find((a) => a.id === agentInfo?.agentId)} flowNode={member.kind.Agent.overrides}
+                        onChange={(next): void => {
+                          if ('Agent' in member.kind) useFlowGraphStore.getState().updateNode({ ...member, kind: { Agent: { ...member.kind.Agent, overrides: withOutputPath(member.kind.Agent.overrides, next) } } });
+                        }}
+                      />
                     ) : null}
                     {!isInputMember && turnTasks.length >= 2 ? (
                       <div className="space-y-1 px-2 pb-1">

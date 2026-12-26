@@ -233,6 +233,7 @@ fn bare_model(id: &str) -> HarnessModelDef {
         efforts: Vec::new(),
         default_effort: None,
         price_per_mtok: None,
+        supports_vision: None,
         local: None,
     }
 }
@@ -245,6 +246,35 @@ pub fn active_catalog_models(entries: &[CatalogModelEntry]) -> Vec<HarnessModelD
         .filter(|entry| entry.removed != Some(true))
         .map(|entry| entry.model.clone())
         .collect()
+}
+
+/// Resolves whether `model_id` supports vision from merged catalog entries (active entries
+/// checked first) or `HarnessDescriptor.models` (`descriptor_models`). Returns `None` when
+/// the model is unknown or its `supports_vision` flag is unset; never hardcodes model IDs.
+#[must_use]
+pub fn model_supports_vision(
+    model_id: &str,
+    catalog_entries: Option<&[CatalogModelEntry]>,
+    descriptor_models: Option<&[HarnessModelDef]>,
+) -> Option<bool> {
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let from_catalog = catalog_entries.and_then(|entries| {
+        entries
+            .iter()
+            .find(|entry| entry.removed != Some(true) && entry.model.id == trimmed)
+            .and_then(|entry| entry.model.supports_vision)
+    });
+    from_catalog.or_else(|| {
+        descriptor_models.and_then(|models| {
+            models
+                .iter()
+                .find(|model| model.id == trimmed)
+                .and_then(|model| model.supports_vision)
+        })
+    })
 }
 
 /// Computes `added`, `changed`, and `removed` models between `current` and
@@ -453,6 +483,7 @@ mod tests {
             efforts: efforts.iter().map(|e| EffortId::new(*e)).collect(),
             default_effort: efforts.first().map(|e| EffortId::new(*e)),
             price_per_mtok: None,
+            supports_vision: None,
             local: None,
         }
     }
@@ -477,6 +508,7 @@ mod tests {
                     web: false,
                     library_item_ids: Vec::new(),
                 },
+                asset_worker: None,
             },
             output_contract: OutputContract::Any,
             budgets: InvocationBudgets {
@@ -701,5 +733,48 @@ mod tests {
             warnings[0].suggested_replacements,
             vec!["claude-sonnet-4-6", "claude-haiku-4-5", "claude-opus-4-6"]
         );
+    }
+
+    #[test]
+    fn model_supports_vision_resolves_catalog_then_descriptor_without_hardcoding() {
+        let m = |id: &str, v: Option<bool>| HarnessModelDef {
+            supports_vision: v,
+            ..sample_model(id, id, &[])
+        };
+        let shipped = [
+            m("m-vis", Some(true)),
+            m("m-blind", Some(false)),
+            m("m-unset", None),
+            m("m-rem", Some(false)),
+        ];
+        let entry = CatalogHarnessEntry {
+            harness_id: HarnessId::new("CustomCli"),
+            cli_models: vec![m("m-cli", Some(false))],
+            user_overrides: vec![m("m-blind", Some(true)), m("m-vis", None)],
+            removed_model_ids: vec!["m-rem".to_owned()],
+            default_model: None,
+            refreshed_at_utc_ms: None,
+            login_status: None,
+            cli_version: None,
+        };
+        let merged = merge_harness_catalog(&shipped, Some(&entry));
+        for (id, cat, desc, want) in [
+            ("m-vis", false, true, Some(true)),
+            ("m-blind", false, true, Some(false)),
+            ("m-unset", false, true, None),
+            ("m-unknown", true, true, None),
+            (" ", true, true, None),
+            ("m-blind", true, true, Some(true)),
+            ("m-vis", true, true, Some(true)),
+            ("m-cli", true, false, Some(false)),
+            ("m-rem", true, false, None),
+            ("m-rem", true, true, Some(false)),
+        ] {
+            assert_eq!(
+                model_supports_vision(id, cat.then_some(&merged), desc.then_some(&shipped)),
+                want,
+                "{id} {cat} {desc}"
+            );
+        }
     }
 }

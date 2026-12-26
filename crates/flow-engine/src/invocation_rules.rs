@@ -40,7 +40,12 @@ const fn is_grantable_run_tool(tool: AgentToolName) -> bool {
         | AgentToolName::StateGet
         | AgentToolName::StateSet
         | AgentToolName::OpenContext
-        | AgentToolName::ReportKpi => true,
+        | AgentToolName::ReportKpi
+        | AgentToolName::ListTemplates
+        | AgentToolName::FillTemplate
+        | AgentToolName::MakePicture
+        | AgentToolName::AskForPicture
+        | AgentToolName::SaveAsset => true,
         AgentToolName::HostModuleTool
         | AgentToolName::PluginTool
         | AgentToolName::CoordinatorCommand => false,
@@ -70,7 +75,8 @@ pub fn effective_tool_grants(kind: InvocationKind, granted: &ToolGrantSet) -> To
                 .filter(|tool| match tool {
                     AgentToolName::GetArtifact
                     | AgentToolName::StateGet
-                    | AgentToolName::OpenContext => true,
+                    | AgentToolName::OpenContext
+                    | AgentToolName::ListTemplates => true,
                     AgentToolName::AskAgent
                     | AgentToolName::AskUser
                     | AgentToolName::SubmitOutput
@@ -79,7 +85,11 @@ pub fn effective_tool_grants(kind: InvocationKind, granted: &ToolGrantSet) -> To
                     | AgentToolName::ReportKpi
                     | AgentToolName::HostModuleTool
                     | AgentToolName::PluginTool
-                    | AgentToolName::CoordinatorCommand => false,
+                    | AgentToolName::CoordinatorCommand
+                    | AgentToolName::FillTemplate
+                    | AgentToolName::MakePicture
+                    | AgentToolName::AskForPicture
+                    | AgentToolName::SaveAsset => false,
                 })
                 .collect(),
             ask_agents: Vec::new(),
@@ -220,6 +230,11 @@ mod tests {
             AgentToolName::StateSet,
             AgentToolName::OpenContext,
             AgentToolName::ReportKpi,
+            AgentToolName::ListTemplates,
+            AgentToolName::FillTemplate,
+            AgentToolName::MakePicture,
+            AgentToolName::AskForPicture,
+            AgentToolName::SaveAsset,
         ];
         let mut tools = grantable.clone();
         tools.extend([
@@ -242,7 +257,8 @@ mod tests {
             vec![
                 AgentToolName::GetArtifact,
                 AgentToolName::StateGet,
-                AgentToolName::OpenContext
+                AgentToolName::OpenContext,
+                AgentToolName::ListTemplates
             ]
         );
         assert!(consult.ask_agents.is_empty() && consult.writable_paths.is_empty());

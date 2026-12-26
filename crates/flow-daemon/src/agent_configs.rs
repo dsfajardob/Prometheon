@@ -49,6 +49,7 @@ use crate::{
     flow_configs::detect_raw_command_nodes_in_json,
     plugin_definitions,
     projects_db::ProjectsDbError,
+    projects_routes::locked_agent_runtime,
     routes::AppState,
     stored_files::definition_file_body,
 };
@@ -126,6 +127,7 @@ pub fn export_agent_config_file(
         system_prompt,
         main_prompt,
         tools,
+        asset_worker,
     } = &profile.runtime
     else {
         return None;
@@ -187,6 +189,7 @@ pub fn export_agent_config_file(
         loop_guard: profile.loop_guard,
         // The profile does not carry it: a write keeps the stored file's.
         definition_version: None,
+        asset_worker: asset_worker.clone(),
     })
 }
 
@@ -266,6 +269,18 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
         loop_guard: profile.loop_guard,
         // The profile does not carry it: a write keeps the stored file's.
         definition_version: None,
+        asset_worker: None,
+    })
+}
+
+/// A custom program cannot be an asset worker: a file of one with an `asset_worker` block is
+/// refused (`unsupported_runtime_kind`), never loaded without its block.
+fn custom_program_asset_worker_error(cfg: &AgentConfigFile) -> Option<FieldValidationError> {
+    let both = cfg.runtime_kind.as_deref() == Some("custom_program") && cfg.asset_worker.is_some();
+    both.then(|| FieldValidationError {
+        field: "asset_worker".to_owned(),
+        code: "unsupported_runtime_kind".to_owned(),
+        message: "A custom program cannot be an asset worker.".to_owned(),
     })
 }
 
@@ -297,6 +312,9 @@ pub fn agent_profile_from_config_file(
         return Err(err.message);
     }
     if cfg.runtime_kind.as_deref() == Some("custom_program") {
+        if let Some(err) = custom_program_asset_worker_error(cfg) {
+            return Err(err.message);
+        }
         let src = cfg
             .source_path
             .as_deref()
@@ -430,6 +448,7 @@ pub fn agent_profile_from_config_file(
             system_prompt: cfg.system_prompt.clone(),
             main_prompt: cfg.main_prompt.clone(),
             tools: cfg.tools.clone(),
+            asset_worker: cfg.asset_worker.clone(),
         },
         output_contract: cfg.output_contract.clone(),
         budgets: cfg.budgets.clone(),
@@ -1310,7 +1329,13 @@ async fn import_agent_config(
     })?;
     refuse_bad_data_fields(&cfg)?;
 
-    let profile =
+    if let Some(err) = custom_program_asset_worker_error(&cfg) {
+        return Err(Spec002ApiError::unprocessable(
+            err.message.clone(),
+            vec![err],
+        ));
+    }
+    let mut profile =
         agent_profile_from_config_file(&cfg, state.harness_registry.as_ref(), now_utc_ms())
             .map_err(|message| {
                 Spec002ApiError::unprocessable(
@@ -1323,15 +1348,25 @@ async fn import_agent_config(
                 )
             })?;
 
+    let _write_guard = crate::definition_history::lock_definition_writes().await;
+    let existing = state.db.get_agent(&profile.id).await?;
+    if let Some(stored) = &existing {
+        profile.runtime = locked_agent_runtime(&stored.runtime, profile.runtime)?;
+    }
+    let is_update = existing.is_some();
+
     let mut normalized_cfg = cfg;
     normalized_cfg.name.clone_from(&profile.name);
     normalized_cfg.role.clone_from(&profile.role);
-    if let AgentRuntimeConfig::CliHarness { ref model, .. } = profile.runtime {
+    if let AgentRuntimeConfig::CliHarness {
+        ref model,
+        ref asset_worker,
+        ..
+    } = profile.runtime
+    {
         normalized_cfg.model.clone_from(model);
+        normalized_cfg.asset_worker.clone_from(asset_worker);
     }
-
-    let _write_guard = crate::definition_history::lock_definition_writes().await;
-    let is_update = state.db.get_agent(&profile.id).await?.is_some();
     let (saved, _) = persist_global_agent_config_file_first(
         &state.db,
         &state.data_dir,
@@ -1599,7 +1634,7 @@ mod tests {
     #[test]
     fn all_four_flow_graph_templates_pass_flow_engine_validation() {
         let templates = preconfigured_flow_graph_templates();
-        assert_eq!(templates.len(), 12);
+        assert_eq!(templates.len(), 18);
 
         for template in &templates {
             let validation = validate_flow(template);

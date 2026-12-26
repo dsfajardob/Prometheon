@@ -440,6 +440,8 @@ mod tests {
             turn_id: None,
             card_id: None,
             workspace_root: std::path::PathBuf::from("/w"),
+            working_dir: std::path::PathBuf::from("/w"),
+            asset_worker: None,
             grants: ToolGrantSet::default(),
             output_contract: OutputContract::Any,
         };

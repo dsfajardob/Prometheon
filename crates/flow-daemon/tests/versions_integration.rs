@@ -153,6 +153,7 @@ fn agent_create_req(name: &str, system_prompt: &str, model: &str) -> CreateAgent
             system_prompt: system_prompt.to_owned(),
             main_prompt: "Execute the task.".to_owned(),
             tools: default_tools(),
+            asset_worker: None,
         },
         output_contract: OutputContract::Any,
         budgets: default_budgets(),
@@ -173,6 +174,7 @@ fn agent_update_req(name: &str, system_prompt: &str, model: &str) -> UpdateAgent
             system_prompt: system_prompt.to_owned(),
             main_prompt: "Execute the task.".to_owned(),
             tools: default_tools(),
+            asset_worker: None,
         },
         output_contract: OutputContract::Any,
         budgets: default_budgets(),
@@ -314,6 +316,7 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             repeat: None,
             interface: None,
             archived_at_utc_ms: None,
+            given: None,
         }),
     }
 }

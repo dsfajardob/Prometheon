@@ -338,6 +338,21 @@ fn is_immutable_asset_path(path: &str) -> bool {
         .is_some_and(|hash| validate_blake3_hash(&Blake3Hash::new(hash)).is_ok())
 }
 
+/// `/api/sessions/<id>/assets/<asset id>/scene/<file>`: a file of a kept scene. Its own page is
+/// sandboxed, so it loads these files from an opaque origin (`Sec-Fetch-Site: cross-site`, and
+/// `Origin: null` for a load in CORS mode).
+fn is_scene_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/sessions/") else {
+        return false;
+    };
+    let mut parts = rest.splitn(5, '/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(sid), Some("assets"), Some(aid), Some("scene"), Some(file))
+            if !sid.is_empty() && !aid.is_empty() && !file.is_empty()
+    )
+}
+
 /// Pure decision function enforcing the local Host, Origin, and `Sec-Fetch-Site` boundary across
 /// HTTP and WebSocket requests.
 #[must_use]
@@ -357,6 +372,9 @@ pub fn evaluate_origin_request(
         return OriginDecision::Reject("Host header does not match this local daemon");
     }
 
+    // A scene's own page may read its files and nothing else; it can never write.
+    let scene_read =
+        !is_websocket && (*method == Method::GET || *method == Method::HEAD) && is_scene_path(path);
     let Some(raw_origin) = origin else {
         if is_websocket {
             return OriginDecision::Reject("WebSocket upgrades require an allowed Origin header");
@@ -373,6 +391,7 @@ pub fn evaluate_origin_request(
             );
         }
         if !is_immutable_asset_path(path)
+            && !scene_read
             && let Some(site) = sec_fetch_site
             && !site.trim().eq_ignore_ascii_case("same-origin")
             && !site.trim().eq_ignore_ascii_case("none")
@@ -382,6 +401,9 @@ pub fn evaluate_origin_request(
         return OriginDecision::Allow;
     };
 
+    if scene_read && raw_origin == "null" {
+        return OriginDecision::Allow;
+    }
     let Some(parsed_origin) = NormalizedOrigin::parse_header(raw_origin) else {
         return OriginDecision::Reject("Origin header is malformed or opaque");
     };
@@ -661,6 +683,7 @@ pub fn build_router(
         .merge(crate::step_comments_routes::step_comments_router())
         .merge(crate::test_results_db::test_results_router())
         .merge(crate::session_export::session_export_router())
+        .merge(crate::media_routes::media_router())
         .merge(crate::diff_routes::diff_router())
         .merge(crate::preview_routes::preview_router())
         .merge(crate::timeline_routes::timeline_router())
@@ -704,6 +727,11 @@ pub fn build_router(
         .merge(builder_mcp_router())
         .merge(builder_router())
         .merge(crate::artifacts_routes::artifacts_router())
+        .merge(crate::art_direction_routes::art_direction_router())
+        .merge(crate::asset_templates::asset_templates_router())
+        .merge(crate::picture_requests_routes::picture_requests_router())
+        .merge(crate::asset_catalog_routes::asset_catalog_router())
+        .merge(crate::scene_routes::scene_router())
         .merge(crate::chat_routes::chat_router())
         .merge(crate::questions_routes::questions_router())
         .merge(crate::coordinator_tools::coordinator_tools_router())
@@ -742,12 +770,14 @@ pub fn build_router(
         router = router.fallback_service(spa_service);
     }
 
-    // CORS answers only an Origin the boundary itself allows (never `*`, never mirrored).
+    // CORS answers only an Origin the boundary itself allows (never `*`, never mirrored), and
+    // never the opaque `null` a scene's page sends, so no other page can read a scene's bytes.
     let cors_policy = origin_policy.clone();
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(move |_origin, parts| {
-            evaluate_request_headers(&parts.method, &parts.uri, &parts.headers, &cors_policy)
-                == OriginDecision::Allow
+        .allow_origin(AllowOrigin::predicate(move |origin, parts| {
+            origin.as_bytes() != b"null"
+                && evaluate_request_headers(&parts.method, &parts.uri, &parts.headers, &cors_policy)
+                    == OriginDecision::Allow
         }))
         .allow_methods([
             Method::GET,

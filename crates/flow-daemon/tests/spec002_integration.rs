@@ -272,6 +272,7 @@ impl AgentDraft<'_> {
                 system_prompt: self.system_prompt.to_owned(),
                 main_prompt: self.main_prompt.to_owned(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             output_contract: self.output_contract,
             budgets: InvocationBudgets {
@@ -384,7 +385,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
     )
     .await?;
     assert_eq!(flows_status, StatusCode::OK);
-    assert_eq!(flows.len(), 12);
+    assert_eq!(flows.len(), 18);
     assert_eq!(flows[0].template.id.as_str(), "tpl_software_factory");
     assert!(
         flows
@@ -525,6 +526,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         is_git_repo: None,
                         link_status: None,
                         confirm_git_init: None,
+                        asset_rules: None,
                     },
                     LinkedFolderInput {
                         id: None,
@@ -547,6 +549,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         is_git_repo: None,
                         link_status: None,
                         confirm_git_init: None,
+                        asset_rules: None,
                     },
                 ]),
                 settings: None,
@@ -585,6 +588,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         is_git_repo: None,
                         link_status: None,
                         confirm_git_init: None,
+                        asset_rules: None,
                     },
                     LinkedFolderInput {
                         id: None,
@@ -607,6 +611,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         is_git_repo: None,
                         link_status: None,
                         confirm_git_init: None,
+                        asset_rules: None,
                     },
                 ]),
                 settings: None,
@@ -1506,6 +1511,12 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
             "flw_single_agent",
             "tpl_parallel_fanout",
             "tpl_bounded_loop",
+            "tpl_image_assets",
+            "tpl_tool_assets",
+            "tpl_marketing",
+            "tpl_game_studio",
+            "tpl_game_studio_loop",
+            "tpl_game_dev",
         ]
     );
     let software_factory = templates
@@ -1557,8 +1568,13 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         None,
     )
     .await?;
-    assert_eq!(initial_flows.len(), 12);
-    assert!(initial_flows.iter().all(|f| !f.ready_to_run));
+    assert_eq!(initial_flows.len(), 18);
+    // A flow made of flow steps only has no agent slot to bind.
+    let with_slots = initial_flows
+        .iter()
+        .filter(|f| !f.slot_readiness.is_empty());
+    assert!(with_slots.clone().all(|f| !f.ready_to_run));
+    assert_eq!(with_slots.count(), 16);
 
     // Create a Text agent and a Code agent
     let (_, text_agent): (StatusCode, AgentProfile) = send_json(
@@ -3652,6 +3668,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             is_git_repo: None,
             link_status: None,
             confirm_git_init: None,
+            asset_rules: None,
         })?),
     )
     .await?;
@@ -3682,6 +3699,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             is_git_repo: None,
             link_status: None,
             confirm_git_init: None,
+            asset_rules: None,
         })?),
     )
     .await?;
@@ -3712,6 +3730,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             is_git_repo: None,
             link_status: None,
             confirm_git_init: None,
+            asset_rules: None,
         })?),
     )
     .await?;

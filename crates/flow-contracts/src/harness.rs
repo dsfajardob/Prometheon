@@ -386,6 +386,10 @@ pub enum HarnessStreamEvent {
     Quota {
         status: QuotaStatus,
     },
+    /// How much of a plan window the CLI says is used (FTR-METER).
+    PlanWindow {
+        sample: crate::PlanWindowSample,
+    },
     /// A rate-limit, quota, or budget limit was reached during the invocation.
     LimitHit {
         kind: String,

@@ -13,7 +13,9 @@ export type AppPage =
   | 'builder'
   | 'settings'
   /** Two sessions of one flow side by side; opened from Home's and Dashboard's menus. */
-  | 'compare';
+  | 'compare'
+  /** Each CLI's plan windows and limits; opened from the sidebar's meter strip. */
+  | 'plans';
 
 export const APP_PAGES: readonly AppPage[] = [
   'home',

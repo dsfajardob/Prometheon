@@ -772,7 +772,12 @@ describe('FlowsTab & BaseFlowCanvas', () => {
   });
 
   it('shows workspace output copy for Git/non-Git folders and fetches finished run result_branches through the given apiClient', async () => {
-    const gitProject = makeProject();
+    const siteFolder: LinkedFolder = {
+      id: 'fld_site_02', path: '/Users/dev/site', label: 'Site', is_primary_output: false,
+      access: 'ReadWrite', is_writable_on_disk: true, description: 'Marketing site',
+    };
+    const base = makeProject();
+    const gitProject = makeProject({ linked_folders: [...base.linked_folders, siteFolder] });
     const harnesses = makeHarnesses();
     const flows = makeFlowsFixture(gitProject.id, { singleReady: true });
     const getRunMock = vi
@@ -792,6 +797,12 @@ describe('FlowsTab & BaseFlowCanvas', () => {
             node_id: 'worker',
             branch: 'prometheon/run-run_89ab',
             commit: 'abc1234',
+          },
+          {
+            node_id: 'worker',
+            branch: 'prometheon/run-run_89ab/site',
+            commit: 'def5678',
+            folder_id: 'fld_site_02',
           },
         ],
       });
@@ -832,6 +843,13 @@ describe('FlowsTab & BaseFlowCanvas', () => {
           screen.getByTestId('launched-run-result-branches').textContent,
         ).toContain('prometheon/run-run_89ab');
       });
+      // The primary folder's branch stands alone; another folder's branch says which folder holds it.
+      expect(
+        screen.getAllByTestId('launched-run-result-branch-folder').map((el) => el.textContent),
+      ).toEqual(['Site']);
+      expect(
+        screen.getByTestId('launched-run-result-branches').textContent,
+      ).toContain('Siteprometheon/run-run_89ab/site');
       expect(getRunMock).toHaveBeenCalledWith('run_89abcdef0123');
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {

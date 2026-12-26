@@ -323,7 +323,8 @@ pub fn compose_origin_labeled_prompts(
             | PromptPartOrigin::PluginContext
             | PromptPartOrigin::CardContext
             | PromptPartOrigin::PeerQuestion
-            | PromptPartOrigin::RuntimeFooter => {}
+            | PromptPartOrigin::RuntimeFooter
+            | PromptPartOrigin::ArtDirection => {}
         }
     }
 
@@ -643,11 +644,20 @@ pub fn validate_agent_profile_fields(
             effort,
             system_prompt: _,
             main_prompt: _,
-            tools: _,
+            tools,
+            asset_worker,
         } => {
             let matched = harnesses
                 .iter()
                 .find(|h| h.descriptor.harness_id == *provider);
+            if let Some(config) = asset_worker {
+                errors.extend(crate::asset_worker::validate_asset_worker(
+                    config,
+                    tools,
+                    output_contract,
+                    matched.map(|h| &h.descriptor.capabilities),
+                ));
+            }
             match matched {
                 None => {
                     let known: Vec<&str> = harnesses
@@ -1682,6 +1692,7 @@ mod tests {
                     ignored_files_to_copy: None,
                     is_git_repo: None,
                     link_status: None,
+                    asset_rules: None,
                 },
                 LinkedFolder {
                     id: "fld_01DESIGN000000000000000000".to_owned(),
@@ -1705,6 +1716,7 @@ mod tests {
                     ignored_files_to_copy: None,
                     is_git_repo: None,
                     link_status: None,
+                    asset_rules: None,
                 },
             ],
             core_instruction: core_instruction.to_owned(),
@@ -1732,6 +1744,7 @@ mod tests {
                         ],
                         default_effort: None,
                         price_per_mtok: None,
+                        supports_vision: None,
                         local: None,
                     },
                     HarnessModelDef {
@@ -1744,6 +1757,7 @@ mod tests {
                         ],
                         default_effort: None,
                         price_per_mtok: None,
+                        supports_vision: None,
                         local: None,
                     },
                     HarnessModelDef {
@@ -1752,6 +1766,7 @@ mod tests {
                         efforts: Vec::new(),
                         default_effort: None,
                         price_per_mtok: None,
+                        supports_vision: None,
                         local: None,
                     },
                 ],
@@ -1770,6 +1785,7 @@ mod tests {
                     ],
                     default_effort: None,
                     price_per_mtok: None,
+                    supports_vision: None,
                     local: None,
                 }],
             ),
@@ -1854,6 +1870,7 @@ mod tests {
                     "Project {{project.name}} ({{project.root_path}}): complete {{brief}}."
                         .to_owned(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             output_contract,
             budgets: InvocationBudgets {
@@ -2226,6 +2243,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Text {
                 expected_files: vec!["docs/design.md".to_owned()],
@@ -2245,6 +2263,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Code {
                 check_command: None,
@@ -2267,6 +2286,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Verdict,
             &providers,
@@ -2285,6 +2305,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Verdict,
             &providers,
@@ -2302,6 +2323,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Data {
                 json_schema: None,
@@ -2322,6 +2344,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Text {
                 expected_files: vec!["../secret.md".to_owned(), "/abs/file.md".to_owned()],
@@ -2437,6 +2460,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Code {
                 check_command: None,
@@ -2465,6 +2489,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             &OutputContract::Any,
             &providers,

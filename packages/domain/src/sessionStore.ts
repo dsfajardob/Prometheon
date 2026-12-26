@@ -1693,6 +1693,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         case 'QuotaExhausted':
         case 'UnreadProgram':
         case 'UnreadCodeNode':
+        case 'PictureWanted':
         case null:
           return;
         default: {

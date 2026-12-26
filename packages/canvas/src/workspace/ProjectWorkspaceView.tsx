@@ -16,6 +16,7 @@ import type {
 import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
 import { ProjectDashboardTab } from './ProjectDashboardTab';
 import type {
+  ArtDirectionApiClient,
   EstimateApiClient,
   GitDeliveryApiClient,
   HarnessConfigApiClient,
@@ -37,6 +38,7 @@ import {
   HardDrive,
   LayoutDashboard,
   MessageSquare,
+  Palette,
   Settings,
   Sparkles,
   Timer,
@@ -44,6 +46,7 @@ import {
 } from 'lucide-react';
 import { AgentsTab } from './AgentsTab';
 import type { AgentsTabProps } from './AgentsTab';
+import { ArtDirectionTab } from './ArtDirectionTab';
 import { FlowsTab } from './FlowsTab';
 import type { FlowsTabProps } from './FlowsTab';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
@@ -121,6 +124,7 @@ export interface ProjectWorkspaceViewProps {
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
   readonly overridesClient?: OverridesApiClient | undefined;
+  readonly artDirectionClient?: ArtDirectionApiClient | undefined;
 }
 
 interface WorkspaceTabMeta {
@@ -166,6 +170,11 @@ function getWorkspaceTabMeta(tab: ProjectWorkspaceTab): WorkspaceTabMeta {
       return {
         label: 'Instruction',
         icon: <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+      };
+    case 'art-direction':
+      return {
+        label: 'Art direction',
+        icon: <Palette className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'folders':
       return {
@@ -241,6 +250,7 @@ export function ProjectWorkspaceView(
     harnessClient,
     libraryClient,
     overridesClient,
+    artDirectionClient,
   } = props;
 
   const [uncontrolledTab, setUncontrolledTab] =
@@ -377,6 +387,13 @@ export function ProjectWorkspaceView(
             onClearErrors={onClearProjectErrors}
             contextFilesClient={contextFilesClient}
             spec002Client={dashboardClient ?? null}
+          />
+        );
+      case 'art-direction':
+        return (
+          <ArtDirectionTab
+            project={project}
+            artDirectionClient={artDirectionClient}
           />
         );
       case 'folders':

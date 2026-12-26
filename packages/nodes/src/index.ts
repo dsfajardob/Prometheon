@@ -15,6 +15,7 @@ export {
   useZoomDetailTier,
 } from './NodeCardShell';
 export { LimitRing } from './NodeCardShell';
+export { PlanMeterRing, PlanWindowsLine } from './PlanMeterRing';
 export type { NodeCardShellProps, ZoomDetailTier } from './NodeCardShell';
 
 export { LoopPackageContainer } from './LoopPackageContainer';
@@ -60,6 +61,9 @@ export const STARTER_NODE_PLUGINS: readonly NodePlugin[] = [
 
 export { AgentCard } from './AgentCard';
 export type { AgentCardProps } from './AgentCard';
+
+export { OutputPathField } from './OutputPathField';
+export type { OutputPathFieldProps } from './OutputPathField';
 
 export { ModelControl, formatOverrideLayerLabel } from './ModelControl';
 export type { ModelControlChange, ModelControlProps } from './ModelControl';

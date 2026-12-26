@@ -1,6 +1,8 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
 import type {
   AgentCategory,
+  AgentKind,
+  AssetWorkerConfig,
   ContextMode,
   DataFieldDef,
   EffortId,
@@ -25,7 +27,8 @@ export interface AgentFormValues {
   readonly scope: AgentScopeChoice;
   readonly name: string;
   readonly role: string;
-  readonly agentKind: 'cli_harness' | 'custom_program';
+  /** Fixed once the agent is saved. */
+  readonly agentKind: AgentKind;
   readonly customSourcePath: string;
   readonly customRecognizedFramework: string;
   readonly customEnabled: boolean;
@@ -61,6 +64,8 @@ export interface AgentFormValues {
   readonly envNames: readonly string[];
   readonly dataFields: readonly DataFieldDef[];
   readonly jsonSchema: Value | null;
+  /** The agent's asset settings, carried unchanged until the form edits them. */
+  readonly assetWorker?: AssetWorkerConfig | undefined;
 }
 
 export const INPUT_BASE_CLASS: string =
@@ -157,13 +162,15 @@ export function ScopeSection(props: ScopeSectionProps): ReactElement {
 export interface DrawerFooterActionsProps {
   readonly isEditing: boolean;
   readonly submitting: boolean;
+  /** True while a part of the form shows why it cannot be saved yet. */
+  readonly saveDisabled?: boolean | undefined;
   readonly onCancel: () => void;
 }
 
 export function DrawerFooterActions(
   props: DrawerFooterActionsProps,
 ): ReactElement {
-  const { isEditing, submitting, onCancel } = props;
+  const { isEditing, submitting, saveDisabled = false, onCancel } = props;
 
   return (
     <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
@@ -179,7 +186,7 @@ export function DrawerFooterActions(
       <Button
         type="submit"
         variant="primary"
-        disabled={submitting}
+        disabled={submitting || saveDisabled}
         testId="agent-form-submit"
       >
         {submitting

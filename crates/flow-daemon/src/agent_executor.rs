@@ -12,7 +12,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     num::NonZeroU32,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -26,6 +26,9 @@ use flow_contracts::{
 use flow_engine::{
     CardHolder, InvocationPromptInput,
     agent_binding::with_handed_text_slot,
+    asset_collection::assets_brief_part,
+    asset_paths::{OutputPathNames, expand_output_path, output_paths_of},
+    asset_worker::{asset_tool_grants, asset_worker_instructions, handed_in_part},
     compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     effective_question_policy,
@@ -47,6 +50,7 @@ use crate::{
     live_progress::telemetry_note,
     overrides_db::merge_agent_override,
     plugin_context::{PinnedContext, plugin_still_allowed},
+    tool_service::SERVED_TOOLS,
 };
 
 /// A plugin MCP server wired into a node's command line at run start: the plugin, the source the
@@ -63,12 +67,26 @@ pub struct WiredPluginServer {
 /// engine's one rendering pass, so text written by the user is never expanded again.
 const SESSION_CONTEXT_VAR: &str = "session.context";
 
+/// The template value where a session node fed by other agent nodes of its run is told the files
+/// they kept. It holds [`ASSETS_BEFORE_MARK`] when the command line is built; the bridge puts the
+/// list, or nothing, in its place when the node starts, after those nodes ran.
+const ASSETS_BEFORE_VAR: &str = "assets.before";
+
+/// Where the list of files made before goes, until the node starts.
+const ASSETS_BEFORE_MARK: &str = "\u{2063}files made before you\u{2063}";
+
 /// The template value that opens a session node's prompt with its pinned context files and its
 /// pinned plugin context.
 const PLUGIN_CONTEXT_VAR: &str = "plugin.context";
 
 /// The template value that lists a node's consultable peers in a run without a session.
 const TALK_ROSTER_VAR: &str = "talk.peers";
+
+/// The template value that tells an asset worker how it makes assets with its tools.
+const ASSET_TOOLS_VAR: &str = "asset.tools";
+
+/// The template value that carries a project's or session's art direction into an asset node.
+const ART_DIRECTION_VAR: &str = "art.direction";
 
 /// How long a flow node's CLI may run.
 // shortcut: flow nodes do not take the agent's session budgets (12 turns, 5 minutes would kill a
@@ -182,6 +200,45 @@ fn plan_one_node(
     })
 }
 
+/// Resolves each planned node's `supports_vision` from the optional user catalog merged over
+/// the harness descriptor.
+#[must_use]
+pub fn resolve_planned_vision(
+    planned: &BTreeMap<NodeId, PlannedNode>,
+    catalog: Option<&flow_contracts::catalog::ModelCatalogOverridesFile>,
+    registry: &dyn HarnessRegistry,
+) -> BTreeMap<NodeId, Option<bool>> {
+    planned
+        .iter()
+        .map(|(id, plan)| {
+            let vision = crate::run_media::resolve_model_supports_vision(
+                catalog,
+                registry,
+                &plan.snapshot.provider,
+                &plan.snapshot.model,
+            );
+            (id.clone(), vision)
+        })
+        .collect()
+}
+
+/// Resolves whether each planned node's CLI harness supports native picture generation.
+#[must_use]
+pub fn resolve_planned_asset_generation(
+    planned: &BTreeMap<NodeId, PlannedNode>,
+    registry: &dyn HarnessRegistry,
+) -> BTreeMap<NodeId, bool> {
+    planned
+        .iter()
+        .map(|(id, plan)| {
+            let can = registry
+                .get(&plan.snapshot.provider)
+                .is_some_and(|b| b.harness_capabilities().asset_generation);
+            (id.clone(), can)
+        })
+        .collect()
+}
+
 /// The planned agent of every bound agent node of `flow`, with its node overrides and the run's
 /// `changes` over them applied. Its system prompt parts are the agent's own until
 /// [`set_system_prompts`] puts in the ones composed for the run.
@@ -266,7 +323,9 @@ pub fn refresh_main_parts(flow: &FlowGraph, planned: &mut BTreeMap<NodeId, Plann
             Some(plan),
         ) = (&node.kind, planned.get_mut(&node.id))
         {
-            plan.prompt.main_parts = parts(PromptPartOrigin::MainTemplate, prompt_template);
+            let main = &mut plan.prompt.main_parts;
+            main.retain(|p| p.origin != PromptPartOrigin::MainTemplate);
+            main.splice(0..0, parts(PromptPartOrigin::MainTemplate, prompt_template));
         }
     }
 }
@@ -334,6 +393,60 @@ pub fn grant_talk_lines(
     });
 }
 
+/// Grants each asset worker's node the asset tools its settings and its step's `app_tools`
+/// allow (`asset_tool_grants`, the ones this daemon serves), beside what [`grant_talk_lines`]
+/// granted (call it after that, which replaces a node's grants). Its prompt is told about
+/// exactly those tools, from the same list, so the grant and the words never disagree.
+pub fn grant_asset_tools(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    in_session: bool,
+) {
+    let has_prompt_in = prompt_in_targets(flow);
+    let steps = flow
+        .ui_meta
+        .as_ref()
+        .map_or(&[][..], |m| m.turns.as_slice());
+    for node in &mut flow.nodes {
+        let (
+            NodeKind::Harness {
+                prompt_template,
+                static_vars,
+                ..
+            },
+            Some(plan),
+        ) = (&mut node.kind, planned.get_mut(&node.id))
+        else {
+            continue;
+        };
+        let Some(config) = &plan.snapshot.asset_worker else {
+            continue;
+        };
+        let step = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
+        let step = step.and_then(|id| steps.iter().find(|s| &s.id == id));
+        let app_tools = step.and_then(|s| s.app_tools.as_deref());
+        let granted: Vec<AgentToolName> =
+            asset_tool_grants(config, InvocationKind::Work, in_session, app_tools)
+                .into_iter()
+                .filter(|tool| SERVED_TOOLS.contains(tool))
+                .collect();
+        if granted.is_empty() {
+            continue;
+        }
+        for tool in &granted {
+            if !plan.grants.tools.contains(tool) {
+                plan.grants.tools.push(*tool);
+            }
+        }
+        let part = asset_worker_instructions(config, &granted);
+        let vars = static_vars.get_or_insert_with(BTreeMap::new);
+        vars.insert(ASSET_TOOLS_VAR.to_owned(), part.content.clone());
+        let prompt_in = has_prompt_in.contains(&node.id);
+        *prompt_template = with_slot(prompt_template, ASSET_TOOLS_VAR, prompt_in);
+        plan.prompt.main_parts.push(part);
+    }
+}
+
 /// Grants each planned node of `flow` the app tools its step lists in `app_tools` that the tool
 /// service answers, before its command line is built. `ask_agent` still comes only with talk
 /// lines ([`grant_talk_lines`]) and `ask_user` only where [`is_ask_user_enabled`] holds
@@ -354,7 +467,17 @@ pub fn grant_step_app_tools(flow: &FlowGraph, planned: &mut BTreeMap<NodeId, Pla
             .and_then(|s| s.app_tools.as_deref())
             .unwrap_or_default();
         for tool in listed {
-            let own_rule = matches!(tool, AgentToolName::AskAgent | AgentToolName::AskUser);
+            // `ask_agent`, `ask_user` and the asset tools each come only through their own rule.
+            let own_rule = matches!(
+                tool,
+                AgentToolName::AskAgent
+                    | AgentToolName::AskUser
+                    | AgentToolName::ListTemplates
+                    | AgentToolName::FillTemplate
+                    | AgentToolName::MakePicture
+                    | AgentToolName::AskForPicture
+                    | AgentToolName::SaveAsset
+            );
             let served = crate::tool_service::SERVED_TOOLS.contains(tool);
             if served && !own_rule && !plan.grants.tools.contains(tool) {
                 plan.grants.tools.push(*tool);
@@ -539,6 +662,9 @@ pub struct SessionRunContext {
     /// The work of the unit this run does: its agent and code nodes run under their run keys
     /// ([`crate::replay_db::RunKeying`]). `None` (a step's checker) runs unkeyed.
     pub key_scope: Option<RunKeyScope>,
+    /// The pictures the person handed in for this unit, by the node that asked: each is put in
+    /// place in its node's folder before the CLI starts, and named in its prompt.
+    pub handed_in: BTreeMap<NodeId, Vec<PictureRequest>>,
     /// The whole session flow this step's run is a slice of: what its flow steps hand their
     /// flows may name the nodes of its earlier steps. `None` checks the run as a flow of its own.
     pub session_flow: Option<Arc<FlowGraph>>,
@@ -548,6 +674,8 @@ pub struct SessionRunContext {
     /// The commit each other writable Git folder of the unit starts at (folder id → its card's
     /// or session's branch head there): the folders its run works on in run worktrees.
     pub folder_bases: BTreeMap<String, String>,
+    /// The session's snapshotted art direction (`None` when empty or for a step's verdict check).
+    pub art_direction: Option<ArtDirection>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for
@@ -557,13 +685,20 @@ pub fn node_kinds(flow: &FlowGraph) -> BTreeMap<NodeId, OutputKind> {
     (flow.nodes.iter())
         .filter_map(|n| {
             let NodeKind::Agent {
-                required_output: Some(kind),
-                ..
+                required_output, ..
             } = &n.kind
             else {
                 return None;
             };
-            Some((n.id.clone(), *kind))
+            let task_kind = n.ui_meta.as_ref().and_then(|m| {
+                let tid = m.turn_id.as_ref()?;
+                m.turn_tasks
+                    .as_deref()?
+                    .iter()
+                    .find(|t| &t.turn_id == tid)?
+                    .output_kind
+            });
+            Some((n.id.clone(), task_kind.or(*required_output)?))
         })
         .collect()
 }
@@ -609,12 +744,90 @@ pub fn given_values_part(
     })
 }
 
+/// Puts `art` into the main prompt of every planned work node of `flow` that
+/// [`flow_engine::art_direction::gets_art_direction`] selects (an asset worker, or a node whose
+/// output is [`OutputKind::Asset`]), carried through its own template value so user text in `art`
+/// is never expanded again, and recorded as [`PromptPartOrigin::ArtDirection`] on its bundle.
+pub fn apply_art_direction(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    node_kinds: &BTreeMap<NodeId, OutputKind>,
+    art: &ArtDirection,
+    art_dir: Option<&str>,
+    supports_vision: &BTreeMap<NodeId, Option<bool>>,
+) {
+    if art.is_empty() {
+        return;
+    }
+    let has_prompt_in = prompt_in_targets(flow);
+    for node in &mut flow.nodes {
+        let (
+            NodeKind::Harness {
+                prompt_template,
+                static_vars,
+                output_globs,
+                ..
+            },
+            Some(plan),
+        ) = (&mut node.kind, planned.get_mut(&node.id))
+        else {
+            continue;
+        };
+        let output = node_output_contract(
+            &plan.snapshot.output_contract,
+            node_kinds.get(&node.id).copied(),
+            output_globs,
+        )
+        .kind();
+        let is_worker = plan.snapshot.asset_worker.is_some();
+        if !flow_engine::art_direction::gets_art_direction(is_worker, output, InvocationKind::Work)
+        {
+            continue;
+        }
+        let vision = supports_vision.get(&node.id).copied().flatten();
+        let Some(part) = flow_engine::art_direction::art_direction_part(art, art_dir, vision)
+        else {
+            continue;
+        };
+        let vars = static_vars.get_or_insert_with(BTreeMap::new);
+        vars.insert(ART_DIRECTION_VAR.to_owned(), part.content.clone());
+        let prompt_in = has_prompt_in.contains(&node.id);
+        *prompt_template = with_slot(prompt_template, ART_DIRECTION_VAR, prompt_in);
+        plan.prompt.main_parts.push(part);
+    }
+}
+
 /// The session side of a step run's invocations: their ids.
 #[derive(Clone, Debug)]
 pub struct BridgeSession {
     pub session_id: SessionId,
     pub turn_id: TurnId,
     pub card_id: Option<CardId>,
+    /// The card's code and round, put into an asset worker's output path.
+    pub card_names: Option<(String, u32)>,
+    /// [`SessionRunContext::handed_in`].
+    pub handed_in: BTreeMap<NodeId, Vec<PictureRequest>>,
+    /// The agent nodes of the run that feed each node: the files they kept are listed in its
+    /// prompt when it starts.
+    pub fed_by: BTreeMap<NodeId, Vec<NodeId>>,
+}
+
+/// The other planned nodes each planned node of `flow` has an edge from.
+fn planned_feeders(
+    flow: &FlowGraph,
+    planned: &BTreeMap<NodeId, PlannedNode>,
+) -> BTreeMap<NodeId, Vec<NodeId>> {
+    let mut fed: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for edge in &flow.edges {
+        let (from, to) = (&edge.source_node, &edge.target_node);
+        if from != to && planned.contains_key(from) && planned.contains_key(to) {
+            let feeders = fed.entry(to.clone()).or_default();
+            if !feeders.contains(from) {
+                feeders.push(from.clone());
+            }
+        }
+    }
+    fed
 }
 
 /// Puts the session's brief, card, consultable peers, an after step's round report, send-back
@@ -656,6 +869,58 @@ pub fn apply_session_context_with_peers(
     )
 }
 
+/// Open review comments and kept session assets used to enrich rework briefs with
+/// media anchors, pixel dimensions, `source_path` reminders, and in-place edit hints.
+#[derive(Clone, Debug, Default)]
+pub struct ReworkMediaContext {
+    pub comments: Vec<ReviewComment>,
+    pub assets: Vec<AssetCatalogRecord>,
+    pub asset_generation: BTreeMap<NodeId, bool>,
+}
+
+/// Enriches a send-back `feedback` brief with media metadata from `rework`: upgrades any
+/// plain `open_comments_brief` block to `open_comments_brief_with_media` (pixel dimensions,
+/// `source_path`, and `asset_generation` edit hint) and appends `source_path` reminders for
+/// kept assets not already mentioned.
+#[must_use]
+pub fn enhance_feedback_with_media(
+    feedback: &str,
+    rework: &ReworkMediaContext,
+    asset_generation: bool,
+) -> String {
+    let plain = flow_engine::review_comments::open_comments_brief(&rework.comments);
+    let media_ctx = flow_engine::media_review::MediaBriefContext::from_records(
+        &rework.assets,
+        asset_generation,
+    );
+    let rich =
+        flow_engine::review_comments::open_comments_brief_with_media(&rework.comments, &media_ctx);
+    let mut out = if !plain.is_empty() && feedback.contains(&plain) && rich != plain {
+        feedback.replacen(&plain, &rich, 1)
+    } else {
+        feedback.to_owned()
+    };
+    let mut seen_paths = BTreeSet::new();
+    for record in &rework.assets {
+        if !seen_paths.insert(record.relative_path.as_str()) {
+            continue;
+        }
+        if let Some(src) = record
+            .source_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !out.contains(src)
+        {
+            out.push_str(&format!(
+                "\n\nSource file: {src} (edit the source file and re-export {}).",
+                record.relative_path
+            ));
+        }
+    }
+    out
+}
+
 /// [`apply_session_context_with_peers`] with each node's previously answered questions for this
 /// card or turn scope appended as a fenced untrusted `RuntimeFooter` part.
 #[allow(clippy::too_many_arguments)]
@@ -669,6 +934,35 @@ pub fn apply_session_context_with_answers(
     pinned: &BTreeMap<NodeId, PinnedContext>,
     answered_questions: &BTreeMap<NodeId, Vec<UserQuestion>>,
 ) -> BridgeSession {
+    apply_session_context_with_media(
+        flow,
+        planned,
+        answer_only_peers,
+        ctx,
+        project,
+        talk,
+        pinned,
+        answered_questions,
+        None,
+        false,
+    )
+}
+
+/// [`apply_session_context_with_answers`] plus media rework context (`source_path` /
+/// media-anchored comment enrichment) and session catalog asset brief slot wiring.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_session_context_with_media(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    answer_only_peers: &BTreeMap<NodeId, PlannedNode>,
+    ctx: &SessionRunContext,
+    project: &Project,
+    talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+    pinned: &BTreeMap<NodeId, PinnedContext>,
+    answered_questions: &BTreeMap<NodeId, Vec<UserQuestion>>,
+    rework_media: Option<&ReworkMediaContext>,
+    has_session_assets: bool,
+) -> BridgeSession {
     let has_prompt_in = prompt_in_targets(flow);
     let names = agent_names(planned, answer_only_peers);
     let repair = ctx.repair.as_deref().map(|message| ComposedPromptPart {
@@ -676,15 +970,14 @@ pub fn apply_session_context_with_answers(
         source: Some("repair".to_owned()),
         content: format!("## Fix your last output\n{}", message.trim()),
     });
-    let feedback = (ctx.feedback.as_deref())
-        .filter(|note| !note.trim().is_empty())
-        .map(|note| ComposedPromptPart {
-            origin: PromptPartOrigin::RuntimeFooter,
-            source: Some("feedback".to_owned()),
-            content: format!("## Feedback from the person\n{}", note.trim()),
-        });
+    let raw_feedback = ctx
+        .feedback
+        .as_deref()
+        .map(str::trim)
+        .filter(|note| !note.is_empty());
     // The graph as bound, for the binder's rule run again with the session's brief.
     let bound = flow.clone();
+    let fed_by = planned_feeders(flow, planned);
     for node in &mut flow.nodes {
         let (
             NodeKind::Harness {
@@ -762,13 +1055,32 @@ pub fn apply_session_context_with_answers(
         );
         extra.extend(ctx.given.clone());
         extra.extend(ctx.round_report.clone());
-        extra.extend(feedback.clone());
+        let node_feedback = raw_feedback.map(|note| {
+            let body = match rework_media {
+                Some(rework) => {
+                    let asset_gen = rework
+                        .asset_generation
+                        .get(&node.id)
+                        .copied()
+                        .unwrap_or(false);
+                    enhance_feedback_with_media(note, rework, asset_gen)
+                }
+                None => note.to_owned(),
+            };
+            ComposedPromptPart {
+                origin: PromptPartOrigin::RuntimeFooter,
+                source: Some("feedback".to_owned()),
+                content: format!("## Feedback from the person\n{body}"),
+            }
+        });
+        extra.extend(node_feedback);
         extra.extend(repair.clone());
         extra.extend(
             answered_questions
                 .get(&node.id)
                 .and_then(|rows| flow_engine::answers_part(rows)),
         );
+        extra.extend(ctx.handed_in.get(&node.id).and_then(|r| handed_in_part(r)));
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
         if let Some(card) = &ctx.card {
             let criteria = card.acceptance_criteria.clone().unwrap_or_default();
@@ -788,6 +1100,10 @@ pub fn apply_session_context_with_answers(
             *prompt_template = with_slot(prompt_template, "brief", prompt_in);
         }
         *prompt_template = with_slot(prompt_template, SESSION_CONTEXT_VAR, prompt_in);
+        if fed_by.contains_key(&node.id) || has_session_assets {
+            vars.insert(ASSETS_BEFORE_VAR.to_owned(), ASSETS_BEFORE_MARK.to_owned());
+            *prompt_template = with_slot(prompt_template, ASSETS_BEFORE_VAR, prompt_in);
+        }
         if !plugin_parts.is_empty() {
             let text: Vec<_> = plugin_parts.iter().map(|p| p.content.as_str()).collect();
             vars.insert(PLUGIN_CONTEXT_VAR.to_owned(), text.join("\n\n"));
@@ -801,6 +1117,9 @@ pub fn apply_session_context_with_answers(
         session_id: ctx.session_id.clone(),
         turn_id: ctx.turn_id.clone(),
         card_id: ctx.card.as_ref().map(|c| c.id.clone()),
+        card_names: (ctx.card.as_ref()).map(|c| (c.code.clone(), c.round)),
+        handed_in: ctx.handed_in.clone(),
+        fed_by,
     }
 }
 
@@ -827,6 +1146,8 @@ pub struct InvocationBridge {
     /// The run's other writable Git folders, committed with the node's own worktree when it asks
     /// and, for a code agent without a shell, when it hands its work in.
     folders: Vec<RunFolder>,
+    /// Per-node resolved `supports_vision` (`Some(false)` skips reviewer media materialization).
+    supports_vision: BTreeMap<NodeId, Option<bool>>,
 }
 
 impl InvocationBridge {
@@ -848,7 +1169,15 @@ impl InvocationBridge {
             plugin_servers: BTreeMap::new(),
             event_sink: None,
             folders: Vec::new(),
+            supports_vision: BTreeMap::new(),
         }
+    }
+
+    /// Sets per-node model vision capabilities for reviewer media materialization.
+    #[must_use]
+    pub fn with_supports_vision(mut self, map: BTreeMap<NodeId, Option<bool>>) -> Self {
+        self.supports_vision = map;
+        self
     }
 
     /// Attaches the run's event sink so cancelled asking invocations emit their token telemetry.
@@ -991,8 +1320,75 @@ impl HarnessAdapter for InvocationBridge {
             };
             let _ = log_tx.send(chunk).await;
         }
-        let snapshot = &node.snapshot;
-        let read_only_dirs = (!self.read_only.is_empty()).then(|| self.read_only.clone());
+        let (mut snapshot, mut prompt) = (node.snapshot.clone(), node.prompt.clone());
+        let card = (self.session.as_ref()).and_then(|s| s.card_names.as_ref());
+        let told = (&mut prompt, &mut req.command_line);
+        place_output_path(&mut snapshot, told, &req.workdir, card, req.iteration).await?;
+        let feeders = (self.session.as_ref()).and_then(|s| s.fed_by.get(&req.node_id));
+        let mut made_before = Vec::new();
+        for feeder in feeders.into_iter().flatten() {
+            let kept = self.store.db().list_run_assets(&req.run_id, feeder).await;
+            made_before.extend(kept.map_err(|e| {
+                ContractError::Other(format!("The files made before it could not be read: {e}"))
+            })?);
+        }
+        if made_before.is_empty()
+            && let Some(bridge) = self.session.as_ref()
+            && let Ok(page) = self
+                .store
+                .db()
+                .list_session_assets(&bridge.session_id, None, ASSETS_IN_BRIEF_MAX)
+                .await
+        {
+            let mut seen_paths = BTreeSet::new();
+            for rec in page.assets {
+                if rec.run_id == req.run_id {
+                    continue;
+                }
+                if let Some(cid) = &bridge.card_id
+                    && rec.card_id.as_ref().is_some_and(|rc| rc != cid)
+                {
+                    continue;
+                }
+                if seen_paths.insert(rec.relative_path.clone()) {
+                    made_before.push(rec);
+                }
+            }
+        }
+        let mut read_only_list = self.read_only.clone();
+        let mut brief_records = made_before.clone();
+        let node_vision = self.supports_vision.get(&req.node_id).copied().flatten();
+        if node_vision != Some(false) && !made_before.is_empty() {
+            let materialized = crate::run_media::materialize_run_media(
+                self.store.paths(),
+                self.store.asset_store().as_ref(),
+                &req.run_id,
+                &req.workdir,
+                &made_before,
+            )
+            .await
+            .map_err(ContractError::Other)?;
+            if let Some(media) = materialized {
+                for dir in media.read_only_dirs {
+                    if !read_only_list.contains(&dir) {
+                        read_only_list.push(dir);
+                    }
+                }
+                for rec in &mut brief_records {
+                    if let Some(media_path) = media.paths_by_asset.get(&rec.id) {
+                        rec.relative_path = format!(
+                            "{} (read-only copy: {})",
+                            rec.relative_path,
+                            media_path.display()
+                        );
+                    }
+                }
+            }
+        }
+        let told = (&mut prompt, &mut req.command_line);
+        put_assets_before(told, assets_brief_part(&brief_records));
+        let snapshot = &snapshot;
+        let read_only_dirs = (!read_only_list.is_empty()).then_some(read_only_list);
         let mut invocation = AgentInvocation {
             read_only_dirs: read_only_dirs.clone(),
             model: Some(snapshot.model.clone()).filter(|m| !m.is_empty()),
@@ -1044,6 +1440,12 @@ impl HarnessAdapter for InvocationBridge {
             .await
             .map_err(ContractError::Other)?;
         let session = self.session.as_ref();
+        // The pictures the person handed in for this node are in its folder before its CLI starts.
+        if let Some(pictures) = session.and_then(|s| s.handed_in.get(&req.node_id)) {
+            let put =
+                crate::asset_tools::put_handed_in_pictures(&self.store, &req.workdir, pictures);
+            put.await.map_err(ContractError::Other)?;
+        }
         let lines = self.talk.get(&req.node_id).cloned().unwrap_or_default();
         let peers: BTreeMap<NodeId, PlannedNode> = (lines.iter())
             .filter_map(|l| {
@@ -1084,7 +1486,7 @@ impl HarnessAdapter for InvocationBridge {
             parent_invocation_id: None,
             conversation_id: None,
             agent_snapshot: snapshot.clone(),
-            prompt: node.prompt.clone(),
+            prompt,
             invocation,
             budgets: InvocationBudgets {
                 max_turns: None,
@@ -1198,11 +1600,14 @@ impl HarnessAdapter for InvocationBridge {
                 stdout_text: result.error_message.unwrap_or_default(),
                 captured_files: Vec::new(),
             }),
-            (Some(Class::Timeout), _) | (_, None) => Err(ContractError::Harness(
-                result
-                    .error_message
-                    .unwrap_or_else(|| "The CLI did not run.".to_owned()),
-            )),
+            // An asset worker whose files failed their check twice fails the node.
+            (Some(Class::Timeout | Class::InvalidOutput), _) | (_, None) => {
+                Err(ContractError::Harness(
+                    result
+                        .error_message
+                        .unwrap_or_else(|| "The CLI did not run.".to_owned()),
+                ))
+            }
             // A code agent that cannot run a shell has its work committed on submit, through the
             // worktree driver's checkpoint, in its run worktree and in each other folder's.
             (None, Some(outcome))
@@ -1234,6 +1639,85 @@ impl HarnessAdapter for InvocationBridge {
             (_, Some(outcome)) => Ok(outcome),
         }
     }
+}
+
+/// Puts the card's code and round (without a card, the node's iteration) and the agent's id
+/// into an asset worker's output path and makes each of its folders, never through a link. The
+/// snapshot (so its tools), its instructions and its command line then name that folder.
+///
+/// # Errors
+/// The sentence when the path cannot be used for this run or a link is on its way: the CLI
+/// does not start.
+async fn place_output_path(
+    snapshot: &mut AgentConfigFile,
+    (prompt, command_line): (&mut ComposedPromptBundle, &mut HarnessCommandLine),
+    workdir: &Path,
+    card: Option<&(String, u32)>,
+    iteration: u32,
+) -> ContractResult<()> {
+    let agent = snapshot.agent_id.as_str();
+    let Some(worker) = snapshot.asset_worker.as_mut() else {
+        return Ok(());
+    };
+    let names = OutputPathNames {
+        card: card.map(|(code, _)| code.as_str()),
+        round: Some(card.map_or(iteration, |(_, round)| *round)),
+        agent: Some(agent),
+    };
+    let expanded = expand_output_path(&worker.output_path, &names)
+        .map_err(|refusal| ContractError::Other(refusal.to_string()))?;
+    for folder in output_paths_of(&expanded, &worker.ways) {
+        let Ok(at) = crate::session_storage::checked(workdir, &folder).await else {
+            return Err(ContractError::Other(format!(
+                "The output path '{folder}' goes through a link. Choose a folder inside the project."
+            )));
+        };
+        tokio::fs::create_dir_all(&at).await?;
+    }
+    let (from, to) = (worker.output_path.as_str(), expanded.as_str());
+    let (from, to) = (format!("`{from}`"), format!("`{to}`"));
+    // The words of `asset_worker_instructions`, already in the command line, name the folder.
+    let parts = prompt.main_parts.iter_mut();
+    for part in parts.filter(|p| from != to && p.source.as_deref() == Some("asset worker")) {
+        let said = part.content.replacen(&from, &to, 1);
+        let texts = (command_line.stdin.iter_mut()).chain(command_line.args.iter_mut());
+        let files = command_line
+            .scratch_files
+            .iter_mut()
+            .map(|f| &mut f.contents);
+        for text in texts.chain(files) {
+            *text = text.replace(&part.content, &said);
+        }
+        part.content = said;
+    }
+    worker.output_path = expanded;
+    Ok(())
+}
+
+/// Puts the files the nodes feeding this one kept (`part`, or nothing) where its command line
+/// holds [`ASSETS_BEFORE_MARK`], and the part beside the other handed parts of its prompt. The
+/// list goes in after the one rendering pass, so its agents' lines are never expanded.
+fn put_assets_before(
+    (prompt, command_line): (&mut ComposedPromptBundle, &mut HarnessCommandLine),
+    part: Option<ComposedPromptPart>,
+) {
+    let content = part.as_ref().map_or("", |p| p.content.as_str());
+    let gap = if content.is_empty() { "" } else { "\n\n" };
+    let (spaced, said) = (
+        format!("\n\n{ASSETS_BEFORE_MARK}"),
+        format!("{gap}{content}"),
+    );
+    let texts = (command_line.stdin.iter_mut()).chain(command_line.args.iter_mut());
+    let files = (command_line.scratch_files.iter_mut()).map(|f| &mut f.contents);
+    for text in texts
+        .chain(files)
+        .filter(|t| t.contains(ASSETS_BEFORE_MARK))
+    {
+        *text = text
+            .replace(&spaced, &said)
+            .replace(ASSETS_BEFORE_MARK, content);
+    }
+    prompt.main_parts.extend(part);
 }
 
 /// Runs the node's own prepared command line (bound agent, library injection, local model

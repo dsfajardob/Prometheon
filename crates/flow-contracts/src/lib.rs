@@ -6,6 +6,9 @@
 )]
 
 pub mod agent_cards;
+pub mod art_direction;
+pub mod asset_catalog;
+pub mod assets;
 pub mod attention;
 pub mod builder;
 pub mod catalog;
@@ -27,8 +30,10 @@ pub mod invocations;
 pub mod lab_proposals;
 pub mod library;
 pub mod live;
+pub mod media_review;
 pub mod mixed;
 pub mod overrides;
+pub mod plans;
 pub mod plugins;
 pub mod preferences;
 pub mod pricing;
@@ -43,10 +48,15 @@ pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
 pub mod storage;
+pub mod studio;
 pub mod tools;
 pub mod traits;
 pub mod trials;
 pub mod triggers;
+pub use plans::{
+    PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
+    PlanWindowSample, PlanWindowState, PlansOverviewResponse, ProviderLimitEvent,
+};
 pub use pricing::{
     BillingClass, BillingMode, CostCeilingSettings, CostSource, DEFAULT_ARTIFACT_LIMIT_BYTES,
     MoneyBreakdown, PlanPriceEntry, PlanWorthOmitted, PlanWorthResponse, PlanWorthRow,
@@ -62,6 +72,9 @@ use specta::Type;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
 pub use agent_cards::*;
+pub use art_direction::*;
+pub use asset_catalog::*;
+pub use assets::*;
 pub use attention::{
     ACTIVITY_FEED_MAX_ITEMS, ACTIVITY_FEED_WINDOW_MS, ActivityFeedItem, ActivityKind,
     AttentionChangedFrame, AttentionSnapshot,
@@ -125,6 +138,7 @@ pub use invocations::*;
 pub use lab_proposals::*;
 pub use library::*;
 pub use live::*;
+pub use media_review::*;
 pub use mixed::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
@@ -253,10 +267,12 @@ pub use storage::{
     StorageUsageCategoryEntry, StorageUsageResponse, StorageVersionHeader, UnknownKeys,
     UpdateStorageSettingsRequest,
 };
+pub use studio::*;
 pub use tools::{
-    AgentToolCall, AgentToolName, AgentToolResult, AskAgentToolArgs, GetArtifactToolArgs,
-    ReportKpiToolArgs, RunTicket, SaveArtifactToolArgs, SubmitOutputToolArgs, ToolCallRecord,
-    ToolCaller, ToolEndpoint, ToolGrantSet, ToolWiring,
+    AgentToolCall, AgentToolName, AgentToolResult, AskAgentToolArgs, AskForPictureToolArgs,
+    FillTemplateToolArgs, GetArtifactToolArgs, MakePictureToolArgs, ReportKpiToolArgs, RunTicket,
+    SaveArtifactToolArgs, SaveAssetToolArgs, SubmitOutputToolArgs, ToolCallRecord, ToolCaller,
+    ToolEndpoint, ToolGrantSet, ToolWiring,
 };
 pub use traits::{
     AgentToolService, AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector,
@@ -387,7 +403,9 @@ pub enum EdgeKind {
     LoopBack,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+/// What a kept file is. New names are added at the end. A name this build does not know is read
+/// as `Binary`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
 pub enum AssetKind {
     Text,
     Code,
@@ -396,6 +414,60 @@ pub enum AssetKind {
     Model3d,
     Log,
     Binary,
+    Audio,
+    Font,
+    Scene,
+    Data,
+}
+
+impl AssetKind {
+    pub const ALL: [AssetKind; 11] = [
+        Self::Text,
+        Self::Code,
+        Self::Image,
+        Self::Video,
+        Self::Model3d,
+        Self::Log,
+        Self::Binary,
+        Self::Audio,
+        Self::Font,
+        Self::Scene,
+        Self::Data,
+    ];
+
+    /// The wire name, which is also the text the store keeps.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "Text",
+            Self::Code => "Code",
+            Self::Image => "Image",
+            Self::Video => "Video",
+            Self::Model3d => "Model3d",
+            Self::Log => "Log",
+            Self::Binary => "Binary",
+            Self::Audio => "Audio",
+            Self::Font => "Font",
+            Self::Scene => "Scene",
+            Self::Data => "Data",
+        }
+    }
+
+    /// The kind with this wire name; any other text is `Binary`.
+    #[must_use]
+    pub fn from_name(raw: &str) -> AssetKind {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == raw)
+            .unwrap_or(Self::Binary)
+    }
+}
+
+impl<'de> Deserialize<'de> for AssetKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_name(&raw))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1096,6 +1168,10 @@ pub struct FlowGraphUiMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub archived_at_utc_ms: Option<i64>,
+    /// The values the session running this graph was given (`given.<name>`); never saved with
+    /// a flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<BTreeMap<String, String>>,
 }
 
 /// Where a declarative flow pin reads its value each round.

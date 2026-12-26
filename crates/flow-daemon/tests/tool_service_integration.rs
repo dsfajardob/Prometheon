@@ -67,6 +67,8 @@ fn context(
         turn_id: Some(TurnId("turn_1".into())),
         card_id: None,
         workspace_root: f.ws.path().to_path_buf(),
+        working_dir: f.ws.path().to_path_buf(),
+        asset_worker: None,
         grants: ToolGrantSet {
             tools,
             ask_agents: Vec::new(),
@@ -450,6 +452,56 @@ async fn tools_list_gives_every_served_tool_a_description_and_schema() -> TestRe
         assert!(
             optional || schema["required"].as_array().is_some_and(|r| !r.is_empty()),
             "{tool}"
+        );
+    }
+    f.daemon.shutdown().await;
+    Ok(())
+}
+
+/// The five asset tools are offered to a run granted them (beside the live activity tools every
+/// ticket is offered); `ask_for_picture` called for an agent that is no asset worker is refused.
+#[tokio::test]
+async fn asset_tools_are_offered_when_granted_and_a_call_of_no_asset_worker_is_refused()
+-> TestResult {
+    let f = fixture().await?;
+    let asset_tools = [(AgentToolName::AskForPicture, "ask_for_picture")];
+    let mut granted = vec![
+        AgentToolName::GetArtifact,
+        AgentToolName::ListTemplates,
+        AgentToolName::FillTemplate,
+        AgentToolName::MakePicture,
+        AgentToolName::SaveAsset,
+    ];
+    granted.extend(asset_tools.iter().map(|(tool, _)| *tool));
+    let t = issue(&f, granted, &[], Duration::from_secs(60));
+    let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+    let (status, body) = send(&f, Method::POST, "/mcp", Some(t.expose()), Some(rpc)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listed = body["result"]["tools"].as_array().ok_or("tools")?;
+    let listed: Vec<&str> = listed.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(
+        listed,
+        [
+            "get_artifact",
+            "list_templates",
+            "fill_template",
+            "make_picture",
+            "ask_for_picture",
+            "save_asset",
+            "task_progress",
+            "task_sub_started",
+            "task_sub_ended"
+        ],
+        "{body}"
+    );
+    for (_, name) in asset_tools {
+        let (status, body) = call(&f, Some(&t), name, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{name}: {body}");
+        assert!(is_error(&body), "{name}: {body}");
+        assert_eq!(
+            body["result"]["structuredContent"]["reason"],
+            json!("This agent may not use the by_hand way."),
+            "{name}"
         );
     }
     f.daemon.shutdown().await;

@@ -109,6 +109,7 @@ async fn agent(
             system_prompt: String::new(),
             main_prompt: "Do the task.".to_owned(),
             tools,
+            asset_worker: None,
         },
         output_contract: OutputContract::Any,
         budgets: InvocationBudgets {

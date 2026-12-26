@@ -45,12 +45,16 @@ export type ParsedEventStreamFrame =
   | { readonly kind: 'durable'; readonly frame: DurableEventFrame }
   | { readonly kind: 'ephemeral'; readonly event: EphemeralEvent }
   /** The whole new "what waits for you", sent only to `/ws/global?attention=1`; it is no stored event. */
-  | { readonly kind: 'attention'; readonly frame: AttentionFrame };
+  | { readonly kind: 'attention'; readonly frame: AttentionFrame }
+  /** Plan readings or a limit hit were saved; the frame carries nothing else. */
+  | { readonly kind: 'plans' };
 
 export interface EventStreamListener {
   readonly onEvent?: ((frame: DurableEventFrame) => void) | undefined;
   readonly onEphemeral?: ((event: EphemeralEvent) => void) | undefined;
   readonly onAttention?: ((frame: AttentionFrame) => void) | undefined;
+  /** Plan readings or a limit hit were saved (`/ws/global` only): read `GET /api/plans` again. */
+  readonly onPlansChanged?: (() => void) | undefined;
   readonly onLagged?: ((lastSeq: number) => void) | undefined;
   readonly onStateChange?: ((state: WebSocketConnectionState) => void) | undefined;
   readonly onError?: ((error: Error) => void) | undefined;
@@ -248,6 +252,7 @@ export function parseEventStreamFrame(value: unknown): ParsedEventStreamFrame | 
   const rec = expectRecord(value, 'EventStreamFrame');
   // Told by its field before the `seq` test: its `seq` is 0 as on a live delta's.
   if ('attention' in rec) return { kind: 'attention', frame: parseAttentionChangedFrame(rec) };
+  if (rec['plans_changed'] === true) return { kind: 'plans' };
   if (expectNumber(rec['seq'], 'EventStreamFrame.seq') !== 0) return { kind: 'durable', frame: parseDurableEventFrame(rec) };
   const event = parseEphemeralEvent(rec);
   return event === null ? null : { kind: 'ephemeral', event };
@@ -334,6 +339,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
             return;
           }
           if (frame.kind === 'attention') { for (const l of [...listeners]) l.onAttention?.(frame.frame); return; }
+          if (frame.kind === 'plans') { for (const l of [...listeners]) l.onPlansChanged?.(); return; }
           if (isGlobal) {
             const scopeKey = frame.frame.session_id ?? '';
             const prev = lastSeqBySession.get(scopeKey) ?? 0;
