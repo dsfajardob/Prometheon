@@ -3,6 +3,7 @@ import type {
   AssetSource, AssetTaken, AssetTry, SceneFile, SceneManifest, SessionAssetsResponse, SessionId,
 } from '@prometheon/contracts';
 import { parseAssetHandle } from './apiClient';
+import { parseAssetUsedBy } from './mediaReviewApiClient';
 import {
   expectArray, expectBoolean, expectNumber, expectRecord, expectString, fetchJson, normalizeBaseUrl,
 } from './wireHelpers';
@@ -19,6 +20,8 @@ export interface AssetsPage {
   /** The `next_before` of the page before. */
   readonly before?: AssetCatalogId | undefined;
   readonly limit?: number | undefined;
+  /** When true, includes assets collected by child sessions in this session's tree (`?tree=true`). */
+  readonly tree?: boolean | undefined;
 }
 
 type Parse<T> = (value: unknown, field: string) => T;
@@ -85,6 +88,8 @@ export function parseAssetCatalogRecord(value: unknown, field: string): AssetCat
     version: num('version'),
     ...optionalNullable(rec, 'in_lfs', field, expectBoolean),
     collected_at_utc_ms: num('collected_at_utc_ms'),
+    ...optionalNullable(rec, 'source_path', field, expectString),
+    ...optionalNullable(rec, 'preview_file', field, parseAssetHandle),
   };
 }
 
@@ -177,6 +182,7 @@ export function parseAssetDetailResponse(value: unknown, field = 'AssetDetailRes
     ...optionalNullable(rec, 'made', field, parseTry),
     ...optionalNullable(rec, 'scene', field, parseScene),
     in_project: parseInProject(rec['in_project'], `${field}.in_project`),
+    ...optionalNullable(rec, 'used_by', field, list(parseAssetUsedBy)),
   };
 }
 
@@ -188,6 +194,7 @@ export function createAssetCatalogApiClient(baseUrl: string): AssetCatalogApiCli
       const query = new URLSearchParams();
       if (page?.before !== undefined) query.set('before', page.before);
       if (page?.limit !== undefined) query.set('limit', String(page.limit));
+      if (page?.tree === true) query.set('tree', 'true');
       const qs = query.toString();
       return fetchJson(`${assetsOf(sessionId)}${qs.length > 0 ? `?${qs}` : ''}`, { method: 'GET' }, parseSessionAssetsResponse);
     },
