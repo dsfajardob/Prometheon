@@ -1312,6 +1312,8 @@ function parseSessionTurn(value: unknown, field: string): SessionTurn {
     ...(Array.isArray(rec['spec_checks']) ? { spec_checks: rec['spec_checks'].map((c, i) => parseSpecCheckAttempt(c, `${field}.spec_checks[${String(i)}]`)) } : {}),
     ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
     ...(rec['card_progress'] != null ? { card_progress: parseTurnCardProgress(rec['card_progress'], `${field}.card_progress`) } : {}),
+    // The flow step this turn runs: the Graph's handover chips find their step by it.
+    ...(typeof rec['step_id'] === 'string' ? { step_id: rec['step_id'] } : {}),
   };
 }
 
@@ -1803,7 +1805,7 @@ export function parseSessionPreflightResponse(value: unknown, field: string = 'S
   };
 }
 
-const LIMIT_KINDS: readonly LimitKind[] = ['rounds', 'wall_clock', 'token_budget', 'quota', 'conversation'];
+const LIMIT_KINDS: readonly LimitKind[] = ['rounds', 'wall_clock', 'token_budget', 'quota', 'conversation', 'billed_cost'];
 
 function parsePauseReason(value: unknown, field: string): PauseReason {
   const rec = expectRecord(value, field);

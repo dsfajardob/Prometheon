@@ -1295,6 +1295,7 @@ mod tests {
                 default_effort: efforts.first().map(|e| EffortId::from(*e)),
                 price_per_mtok: None,
                 supports_vision: None,
+                local: None,
             }],
             default_model: Some(model.to_owned()),
             install_hint: None,
@@ -2291,6 +2292,7 @@ mod tests {
             default_effort: None,
             price_per_mtok: None,
             supports_vision: v,
+            local: None,
         };
         env.harnesses.insert(
             HarnessId::from("LocalCli"),

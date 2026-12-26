@@ -20,14 +20,14 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use axum::{
     body::{Body, to_bytes},
-    http::{Method, Request, header},
+    http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
     ART_REFERENCE_PRODUCER, AgentId, ArtDirection, ArtReference, ArtReferenceId, ArtifactFilter,
-    AssetHandle, AssetKind, AssetMadeBy, AssetSource, AssetStore as _, EdgeKind, FlowEdge,
-    FlowGraph, FlowId, FlowNode, GateDecision, GateDecisionRequest, NodeId, NodeKind, NodePosition,
-    OutputKind, PortId, RunDetailsResponse, RunId, RunStatus, Session, SessionId, SessionStatus,
-    ToolGrantSet, TurnId, WorkspacePaths, default_ports_for_kind, ports,
+    ArtifactRecord, AssetHandle, AssetKind, AssetMadeBy, AssetSource, AssetStore as _, Blake3Hash,
+    EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, GateDecision, GateDecisionRequest, NodeId,
+    NodeKind, NodePosition, OutputKind, PortId, RunDetailsResponse, RunId, RunStatus, Session,
+    SessionId, SessionStatus, ToolGrantSet, TurnId, WorkspacePaths, default_ports_for_kind, ports,
     session_runtime::InvocationKind,
 };
 use flow_daemon::{
@@ -337,6 +337,37 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     assert_eq!(details.summary.status, RunStatus::Succeeded, "{details:?}");
+    // The taken files' artifacts serve their bytes: they are in the CAS, not in the row.
+    let listed = send(
+        &d,
+        Method::GET,
+        "/api/artifacts?session_id=ses_assets",
+        Value::Null,
+    )
+    .await?;
+    let records: Vec<ArtifactRecord> = serde_json::from_value(listed)?;
+    let pictures: Vec<_> = (records.iter())
+        .filter(|a| a.mime.starts_with("image/"))
+        .collect();
+    assert!(pictures.len() >= 2, "{records:?}");
+    for a in pictures {
+        let req = Request::builder()
+            .uri(format!("/api/artifacts/{}/content", a.id))
+            .header(header::HOST, d.addr().to_string())
+            .header(header::ORIGIN, d.origin())
+            .body(Body::empty())?;
+        let resp = d.router().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK, "{}", a.relative_path);
+        let body = to_bytes(resp.into_body(), 16 << 20).await?;
+        assert_eq!(
+            u64::try_from(body.len())?,
+            a.size_bytes,
+            "{}",
+            a.relative_path
+        );
+        let hash = blake3::hash(&body).to_hex();
+        assert_eq!(hash.as_str(), a.blake3_hash.as_str(), "{}", a.relative_path);
+    }
     d.shutdown().await;
 
     // What each invocation's helper calls answered, by node: one list per invocation.
@@ -760,6 +791,21 @@ async fn handed_in_files_are_checked_kept_and_counted() -> TestResult {
         none_left
     );
 
+    // (9) A handed-in SVG that holds a key: refused as the collector refuses it, nothing kept.
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><desc>ghp_123456789012345678901234567890123456</desc></svg>";
+    write("art/badge.svg", svg.as_bytes(), "")?;
+    let out = s(json!({ "name": "badge", "files": ["art/badge.svg"], "way": "code" })).await;
+    assert_eq!(
+        said(&out),
+        "'art/badge.svg' holds what looks like a key. Remove it."
+    );
+    let tries = db.list_session_asset_tries(&sid).await?;
+    assert!(tries.iter().all(|t| t.name != "badge"), "{tries:?}");
+    let svg_hash = blake3::hash(svg.as_bytes()).to_hex().to_string();
+    let blob = store.asset_store().blob_path(&Blake3Hash::new(svg_hash));
+    assert!(blob.is_err(), "the key's file was kept");
+    std::fs::remove_file(ws.join("art/badge.svg"))?;
+
     // (2) Four candidates, the third taken: at its place, the four gone, four blobs, one try.
     let four: Vec<String> = (1..=4).map(|n| format!("art/c{n}.png")).collect();
     for (n, rel) in four.iter().enumerate() {
@@ -833,6 +879,12 @@ async fn handed_in_files_are_checked_kept_and_counted() -> TestResult {
         let out = s(json!({ "name": name, "files": [rel], "way": "code" })).await;
         assert_eq!(said(&out), sentence, "{rel}");
     }
+    // Candidates of two types in one try: any may be taken later, under the one name.
+    let mixed = json!({ "name": "duo", "files": ["art/new.png", "art/photo.jpg"], "way": "code" });
+    assert_eq!(
+        said(&s(mixed).await),
+        "The candidates of one try are all image/png; this one is image/jpeg."
+    );
     assert_eq!(files_in(&store.paths().assets), stored);
     assert_eq!(db.list_session_asset_tries(&sid).await?.len(), tries.len());
     assert!(!ws.join("art/bad.png").exists() && ws.join("art/new.png").exists());

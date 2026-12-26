@@ -87,7 +87,8 @@ export function MediaCompareSlider(props: MediaCompareSliderProps): ReactElement
     if (!isPassiveRasterImageMime(side.mime)) {
       return <p className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">{isSvgSide(side) ? 'SVG is shown only as plain text for safety.' : `${side.relative_path} (${side.mime})`}</p>;
     }
-    const img = <img src={resolveSideUrl(side, which)} alt={`${label}: ${side.relative_path}`} loading="lazy" className="block max-h-96 max-w-full rounded-md bg-muted object-contain" />;
+    // Not draggable: a drag of the picture would cancel the pointer that draws a box comment.
+    const img = <img src={resolveSideUrl(side, which)} alt={`${label}: ${side.relative_path}`} loading="lazy" draggable={false} className="block max-h-96 max-w-full rounded-md bg-muted object-contain" />;
     return (
       <figure className="space-y-1">
         <figcaption className="text-[11px] tabular-nums text-muted-foreground">{sideCaption(label, side)}</figcaption>

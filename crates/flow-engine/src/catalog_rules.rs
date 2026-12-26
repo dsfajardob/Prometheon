@@ -234,6 +234,7 @@ fn bare_model(id: &str) -> HarnessModelDef {
         default_effort: None,
         price_per_mtok: None,
         supports_vision: None,
+        local: None,
     }
 }
 
@@ -483,6 +484,7 @@ mod tests {
             default_effort: efforts.first().map(|e| EffortId::new(*e)),
             price_per_mtok: None,
             supports_vision: None,
+            local: None,
         }
     }
 

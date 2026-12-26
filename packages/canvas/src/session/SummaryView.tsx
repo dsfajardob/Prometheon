@@ -262,7 +262,8 @@ export function appendReportManifestText(text: string, manifest: SessionReportAs
   const lines: string[] = [text, '', 'Assets:'];
   for (const e of manifest.entries) {
     const desc = e.description?.trim() ?? '';
-    lines.push(`* ${e.relative_path} (${formatManifestFacts(e)}; ${canInlineReportImage(e) ? 'inlined <=200 KB' : 'omitted'})${desc ? ` — ${desc}` : ''}`);
+    // Plain text holds no pictures, so whether the Markdown inlines one is no fact of the file.
+    lines.push(`* ${e.relative_path} (${formatManifestFacts(e)})${desc ? ` — ${desc}` : ''}`);
   }
   if (manifest.truncated) lines.push('* Additional session assets were omitted beyond the report limit.');
   return lines.join('\n');
@@ -345,9 +346,15 @@ function insideLines(runs: readonly SummaryRunInside[]): { readonly key: string;
   ]);
 }
 
-/** The facts the daemon computed from the stored records, in its fixed order. */
-function ServerFacts(props: { readonly report: SessionSummaryReport; readonly contentUrl: ((id: string) => string) | null }): ReactElement {
-  const { report, contentUrl } = props;
+const NO_PATHS: ReadonlySet<string> = new Set();
+
+/**
+ * The facts the daemon computed from the stored records, in its fixed order. A picture the
+ * Media assets list shows (`shownAsAssets`, by path) is not shown again under What it looks like.
+ */
+function ServerFacts(props: { readonly report: SessionSummaryReport; readonly contentUrl: ((id: string) => string) | null; readonly shownAsAssets?: ReadonlySet<string> | undefined }): ReactElement {
+  const { report, contentUrl, shownAsAssets = NO_PATHS } = props;
+  const images = report.images.filter((image) => image.relative_path == null || !shownAsAssets.has(image.relative_path));
   return (
     <>
       <FactList title="What each turn returned" testId="summary-outputs" lines={report.outputs.filter((o) => o.summary.length > 0).map((o, i) => ({ key: String(i), text: `${o.turn_title} · ${o.label}: ${o.summary}` }))} />
@@ -359,10 +366,10 @@ function ServerFacts(props: { readonly report: SessionSummaryReport; readonly co
       <FactList title="Moved to another model" testId="summary-fallbacks" lines={report.fallbacks.map((f, i) => ({ key: String(i), text: formatSummaryFallback(f) }))} />
       <FactList title="Who did what" testId="summary-agents" lines={report.agents.map((a) => ({ key: a.agent_name, text: formatSummaryAgentUsage(a) }))} />
       <FactList title="Where it was delivered" testId="summary-deliveries" lines={report.deliveries.map((d, i) => ({ key: String(i), text: `${d.target_branch} at ${d.delivered_head}${d.taken_back ? ' (taken back)' : ''} · ${formatDateTimeStamp(d.delivered_at_utc_ms)}` }))} />
-      {report.images.length > 0 && contentUrl !== null ? (
+      {images.length > 0 && contentUrl !== null ? (
         <section data-testid="summary-gallery" className="space-y-2">
-          <SectionHeading title="What it looks like" count={report.images.length} />
-          <ScreenshotGallery images={report.images} contentUrl={contentUrl} testIdPrefix="summary-shot" />
+          <SectionHeading title="What it looks like" count={images.length} />
+          <ScreenshotGallery images={images} contentUrl={contentUrl} testIdPrefix="summary-shot" />
         </section>
       ) : null}
     </>
@@ -537,6 +544,11 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
         caption: a.preview_url_or_path?.trim() || null,
       }));
   }, [reportManifest, promptMap, session.assets, session.id, catalogClient, baseUrl]);
+  // The paths Media assets shows; only the manifest's are paths (the old list holds file names).
+  const mediaPaths = useMemo<ReadonlySet<string>>(
+    () => (reportManifest !== null ? new Set(mediaThumbs.map((item) => item.path)) : NO_PATHS),
+    [reportManifest, mediaThumbs],
+  );
 
   const buildExportText = (): string =>
     appendReportManifestText(buildSessionSummaryText(session, summaryExtra), reportManifest);
@@ -825,7 +837,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
       </section>
 
       <ChildFlowsPanel session={session} />
-      {server !== null ? <ServerFacts report={server.report} contentUrl={contentUrl} /> : null}
+      {server !== null ? <ServerFacts report={server.report} contentUrl={contentUrl} shownAsAssets={mediaPaths} /> : null}
       <FactList title="Sub-agents and processes" testId="summary-inside" lines={insideLines(server?.inside ?? [])} />
       {mediaThumbs.length > 0 ? (
         <section data-testid="summary-media-thumbnails" className="space-y-2">

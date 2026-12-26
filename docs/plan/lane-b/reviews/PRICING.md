@@ -87,3 +87,32 @@ Compatible, and the bindings are in sync (Specta check passes). `MoneyBreakdown`
 - Also before the merge: the 56-to-57 test drops `cost_partial`; `DROP TRIGGER IF EXISTS` before the create; the "not in the sum" wording for floors.
 - One record per attempt is a follow-up, to go with METER.
 - Only this commit gets checked again.
+
+### Fix check 2 (Fable, 2026-12-26) — BLOCK (A, B and C are right; one contained fix: an earlier attempt's billing variable)
+
+Checked `88e5bd5a..2196b53b` (one commit, 10 files) by reading the whole diff. Run in a scratch worktree at `2196b53b`: the engine's pricing tests (4), `fallback_cut_run_integration` (6), `usage_records_integration` (4), `pricing_integration` (3), `disclaimer_integration` (4), `get_readonly_integration` (3), `inside_store_integration` (6), the daemon's `invocation_runner`, `usage_db`, `pricing`, `db` and `settings` unit tests (66) and the Specta check: all pass. "Probe" marks a reviewer's probe test (not kept). Not run: clippy, the TypeScript build and the UI tests (the gate does those).
+
+### A, B and C
+- **A: fixed.** Each attempt is classed from its own harness file and is local only when its own model is (`pricing_db.rs:65-74`); one billed attempt makes the run billed and only billed attempts are summed (`pricing.rs:167-168`, `:188-189`). Probe, and `fallback_cut_run_integration.rs:582-586`: Claude billed $4, then the local OpenCode model: `billed, 4.0, cli_reported`, no `partial`.
+- **B: fixed.** An attempt without usage is passed on with no figure (`pricing_db.rs:75-78`), and a run where none has usage is `not_reported` with no cost (`pricing.rs:176-184`). Probe, and `fallback_cut_run_integration.rs:587-593`: no `cost_usd`, `not_reported`, class unknown.
+- **C: fixed.** The word is kept per attempt (`invocation_runner.rs:159`, `:560-562`; each attempt starts with none, `:1474-1480`) and read at `pricing_db.rs:70`; an unknown attempt with no figure marks the floor (`pricing.rs:190-194`). Probe, and `fallback_cut_run_integration.rs:565-581`: Claude billed $4, then Codex `gpt-5.4`: `billed, 4.0, partial, cli_reported`, which the limit reads (`pricing_db.rs:127-129`).
+
+### The other checks
+- **No API-equivalent in a billed cost: holds.** `pricing.rs:188-189` sums billed attempts only; a run with no billed attempt returns at `:185-187` and is never billed. Probe (pure): billed $4 with plan $9, and with unknown $2, are both `billed 4.0`; `fallback_cut_run_integration.rs:594-608` gives $5, not $6.75.
+- **Frozen: yes.** The upsert is untouched (`usage_db.rs:48-56`); the trigger text is the same, now dropped and created on every write open (`db.rs:1525-1527`). Probe: a store at 57 with the older text lets `cost_partial` change; after one open, and after a second, the trigger names it and a change of each of the five columns is refused.
+- **A store at 56: safe.** The test's store now also lacks `cost_partial` (`usage_records_integration.rs:387`) and passes; the drop does nothing where there is no trigger.
+- **Totals and limit: the code is unchanged.** The range touches no SQL in `usage_db.rs` or `session_billed`, and not `split_money`. A moved run of local attempts without usage is `local`, `not_reported`, no cost: both skip it (`usage_db.rs:225`, `pricing.rs:209`). `a_session_at_its_cost_limit_pauses_before_the_next_step` passes. One new loss, below.
+
+### Still wrong (records are frozen, so before the merge)
+1. **An earlier attempt that was billed through a ticked billing variable is classed unknown, and its dollars leave the billed cost and the limit (probe; one case is new with this commit).** `pricing_db.rs:71` reads the variable for the last attempt only (`last && …`), though each attempt's own audit exists when it starts (`invocation_runner.rs:1455`) and is overwritten by the next (`:1526`). Only Claude Code's class says a billing word (`claude.rs:548`); every other CLI is billed only by `billing_mode` or by such a variable. Probe: Claude Code is given a ticked billing variable, says nothing and reports a million Opus input tokens: unmoved, `billed 5.0`. The same attempt cut, then Codex `gpt-5.3-codex` says billed ($1.75): frozen as `billed 1.75` with no `partial`, so the $5 is in no sum, no count and not in the limit; with `88e5bd5a`'s `invocation_runner.rs` and `pricing_db.rs` the same probe gives `billed 6.75`. Then a Codex that says nothing: `unknown 6.75`, "billing not confirmed", nothing for the limit (the same at `88e5bd5a`: C, for a variable). Fix: keep `!env_audit.billing_passed.is_empty()` beside the word in `attempt_starts` (`invocation_runner.rs:1474-1480`), carry it on `AttemptUsage` and use it at `pricing_db.rs:71` in place of `last && …` (the `env` argument goes). Test: the probe gives `billed 6.75`. If Line A makes this a follow-up, nothing else blocks.
+
+### Notes (Line A's word or follow-ups, not blocking)
+- An attempt without usage counts for nothing once another attempt has usage (`pricing.rs:162-166`). Probe: Claude says billed and is cut before any usage, then Codex says nothing ($1.75): `unknown 1.75`, whole. The ruling's letter ("if any attempt is billed") gives billed with no figure. The limit reads $0 either way; the class and the "not fully priced" count differ.
+- By the accepted reading, an unknown attempt that has a figure leaves a billed cost whole (`pricing.rs:190-191`). Probe: Claude says nothing ($5), then Codex says billed ($1.75): `billed 1.75`, no `partial`, and the $5 is in no total. It goes with one record per attempt.
+- Small: `fallback_cut_run_integration.rs:12-13` still says a moved run "forgets the first CLI's word on billing".
+
+### Orchestrator ruling on fix check 2 (Line A, 2026-12-26)
+- Take the fix: keep "billing variable passed" per attempt in `attempt_starts`, carry it on `AttemptUsage`, use it at `pricing_db.rs:71`; test the probe (Claude by variable $5, then Codex billed $1.75) gives billed 6.75.
+- Note 1 accepted: an attempt with no usage has nothing to bill and does not set the class.
+- Note 2: an Unknown attempt with a figure stays out of the billed sum but marks the billed cost partial (it may have been billed), the same "at least" rule as an Unknown attempt without a figure.
+- No further Fable pass: Line A reads this last diff and its full gate before the merge.

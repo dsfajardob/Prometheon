@@ -11,8 +11,9 @@
 //! written or removed through a link.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
 };
 
 use flow_contracts::{
@@ -226,6 +227,10 @@ pub async fn materialize_run_media(
         return Ok(None);
     }
 
+    // Nodes of one run that start together take turns: none finds the folder half made, or
+    // made read-only again while it still copies.
+    let turn = media_dir_turn(&dest);
+    let _turn = turn.lock().await;
     match tokio::fs::symlink_metadata(&dest).await {
         Ok(meta) => {
             if !meta.file_type().is_dir() {
@@ -240,9 +245,14 @@ pub async fn materialize_run_media(
                     .map_err(|e| e.to_string())?;
                 refuse_links(&paths.workspace_root, parent).await?;
             }
-            tokio::fs::create_dir(&dest)
-                .await
-                .map_err(|e| e.to_string())?;
+            match tokio::fs::create_dir(&dest).await {
+                Ok(()) => {}
+                // Made meanwhile by another process: a real folder is used as it is.
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    make_dir_writable_no_links(&dest);
+                }
+                Err(err) => return Err(err.to_string()),
+            }
         }
         Err(err) => return Err(err.to_string()),
     }
@@ -281,6 +291,21 @@ pub async fn materialize_run_media(
         read_only_dirs,
         paths_by_asset,
     }))
+}
+
+/// The one lock of a run's media folder in this process, shared by every node of the run
+/// that materializes at once; dropped with its last holder.
+fn media_dir_turn(dest: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    static TURNS: LazyLock<Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Mutex::default);
+    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(turn) = turns.get(dest).and_then(Weak::upgrade) {
+        return turn;
+    }
+    turns.retain(|_, held| held.strong_count() > 0);
+    let turn = Arc::new(tokio::sync::Mutex::new(()));
+    turns.insert(dest.to_path_buf(), Arc::downgrade(&turn));
+    turn
 }
 
 /// Removes what is left of a run's reviewer media folder, never through a link.
@@ -562,6 +587,59 @@ mod tests {
                 .ok_or("expected symlink refusal")?;
             assert!(err.contains("symbolic link"), "{err}");
         }
+        Ok(())
+    }
+
+    /// Three nodes of one run that start together each get all eight copies: none is refused
+    /// because another made the folder first or made it read-only while it still copied.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn nodes_of_one_run_that_start_together_all_get_their_media() -> TestResult {
+        let mut failures: Vec<String> = Vec::new();
+        for round in 0..20 {
+            let tmp = tempfile::TempDir::new()?;
+            let root = std::fs::canonicalize(tmp.path())?;
+            let ws = root.join("ws");
+            std::fs::create_dir_all(&ws)?;
+            let paths = WorkspacePaths::of(&ws);
+            let store = Arc::new(FsAssetStore::new(&paths.assets));
+            let mut records = Vec::new();
+            for n in 0..8 {
+                let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+                bytes.extend_from_slice(format!("pic{n}").as_bytes());
+                let name = format!("p{n}.png");
+                let node = NodeId::new("a");
+                let file =
+                    (store.put_bytes(&bytes, &name, AssetKind::Image, "image/png", &node)).await?;
+                records.push(record(
+                    &format!("asc_{n}"),
+                    &format!("art/{name}"),
+                    file,
+                    None,
+                ));
+            }
+            let run = RunId::new("run_media_race");
+            let mut tasks = Vec::new();
+            for node in 0..3 {
+                let worktree = root.join(format!("wt{node}"));
+                std::fs::create_dir_all(&worktree)?;
+                let (paths, store, run, records) =
+                    (paths.clone(), store.clone(), run.clone(), records.clone());
+                tasks.push(tokio::spawn(async move {
+                    materialize_run_media(&paths, store.as_ref(), &run, &worktree, &records).await
+                }));
+            }
+            for (node, task) in tasks.into_iter().enumerate() {
+                match task.await? {
+                    Ok(Some(made)) if made.paths_by_asset.len() == 8 => {}
+                    Ok(Some(_)) => failures.push(format!("round {round} node {node}: partial")),
+                    Ok(None) => failures.push(format!("round {round} node {node}: nothing")),
+                    Err(err) => failures.push(format!("round {round} node {node}: {err}")),
+                }
+            }
+            remove_run_media(&paths, &run).await;
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
         Ok(())
     }
 

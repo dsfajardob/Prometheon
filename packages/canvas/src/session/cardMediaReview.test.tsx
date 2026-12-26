@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AssetCatalogRecord, AssetDetailResponse, AssetDiffPair, AssetHandle, CardDiffFile, LinkedFolder, OpenGate, ReviewComment,
 } from '@prometheon/contracts';
 import { createSpec003ApiClient, parseMediaCommentAnchor, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { DurableEventFrame, EventStreamClient, EventStreamListener } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { CardReviewPanel } from './CardReviewPanel';
 
@@ -148,18 +149,22 @@ describe('card gate media diff review (MEDIA-04C)', () => {
     pinAndSubmit(() => { fireEvent.pointerDown(surface, { button: 0, clientX: 50, clientY: 50, pointerId: 1 }); fireEvent.pointerUp(surface, { clientX: 50, clientY: 50, pointerId: 1 }); }, hero, 'Brighten emblem');
     await waitFor(() => { expect(screen.getByTestId('media-pin-cmt_1')).toBeTruthy(); });
     expect(screen.getByTestId('comment-state-cmt_1').textContent).toBe('Draft');
-    expect(screen.getByTestId('comment-media-anchor-cmt_1').textContent).toContain('point (0.25, 0.5');
+    // A plain chip; the figures stay in its title.
+    expect(screen.getByTestId('comment-media-anchor-cmt_1').textContent).toBe('Point');
+    expect(screen.getByTestId('comment-media-anchor-cmt_1').getAttribute('title')).toContain('point (0.25, 0.5');
 
     pinAndSubmit(() => { fireEvent.pointerDown(surface, { button: 0, clientX: 20, clientY: 20, pointerId: 2 }); fireEvent.pointerMove(surface, { clientX: 100, clientY: 70, pointerId: 2 }); fireEvent.pointerUp(surface, { clientX: 100, clientY: 70, pointerId: 2 }); }, hero, 'Crop top margin');
     await waitFor(() => { expect(screen.getByTestId('media-pin-cmt_2')).toBeTruthy(); });
-    expect(screen.getByTestId('comment-media-anchor-cmt_2').textContent).toContain('box (0.1, 0.2, 0.4x0.5');
+    expect(screen.getByTestId('comment-media-anchor-cmt_2').textContent).toBe('Box');
+    expect(screen.getByTestId('comment-media-anchor-cmt_2').getAttribute('title')).toContain('box (0.1, 0.2, 0.4x0.5');
 
     const audioBlock = screen.getByTestId('card-media-diff-assets/theme.ogg');
     const audio = within(audioBlock).getByTestId('media-audio-player');
     Object.defineProperty(audio, 'currentTime', { value: 3.25, configurable: true });
     fireEvent.timeUpdate(audio);
     pinAndSubmit(() => { fireEvent.click(within(audioBlock).getByTestId('media-pin-timestamp-btn')); }, audioBlock, 'Trim click here');
-    await waitFor(() => { expect(screen.getByTestId('comment-media-anchor-cmt_3').textContent).toContain('timestamp 00:03.250'); });
+    await waitFor(() => { expect(screen.getByTestId('comment-media-anchor-cmt_3').textContent).toBe('0:03'); });
+    expect(screen.getByTestId('comment-media-anchor-cmt_3').getAttribute('title')).toContain('timestamp 00:03.250');
     expect(ctx.created.map((c) => parseMediaCommentAnchor(c['media_anchor']).kind)).toEqual(['image_point', 'image_box', 'media_timestamp']);
 
     await waitFor(() => { expect(screen.getByTestId('card-review-send-back').textContent).toContain('3 drafts'); });
@@ -168,11 +173,41 @@ describe('card gate media diff review (MEDIA-04C)', () => {
     await waitFor(() => { expect(['cmt_1', 'cmt_2', 'cmt_3'].map((id) => screen.getByTestId(`comment-state-${id}`).textContent)).toEqual(['Open', 'Open', 'Open']); });
   });
 
-  it('invokes selectCandidate when choosing an alternate candidate', async () => {
+  it('asks once in words, then invokes selectCandidate when choosing an alternate candidate', async () => {
     const ctx = setup();
+    const listeners: EventStreamListener[] = [];
+    const stream: EventStreamClient = {
+      openSessionStream: (sessionId, listener) => { listeners.push(listener); return { sessionId, follow: vi.fn(), unfollow: vi.fn(), getLastSeq: () => 0, close: vi.fn() }; },
+      follow: vi.fn(), unfollow: vi.fn(), subscribeGlobal: () => () => {}, subscribeInvocation: () => () => {},
+      getSessionLastSeq: () => 0, getGlobalLastSeq: () => 0, closeAll: vi.fn(),
+    };
+    useSessionStore.getState().setEventStreamClient(stream);
     render(<CardReviewPanel session={ctx.session} card={ctx.card} folders={[FOLDER]} client={useSessionStore.getState().client} expanded />);
     fireEvent.click(await screen.findByTestId('media-candidate-1'));
+    const confirm = await screen.findByTestId('media-candidate-confirm');
+    expect(confirm.textContent).toContain('Use candidate 2?');
+    expect(confirm.textContent).toContain('No agent runs again');
+    fireEvent.click(within(confirm).getByTestId('media-candidate-confirm-cancel'));
+    expect(screen.queryByTestId('media-candidate-confirm')).toBeNull();
+    expect(ctx.swaps).toEqual([]);
+
+    fireEvent.click(screen.getByTestId('media-candidate-1'));
+    fireEvent.click(within(await screen.findByTestId('media-candidate-confirm')).getByTestId('media-candidate-confirm-use'));
     await waitFor(() => { expect(ctx.swaps).toEqual([{ asset_id: 'asc_hero', candidate_index: 1 }]); });
-    expect((await screen.findByTestId('comment-media-anchor-cmt_1')).textContent).toContain('candidate #2');
+    const chip = await screen.findByTestId('comment-media-anchor-cmt_1');
+    expect(chip.textContent).toBe('Candidate 2');
+    expect(chip.getAttribute('title')).not.toContain('try');
+
+    // The swap lands when the card keeps the picked file: the open drawer reads its assets and diff again.
+    const reads = (): number => vi.mocked(fetch).mock.calls.filter(([input]) => urlOf(input).endsWith('/assets')).length;
+    const before = reads();
+    const kept = (cardId: string): DurableEventFrame => ({
+      seq: 9, ts_utc_ms: 9, session_id: 'ses_m', run_id: null, turn_id: null, card_id: cardId, node_id: 'artist_1', invocation_id: null,
+      top_session_id: null, session_path: null, stream: 'session', eventType: 'assets_collected', event: { type: 'assets_collected' },
+    });
+    act(() => { for (const l of listeners) l.onEvent?.(kept('crd_other')); });
+    expect(reads()).toBe(before);
+    act(() => { for (const l of listeners) l.onEvent?.(kept('crd_1')); });
+    await waitFor(() => { expect(reads()).toBe(before + 1); });
   });
 });

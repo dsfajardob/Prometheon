@@ -391,8 +391,11 @@ mod tests {
                         input: 1.0,
                         output: 2.0,
                         cached_input: None,
+                        source: None,
+                        effective_date: None,
                     }),
                     supports_vision: None,
+                    local: None,
                 })
                 .into_iter()
                 .collect(),

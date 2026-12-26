@@ -11,7 +11,7 @@ use axum::{
 use flow_contracts::{
     Actor, AssetCatalogRecord, AssetDiffPair, AssetDiffSide, AssetKind, AssetMadeBy, AssetStore,
     Blake3Hash, CandidateSwap, CardId, CardKind, EventStore, GateDecision, GateDecisionRecord,
-    MediaCommentAnchor, NewEvent, OpenGate, REPORT_ASSETS_MAX, REPORT_INLINE_ASSET_MAX_BYTES,
+    MediaCommentAnchor, NewEvent, REPORT_ASSETS_MAX, REPORT_INLINE_ASSET_MAX_BYTES,
     REPORT_INLINE_TOTAL_MAX_BYTES, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
     ReviewCommentSide, ReviewCommentState, SVG_DIFF_TEXT_MAX_BYTES, SelectCandidateRequest,
     SelectCandidateResponse, Session, SessionEvent, SessionId, SessionReportAssetManifest,
@@ -20,13 +20,13 @@ use flow_contracts::{
 use flow_engine::{
     asset_measures::read_measures,
     asset_probe::probe_file_type,
-    asset_worker::retake_candidate,
-    evaluate_gate_decision,
+    asset_worker::{AssetRefusal, retake_candidate},
+    evaluate_gate_decision, mask_secrets,
     media_review::{
         ReportAssetInput, build_report_asset_manifest, is_passive_raster_image_mime,
         validate_media_anchor,
     },
-    send_back_checkpoints,
+    pick_checkpoint,
     session_engine::lifecycle::is_ended,
 };
 use flow_git_cas::{file_raw, git_raw_below};
@@ -35,7 +35,7 @@ use tokio::io::AsyncReadExt;
 use crate::{
     asset_catalog_db::record_place_key,
     asset_catalog_routes::{asset_of, session_store, session_store_and_session},
-    card_comments_routes::{MAX_COMMENT_BODY_CHARS, MAX_COMMENTS_PER_CARD},
+    card_comments_routes::MAX_COMMENTS_PER_CARD,
     definitions::ensure_no_secret,
     delivery_routes::refused,
     diff_routes::{bad, default_comment_folder_id, safe_path},
@@ -92,16 +92,14 @@ async fn select_candidate(
         return Err(bad("asset_id", "invalid_asset_id", "Invalid asset ID."));
     }
     check_no_secret("asset_id", raw_aid)?;
-    let prose_note = match req.note.as_deref() {
-        Some(raw) if raw.chars().count() > MAX_COMMENT_BODY_CHARS => {
-            return Err(bad("note", "body_too_long", "Note too long."));
-        }
-        Some(raw) => {
-            check_no_secret("note", raw)?;
-            (!raw.trim().is_empty()).then(|| raw.trim().to_owned())
-        }
-        None => None,
-    };
+    // A pick never starts a CLI: words for the agent go in a comment and a send back.
+    if req.note.is_some() {
+        return Err(bad(
+            "note",
+            "pick_takes_no_note",
+            "A pick takes no note: write a comment and send the card back instead.",
+        ));
+    }
 
     let (asset, scene) = db
         .get_catalog_asset(&req.asset_id)
@@ -123,8 +121,14 @@ async fn select_candidate(
         .await?
         .and_then(|t| t.taken)
         .ok_or_else(|| bad("asset_id", "no_asset_try", "No taken file."))?;
-    retake_candidate(&taken, req.candidate_index)
-        .map_err(|err| bad("candidate_index", "no_such_candidate", &err.to_string()))?;
+    retake_candidate(&taken, req.candidate_index).map_err(|err| {
+        let code = if matches!(err, AssetRefusal::CandidateOfOtherType { .. }) {
+            "candidate_of_other_type"
+        } else {
+            "no_such_candidate"
+        };
+        bad("candidate_index", code, &err.to_string())
+    })?;
 
     let anchor = MediaCommentAnchor::CandidateChoice {
         try_id: try_id.clone(),
@@ -134,7 +138,7 @@ async fn select_candidate(
         .map_err(|fe| Spec002ApiError::unprocessable(fe.message.clone(), vec![fe]))?;
 
     let decision = GateDecision::SendBack {
-        note: prose_note.clone().unwrap_or_default(),
+        note: String::new(),
     };
     let (gate, _) = db
         .list_gates(Some(&sid))
@@ -153,6 +157,22 @@ async fn select_candidate(
         ));
     }
 
+    // The pick runs again only the card's unit of the step that made the file, which puts the
+    // picked file in place and starts no CLI; the card's other per-card steps keep the attempt
+    // that passed (a send back at the card's own gate would run them all again).
+    let now = now_utc_ms();
+    let unit_card = (card.kind != Some(CardKind::Integration)).then_some(&cid);
+    let cps = db.list_checkpoints(&sid).await?;
+    let pending = (asset.turn_id.as_ref())
+        .and_then(|turn| pick_checkpoint(turn, unit_card, &cps, session.current_round, now))
+        .ok_or_else(|| {
+            refused(
+                "asset_id",
+                "step_not_passed",
+                "The step that made this file has not passed this round.".into(),
+            )
+        })?;
+
     let folder_id = match asset.folder_id.clone() {
         Some(fid) => fid,
         None => default_comment_folder_id(&store, &session, &card).await?,
@@ -165,7 +185,7 @@ async fn select_candidate(
         .and_then(|c| c.merged_head_sha.clone())
         .unwrap_or_else(|| asset.run_id.as_str().to_owned());
 
-    let (now, comment_id) = (now_utc_ms(), ReviewCommentId::generate());
+    let comment_id = ReviewCommentId::generate();
     let comment = ReviewComment {
         id: comment_id.clone(),
         session_id: sid.clone(),
@@ -179,8 +199,7 @@ async fn select_candidate(
         start_line: 0,
         end_line: 0,
         line_text: String::new(),
-        body: prose_note
-            .unwrap_or_else(|| format!("Select candidate #{}", req.candidate_index + 1)),
+        body: format!("Picked candidate {}", req.candidate_index + 1),
         state: ReviewCommentState::Open,
         developer_answer: None,
         anchor_status: ReviewCommentAnchorStatus::Anchored,
@@ -210,13 +229,6 @@ async fn select_candidate(
         ));
     }
 
-    let cps = db.list_checkpoints(&sid).await?;
-    let eff_card = (card.kind != Some(CardKind::Integration)).then_some(cid.clone());
-    let eff_gate = OpenGate {
-        card_id: eff_card,
-        ..gate.clone()
-    };
-    let pending = send_back_checkpoints(&eff_gate, &cps, session.current_round, now);
     let record = GateDecisionRecord {
         gate_id: gate.gate_id.clone(),
         session_id: sid.clone(),
@@ -225,7 +237,7 @@ async fn select_candidate(
         by: Actor::User,
         decided_at_utc_ms: now,
     };
-    if db.decide_gate(&record, &pending).await?.is_some() {
+    if db.decide_gate(&record, &[pending]).await?.is_some() {
         let _ = db.delete_review_comment(&sid, &cid, &comment_id).await;
         return Err(refused("gate", "gate_changed", "Gate changed.".into()));
     }
@@ -256,6 +268,8 @@ fn is_commit_sha(commit: &str) -> bool {
     matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// The SVG's text for a diff, cut at [`SVG_DIFF_TEXT_MAX_BYTES`], with key-shaped values masked
+/// as in a card's diff.
 fn bounded_svg_text(raw: &[u8]) -> Option<String> {
     let cap = usize::try_from(SVG_DIFF_TEXT_MAX_BYTES).unwrap_or(64 * 1024);
     let slice = &raw[..raw.len().min(cap)];
@@ -266,7 +280,7 @@ fn bounded_svg_text(raw: &[u8]) -> Option<String> {
         }
         Err(_) => return None,
     };
-    Some(valid.to_owned())
+    Some(mask_secrets(valid).into_owned())
 }
 
 async fn read_blob_capped(
@@ -584,4 +598,18 @@ async fn session_report_manifest(
         })
         .collect();
     Ok(Json(build_report_asset_manifest(&inputs, has_more)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_svg_text_of_a_diff_masks_a_key() {
+        let key = "ghp_123456789012345678901234567890123456";
+        let svg = format!("<svg><text>{key}</text></svg>");
+        let text = bounded_svg_text(svg.as_bytes()).unwrap_or_default();
+        assert!(text.starts_with("<svg><text>"), "{text}");
+        assert!(!text.contains(key), "{text}");
+    }
 }

@@ -1315,9 +1315,9 @@ impl WorkspaceDb {
     }
 
     /// Deletes a [`Session`], every session inside it (whose `top_session_id` it is), their
-    /// `session_folders` bindings and the handovers of its tree with their folders
-    /// (HANDOVER-03), in one transaction. Returns `true` if the session's own
-    /// row was removed.
+    /// `session_folders` bindings, the files they collected with their tries and picture
+    /// requests, and the handovers of its tree with their folders (HANDOVER-03), in one
+    /// transaction. Returns `true` if the session's own row was removed.
     pub async fn delete_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let handed: Vec<(String, String)> = sqlx::query_as(
@@ -1338,6 +1338,12 @@ impl WorkspaceDb {
             "DELETE FROM review_comments WHERE session_id IN
              (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
             "DELETE FROM change_sets WHERE session_id IN
+             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
+            "DELETE FROM asset_catalog WHERE session_id IN
+             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
+            "DELETE FROM asset_tries WHERE session_id IN
+             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
+            "DELETE FROM picture_requests WHERE session_id IN
              (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
             "DELETE FROM sessions WHERE top_session_id = ?1",
         ] {

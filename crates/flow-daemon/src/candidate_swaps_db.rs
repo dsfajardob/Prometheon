@@ -1,11 +1,11 @@
 //! Candidate swaps (`pending_candidate_swaps`, HC8) and branch/worktree swap (MEDIA-03B).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use flow_contracts::{
     ASSET_FILE_MAX_BYTES, AssetCatalogId, AssetHandle, AssetMadeBy, AssetStore, AssetTaken,
     AssetTryId, CandidateSwap, CardId, FolderAccessMode, NodeId, ReviewComment, ReviewCommentId,
-    ReviewCommentState, Session, SessionCard, SessionId, TurnId, now_utc_ms,
+    Session, SessionCard, SessionId, TurnId, now_utc_ms,
 };
 use flow_engine::{
     asset_measures::read_measures,
@@ -123,6 +123,12 @@ impl WorkspaceDb {
     }
 }
 
+/// Applies the card's pending swaps: each picked candidate is written where the asset was kept
+/// (committed on the card's branch in a Git folder), kept as the asset's next version, and its
+/// comment resolved. A swap starts no CLI: the unit completes with the picked file even while
+/// other comments stay open (they wait for the person's next send back). A pick takes no note;
+/// only a unit sent back in words while a swap waits (`prose_note`) runs the CLI, with the
+/// picked file in place.
 pub(crate) async fn run_pending_candidate_swaps(
     (store, runs): (&WorkspaceStore, &RunManager),
     (sess, turn_id, card): (&Session, &TurnId, &SessionCard),
@@ -133,11 +139,6 @@ pub(crate) async fn run_pending_candidate_swaps(
         return Ok(CandidateSwapOutcome::None);
     }
     let (bad, db) = (DaemonError::BadRequest, store.db());
-    let comments = db.list_review_comments(&sess.id, &card.id).await?;
-    let swap_ids: BTreeSet<_> = swaps.iter().map(|s| &s.comment_id).collect();
-    let other_open = comments
-        .iter()
-        .any(|c| c.state == ReviewCommentState::Open && !swap_ids.contains(&c.id));
     let session = db
         .get_session(&sess.id, None)
         .await?
@@ -286,7 +287,7 @@ pub(crate) async fn run_pending_candidate_swaps(
             .await?;
         last_file = Some((asset.node_id, cand));
     }
-    Ok(if other_open || prose_note {
+    Ok(if prose_note {
         CandidateSwapOutcome::MaterializedForCli
     } else {
         CandidateSwapOutcome::CompleteWithoutCli(last_file)

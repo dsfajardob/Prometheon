@@ -11,7 +11,9 @@ const DESIGN_FORBIDDEN = /#[0-9a-f]{3,8}\b|\b(?:bg|text|border|ring|from|to|via)
 
 function assertCleanDesign(container: HTMLElement): void {
   expect([window.innerWidth, window.innerHeight]).toEqual([1440, 900]);
-  expect(container.querySelector('iframe, object, embed, svg')).toBeNull();
+  // No file is drawn inline; the one svg allowed is the shared select's chevron, hidden from
+  // screen readers.
+  expect(container.querySelector('iframe, object, embed, svg:not([aria-hidden="true"])')).toBeNull();
   const bad = Array.from(container.querySelectorAll('[class]'))
     .flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/))
     .filter((cls) => DESIGN_FORBIDDEN.test(cls));
@@ -130,6 +132,7 @@ describe('AssetsView "Compare with another session" (STUDIO-03B)', () => {
     expect(await screen.findByTestId('asset-pair-1')).toBeDefined();
     expect(screen.queryByTestId('assets-tile-wall')).toBeNull();
     expect(screen.queryByTestId('assets-group-select')).toBeNull();
+    expect(screen.getByTestId('asset-comparison-strip').querySelector('svg')).toBeNull();
     assertCleanDesign(container);
 
     fireEvent.change(select, { target: { value: '' } });

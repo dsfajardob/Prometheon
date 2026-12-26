@@ -4,7 +4,7 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, ContractError, ConversationMode, EnvChanges,
+    AgentInvocation, BillingClass, CliHarnessBackend, ContractError, ConversationMode, EnvChanges,
     HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessId, HarnessStreamEvent,
     LoginState, QuotaStatus, StreamSource, SubAgentEnd, SubAgentStart, SubAgentStreamEvent,
     SubRunMode, TelemetryReportingState, UsageScope, live_line,
@@ -377,6 +377,21 @@ fn claude_usage_from_obj(
     )
 }
 
+/// The `apiKeySource` words that name a key billed per use (FTR-PRICING). Not confirmed against
+/// the CLI (`billing_signal` in its harness file has no checked version).
+const CLAUDE_BILLED_KEY_SOURCES: [&str; 2] = ["ANTHROPIC_API_KEY", "apiKeyHelper"];
+
+/// How the init line says the run is paid: `none` is the user's plan, a known key source is
+/// billed, anything else (missing or a word not known) is `Unknown`, never a guess. Only this
+/// class is kept, never the word.
+fn claude_billing(map: &Map<String, Value>) -> BillingClass {
+    match map.get("apiKeySource").and_then(Value::as_str) {
+        Some("none") => BillingClass::Plan,
+        Some(word) if CLAUDE_BILLED_KEY_SOURCES.contains(&word) => BillingClass::Billed,
+        Some(_) | None => BillingClass::Unknown,
+    }
+}
+
 fn parse_claude_assistant(map: &Map<String, Value>) -> Vec<HarnessStreamEvent> {
     let Some(msg) = map.get("message").and_then(Value::as_object) else {
         return Vec::new();
@@ -523,8 +538,18 @@ fn parse_claude_json(
     match map.get("type").and_then(Value::as_str) {
         Some("system") => {
             let session_id = first_non_empty_str(map, &["session_id"]);
-            if map.get("subtype").and_then(Value::as_str) == Some("init") || session_id.is_some() {
-                ev_session_started(session_id, first_non_empty_str(map, &["model"]))
+            let init = map.get("subtype").and_then(Value::as_str) == Some("init");
+            if init || session_id.is_some() {
+                let mut events =
+                    ev_session_started(session_id, first_non_empty_str(map, &["model"]));
+                if init {
+                    for event in &mut events {
+                        if let HarnessStreamEvent::SessionStarted { billing, .. } = event {
+                            *billing = Some(claude_billing(map));
+                        }
+                    }
+                }
+                events
             } else {
                 vec![HarnessStreamEvent::LogLine {
                     line: trimmed.to_owned(),
@@ -707,6 +732,8 @@ fn claude_sub_agent_events(map: &Map<String, Value>) -> Vec<SubAgentStreamEvent>
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use flow_contracts::BillingClass;
+
     use flow_contracts::{
         AgentInvocation, CliHarnessBackend, ContractError, ConversationMode, HarnessStreamEvent,
         McpServerSpec, QuotaStatus, StreamSource, TokenUsage, ToolPermissions, UsageScope,
@@ -887,6 +914,36 @@ mod tests {
         }
     }
 
+    /// FTR-PRICING (Line A): the init line's `apiKeySource` gives only a billing class: `none`
+    /// is the plan, a known key source is billed, a missing or unexpected word is `Unknown`.
+    #[test]
+    fn the_init_line_says_how_a_run_is_paid_only_by_words_it_knows() {
+        let cases = [
+            (r#","apiKeySource":"none""#, BillingClass::Plan),
+            (
+                r#","apiKeySource":"ANTHROPIC_API_KEY""#,
+                BillingClass::Billed,
+            ),
+            ("", BillingClass::Unknown),
+            (r#","apiKeySource":"something new""#, BillingClass::Unknown),
+        ];
+        for (field, class) in cases {
+            let line = format!(r#"{{"type":"system","subtype":"init","session_id":"s"{field}}}"#);
+            let events = ClaudeCodeHarness.parse_stream_line(&line, StreamSource::Stdout);
+            let billing = events.iter().find_map(|e| {
+                let HarnessStreamEvent::SessionStarted { billing, .. } = e else {
+                    return None;
+                };
+                *billing
+            });
+            assert_eq!(billing, Some(class), "{line}");
+            assert!(
+                !format!("{events:?}").contains("ANTHROPIC_API_KEY"),
+                "the word is not kept"
+            );
+        }
+    }
+
     #[test]
     fn claude_stream_parser_handles_init_usage_unknown_and_terminal_exclusivity() {
         let init_evs = ClaudeCodeHarness.parse_stream_line(
@@ -896,6 +953,7 @@ mod tests {
         assert!(init_evs.contains(&HarnessStreamEvent::SessionStarted {
             session_id: "ses_1".to_owned(),
             model: Some("claude-opus-4-6".to_owned()),
+            billing: Some(BillingClass::Unknown),
         }));
 
         let delta_evs = ClaudeCodeHarness.parse_stream_line(

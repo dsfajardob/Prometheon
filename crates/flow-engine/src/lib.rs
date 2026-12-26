@@ -69,6 +69,7 @@ pub mod plugin_enablement;
 pub mod plugin_manifest;
 pub mod preferences;
 pub mod preview_policy;
+pub mod pricing;
 pub mod project_dashboard;
 pub mod project_rules;
 pub mod prompt_composer;
@@ -284,7 +285,8 @@ pub use sanitize::{
 pub use secret_mask::{MaskedStream, SECRET_REMOVED_MARK, mask_secrets};
 pub use secret_mask_json::{mask_json_text, mask_json_value, mend_masked_json};
 pub use session_engine::gates::{
-    GateConflictError, evaluate_gate_decision, review_feeders, send_back_checkpoints,
+    GateConflictError, evaluate_gate_decision, pick_checkpoint, review_feeders,
+    send_back_checkpoints,
 };
 pub use session_engine::launch::{
     PreflightFacts, build_turns_from_flow, compute_launch_defaults, derive_session_title,

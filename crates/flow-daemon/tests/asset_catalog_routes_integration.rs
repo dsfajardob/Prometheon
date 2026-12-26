@@ -319,6 +319,48 @@ async fn the_detail_gives_the_record_its_earlier_versions_its_try_and_a_scenes_f
     Ok(())
 }
 
+/// A path's versions are one line per linked folder: the earlier version another session made
+/// is listed with this session's file (its detail's versions, the "before" of its diff pair)
+/// and opens here with its bytes. The later one is not listed in the other session: 404 there.
+#[tokio::test]
+async fn an_earlier_version_another_session_made_opens_where_it_is_listed() -> TestResult {
+    let h = boot().await?;
+    let store = h.daemon.state().workspaces.open(&h.root).await?;
+    let other = new_session(&h.daemon, &h.project_id).await?;
+    let mut kept = Vec::new();
+    for (sid, mark) in [(&other, b'a'), (&h.sid, b'b')] {
+        let bytes = [PNG, &[mark][..]].concat();
+        let node = NodeId::new("worker");
+        let file = (store.asset_store())
+            .put_bytes(&bytes, "fox.png", AssetKind::Image, "image/png", &node)
+            .await?;
+        let made = collected("assets/fox.png", file);
+        let rows = keep(&h, sid, Some(&h.folder_id), vec![made]).await?;
+        kept.push((rows.first().ok_or("not kept")?.clone(), bytes));
+    }
+    let [(theirs, their_bytes), (mine, _)] = kept.as_slice() else {
+        return Err("two rows".into());
+    };
+    assert_eq!((theirs.version, mine.version), (1, 2));
+    let at = |id: &str| format!("{}/{id}", assets_of(&h));
+    let detail: AssetDetailResponse = get_json(&h, &at(mine.id.as_str())).await?;
+    assert_eq!(detail.versions, vec![theirs.clone()]);
+    let pair: Value = get_json(&h, &format!("{}/diff-pair", at(mine.id.as_str()))).await?;
+    assert_eq!(
+        (pair["change"].as_str(), pair["before"]["asset_id"].as_str()),
+        (Some("modified"), Some(theirs.id.as_str())),
+        "{pair}"
+    );
+    let earlier: AssetDetailResponse = get_json(&h, &at(theirs.id.as_str())).await?;
+    assert_eq!(&earlier.asset, theirs);
+    let content = format!("{}/content", at(theirs.id.as_str()));
+    let (status, _, body) = get(&h, &content, None, None).await?;
+    assert_eq!((status, &body), (StatusCode::OK, their_bytes));
+    let later = format!("/api/sessions/{other}/assets/{}", mine.id);
+    assert_eq!(get(&h, &later, None, None).await?.0, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
 #[tokio::test]
 async fn in_project_says_same_then_changed_then_not_there_and_the_record_stays() -> TestResult {
     let h = boot().await?;
@@ -406,7 +448,7 @@ async fn the_content_is_the_kept_bytes_with_its_type_and_a_download_unless_passi
         assert_eq!(value("content-type"), mime);
         assert_eq!(value("x-content-type-options"), "nosniff");
         assert_eq!(value("content-security-policy"), "sandbox");
-        assert_eq!(value("cross-origin-resource-policy"), "same-origin");
+        assert_eq!(value("cross-origin-resource-policy"), "same-site");
         let disposition = value("content-disposition");
         assert_eq!(
             disposition.starts_with("attachment"),

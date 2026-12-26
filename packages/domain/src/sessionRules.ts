@@ -53,7 +53,6 @@ export interface Last30DaysOverview {
   readonly cardsTotal: number;
   readonly totalInputTokens: number;
   readonly totalOutputTokens: number;
-  readonly billedUsd: number;
   /** `null`: no price is known for a model that used tokens. */
   readonly apiEquivalentUsd: number | null;
   readonly dailyBuckets: readonly Last30DaysDayBucket[];
@@ -95,7 +94,6 @@ export interface AgentUsageRow {
   readonly validOutputPercent: number | null;
   readonly errorsCount: number;
   readonly limitHits: number;
-  readonly billedUsd: number;
   /** `null`: no price is known for a model that used tokens. */
   readonly apiEquivalentUsd: number | null;
   readonly incomplete: boolean;
@@ -112,7 +110,6 @@ export interface SessionUsageSummary {
   readonly passedOnRetry: number;
   readonly notPassed: number;
   readonly cardsSentBack: number;
-  readonly billedUsd: number;
   /** `null`: no price is known for a model that used tokens. */
   readonly apiEquivalentUsd: number | null;
   readonly incompleteAgentNames: readonly string[];
@@ -489,7 +486,6 @@ export function computeLast30DaysOverview(
     cardsTotal,
     totalInputTokens,
     totalOutputTokens,
-    billedUsd: 0,
     apiEquivalentUsd: totalUsd,
     dailyBuckets,
     recentActivity: activityEntries.slice(0, 20),
@@ -927,8 +923,7 @@ export function computeSessionUsage(
       validOutputPercent,
       errorsCount: acc.errorsCount,
       limitHits: acc.limitHits,
-      billedUsd: 0,
-      apiEquivalentUsd: acc.apiEquivalentUsd,
+        apiEquivalentUsd: acc.apiEquivalentUsd,
       incomplete: acc.incomplete,
     };
   });
@@ -944,7 +939,6 @@ export function computeSessionUsage(
     passedOnRetry,
     notPassed,
     cardsSentBack,
-    billedUsd: 0,
     apiEquivalentUsd: session.turns.reduce<number | null>(
       (total, turn) => addUsd(total, turnApiEquivalentUsd(turn, priceOf)),
       chatApiEquivalentUsd,

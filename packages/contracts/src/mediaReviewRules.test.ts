@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AssetMeasures, MediaCommentAnchor } from './bindings';
 import {
   formatMediaAnchor, formatTimestampMs, isPassiveAudioMime, isPassiveMediaMime,
-  isPassiveRasterImageMime, isPassiveVideoMime, normToPx, validateMediaAnchor,
+  isPassiveRasterImageMime, isPassiveVideoMime, mediaAnchorChip, normToPx, validateMediaAnchor,
 } from './mediaReviewRules';
 
 describe('mediaReviewRules', () => {
@@ -73,5 +73,15 @@ describe('mediaReviewRules', () => {
   ])('passive MIME predicates classify %s and reject SVG/HTML', (mime, raster, audio, video, anyMedia) => {
     expect([isPassiveRasterImageMime(mime), isPassiveAudioMime(mime), isPassiveVideoMime(mime), isPassiveMediaMime(mime)])
       .toEqual([raster, audio, video, anyMedia]);
+  });
+
+  it('names an anchor in a plain chip and keeps the details in its title', () => {
+    const measures: AssetMeasures = { width_px: 640, height_px: 360 };
+    expect(mediaAnchorChip(pt(0.62, 0.3), measures)).toEqual({ label: 'Point', title: formatMediaAnchor(pt(0.62, 0.3), measures) });
+    expect(mediaAnchorChip(bx(0.1, 0.6, 0.5, 0.3), measures).label).toBe('Box');
+    expect(mediaAnchorChip(ts(12_400)).label).toBe('0:12');
+    expect(mediaAnchorChip(ts(65_000, 3_725_000)).label).toBe('1:05–1:02:05');
+    const choice = mediaAnchorChip({ kind: 'candidate_choice', try_id: 'ast_try_1', candidate_index: 1 });
+    expect(choice).toEqual({ label: 'Candidate 2', title: 'Candidate 2' });
   });
 });

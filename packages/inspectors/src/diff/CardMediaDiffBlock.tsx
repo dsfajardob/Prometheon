@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
-  formatMediaAnchor, isPassiveAudioMime, isPassiveMediaMime, isPassiveRasterImageMime, isPassiveVideoMime,
+  formatMediaAnchor, isPassiveAudioMime, isPassiveMediaMime, isPassiveRasterImageMime, isPassiveVideoMime, mediaAnchorChip,
 } from '@prometheon/contracts';
 import type {
   AssetCatalogId, AssetCatalogRecord, AssetDetailResponse, AssetDiffPair, AssetDiffSide, AssetKind, Blake3Hash,
   CardDiffFile, MediaCommentAnchor, NewReviewComment, ReviewComment, ReviewCommentId, ReviewCommentPatch,
   SelectCandidateRequest, SelectCandidateResponse,
 } from '@prometheon/contracts';
-import { Badge, Button } from '@prometheon/ui';
+import {
+  AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge, Button,
+} from '@prometheon/ui';
 import { AssetMediaViewer, MediaRangePlayer } from '../outputs/AssetOutputRenderer';
 import { MediaCompareSlider } from '../outputs/MediaCompareSlider';
 import { MediaPinOverlay } from '../outputs/MediaPinOverlay';
@@ -101,6 +103,8 @@ export function CardMediaDiffBlock(props: CardMediaDiffBlockProps): ReactElement
   const [pendingAnchor, setPendingAnchor] = useState<MediaCommentAnchor | null>(null);
   const [chosen, setChosen] = useState<{ readonly id: string; readonly index: number } | null>(null);
   const [swapBusy, setSwapBusy] = useState<boolean>(false);
+  // The candidate asked about: a swap is asked once, in words, before it changes the card.
+  const [confirmIndex, setConfirmIndex] = useState<number | null>(null);
   const [swapError, setSwapError] = useState<string | null>(null);
 
   const assetId = asset?.id;
@@ -144,8 +148,15 @@ export function CardMediaDiffBlock(props: CardMediaDiffBlockProps): ReactElement
   ), [taken, media]);
 
   const handleSelectCandidate = (candidateIndex: number): void => {
+    if (asset === undefined || media?.onSelectCandidate === undefined || swapBusy || candidateIndex === activeCandidateIndex) return;
+    setConfirmIndex(candidateIndex);
+  };
+
+  const confirmSwap = (): void => {
     const onSelect = media?.onSelectCandidate;
-    if (asset === undefined || onSelect === undefined || swapBusy || candidateIndex === activeCandidateIndex) return;
+    const candidateIndex = confirmIndex;
+    setConfirmIndex(null);
+    if (asset === undefined || onSelect === undefined || candidateIndex === null) return;
     setSwapBusy(true);
     setSwapError(null);
     void onSelect({ asset_id: asset.id, candidate_index: candidateIndex })
@@ -230,9 +241,23 @@ export function CardMediaDiffBlock(props: CardMediaDiffBlockProps): ReactElement
         </div>
       ) : null}
       {swapError !== null ? <p role="alert" data-testid="media-candidate-error" className="text-xs text-status-error">{swapError}</p> : null}
+      <AlertDialog open={confirmIndex !== null} onOpenChange={(open): void => { if (!open) setConfirmIndex(null); }}>
+        <AlertDialogContent testId="media-candidate-confirm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{`Use candidate ${String((confirmIndex ?? 0) + 1)}?`}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {`Candidate ${String((confirmIndex ?? 0) + 1)} becomes ${file.path} on this card, in place of the one it has now, which stays in its versions. No agent runs again, and the card comes back to you to review.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button variant="secondary" size="sm" testId="media-candidate-confirm-cancel" onClick={(): void => { setConfirmIndex(null); }}>Cancel</Button>
+            <Button variant="primary" size="sm" testId="media-candidate-confirm-use" onClick={confirmSwap}>{`Use candidate ${String((confirmIndex ?? 0) + 1)}`}</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {pendingAnchor !== null && onCreateComment !== undefined ? (
         <InlineCommentComposer
-          label={formatMediaAnchor(pendingAnchor, measures)} submitLabel="Comment"
+          label={mediaAnchorChip(pendingAnchor, measures).label} submitLabel="Comment"
           ariaLabel={`Comment on ${file.path} ${formatMediaAnchor(pendingAnchor, measures)}`}
           onSubmit={async (body): Promise<void> => {
             await onCreateComment({

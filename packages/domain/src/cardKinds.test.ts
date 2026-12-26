@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CardKind } from '@prometheon/contracts';
 import { cardKindLabel, relatedCards } from './cardKinds';
 import { parseSession } from './spec003ApiClient';
-import { makeCard, makeSession } from './testing';
+import { makeCard, makeSession, makeTurn } from './testing';
 
 function wireWithCard(extra: Record<string, unknown>): unknown {
   return { ...makeSession({ id: 'ses_kind' }), cards: [{ ...makeCard({ id: 'crd_1', session_id: 'ses_kind', code: 'C-1' }), ...extra }] };
@@ -46,6 +46,15 @@ describe('parseSessionCard kind and related_card_ids', () => {
     const omitted = parseSession(wireWithCard({})).cards[0];
     expect(omitted !== undefined && 'chat_draft' in omitted).toBe(false);
     expect(omitted !== undefined && 'pending_chat_return' in omitted).toBe(false);
+  });
+});
+
+describe('parseSessionTurn step_id', () => {
+  it('keeps the flow step a turn runs, so the Graph finds its handovers', () => {
+    const wire = { ...makeSession({ id: 'ses_step' }), turns: [{ ...makeTurn({ id: 'trn_1', session_id: 'ses_step' }), step_id: 'turn_1_make' }, makeTurn({ id: 'trn_2', session_id: 'ses_step' })] };
+    const parsed = parseSession(wire);
+    expect(parsed.turns[0]?.step_id).toBe('turn_1_make');
+    expect(parsed.turns[1] !== undefined && 'step_id' in parsed.turns[1]).toBe(false);
   });
 });
 

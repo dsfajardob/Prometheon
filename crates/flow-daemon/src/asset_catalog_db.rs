@@ -7,8 +7,9 @@
 
 //! The catalog of collected files in the workspace store (`asset_catalog`, HC8). Rows are only
 //! added: [`WorkspaceDb::keep_collected_assets`] is the one write, and nothing here changes or
-//! removes a row. A path's versions form one line per place (the linked folder, else the session,
-//! else the run) and per path in lower case.
+//! removes a row (deleting a session removes its rows, in `sessions_db`). A path's versions form
+//! one line per place (the linked folder, else the session, else the run) and per path in lower
+//! case.
 
 use std::collections::BTreeSet;
 
@@ -175,7 +176,9 @@ fn row_to_record(row: &SqliteRow) -> Result<AssetCatalogRecord, DaemonError> {
 }
 
 /// Writes `file` as the next version of its place and path, or nothing when the newest row there
-/// holds the same bytes (and, for a scene, the same files).
+/// is the same session's (or, outside a session, also none's) and holds the same bytes (and, for
+/// a scene, the same files). Another session that makes the same bytes gets its own row: the
+/// store of files keeps the bytes once.
 async fn insert_next_version(
     conn: &mut SqliteConnection,
     run: &CollectedNodeRun,
@@ -184,21 +187,23 @@ async fn insert_next_version(
 ) -> Result<Option<AssetCatalogRecord>, DaemonError> {
     let key = path_key(&file.relative_path);
     let scene_json = file.scene.as_ref().map(serde_json::to_string).transpose()?;
-    let newest: Option<(i64, String, Option<String>)> = sqlx::query_as(
-        "SELECT version, blake3_hash, scene_json FROM asset_catalog
+    let newest: Option<(i64, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT version, blake3_hash, scene_json, session_id FROM asset_catalog
          WHERE place_key = ?1 AND path_key = ?2 ORDER BY version DESC LIMIT 1",
     )
     .bind(place)
     .bind(&key)
     .fetch_optional(&mut *conn)
     .await?;
-    if let Some((_, hash, scene)) = &newest
+    let session = run.session_id.as_ref().map(SessionId::as_str);
+    if let Some((_, hash, scene, made_in)) = &newest
         && hash == file.file.hash.as_str()
         && *scene == scene_json
+        && made_in.as_deref() == session
     {
         return Ok(None);
     }
-    let version = newest.map_or(1, |(version, _, _)| version + 1);
+    let version = newest.map_or(1, |(version, ..)| version + 1);
     let try_id = match &file.made_by {
         AssetMadeBy::Try { try_id } => Some(try_id.as_str()),
         AssetMadeBy::NotReported => None,
@@ -260,9 +265,10 @@ async fn insert_next_version(
 
 impl WorkspaceDb {
     /// Keeps the files of one node run, in one transaction: each file becomes the next version of
-    /// its place and path unless the newest row there holds the same bytes; then, inside a
-    /// session and when a row was written, one `AssetsCollected` event. The event is broadcast
-    /// only after the commit. A failure on the way writes nothing. Answers the rows written.
+    /// its place and path unless the newest row there is this session's with the same bytes;
+    /// then, inside a session and when a row was written, one `AssetsCollected` event. The event
+    /// is broadcast only after the commit. A failure on the way writes nothing. Answers the rows
+    /// written.
     pub async fn keep_collected_assets(
         &self,
         run: &CollectedNodeRun,
@@ -434,6 +440,28 @@ impl WorkspaceDb {
         .fetch_optional(self.pool())
         .await?;
         row.as_ref().map(row_to_record).transpose()
+    }
+
+    /// Whether one of `session_ids` kept a later version on the line of `record`: then `record`
+    /// is listed with that file as an earlier version, whoever made it.
+    pub async fn later_version_kept_by(
+        &self,
+        record: &AssetCatalogRecord,
+        session_ids: &[SessionId],
+    ) -> Result<bool, DaemonError> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM asset_catalog
+             WHERE place_key = ?1 AND path_key = ?2 AND version > ?3
+               AND session_id IN (SELECT value FROM json_each(?4))
+             LIMIT 1",
+        )
+        .bind(record_place_key(record))
+        .bind(path_key(&record.relative_path))
+        .bind(i64::from(record.version))
+        .bind(serde_json::to_string(session_ids)?)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(found.is_some())
     }
 
     /// Distinct cards that hold a review comment pinned to `asset_id` in `session_id`.

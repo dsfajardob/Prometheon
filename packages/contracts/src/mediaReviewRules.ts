@@ -120,6 +120,37 @@ export function normToPx(norm: number, extentPx: number): number {
   return scaled >= extentPx ? Math.floor(extentPx) : scaled;
 }
 
+/** A clock time as a person reads it: `0:12`, `12:05`, `1:02:03`. */
+function clockTime(ms: number): string {
+  const total = Math.floor((Number.isFinite(ms) && ms > 0 ? ms : 0) / 1000);
+  const [h, m, sec] = [Math.floor(total / 3600), Math.floor((total % 3600) / 60), total % 60];
+  const ss = String(sec).padStart(2, '0');
+  return h > 0 ? `${String(h)}:${String(m).padStart(2, '0')}:${ss}` : `${String(m)}:${ss}`;
+}
+
+/**
+ * The short chip a comment shows for where it points: `Point`, `Box`, `0:12` (or `0:12–0:15`) or
+ * `Candidate 2`. The details (`formatMediaAnchor`) go in its title; a candidate's id never shows.
+ */
+export function mediaAnchorChip(anchor: MediaCommentAnchor, measures?: AssetMeasures | null): { readonly label: string; readonly title: string } {
+  switch (anchor.kind) {
+    case 'image_point':
+      return { label: 'Point', title: formatMediaAnchor(anchor, measures) };
+    case 'image_box':
+      return { label: 'Box', title: formatMediaAnchor(anchor, measures) };
+    case 'media_timestamp': {
+      const end = anchor.end_ms !== undefined && anchor.end_ms !== null ? `–${clockTime(anchor.end_ms)}` : '';
+      return { label: `${clockTime(anchor.start_ms)}${end}`, title: formatMediaAnchor(anchor, measures) };
+    }
+    case 'candidate_choice': {
+      const label = `Candidate ${String(anchor.candidate_index + 1)}`;
+      return { label, title: label };
+    }
+    default:
+      return anchor satisfies never;
+  }
+}
+
 /** Formats a `MediaCommentAnchor` with optional pixel or duration measures, mirroring Rust `format_media_anchor`. */
 export function formatMediaAnchor(anchor: MediaCommentAnchor, measures?: AssetMeasures | null): string {
   const w = measures?.width_px;

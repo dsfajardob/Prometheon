@@ -843,6 +843,7 @@ mod tests {
                     default_effort: Some(EffortId::new("medium")),
                     price_per_mtok: None,
                     supports_vision: None,
+                    local: None,
                 }],
                 default_model: Some("claude-sonnet-4-6".to_owned()),
                 install_hint: None,

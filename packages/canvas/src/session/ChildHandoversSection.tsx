@@ -130,6 +130,11 @@ export function cardsInside(rows: readonly SessionTreeRow[], childId: SessionId)
   return rows.reduce((sum, r) => (below(r.session_id) ? sum + r.cards_count : sum), 0);
 }
 
+/** The name of the flow a handover's child ran, as the top session froze it at its start. */
+export function handoverFlowName(session: Session, record: HandoverRecord): string | undefined {
+  return (session.launch_snapshot?.tree_flows ?? []).find((t) => t.flow_id === record.flow_id)?.flow.name;
+}
+
 /** The handover drawer of one child, loaded when first opened; "Write it as text" asks the daemon for prose. */
 export function HandoverDrawerHost(props: {
   readonly session: Session;
@@ -157,6 +162,7 @@ export function HandoverDrawerHost(props: {
       <Suspense fallback={null}>
         <HandoverDrawer
           handover={record}
+          flowName={handoverFlowName(session, record)}
           apiBaseUrl={resolveApiBaseUrl()}
           loopPassLimit={loop?.policy.max_iterations}
           onWriteAsText={write}

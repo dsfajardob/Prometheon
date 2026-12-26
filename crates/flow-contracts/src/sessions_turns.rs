@@ -914,6 +914,9 @@ pub struct SummaryImage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_id: Option<CardId>,
     pub mime: String,
+    /// Where the picture is in its folder: a picture the session's Assets also list is shown once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
 }
 
 /// What a session did, computed the same way from the same records every time

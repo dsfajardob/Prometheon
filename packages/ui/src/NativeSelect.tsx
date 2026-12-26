@@ -11,6 +11,8 @@ export interface NativeSelectOption {
 export interface NativeSelectProps {
   readonly id: string;
   readonly label: string;
+  /** Keeps the label for screen readers only, for a select in a bar whose place says it. */
+  readonly labelHidden?: boolean | undefined;
   readonly value: string;
   readonly onChange: (value: string) => void;
   readonly options: readonly NativeSelectOption[];
@@ -30,6 +32,7 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
   const {
     id,
     label,
+    labelHidden = false,
     value,
     onChange,
     options,
@@ -77,7 +80,10 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
     >
       <label
         htmlFor={id}
-        className="flex items-center gap-1 text-xs font-medium text-foreground"
+        className={cn(
+          'flex items-center gap-1 text-xs font-medium text-foreground',
+          labelHidden && 'sr-only',
+        )}
       >
         <span>{label}</span>
         {required ? (

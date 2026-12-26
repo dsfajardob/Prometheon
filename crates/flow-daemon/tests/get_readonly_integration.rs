@@ -1321,6 +1321,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/sessions/{id}/cost-limit",
+            format!("/api/sessions/{}/cost-limit", session.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/chats/{id}/messages",
             format!("/api/chats/{DEFAULT_CHAT_ID_PREFIX}{}/messages", session.id),
             StatusCode::OK,
@@ -1361,6 +1366,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         ("/api/limits", "/api/limits".to_owned(), StatusCode::OK),
+        (
+            "/api/plans/prices",
+            "/api/plans/prices".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/plans/worth",
+            "/api/plans/worth?from_utc_ms=0&to_utc_ms=2678400000".to_owned(),
+            StatusCode::OK,
+        ),
         ("/api/plugins", "/api/plugins".to_owned(), StatusCode::OK),
         (
             "/api/plugins/{id}/data/{*path}",

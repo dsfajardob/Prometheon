@@ -10,6 +10,8 @@ import { buildAssetUrl, formatBytes } from './AssetAndDiffPanel';
 export interface HandoverDrawerProps {
   /** What the child session handed back to the flow step that started it. */
   readonly handover: HandoverRecord;
+  /** The name of the flow the child ran, for the header; its id shows only when no name is known. */
+  readonly flowName?: string | undefined;
   /** The daemon's address (empty on the same origin): pictures and downloads come from `/api/assets/{hash}`. */
   readonly apiBaseUrl: string;
   /** How many passes the step's loop allows; given only when the step stands in a loop. */
@@ -155,7 +157,7 @@ function AssetList(props: { readonly rows: readonly AssetRowView[]; readonly lis
 
 /** What one child session handed back: its values, branches, files and note. Data comes in as props. */
 export function HandoverDrawer(props: HandoverDrawerProps): ReactElement {
-  const { handover, apiBaseUrl, loopPassLimit, catalogAssets, assetContentUrl, assetPrompts, onWriteAsText, writingText = false, onClose } = props;
+  const { handover, flowName, apiBaseUrl, loopPassLimit, catalogAssets, assetContentUrl, assetPrompts, onWriteAsText, writingText = false, onClose } = props;
   const [statusLabel, statusTone] = STATUS_LABEL[handover.status];
   const values = Object.entries(handover.values);
   const [reason, noteText, attribution] = [handover.reason?.trim() ?? '', handover.note_text?.trim() ?? '', handover.note_attribution ?? null];
@@ -202,7 +204,7 @@ export function HandoverDrawer(props: HandoverDrawerProps): ReactElement {
   const extraRows: readonly AssetRowView[] = extraCatalog.map((e) => metaRow(e, 'handover-collected-asset', `extra:${e.id}`));
 
   return (
-    <DrawerShell title="Handover" subtitle={handover.flow_id} onClose={onClose} testId="handover-drawer" storageKey="prometheon.handoverDrawer.width">
+    <DrawerShell title="Handover" subtitle={flowName !== undefined && flowName.trim().length > 0 ? flowName : handover.flow_id} onClose={onClose} testId="handover-drawer" storageKey="prometheon.handoverDrawer.width">
       <div className="space-y-5">
         <div className="flex items-center gap-2">
           <Badge tone={statusTone} testId="handover-status">{statusLabel}</Badge>

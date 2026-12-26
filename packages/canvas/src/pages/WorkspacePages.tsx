@@ -54,6 +54,7 @@ import {
 } from '@prometheon/domain';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
+import { RecentMoneyTile, useRecentUsageTotals } from '../session/RecentMoneyTile';
 import type {
   AppPage,
   AttentionResolutionDecision,
@@ -654,6 +655,7 @@ function DashboardPage(props: {
   const agents = useAgentRosterStore((state) => state.agents);
   const priceOf = useMemo(() => buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents), [harnesses, agents]);
   const overview = computeLast30DaysOverview(sessions, undefined, priceOf);
+  const recentTotals = useRecentUsageTotals(sessions.length);
   const totalTokens = overview.totalInputTokens + overview.totalOutputTokens;
   // Top sessions, each followed by its sessions inside when the person shows them.
   const topSessions = sessions.filter(isTopSession);
@@ -701,15 +703,7 @@ function DashboardPage(props: {
             value={formatCompactTokenCount(totalTokens)}
             hint={`${formatCompactTokenCount(overview.totalInputTokens)} in · ${formatCompactTokenCount(overview.totalOutputTokens)} out`}
           />
-          <StatTile
-            label="Cost"
-            value={`$${overview.billedUsd.toFixed(2)}`}
-            hint={
-              overview.apiEquivalentUsd === null
-                ? 'No model price for API-equivalent'
-                : `$${overview.apiEquivalentUsd.toFixed(2)} API-equivalent`
-            }
-          />
+          <RecentMoneyTile totals={recentTotals} />
         </div>
 
         <section aria-label="Usage by session" className="space-y-2">

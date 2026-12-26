@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import { formatMediaAnchor } from '@prometheon/contracts';
+import { mediaAnchorChip } from '@prometheon/contracts';
 import type { AssetMeasures, ReviewComment, ReviewCommentId, ReviewCommentPatch } from '@prometheon/contracts';
 import { Badge, Button, Textarea } from '@prometheon/ui';
 
@@ -172,7 +172,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
   };
 
   const lineChanged = comment.anchor_status === 'LineChanged';
-  const mediaAnchorLabel = comment.media_anchor != null ? formatMediaAnchor(comment.media_anchor, measures) : null;
+  const anchorChip = comment.media_anchor != null ? mediaAnchorChip(comment.media_anchor, measures) : null;
   const canResolve = comment.state === 'Open';
   const canReopen = comment.state === 'Resolved';
   const answer = comment.developer_answer != null && comment.developer_answer.trim().length > 0 ? comment.developer_answer : null;
@@ -187,9 +187,9 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
           <span className="font-mono text-foreground"><bdi>{comment.path}</bdi></span>
         ) : null}
         <span data-testid={`comment-state-${comment.id}`} className="text-muted-foreground">{comment.state}</span>
-        {mediaAnchorLabel !== null ? (
-          <Badge tone="info" testId={`comment-media-anchor-${comment.id}`} title={mediaAnchorLabel} className="font-mono tabular-nums">
-            {mediaAnchorLabel}
+        {anchorChip !== null ? (
+          <Badge tone="info" testId={`comment-media-anchor-${comment.id}`} title={anchorChip.title} className="min-w-0 max-w-40 tabular-nums">
+            <span className="truncate">{anchorChip.label}</span>
           </Badge>
         ) : lineChanged ? (
           <span className="text-muted-foreground">on a line that changed</span>

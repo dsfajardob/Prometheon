@@ -655,6 +655,7 @@ mod tests {
         assert!(init.contains(&HarnessStreamEvent::SessionStarted {
             session_id: "ses_agy_1".to_owned(),
             model: Some("gemini-4-carbon".to_owned()),
+            billing: None,
         }));
 
         let ok = AntigravityHarness.parse_stream_line(

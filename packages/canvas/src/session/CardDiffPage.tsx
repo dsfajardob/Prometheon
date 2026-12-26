@@ -59,6 +59,8 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
   const [diff, setDiff] = useState<CardDiffResponse | null>(null);
   const [comments, setComments] = useState<readonly ReviewComment[]>([]);
   const [sessionAssets, setSessionAssets] = useState<readonly AssetCatalogRecord[]>([]);
+  const stream = useSessionStore((s) => s.eventStreamClient);
+  const assetsReq = useRef(0);
   const [notice, setNotice] = useState<string | null>(null);
   // A `diff_changed` loads the diff again once; a second before a read succeeds shows its sentence.
   const changedInRow = useRef(false);
@@ -113,15 +115,35 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     [mediaReviewClientProp, client, baseUrl],
   );
 
-  useEffect(() => {
-    if (catalogClient === null) return undefined;
-    let cancelled = false;
+  // Only the latest read of the session's assets lands; the card keeping files reads them again.
+  const fetchAssets = useCallback((): void => {
+    if (catalogClient === null) return;
+    assetsReq.current += 1;
+    const asked = assetsReq.current;
     void catalogClient.listSessionAssets(session.id).then(
-      (page) => { if (!cancelled) setSessionAssets(page.assets); },
+      (page) => { if (asked === assetsReq.current) setSessionAssets(page.assets); },
       () => undefined,
     );
-    return (): void => { cancelled = true; };
   }, [catalogClient, session.id]);
+
+  useEffect(() => {
+    fetchAssets();
+    return (): void => { assetsReq.current += 1; };
+  }, [fetchAssets]);
+
+  // A swapped candidate lands when the driver applies it: the open drawer shows it then.
+  useEffect(() => {
+    const handle = stream?.openSessionStream(session.id, {
+      onEvent: (frame) => {
+        if (frame.stream !== 'session' || frame.eventType !== 'assets_collected') return;
+        if (frame.card_id != null && frame.card_id !== card.id) return;
+        fetchAssets();
+        fetchDiff();
+        void fetchComments();
+      },
+    });
+    return (): void => { handle?.close(); };
+  }, [stream, session.id, card.id, fetchAssets, fetchDiff, fetchComments]);
 
   useEffect(() => {
     fetchDiff();

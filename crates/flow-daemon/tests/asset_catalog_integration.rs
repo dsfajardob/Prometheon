@@ -306,6 +306,88 @@ async fn everything_is_read_back_after_a_restart_and_a_key_is_never_kept() -> Te
     Ok(())
 }
 
+/// Each session that makes a file gets its row and its event, even with the bytes of the newest
+/// version another session made in the same folder; the same session again gets neither.
+#[tokio::test]
+async fn another_session_with_the_same_bytes_gets_its_own_row_and_event() -> TestResult {
+    let ws = TempDir::new()?;
+    let db = store(ws.path()).await?;
+    let one = node_run(Some("ses_1"), Some("fld_a"));
+    let two = node_run(Some("ses_2"), Some("fld_a"));
+    let logo = || vec![file("assets/logo.png", "aa")];
+    let versions = |rows: &[flow_contracts::AssetCatalogRecord]| -> Vec<u32> {
+        rows.iter().map(|r| r.version).collect()
+    };
+    assert_eq!(
+        versions(&db.keep_collected_assets(&one, logo()).await?),
+        [1]
+    );
+    let second = db.keep_collected_assets(&two, logo()).await?;
+    assert_eq!(versions(&second), [2]);
+    assert!(db.keep_collected_assets(&two, logo()).await?.is_empty());
+    assert_eq!(count(db.pool(), COLLECTED).await?, 2);
+    let listed = db
+        .list_session_assets(&SessionId::new("ses_2"), None, 50)
+        .await?;
+    assert_eq!(listed.assets, second);
+    Ok(())
+}
+
+/// Deleting a session deletes the files it collected, its tries and its picture requests in
+/// its one transaction; another session's stay.
+#[tokio::test]
+async fn deleting_a_session_deletes_its_files_tries_and_picture_requests() -> TestResult {
+    let ws = TempDir::new()?;
+    let db = store(ws.path()).await?;
+    sqlx::raw_sql(
+        "INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms)
+         VALUES ('ses_1', 'Completed', '{}', 1, 1), ('ses_2', 'Completed', '{}', 1, 1)",
+    )
+    .execute(db.pool())
+    .await?;
+    for sid in ["ses_1", "ses_2"] {
+        let run = CollectedNodeRun {
+            run_id: RunId::new(format!("run_{sid}")),
+            ..node_run(Some(sid), Some("fld_a"))
+        };
+        let files = vec![file(&format!("assets/{sid}.png"), sid)];
+        assert_eq!(db.keep_collected_assets(&run, files).await?.len(), 1);
+        sqlx::query(
+            "INSERT INTO asset_tries (id, session_id, run_id, node_id, invocation_id, agent_id,
+                name, try_number, source_json, started_at_utc_ms)
+             VALUES (?1, ?2, ?3, 'worker', 'inv_1', 'agt_worker', 'logo', 1, '{}', 1)",
+        )
+        .bind(format!("try_{sid}"))
+        .bind(sid)
+        .bind(run.run_id.as_str())
+        .execute(db.pool())
+        .await?;
+        sqlx::query(
+            "INSERT INTO picture_requests (id, session_id, turn_id, run_id, node_id,
+                invocation_id, agent_id, try_id, name, scope_key, request_json,
+                asked_at_utc_ms, state)
+             VALUES (?1, ?2, 'trn_1', ?3, 'worker', 'inv_1', 'agt_worker', ?4, 'logo', 'turn',
+                '{}', 1, 'open')",
+        )
+        .bind(format!("pic_{sid}"))
+        .bind(sid)
+        .bind(run.run_id.as_str())
+        .bind(format!("try_{sid}"))
+        .execute(db.pool())
+        .await?;
+    }
+    assert!(db.delete_session(&SessionId::new("ses_1")).await?);
+    for sql in [
+        "SELECT session_id FROM asset_catalog",
+        "SELECT session_id FROM asset_tries",
+        "SELECT session_id FROM picture_requests",
+    ] {
+        let left: Vec<String> = sqlx::query_scalar(sql).fetch_all(db.pool()).await?;
+        assert_eq!(left, ["ses_2"], "{sql}");
+    }
+    Ok(())
+}
+
 #[test]
 fn the_module_has_no_update_and_no_delete() {
     let source = include_str!("../src/asset_catalog_db.rs");
