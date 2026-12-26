@@ -219,3 +219,71 @@ async fn a_session_from_a_finished_spec_names_no_attached_file() -> TestResult {
     bench.d.shutdown().await;
     Ok(())
 }
+
+/// Findings 8 and 9: a launch picture and a picture pasted into the brief reach a vision agent
+/// the same way, as `<hash>.png` in the run's media folder, there when its CLI starts; an
+/// address that names no stored picture stays as it is, and the stored brief keeps `cas:`.
+#[tokio::test]
+async fn pictures_reach_a_vision_agent_as_named_copies_in_the_runs_media_folder() -> TestResult {
+    let ws = TempDir::new()?;
+    let bench = bench(ws.path()).await?;
+    let project = bench.project_id.as_str().ok_or("project id")?;
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRpasted".to_vec();
+    let upload = format!("/api/assets?project_id={project}");
+    let pasted = send(&bench.d, Method::POST, &upload, Body::from(png)).await?["hash"]
+        .as_str()
+        .ok_or("no hash")?
+        .to_owned();
+    let (gone, text) = ("0".repeat(64), "ab".repeat(32));
+    let launched =
+        flow_engine::media_review::encode_base64(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRshot");
+    let brief = format!("Match ![mock.png](cas:{pasted}) and ![gone](cas:{gone}), not cas:{text}");
+    let attachments = json!([{"name": "shot.png", "path": format!("data:image/png;base64,{launched}"), "kind": "Image"}]);
+    let session = bench
+        .run(json!({"brief": brief, "attachments": attachments}))
+        .await?;
+    assert_eq!(session.brief, brief, "the stored brief keeps its addresses");
+    let files = (session.launch_snapshot.as_ref()).and_then(|s| s.attachments.clone());
+    let shot = (files.iter().flatten().find(|f| f.name == "shot.png"))
+        .and_then(|f| f.hash.clone())
+        .ok_or("no launch picture")?;
+
+    let media = format!(
+        "{}/.prometheon/runs/",
+        std::fs::canonicalize(ws.path())?.display()
+    );
+    let raw_media = format!("{}/.prometheon/runs/", ws.path().display());
+    for prompt in bench.prompts()? {
+        for (name, hash) in [("mock.png", pasted.as_str()), ("shot.png", shot.as_str())] {
+            let line = format!("![{name}](");
+            let at = prompt
+                .find(&line)
+                .ok_or_else(|| format!("{name}: {prompt}"))?;
+            let path = &prompt[at + line.len()..];
+            assert!(
+                path.starts_with(&media) || path.starts_with(&raw_media),
+                "{name}: {prompt}"
+            );
+            let file = format!("/media/{hash}.png)");
+            assert!(
+                path.split(')')
+                    .next()
+                    .is_some_and(|p| format!("{p})").ends_with(&file)),
+                "{prompt}"
+            );
+            assert!(!prompt.contains(&format!("cas:{hash}")), "{prompt}");
+        }
+        assert!(prompt.contains(&format!("![gone](cas:{gone})")), "{prompt}");
+        assert!(prompt.contains(&format!("not cas:{text}")), "{prompt}");
+        assert!(
+            !prompt.contains("assets/blobs"),
+            "no extensionless CAS path: {prompt}"
+        );
+    }
+    let seen = std::fs::read_to_string(bench.logs.path().join("seen"))?;
+    for hash in [&pasted, &shot.to_string()] {
+        assert!(seen.contains(&format!("/media/{hash}.png")), "{seen}");
+    }
+    bench.d.shutdown().await;
+    Ok(())
+}

@@ -25,6 +25,7 @@ pub mod backup_rules;
 pub mod branch_gate;
 pub mod break_rules;
 pub mod builder_draft;
+pub mod cas_pictures;
 pub mod catalog_rules;
 pub mod clean_code;
 pub mod code_output;

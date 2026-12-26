@@ -407,18 +407,15 @@ impl EventPublisher {
     }
 }
 
-/// The files a session's launch stored: a picture by the path of its blob in the workspace CAS.
-fn launch_attachments(
-    session: Option<&flow_contracts::Session>,
-    assets: &dyn AssetStore,
-) -> Vec<BriefAttachment> {
+/// The files the person attached at launch: a picture by its workspace CAS address, which the
+/// node hands over as a read-only copy when it starts (the bytes decide whether it is one).
+fn launch_attachments(session: Option<&flow_contracts::Session>) -> Vec<BriefAttachment> {
     let files = session.map_or(&[][..], crate::sessions_routes::attached_by_person);
     (files.iter())
         .map(|file| BriefAttachment {
             name: file.name.clone(),
-            stored_image: (file.hash.as_ref())
-                .filter(|_| matches!(file.kind, flow_contracts::AssetKind::Image))
-                .and_then(|hash| assets.blob_path(hash).ok()),
+            picture: (file.hash.clone())
+                .filter(|_| matches!(file.kind, flow_contracts::AssetKind::Image)),
         })
         .collect()
 }
@@ -2430,7 +2427,7 @@ impl RunManager {
             .and_then(|s| s.child_of.clone())
             .map(|link| link.top_session_id);
         // The files the person attached at launch, named in every brief (SHELL-01).
-        let attached = launch_attachments(session_row.as_ref(), store.asset_store().as_ref());
+        let attached = launch_attachments(session_row.as_ref());
         // Flow steps find or start their child sessions, with the round's values for a brief.
         let has_subflow = (flow.nodes.iter()).any(|n| matches!(n.kind, NodeKind::SubFlow { .. }));
         let subflows = match (self.subflows.get().and_then(Weak::upgrade), &session) {
@@ -2687,7 +2684,7 @@ impl RunManager {
                 None
             }
         };
-        // A CLI that reads pictures opens the attached ones in the CAS, read-only.
+        // A CLI that reads pictures is handed the attached ones as picture lines.
         let reads_images: BTreeMap<NodeId, bool> = (planned.keys())
             .map(|id| {
                 (
@@ -2696,7 +2693,7 @@ impl RunManager {
                 )
             })
             .collect();
-        let attached_dirs = attach_files_to_briefs(&mut flow, &attached, &reads_images);
+        attach_files_to_briefs(&mut flow, &attached, &reads_images);
         let (run_art, art_dirs) = match art_direction
             .as_ref()
             .filter(|_| run_has_asset_node(&flow, &planned, &effective_node_kinds))
@@ -2753,7 +2750,7 @@ impl RunManager {
                 }
             }
         }
-        for dir in art_dirs.into_iter().chain(attached_dirs) {
+        for dir in art_dirs {
             if !read_only_dirs.contains(&dir) {
                 read_only_dirs.push(dir);
             }

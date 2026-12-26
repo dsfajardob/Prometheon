@@ -6,14 +6,14 @@ use std::{
 
 use flow_contracts::{
     AgentId, AgentNotRunnableReason, AgentOverride, AgentProfile, AgentRuntimeConfig,
-    AvailableRoutesResponse, ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt,
-    EdgeInteraction, EdgeKind, EffortId, FallbackList, FieldValidationError, FlowAgentBindingDef,
-    FlowConfigFile, FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot, FlowSlotEdge,
-    FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessDetection,
-    HarnessId, HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId, NodeKind, OutputContract,
-    OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettings, PromptPartOrigin,
-    PromptPartRecord, RagStrategyInfo, SlotReadiness, StepId, ValidationError,
-    documents_of_record_paths, ports,
+    AvailableRoutesResponse, Blake3Hash, ComposedPromptBundle, ComposedPromptPart,
+    ComposedSystemPrompt, EdgeInteraction, EdgeKind, EffortId, FallbackList, FieldValidationError,
+    FlowAgentBindingDef, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot,
+    FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode,
+    HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId,
+    NodeKind, OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding,
+    ProjectSettings, PromptPartOrigin, PromptPartRecord, RagStrategyInfo, SlotReadiness, StepId,
+    ValidationError, documents_of_record_paths, ports,
 };
 
 use crate::{
@@ -407,24 +407,26 @@ fn render_project_folders_summary(project: &Project) -> String {
     out
 }
 
-/// A file the person attached at launch, as an agent's brief names it. `stored_image` is the
-/// path of its blob in the workspace CAS when it is a picture stored there.
+/// A file the person attached at launch, as an agent's brief names it. `picture` is its
+/// workspace CAS address when it is a picture stored there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BriefAttachment {
     pub name: String,
-    pub stored_image: Option<PathBuf>,
+    pub picture: Option<Blake3Hash>,
 }
 
 /// The brief with the launch's attached files: an agent whose CLI reads pictures is handed each
-/// stored picture by its CAS path; every other file, and every file for an agent that cannot,
-/// is named by its file name. No attachment leaves the brief as it is.
+/// stored picture as its picture line `![name](cas:<hash>)`, which points at its read-only copy
+/// when the node starts (one way for every picture, [`crate::cas_pictures`]); every other file,
+/// and every file for an agent that cannot, is named by its file name. No attachment leaves the
+/// brief as it is.
 #[must_use]
 fn brief_with_attachments(brief: &str, files: &[BriefAttachment], reads_images: bool) -> String {
     if files.is_empty() {
         return brief.to_owned();
     }
     let (pictures, named): (Vec<&BriefAttachment>, Vec<&BriefAttachment>) =
-        (files.iter()).partition(|f| reads_images && f.stored_image.is_some());
+        (files.iter()).partition(|f| reads_images && f.picture.is_some());
     let mut out = brief.trim_end().to_owned();
     let mut section = |heading: &str, items: Vec<String>| {
         if items.is_empty() {
@@ -439,10 +441,15 @@ fn brief_with_attachments(brief: &str, files: &[BriefAttachment], reads_images: 
             out.push_str(&item);
         }
     };
-    let paths = (pictures.iter().filter_map(|f| f.stored_image.as_ref()))
-        .map(|path| path.display().to_string())
+    let lines = (pictures.iter())
+        .filter_map(|f| {
+            Some(crate::cas_pictures::cas_picture_line(
+                &f.name,
+                f.picture.as_ref()?,
+            ))
+        })
         .collect();
-    section("## Attached pictures (open each file to see it)", paths);
+    section("## Attached pictures (open each file to see it)", lines);
     section(
         "## Attached files",
         named.iter().map(|f| f.name.clone()).collect(),
@@ -451,17 +458,15 @@ fn brief_with_attachments(brief: &str, files: &[BriefAttachment], reads_images: 
 }
 
 /// Names the launch's attached files in the brief of each agent node in `reads_images` (the
-/// planned ones): by CAS path where the value is `true`, by file name otherwise. A node with no
-/// brief is left alone. Returns the folders of the pictures handed by path, which the run lets
-/// its CLIs read.
+/// planned ones): pictures by their picture line where the value is `true`, every file by its
+/// name otherwise. A node with no brief is left alone.
 pub fn attach_files_to_briefs(
     flow: &mut FlowGraph,
     files: &[BriefAttachment],
     reads_images: &BTreeMap<NodeId, bool>,
-) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
+) {
     if files.is_empty() {
-        return dirs;
+        return;
     }
     for node in &mut flow.nodes {
         let (
@@ -478,14 +483,7 @@ pub fn attach_files_to_briefs(
             continue;
         };
         *brief = brief_with_attachments(brief, files, reads);
-        if reads {
-            let parents = (files.iter()).filter_map(|f| f.stored_image.as_deref()?.parent());
-            dirs.extend(parents.map(Path::to_path_buf));
-        }
     }
-    dirs.sort();
-    dirs.dedup();
-    dirs
 }
 
 // ─── 3. PROMPT TEMPLATE RENDERER ────────────────────────────────────────────
@@ -1791,18 +1789,19 @@ mod tests {
         let files = [
             BriefAttachment {
                 name: "shot.png".to_owned(),
-                stored_image: Some(PathBuf::from("/w/.prometheon/assets/ab/abcd")),
+                picture: Some(Blake3Hash::new("ab".repeat(32))),
             },
             BriefAttachment {
                 name: "notes.md".to_owned(),
-                stored_image: None,
+                picture: None,
             },
         ];
         let reads = BTreeMap::from(reads);
-        let dirs = attach_files_to_briefs(&mut flow, &files, &reads);
-        assert_eq!(dirs, vec![PathBuf::from("/w/.prometheon/assets/ab")]);
-        let pictures =
-            "## Attached pictures (open each file to see it)\n- /w/.prometheon/assets/ab/abcd";
+        attach_files_to_briefs(&mut flow, &files, &reads);
+        let pictures = format!(
+            "## Attached pictures (open each file to see it)\n- ![shot.png](cas:{})",
+            "ab".repeat(32)
+        );
         let brief_of = |flow: &FlowGraph, id: &str| match &flow
             .nodes
             .iter()
@@ -1832,7 +1831,7 @@ mod tests {
             assert_eq!(brief_of(&flow, id), brief, "{id}");
         }
         let before = flow.clone();
-        assert!(attach_files_to_briefs(&mut flow, &[], &reads).is_empty());
+        attach_files_to_briefs(&mut flow, &[], &reads);
         assert_eq!(flow, before);
     }
 
