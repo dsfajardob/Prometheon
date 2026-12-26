@@ -220,12 +220,16 @@ async fn read_start(file: tokio::fs::File, max_bytes: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Whether a text file of at most [`ASSET_TEXT_SCAN_MAX_BYTES`] holds a key-shaped text.
+/// Whether a text file (an SVG picture is text too) of at most [`ASSET_TEXT_SCAN_MAX_BYTES`]
+/// holds a key-shaped text.
 async fn holds_a_key(dir: &Path, file: &FoundAssetFile) -> bool {
-    let text = matches!(
-        file.kind,
-        AssetKind::Text | AssetKind::Code | AssetKind::Data
-    );
+    let svg = (file.mime.split(';').next().unwrap_or_default().trim())
+        .eq_ignore_ascii_case("image/svg+xml");
+    let text = svg
+        || matches!(
+            file.kind,
+            AssetKind::Text | AssetKind::Code | AssetKind::Data
+        );
     if !text || file.size_bytes > ASSET_TEXT_SCAN_MAX_BYTES {
         return false;
     }
@@ -492,4 +496,35 @@ async fn taken_tries(
     (rows.into_iter())
         .filter_map(|(id, raw)| Some((AssetTryId::new(id), serde_json::from_str(&raw).ok()?)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An SVG picture is read for a key like any text file; a raster picture is not.
+    #[tokio::test]
+    async fn an_svg_that_holds_a_key_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        let key = "ghp_123456789012345678901234567890123456";
+        let svg = format!("<svg xmlns='http://www.w3.org/2000/svg'><text>{key}</text></svg>");
+        std::fs::write(dir.path().join("logo.svg"), &svg)?;
+        std::fs::write(dir.path().join("calm.svg"), "<svg/>")?;
+        let found = |path: &str, kind, mime: &str| FoundAssetFile {
+            path: path.to_owned(),
+            size_bytes: 64,
+            kind,
+            mime: mime.to_owned(),
+            scene_root: None,
+            in_lfs: false,
+        };
+        let logo = found("logo.svg", AssetKind::Image, "image/svg+xml");
+        assert!(holds_a_key(dir.path(), &logo).await);
+        let calm = found("calm.svg", AssetKind::Image, "image/svg+xml");
+        assert!(!holds_a_key(dir.path(), &calm).await);
+        std::fs::write(dir.path().join("p.png"), &svg)?;
+        let png = found("p.png", AssetKind::Image, "image/png");
+        assert!(!holds_a_key(dir.path(), &png).await);
+        Ok(())
+    }
 }

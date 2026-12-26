@@ -21,7 +21,7 @@ use flow_engine::{
     asset_measures::read_measures,
     asset_probe::probe_file_type,
     asset_worker::retake_candidate,
-    evaluate_gate_decision,
+    evaluate_gate_decision, mask_secrets,
     media_review::{
         ReportAssetInput, build_report_asset_manifest, is_passive_raster_image_mime,
         validate_media_anchor,
@@ -256,6 +256,8 @@ fn is_commit_sha(commit: &str) -> bool {
     matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// The SVG's text for a diff, cut at [`SVG_DIFF_TEXT_MAX_BYTES`], with key-shaped values masked
+/// as in a card's diff.
 fn bounded_svg_text(raw: &[u8]) -> Option<String> {
     let cap = usize::try_from(SVG_DIFF_TEXT_MAX_BYTES).unwrap_or(64 * 1024);
     let slice = &raw[..raw.len().min(cap)];
@@ -266,7 +268,7 @@ fn bounded_svg_text(raw: &[u8]) -> Option<String> {
         }
         Err(_) => return None,
     };
-    Some(valid.to_owned())
+    Some(mask_secrets(valid).into_owned())
 }
 
 async fn read_blob_capped(
@@ -584,4 +586,18 @@ async fn session_report_manifest(
         })
         .collect();
     Ok(Json(build_report_asset_manifest(&inputs, has_more)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_svg_text_of_a_diff_masks_a_key() {
+        let key = "ghp_123456789012345678901234567890123456";
+        let svg = format!("<svg><text>{key}</text></svg>");
+        let text = bounded_svg_text(svg.as_bytes()).unwrap_or_default();
+        assert!(text.starts_with("<svg><text>"), "{text}");
+        assert!(!text.contains(key), "{text}");
+    }
 }
