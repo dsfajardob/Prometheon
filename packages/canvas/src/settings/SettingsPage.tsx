@@ -120,7 +120,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
   const Section = open === undefined ? null : getLazySection(open);
 
   return (
-    <main data-testid="page-settings" className="min-h-0 flex-1 overflow-y-auto text-foreground">
+    <div data-testid="page-settings" className="min-h-0 flex-1 overflow-y-auto text-foreground">
       <PageContainer width="default">
         <PageHeader title="Settings" titleTestId="settings-page-title" />
         <div className="grid grid-cols-[13rem_minmax(0,1fr)] items-start gap-10">
@@ -191,6 +191,6 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </main>
+    </div>
   );
 }

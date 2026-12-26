@@ -2826,10 +2826,18 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 return (
                   <tr
                     key={turn.id}
+                    data-testid={`session-graph-list-row-${turn.id}`}
+                    tabIndex={0}
+                    aria-label={`Inspect ${turn.title}`}
                     onClick={() => {
                       handleInspectTurn(turn.id);
                     }}
-                    className={`cursor-pointer border-t border-border transition-colors hover:bg-accent/50 ${turn.id === selectedTurnId ? 'bg-primary/8' : ''}`}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter' && e.key !== ' ') return;
+                      e.preventDefault();
+                      handleInspectTurn(turn.id);
+                    }}
+                    className={`cursor-pointer border-t border-border transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${turn.id === selectedTurnId ? 'bg-primary/8' : ''}`}
                   >
                     <td className="px-3 py-2.5 font-medium text-foreground">
                       {turn.title}

@@ -46,6 +46,7 @@ export type { DrawerShellProps } from './DrawerShell';
 
 export { LiveAnnouncer, announce, useAnnounceTransition } from './LiveAnnouncer';
 export { SkipToContentLink, MAIN_CONTENT_ID } from './SkipToContentLink';
+export { trapTab, useFocusReturn } from './focusTrap';
 
 export { ErrorBanner } from './ErrorBanner';
 export type { ErrorBannerProps } from './ErrorBanner';

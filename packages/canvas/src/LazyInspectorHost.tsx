@@ -5,9 +5,10 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
-import type { ComponentType, LazyExoticComponent, ReactElement } from 'react';
+import type { ComponentType, KeyboardEvent, LazyExoticComponent, ReactElement } from 'react';
 import { describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
@@ -50,7 +51,7 @@ import {
 import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './workspace/ProjectAgentsOverridesView';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
-import { Button, DrawerShell, ErrorBoundary, toast } from '@prometheon/ui';
+import { Button, DrawerShell, ErrorBoundary, toast, trapTab, useFocusReturn } from '@prometheon/ui';
 import {
   ArrowLeftRight,
   Copy,
@@ -105,7 +106,7 @@ function getLazyInspectorComponent(
   return next;
 }
 
-/** Below 1280px the inspector covers the canvas (DESIGN §5): its drawer then holds the focus. */
+/** Below 1280px the inspector covers the canvas (DESIGN §5): the host then holds the focus. */
 function useOverlaysCanvas(): boolean {
   const [narrow, setNarrow] = useState(() => window.innerWidth < 1280);
   useEffect(() => {
@@ -117,7 +118,6 @@ function useOverlaysCanvas(): boolean {
 }
 
 function InspectorSuspenseFallback(props: {
-  readonly overlay: boolean;
   readonly label: string;
   readonly headerActions?: ReactElement | undefined;
   readonly onClose: () => void;
@@ -128,7 +128,6 @@ function InspectorSuspenseFallback(props: {
       subtitle="Loading inspector..."
       headerActions={props.headerActions}
       onClose={props.onClose}
-      overlay={props.overlay}
       testId="inspector-loading-fallback"
     >
       <div className="flex h-40 items-center justify-center">
@@ -222,6 +221,10 @@ export function LazyInspectorHost(
   } = props;
 
   const overlay = useOverlaysCanvas();
+  // Overlaying, the whole host is the trapped surface: its mode tabs and actions sit inside it,
+  // so the drawers within stay docked (a trap of their own would leave the tabs out).
+  const hostRef = useRef<HTMLDivElement>(null);
+  useFocusReturn(hostRef, overlay ? (panel): HTMLElement => panel : null);
   // Subscribes exclusively to the selected node's runtime snapshot and logs.
   const runtime = useRunTelemetryStore(selectNodeRuntime(node.id));
   const logs = useRunTelemetryStore(selectNodeLogs(node.id));
@@ -396,6 +399,10 @@ export function LazyInspectorHost(
 
   return (
     <div
+      ref={hostRef}
+      {...(overlay
+        ? { tabIndex: -1, onKeyDown: (event: KeyboardEvent<HTMLDivElement>): void => { trapTab(event, hostRef.current); } }
+        : {})}
       data-testid="lazy-inspector-host"
       data-node-id={node.id}
       className="flex h-full max-w-[46vw] shrink-0 flex-col bg-background text-foreground"
@@ -557,7 +564,6 @@ export function LazyInspectorHost(
             title={`Replace · ${resolvedNodeTitle}`}
             headerActions={sameAgentTurnBadge}
             onClose={onClose}
-            overlay={overlay}
             testId="node-replace-drawer"
           >
             <NodeReplacementPanel
@@ -575,7 +581,6 @@ export function LazyInspectorHost(
             title={`Configure · ${resolvedNodeTitle}`}
             headerActions={sameAgentTurnBadge}
             onClose={onClose}
-            overlay={overlay}
             testId="node-config-drawer"
           >
             <FlowStepsProvider steps={orderedSteps}>
@@ -603,7 +608,6 @@ export function LazyInspectorHost(
           <Suspense
             fallback={
               <InspectorSuspenseFallback
-                overlay={overlay}
                 label={resolvedNodeTitle}
                 headerActions={sameAgentTurnBadge}
                 onClose={onClose}
@@ -629,6 +633,7 @@ export function LazyInspectorHost(
               availableFlows,
               loadFlowVersions,
               projectFolders,
+              overlay,
             })}
           </Suspense>
           </ErrorBoundary>
@@ -637,7 +642,6 @@ export function LazyInspectorHost(
             title={resolvedNodeTitle}
             headerActions={sameAgentTurnBadge}
             onClose={onClose}
-            overlay={overlay}
             testId="node-inspector-empty"
           >
             <p className="text-xs text-muted-foreground">

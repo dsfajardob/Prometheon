@@ -608,7 +608,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const subdirError = mergedFieldErrors['asset_output_subdir'];
 
   return (
-    <main
+    <div
       data-testid="home-overview-page"
       className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
@@ -1418,6 +1418,6 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           setIsFolderPickerOpen(false);
         }}
       />
-    </main>
+    </div>
   );
 }

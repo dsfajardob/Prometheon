@@ -267,7 +267,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
   );
 
   return (
-    <main
+    <div
       data-testid="project-home-page"
       className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
@@ -731,6 +731,6 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
           setIsFolderPickerOpen(false);
         }}
       />
-    </main>
+    </div>
   );
 }

@@ -685,7 +685,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
   return (
     <section data-testid="project-agents-overrides-view" aria-label={projectName !== undefined ? `${projectName} agent overrides` : 'Project agent overrides'} className={cn('w-full text-foreground', className)}>
       <PageContainer width="wide" className="gap-5">
-        <PageHeader title="Project agent overrides" description="Tune model, context mode, environment variable names, and Library items for this project without changing global agent definitions." />
+        <PageHeader level={2} title="Project agent overrides" description="Tune model, context mode, environment variable names, and Library items for this project without changing global agent definitions." />
 
         {conflictMessage !== null ? (
           <div role="alert" data-testid="project-overrides-conflict-banner" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-status-warning/50 bg-status-warning/10 px-3.5 py-2.5 text-foreground">

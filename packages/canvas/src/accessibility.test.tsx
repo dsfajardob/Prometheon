@@ -1,0 +1,104 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Project } from '@prometheon/contracts';
+import { PROJECT_WORKSPACE_TABS, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { AppPage } from '@prometheon/domain';
+import { makeSession, makeTurn } from '@prometheon/domain/testing';
+import { MAIN_CONTENT_ID, THEME_STORAGE_KEY } from '@prometheon/ui';
+import { auditAccessibility, seriousFindings, tabOrder } from './accessibilityAudit';
+import { FlowWorkbench } from './FlowWorkbench';
+import { SessionGraphView } from './session/SessionGraphView';
+
+const BASE = 'http://127.0.0.1:4310';
+
+const PROJECT: Project = {
+  id: 'prj_a11y', name: 'a11y-project', description: '', root_path: '/Users/dev/a11y', asset_output_subdir: 'outputs',
+  linked_folders: [{ id: 'fld_a11y', path: '/Users/dev/a11y', label: 'Primary', is_primary_output: true, access: 'ReadWrite', is_writable_on_disk: true, git_branch: 'main', description: '' }],
+  core_instruction: '', created_at_utc_ms: 1, updated_at_utc_ms: 1,
+};
+const SESSION = makeSession({ id: 'ses_a11y', turns: [makeTurn({ id: 'trn_a11y', session_id: 'ses_a11y', title: 'Plan the work' })] });
+
+const flush = async (): Promise<void> => { await act(async () => { await new Promise((r) => { setTimeout(r, 0); }); }); };
+
+const go = (page: AppPage) => async (): Promise<void> => { act(() => { useNavigationStore.getState().setActivePage(page); }); await flush(); };
+
+/** Each screen of the app and how to reach it from a fresh shell. */
+const SCREENS: readonly (readonly [string, () => Promise<void>])[] = [
+  ['Home', go('home')],
+  ['Flows directory', go('flows')],
+  ['Dedicated flow editor', async () => { await go('flows')(); fireEvent.click(screen.getByTestId('flows-create-new')); await flush(); }],
+  ['Session workspace', async () => { act(() => { useSessionStore.getState().setSessions([SESSION]); useNavigationStore.getState().openSession(SESSION.id); }); await flush(); }],
+  // The project workspace's tabs are one screen: each is checked on its own.
+  ...PROJECT_WORKSPACE_TABS.map((tab) => [`Project workspace (${tab})`, async (): Promise<void> => {
+    act(() => { useProjectStore.setState({ projects: [PROJECT], activeProjectId: PROJECT.id, activeTab: tab }); useNavigationStore.getState().setActivePage('home'); });
+    await flush();
+    expect(screen.getByTestId('project-workspace-view').getAttribute('data-active-tab')).toBe(tab);
+  }] as const),
+  ['Watch', go('watch')],
+  ['Agents', go('agents')],
+  ['Library', go('library')],
+  ['Search', go('search')],
+  ['Plans', go('plans')],
+  ['Settings', go('settings')],
+];
+
+beforeEach(() => {
+  // No daemon: every request fails at once, as when it is not running.
+  vi.stubGlobal('fetch', () => Promise.reject(new TypeError('no daemon in tests')));
+  window.localStorage.clear();
+  useNavigationStore.getState().resetNavigation();
+  useSessionStore.getState().setSessions([]);
+  useProjectStore.setState({ projects: [], activeProjectId: null });
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); document.documentElement.classList.remove('dark'); });
+
+describe('accessibility at 1440x900 (ACCESS-03)', () => {
+  for (const theme of ['light', 'dark'] as const) {
+    it(`every screen has one main, one h1, named controls and a working Tab order (${theme})`, async () => {
+      expect([window.innerWidth, window.innerHeight]).toEqual([1440, 900]);
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+      render(<FlowWorkbench apiBaseUrl={BASE} />);
+      await flush();
+      expect(document.documentElement.classList.contains('dark')).toBe(theme === 'dark');
+      const failures: string[] = [];
+      for (const [name, open] of SCREENS) {
+        await open();
+        for (const f of seriousFindings(auditAccessibility(document))) failures.push(`${name}: ${f.rule} ${f.message} ${f.element}`);
+        // Keyboard traversal: every stop of the Tab order takes the focus, and the skip link comes first.
+        const order = tabOrder(document);
+        expect(order[0]?.textContent).toBe('Skip to content');
+        for (const el of order) { act(() => { el.focus(); }); if (document.activeElement !== el) failures.push(`${name}: Tab stop does not take the focus ${el.outerHTML.slice(0, 80)}`); }
+      }
+      expect(failures).toEqual([]);
+    }, 60_000);
+  }
+
+  it('the skip link moves the focus into the one main landmark', async () => {
+    render(<FlowWorkbench apiBaseUrl={BASE} />);
+    await flush();
+    const mains = document.querySelectorAll('main');
+    expect(mains).toHaveLength(1);
+    fireEvent.click(screen.getByText('Skip to content'));
+    expect(document.activeElement?.id).toBe(MAIN_CONTENT_ID);
+    expect(document.activeElement?.tagName).toBe('MAIN');
+  });
+
+  it('session list rows take the focus, open on Enter and Space, and show the list focus ring', () => {
+    const onSelectTurn = vi.fn();
+    render(<SessionGraphView session={SESSION} agents={[]} selectedTurnId={null} onSelectTurn={onSelectTurn} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    const row = screen.getByTestId('session-graph-list-row-trn_a11y');
+    expect(row.tabIndex).toBe(0);
+    expect(row.className).toContain('focus-visible:ring-2 focus-visible:ring-ring/50');
+    expect(tabOrder(document)).toContain(row);
+    for (const key of ['Enter', ' ', 'a']) fireEvent.keyDown(row, { key });
+    expect(onSelectTurn.mock.calls).toEqual([['trn_a11y'], ['trn_a11y']]);
+  });
+
+  it('reports a second main, a missing h1, nameless buttons and a control taken out of the Tab order, but not hidden stand-ins', () => {
+    document.body.innerHTML = `<main id="${MAIN_CONTENT_ID}"><main></main><button type="button"></button><a href="#x" tabindex="-1">Go</a><div role="tablist"><button type="button" role="tab" tabindex="-1">Tab</button></div><input type="file" class="hidden"><input type="file" class="sr-only" tabindex="-1" aria-hidden="true"><button type="button" class="hidden md:flex"></button></main>`;
+    const rules = seriousFindings(auditAccessibility(document)).map((f) => `${f.rule} ${f.element}`);
+    expect(rules).toEqual(['main-landmark (screen)', 'single-h1 (screen)', 'accessible-name button', 'keyboard-reachable a "Go"', 'accessible-name button']);
+    document.body.innerHTML = '';
+  });
+});
