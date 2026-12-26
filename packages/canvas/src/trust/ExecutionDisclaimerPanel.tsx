@@ -11,6 +11,8 @@ export interface ExecutionDisclaimerPanelProps {
   readonly primary?: boolean | undefined;
   readonly className?: string | undefined;
   readonly onAccepted?: (() => void) | undefined;
+  /** Also shown once accepted, to read again (Help); without the box and the button then. */
+  readonly showAccepted?: boolean | undefined;
 }
 
 /**
@@ -18,13 +20,14 @@ export interface ExecutionDisclaimerPanelProps {
  * button. Renders nothing until the text is read or once the current version is accepted.
  */
 export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): ReactElement | null {
-  const { primary = false, className = '', onAccepted } = props;
+  const { primary = false, className = '', onAccepted, showAccepted = false } = props;
   const view = useDisclaimerStore((s) => s.view);
   const [understood, setUnderstood] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
-  if (view === null || view.status.status === 'accepted') return null;
+  if (view === null || (view.status.status === 'accepted' && !showAccepted)) return null;
+  const accepted = view.status.status === 'accepted';
   const { disclaimer } = view;
   const confirm = (): void => {
     setBusy(true);
@@ -56,6 +59,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
           </div>
         ))}
       </dl>
+      {accepted ? <p data-testid="execution-disclaimer-accepted" className="text-muted-foreground">You accepted this text.</p> : (
       <div className="flex items-center justify-between gap-3">
         <label className="flex items-center gap-2 text-foreground">
           <input
@@ -80,6 +84,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
           {disclaimer.accept_label}
         </Button>
       </div>
+      )}
       {error !== null ? <p role="alert" className="text-status-error">{error}</p> : null}
     </section>
   );
@@ -111,7 +116,7 @@ export function ExecutionDisclaimerDialog(): ReactElement | null {
       <DialogContent testId="execution-disclaimer-dialog" ariaLabel="Local execution disclaimer" className="max-w-2xl">
         <div className="px-5 py-5">
           {view !== null && view.status.status === 'accepted' ? (
-            <p className="text-xs text-muted-foreground">The disclaimer is accepted. Try again.</p>
+            <ExecutionDisclaimerPanel showAccepted />
           ) : view === null && loadError !== null ? (
             <div className="flex items-center justify-between gap-3 text-xs">
               <p role="alert" data-testid="execution-disclaimer-load-error" className="text-status-error">

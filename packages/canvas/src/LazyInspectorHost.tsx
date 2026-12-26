@@ -5,9 +5,10 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
-import type { ComponentType, LazyExoticComponent, ReactElement } from 'react';
+import type { ComponentType, KeyboardEvent, LazyExoticComponent, ReactElement } from 'react';
 import { describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
@@ -50,7 +51,7 @@ import {
 import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './workspace/ProjectAgentsOverridesView';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
-import { Button, DrawerShell, ErrorBoundary, toast } from '@prometheon/ui';
+import { Button, DrawerShell, ErrorBoundary, toast, trapTab, useFocusReturn } from '@prometheon/ui';
 import {
   ArrowLeftRight,
   Copy,
@@ -103,6 +104,17 @@ function getLazyInspectorComponent(
   const next = lazy(() => plugin.loadComponent());
   lazyInspectorCache.set(plugin.id, next);
   return next;
+}
+
+/** Below 1280px the inspector covers the canvas (DESIGN §5): the host then holds the focus. */
+function useOverlaysCanvas(): boolean {
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 1280);
+  useEffect(() => {
+    const fit = (): void => { setNarrow(window.innerWidth < 1280); };
+    window.addEventListener('resize', fit);
+    return (): void => { window.removeEventListener('resize', fit); };
+  }, []);
+  return narrow;
 }
 
 function InspectorSuspenseFallback(props: {
@@ -208,6 +220,11 @@ export function LazyInspectorHost(
     runWorkspace,
   } = props;
 
+  const overlay = useOverlaysCanvas();
+  // Overlaying, the whole host is the trapped surface: its mode tabs and actions sit inside it,
+  // so the drawers within stay docked (a trap of their own would leave the tabs out).
+  const hostRef = useRef<HTMLDivElement>(null);
+  useFocusReturn(hostRef, overlay ? (panel): HTMLElement => panel : null);
   // Subscribes exclusively to the selected node's runtime snapshot and logs.
   const runtime = useRunTelemetryStore(selectNodeRuntime(node.id));
   const logs = useRunTelemetryStore(selectNodeLogs(node.id));
@@ -382,6 +399,10 @@ export function LazyInspectorHost(
 
   return (
     <div
+      ref={hostRef}
+      {...(overlay
+        ? { tabIndex: -1, onKeyDown: (event: KeyboardEvent<HTMLDivElement>): void => { trapTab(event, hostRef.current); } }
+        : {})}
       data-testid="lazy-inspector-host"
       data-node-id={node.id}
       className="flex h-full max-w-[46vw] shrink-0 flex-col bg-background text-foreground"
@@ -612,6 +633,7 @@ export function LazyInspectorHost(
               availableFlows,
               loadFlowVersions,
               projectFolders,
+              overlay,
             })}
           </Suspense>
           </ErrorBoundary>

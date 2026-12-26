@@ -41,6 +41,8 @@ export interface NavigationStoreState {
   readonly activeTurnId: string | null;
   /** The Settings section open last; kept when Settings is opened again without one. */
   readonly settingsSectionId: string | null;
+  /** The Glossary term to show and focus; kept in the store only, never in the address. */
+  readonly glossaryTermId: string | null;
   readonly sidebarCollapsed: boolean;
   readonly sidebarWidthPx: number;
   readonly pinnedProjectIds: readonly ProjectId[];
@@ -60,6 +62,8 @@ export interface NavigationStoreState {
   readonly closeHarness: () => void;
   /** Opens Settings at one section, so another screen can link to a setting. */
   readonly openSettings: (sectionId: string) => void;
+  /** Opens the Glossary page, at one term or (null) at its top. */
+  readonly openGlossary: (termId: string | null) => void;
   readonly toggleSidebar: () => void;
   readonly setSidebarCollapsed: (collapsed: boolean) => void;
   readonly setSidebarWidth: (px: number) => void;
@@ -187,6 +191,7 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     activeHarnessId: null,
     activeTurnId: readTurnQuery(),
     settingsSectionId: null,
+    glossaryTermId: null,
     ...sidebarFields(readSidebarPrefs(getLocalStorage())),
     beforeLeaveGuard: null,
 
@@ -205,6 +210,10 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
       }
       if (page === 'agents') {
         set({ activePage: 'agents', activeHarnessId: null });
+        return;
+      }
+      if (page === 'glossary') {
+        set({ activePage: 'glossary', glossaryTermId: null });
         return;
       }
       set({ activePage: page });
@@ -263,6 +272,14 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
       set({ activePage: 'settings', settingsSectionId: sectionId });
     },
 
+    openGlossary(termId: string | null): void {
+      const { beforeLeaveGuard, activePage } = get();
+      if (beforeLeaveGuard !== null && activePage !== 'glossary' && !beforeLeaveGuard(() => { set({ beforeLeaveGuard: null }); get().openGlossary(termId); })) {
+        return;
+      }
+      set({ activePage: 'glossary', glossaryTermId: termId });
+    },
+
     toggleSidebar(): void {
       set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed }));
       saveSidebar(get());
@@ -306,6 +323,7 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
         activeHarnessId: null,
         activeTurnId: null,
         settingsSectionId: null,
+        glossaryTermId: null,
         // The sidebar's preferences are the browser's: a reset reads them back, it never clears them.
         ...sidebarFields(readSidebarPrefs(getLocalStorage())),
         beforeLeaveGuard: null,

@@ -27,7 +27,7 @@ import type {
   OutputKind,
   PluginRegistry,
 } from '@prometheon/contracts';
-import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isAutoGate, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore, shouldConfirm, useAppSettingsStore } from '@prometheon/domain';
+import { LOOP_PACKAGE_MIN_HEIGHT, LOOP_PACKAGE_MIN_WIDTH, deriveEndTerminationTurnId, detectLoopExecutionGroups, formatFlowStepOutputBadge, getLoopParentMap, getNodeCardDimensions, isAutoGate, isFlowNodeDisabled, isLoopMemberEligible, projectPipelineLayout, resolveFlowStepOutputSpec, selectNodeRuntime, turnRoundFlowEngine, useAgentRosterStore, useFlowGraphStore, useRunTelemetryStore, shouldConfirm, singleKeyShortcutsEnabled, useAppSettingsStore } from '@prometheon/domain';
 import type {
   ConnectEdgeResult,
   ExpandedPipeline,
@@ -51,6 +51,7 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  TermHint,
   cn,
   isEditableElementFocused,
   toast,
@@ -1178,7 +1179,8 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                   className="h-3 w-3 shrink-0 text-status-accent"
                   aria-hidden="true"
                 />
-                <span className="truncate">Can talk to</span>
+                {/* Not truncated: the hint opens below the word and would be clipped. */}
+                <span>Can <TermHint term="talk-line">talk</TermHint> to</span>
               </div>
               <div className="truncate text-[10px] text-muted-foreground">
                 {`Peers ${nodeLabel} may consult`}
@@ -6196,6 +6198,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       const keyLower = event.key.toLowerCase();
       const hasPrimaryMod = (event.metaKey || event.ctrlKey) && !event.altKey;
       const hasNoMod = !event.metaKey && !event.ctrlKey && !event.altKey;
+      if (hasNoMod && (keyLower === 'f' || event.key === '/') && !singleKeyShortcutsEnabled()) return;
 
       if (event.key === 'Escape') {
         if (quickAddState !== null) {

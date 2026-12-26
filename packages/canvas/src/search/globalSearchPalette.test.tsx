@@ -5,9 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SearchHit, SearchResponse, SettingsSectionPlugin } from '@prometheon/contracts';
 import { parseSearchResponse, searchQueryString } from '@prometheon/domain';
 import type { AttentionRow } from '@prometheon/domain';
-import { GlobalCommandPalette, useGlobalShortcuts } from './GlobalCommandPalette';
+import { GlobalCommandPalette } from './GlobalCommandPalette';
 import type { PaletteEntry } from './GlobalCommandPalette';
-import { KeyboardShortcutsModal } from './KeyboardShortcutsModal';
+import { KeyboardShortcutsModal, useAppShortcuts } from './KeyboardShortcutsModal';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
@@ -31,7 +31,7 @@ const appearance: SettingsSectionPlugin = {
 function Harness(props: { readonly search?: (q: string) => Promise<SearchResponse>; readonly calls: string[]; readonly entries?: readonly PaletteEntry[] }): ReactElement {
   const [open, setOpen] = useState(false);
   const [keys, setKeys] = useState(false);
-  useGlobalShortcuts(() => { setOpen((was) => !was); }, () => { setKeys(true); });
+  useAppShortcuts({ onPalette: () => { setOpen((was) => !was); }, onShortcuts: () => { setKeys(true); }, onSidebar: () => undefined, onGo: () => undefined });
   const log = (what: string) => (): void => { props.calls.push(what); };
   return (
     <>
@@ -128,7 +128,7 @@ describe('global search palette (SEARCH-04)', () => {
     notes.blur();
     fireEvent.keyDown(window, { key: '?' });
     const modal = await screen.findByTestId('keyboard-shortcuts-modal');
-    for (const heading of ['Everywhere', 'Moving around', 'In a session', 'On a flow canvas']) {
+    for (const heading of ['Everywhere', 'Go to', 'In a session', 'On a flow canvas']) {
       expect(modal.textContent).toContain(heading);
     }
     expect(modal.textContent).toContain('Add a node');

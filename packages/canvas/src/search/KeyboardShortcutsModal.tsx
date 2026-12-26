@@ -1,5 +1,8 @@
+import { useEffect, useRef } from 'react';
 import type { ReactElement } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@prometheon/ui';
+import type { AppPage } from '@prometheon/domain';
+import { SHORTCUT_SCOPE_LABELS, resolveShortcut, shortcutsByScope, singleKeyShortcutsEnabled } from '@prometheon/domain';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, isEditableElementFocused } from '@prometheon/ui';
 
 /** The modifier key's name where the app runs: ⌘ on a Mac, Ctrl elsewhere. */
 export function modifierKeyLabel(): string {
@@ -7,26 +10,74 @@ export function modifierKeyLabel(): string {
   return /Mac|iPhone|iPad/.test(platform) ? '⌘' : 'Ctrl';
 }
 
-interface ShortcutGroup {
-  readonly title: string;
-  readonly rows: readonly (readonly [keys: string, does: string])[];
+/** How long the second key of a `g` sequence is waited for. */
+export const GO_SEQUENCE_TIMEOUT_MS = 1_000;
+
+export interface AppShortcutHandlers {
+  readonly onPalette: () => void;
+  readonly onShortcuts: () => void;
+  readonly onSidebar: () => void;
+  readonly onGo: (page: AppPage) => void;
 }
 
-/** Every shortcut the app answers, by where it works (each one is handled by that screen). */
-export function shortcutGroups(mod: string): readonly ShortcutGroup[] {
-  return [
-    { title: 'Everywhere', rows: [[`${mod} K`, 'Search and jump to anything'], ['?', 'Show these shortcuts'], ['Esc', 'Close a dialog or a drawer']] },
-    { title: 'Moving around', rows: [['Tab', 'Move to the next control or result'], ['Enter', 'Choose the focused result']] },
-    { title: 'In a session', rows: [['J  ↓', 'Next card waiting for review'], ['K  ↑', 'Previous card waiting for review'], ['Enter', 'Open the chosen card’s changes']] },
-    {
-      title: 'On a flow canvas',
-      rows: [
-        ['/', 'Add a node'], ['F', 'Fit the flow to the screen'], [`${mod} D`, 'Duplicate the selected node'],
-        [`${mod} Z`, 'Undo'], [`${mod} ⇧ Z`, 'Redo'], [`${mod} S`, 'Save the flow'],
-        ['Delete', 'Remove the selection'], ['Esc', 'Clear the selection'],
-      ],
-    },
-  ];
+/**
+ * The app's one listener for the shell's shortcuts (the registry in `@prometheon/domain`). It
+ * listens first (capture), so a `g` sequence's second key never reaches a screen's own key.
+ */
+export function useAppShortcuts(handlers: AppShortcutHandlers): void {
+  const current = useRef(handlers);
+  useEffect(() => { current.current = handlers; });
+  useEffect(() => {
+    let pendingGo = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const clearTimer = (): void => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      const result = resolveShortcut({
+        key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey,
+        editable: isEditableElementFocused(event.target),
+        dialogOpen: document.querySelector('[role="dialog"], [role="alertdialog"]') !== null,
+      }, pendingGo, singleKeyShortcutsEnabled());
+      clearTimer();
+      pendingGo = result.pendingGo;
+      if (pendingGo) timer = setTimeout(() => { pendingGo = false; timer = null; }, GO_SEQUENCE_TIMEOUT_MS);
+      const action = result.action;
+      if (action === null) return;
+      event.preventDefault();
+      const h = current.current;
+      switch (action.kind) {
+        case 'palette': h.onPalette(); return;
+        case 'shortcuts': h.onShortcuts(); return;
+        case 'sidebar': h.onSidebar(); return;
+        case 'go':
+          event.stopPropagation();
+          h.onGo(action.page);
+          return;
+        default:
+          action satisfies never;
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return (): void => {
+      clearTimer();
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, []);
+}
+
+/** One shortcut's key caps; `Mod` reads as the platform's modifier. */
+export function ShortcutKeys(props: { readonly keys: readonly string[]; readonly mod: string }): ReactElement {
+  return (
+    <span className="flex gap-1">
+      {props.keys.map((key, i) => (
+        <kbd key={`${key}-${String(i)}`} className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+          {key === 'Mod' ? props.mod : key}
+        </kbd>
+      ))}
+    </span>
+  );
 }
 
 export interface KeyboardShortcutsModalProps {
@@ -34,9 +85,9 @@ export interface KeyboardShortcutsModalProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-/** `?`: the keyboard shortcuts, grouped by where they work. */
+/** `?`: every registered shortcut, grouped by where it works. Closing gives the focus back. */
 export function KeyboardShortcutsModal(props: KeyboardShortcutsModalProps): ReactElement {
-  const groups = shortcutGroups(modifierKeyLabel());
+  const mod = modifierKeyLabel();
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent ariaLabel="Keyboard shortcuts" testId="keyboard-shortcuts-modal" className="max-w-lg">
@@ -44,14 +95,14 @@ export function KeyboardShortcutsModal(props: KeyboardShortcutsModalProps): Reac
           <DialogTitle>Keyboard shortcuts</DialogTitle>
         </DialogHeader>
         <div className="grid grid-cols-2 gap-x-6 gap-y-4">
-          {groups.map((group) => (
-            <section key={group.title} aria-label={group.title} className="flex flex-col gap-1">
-              <h3 className="text-xs font-semibold text-muted-foreground">{group.title}</h3>
+          {shortcutsByScope().map(({ scope, shortcuts }) => (
+            <section key={scope} aria-label={SHORTCUT_SCOPE_LABELS[scope]} data-testid={`shortcuts-scope-${scope}`} className="flex flex-col gap-1">
+              <h3 className="text-xs font-semibold text-muted-foreground">{SHORTCUT_SCOPE_LABELS[scope]}</h3>
               <dl className="flex flex-col gap-1">
-                {group.rows.map(([keys, does]) => (
-                  <div key={`${keys}-${does}`} className="flex items-baseline justify-between gap-3 text-xs">
-                    <dt className="text-foreground">{does}</dt>
-                    <dd><kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{keys}</kbd></dd>
+                {shortcuts.map((shortcut) => (
+                  <div key={shortcut.id} data-testid={`shortcut-${shortcut.id}`} className="flex items-baseline justify-between gap-3 text-xs">
+                    <dt className="text-foreground">{shortcut.description}</dt>
+                    <dd><ShortcutKeys keys={shortcut.keys} mod={mod} /></dd>
                   </div>
                 ))}
               </dl>

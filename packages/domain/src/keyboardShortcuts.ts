@@ -1,0 +1,138 @@
+import { getLocalStorage } from './navigationStore';
+import type { AppPage } from './navigationStore';
+
+/** Where a shortcut works; the shortcuts list groups by it. */
+export type ShortcutScope = 'everywhere' | 'go-to' | 'session' | 'canvas';
+
+/** What a shortcut the app shell answers does. A shortcut without one is answered by its screen. */
+export type ShortcutAction =
+  | { readonly kind: 'palette' }
+  | { readonly kind: 'shortcuts' }
+  | { readonly kind: 'sidebar' }
+  | { readonly kind: 'go'; readonly page: AppPage };
+
+export interface KeyboardShortcut {
+  readonly id: string;
+  readonly scope: ShortcutScope;
+  /** Key caps in the order they are pressed together or one after the other; `Mod` is ⌘ or Ctrl. */
+  readonly keys: readonly string[];
+  readonly description: string;
+  /** One key with no modifier (or a `g` sequence): the Keyboard setting can turn these off. */
+  readonly singleKey: boolean;
+  readonly action?: ShortcutAction | undefined;
+}
+
+const SHORTCUT_SCOPES: readonly ShortcutScope[] = ['everywhere', 'go-to', 'session', 'canvas'];
+
+export const SHORTCUT_SCOPE_LABELS: Readonly<Record<ShortcutScope, string>> = {
+  everywhere: 'Everywhere',
+  'go-to': 'Go to',
+  session: 'In a session',
+  canvas: 'On a flow canvas',
+};
+
+const goTo = (letter: string, page: AppPage, label: string): KeyboardShortcut => ({
+  id: `go-${page}`, scope: 'go-to', keys: ['G', letter], description: label, singleKey: true, action: { kind: 'go', page },
+});
+
+/**
+ * Every keyboard shortcut of the app, once. The shell answers the ones with an `action`; the others
+ * are answered by their screen (a dialog's Esc, a session's review keys, the flow canvas).
+ */
+export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcut[] = [
+  { id: 'palette', scope: 'everywhere', keys: ['Mod', 'K'], description: 'Search and jump to anything', singleKey: false, action: { kind: 'palette' } },
+  { id: 'shortcuts', scope: 'everywhere', keys: ['?'], description: 'Show these shortcuts', singleKey: true, action: { kind: 'shortcuts' } },
+  { id: 'sidebar', scope: 'everywhere', keys: ['['], description: 'Fold or open the sidebar', singleKey: true, action: { kind: 'sidebar' } },
+  { id: 'close', scope: 'everywhere', keys: ['Esc'], description: 'Close a dialog or a drawer', singleKey: false },
+  goTo('H', 'home', 'Home'),
+  goTo('F', 'flows', 'Flows'),
+  goTo('W', 'watch', 'Watch'),
+  goTo('A', 'agents', 'Agents'),
+  goTo('L', 'library', 'Library'),
+  { id: 'review-next', scope: 'session', keys: ['J'], description: 'Next card waiting for review', singleKey: true },
+  { id: 'review-previous', scope: 'session', keys: ['K'], description: 'Previous card waiting for review', singleKey: true },
+  { id: 'review-open', scope: 'session', keys: ['Enter'], description: 'Open the chosen card’s changes', singleKey: false },
+  { id: 'canvas-add', scope: 'canvas', keys: ['/'], description: 'Add a node', singleKey: true },
+  { id: 'canvas-fit', scope: 'canvas', keys: ['F'], description: 'Fit the flow to the screen', singleKey: true },
+  { id: 'canvas-duplicate', scope: 'canvas', keys: ['Mod', 'D'], description: 'Duplicate the selected node', singleKey: false },
+  { id: 'canvas-undo', scope: 'canvas', keys: ['Mod', 'Z'], description: 'Undo', singleKey: false },
+  { id: 'canvas-redo', scope: 'canvas', keys: ['Mod', '⇧', 'Z'], description: 'Redo', singleKey: false },
+  { id: 'canvas-save', scope: 'canvas', keys: ['Mod', 'S'], description: 'Save the flow', singleKey: false },
+  { id: 'canvas-delete', scope: 'canvas', keys: ['Delete'], description: 'Remove the selection', singleKey: false },
+  { id: 'canvas-clear', scope: 'canvas', keys: ['Esc'], description: 'Clear the selection', singleKey: false },
+];
+
+/** The registry by scope, in the order the scopes and the shortcuts are listed. */
+export function shortcutsByScope(): readonly { readonly scope: ShortcutScope; readonly shortcuts: readonly KeyboardShortcut[] }[] {
+  return SHORTCUT_SCOPES.map((scope) => ({
+    scope, shortcuts: KEYBOARD_SHORTCUTS.filter((s) => s.scope === scope),
+  }));
+}
+
+/** A key press as the shell sees it. */
+export interface ShortcutKeyInput {
+  readonly key: string;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  /** A text field, a select or editable content has the focus (`isEditableElementFocused`). */
+  readonly editable: boolean;
+  /** A dialog is open: single keys belong to it. */
+  readonly dialogOpen: boolean;
+}
+
+export interface ShortcutResolution {
+  readonly action: ShortcutAction | null;
+  /** `g` was pressed and waits for its second key. */
+  readonly pendingGo: boolean;
+}
+
+/**
+ * The shell's one decision for a key press. Single keys never fire while typing, with a modifier
+ * held, over a dialog, or when the Keyboard setting has turned them off.
+ */
+export function resolveShortcut(input: ShortcutKeyInput, pendingGo: boolean, singleKeysOn: boolean): ShortcutResolution {
+  const none: ShortcutResolution = { action: null, pendingGo: false };
+  const key = input.key;
+  // A Cmd or Ctrl chord types nothing, so it passes the text-field guard; a single key never does.
+  if ((input.metaKey || input.ctrlKey) && !input.altKey) {
+    return { action: key.toLowerCase() === 'k' ? { kind: 'palette' } : null, pendingGo: false };
+  }
+  if (input.editable || input.metaKey || input.ctrlKey || input.altKey || input.dialogOpen || !singleKeysOn) return none;
+  if (pendingGo) {
+    const go = KEYBOARD_SHORTCUTS.find((s) => s.scope === 'go-to' && s.keys[1]?.toLowerCase() === key);
+    if (go?.action !== undefined) return { action: go.action, pendingGo: false };
+  }
+  if (key === 'g') return { action: null, pendingGo: true };
+  if (key === '?') return { action: { kind: 'shortcuts' }, pendingGo: false };
+  if (key === '[') return { action: { kind: 'sidebar' }, pendingGo: false };
+  return none;
+}
+
+/** The Keyboard setting, kept per browser: no app-settings field holds it. */
+export const KEYBOARD_PREFS_STORAGE_KEY: string = 'prometheon.keyboard.v1';
+
+/** Whether single-key shortcuts are on (the default). */
+export function readSingleKeyShortcuts(storage: Storage | null): boolean {
+  if (storage === null) return true;
+  try {
+    const parsed: unknown = JSON.parse(storage.getItem(KEYBOARD_PREFS_STORAGE_KEY) ?? '{}');
+    return !(typeof parsed === 'object' && parsed !== null && 'singleKeys' in parsed && parsed.singleKeys === false);
+  } catch {
+    return true;
+  }
+}
+
+/** Read by every listener that answers a single key (the shell, the flow canvas, a session's review keys). */
+export function singleKeyShortcutsEnabled(): boolean {
+  return readSingleKeyShortcuts(getLocalStorage());
+}
+
+export function writeSingleKeyShortcuts(storage: Storage | null, on: boolean): void {
+  if (storage === null) return;
+  try {
+    storage.setItem(KEYBOARD_PREFS_STORAGE_KEY, JSON.stringify({ singleKeys: on }));
+  } catch {
+    // A browser that refuses storage keeps the choice for this visit only.
+  }
+}

@@ -7,7 +7,7 @@ import {
   validateDataFields,
 } from '@prometheon/contracts';
 import type { DataFieldDef, OutputKind } from '@prometheon/contracts';
-import { DataFieldsEditor, FieldErrorText, NativeSelect } from '@prometheon/ui';
+import { DataFieldsEditor, FieldErrorText, NativeSelect, TermHint } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
 import { INPUT_BASE_CLASS } from './agentForm/shared';
@@ -111,7 +111,7 @@ export function OutputContractEditor(props: OutputContractEditorProps): ReactEle
 
   return (
     <section data-testid="output-contract-editor" className="space-y-3">
-      <h2 className="text-sm font-semibold tracking-tight text-foreground">Output</h2>
+      <h2 className="text-sm font-semibold tracking-tight text-foreground"><TermHint term="contract">Output</TermHint></h2>
       <NativeSelect
         id="agent-output-kind" name="output_contract.kind" label="Output type" disabled={disabled}
         value={outputKind} options={outputKindOptions} hint={KIND_DESCRIPTIONS[outputKind]}

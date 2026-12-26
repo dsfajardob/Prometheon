@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CardAdvice, CardReviewEntry, IdentityOverview, LinkedFolder, OpenGate, ReviewComment, Session, SessionCard, SessionViewTab } from '@prometheon/contracts';
-import { createSpec003ApiClient, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { KEYBOARD_PREFS_STORAGE_KEY, createSpec003ApiClient, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { CardReviewPanel } from './CardReviewPanel';
@@ -242,6 +242,11 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
 
     fireEvent.keyDown(window, { key: 'j' });
     expect(screen.getByTestId('turn-review-queue-item-C-2').getAttribute('data-selected')).toBe('true');
+    // Settings > Keyboard turned single keys off: K stays quiet, the arrow still moves (ACCESS-02).
+    localStorage.setItem(KEYBOARD_PREFS_STORAGE_KEY, JSON.stringify({ singleKeys: false }));
+    fireEvent.keyDown(window, { key: 'k' });
+    expect(screen.getByTestId('turn-review-queue-item-C-2').getAttribute('data-selected')).toBe('true');
+    localStorage.removeItem(KEYBOARD_PREFS_STORAGE_KEY);
     fireEvent.keyDown(window, { key: 'ArrowUp' });
     expect(screen.getByTestId('turn-review-queue-item-C-1').getAttribute('data-selected')).toBe('true');
     fireEvent.keyDown(window, { key: 'ArrowDown' });

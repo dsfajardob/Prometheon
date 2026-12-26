@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { CardId, SessionCard, YoloConfig } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, Popover, PopoverContent, PopoverTrigger } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, Popover, PopoverContent, PopoverTrigger, TermHint } from '@prometheon/ui';
 import { isYoloOn } from '@prometheon/domain';
 import type { YoloSwitchKind } from '@prometheon/domain';
 import { AlertTriangle, Eye, Zap } from 'lucide-react';
@@ -75,7 +75,7 @@ export function YoloSwitchesPopover(props: YoloSwitchesPopoverProps): ReactEleme
       <PopoverContent align={openUp ? 'start' : 'end'} testId={`${testId}-popover`} className={openUp ? 'top-auto! bottom-full! mt-0! mb-1.5 w-[20rem] p-3' : 'w-[20rem] p-3'}>
         <div className="flex flex-col gap-2.5">
           <p className="text-xs text-muted-foreground">
-            {STRINGS.intro}
+            <span className="font-medium text-popover-foreground"><TermHint term="yolo" /></span>{' · '}{STRINGS.intro}
           </p>
           {YOLO_SWITCHES.map((s) => {
             const checked = isYoloSwitchChecked(value, s.kind);

@@ -246,7 +246,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
   const columns = wallColumns(tiles.length);
 
   return (
-    <main data-testid="page-watch" data-second-screen={secondScreen ? 'true' : 'false'} className="flex flex-1 flex-col overflow-hidden text-foreground">
+    <div data-testid="page-watch" data-second-screen={secondScreen ? 'true' : 'false'} className="flex flex-1 flex-col overflow-hidden text-foreground">
       <div className={secondScreen ? 'flex min-h-0 flex-1 flex-col gap-3 p-3' : 'contents'}>
         {secondScreen ? <div className="flex justify-end">{toggle}</div> : null}
         {secondScreen ? null : (
@@ -320,6 +320,6 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
           </Suspense>
         </div>
       ) : null}
-    </main>
+    </div>
   );
 }
