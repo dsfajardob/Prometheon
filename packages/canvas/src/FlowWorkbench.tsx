@@ -26,11 +26,13 @@ import type {
 } from '@prometheon/contracts';
 import { PlanWindowsContext } from '@prometheon/contracts';
 import { usePlanMeterView } from './plans/PlanMeterStrip';
+import { DashboardClientContext } from './dashboard/dashboardLinks';
 import {
   FlowApiError,
   createBlankTurnAwareFlow,
   createChatApiClient,
   createDisclaimerApiClient,
+  createDashboardApiClient,
   createEstimateApiClient,
   createFlowApiClient,
   createGitDeliveryApiClient,
@@ -214,6 +216,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const estimateClient = useMemo(() => createEstimateApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
+  const consumptionClient = useMemo(() => createDashboardApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   const chatClient = useMemo(() => createChatApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   const chatStreamClient = useMemo(() => resolvedApiClient.eventStreamClient?.() ?? null, [resolvedApiClient]);
 
@@ -1291,6 +1294,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       <TooltipProvider>
         <LimitHoldsProvider holds={limitHolds} loadInvocation={invocationsClient?.getInvocation ?? null}>
         <PlanWindowsContext.Provider value={planWindows}>
+        <DashboardClientContext.Provider value={consumptionClient}>
         <div
           data-testid="flow-workbench"
           className="flex h-screen w-screen overflow-hidden bg-background text-foreground"
@@ -1464,6 +1468,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           />
           <Toaster />
         </div>
+        </DashboardClientContext.Provider>
         </PlanWindowsContext.Provider>
         </LimitHoldsProvider>
       </TooltipProvider>

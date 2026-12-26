@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentId,
@@ -39,7 +39,6 @@ import {
   createPlanMeterClient,
   createSearchApiClient,
   createSettingsApiClient,
-  computeLast30DaysOverview,
   computeSessionUsage,
   describeSessionStand,
   formatBreakReason,
@@ -55,7 +54,6 @@ import {
 } from '@prometheon/domain';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { RecentMoneyTile, useRecentUsageTotals } from '../session/RecentMoneyTile';
 import type {
   AppPage,
   AttentionResolutionDecision,
@@ -86,7 +84,6 @@ import {
   PageHeader,
   RunStatusBadge,
   SectionHeading,
-  StatTile,
   TokenChip,
 } from '@prometheon/ui';
 import { SearchPage } from '../search/SearchPage';
@@ -106,6 +103,8 @@ import { SessionComparePage } from './SessionComparePage';
 import { WatchWallPage } from './WatchWallPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 import { describeSessionRounds } from '../workspace/ProjectSessionsTab';
+import { DashboardPage as ConsumptionDashboardPage } from '../dashboard/DashboardPage';
+import { DashboardClientContext } from '../dashboard/dashboardLinks';
 import { LocalChatModelsProvider } from '@prometheon/nodes';
 
 export interface WorkspacePagesProps {
@@ -501,16 +500,6 @@ function HomePage(props: {
   );
 }
 
-function formatCompactTokenCount(tokens: number): string {
-  if (tokens >= 1_000_000) {
-    return `${(tokens / 1_000_000).toFixed(1)}M`;
-  }
-  if (tokens >= 1_000) {
-    return `${(tokens / 1_000).toFixed(1)}k`;
-  }
-  return String(tokens);
-}
-
 function getSessionStatusTone(status: SessionStatus): BadgeTone {
   switch (status) {
     case 'Completed':
@@ -650,65 +639,42 @@ function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | u
   );
 }
 
-function DashboardPage(props: {
-  readonly onOpenFlows: () => void;
-}): ReactElement {
+/** The Dashboard: what runs used at four levels, then the sessions with their live states. */
+function DashboardRoute(props: { readonly onOpenFlows: () => void }): ReactElement {
+  const client = useContext(DashboardClientContext);
+  return (
+    <main data-testid="page-dashboard" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+      <ConsumptionDashboardPage
+        client={client}
+        onWatch={(): void => { useNavigationStore.getState().setActivePage('watch'); }}
+        actions={(
+          <ActionMenu ariaLabel="More for the dashboard" testId="dashboard-menu">
+            <DropdownMenuItem testId="dashboard-open-compare" onSelect={(): void => { useNavigationStore.getState().setActivePage('compare'); }}>
+              Compare sessions
+            </DropdownMenuItem>
+          </ActionMenu>
+        )}
+      >
+        <DashboardSessions onOpenFlows={props.onOpenFlows} />
+      </ConsumptionDashboardPage>
+    </main>
+  );
+}
+
+/** The sessions under the Dashboard's figures: a run going now, then each top session with those inside it. */
+function DashboardSessions(props: { readonly onOpenFlows: () => void }): ReactElement {
   const sessions = useSessionStore((state) => state.sessions);
   const harnesses = useAgentRosterStore((state) => state.harnesses);
   const agents = useAgentRosterStore((state) => state.agents);
   const priceOf = useMemo(() => buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents), [harnesses, agents]);
-  const overview = computeLast30DaysOverview(sessions, undefined, priceOf);
-  const recentTotals = useRecentUsageTotals(sessions.length);
-  const totalTokens = overview.totalInputTokens + overview.totalOutputTokens;
   // Top sessions, each followed by its sessions inside when the person shows them.
   const topSessions = sessions.filter(isTopSession);
   const sessionsInside = useSessionsInside(sessions);
   const [openTrees, toggleTree] = useOpenTrees();
 
   return (
-    <main
-      data-testid="page-dashboard"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
-    >
-      <PageContainer>
-        <PageHeader
-          title="Dashboard"
-          meta={
-            <span className="text-xs text-muted-foreground">Last 30 days</span>
-          }
-          actions={
-            <ActionMenu ariaLabel="More for the dashboard" testId="dashboard-menu">
-              <DropdownMenuItem testId="dashboard-open-compare" onSelect={(): void => { useNavigationStore.getState().setActivePage('compare'); }}>
-                Compare sessions
-              </DropdownMenuItem>
-            </ActionMenu>
-          }
-        />
-
-        <DashboardActiveRunCard onOpenFlows={props.onOpenFlows} />
-
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-          <StatTile
-            label="Sessions completed"
-            value={`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
-            hint={`${String(overview.activeSessions)} active · ${String(overview.needsYouCount)} waiting`}
-          />
-          <StatTile
-            label="Turns completed"
-            value={String(overview.turnsCompleted)}
-          />
-          <StatTile
-            label="Cards done"
-            value={`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
-          />
-          <StatTile
-            label="Tokens"
-            value={formatCompactTokenCount(totalTokens)}
-            hint={`${formatCompactTokenCount(overview.totalInputTokens)} in · ${formatCompactTokenCount(overview.totalOutputTokens)} out`}
-          />
-          <RecentMoneyTile totals={recentTotals} />
-        </div>
-
+    <div className="space-y-4">
+      <DashboardActiveRunCard onOpenFlows={props.onOpenFlows} />
         <section aria-label="Usage by session" className="space-y-2">
           <SectionHeading
             title="Usage by session"
@@ -803,8 +769,7 @@ function DashboardPage(props: {
             </div>
           )}
         </section>
-      </PageContainer>
-    </main>
+    </div>
   );
 }
 
@@ -1227,7 +1192,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
     case 'search':
       return <SearchRoute onOpenHit={props.onOpenSearchHit ?? ((): void => {})} />;
     case 'dashboard':
-      return <DashboardPage onOpenFlows={onOpenFlows} />;
+      return <DashboardRoute onOpenFlows={onOpenFlows} />;
     case 'watch': {
       const stream = apiClient?.eventStreamClient?.();
       const getWatchActive = spec003Client?.getWatchActive;

@@ -50,6 +50,7 @@ function fakeClient(): DashboardApiClient & { readonly calls: DashboardQueryPara
     calls, csvCalls,
     dashboard: (p) => { calls.push(p); return Promise.resolve(answer(p)); },
     dashboardCsv: (p) => { csvCalls.push(p); return Promise.resolve(new Blob(['kind,key\r\n'])); },
+    recent: () => Promise.resolve({ days: 30, tokens: 0, sessions: 0, runs: 0, money }),
   };
 }
 

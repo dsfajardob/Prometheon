@@ -15,6 +15,7 @@ import type {
 } from '@prometheon/contracts';
 import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
 import { ProjectDashboardTab } from './ProjectDashboardTab';
+import { ProjectConsumptionNumbers } from '../dashboard/dashboardLinks';
 import type {
   ArtDirectionApiClient,
   EstimateApiClient,
@@ -286,7 +287,12 @@ export function ProjectWorkspaceView(
           />
         );
       case 'dashboard':
-        return <ProjectDashboardTab project={project} client={dashboardClient ?? null} />;
+        return (
+          <div className="space-y-6">
+            <ProjectConsumptionNumbers projectId={project.id} />
+            <ProjectDashboardTab project={project} client={dashboardClient ?? null} />
+          </div>
+        );
       case 'triggers':
         return (
           <TriggersTab
