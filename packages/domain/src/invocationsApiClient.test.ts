@@ -37,11 +37,13 @@ describe('parseToolCallRecords', () => {
       row(1, 'plugin_tool', { plugin_tool: 'echo-plugin/echo' }),
       row(2, 'from_a_newer_daemon', {}),
       row(3, 'host_module_tool', { module_tool: 'records/list' }),
-      row(4, 'coordinator_command', { coordinator_command: 'session_state' }),
+      row(4, 'save_asset', {}),
+      row(5, 'coordinator_command', { coordinator_command: 'session_state' }),
     ]);
-    expect(records.map((r) => r.seq)).toEqual([1, 3, 4]);
+    expect(records.map((r) => r.seq)).toEqual([1, 3, 4, 5]);
     expect(records[0]?.plugin_tool).toBe('echo-plugin/echo');
     expect(records[1]?.module_tool).toBe('records/list');
-    expect(records[2]?.coordinator_command).toBe('session_state');
+    expect(records[2]?.tool).toBe('save_asset');
+    expect(records[3]?.coordinator_command).toBe('session_state');
   });
 });

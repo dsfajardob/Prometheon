@@ -7,6 +7,7 @@ import type {
   CreateProjectRequest,
   FlowGraph,
   FlowId,
+  PictureRequest,
   Project,
   ProjectId,
   Session,
@@ -22,15 +23,18 @@ import {
   computeContinueSessions,
   computeLast30DaysOverview,
   createBuilderApiClient,
+  createPictureRequestApiClient,
   describeSessionStand,
   differingFolders,
   instantiateTemplateWithFallback,
   listBuiltInFlowGraphTemplates,
   sortFlowTemplates,
   useAgentRosterStore,
+  useAttentionStore,
   useBuilderStore,
   useFlowGraphStore,
   useNavigationStore,
+  usePictureRequestStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type {
@@ -40,6 +44,7 @@ import type {
   GitDeliveryApiClient,
   HarnessConfigApiClient,
   InstantiateTemplateResponse,
+  PictureRequestApiClient,
   Spec002ApiClient,
 } from '@prometheon/domain';
 import {
@@ -57,6 +62,7 @@ import {
   StatTile,
 } from '@prometheon/ui';
 import { formatSessionStop } from '../session/sessionFormatters';
+import { PictureRequestDialog } from '../session/PictureRequestDialog';
 import { ActivityCalendarSection } from './ActivityCalendarSection';
 import type { ActivityCalendarClient } from './ActivityCalendarSection';
 import {
@@ -137,6 +143,8 @@ export interface HomeOverviewPageProps {
   readonly builderClient?: BuilderApiClient | undefined;
   /** Reads the commit identity; without one nothing is read and no chip shows. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
+  /** Reads and fulfils the pictures agents asked for; without it one is made for the daemon's address. */
+  readonly pictureClient?: PictureRequestApiClient | undefined;
   readonly onOpenBuilder?: (() => void) | undefined;
   readonly onUseTemplate?:
     | ((template: FlowGraph) => void | Promise<void>)
@@ -275,10 +283,27 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     definitionUpdatesClient,
     builderClient,
     identityClient,
+    pictureClient: pictureClientProp,
     onOpenBuilder,
     onUseTemplate,
     onTemplateInstantiated,
   } = props;
+
+  const pictureClient = useMemo<PictureRequestApiClient>(() => pictureClientProp ?? createPictureRequestApiClient(resolveApiBaseUrl()), [pictureClientProp]);
+  const [wantedPicture, setWantedPicture] = useState<{ readonly rowId: string; readonly request: PictureRequest } | null>(null);
+  // A wanted picture's row opens the dialog of its request, read fresh; one already handed in leaves the list.
+  const handInPicture = async (item: AttentionRow): Promise<void> => {
+    await usePictureRequestStore.getState().load(pictureClient, item.session_id);
+    const read = usePictureRequestStore.getState().bySession[item.session_id];
+    if (read?.status === 'error') throw new Error(read.error ?? 'Could not read the picture requests.');
+    // The daemon names the row after its request: `att_pic_<request id>`.
+    const request = read?.requests.find((r) => `att_pic_${r.id}` === item.id);
+    if (request === undefined || request.state.state !== 'pending') {
+      useAttentionStore.getState().dropItem(item.id);
+      return;
+    }
+    setWantedPicture({ rowId: item.id, request });
+  };
 
   const identityProjectIds = useMemo(() => projects.filter((p) => p.available !== false).map((p) => p.id), [projects]);
   const identity = useIdentityOverviews(identityClient, identityProjectIds);
@@ -869,7 +894,21 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           onOpenSession={onOpenSession}
           onOpenProject={onOpenProject}
           onResolveAttention={onResolveAttention}
+          onHandInPicture={handInPicture}
         />
+        {wantedPicture !== null ? (
+          <PictureRequestDialog
+            request={wantedPicture.request}
+            client={pictureClient}
+            assetUrl={(hash) => `${resolveApiBaseUrl().replace(/\/+$/, '')}/api/assets/${encodeURIComponent(hash)}`}
+            onFulfilled={(done) => {
+              usePictureRequestStore.getState().receive(done);
+              useAttentionStore.getState().dropItem(wantedPicture.rowId);
+              setWantedPicture(null);
+            }}
+            onClose={() => { setWantedPicture(null); }}
+          />
+        ) : null}
         <WhatHappenedSection onOpenSession={onOpenSession} />
 
         {/* 2. Continue */}

@@ -370,6 +370,8 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
                 turn_id: None,
                 card_id: None,
                 workspace_root: ws.clone(),
+                working_dir: ws.clone(),
+                asset_worker: None,
                 grants: ToolGrantSet::default(),
                 output_contract: OutputContract::Any,
             },

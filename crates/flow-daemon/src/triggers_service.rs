@@ -567,6 +567,7 @@ pub(crate) async fn decide(
         can_launch: true,
         skipped_step_ids: Vec::new(),
         checks: Vec::new(),
+        auto_disabled_nodes: None,
     };
     let mut refused = None;
     if launch.flow_id.is_some() && launch.turns.is_empty() {

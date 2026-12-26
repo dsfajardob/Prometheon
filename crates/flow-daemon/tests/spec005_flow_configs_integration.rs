@@ -169,7 +169,7 @@ async fn flow_graph_templates_seed_json_files_with_start_end_rounds_and_turns() 
     let (status, templates): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(templates.len(), 12);
+    assert_eq!(templates.len(), 18);
 
     let templates_dir = data_dir.path().join(FLOW_TEMPLATES_SUBDIR);
     assert!(templates_dir.join(".seeded").exists());
@@ -315,7 +315,7 @@ async fn duplicate_and_delete_flow_template_persists_on_disk_and_stays_deleted()
     let (list_status, all_templates): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(list_status, StatusCode::OK);
-    assert_eq!(all_templates.len(), 13);
+    assert_eq!(all_templates.len(), 19);
     assert!(all_templates.iter().any(|t| t.id == duplicated.id));
 
     // Delete the duplicated template and verify it stays deleted across subsequent GETs.
@@ -342,7 +342,7 @@ async fn duplicate_and_delete_flow_template_persists_on_disk_and_stays_deleted()
     let (after_del_status, remaining): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(after_del_status, StatusCode::OK);
-    assert_eq!(remaining.len(), 11);
+    assert_eq!(remaining.len(), 17);
     assert!(!remaining.iter().any(|t| t.id == duplicated.id));
     assert!(
         !remaining
@@ -522,6 +522,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             repeat: None,
             interface: None,
             archived_at_utc_ms: None,
+            given: None,
         }),
     };
 
@@ -808,6 +809,7 @@ fn build_single_agent_test_flow(
             repeat: None,
             interface: None,
             archived_at_utc_ms: None,
+            given: None,
         }),
     }
 }
@@ -837,6 +839,7 @@ async fn direct_flow_run_binds_agent_node_and_editing_agent_prompt_updates_next_
                 web: false,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Text {
             expected_files: vec!["agent-output.md".to_owned()],
@@ -908,6 +911,7 @@ async fn direct_flow_run_binds_agent_node_and_editing_agent_prompt_updates_next_
                 web: false,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract: agent.output_contract.clone(),
         budgets: agent.budgets.clone(),

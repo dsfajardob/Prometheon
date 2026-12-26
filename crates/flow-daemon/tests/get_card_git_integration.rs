@@ -8,16 +8,20 @@
 //! GETGIT-01: no GET starts a process, even for a session whose cards have branches. Each
 //! card's Git state (its branch still there, its commits not yet in the session's branches) is
 //! stored by whoever changes it: the session driver after it carries out a command, and the
-//! daemon's start. The test runs itself again as a child whose `PATH` holds only a logging
-//! `git` shim (forwarding to the real git, with a sandboxed config) and the fake CLI.
+//! daemon's start. The one exception is a picture's diff pair, which reads Git read-only: it
+//! writes nothing, takes no lock and leaves no process behind. The test runs itself again as a
+//! child whose `PATH` holds only a logging `git` shim (forwarding to the real git, with a
+//! sandboxed config) and the fake CLI.
 
 mod support;
 
 #[cfg(unix)]
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
+    time::SystemTime,
 };
 
 #[cfg(unix)]
@@ -26,9 +30,16 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 #[cfg(unix)]
-use flow_contracts::{CliProviderDetector, HarnessDetection, SessionId};
+use flow_contracts::{
+    AssetKind, AssetMadeBy, AssetStore as _, CardId, CliProviderDetector, HarnessDetection, NodeId,
+    RunId, SessionId, WorkspacePaths,
+};
 #[cfg(unix)]
-use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, WorkspaceLookup, acquire_dir_lock,
+    asset_catalog_db::{CollectedFile, CollectedNodeRun},
+    start_daemon_with_detector,
+};
 #[cfg(unix)]
 use serde_json::{Value, json};
 #[cfg(unix)]
@@ -221,6 +232,12 @@ async fn gets_start_nothing(
     let (status, diff) = send(d, Method::GET, &format!("{k1}/diff"), Value::Null).await?;
     assert_eq!(status, StatusCode::OK, "{diff}");
     let head = diff["head_sha"].as_str().ok_or("no head")?;
+    // K-1's picture, as the catalog keeps it.
+    let (_, assets) = send(d, Method::GET, &format!("{s}/assets"), Value::Null).await?;
+    let picture = (assets["assets"].as_array().into_iter().flatten())
+        .find(|a| a["relative_path"] == "assets/k.png")
+        .and_then(|a| a["id"].as_str());
+    let pair = format!("{s}/assets/{}/diff-pair", picture.ok_or("no picture")?);
     for uri in [
         "/api/sessions".to_owned(),
         "/api/attention".to_owned(),
@@ -234,7 +251,7 @@ async fn gets_start_nothing(
         format!("{s}/change-sets/{change}/diff"),
         format!("{s}/turns/{turn}/comments?round=1"),
         format!("{k1}/diff?since=last_review"),
-        format!("{k1}/diff/raw?path=k.png&commit={head}"),
+        format!("{k1}/diff/raw?path=assets/k.png&commit={head}"),
         format!("{k1}/comments"),
         format!("/api/projects/{pid}"),
         format!("/api/projects/{pid}/folders"),
@@ -251,9 +268,102 @@ async fn gets_start_nothing(
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     let logged = std::fs::read_to_string(log).unwrap_or_default();
     assert!(logged.is_empty(), "a GET started git:\n{logged}");
+    diff_pair_only_reads_git(d, project, &pair, log).await?;
     let (_, after) = send(d, Method::GET, &s, Value::Null).await?;
     assert_eq!(after["updated_at_utc_ms"], session["updated_at_utc_ms"]);
     Ok(after)
+}
+
+/// The diff pair of K-1's picture reads Git (the card's tree, the commit it started from), the
+/// one GET that does: with the app's writable store closed first, it changes nothing in the
+/// repository, opens the store read-only so its folder lock stays free, and every git it
+/// started has ended.
+#[cfg(unix)]
+async fn diff_pair_only_reads_git(
+    d: &RunningDaemon,
+    project: &Value,
+    uri: &str,
+    log: &Path,
+) -> TestResult {
+    let ws = PathBuf::from(project["root_path"].as_str().ok_or("no root")?);
+    assert!(
+        d.state().workspaces.release_unused(&ws).await,
+        "the store is in use"
+    );
+    let (repo_before, children) = (repo_tree(&ws)?, own_children()?);
+    let (status, pair) = send(d, Method::GET, uri, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{pair}");
+    assert_eq!(pair["after"]["relative_path"], "assets/k.png", "{pair}");
+    let logged = std::fs::read_to_string(log).unwrap_or_default();
+    assert!(logged.contains("ls-tree"), "no Git was read:\n{logged}");
+    for line in logged.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let read = ["ls-tree", "merge-base", "cat-file"]
+            .iter()
+            .any(|c| words.contains(c));
+        assert!(read, "not a read of Git: {line}");
+    }
+    assert_eq!(
+        repo_tree(&ws)?,
+        repo_before,
+        "the GET changed the repository"
+    );
+    let left: Vec<String> = (own_children()?.into_iter())
+        .filter(|c| !children.contains(c))
+        .collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    assert!(!store.is_writable(), "the GET opened the store for writing");
+    drop(store);
+    drop(acquire_dir_lock(&WorkspacePaths::of(&ws).root)?);
+    let _ = std::fs::remove_file(log);
+    Ok(())
+}
+
+/// Every path below `root` but the app's `.prometheon` folder: its kind, size and time of change.
+#[cfg(unix)]
+fn repo_tree(root: &Path) -> TestResult<BTreeMap<PathBuf, (bool, u64, SystemTime)>> {
+    let (mut out, mut stack) = (BTreeMap::new(), vec![root.to_path_buf()]);
+    while let Some(path) = stack.pop() {
+        let meta = std::fs::symlink_metadata(&path)?;
+        let rel = path.strip_prefix(root)?.to_path_buf();
+        out.insert(rel, (meta.is_dir(), meta.len(), meta.modified()?));
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(&path)? {
+                let entry = entry?.path();
+                if entry != root.join(".prometheon") {
+                    stack.push(entry);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The processes this test process started that are still there, a finished one not yet waited
+/// for too, each as `pid command`.
+#[cfg(unix)]
+fn own_children() -> TestResult<Vec<String>> {
+    let ps = (["/bin/ps", "/usr/bin/ps"].into_iter())
+        .find(|p| Path::new(p).is_file())
+        .ok_or("no ps")?;
+    let child = std::process::Command::new(ps)
+        .args(["-A", "-o", "ppid=,pid=,command="])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let (ps_pid, me) = (child.id().to_string(), std::process::id().to_string());
+    let out = child.wait_with_output()?;
+    Ok((String::from_utf8_lossy(&out.stdout).lines())
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some(me.as_str())).then(|| words.collect::<Vec<_>>())
+        })
+        .filter(|words| words.first() != Some(&ps_pid.as_str()))
+        .map(|words| words.join(" "))
+        .collect())
 }
 
 /// Runs the test `name` again in a child whose `PATH` holds only a logging `git` shim (it
@@ -293,7 +403,7 @@ fn in_child(name: &str) -> TestResult<Option<(PathBuf, PathBuf, PathBuf)>> {
     std::fs::write(
         &cli,
         cards_script(
-            "echo one > one.txt; printf '\\211PNG\\015\\012\\032\\012\\000\\000' > k.png",
+            "echo one > one.txt; /bin/mkdir -p assets; printf '\\211PNG\\015\\012\\032\\012\\000\\000' > assets/k.png",
             "echo two > two.txt",
         ),
     )?;
@@ -318,7 +428,8 @@ fn in_child(name: &str) -> TestResult<Option<(PathBuf, PathBuf, PathBuf)>> {
 }
 
 /// The fake Hermes: plans K-1 and K-2 (writing `plan.md`, the plan step's change set), and runs
-/// `k1` / `k2` for each card (in the child K-1 also draws the picture `k.png`).
+/// `k1` / `k2` for each card (in the child K-1 also draws the picture `assets/k.png`, inside the
+/// folder's default asset paths, so the card's binary passes the asset check).
 #[cfg(unix)]
 fn cards_script(k1: &str, k2: &str) -> String {
     let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
@@ -367,7 +478,7 @@ async fn settled_session(d: &RunningDaemon, project: &Value) -> TestResult<(Sess
 #[cfg(unix)]
 async fn card_git_events(d: &RunningDaemon, ws: &Path, sid: &SessionId) -> TestResult<Vec<Value>> {
     use flow_contracts::EventStore as _;
-    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
         return Err("workspace not open".into());
     };
     let filter = flow_contracts::EventFilter {
@@ -415,7 +526,7 @@ async fn session_and_delivery_gets_start_no_process_and_read_stored_card_git() -
     assert_eq!(card_git(&done, "K-2"), (Some(k2.clone()), Some(0)));
     assert!(card_git_events(&d, &ws, &sid).await?.is_empty());
     // A comment on K-1's file: its list reads no Git (CHANGES-06).
-    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
         return Err("workspace not open".into());
     };
     let comment = json!({"id": "cmt_get", "session_id": sid, "card_id": k1_id, "folder_id": project["linked_folders"][0]["id"],
@@ -425,6 +536,39 @@ async fn session_and_delivery_gets_start_no_process_and_read_stored_card_git() -
         .db()
         .insert_review_comment(&serde_json::from_value(comment)?)
         .await?;
+    // The picture K-1 drew, as its asset worker would have kept it: its diff pair reads Git.
+    let png = b"\x89PNG\r\n\x1a\n\0\0";
+    let node = NodeId::new("build");
+    let file = (store.asset_store())
+        .put_bytes(png, "k.png", AssetKind::Image, "image/png", &node)
+        .await?;
+    let run = CollectedNodeRun {
+        session_id: Some(sid.clone()),
+        turn_id: None,
+        card_id: Some(CardId::new(k1_id.as_str().ok_or("no K-1")?)),
+        run_id: RunId::new("run_k1_picture"),
+        node_id: node,
+        iteration: 1,
+        invocation_id: None,
+        agent_id: None,
+        folder_id: project["linked_folders"][0]["id"]
+            .as_str()
+            .map(str::to_owned),
+    };
+    let picture = CollectedFile {
+        relative_path: "assets/k.png".to_owned(),
+        file,
+        measures: None,
+        scene: None,
+        description: None,
+        made_by: AssetMadeBy::NotReported,
+        in_lfs: false,
+    };
+    let kept = store
+        .db()
+        .keep_collected_assets(&run, vec![picture])
+        .await?;
+    assert_eq!(kept.len(), 1);
     drop(store);
 
     // One commit on K-2's branch that the session does not hold, made outside the app: a GET

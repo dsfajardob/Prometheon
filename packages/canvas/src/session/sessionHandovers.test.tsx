@@ -26,7 +26,8 @@ const FLOW: FlowConfigFile = {
 };
 
 const SESSION: Session = makeSession({
-  id: 'ses_top', status: 'Running', launch_snapshot: { flow: FLOW, skipped_step_ids: [], launched_at_utc_ms: 1 },
+  id: 'ses_top', status: 'Running',
+  launch_snapshot: { flow: FLOW, skipped_step_ids: [], launched_at_utc_ms: 1, tree_flows: [{ flow_id: 'flw_child', flow: { ...FLOW, flow_id: 'flw_child', name: 'Build the app' } }] },
   turns: [makeTurn({ id: 'trn_build', session_id: 'ses_top', step_id: 'step_build', round: 1, status: 'Running', agents: [] })],
 });
 
@@ -99,6 +100,9 @@ describe('session handover views (1440x900)', () => {
     render(<SessionGraphView session={SESSION} agents={[]} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
     fireEvent.click(await screen.findByTestId('graph-handover-chip-ses_child'));
     const drawer = await screen.findByTestId('handover-drawer');
+    // The header names the flow the child ran, not its id.
+    expect(drawer.textContent).toContain('Build the app');
+    expect(drawer.textContent).not.toContain('flw_child');
     expect(within(drawer).getByTestId('handover-asset-thumb-abc123').getAttribute('src')).toBe(`${DAEMON}/api/assets/abc123`);
     expect(within(drawer).getByTestId('handover-pass').textContent).toBe('pass 1 / 3');
     fireEvent.click(within(drawer).getByTestId('handover-write-text'));

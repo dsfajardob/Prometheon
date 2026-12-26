@@ -264,6 +264,27 @@ fn path_helper_and_mcp_bridge_dispatch_to_loopback_with_the_env_ticket() {
 }
 
 #[test]
+fn the_asset_commands_call_their_tools_by_wire_name() {
+    let commands = [
+        ("list-templates", "list_templates"),
+        ("fill-template", "fill_template"),
+        ("make-picture", "make_picture"),
+        ("ask-for-picture", "ask_for_picture"),
+        ("save-asset", "save_asset"),
+    ];
+    let (url, server) = fake_endpoint(commands.len());
+    for (command, _) in commands {
+        assert_eq!(helper(&[command, "{}"], &url, "").0, 0, "{command}");
+    }
+    let seen = server.join().unwrap_or_default();
+    let names: Vec<&str> = seen
+        .iter()
+        .filter_map(|r| r["params"]["name"].as_str())
+        .collect();
+    assert_eq!(names, commands.map(|(_, name)| name));
+}
+
+#[test]
 fn the_plugin_form_sends_safe_ids_and_json_data_as_one_plugin_tool_call() {
     let (url, server) = fake_endpoint(2);
     let (code, out) = helper(&["plugin", "echo-plugin", "echo", r#"{"x":1}"#], &url, "");

@@ -10,12 +10,17 @@
 //! least recently goes first (round-robin), then the earlier arrival. A session tree takes its
 //! turn as one session, its top; a run without a session takes its turn as a session of its own. A job whose caps are full is skipped, so it never
 //! blocks a job behind it that can start.
+//!
+//! One at a time (ASSET-08): a job that names Library tools only one run may use starts only
+//! when no running job holds any of them, and holds them all until it gives its place back.
+//! It takes them all at once or none, so no order of ids is needed and nothing can deadlock;
+//! while it waits it holds nothing, so a job behind it that needs none of the held tools starts.
 
 use std::collections::BTreeMap;
 
 use flow_contracts::session_runtime::{ConcurrencySettings, ExecutionLane, PermitBypassReason};
 use flow_contracts::traits::ExecutionPermitRequest;
-use flow_contracts::{HarnessId, NodeId, RunId, SessionId};
+use flow_contracts::{HarnessId, LibraryItemId, NodeId, RunId, SessionId};
 
 /// One request in line or running; issued by [`ConcurrencyQueueState::enqueue`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -72,6 +77,7 @@ struct Running {
     key: FairnessKey,
     harness_id: HarnessId,
     local_model: bool,
+    exclusive_items: Vec<LibraryItemId>,
 }
 
 /// The pure line and the places in use, under one `ConcurrencySettings`.
@@ -148,6 +154,7 @@ impl ConcurrencyQueueState {
                     key: job.key,
                     harness_id: job.request.harness_id,
                     local_model: job.request.local_model,
+                    exclusive_items: job.request.exclusive_items,
                 },
             );
             admitted.push(Admitted {
@@ -230,7 +237,11 @@ impl ConcurrencyQueueState {
                 return false;
             }
         }
-        true
+        !self.running.values().any(|job| {
+            job.exclusive_items
+                .iter()
+                .any(|item| request.exclusive_items.contains(item))
+        })
     }
 
     /// Drops a key's round-robin history once it has nothing waiting or running, so the map
@@ -304,6 +315,7 @@ mod tests {
             local_model: false,
             lane: ExecutionLane::Normal,
             bypass: None,
+            exclusive_items: Vec::new(),
         }
     }
 
@@ -481,5 +493,59 @@ mod tests {
             order(&state),
             expected(&[("solo", 0), ("a2", 1), ("b1", 2)])
         );
+    }
+
+    fn tool_job(node: &str, items: &[&str]) -> ExecutionPermitRequest {
+        let mut r = req(None, node, "h");
+        r.exclusive_items = items.iter().map(|i| LibraryItemId(i.to_string())).collect();
+        r
+    }
+
+    #[test]
+    fn a_job_naming_a_held_tool_waits_though_a_place_is_free_and_its_wait_counts() {
+        let mut state = ConcurrencyQueueState::new(settings(4, 4, &[]));
+        let first = queue(&mut state, tool_job("a", &["lib_x"]));
+        assert_eq!(nodes(&state.admit_ready(0)), ["a"]);
+        queue(&mut state, tool_job("b", &["lib_x"]));
+        assert!(state.admit_ready(10).is_empty(), "b waits for lib_x");
+        assert!(state.release(first));
+        let admitted = state.admit_ready(25);
+        assert_eq!(nodes(&admitted), ["b"]);
+        assert_eq!(admitted[0].waited_ms, 25);
+    }
+
+    #[test]
+    fn a_job_takes_all_its_tools_or_none_and_jobs_behind_it_needing_no_held_one_start() {
+        let mut state = ConcurrencyQueueState::new(settings(4, 4, &[]));
+        // c holds lib_x; d needs both and takes neither while it waits, so e (lib_y) and
+        // f (no tool) behind it start.
+        let c = queue(&mut state, tool_job("c", &["lib_x"]));
+        let d = queue(&mut state, tool_job("d", &["lib_x", "lib_y"]));
+        let e = queue(&mut state, tool_job("e", &["lib_y"]));
+        queue(&mut state, tool_job("f", &[]));
+        assert_eq!(nodes(&state.admit_ready(0)), ["c", "e", "f"]);
+        // g names the same two tools in the opposite order: both d and g run in the end.
+        let g = queue(&mut state, tool_job("g", &["lib_y", "lib_x"]));
+        let mut order = Vec::new();
+        for done in [c, e, d, g] {
+            assert!(state.release(done));
+            order.push(nodes(&state.admit_ready(1)).join(","));
+        }
+        assert_eq!(order, ["", "d", "g", ""]);
+    }
+
+    #[test]
+    fn a_bypassed_job_holds_no_tool_and_waits_for_none() {
+        let mut state = ConcurrencyQueueState::new(settings(2, 2, &[]));
+        let consult = || {
+            let mut r = tool_job("peer", &["lib_x"]);
+            r.bypass = Some(PermitBypassReason::Consultation);
+            r
+        };
+        let bypassed = EnqueueOutcome::Bypassed(PermitBypassReason::Consultation);
+        assert_eq!(state.enqueue(consult(), 0), bypassed);
+        queue(&mut state, tool_job("b", &["lib_x"]));
+        assert_eq!(nodes(&state.admit_ready(0)), ["b"]);
+        assert_eq!(state.enqueue(consult(), 0), bypassed);
     }
 }

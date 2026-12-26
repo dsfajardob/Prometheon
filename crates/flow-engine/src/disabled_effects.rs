@@ -39,12 +39,13 @@ fn turn_id(node: &FlowNode) -> Option<&StepId> {
     node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref())
 }
 
+/// A node that does a step's work: an agent or a flow step.
+const fn is_worker(node: &FlowNode) -> bool {
+    matches!(node.kind, NodeKind::Agent { .. } | NodeKind::SubFlow { .. })
+}
+
 fn agent_count(graph: &FlowGraph) -> usize {
-    graph
-        .nodes
-        .iter()
-        .filter(|n| matches!(n.kind, NodeKind::Agent { .. }))
-        .count()
+    graph.nodes.iter().filter(|n| is_worker(n)).count()
 }
 
 fn affected_downstream(graph: &FlowGraph, start_id: &NodeId) -> Vec<NodeId> {
@@ -98,7 +99,7 @@ pub(crate) fn reduce_graph(graph: &FlowGraph, disabled: &BTreeSet<NodeId>) -> Fl
 fn turn_agent_counts(graph: &FlowGraph) -> BTreeMap<&StepId, usize> {
     let mut counts = BTreeMap::new();
     for node in &graph.nodes {
-        if matches!(node.kind, NodeKind::Agent { .. })
+        if is_worker(node)
             && let Some(tid) = turn_id(node)
         {
             *counts.entry(tid).or_insert(0) += 1;
@@ -202,7 +203,10 @@ fn step_left_without_value<'a>(
 ) -> Option<&'a FlowTurnDef> {
     let returns = matches!(
         node.kind,
-        NodeKind::Agent { .. } | NodeKind::Code { .. } | NodeKind::Harness { .. }
+        NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::SubFlow { .. }
     );
     let tid = turn_id(node).filter(|_| returns)?;
     turns.iter().find(|t| {
@@ -256,7 +260,7 @@ pub fn predict_disabled_node_effects(
 
             let downstream = affected_downstream(graph, node_id);
             let mut errors = Vec::new();
-            if orig_agents > 0 && rem_agents == 0 && matches!(node.kind, NodeKind::Agent { .. }) {
+            if orig_agents > 0 && rem_agents == 0 && is_worker(node) {
                 errors.push("Disabling leaves zero executable agent nodes in the flow".to_owned());
             }
             // One sentence a step, by its name. A step whose agents are all off still runs while
@@ -264,9 +268,8 @@ pub fn predict_disabled_node_effects(
             if let Some(step) = step_left_without_value(&run, node, turns) {
                 let agents =
                     |counts: &BTreeMap<&StepId, usize>| counts.get(&step.id).copied().unwrap_or(0);
-                let last_agent_off = matches!(node.kind, NodeKind::Agent { .. })
-                    && agents(&orig_turns) > 0
-                    && agents(&rem_turns) == 0;
+                let last_agent_off =
+                    is_worker(node) && agents(&orig_turns) > 0 && agents(&rem_turns) == 0;
                 let missing = if last_agent_off {
                     "agents"
                 } else {
@@ -478,6 +481,20 @@ mod tests {
         let no_agent = "Step 'Build' requires an output or gate and has no remaining agents";
         let (a, b) = (agent_node("a", Some("s")), agent_node("b", Some("s")));
         let [k, k1, k2] = ["k", "k1", "k2"].map(|id| code_node(id, "s"));
+        let flow_step = FlowNode {
+            kind: NodeKind::SubFlow {
+                flow_id: FlowId::from("flw_child"),
+                pinned_version: None,
+                output_kind: OutputKind::Asset,
+                input_template: None,
+                given_bindings: None,
+                folder_access: None,
+                yolo: None,
+                limits: None,
+                skip_spec_if_card_is_spec: None,
+            },
+            ..agent_node("f", Some("s"))
+        };
         // (case, the nodes of step `s`, edges, what `s` declares, the node off, its errors)
         let cases = vec![
             (
@@ -542,6 +559,14 @@ mod tests {
                 vec![e("a", "next")],
                 "output",
                 "a",
+                vec![no_agent],
+            ),
+            (
+                "the only flow step off",
+                vec![flow_step],
+                vec![e("f", "next")],
+                "output",
+                "f",
                 vec![no_agent],
             ),
         ];

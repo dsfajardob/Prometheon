@@ -255,7 +255,10 @@ pub fn project_card_timeline(
             | SessionEvent::ChangeSetRecorded { .. }
             | SessionEvent::ChildSessionStarted { .. }
             | SessionEvent::ChildSessionEnded { .. }
-            | SessionEvent::HandoverMade { .. } => continue,
+            | SessionEvent::HandoverMade { .. }
+            | SessionEvent::PictureRequested { .. }
+            | SessionEvent::PictureFulfilled { .. }
+            | SessionEvent::AssetsCollected { .. } => continue,
         };
         iterations.entry(iteration).or_default().push(item);
     }

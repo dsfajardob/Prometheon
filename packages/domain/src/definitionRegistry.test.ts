@@ -1,7 +1,13 @@
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type {
   AgentConfigFile,
   AgentProfile,
+  AssetWorkerConfig,
   FallbackEntry,
   InvocationBudgets,
   LoopGuardConfig,
@@ -478,6 +484,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
   const loopGuardOff = { enabled: false, repeat_threshold: 4 } satisfies Required<LoopGuardConfig>;
   const budgets = { timeout_secs: 300, max_turns: 12, max_consults: 3 } satisfies Required<InvocationBudgets>;
   const tools = { read: true, edit: true, shell: false, web: true, library_item_ids: ['lib_a'] } satisfies Required<ToolPermissions>;
+  const assetWorker = { ways: ['template', 'tool', 'by_hand'], output_path: 'art/ui', max_tries: 5, candidate_count: 2, watch_folder: 'inbox' } satisfies Required<AssetWorkerConfig>;
 
   const fullCliAgent = {
     schema_version: 1,
@@ -492,7 +499,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     effort: 'high',
     system_prompt: 'Be concise.',
     main_prompt: 'Implement {{brief}}.',
-    output_contract: { kind: 'text', expected_files: ['docs/spec.md'] },
+    output_contract: { kind: 'asset', accepted_mimes: ['image/png'] },
     tools,
     fallback_models: ['claude-haiku-4-5'],
     fallback_when_judging: true,
@@ -507,6 +514,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     brain_write: true,
     knowledge_enabled: false,
     loop_guard: loopGuardOff,
+    asset_worker: assetWorker,
     plugins: { plg_notes: pluginOverride },
     coordinator_commands: ['session_state', 'create_card'],
   } satisfies CliProfileAgentFile;
@@ -517,6 +525,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     if (!imported.ok) return;
 
     expect(imported.profile.loop_guard).toEqual(loopGuardOff);
+    expect(imported.profile.runtime).toMatchObject({ asset_worker: assetWorker });
     expect(imported.profile.ui_meta).toMatchObject({
       fallbacks: [fallback],
       plugins: { plg_notes: pluginOverride },
@@ -560,9 +569,9 @@ describe('definitionRegistry agent config import/export round-trip', () => {
   it('omits optional agent fields on export when absent, null, or brain_write is false, matching the daemon', () => {
     const {
       fallbacks: _f, plugins: _p, loop_guard: _lg, context_mode: _cm,
-      env_names: _en, sort_index: _si, brain_write: _bw, coordinator_commands: _cc, ...minimal
+      env_names: _en, sort_index: _si, brain_write: _bw, asset_worker: _aw, coordinator_commands: _cc, ...minimal
     } = fullCliAgent;
-    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'brain_write', 'coordinator_commands'] as const;
+    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'brain_write', 'asset_worker', 'coordinator_commands'] as const;
     const nulls = Object.fromEntries(omittedKeys.map((k) => [k, null]));
 
     for (const [label, input] of [
@@ -610,5 +619,114 @@ describe('definitionRegistry agent config import/export round-trip', () => {
       'return_card_to_backlog',
       'request_cards_step',
     ]);
+  });
+
+  it('ships the seven studio agents as asset workers, data and code agents with no secret, key or address', () => {
+    // [agent id, output kind, ways, output path, Library tools, data fields]
+    const rows: readonly (readonly [string, string, readonly string[] | null, string | null, readonly string[], readonly string[]])[] = [
+      ['agt_studio_template_maker', 'asset', ['template'], 'assets/{way}', [], []],
+      ['agt_studio_code_maker', 'asset', ['code'], 'assets/{way}', [], []],
+      ['agt_studio_picture_maker', 'asset', ['picture'], 'assets/{way}', [], []],
+      ['agt_studio_model_maker', 'asset', ['tool'], 'assets/{agent}', ['blender-mcp'], []],
+      ['agt_studio_sprite_maker', 'asset', ['tool'], 'assets/{agent}', ['aseprite-mcp'], []],
+      ['agt_studio_marketer', 'data', null, null, [], ['tagline', 'features']],
+      ['agt_studio_copywriter', 'code', null, null, [], []],
+    ];
+    const listed = new Set(defaultDefinitionRegistry.listAgents().map((a) => a.id));
+    for (const [id, kind, ways, outputPath, libraryTools, fields] of rows) {
+      const entry = BUNDLED_AGENT_DEFINITION_FILES.find((f) => f.fileName === `agents/${id}.json`);
+      expect(entry, id).toBeDefined();
+      if (entry === undefined) continue;
+      expect(findSecretPatternMatches(entry.rawJson), id).toEqual([]);
+      expect(entry.rawJson, id).not.toMatch(/:\/\/|env_names|token|api[_-]?key/i);
+      const parsed = parseAndValidateAgentConfigJson(entry.rawJson, 1);
+      expect(parsed.ok ? [] : parsed.errors, id).toEqual([]);
+      if (!parsed.ok) continue;
+      const { config } = parsed;
+      expect(config.output_contract.kind, id).toBe(kind);
+      expect(config.asset_worker?.ways ?? null, id).toEqual(ways);
+      expect(config.asset_worker?.output_path ?? null, id).toBe(outputPath);
+      expect(config.tools.library_item_ids, id).toEqual(libraryTools);
+      const declared = config.output_contract.kind === 'data' ? (config.output_contract.fields ?? []) : [];
+      expect(declared.map((f) => f.name), id).toEqual(fields);
+      expect(listed.has(config.agent_id), id).toBe(true);
+    }
+  });
+
+  // [flow id, agents it names, flows it runs]
+  const studioFlows: readonly (readonly [string, readonly string[], readonly string[]])[] = [
+    ['tpl_image_assets', ['agt_studio_template_maker', 'agt_studio_code_maker', 'agt_studio_picture_maker'], []],
+    ['tpl_tool_assets', ['agt_studio_model_maker', 'agt_studio_sprite_maker'], []],
+    ['tpl_marketing', ['agt_studio_marketer', 'agt_studio_copywriter'], []],
+    ['tpl_game_studio', [], ['tpl_image_assets', 'tpl_game_dev', 'tpl_marketing']],
+    ['tpl_game_studio_loop', [], ['tpl_game_studio']],
+    ['tpl_game_dev', ['agt_starter_pm', 'agt_starter_frontend', 'agt_starter_qa'], ['tpl_image_assets', 'tpl_image_assets', 'tpl_image_assets', 'tpl_tool_assets']],
+  ];
+
+  it('ships the six studio flows naming agents and flows by id only, with no secret, key or address', () => {
+    const knownAgents = defaultDefinitionRegistry.listAgents();
+    const shipped = new Set(BUNDLED_FLOW_DEFINITION_FILES.map((f) => f.fileName));
+    for (const [id, agentIds, flowIds] of studioFlows) {
+      const entry = BUNDLED_FLOW_DEFINITION_FILES.find((f) => f.fileName === `flows/${id}.json`);
+      expect(entry, id).toBeDefined();
+      if (entry === undefined) continue;
+      expect(findSecretPatternMatches(entry.rawJson), id).toEqual([]);
+      expect(entry.rawJson, id).not.toMatch(/:\/\/|api[_-]?key/i);
+      // Their `given.*` conditions are refused unless `given` is a known condition root.
+      const parsed = parseAndValidateFlowConfigJson(entry.rawJson, { knownAgents });
+      expect(parsed.ok ? [] : parsed.errors, id).toEqual([]);
+      if (!parsed.ok) continue;
+      expect(parsed.config.agents.map((a) => a.agent_id), id).toEqual(agentIds);
+      const runs = (parsed.config.subflow_nodes ?? []).map((n) => n.flow_id);
+      expect(runs, id).toEqual(flowIds);
+      expect(runs.filter((f) => !shipped.has(`flows/${f}.json`)), id).toEqual([]);
+      for (const code of parsed.config.code_nodes ?? []) expect(code.env_names, id).toEqual([]);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('the PNG step of Image assets passes and says why when no SVG renderer is installed', () => {
+    const entry = BUNDLED_FLOW_DEFINITION_FILES.find((f) => f.fileName === 'flows/tpl_image_assets.json');
+    const parsed = parseAndValidateFlowConfigJson(entry?.rawJson ?? '');
+    const script = parsed.ok ? (parsed.config.code_nodes?.[0]?.script ?? '') : '';
+    const dir = mkdtempSync(join(tmpdir(), 'studio-05-'));
+    try {
+      mkdirSync(join(dir, 'bin'));
+      mkdirSync(join(dir, 'assets', 'template'), { recursive: true });
+      writeFileSync(join(dir, 'assets', 'template', 'icon.svg'), '<svg/>');
+      writeFileSync(join(dir, 'step.sh'), script);
+      writeFileSync(join(dir, 'bin', 'rsvg-convert'), '#!/bin/sh\nprintf PNG > "$2"\n');
+      chmodSync(join(dir, 'bin', 'rsvg-convert'), 0o755);
+      // [PATH, what it says, whether a PNG copy is made]
+      const cases = [[join(dir, 'none'), 'No SVG renderer is installed', false], [join(dir, 'bin'), 'Made 1 PNG copies with rsvg-convert.', true]] as const;
+      for (const [path, says, made] of cases) {
+        const run = spawnSync('/bin/sh', ['step.sh'], { cwd: dir, env: { PATH: path }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
+        expect([run.status, existsSync(join(dir, 'assets', 'template', 'icon.png'))], path).toEqual([0, made]);
+        expect(JSON.parse(run.stdout), path).toEqual({ text: expect.stringContaining(says) });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('names no studio agent or flow in the source of the crates and packages', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    const agents = BUNDLED_AGENT_DEFINITION_FILES.map((f) => f.fileName.replace(/^agents\/|\.json$/g, '')).filter((id) => id.startsWith('agt_studio_'));
+    const ids = [...agents, ...studioFlows.map(([id]) => id)];
+    expect(agents).toHaveLength(7);
+    const files: string[] = [];
+    const walk = (dir: string): void => {
+      for (const item of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {
+        const path = join(dir, item.name);
+        if (item.isDirectory()) walk(path);
+        else if (/\.(rs|ts|tsx)$/.test(item.name) && !item.name.includes('.test.') && item.name !== 'generatedDefinitions.ts') files.push(path);
+      }
+    };
+    for (const top of ['crates', 'packages']) for (const name of readdirSync(join(repoRoot, top))) walk(join(repoRoot, top, name, 'src'));
+    expect(files.length).toBeGreaterThan(100);
+    const hits = files.flatMap((file) => {
+      const text = readFileSync(file, 'utf8');
+      return ids.filter((id) => text.includes(id)).map((id) => `${relative(repoRoot, file)}: ${id}`);
+    });
+    expect(hits).toEqual([]);
   });
 });

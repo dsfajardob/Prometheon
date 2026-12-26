@@ -400,6 +400,7 @@ fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
         declared_inputs: None,
         declared_outputs: None,
         loop_guard: None,
+        asset_worker: None,
     }
 }
 

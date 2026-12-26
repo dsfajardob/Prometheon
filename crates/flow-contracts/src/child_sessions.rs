@@ -293,15 +293,22 @@ mod tests {
             json!({ "SubFlow": { "flow_id": "f", "output_kind": "Text", "pinned_version": 0 } });
         assert!(serde_json::from_value::<NodeKind>(zero).is_err());
 
-        // Every shipped flow reads and writes as before: no `subflow_nodes` key appears.
+        // Every shipped flow reads and writes as before: a flow without flow steps gains no
+        // `subflow_nodes` key.
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../definitions/flows");
         let mut read = 0;
         for entry in std::fs::read_dir(dir)? {
-            let raw = std::fs::read_to_string(entry?.path())?;
-            let file: FlowConfigFile = serde_json::from_str(&raw)?;
-            assert!(file.subflow_nodes.is_none());
+            let raw: Value = serde_json::from_str(&std::fs::read_to_string(entry?.path())?)?;
+            let file: FlowConfigFile = serde_json::from_value(raw.clone())?;
+            assert_eq!(
+                file.subflow_nodes.is_some(),
+                raw.get("subflow_nodes").is_some()
+            );
             let written: Value = serde_json::to_value(&file)?;
-            assert!(written.get("subflow_nodes").is_none());
+            assert_eq!(
+                written.get("subflow_nodes").is_some(),
+                file.subflow_nodes.is_some()
+            );
             read += 1;
         }
         assert!(read > 0);

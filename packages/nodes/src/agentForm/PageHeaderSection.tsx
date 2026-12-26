@@ -39,6 +39,8 @@ export interface PageHeaderSectionProps {
   readonly templateAgents?: readonly AgentProfile[] | undefined;
   readonly values: AgentFormValues;
   readonly submitting: boolean;
+  /** True while a part of the form shows why it cannot be saved yet. */
+  readonly saveDisabled?: boolean | undefined;
   readonly isPromptLabOpen: boolean;
   readonly isBuilderOpen: boolean;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
@@ -59,6 +61,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
     templateAgents,
     values,
     submitting,
+    saveDisabled = false,
     isPromptLabOpen,
     isBuilderOpen,
     setValues,
@@ -156,7 +159,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
             type="submit"
             variant="primary"
             size="sm"
-            disabled={submitting}
+            disabled={submitting || saveDisabled}
             testId="agent-form-submit"
           >
             {submitting ? 'Saving...' : 'Save'}

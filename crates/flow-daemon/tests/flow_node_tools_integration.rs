@@ -135,6 +135,7 @@ async fn create_agent(
                 web: false,
                 library_item_ids,
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Any,
         budgets: InvocationBudgets {
@@ -435,9 +436,11 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
         given: None,
         node_kinds: std::collections::BTreeMap::new(),
         key_scope: None,
+        handed_in: Default::default(),
         round_report: None,
         session_flow: None,
         folder_bases: Default::default(),
+        art_direction: None,
     };
     let started = daemon
         .state()
@@ -598,6 +601,7 @@ async fn pinned_context_files_reach_default_agents_only() -> TestResult {
                     web: false,
                     library_item_ids: Vec::new(),
                 },
+                asset_worker: None,
             },
             output_contract: OutputContract::Any,
             budgets: InvocationBudgets {
@@ -652,9 +656,11 @@ async fn pinned_context_files_reach_default_agents_only() -> TestResult {
         given: None,
         node_kinds: std::collections::BTreeMap::new(),
         key_scope: None,
+        handed_in: Default::default(),
         session_flow: None,
         round_report: None,
         folder_bases: Default::default(),
+        art_direction: None,
     };
     let started = (daemon.state().run_manager)
         .start_run(RunLaunch::Graph {

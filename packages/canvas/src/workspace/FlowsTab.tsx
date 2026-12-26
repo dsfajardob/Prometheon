@@ -66,6 +66,12 @@ interface LaunchedRunState {
   readonly response: StartRunResponse;
 }
 
+/** A published branch; `folderId` names the linked folder whose repository holds it (null: the primary folder). */
+interface ResultBranchView {
+  readonly branch: string;
+  readonly folderId: string | null;
+}
+
 function getFlowReadinessBadge(flowView: ProjectFlowView): FlowBadgeMeta {
   if (flowView.ready_to_run) {
     return { label: 'Ready', tone: 'success' };
@@ -168,7 +174,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     useState<LaunchedRunState | null>(null);
   const [fetchedBranches, setFetchedBranches] = useState<{
     readonly runId: RunId;
-    readonly names: readonly string[];
+    readonly branches: readonly ResultBranchView[];
   } | null>(null);
   const [localErrorMessages, setLocalErrorMessages] = useState<
     readonly string[]
@@ -254,7 +260,10 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
         if (!cancelled) {
           setFetchedBranches({
             runId: displayedRunId,
-            names: details.result_branches?.map((b) => b.branch) ?? [],
+            branches: details.result_branches?.map((b) => ({
+              branch: b.branch,
+              folderId: b.folder_id ?? null,
+            })) ?? [],
           });
         }
       })
@@ -264,11 +273,11 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     };
   }, [apiClient, displayedRunId, isFinishedRun]);
 
-  const resultBranchNames: readonly string[] =
+  const resultBranches: readonly ResultBranchView[] =
     isFinishedRun &&
     displayedRunId !== null &&
     fetchedBranches?.runId === displayedRunId
-      ? fetchedBranches.names
+      ? fetchedBranches.branches
       : [];
 
   const handleDismissError = useCallback((): void => {
@@ -617,23 +626,30 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                           ) : null}
                         </div>
 
-                        {resultBranchNames.length > 0 ? (
+                        {resultBranches.length > 0 ? (
                           <div
                             data-testid="launched-run-result-branches"
                             className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
                           >
                             <span>
-                              {resultBranchNames.length === 1
+                              {resultBranches.length === 1
                                 ? 'Result branch:'
                                 : 'Result branches:'}
                             </span>
-                            {resultBranchNames.map((branch) => (
-                              <code
-                                key={branch}
-                                className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                            {resultBranches.map((b) => (
+                              <span
+                                key={`${b.folderId ?? ''}\u0000${b.branch}`}
+                                className="inline-flex items-center gap-1"
                               >
-                                {branch}
-                              </code>
+                                {b.folderId !== null ? (
+                                  <span data-testid="launched-run-result-branch-folder">
+                                    {project.linked_folders.find((f) => f.id === b.folderId)?.label ?? b.folderId}
+                                  </span>
+                                ) : null}
+                                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                                  {b.branch}
+                                </code>
+                              </span>
                             ))}
                           </div>
                         ) : null}

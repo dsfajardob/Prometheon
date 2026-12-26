@@ -191,6 +191,7 @@ async fn artifacts_are_filtered_sandboxed_and_offloaded_above_64_kb() -> TestRes
         assert_eq!(st, StatusCode::OK, "{id}");
         assert_eq!(headers[header::CONTENT_SECURITY_POLICY], "sandbox", "{id}");
         assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{id}");
+        assert_eq!(headers["cross-origin-resource-policy"], "same-site", "{id}");
         assert_eq!(headers[header::CONTENT_DISPOSITION], disposition, "{id}");
         assert_eq!(body, body_want, "{id}");
     }

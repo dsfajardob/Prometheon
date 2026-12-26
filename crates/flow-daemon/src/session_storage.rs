@@ -21,7 +21,7 @@ use flow_engine::{
 use crate::definitions::atomic_write_bytes;
 
 /// Fails when `path` is not under `root` or a part of it below `root` is a symbolic link.
-async fn refuse_links(root: &Path, path: &Path) -> Result<(), String> {
+pub(crate) async fn refuse_links(root: &Path, path: &Path) -> Result<(), String> {
     let outside = || format!("{} is not inside {}", path.display(), root.display());
     let mut at = root.to_path_buf();
     for part in path.strip_prefix(root).map_err(|_| outside())?.components() {
@@ -303,7 +303,7 @@ impl Drop for RunDocs {
 }
 
 /// Whether any component of `at` below `root` is a symbolic link (or `at` is not under `root`).
-fn link_below(root: &Path, at: &Path) -> bool {
+pub(crate) fn link_below(root: &Path, at: &Path) -> bool {
     let Ok(rest) = at.strip_prefix(root) else {
         return true;
     };

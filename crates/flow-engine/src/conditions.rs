@@ -10,7 +10,7 @@ use crate::expr::{Expr, parse_expr};
 pub const MAX_CONDITION_LEN: usize = 512;
 
 /// The names a condition may start a path with.
-pub const CONDITION_ROOTS: [&str; 7] = [
+pub const CONDITION_ROOTS: [&str; 8] = [
     "output",
     "card",
     "tag",
@@ -18,6 +18,7 @@ pub const CONDITION_ROOTS: [&str; 7] = [
     "context",
     "verdict",
     "approved",
+    flow_contracts::GIVEN_ROOT,
 ];
 
 const KEYWORDS: [&str; 5] = ["and", "or", "not", "in", "contains"];
@@ -157,6 +158,7 @@ mod tests {
             "context": {"node_id": "qa"},
             "verdict": "approved",
             "approved": true,
+            "given": {"way": "all"},
         });
         for (raw, want) in [
             ("output.score >= 0.8 && verdict == 'approved'", true),
@@ -167,6 +169,8 @@ mod tests {
             ),
             ("output.files contains 'a.rs'", true),
             ("iteration >= -1", true),
+            ("given.way == 'picture' or given.way == 'all'", true),
+            ("given.size == 'large'", false),
         ] {
             let expr = parse_condition(raw).map_err(|e| e.to_string());
             assert_eq!(expr.map(|e| eval_expr(&e, &ctx)), Ok(want), "{raw}");
@@ -182,6 +186,7 @@ mod tests {
             ("tag === 'x'", op("===")),
             ("output.a; rm -rf", op(";")),
             ("system('ls')", name("system")),
+            ("givens.way == 'all'", name("givens")),
         ] {
             assert_eq!(parse_condition(raw).err(), Some(want), "{raw}");
         }

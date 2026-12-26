@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use flow_contracts::{
-    ContractError, ContractResult, FlowValue, NodeExecutionRequest, NodeExecutionResult,
-    NodeExecutor, NodeKind, PortId, RouterBranchRule, ports,
+    ContractError, ContractResult, FlowValue, GIVEN_ROOT, NodeExecutionRequest,
+    NodeExecutionResult, NodeExecutor, NodeKind, PortId, RouterBranchRule, ports,
 };
 
 use crate::expr::{build_eval_context, eval_when};
@@ -40,13 +40,17 @@ impl NodeExecutor for RouterExecutor {
         };
 
         let input_value = select_router_input(&req.inputs);
-        let eval_ctx = build_eval_context(
+        let mut eval_ctx = build_eval_context(
             &input_value,
             Some(&req.inputs),
             route_field,
             req.iteration,
             Some(&req.node.id),
         );
+        // The values the session was given, read as `given.<name>` (STUDIO-02).
+        if let Some(ctx) = eval_ctx.as_object_mut() {
+            ctx.insert(GIVEN_ROOT.to_owned(), serde_json::json!(req.given));
+        }
 
         let mut outputs = BTreeMap::new();
         if routes.is_empty() {
@@ -253,6 +257,41 @@ mod tests {
             fallback_res.outputs.get(&PortId::from("port_default")),
             Some(FlowValue::Json(_))
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn router_routes_on_the_values_the_session_was_given() -> TestResult {
+        let way = |id: &str| RouterBranchRule {
+            id: id.to_owned(),
+            label: None,
+            when: Some(format!("given.way == '{id}' or given.way == 'all'")),
+            is_default: true,
+            target_port: None,
+        };
+        let node = router_node(None, vec![way("template"), way("picture")]);
+        // (given way, the routes taken): an unknown or missing way takes the defaults.
+        let rows: [(Option<&str>, [bool; 2]); 4] = [
+            (Some("picture"), [false, true]),
+            (Some("all"), [true, true]),
+            (Some("other"), [true, true]),
+            (None, [true, true]),
+        ];
+        for (given, want) in rows {
+            let given: BTreeMap<String, String> = given
+                .map(|w| ("way".to_owned(), w.to_owned()))
+                .into_iter()
+                .collect();
+            let row = format!("{given:?}");
+            let req = make_req(node.clone(), FlowValue::Text("go".to_owned())).with_given(given);
+            let res = RouterExecutor.execute(req).await?;
+            let got = ["template", "picture"].map(|p| {
+                res.outputs
+                    .get(&PortId::from(p))
+                    .is_some_and(|v| !v.is_skip())
+            });
+            assert_eq!(got, want, "{row}");
+        }
         Ok(())
     }
 

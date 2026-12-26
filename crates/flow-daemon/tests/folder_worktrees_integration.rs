@@ -244,6 +244,7 @@ async fn agent_with(
                 web: false,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract: contract,
         budgets: flow_contracts::InvocationBudgets {

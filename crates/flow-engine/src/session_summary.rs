@@ -256,6 +256,7 @@ pub fn summarize_session(sources: &SummarySources<'_>) -> SessionSummaryReport {
                 name: a.name.clone(),
                 card_id: a.card_id.clone(),
                 mime: a.mime.clone(),
+                relative_path: Some(a.relative_path.clone()),
             })
             .collect(),
     }

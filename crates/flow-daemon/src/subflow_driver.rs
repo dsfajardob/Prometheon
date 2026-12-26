@@ -3,7 +3,8 @@
 //! "Start it again" (NESTED-04C) starts the next attempt of the same work from the same commits.
 //! The child hands over on four channels (HANDOVER-03B): the values its flow returns, the
 //! branches of its commits, its assets put beside the code and the note the app writes; the
-//! work of a child that changed a folder it may only read is refused.
+//! work of a child that changed a folder it may only read is refused. What its tree collected is
+//! handed over too (STUDIO-02B): on its branches, or copied beside the code with a manifest.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -44,6 +45,7 @@ use crate::{
     agent_executor::fenced,
     db::WorkspaceDb,
     error::Spec002ApiError,
+    handover_assets,
     handovers_db::no_link_below,
     round_outputs::load_checked_round_samples,
     routes::AppState,
@@ -213,7 +215,17 @@ impl SubFlowRunner for RunSubFlows {
         }
         let folders = session_folders(&store, &child).await.map_err(said)?;
         read_only_kept(&child, &folders).await?;
-        let (outputs, heads) = Box::pin(hand_over(&store, &req, &child, &folders)).await?;
+        let handed = Box::pin(hand_over(&store, &req, &child, &folders)).await;
+        if handed.is_err()
+            && let Some(link) = &child.child_of
+        {
+            let top = &link.top_session_id;
+            Box::pin(handover_assets::remove_refused_staging(
+                &store, top, &child.id,
+            ))
+            .await;
+        }
+        let (outputs, heads) = handed?;
         Ok(SubFlowRunOutcome {
             child_session_id: child.id.clone(),
             attempt,
@@ -248,7 +260,24 @@ async fn hand_over(
     } else {
         ChildHandoverStatus::Stopped
     };
-    let assets = hand_assets(store, &link.top_session_id, child).await;
+    let mut assets = hand_assets(store, &link.top_session_id, child).await;
+    // What the child's tree collected: on its branches, or copied beside the code.
+    let delivered: BTreeSet<&str> = deliveries.iter().map(|d| d.folder_id.as_str()).collect();
+    let top = &link.top_session_id;
+    let manifest = handover_assets::hand_tree_assets(store, top, &child.id, &delivered).await;
+    for item in handover_assets::staged_items(&manifest.entries) {
+        if assets.len() < HANDOVER_ASSETS_MAX
+            && assets.iter().all(|a| a.asset.hash != item.asset.hash)
+        {
+            assets.push(item);
+        }
+    }
+    let mut handles: Vec<AssetHandle> = assets.iter().map(|a| a.asset.clone()).collect();
+    for entry in &manifest.entries {
+        if handles.iter().all(|h| h.hash != entry.record.file.hash) {
+            handles.push(entry.record.file.clone());
+        }
+    }
     let open: Vec<String> = (child.cards.iter().filter(|c| c.column != BoardColumn::Done))
         .map(|c| format!("Card {} '{}' is not done", c.code, c.title))
         .collect();
@@ -258,15 +287,17 @@ async fn hand_over(
     let card_fields = BTreeMap::from([
         ("cards".to_owned(), json!(cards)),
         ("delivery".to_owned(), json!(deliveries)),
-        ("assets".to_owned(), json!(assets)),
+        ("assets".to_owned(), json!(manifest.entries)),
         ("open".to_owned(), json!(open)),
     ]);
     let graph = session_run_graph(snapshot)?;
     let last = round_context(db, &child.id, child.current_round.max(1)).await;
     let last = last.unwrap_or_else(|| context_snapshot(&child.brief, NonZeroU32::MIN, &[], &[]));
-    let returns = resolve_child_returns(&graph, &last, &card_fields, &|_| false);
+    let mut returns = resolve_child_returns(&graph, &last, &card_fields, &|_| false);
+    let not_assets = handover_assets::attach_assets(&mut returns, &manifest.entries);
+    let first_asset = handles.first().cloned();
     let evidence = OutputEvidence {
-        assets: assets.iter().map(|a| a.asset.clone()).collect(),
+        assets: handles,
         git: (!deliveries.is_empty()).then_some(GitEvidence {
             commits_after_start: commits,
             tree_clean: true,
@@ -275,7 +306,12 @@ async fn hand_over(
     };
     let found = check_child_handover_output(req.output_kind, status, &returns, evidence);
     let errors = (found.findings.iter()).filter(|f| f.severity == FindingSeverity::Error);
-    let errors: Vec<&str> = errors.map(|f| f.message.as_str()).collect();
+    let errors = errors.map(|f| f.message.as_str());
+    let errors: Vec<&str> = not_assets
+        .iter()
+        .map(String::as_str)
+        .chain(errors)
+        .collect();
     if !errors.is_empty() {
         let flow = &snapshot.flow.name;
         return Err(said(format!(
@@ -344,6 +380,15 @@ async fn hand_over(
         .await
         .map_err(said)?;
     let mut outputs = final_outputs(db, child).await?;
+    // The files the child's asset workers kept stand for its `asset` when no output glob caught
+    // one, as they do for a step of its own (its name masked, MASKING).
+    let asset = PortId::from(ports::HARNESS_OUT_ASSET);
+    if let (OutputKind::Asset, false, Some(mut first)) =
+        (req.output_kind, outputs.contains_key(&asset), first_asset)
+    {
+        first.filename = flow_engine::mask_secrets(&first.filename).into_owned();
+        outputs.insert(asset, FlowValue::Asset(first));
+    }
     let text = PortId::from(ports::HARNESS_OUT_TEXT);
     match req.output_kind {
         OutputKind::Verdict => {

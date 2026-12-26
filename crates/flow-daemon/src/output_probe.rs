@@ -6,8 +6,9 @@ use std::{num::NonZeroU32, path::Path, process::Stdio, time::Duration};
 
 use crate::trial_runs::classify_file;
 use flow_contracts::{
-    AssetHandle, Blake3Hash, CheckCommandEvidence, ContractResult, GitEvidence, NodeId,
-    OutputContract, OutputEvidence, OutputValidationRecord, SubmittedOutput, is_safe_relative_path,
+    AssetHandle, AssetOutputEvidence, Blake3Hash, CheckCommandEvidence, ContractResult,
+    GitEvidence, NodeId, OutputContract, OutputEvidence, OutputValidationRecord, SubmittedOutput,
+    is_safe_relative_path,
 };
 use flow_engine::output_checks::validate_submission;
 use flow_git_cas::GitWorktreeDriver;
@@ -43,6 +44,8 @@ pub struct OutputProbeRequest<'a> {
     /// the run environment filter passed for checks.
     pub check_env: &'a [String],
     pub check_timeout: Duration,
+    /// What the look under an asset worker's output paths found (`asset_collector::look`).
+    pub asset_output: Option<AssetOutputEvidence>,
 }
 
 /// Thin I/O adapter between a finished agent run and the pure output checks.
@@ -61,7 +64,7 @@ impl OutputProbeAdapter {
         attempt: NonZeroU32,
     ) -> ContractResult<OutputValidationRecord> {
         let mut evidence = Self::collect(req).await?;
-        if let Some(SubmittedOutput::Asset { paths }) = submitted {
+        if let Some(SubmittedOutput::Asset { paths, .. }) = submitted {
             for handle in file_handles(req.folder, paths, req.node_id).await {
                 if !evidence
                     .assets
@@ -109,6 +112,7 @@ impl OutputProbeAdapter {
             git,
             owned_paths: req.owned_paths.clone(),
             owner_routes: None,
+            asset_output: req.asset_output.clone(),
         })
     }
 }
@@ -370,6 +374,7 @@ mod tests {
                 check_command: cmd,
                 check_env: &path,
                 check_timeout: Duration::from_millis(300),
+                asset_output: None,
             };
             let record = OutputProbeAdapter::check(&contract, None, &req, one).await?;
             assert_eq!(record.expected_kind, OutputKind::Code);
@@ -397,6 +402,7 @@ mod tests {
             check_command: None,
             check_env: &[],
             check_timeout: Duration::from_secs(1),
+            asset_output: None,
         }
     }
 
@@ -450,6 +456,7 @@ mod tests {
         let one = NonZeroU32::MIN;
         let submit = |paths: &[&str]| SubmittedOutput::Asset {
             paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+            descriptions: None,
         };
         let ok =
             OutputProbeAdapter::check(&contract, Some(&submit(&["hero.png"])), &req, one).await?;

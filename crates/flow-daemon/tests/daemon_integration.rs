@@ -172,6 +172,7 @@ fn fake_agent_profile() -> AgentProfile {
                 web: false,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Any,
         budgets: InvocationBudgets {
@@ -4188,6 +4189,7 @@ async fn project_run_isolates_worktree_snapshots_iter_1_and_parallel_branches_do
                     web: false,
                     library_item_ids: Vec::new(),
                 },
+                asset_worker: None,
             },
             output_contract: OutputContract::Asset {
                 accepted_mimes: vec!["image/png".to_owned()],
@@ -4308,6 +4310,7 @@ async fn subfolder_workspaces_work_at_subfolder_inside_worktree_and_run_concurre
                     web: false,
                     library_item_ids: Vec::new(),
                 },
+                asset_worker: None,
             },
             output_contract: OutputContract::Code {
                 check_command: None,

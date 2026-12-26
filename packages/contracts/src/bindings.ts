@@ -260,6 +260,8 @@ export type AgentConfigFile = {
 	declared_outputs?: CustomAgentContractOutput[] | null,
 	/**  The agent's loop guard. [`LoopGuardConfig::default`] when missing. */
 	loop_guard?: LoopGuardConfig | null,
+	/**  Set when the agent is an asset worker. Never with `runtime_kind: "custom_program"`. */
+	asset_worker?: AssetWorkerConfig | null,
 	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
 	definition_version?: number | null,
 	/**  Plugins this agent turns on or off, or whose settings it changes, by plugin id. */
@@ -451,6 +453,11 @@ export type AgentOverride = {
 	enabled?: boolean | null,
 	/**  Plugins this layer turns on or off, or whose settings it changes, by plugin id. */
 	plugins?: { [key in PluginId]: PluginOverride } | null,
+	/**
+	 *  Where an asset worker puts its files, in place of its own `output_path`. May name
+	 *  `{way}`, `{card}`, `{round}` and `{agent}`.
+	 */
+	asset_output_path?: AssetFolder | null,
 };
 
 /**  Complete payload for rendering an agent performance card. */
@@ -502,7 +509,9 @@ export type AgentProfile = {
 	updated_at_utc_ms: number,
 };
 
-export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: HarnessId; model: string; effort?: EffortId | null; system_prompt: string; main_prompt: string; tools: ToolPermissions } | 
+export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: HarnessId; model: string; effort?: EffortId | null; system_prompt: string; main_prompt: string; tools: ToolPermissions; 
+/**  Set when the agent is an asset worker. Fixed once the agent is saved. */
+asset_worker?: AssetWorkerConfig | null } | 
 /**  Reserved for SPEC-003+ (`uv run` Python custom agents; hidden in SPEC-002 form) */
 { runtime_kind: "custom_program"; source_path: string; approved_hash?: string | null; recognized_framework?: string | null; enabled: boolean; library_item_id?: LibraryItemId | null; entry_rel_path?: string | null; declared_env_names?: string[] | null; declared_timeout_secs?: number | null; model_hint?: string | null; declaration_hash?: string | null; declared_inputs?: CustomAgentContractInput[] | null; declared_outputs?: CustomAgentContractOutput[] | null };
 
@@ -543,7 +552,8 @@ export type AgentToolCall =
 
 /**
  *  The tools the app offers to agents. Which of them a step's agents get is declared in the
- *  flow, never decided by an agent's name or role.
+ *  flow or, for the five asset tools, by the agent's own `asset_worker` settings; never decided
+ *  by an agent's name or role.
  */
 export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_artifact" | "get_artifact" | "state_get" | "state_set" | "open_context" | 
 /**  Report a named KPI for the current round's dashboard. */
@@ -558,6 +568,16 @@ export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_a
  *  logged. Never granted: a plugin's tools reach a node only where the plugin is on for it.
  */
 "plugin_tool" | 
+/**  The templates an asset worker may fill. */
+"list_templates" | 
+/**  Make a file from a template and the values given for it. */
+"fill_template" | 
+/**  Open a try at a picture the agent's own CLI makes. Starts no process. */
+"make_picture" | 
+/**  Ask the person to make a picture. The run ends and is run again when the picture is there. */
+"ask_for_picture" | 
+/**  Hand in the files the agent made for one asset. */
+"save_asset" | 
 /**
  *  A command called on the session coordinator's `/api/orchestrator/mcp` server, as its calls
  *  are logged. Never granted: commands come only from the coordinator ticket's declared set.
@@ -579,7 +599,15 @@ conversation_id?: string | null } |
 /**  Set when the acceptance is provisional, saying which check is still to come. */
 note?: string | null } | { result: "artifact_saved"; hash: Blake3Hash } | { result: "artifact"; name: string; mime: string; text: string } | { result: "state"; 
 /**  `None` when the key was never set. */
-value?: Value | null } | { result: "context"; name: string; text: string } | { result: "refused"; reason: string };
+value?: Value | null } | { result: "context"; name: string; text: string } | { result: "refused"; reason: string } | { result: "templates"; templates: AssetTemplateSummary[] } | 
+/**  A try at a picture is open: the agent makes the files and hands them in with `save_asset`. */
+{ result: "picture_try"; name: string; try_number: number; tries_left: number; 
+/**  How many candidates the agent may hand in. */
+candidates: number; 
+/**  Files the app made. Empty: the agent's own CLI makes them. */
+files: string[] } | { result: "asset_saved"; 
+/**  Where the taken file is, relative to the agent's working folder. */
+path: string; asset: AssetHandle; try_number: number; tries_left: number; note?: string | null };
 
 export type AgentUiMetadata = {
 	category: AgentCategory,
@@ -788,6 +816,45 @@ export type ArchiveFlowResponse = {
 	used_by: FlowConsumerRef[],
 };
 
+/**  A project's art direction. Every part may be empty; an empty one is told to nobody. */
+export type ArtDirection = {
+	style?: string,
+	palette?: PaletteColor[],
+	avoid?: string[],
+	sizes?: UsualSize[],
+	references?: ArtReference[],
+};
+
+/**  `GET /api/projects/{id}/art-direction`. */
+export type ArtDirectionResponse = {
+	art_direction: ArtDirection,
+	/**  0: never saved. */
+	revision: number,
+	updated_at_utc_ms?: number | null,
+	/**  Collected assets made before the art direction's last change. */
+	assets_made_before?: number | null,
+};
+
+/**
+ *  One reference picture: a blob of the workspace's store of files, with the person's line
+ *  about it for a model that cannot read pictures. Its file name is a label only and never
+ *  enters a prompt.
+ */
+export type ArtReference = {
+	id: ArtReferenceId,
+	file: AssetHandle,
+	note?: string | null,
+	added_at_utc_ms: number,
+};
+
+export type ArtReferenceEdit = {
+	id: ArtReferenceId,
+	note?: string | null,
+};
+
+/**  `arf_<ulid>`. */
+export type ArtReferenceId = string;
+
 /**  Query for listing artifacts; at least one field must be set. */
 export type ArtifactFilter = {
 	session_id?: SessionId | null,
@@ -828,6 +895,17 @@ export type AskAgentToolArgs = {
 	conversation_id?: string | null,
 };
 
+/**  Arguments of the `ask_for_picture` tool. */
+export type AskForPictureToolArgs = {
+	name: string,
+	prompt: string,
+	size?: PictureSize | null,
+	/**  Pictures to go by: paths in the agent's working folder. */
+	references?: string[],
+	/**  A place below the output path. It cannot leave it. */
+	folder?: AssetFolder | null,
+};
+
 /**  One question of an `ask_user` call, as the agent writes it. */
 export type AskUserQuestionInput = {
 	/**
@@ -858,6 +936,94 @@ export type AskUserToolInput = {
 	questions: AskUserQuestionInput[],
 };
 
+/**  `asc_<uuid simple>`. */
+export type AssetCatalogId = string;
+
+/**  One kept content of one path. Rows are added, never changed. */
+export type AssetCatalogRecord = {
+	id: AssetCatalogId,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	run_id: RunId,
+	node_id: NodeId,
+	iteration: number,
+	invocation_id?: string | null,
+	agent_id?: AgentId | null,
+	/**  The linked folder the node worked in. None: the workspace folder itself. */
+	folder_id?: string | null,
+	/**
+	 *  Where the file (for a scene: its folder) was put, relative to that folder, `/` between
+	 *  parts.
+	 */
+	relative_path: string,
+	/**
+	 *  The kept bytes. `filename` is the last part of `relative_path`. For a scene: its entry
+	 *  page.
+	 */
+	file: AssetHandle,
+	measures?: AssetMeasures | null,
+	description?: string | null,
+	made_by: AssetMadeBy,
+	/**  1 for the first content kept at this place, one more for each later content. */
+	version: number,
+	in_lfs?: boolean | null,
+	collected_at_utc_ms: number,
+	/**  The file the asset was exported from, relative to the same folder. */
+	source_path?: string | null,
+	/**  A kept picture that shows the asset where its own file cannot be shown. */
+	preview_file?: AssetHandle | null,
+};
+
+/**  `GET /api/sessions/{id}/assets/{asset_id}`. */
+export type AssetDetailResponse = {
+	asset: AssetCatalogRecord,
+	versions: AssetCatalogRecord[],
+	made?: AssetTry | null,
+	scene?: SceneManifest | null,
+	in_project: AssetInProject,
+	/**  Where the asset is used. None: not looked up. */
+	used_by?: AssetUsedBy[] | null,
+};
+
+/**
+ *  `GET /api/sessions/{id}/assets/{asset_id}/diff-pair`: the asset before and after, against
+ *  its previous kept version or the commit the card started from.
+ */
+export type AssetDiffPair = { change: "added"; after: AssetDiffSide } | { change: "modified"; before: AssetDiffSide; after: AssetDiffSide } | { change: "removed"; before: AssetDiffSide };
+
+/**  One side of an asset compare. */
+export type AssetDiffSide = {
+	/**
+	 *  The kept row this side shows, served by `…/assets/{asset_id}/content`. None: the file of
+	 *  `commit_sha`, which was never kept, served by the card's `diff/raw`.
+	 */
+	asset_id?: AssetCatalogId | null,
+	commit_sha?: string | null,
+	/**  The linked folder of the file. None: the workspace folder itself. */
+	folder_id?: string | null,
+	relative_path: string,
+	kind: AssetKind,
+	mime: string,
+	size_bytes: number,
+	version?: number | null,
+	measures?: AssetMeasures | null,
+	/**  An SVG only: its text, at most [`SVG_DIFF_TEXT_MAX_BYTES`], compared as plain lines. */
+	svg_text?: string | null,
+};
+
+/**  Why a file is not accepted. `asset_problem_sentence` in `flow-engine` makes the words. */
+export type AssetFileProblem = { problem: "link"; path: string } | { problem: "not_a_file"; path: string } | { problem: "empty"; path: string } | { problem: "outside_output_path"; path: string; output_path: string } | { problem: "too_large"; path: string; size_bytes: number; limit_bytes: number; in_lfs: boolean } | { problem: "wrong_ending"; path: string; real_mime: string } | { problem: "not_what_its_name_says"; path: string; said: AssetKind } | { problem: "unsafe_name"; path: string; reason: string } | { problem: "case_clash"; path: string; other: string } | { problem: "holds_a_key"; path: string } | { problem: "too_many"; found: number } | { problem: "too_much"; total_bytes: number } | { problem: "scene_too_big"; path: string; files: number; total_bytes: number } | { problem: "scene_too_deep"; path: string };
+
+/**
+ *  A folder inside the workspace: relative, with `/` between its parts (`assets`, `art/ui`).
+ *  Refused when it is read: nothing or `.`, more than [`ASSET_FOLDER_MAX_CHARS`] characters,
+ *  an absolute path, `..` and whatever else [`is_safe_relative_path`] refuses, a backslash, a
+ *  part that is `.git` or `.prometheon` in any letter case, and a part that ends in a dot or a
+ *  space (Windows drops both, so `.git.` is `.git`).
+ */
+export type AssetFolder = string;
+
 export type AssetHandle = {
 	hash: Blake3Hash,
 	kind: AssetKind,
@@ -867,7 +1033,154 @@ export type AssetHandle = {
 	producer_node: NodeId,
 };
 
-export type AssetKind = "Text" | "Code" | "Image" | "Video" | "Model3d" | "Log" | "Binary";
+/**  Whether the folder still holds the bytes that were kept, from a read-only look. */
+export type AssetInProject = "same" | "changed" | "not_there" | "not_checked";
+
+/**
+ *  What a kept file is. New names are added at the end. A name this build does not know is read
+ *  as `Binary`.
+ */
+export type AssetKind = "Text" | "Code" | "Image" | "Video" | "Model3d" | "Log" | "Binary" | "Audio" | "Font" | "Scene" | "Data";
+
+/**  How a kept file was made. A tool-made file points at its try; nothing is repeated here. */
+export type AssetMadeBy = { by: "try"; try_id: AssetTryId } | { by: "not_reported" };
+
+/**  What the app read from the file itself. Never taken from the agent. */
+export type AssetMeasures = {
+	width_px?: number | null,
+	height_px?: number | null,
+	duration_ms?: number | null,
+	/**  A scene: its files. */
+	file_count?: number | null,
+	/**  A scene: the bytes of its files. */
+	total_bytes?: number | null,
+};
+
+/**  What the look under a node's output folders found. Paths are relative to the working folder. */
+export type AssetOutputEvidence = {
+	output_paths: string[],
+	files: FoundAssetFile[],
+	problems: AssetFileProblem[],
+};
+
+/**  How a try was asked for. The way is read from it ([`AssetSource::way`]), never stored twice. */
+export type AssetSource = { from: "template"; template_id: AssetTemplateId; values: { [key in string]: string } } | { from: "picture"; prompt: string; size?: PictureSize | null; seed?: string | null; references?: AssetHandle[] } | { from: "by_hand"; request_id: PictureRequestId } | { from: "code" } | { from: "tool" };
+
+/**  What came out of a try. `candidates` holds every file handed in, the taken one included. */
+export type AssetTaken = {
+	/**  Where the taken file is, relative to the agent's working folder. */
+	relative_path: string,
+	candidates: AssetHandle[],
+	/**  Which of `candidates` was taken, from 0. */
+	taken_index: number,
+	notice?: string | null,
+	at_utc_ms: number,
+	/**  The agent's one line about the file, as it was kept. */
+	description?: string | null,
+	/**
+	 *  The file the asset was exported from (a `.blend`, an `.aseprite`), relative to the
+	 *  agent's working folder.
+	 */
+	source_path?: string | null,
+	/**  A picture that shows the asset where its own file cannot be shown, as it was kept. */
+	preview_file?: AssetHandle | null,
+};
+
+/**
+ *  One template: a definition file (`asset-templates/<id>.json`) that a pure function turns
+ *  into an SVG file.
+ * 
+ *  A template is typed shapes, never SVG text, because SVG is a program: it can carry a script,
+ *  load another file and follow a link. Here the set of shapes is closed and no type has a
+ *  place for a script, a link, a style sheet, a font file or the name of another file, so a
+ *  template cannot say any of them and nothing in the app has to parse SVG to make one safe.
+ */
+export type AssetTemplate = {
+	schema_version: number,
+	id: AssetTemplateId,
+	name: string,
+	description: string,
+	sort_index?: number | null,
+	/**  The drawing's own units: every number of a shape is in them. Each 1 to 4096. */
+	view_width: number,
+	view_height: number,
+	/**  In file order. Colours take a project's palette in this order. */
+	params: TemplateParam[],
+	shapes: TemplateShape[],
+};
+
+export type AssetTemplateId = string;
+
+/**  A template as it is listed, without its shapes. */
+export type AssetTemplateSummary = {
+	id: AssetTemplateId,
+	name: string,
+	description: string,
+	params: TemplateParam[],
+	/**  The size of the made file when every value is its default. */
+	width_px: number,
+	height_px: number,
+};
+
+export type AssetTemplatesResponse = {
+	templates: AssetTemplateSummary[],
+};
+
+/**  One try at one asset. Open while `taken` is none. Kept in the workspace store. */
+export type AssetTry = {
+	id: AssetTryId,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	run_id: RunId,
+	node_id: NodeId,
+	invocation_id: string,
+	agent_id: AgentId,
+	name: string,
+	/**  From 1, per asset name within one run. */
+	try_number: number,
+	source: AssetSource,
+	taken?: AssetTaken | null,
+	started_at_utc_ms: number,
+};
+
+export type AssetTryId = string;
+
+/**  Where a kept asset is used, for the links of its detail. */
+export type AssetUsedBy = 
+/**  A card that was given the asset or holds a comment on it. */
+{ by: "card"; card_id: CardId } | 
+/**  A turn whose output holds the asset. */
+{ by: "turn"; turn_id: TurnId } | 
+/**  The project's art direction holds the asset's bytes as a reference picture. */
+{ by: "art_direction_reference"; project_id: ProjectId };
+
+/**
+ *  How an asset worker may make a file. On screen: Templates, Code, Its CLI's picture maker,
+ *  A tool from the Library, By hand.
+ */
+export type AssetWay = "template" | "code" | "picture" | "tool" | "by_hand";
+
+/**
+ *  The ways of one worker: at least one, each once, in the order of [`AssetWay`]. An empty list
+ *  is refused when it is read; a way given twice is kept once.
+ */
+export type AssetWays = AssetWay[];
+
+/**
+ *  What makes a CLI agent an asset worker. Holds no key, token or address: the CLI is the
+ *  agent's own (`provider`, `model`).
+ */
+export type AssetWorkerConfig = {
+	ways: AssetWays,
+	/**  Where its files go, relative to the agent's working folder. */
+	output_path: AssetFolder,
+	/**  Tries for one asset name within one run. 1 to [`ASSET_TRIES_MAX`]. */
+	max_tries?: number,
+	candidate_count?: CandidateCount,
+	/**  By hand only: a folder of the project where the person's own picture maker writes. */
+	watch_folder?: AssetFolder | null,
+};
 
 /**  How an attempt that did not finish its work ended, when the unit runs again on its own. */
 export type AttemptEnd = 
@@ -1000,7 +1313,12 @@ export type AttentionKind =
 /**  A custom agent's program was never read and approved by the person, or changed since. */
 "UnreadProgram" | 
 /**  A flow holds code nodes whose script the person has not read and approved. */
-"UnreadCodeNode";
+"UnreadCodeNode" | 
+/**
+ *  An agent asked the person to make a picture and hand it in: one item per request, and
+ *  the card or turn it stands for gives no item of its own.
+ */
+"PictureWanted";
 
 /**
  *  What `GET /api/attention` answers: everything that waits for the person and what happened
@@ -1025,6 +1343,21 @@ export type AttentionSnapshot = {
 	 *  [`ACTIVITY_FEED_WINDOW_MS`].
 	 */
 	activity: ActivityFeedItem[],
+};
+
+/**
+ *  A node a start turned off because it cannot work here. The session runs without it, as if
+ *  the person had turned it off.
+ */
+export type AutoDisabledNode = {
+	node_id: NodeId,
+	step_id?: StepId | null,
+	/**  Never empty, each once, in the order of [`StartNodeDisableReason`]. */
+	reasons: StartNodeDisableReason[],
+	/**  What the person reads. It names no flow and no agent. */
+	summary: string,
+	/**  What would let it run. */
+	remediation?: string | null,
 };
 
 /**
@@ -1350,6 +1683,30 @@ export type BundledFlowRemap = {
 export type CancelRunResponse = {
 	run_id: RunId,
 	cancelled: boolean,
+};
+
+/**
+ *  Candidates made for one picture: 1 to [`ASSET_CANDIDATES_MAX`], 1 by default. Any other
+ *  number is refused when it is read.
+ */
+export type CandidateCount = number;
+
+/**
+ *  A candidate the reviewer chose in place of the one the agent took. Kept in the workspace
+ *  store until the card's next run writes it onto the card's branch; when nothing else was asked,
+ *  that run starts no CLI.
+ */
+export type CandidateSwap = {
+	/**  The `CandidateChoice` comment that records the choice: one swap per comment. */
+	comment_id: ReviewCommentId,
+	session_id: SessionId,
+	card_id: CardId,
+	asset_id: AssetCatalogId,
+	try_id: AssetTryId,
+	candidate_index: number,
+	created_at_ms: number,
+	/**  When the run wrote the candidate. None: still waiting. */
+	applied_at_ms?: number | null,
 };
 
 /**  What a card's runs took so far, from this workspace's recorded spans of active work. */
@@ -2756,7 +3113,9 @@ export type DataFieldDef = {
 	description?: string | null,
 };
 
-export type DataFieldType = "number" | "text" | "yes_no" | "list" | "object" | "date_time";
+export type DataFieldType = "number" | "text" | "yes_no" | "list" | "object" | "date_time" | 
+/**  A list of assets ([`crate::HandoverAssetEntry`]), as a child session hands them over. */
+"assets";
 
 export type DataPredicate = ({ Equals: {
 	port: PortId,
@@ -3406,6 +3765,18 @@ export type FieldValidationError = {
 	message: string,
 };
 
+/**  Arguments of the `fill_template` tool. */
+export type FillTemplateToolArgs = {
+	template_id: AssetTemplateId,
+	/**  The asset's name, without a folder or an ending. */
+	name: string,
+	values?: { [key in string]: string },
+	/**  A place below the output path. It cannot leave it. */
+	folder?: AssetFolder | null,
+	/**  One line about the file, at most 300 characters. */
+	description?: string | null,
+};
+
 export type FindingSeverity = 
 /**  The output does not meet its contract. */
 "error" | "warning";
@@ -3677,6 +4048,11 @@ export type FlowGraphUiMeta = {
 	interface?: FlowInterfaceDef | null,
 	/**  When the flow was archived (`FlowConfigFile::archived_at_utc_ms`), carried both ways. */
 	archived_at_utc_ms?: number | null,
+	/**
+	 *  The values the session running this graph was given (`given.<name>`); never saved with
+	 *  a flow.
+	 */
+	given?: { [key in string]: string } | null,
 };
 
 export type FlowId = string;
@@ -4099,6 +4475,20 @@ export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Work
 
 export type FolderAccessMode = "ReadWrite" | "ReadOnly";
 
+/**  A folder's own rules for asset files. A part left out means the default. */
+export type FolderAssetRules = {
+	/**
+	 *  Where files that are not text belong, as the patterns of the clean code check. None:
+	 *  [`DEFAULT_ASSET_PATHS`]. Empty: no check.
+	 */
+	asset_paths?: string[] | null,
+	/**
+	 *  The largest file an agent may leave in this folder, in bytes. None:
+	 *  [`crate::ASSET_FILE_MAX_BYTES`].
+	 */
+	max_file_bytes?: number | null,
+};
+
 /**
  *  How delivering one of the session's folders went. A folder that could not be delivered at
  *  all (read-only, not a Git repository, no session branch or target yet) is `Refused` with the
@@ -4166,6 +4556,17 @@ export type FolderPreflightReport = {
 };
 
 export type FolderPreflightStatus = "Pass" | "Warn" | "Fail";
+
+/**  One file the look accepted. */
+export type FoundAssetFile = {
+	path: string,
+	size_bytes: number,
+	kind: AssetKind,
+	mime: string,
+	/**  The scene this file belongs to, when it lies in one. */
+	scene_root?: string | null,
+	in_lfs: boolean,
+};
 
 /**
  *  One flow of a session tree as it was when the top session started
@@ -4382,6 +4783,18 @@ export type GuardWarningEvent = {
  */
 export type HandoffMode = "brief" | "pass_through" | "full" | "summary" | "workspace_only" | "data_only";
 
+/**  One asset of a child session's tree, as it was handed over. */
+export type HandoverAssetEntry = {
+	/**  The catalog row, as the session of the tree that made the asset collected it. */
+	record: AssetCatalogRecord,
+	/**
+	 *  Where the copy was put, relative to the workspace folder: inside
+	 *  `WorkspacePaths::session_handover_assets_dir`. `None`: the file is in a Git folder and
+	 *  travels on the child's session branch (`HandoverBranchDelivery`).
+	 */
+	staged_path?: string | null,
+};
+
 /**  One asset a child session made outside its branches, put beside the code for its parent. */
 export type HandoverAssetItem = {
 	asset: AssetHandle,
@@ -4390,6 +4803,19 @@ export type HandoverAssetItem = {
 	 *  `WorkspacePaths::session_handover_assets_dir`.
 	 */
 	path: string,
+};
+
+/**
+ *  The assets a child session's tree handed over: the file [`HANDOVER_MANIFEST_FILE`] of its
+ *  handover folder. Its `entries` are the `assets` value of the handover (a field of type
+ *  `assets`) unless the child's flow returns an `assets` value of its own.
+ */
+export type HandoverAssetManifest = {
+	top_session_id: SessionId,
+	child_session_id: SessionId,
+	/**  At most `HANDOVER_ASSETS_MAX`, sorted by folder and relative path. */
+	entries: HandoverAssetEntry[],
+	created_at_utc_ms: number,
 };
 
 /**
@@ -4744,6 +5170,11 @@ export type HarnessModelDef = {
 	efforts: EffortId[],
 	default_effort?: EffortId | null,
 	price_per_mtok?: ModelPrice | null,
+	/**
+	 *  Whether the model reads pictures, as its definition file says. None: not known, which
+	 *  warns of nothing.
+	 */
+	supports_vision?: boolean | null,
 	/**  The model runs on this computer: its runs are billed as local and cost nothing. */
 	local?: boolean | null,
 };
@@ -4861,6 +5292,12 @@ export type HeldBreakpointState = {
 	can_manual_replace: boolean,
 	held_at_utc_ms: number,
 };
+
+/**
+ *  `#RGB`, `#RRGGBB` or `#RRGGBBAA`, kept in upper case. Refused when it is read, so a palette
+ *  value can carry nothing but a colour into a template or a prompt.
+ */
+export type HexColor = string;
 
 /**  One day of the Home strip. */
 export type HomeStripDay = {
@@ -5925,6 +6362,8 @@ export type LinkedFolder = {
 	ignored_files_to_copy?: string[] | null,
 	is_git_repo?: boolean | null,
 	link_status?: FolderLinkStatus | null,
+	/**  Where asset files belong in this folder and how large one may be. */
+	asset_rules?: FolderAssetRules | null,
 };
 
 export type LinkedFolderInput = {
@@ -5948,6 +6387,7 @@ export type LinkedFolderInput = {
 	is_git_repo?: boolean | null,
 	link_status?: FolderLinkStatus | null,
 	confirm_git_init?: boolean | null,
+	asset_rules?: FolderAssetRules | null,
 };
 
 /**  Which limit [`InvocationProgressEvent::tightest_limit_ratio`] is about. */
@@ -6084,6 +6524,18 @@ export type LoopPolicy = {
 	exit_when?: string | null,
 };
 
+/**  Arguments of the `make_picture` tool. */
+export type MakePictureToolArgs = {
+	name: string,
+	prompt: string,
+	size?: PictureSize | null,
+	seed?: string | null,
+	/**  Pictures to go by: paths in the agent's working folder. */
+	references?: string[],
+	/**  A place below the output path. It cannot leave it. */
+	folder?: AssetFolder | null,
+};
+
 /**
  *  An MCP server described without any CLI's config format. The server process inherits the
  *  run's environment only for the names listed, which is how it receives the run's ticket.
@@ -6095,6 +6547,16 @@ export type McpServerSpec = {
 	/**  Names of environment variables the CLI must pass on to the server. Names only. */
 	env_names: string[],
 };
+
+/**
+ *  Where a comment on a kept asset is pinned. A place on a picture is a fraction of its width
+ *  and height from the top-left corner, `0.0` to `1.0`, so it holds at any display size.
+ */
+export type MediaCommentAnchor = { kind: "image_point"; x_norm: number; y_norm: number } | { kind: "image_box"; x_norm: number; y_norm: number; width_norm: number; height_norm: number } | 
+/**  A moment of a sound or a video, or a stretch of it when `end_ms` is set. */
+{ kind: "media_timestamp"; start_ms: number; end_ms?: number | null } | 
+/**  The reviewer takes another candidate of the try that made the asset, from 0. */
+{ kind: "candidate_choice"; try_id: AssetTryId; candidate_index: number };
 
 export type MergeCardRequest = {
 	repo: string,
@@ -6199,6 +6661,13 @@ export type NewReviewComment = {
 	end_line: number,
 	line_text: string,
 	body: string,
+	/**  The kept asset to pin the comment on. None: a comment on lines of text. */
+	asset_id?: AssetCatalogId | null,
+	/**
+	 *  Where on the asset the comment is pinned; then the lines are `0`/`0` and `line_text` is
+	 *  empty.
+	 */
+	media_anchor?: MediaCommentAnchor | null,
 };
 
 /**  How a cut run's node continues its work ([`CutRunRecord`]). */
@@ -6438,6 +6907,11 @@ export type OutputEvidence = {
 	 *  of its folder takes is refused. `None`: owners are not checked.
 	 */
 	owner_routes?: AvailableRoutesResponse[] | null,
+	/**
+	 *  What the look under an asset worker's output folders found. `None`: nothing was looked
+	 *  for, and the Asset check answers from `assets` alone.
+	 */
+	asset_output?: AssetOutputEvidence | null,
 };
 
 /**  One thing an output check found. */
@@ -6497,6 +6971,18 @@ export type PagedResponse<T> = {
 	months?: PageMonth[] | null,
 };
 
+/**
+ *  A colour of a shape: `"none"`, `{"hex":"#fff"}` or `{"param":"background"}`. Never a
+ *  reference to something outside the template.
+ */
+export type Paint = "none" | ({ hex: string }) & { param?: never } | ({ param: string }) & { hex?: never };
+
+/**  One colour of the palette. The order of the palette is the order templates take it in. */
+export type PaletteColor = {
+	hex: HexColor,
+	name?: string | null,
+};
+
 /**  Why a session is not advancing. */
 export type PauseReason = { reason: "user" } | 
 /**  The app restarted; sessions wait until the user continues them. */
@@ -6515,6 +7001,55 @@ export type PermitBypassReason =
 "consultation" | 
 /**  A trial the user started and is watching; it answers now. */
 "trial";
+
+/**  Takes one picture of the watched folder: one plain file name, no folder. */
+export type PickWatchedFileRequest = {
+	name: string,
+};
+
+export type PictureHandedInBy = "upload" | "watched_folder";
+
+/**
+ *  "The person makes this picture." It ends with a file or with its session. Kept in the
+ *  workspace store.
+ */
+export type PictureRequest = {
+	id: PictureRequestId,
+	session_id: SessionId,
+	turn_id: TurnId,
+	card_id?: CardId | null,
+	run_id: RunId,
+	node_id: NodeId,
+	invocation_id: string,
+	agent_id: AgentId,
+	try_id: AssetTryId,
+	name: string,
+	prompt: string,
+	size?: PictureSize | null,
+	references: AssetHandle[],
+	watch_folder?: AssetFolder | null,
+	/**  Where the file will be put, without its ending: the ending follows the file's real type. */
+	target_stem: string,
+	asked_at_utc_ms: number,
+	state: PictureRequestState,
+};
+
+export type PictureRequestDetail = {
+	request: PictureRequest,
+	watched_files: WatchedFile[],
+};
+
+export type PictureRequestId = string;
+
+export type PictureRequestState = { state: "pending" } | { state: "fulfilled"; file: AssetHandle; by: PictureHandedInBy; 
+/**  The name the file came with. A label only, never a path. */
+original_name: string; at_utc_ms: number };
+
+/**  The size asked for a picture. Each side [`PICTURE_SIDE_MIN_PX`] to [`PICTURE_SIDE_MAX_PX`]. */
+export type PictureSize = {
+	width: number,
+	height: number,
+};
 
 /**  Request body to pin a KPI or metric on a session's Round Dashboard. */
 export type PinDashboardMetricRequest = {
@@ -7726,7 +8261,12 @@ export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFo
  *  Text a plugin's context provider returned for this invocation; its part's `source` is
  *  `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
  */
-"PluginContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "PeerQuestion" | "RuntimeFooter";
+"PluginContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "PeerQuestion" | "RuntimeFooter" | 
+/**
+ *  The project's art direction told to an asset agent: data about how its files should
+ *  look, only ever in the main prompt.
+ */
+"ArtDirection";
 
 /**  One persisted, origin-labeled prompt part for invocation inspection. */
 export type PromptPartRecord = {
@@ -8091,6 +8631,25 @@ export type ReplayFrameKind = "NodeState" | "CardMoved" | "ValueEmitted" | "Turn
 /**  The one line left of a round whose details were removed. */
 "RoundLine";
 
+/**  One asset of a shared session report. */
+export type ReportAssetEntry = {
+	asset_id: AssetCatalogId,
+	relative_path: string,
+	kind: AssetKind,
+	mime: string,
+	size_bytes: number,
+	measures?: AssetMeasures | null,
+	description?: string | null,
+	/**
+	 *  The bytes in RFC 4648 base64: only a PNG, JPEG, GIF or WebP picture of at most
+	 *  [`REPORT_INLINE_ASSET_MAX_BYTES`] while the report stays within
+	 *  [`REPORT_INLINE_TOTAL_MAX_BYTES`].
+	 */
+	inline_base64?: string | null,
+	/**  Listed only: too large, over the report's total, or not a picture. */
+	omitted_large_binary: boolean,
+};
+
 /**  One labelled value of a command report (`Version` / `2.1.0`). */
 export type ReportFact = {
 	label: string,
@@ -8190,6 +8749,8 @@ export type ResolvedAgentSettings = {
 	enabled: boolean,
 	runnable: boolean,
 	not_runnable_reason?: string | null,
+	/**  An asset worker's output path; its layer is `provenance["asset_output_path"]`. */
+	asset_output_path?: AssetFolder | null,
 	provenance: { [key in string]: FieldProvenance },
 };
 
@@ -8251,7 +8812,8 @@ export type ReturnCardRequest = {
 /**
  *  A line-anchored comment left during review on a card's diff, or on the change a step made
  *  in a round, stored per workspace in `review_comments`. It has exactly one subject: a card
- *  (`card_id`), or a step in a round (`turn_id` and `round`).
+ *  (`card_id`), or a step in a round (`turn_id` and `round`). A comment on a picture, a sound
+ *  or a video also names the asset (`asset_id`) and the place in it (`media_anchor`).
  */
 export type ReviewComment = {
 	id: ReviewCommentId,
@@ -8274,6 +8836,13 @@ export type ReviewComment = {
 	anchor_status: ReviewCommentAnchorStatus,
 	created_at_ms: number,
 	updated_at_ms: number,
+	/**  The kept asset a media comment is pinned on. None: a comment on lines of text. */
+	asset_id?: AssetCatalogId | null,
+	/**
+	 *  Where on the asset the comment is pinned; then the lines are `0`/`0` and `line_text` is
+	 *  empty.
+	 */
+	media_anchor?: MediaCommentAnchor | null,
 };
 
 /**
@@ -8644,12 +9213,62 @@ export type SampledMetric = {
 	sample_count: number,
 };
 
+/**
+ *  `PUT /api/projects/{id}/art-direction`. References are added and removed by their own
+ *  routes; here only the order and the notes of those that are kept.
+ */
+export type SaveArtDirectionRequest = {
+	style: string,
+	palette: PaletteColor[],
+	avoid: string[],
+	sizes: UsualSize[],
+	references: ArtReferenceEdit[],
+	/**  Set: refused when another save came first. */
+	base_revision?: number | null,
+};
+
 /**  Arguments of the `save_artifact` tool: the agent names the file it writes and its text. */
 export type SaveArtifactToolArgs = {
 	/**  Path relative to the workspace. */
 	path: string,
 	text: string,
 	type?: ArtifactType | null,
+};
+
+/**  Arguments of the `save_asset` tool. */
+export type SaveAssetToolArgs = {
+	name: string,
+	/**
+	 *  The candidates: one path in the agent's working folder each, at most the agent's
+	 *  `candidate_count`.
+	 */
+	files: string[],
+	/**  Which of `files` to take, from 0. Left out: the first. */
+	take?: number | null,
+	/**  `code` or `tool`. Left out after `make_picture`. */
+	way?: AssetWay | null,
+	/**  A place below the output path. It cannot leave it. */
+	folder?: AssetFolder | null,
+	/**  One line about the file, at most 300 characters. */
+	description?: string | null,
+	/**  The file in the working folder the asset was exported from (a `.blend`, an `.aseprite`). */
+	source_path?: string | null,
+	/**  A picture in the working folder that shows the asset where its own file cannot be shown. */
+	preview_file?: string | null,
+};
+
+/**  One file of a scene as it was collected. `path` is inside the scene, `/` between parts. */
+export type SceneFile = {
+	path: string,
+	hash: Blake3Hash,
+	mime: string,
+	size_bytes: number,
+};
+
+/**  A scene: one page and what it loads. `files` holds the entry too, sorted by `path`. */
+export type SceneManifest = {
+	entry: string,
+	files: SceneFile[],
 };
 
 /**
@@ -8734,6 +9353,21 @@ export type SearchTarget = {
 	chat_id?: ChatId | null,
 	/**  The Settings section a setting hit opens. */
 	setting_section?: string | null,
+};
+
+/**  `POST /api/sessions/{id}/cards/{card_id}/select-candidate`. */
+export type SelectCandidateRequest = {
+	asset_id: AssetCatalogId,
+	/**  Which candidate of the asset's try, from 0. */
+	candidate_index: number,
+	/**  The reviewer's words with the choice. Left out: none. */
+	note?: string | null,
+};
+
+/**  What `select-candidate` recorded. */
+export type SelectCandidateResponse = {
+	comment: ReviewComment,
+	swap: CandidateSwap,
 };
 
 /**  The cards chosen at a select-cards gate (`POST /api/sessions/{id}/gates/{gate_id}/select-cards`). */
@@ -8856,6 +9490,13 @@ export type SessionAssetRecord = {
 	blake3_hash?: Blake3Hash | null,
 	preview_url_or_path?: string | null,
 	created_at_utc_ms: number,
+};
+
+/**  `GET /api/sessions/{id}/assets`: newest first. */
+export type SessionAssetsResponse = {
+	assets: AssetCatalogRecord[],
+	/**  Pass as `before` to read the next page. None: this was the last. */
+	next_before?: AssetCatalogId | null,
 };
 
 /**  A file the user hands to a session at launch. */
@@ -9493,7 +10134,15 @@ attempt?: number | null } |
  *  A verified leftover work process or process group from a stopped or crashed run was
  *  terminated by an orphan sweep. Never holds command-line arguments or env values (HC2).
  */
-{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | 
+{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle; 
+/**  The try that made the file, when an asset worker's tools made it. */
+made?: AssetTry | null } | 
+/**  An agent asked the person to make a picture. */
+{ type: "picture_requested"; request: PictureRequest } | 
+/**  The person handed the picture in. */
+{ type: "picture_fulfilled"; request: PictureRequest } | 
+/**  The files a node run made were kept; `kept` new rows. A page reads the list again. */
+{ type: "assets_collected"; node_id: NodeId; kept: number } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | 
 /**
  *  A CLI started a sub-agent inside the invocation `parent_invocation_id` (FTR-INSIDE).
  *  `subagent_id` is its `SubRunId` and `label` its name.
@@ -9634,6 +10283,11 @@ export type SessionLaunchSnapshot = {
 	tree_flows?: FrozenTreeFlow[] | null,
 	/**  The values the flow takes, by name (`given.<name>`), as the session was given them. */
 	given_values?: { [key in string]: string } | null,
+	/**
+	 *  The project's art direction as it was at launch; a later edit never reaches this
+	 *  session. Absent on sessions launched before it was kept.
+	 */
+	art_direction?: ArtDirection | null,
 	launched_at_utc_ms: number,
 };
 
@@ -9665,6 +10319,10 @@ export type SessionMeasureRecord = {
 export type SessionNodeOverride = {
 	node_id: NodeId,
 	changes: AgentOverride,
+};
+
+export type SessionPictureRequestsResponse = {
+	requests: PictureRequest[],
 };
 
 /**
@@ -9760,6 +10418,8 @@ export type SessionPreflightReport = {
 	can_launch: boolean,
 	skipped_step_ids: StepId[],
 	checks: SessionPreflightCheck[],
+	/**  The nodes the start turns off because they cannot work on this computer. */
+	auto_disabled_nodes?: AutoDisabledNode[] | null,
 };
 
 /**
@@ -9797,6 +10457,18 @@ export type SessionRepeatState = {
 /**  The answer to `GET /api/sessions/{id}/replay`: it reads stored events and starts nothing. */
 export type SessionReplayResponse = {
 	frames: ReplayFrame[],
+};
+
+/**
+ *  `GET /api/sessions/{id}/assets/report-manifest`: the session's newest assets, at most
+ *  [`REPORT_ASSETS_MAX`].
+ */
+export type SessionReportAssetManifest = {
+	entries: ReportAssetEntry[],
+	/**  The bytes put inline, before base64. */
+	inlined_bytes: number,
+	/**  The session holds more assets than the manifest lists. */
+	truncated: boolean,
 };
 
 /**  One round of a session, as the workspace store keeps it (`session_rounds`). */
@@ -10137,6 +10809,14 @@ export type SettingsStorageInfo = {
 	known_workspace_count: number,
 };
 
+/**  How a shape is painted: these four values and nothing else. It is not a style sheet. */
+export type ShapeStyle = {
+	fill?: Paint | null,
+	stroke?: Paint | null,
+	stroke_width?: number | null,
+	opacity?: number | null,
+};
+
 /**  A part of the shareable report that the person may leave out. */
 export type ShareableReportPart = "summary" | "documents" | "diffs" | "timeline" | "replay" | "screenshots";
 
@@ -10255,6 +10935,15 @@ export type SpecVersionDiff = {
 	total_added_lines: number,
 	total_removed_lines: number,
 };
+
+/**  Why a start turned a node off: what blocks the ways of its asset worker here. */
+export type StartNodeDisableReason = 
+/**  Its CLI cannot make pictures itself (`HarnessCapabilities::asset_generation`). */
+"no_picture_maker" | 
+/**  No tool from the Library it may use is on, set up and found on this computer. */
+"no_library_tool" | 
+/**  The CLI it works with is not installed on this computer: no way of its works here. */
+"cli_not_installed";
 
 /**  The screen the app opens on. */
 export type StartPage = "home" | "flows" | "builder" | "agents" | "library" | "watch" | "dashboard";
@@ -10713,7 +11402,9 @@ export type SubmittedOutput = { kind: "text"; text: string } | { kind: "cards"; 
 /**  The code itself is in the working folder; the check reads it there. */
 { kind: "code"; summary: string } | { kind: "verdict"; passed: boolean; reason: string } | { kind: "data"; value: Value } | 
 /**  Files the agent made, relative to its working folder. */
-{ kind: "asset"; paths: string[] };
+{ kind: "asset"; paths: string[]; 
+/**  One line about a file, by its path. */
+descriptions?: { [key in string]: string } | null };
 
 /**  One agent's share of the work. */
 export type SummaryAgentUsage = {
@@ -10773,6 +11464,8 @@ export type SummaryImage = {
 	name: string,
 	card_id?: CardId | null,
 	mime: string,
+	/**  Where the picture is in its folder: a picture the session's Assets also list is shown once. */
+	relative_path?: string | null,
 };
 
 /**  A process a run left running that nothing ended, named by its kind and program name only. */
@@ -10950,6 +11643,29 @@ export type TelemetryReportingState =
  */
 "incomplete";
 
+/**  One value a template takes. An unknown `kind` is refused when the file is read. */
+export type TemplateParam = 
+/**  `default` is `#RGB`, `#RRGGBB` or `#RRGGBBAA`. A colour always has one. */
+{ kind: "color"; name: string; default: string } | 
+/**  No `default` means the caller must give it. */
+{ kind: "text"; name: string; default?: string | null; max_chars: number } | 
+/**
+ *  The width of the made file in pixels; the height follows the drawing. At most one per
+ *  template.
+ */
+{ kind: "size"; name: string; default: number; min: number; max: number };
+
+/**
+ *  One thing a template draws. The set is closed (see [`AssetTemplate`]): an unknown `shape` is
+ *  refused when the file is read.
+ */
+export type TemplateShape = { shape: "rect"; x: number; y: number; width: number; height: number; radius?: number; style?: ShapeStyle } | { shape: "circle"; cx: number; cy: number; r: number; style?: ShapeStyle } | { shape: "ellipse"; cx: number; cy: number; rx: number; ry: number; style?: ShapeStyle } | { shape: "line"; x1: number; y1: number; x2: number; y2: number; style?: ShapeStyle } | { shape: "polygon"; points: ([number, number])[]; style?: ShapeStyle } | 
+/**  `d` holds path letters, digits, spaces and `. , + - e E` only. */
+{ shape: "path"; d: string; style?: ShapeStyle } | { shape: "text"; x: number; y: number; size: number; text: TemplateText; anchor?: TextAnchor; weight?: TextWeight; style?: ShapeStyle } | { shape: "group"; dx?: number; dy?: number; shapes: TemplateShape[] };
+
+/**  The words of a text shape: `{"literal":"OK"}` or `{"param":"label"}`. */
+export type TemplateText = ({ literal: string }) & { param?: never } | ({ param: string }) & { literal?: never };
+
 export type TestCaseEntry = {
 	name: string,
 	state: TestCaseState,
@@ -10994,6 +11710,10 @@ export type TestRunReport = {
 
 export type TestRunnerFormat = "junit_xml" | "pytest" | "vitest" | "jest" | "go_test" | "cargo_test";
 
+export type TextAnchor = "start" | "middle" | "end";
+
+export type TextWeight = "normal" | "bold";
+
 export type ThemePreference = "light" | "dark" | "system";
 
 /**  Tightest active quota window reported by the backing CLI provider, or `reported: false` when absent. */
@@ -11036,7 +11756,7 @@ export type TimelineLaneSpan = {
 	invocation_id?: string | null,
 };
 
-/**  A moment on the timeline: a delivery, a limit, the start of a round. */
+/**  A moment on the timeline: a delivery, a limit, the start of a round, an asset. */
 export type TimelineMark = {
 	kind: TimelineMarkKind,
 	at_utc_ms: number,
@@ -11045,7 +11765,9 @@ export type TimelineMark = {
 	succeeded?: boolean | null,
 };
 
-export type TimelineMarkKind = "Delivery" | "Limit" | "Round";
+export type TimelineMarkKind = "Delivery" | "Limit" | "Round" | 
+/**  A picture asked for or handed in, or the files a node made kept: a quiet row. */
+"Asset";
 
 export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated" | 
 /**  Waiting in line for a place to run; not counted as working time. */
@@ -11696,6 +12418,16 @@ export type UsdRange = {
 	max: number,
 };
 
+/**
+ *  `POST /api/projects/{id}/art-direction/references/from-asset`: a blob already in the
+ *  workspace's store of files becomes a reference; no bytes are copied.
+ */
+export type UseAsReferenceRequest = {
+	hash: Blake3Hash,
+	name?: string | null,
+	note?: string | null,
+};
+
 /**  How the app names the user. No picture: the avatar is deferred. */
 export type UserProfile = {
 	display_name?: string | null,
@@ -11780,6 +12512,12 @@ export type UserQuestion = {
 	 *  card's node may ask up to [`QUESTION_ROUNDS_MAX`] times without it).
 	 */
 	ask_more?: boolean | null,
+};
+
+/**  A size the project often asks for, with its name ("Icon", "Banner"). */
+export type UsualSize = {
+	label: string,
+	size: PictureSize,
 };
 
 export type ValidateFlowRequest = {
@@ -11945,6 +12683,14 @@ export type WatchActiveInvocation = {
  */
 export type WatchActiveResponse = {
 	invocations: WatchActiveInvocation[],
+};
+
+/**  One picture in the watched folder. */
+export type WatchedFile = {
+	name: string,
+	mime: string,
+	size_bytes: number,
+	modified_at_utc_ms: number,
 };
 
 /**  A day of the week, for a schedule that runs on some days only. */

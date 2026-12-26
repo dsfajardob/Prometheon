@@ -102,6 +102,7 @@ fn mk_agent_profile(id: &str, name: &str, provider: &str, model: &str) -> AgentP
                 web: false,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Any,
         budgets: InvocationBudgets {

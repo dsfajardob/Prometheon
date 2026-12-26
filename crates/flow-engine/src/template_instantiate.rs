@@ -178,6 +178,7 @@ fn build_cloned_agent(
             system_prompt: config.system_prompt.clone(),
             main_prompt: config.main_prompt.clone(),
             tools: config.tools.clone(),
+            asset_worker: None,
         },
         output_contract: config.output_contract.clone(),
         budgets: config.budgets.clone(),
@@ -385,6 +386,7 @@ mod tests {
                     efforts: vec![EffortId::new("medium"), EffortId::new("high")],
                     default_effort: Some(EffortId::new("high")),
                     price_per_mtok: None,
+                    supports_vision: None,
                     local: None,
                 }],
                 default_model: Some("claude-sonnet-4-6".to_owned()),
@@ -405,6 +407,7 @@ mod tests {
                     efforts: vec![EffortId::new("high"), EffortId::new("xhigh")],
                     default_effort: Some(EffortId::new("high")),
                     price_per_mtok: None,
+                    supports_vision: None,
                     local: None,
                 }],
                 default_model: Some("gpt-5.4".to_owned()),
@@ -467,6 +470,7 @@ mod tests {
             declared_inputs: None,
             declared_outputs: None,
             loop_guard: None,
+            asset_worker: None,
         }
     }
 
@@ -645,6 +649,7 @@ mod tests {
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
+                asset_worker: None,
             },
             output_contract: OutputContract::Text {
                 expected_files: Vec::new(),

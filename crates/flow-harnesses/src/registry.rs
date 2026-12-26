@@ -384,6 +384,7 @@ mod tests {
                     efforts: vec![EffortId::new("low"), EffortId::new("xhigh")],
                     default_effort: Some(EffortId::new("xhigh")),
                     price_per_mtok: None,
+                    supports_vision: None,
                     local: None,
                 }],
                 default_model: Some("gpt-5.4".to_owned()),
@@ -576,6 +577,7 @@ mod tests {
             HarnessCapabilities {
                 structured_stream: true,
                 plan_windows: true,
+                asset_generation: true,
                 ..HarnessCapabilities::default()
             }
         );
