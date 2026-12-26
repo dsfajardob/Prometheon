@@ -94,6 +94,8 @@ export function MediaPinOverlay(props: MediaPinOverlayProps): ReactElement {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={(): void => { setDraft(null); }}
+        // The browser's own drag of a picture (or a link) inside would cancel the pointer mid-box.
+        onDragStart={(e): void => { e.preventDefault(); }}
         className={`relative inline-block max-w-full overflow-hidden rounded-md ${onCreatePin !== undefined ? 'cursor-crosshair select-none' : ''}`}
       >
         {children}

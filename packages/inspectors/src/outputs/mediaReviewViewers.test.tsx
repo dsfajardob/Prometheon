@@ -118,7 +118,20 @@ describe('media review viewers (MEDIA-04B)', () => {
     fireEvent.click(screen.getByTestId('media-candidate-1'));
     expect(selectedCandidates).toEqual([1]);
     expect(container.querySelector('svg')).toBeNull();
+    // A drag of the picture would cancel the pointer that draws a box: the overlay refuses it.
+    expect(fireEvent.dragStart(screen.getByAltText('hero'))).toBe(false);
     unmount();
+
+    // The compare view's picture is not draggable either.
+    const compare = render(
+      <MediaCompareSlider
+        pair={{ change: 'modified', before: mkSide('art/hero.png', 'image/png'), after: mkSide('art/hero.png', 'image/png') }}
+        resolveSideUrl={(side) => `/api/${side.relative_path}`} initialMode="side-by-side"
+        renderAfterSurface={(image) => <MediaPinOverlay onCreatePin={() => undefined}>{image}</MediaPinOverlay>}
+      />,
+    );
+    for (const img of compare.container.querySelectorAll('img')) expect(img.getAttribute('draggable')).toBe('false');
+    compare.unmount();
 
     const writeText = vi.fn((): Promise<void> => Promise.resolve());
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
