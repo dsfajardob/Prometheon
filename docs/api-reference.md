@@ -1283,6 +1283,16 @@ Deletes an `AgentProfile` if it is not referenced by any project flow binding.
 
 ---
 
+#### Prompt Parts by Source (EPC-021 FTR-SEEN)
+
+Each run stores one row per prompt part in its workspace's `store.db` (`prompt_parts`, step 64): its source category (`flow`, `agent`, `project`, `pinned_file`, `library_skill`, `plugin_skill`, `plugin_context`, `handoff`, `card`, `runtime_context`), the item it came from (the plugin for the two plugin sources), its tokens and whether they were `counted` by the tokenizer the model's harness definition names (`models[].tokenizer`) or `estimated` (characters / 4). Labels are masked before they are stored; part texts stay in the invocation row and are never copied here.
+
+| Method | Path | Response |
+|---|---|---|
+| `GET` | `/api/invocations/{id}/prompt-parts` | `InvocationPromptPartsResponse`: the parts in prompt order, the shares by source (largest first, percent of all tokens, 0 when there are none) and the tokenizer that counted. A run from before the counts answers `recorded: false`; an unknown id is `404`. |
+| `GET` | `/api/runs/{id}/prompt-parts?node_id=` | One `InvocationPromptPartsResponse` per counted invocation of the run, in the order they ran, optionally for one node. A run no store knows is `404`. |
+| `GET` | `/api/prompt-parts/summary?agent_id=&session_id=&project_id=&days=` | `PromptSourceBreakdownResponse`: the shares over every counted run the filters keep, demo runs left out; `project_id` reads only that project's store, `days` the last N days. |
+
 ### 2.4 Typed Frontend API Clients
 
 Both frontend clients are exported from `@prometheon/domain` (`packages/domain/src/index.ts`), perform strict runtime parsing of every JSON payload and WebSocket frame with **zero `any`** and **zero unsafe `as` casts**, and normalize trailing slashes on `baseUrl`.

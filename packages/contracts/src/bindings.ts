@@ -8472,9 +8472,13 @@ export type PromptPartSourceCategory =
 /**  Which prompt slot a [`PromptPartRecord`] belongs to. */
 export type PromptSection = "system" | "main";
 
-/**  A session's prompts by source, for the compact breakdown on its Usage view. */
+/**
+ *  Prompts by source over many runs (`GET /api/prompt-parts/summary`): a session's, for the
+ *  compact breakdown on its Usage view, or an agent's or a project's.
+ */
 export type PromptSourceBreakdownResponse = {
-	session_id: SessionId,
+	/**  The session asked for, when one was. */
+	session_id?: SessionId | null,
 	/**  Its runs whose prompt parts were counted. */
 	invocations: number,
 	shares: PromptSourceShare[],

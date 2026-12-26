@@ -96,10 +96,13 @@ pub struct InvocationPromptPartsResponse {
     pub tokenizer: Option<String>,
 }
 
-/// A session's prompts by source, for the compact breakdown on its Usage view.
+/// Prompts by source over many runs (`GET /api/prompt-parts/summary`): a session's, for the
+/// compact breakdown on its Usage view, or an agent's or a project's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct PromptSourceBreakdownResponse {
-    pub session_id: SessionId,
+    /// The session asked for, when one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
     /// Its runs whose prompt parts were counted.
     pub invocations: u32,
     pub shares: Vec<PromptSourceShare>,
