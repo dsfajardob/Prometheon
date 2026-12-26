@@ -90,6 +90,10 @@ export function TermHint(props: TermHintProps): ReactElement {
         onFocus={(): void => {
           setOpen(true);
         }}
+        onClick={(event): void => {
+          // Inside a <label> a click on the word explains it; it never flips the switch.
+          event.preventDefault();
+        }}
         className="cursor-help rounded-sm underline decoration-muted-foreground decoration-dotted underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
       >
         {props.children ?? entry.label}
