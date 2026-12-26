@@ -6,6 +6,7 @@
 )]
 
 pub mod agent_cards;
+pub mod art_direction;
 pub mod asset_catalog;
 pub mod assets;
 pub mod attention;
@@ -29,6 +30,7 @@ pub mod invocations;
 pub mod lab_proposals;
 pub mod library;
 pub mod live;
+pub mod media_review;
 pub mod mixed;
 pub mod overrides;
 pub mod plugins;
@@ -58,6 +60,7 @@ use specta::Type;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
 pub use agent_cards::*;
+pub use art_direction::*;
 pub use asset_catalog::*;
 pub use assets::*;
 pub use attention::{
@@ -123,6 +126,7 @@ pub use invocations::*;
 pub use lab_proposals::*;
 pub use library::*;
 pub use live::*;
+pub use media_review::*;
 pub use mixed::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,

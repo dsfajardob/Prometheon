@@ -7,6 +7,8 @@ import {
 import type {
   AgentPerformanceCardPayload,
   AgentProfile,
+  AssetCatalogId,
+  AssetCatalogRecord,
   BreakReason,
   ComposedPromptBundle,
   ComposedSystemPrompt,
@@ -51,6 +53,7 @@ import type { PluginTraceEntry } from './CustomMetricsSection';
 import { countAgentTurnsInGraph } from './agentTurns';
 import { PromptSourcesPanel, isComposedPromptPart } from './PromptSourcesPanel';
 import { ToolCallsPanel } from './ToolCallsPanel';
+import { NodeAssetThumbnails } from './NodeAssetThumbnails';
 
 export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly invocation?: InvocationRecord | null | undefined;
@@ -60,6 +63,10 @@ export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly nodeSnapshot?: NodeExecutionSnapshot | null | undefined;
   /** Both prompts of the latest invocation; without it the run's composed system prompt is shown. */
   readonly promptBundle?: ComposedPromptBundle | null | undefined;
+  /** Optional catalog records for passive-image thumbnails with descriptions. */
+  readonly catalogAssets?: readonly AssetCatalogRecord[] | undefined;
+  /** Optional session asset content URL resolver for `catalogAssets`. */
+  readonly assetContentUrl?: ((assetId: AssetCatalogId) => string) | undefined;
   /** Opens the full InvocationInspectorDrawer for an invocation id when supplied by the host. */
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
   /** Where a node inside other flows sits, from the top session down to the node itself. */
@@ -440,6 +447,8 @@ export function NodeInspectorDrawer(
     agentCardPayload,
     nodeSnapshot,
     promptBundle,
+    catalogAssets,
+    assetContentUrl,
     loadToolCalls,
     invocationId,
     loadInvocation,
@@ -866,6 +875,7 @@ export function NodeInspectorDrawer(
             testId="inspector-agent-card-preview"
           />
         ) : null}
+        <NodeAssetThumbnails node={node} runtime={runtime} apiBaseUrl={apiBaseUrl} catalogAssets={catalogAssets} assetContentUrl={assetContentUrl} promptText={composedPrompt?.rendered ?? null} onOpenAssets={(): void => { setActiveTab('assets'); }} />
         <div
           role="tablist"
           aria-label="Node inspector sections"

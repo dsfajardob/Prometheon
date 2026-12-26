@@ -11,6 +11,7 @@
 //! holds the file is read without following a link and changes nothing.
 
 use std::{
+    collections::BTreeSet,
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::Arc,
@@ -26,8 +27,8 @@ use axum::{
 };
 use flow_contracts::{
     ASSET_FILE_MAX_BYTES, AssetCatalogId, AssetCatalogRecord, AssetDetailResponse, AssetInProject,
-    AssetMadeBy, AssetStore, Blake3Hash, SESSION_ASSETS_PAGE_MAX, SceneManifest,
-    SessionAssetsResponse, SessionId,
+    AssetMadeBy, AssetStore, AssetUsedBy, Blake3Hash, CardId, SESSION_ASSETS_PAGE_MAX,
+    SceneManifest, Session, SessionAssetsResponse, SessionId, TurnId,
 };
 use flow_engine::{
     asset_paths::{ProjectFileSeen, asset_in_project},
@@ -63,13 +64,15 @@ struct PageQuery {
     before: Option<String>,
     #[serde(default)]
     limit: Option<u32>,
+    #[serde(default)]
+    tree: bool,
 }
 
-/// The store of the session `sid`, opened read-only: 404 for an unknown session.
-pub(crate) async fn session_store(
+/// The store and session record of `sid`, opened read-only: 404 for an unknown session.
+pub(crate) async fn session_store_and_session(
     state: &AppState,
     sid: &SessionId,
-) -> ApiResult<Arc<WorkspaceStore>> {
+) -> ApiResult<(Arc<WorkspaceStore>, Session)> {
     let found = state
         .workspaces
         .search(&state.db, false, |entry, store| {
@@ -77,15 +80,25 @@ pub(crate) async fn session_store(
             async move {
                 let project = Some((&entry.id, entry.name.as_str()));
                 let session = store.db().get_session(&sid, project).await?;
-                Ok(session.map(|_| store))
+                Ok(session.map(|session| (store, session)))
             }
         })
         .await?;
     found.into_write_result(format!("Session '{sid}' not found"))
 }
 
-/// The kept file `aid` of the session `sid` with its scene's files: 404 for an unknown one or
-/// one of another session.
+/// The store of the session `sid`, opened read-only: 404 for an unknown session.
+pub(crate) async fn session_store(
+    state: &AppState,
+    sid: &SessionId,
+) -> ApiResult<Arc<WorkspaceStore>> {
+    session_store_and_session(state, sid)
+        .await
+        .map(|(store, _)| store)
+}
+
+/// The kept file `aid` of the session `sid` (or a child session in `sid`'s tree) with its
+/// scene's files: 404 for an unknown one or one of an unrelated session.
 pub(crate) async fn asset_of(
     store: &WorkspaceStore,
     sid: &SessionId,
@@ -95,9 +108,22 @@ pub(crate) async fn asset_of(
         .db()
         .get_catalog_asset(&AssetCatalogId::new(aid))
         .await?;
-    found
-        .filter(|(record, _)| record.session_id.as_ref() == Some(sid))
-        .ok_or_else(|| Spec002ApiError::not_found(format!("Asset '{aid}' not found")))
+    let Some((record, scene)) = found else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Asset '{aid}' not found"
+        )));
+    };
+    let in_scope = match record.session_id.as_ref() {
+        Some(owner) if owner == sid => true,
+        Some(owner) => store.db().session_tree_ids(sid).await?.contains(owner),
+        None => false,
+    };
+    if !in_scope {
+        return Err(Spec002ApiError::not_found(format!(
+            "Asset '{aid}' not found"
+        )));
+    }
+    Ok((record, scene))
 }
 
 async fn list_assets(
@@ -111,7 +137,7 @@ async fn list_assets(
     let limit = page.limit.unwrap_or(SESSION_ASSETS_PAGE_MAX);
     let listed = store
         .db()
-        .list_session_assets(&sid, before.as_ref(), limit)
+        .list_session_assets_scoped(&sid, before.as_ref(), limit, page.tree)
         .await?;
     Ok(Json(listed))
 }
@@ -121,7 +147,7 @@ async fn asset_detail(
     AxumPath((id, asset_id)): AxumPath<(String, String)>,
 ) -> ApiResult<Json<AssetDetailResponse>> {
     let sid = SessionId::new(id);
-    let store = session_store(&state, &sid).await?;
+    let (store, session) = session_store_and_session(&state, &sid).await?;
     let (asset, scene) = asset_of(&store, &sid, &asset_id).await?;
     let db = store.db();
     let versions = db
@@ -135,13 +161,87 @@ async fn asset_detail(
         AssetMadeBy::NotReported => None,
     };
     let in_project = in_project(&store, &asset, scene.as_ref()).await?;
+    let used_by = asset_used_by(&store, &session, &asset).await?;
     Ok(Json(AssetDetailResponse {
         asset,
         versions,
         made,
         scene,
         in_project,
+        used_by: Some(used_by),
     }))
+}
+
+async fn asset_used_by(
+    store: &WorkspaceStore,
+    session: &Session,
+    asset: &AssetCatalogRecord,
+) -> Result<Vec<AssetUsedBy>, DaemonError> {
+    let mut cards: BTreeSet<CardId> = asset.card_id.iter().cloned().collect();
+    let mut turns: BTreeSet<TurnId> = asset.turn_id.iter().cloned().collect();
+    let owner_sid = asset.session_id.as_ref().unwrap_or(&session.id);
+    for sid in [
+        Some(owner_sid),
+        (owner_sid != &session.id).then_some(&session.id),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        cards.extend(
+            store
+                .db()
+                .comment_card_ids_for_asset(sid, &asset.id)
+                .await?,
+        );
+    }
+    for turn in &session.turns {
+        for out in turn
+            .outputs
+            .iter()
+            .filter(|o| o.asset_hash.as_ref() == Some(&asset.file.hash))
+        {
+            turns.insert(turn.id.clone());
+            if let Some(code) = out.card_code.as_deref()
+                && let Some(card) = session.cards.iter().find(|c| c.code == code)
+            {
+                cards.insert(card.id.clone());
+            }
+        }
+    }
+    for rec in session
+        .assets
+        .iter()
+        .filter(|r| r.blake3_hash.as_ref() == Some(&asset.file.hash))
+    {
+        turns.extend(rec.turn_id.clone());
+    }
+    let mut used: Vec<AssetUsedBy> = cards
+        .into_iter()
+        .map(|card_id| AssetUsedBy::Card { card_id })
+        .chain(
+            turns
+                .into_iter()
+                .map(|turn_id| AssetUsedBy::Turn { turn_id }),
+        )
+        .collect();
+    if let Some(project_id) = &session.project_id
+        && is_art_direction_reference(store, &asset.file.hash).await?
+    {
+        used.push(AssetUsedBy::ArtDirectionReference {
+            project_id: project_id.clone(),
+        });
+    }
+    Ok(used)
+}
+
+/// Whether the blob `hash` is one of the project's art direction reference pictures. Reads the
+/// workspace's store only.
+async fn is_art_direction_reference(
+    store: &WorkspaceStore,
+    hash: &Blake3Hash,
+) -> Result<bool, DaemonError> {
+    let art = store.db().get_art_direction().await?;
+    Ok(art.is_some_and(|(art, _, _)| art.references.iter().any(|r| &r.file.hash == hash)))
 }
 
 /// Whether the folder the file was collected in still holds the kept bytes (for a scene: its

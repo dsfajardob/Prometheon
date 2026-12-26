@@ -913,10 +913,12 @@ impl WorkspaceStores {
             .await;
         let interrupted = match orphans {
             Ok(failed) => {
-                // The documents copy a run a stopped daemon left behind still held (DOCUMENTS-04).
+                // The documents and art reference copies a stopped daemon left behind.
                 for run in &failed {
                     crate::session_storage::remove_run_docs(&workspace, run).await;
+                    crate::run_art::remove_run_art(&workspace, run).await;
                 }
+                crate::run_art::sweep_leftover_run_art(&workspace, &live).await;
                 (store.db)
                     .fail_interrupted_checkpoints(&live, ORPHANED_RUN_REASON)
                     .await

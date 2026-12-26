@@ -364,6 +364,12 @@ pub struct SaveAssetToolArgs {
     /// One line about the file, at most 300 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The file in the working folder the asset was exported from (a `.blend`, an `.aseprite`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    /// A picture in the working folder that shows the asset where its own file cannot be shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_file: Option<String>,
 }
 
 /// One logged tool call of an invocation, kept in the workspace store (`tool_calls`). A result

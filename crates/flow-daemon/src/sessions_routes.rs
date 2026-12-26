@@ -2103,6 +2103,15 @@ pub(crate) async fn launch_session(
         Some(cards) => Some(cards),
         None => user_settings(&state).await.default_max_parallel_cards,
     };
+    let art_direction = match &launch {
+        Some(_) => store
+            .db()
+            .get_art_direction()
+            .await?
+            .map(|(art, _, _)| art)
+            .filter(|art| !art.is_empty()),
+        None => None,
+    };
     let launch_snapshot = launch.as_ref().map(|l| SessionLaunchSnapshot {
         flow: l.flow.clone(),
         skipped_step_ids: l.report.skipped_step_ids.clone(),
@@ -2121,6 +2130,7 @@ pub(crate) async fn launch_session(
         resolved_yolo: Some(yolo.clone()),
         tree_flows: tree_flows.clone(),
         given_values: req.given_values.as_ref().map(capped_given),
+        art_direction,
         launched_at_utc_ms: now,
     });
     let delivery_policy = req.delivery_policy.unwrap_or_default();

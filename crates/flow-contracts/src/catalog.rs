@@ -189,6 +189,10 @@ pub struct HarnessModelDef {
     pub default_effort: Option<EffortId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_per_mtok: Option<ModelPrice>,
+    /// Whether the model reads pictures, as its definition file says. None: not known, which
+    /// warns of nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
 }
 
 /// One personalized command of a CLI as its definition file declares it. The registry turns it

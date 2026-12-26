@@ -150,6 +150,7 @@ export function parseHarnessModelDef(
 ): HarnessModelDef {
   const rec = expectRecord(value, field);
   const price = rec['price_per_mtok'];
+  const vision = rec['supports_vision'];
   return {
     id: expectString(rec['id'], `${field}.id`),
     label: expectString(rec['label'], `${field}.label`),
@@ -159,6 +160,9 @@ export function parseHarnessModelDef(
       : {}),
     ...(price !== undefined
       ? { price_per_mtok: price === null ? null : parseModelPrice(price, `${field}.price_per_mtok`) }
+      : {}),
+    ...(vision !== undefined
+      ? { supports_vision: vision === null ? null : expectBoolean(vision, `${field}.supports_vision`) }
       : {}),
   };
 }

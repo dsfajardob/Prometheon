@@ -55,27 +55,32 @@
     {
       "id": "gemini-4-carbon",
       "label": "Gemini 4 Carbon (High)",
-      "efforts": ["low", "medium", "high", "max"]
+      "efforts": ["low", "medium", "high", "max"],
+      "supports_vision": true
     },
     {
       "id": "gemini-4-neon",
       "label": "Gemini 4 Neon (Medium)",
-      "efforts": ["low", "medium", "high"]
+      "efforts": ["low", "medium", "high"],
+      "supports_vision": true
     },
     {
       "id": "gemini-3.1-pro",
       "label": "Gemini 3.1 Pro",
-      "efforts": ["low", "medium", "high", "max"]
+      "efforts": ["low", "medium", "high", "max"],
+      "supports_vision": true
     },
     {
       "id": "gemini-3-flash",
       "label": "Gemini 3 Flash",
-      "efforts": ["low", "medium", "high"]
+      "efforts": ["low", "medium", "high"],
+      "supports_vision": true
     },
     {
       "id": "gemini-3-flash-lite",
       "label": "Gemini 3 Flash Lite",
-      "efforts": []
+      "efforts": [],
+      "supports_vision": true
     }
   ]
 }

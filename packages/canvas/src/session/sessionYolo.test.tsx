@@ -93,6 +93,7 @@ describe('session YOLO controls', () => {
     vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit): Promise<Response> => {
       if (_url.endsWith('/turn-line')) return Promise.resolve(EMPTY_TURN_LINE());
       if (_url.endsWith('/summary')) return Promise.resolve(NO_SUMMARY());
+      if (_url.endsWith('/assets/report-manifest')) return Promise.resolve(new Response(JSON.stringify({ entries: [], inlined_bytes: 0, truncated: false }), { status: 200 }));
       const yolo = patchedYolo(init);
       bodies.push(yolo);
       return Promise.resolve(answered(session, yolo));
@@ -115,6 +116,7 @@ describe('session YOLO controls', () => {
     vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit): Promise<Response> => {
       if (_url.endsWith('/turn-line')) return Promise.resolve(EMPTY_TURN_LINE());
       if (_url.endsWith('/summary')) return Promise.resolve(NO_SUMMARY());
+      if (_url.endsWith('/assets/report-manifest')) return Promise.resolve(new Response(JSON.stringify({ entries: [], inlined_bytes: 0, truncated: false }), { status: 200 }));
       const yolo = patchedYolo(init);
       bodies.push(yolo);
       return new Promise((resolve) => { answers.push(() => { resolve(answered(session, yolo)); }); });
@@ -170,6 +172,7 @@ describe('session YOLO controls', () => {
     vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit): Promise<Response> => {
       if (_url.endsWith('/turn-line')) return Promise.resolve(EMPTY_TURN_LINE());
       if (_url.endsWith('/summary')) return Promise.resolve(NO_SUMMARY());
+      if (_url.endsWith('/assets/report-manifest')) return Promise.resolve(new Response(JSON.stringify({ entries: [], inlined_bytes: 0, truncated: false }), { status: 200 }));
       if (init?.method !== 'PATCH') {
         return new Promise((resolve) => { reads.push(() => { resolve(new Response(JSON.stringify(session), { status: 200 })); }); });
       }

@@ -11,14 +11,15 @@ use std::{
 };
 
 use flow_contracts::{
-    Actor, AgentProfile, AgentRuntimeConfig, AssetHandle, AttemptEnd, Blake3Hash, BoardColumn,
-    CardExecutionState, CardId, CreateSessionTurnInput, EventStore, FieldValidationError,
-    GateDecision, GateDecisionRecord, GateId, GateKind, MAX_CHILD_DEPTH, MAX_CHILDREN_PER_SESSION,
-    NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus, ReviewComment,
-    ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide, ReviewCommentState, RunId,
-    Session, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
-    SessionStatus, SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId,
-    TurnStatus, generate_prefixed_ulid, now_utc_ms, session_runtime::CutRunRecord,
+    Actor, AgentProfile, AgentRuntimeConfig, AssetCatalogId, AssetHandle, AttemptEnd, Blake3Hash,
+    BoardColumn, CardExecutionState, CardId, CreateSessionTurnInput, EventStore,
+    FieldValidationError, GateDecision, GateDecisionRecord, GateId, GateKind, MAX_CHILD_DEPTH,
+    MAX_CHILDREN_PER_SESSION, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus,
+    ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide,
+    ReviewCommentState, RunId, Session, SessionCard, SessionCheckpoint, SessionEvent,
+    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
+    TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
+    session_runtime::CutRunRecord,
 };
 pub use flow_engine::attention::WENT_ON_UNCHECKED;
 use flow_engine::attention::check_failed;
@@ -144,6 +145,12 @@ fn row_to_review_comment(row: &SqliteRow) -> Result<ReviewComment, DaemonError> 
             u32::try_from(raw).map_err(|_| DaemonError::Database(format!("invalid round: {raw}")))
         })
         .transpose()?;
+    let asset_id: Option<String> = row.try_get("asset_id")?;
+    let media_anchor_json: Option<String> = row.try_get("media_anchor_json")?;
+    let media_anchor = media_anchor_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?;
     Ok(ReviewComment {
         id: ReviewCommentId::new(row.try_get::<String, _>("id")?),
         session_id: SessionId::new(row.try_get::<String, _>("session_id")?),
@@ -165,6 +172,8 @@ fn row_to_review_comment(row: &SqliteRow) -> Result<ReviewComment, DaemonError> 
         anchor_status: review_comment_anchor_status_from_str(&anchor_raw)?,
         created_at_ms: row.try_get("created_at_ms")?,
         updated_at_ms: row.try_get("updated_at_ms")?,
+        asset_id: asset_id.map(AssetCatalogId::new),
+        media_anchor,
     })
 }
 
@@ -1324,6 +1333,8 @@ impl WorkspaceDb {
              (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
             "DELETE FROM card_file_views WHERE session_id IN
              (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
+            "DELETE FROM pending_candidate_swaps WHERE session_id IN
+             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
             "DELETE FROM review_comments WHERE session_id IN
              (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
             "DELETE FROM change_sets WHERE session_id IN
@@ -1410,7 +1421,7 @@ impl WorkspaceDb {
         let rows = sqlx::query(
             "SELECT id, session_id, card_id, turn_id, round, folder_id, commit_sha, path, side,
                     start_line, end_line, line_text, body, state, developer_answer,
-                    anchor_status, created_at_ms, updated_at_ms
+                    anchor_status, created_at_ms, updated_at_ms, asset_id, media_anchor_json
              FROM review_comments
              WHERE session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4
              ORDER BY path ASC, start_line ASC, created_at_ms ASC, id ASC",
@@ -1483,7 +1494,7 @@ impl WorkspaceDb {
              WHERE id = ?5 AND session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4
              RETURNING id, session_id, card_id, turn_id, round, folder_id, commit_sha, path, side,
                        start_line, end_line, line_text, body, state, developer_answer,
-                       anchor_status, created_at_ms, updated_at_ms",
+                       anchor_status, created_at_ms, updated_at_ms, asset_id, media_anchor_json",
         )
         .bind(session_id.as_str())
         .bind(card)
@@ -1527,7 +1538,8 @@ impl WorkspaceDb {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Deletes one inline review comment of `subject`. Returns `true` if a row was removed.
+    /// Deletes one inline review comment of `subject` (and any pending candidate swap linked to
+    /// it). Returns `true` if a comment row was removed.
     pub async fn delete_review_comment(
         &self,
         session_id: &SessionId,
@@ -1535,6 +1547,16 @@ impl WorkspaceDb {
         comment_id: &ReviewCommentId,
     ) -> Result<bool, DaemonError> {
         let (card, turn, round) = subject.into().columns();
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query(
+            "DELETE FROM pending_candidate_swaps
+             WHERE comment_id = ?1 AND session_id = ?2 AND card_id = ?3",
+        )
+        .bind(comment_id.as_str())
+        .bind(session_id.as_str())
+        .bind(card)
+        .execute(&mut *tx)
+        .await?;
         let result = sqlx::query(
             "DELETE FROM review_comments
              WHERE id = ?5 AND session_id = ?1 AND card_id = ?2 AND turn_id IS ?3 AND round IS ?4",
@@ -1544,8 +1566,9 @@ impl WorkspaceDb {
         .bind(turn)
         .bind(round)
         .bind(comment_id.as_str())
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
 
@@ -2021,13 +2044,18 @@ async fn insert_review_comment_on(
     let line_text = mask_secrets(&comment.line_text);
     let body = mask_secrets(&comment.body);
     let developer_answer = comment.developer_answer.as_deref().map(mask_secrets);
+    let media_anchor_json = comment
+        .media_anchor
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
     sqlx::query(
         "INSERT INTO review_comments (
             id, session_id, card_id, turn_id, round, folder_id, commit_sha, path, side,
             start_line, end_line, line_text, body, state, developer_answer,
-            anchor_status, created_at_ms, updated_at_ms
+            anchor_status, created_at_ms, updated_at_ms, asset_id, media_anchor_json
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                   ?17, ?18)",
+                   ?17, ?18, ?19, ?20)",
     )
     .bind(comment.id.as_str())
     .bind(comment.session_id.as_str())
@@ -2047,6 +2075,8 @@ async fn insert_review_comment_on(
     .bind(review_comment_anchor_status_to_str(comment.anchor_status))
     .bind(comment.created_at_ms)
     .bind(comment.updated_at_ms)
+    .bind(comment.asset_id.as_ref().map(AssetCatalogId::as_str))
+    .bind(media_anchor_json.as_deref())
     .execute(conn)
     .await?;
     Ok(())
@@ -2084,6 +2114,10 @@ async fn delete_removed_card_rows(
 ) -> Result<(), DaemonError> {
     let present: HashSet<&str> = session.cards.iter().map(|c| c.id.as_str()).collect();
     for (select, delete) in [
+        (
+            "SELECT DISTINCT card_id FROM pending_candidate_swaps WHERE session_id = ?1",
+            "DELETE FROM pending_candidate_swaps WHERE session_id = ?1 AND card_id = ?2",
+        ),
         (
             "SELECT DISTINCT card_id FROM review_comments WHERE session_id = ?1 AND card_id <> ''",
             "DELETE FROM review_comments WHERE session_id = ?1 AND card_id = ?2",
@@ -2533,6 +2567,8 @@ mod tests {
             anchor_status: ReviewCommentAnchorStatus::Anchored,
             created_at_ms: 100,
             updated_at_ms: 100,
+            asset_id: None,
+            media_anchor: None,
         };
         let c2 = ReviewComment {
             id: ReviewCommentId::generate(),
@@ -2645,6 +2681,8 @@ mod tests {
             anchor_status: ReviewCommentAnchorStatus::Anchored,
             created_at_ms: 100,
             updated_at_ms: 100,
+            asset_id: None,
+            media_anchor: None,
         };
         let draft_a = make_comment(&card_a, ReviewCommentState::Draft);
         let resolved_a = make_comment(&card_a, ReviewCommentState::Resolved);
@@ -2792,6 +2830,8 @@ mod tests {
                 anchor_status: ReviewCommentAnchorStatus::Anchored,
                 created_at_ms: 10,
                 updated_at_ms: 10,
+                asset_id: None,
+                media_anchor: None,
             })
             .await?;
             db.set_card_file_views(
@@ -2990,6 +3030,105 @@ mod tests {
             assert_eq!(listed[0].1, want_open);
             assert_eq!(listed[0].0.closed_note.as_deref(), want_note);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn media_review_comments_round_trip_and_promote() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use flow_contracts::{AssetTryId, MediaCommentAnchor};
+
+        let tmp = TempDir::new()?;
+        let store_path = flow_contracts::WorkspacePaths::of(tmp.path()).store_db;
+        let db = WorkspaceDb::connect(&store_path).await?;
+        let (sid, card_id) = (SessionId::generate(), CardId::generate());
+
+        let anchors = [
+            (
+                "assets/hero.png",
+                Some("asc_1"),
+                MediaCommentAnchor::ImagePoint {
+                    x_norm: 0.25,
+                    y_norm: 0.5,
+                },
+            ),
+            (
+                "assets/hero.png",
+                Some("asc_1"),
+                MediaCommentAnchor::ImageBox {
+                    x_norm: 0.1,
+                    y_norm: 0.2,
+                    width_norm: 0.3,
+                    height_norm: 0.4,
+                },
+            ),
+            (
+                "assets/sfx.wav",
+                None,
+                MediaCommentAnchor::MediaTimestamp {
+                    start_ms: 1200,
+                    end_ms: Some(2400),
+                },
+            ),
+            (
+                "assets/prop.glb",
+                Some("asc_2"),
+                MediaCommentAnchor::CandidateChoice {
+                    try_id: AssetTryId::new("ast_1"),
+                    candidate_index: 2,
+                },
+            ),
+        ];
+        let mut inserted = Vec::new();
+        for (idx, (path, asset_id, anchor)) in anchors.into_iter().enumerate() {
+            let comment = ReviewComment {
+                id: ReviewCommentId::generate(),
+                session_id: sid.clone(),
+                card_id: Some(card_id.clone()),
+                turn_id: None,
+                round: None,
+                folder_id: "fld_1".to_owned(),
+                commit_sha: "abc123".to_owned(),
+                path: path.to_owned(),
+                side: ReviewCommentSide::New,
+                start_line: 0,
+                end_line: 0,
+                line_text: String::new(),
+                body: format!("Note {idx}"),
+                state: ReviewCommentState::Draft,
+                developer_answer: None,
+                anchor_status: ReviewCommentAnchorStatus::Anchored,
+                created_at_ms: 100 + i64::try_from(idx)?,
+                updated_at_ms: 100 + i64::try_from(idx)?,
+                asset_id: asset_id.map(AssetCatalogId::new),
+                media_anchor: Some(anchor),
+            };
+            db.insert_review_comment(&comment).await?;
+            inserted.push(comment);
+        }
+
+        let ro = WorkspaceDb::connect_readonly(&store_path)
+            .await?
+            .ok_or("readonly open failed")?;
+        let listed = ro.list_review_comments(&sid, &card_id).await?;
+        assert_eq!(listed.len(), 4);
+        for want in &inserted {
+            let got = listed.iter().find(|c| c.id == want.id).ok_or("missing")?;
+            assert_eq!(got, want);
+        }
+
+        let edited = db
+            .update_review_comment(&sid, &card_id, &inserted[0].id, Some("Updated"), None, 500)
+            .await?
+            .ok_or("missing updated")?;
+        assert_eq!(edited.asset_id, inserted[0].asset_id);
+        assert_eq!(edited.media_anchor, inserted[0].media_anchor);
+        assert_eq!(
+            db.promote_draft_review_comments(&sid, &card_id, 600)
+                .await?,
+            4
+        );
+        assert_eq!(ro.count_open_review_comments(&sid, &card_id).await?, 4);
         Ok(())
     }
 }

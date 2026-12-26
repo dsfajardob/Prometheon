@@ -645,7 +645,6 @@ async fn game_dev_sends_art_cards_to_image_assets_children_and_keeps_both_on_a_s
 /// (3) Game studio makes the art, builds the game in the `game` folder and writes its launch copy
 /// in the `site` folder: each folder's session branch holds its part, neither checkout is touched.
 #[tokio::test]
-#[ignore = "dev bug: a Code agent without a shell has its work committed on submit in its own run worktree only (flow-daemon agent_executor.rs:1346-1358), so the Copywriter's launch.md in the site folder's run worktree stays uncommitted and Launch's Copy step fails 'Uncommitted changes are left in the working folder'; passes once every folder's run worktree is committed on submit, as the asking path above it does"]
 async fn game_studio_delivers_the_game_and_its_site_into_their_own_folders() -> TestResult {
     let b = bench().await?;
     let folders: Vec<Value> = (b.project["linked_folders"].as_array().into_iter().flatten())
@@ -690,7 +689,6 @@ async fn game_studio_delivers_the_game_and_its_site_into_their_own_folders() -> 
 /// (4) Game studio loop runs Game studio again while it leaves points open: pass 1 leaves a card
 /// for later open and loops back, pass 2 leaves none and the loop ends (at most two passes).
 #[tokio::test]
-#[ignore = "dev bug as in (3): each pass's Launch step is a Copywriter (no shell) writing into the site folder's run worktree, never committed on submit (agent_executor.rs:1346-1358); passes with that fix"]
 async fn game_studio_loop_runs_again_for_its_open_points_and_ends_on_pass_two() -> TestResult {
     let b = bench().await?;
     let folders = b.project["linked_folders"].as_array().into_iter().flatten();

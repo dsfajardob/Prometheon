@@ -23,7 +23,8 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, ApiErrorEnvelope, AssetFolder, AssetHandle, AssetKind, AssetMadeBy, AssetStore,
+    ART_REFERENCE_PRODUCER, AgentProfile, ApiErrorEnvelope, ArtDirection, ArtReference,
+    ArtReferenceId, AssetFolder, AssetHandle, AssetKind, AssetMadeBy, AssetStore,
     CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, DEFAULT_CHAT_ID_PREFIX,
     FlowGraph, FlowId, FlowNode, FlowTemplateId, FlowValue, GitSnapshot, HarnessDefinitionFile,
     HarnessDetection, HarnessOverview, LoginState, NodeId, NodeKind, NodePosition, Project,
@@ -650,6 +651,31 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         given_values: None,
     });
     seed_db.create_session(&child).await?;
+    // One art direction reference picture so GET .../references/{reference_id}/content streams real bytes.
+    let art_ref_blob = PersistingAssetStore::new(&project_paths.assets, seed_db.clone())
+        .put_bytes(
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR",
+            "ref.png",
+            AssetKind::Image,
+            "image/png",
+            &NodeId::from(ART_REFERENCE_PRODUCER),
+        )
+        .await?;
+    let art_ref_id = ArtReferenceId::new("arf_audit");
+    seed_db
+        .save_art_direction(
+            &ArtDirection {
+                references: vec![ArtReference {
+                    id: art_ref_id.clone(),
+                    file: art_ref_blob,
+                    note: None,
+                    added_at_utc_ms: 1,
+                }],
+                ..ArtDirection::default()
+            },
+            Some(0),
+        )
+        .await?;
     seed_db.pool().close().await;
     drop(seed_db);
 
@@ -874,6 +900,19 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/projects/{id}/agent-overrides",
             format!("/api/projects/{}/agent-overrides", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/art-direction",
+            format!("/api/projects/{}/art-direction", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/art-direction/references/{reference_id}/content",
+            format!(
+                "/api/projects/{}/art-direction/references/{}/content",
+                project.id, art_ref_id
+            ),
             StatusCode::OK,
         ),
         (
@@ -1436,8 +1475,23 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/sessions/{id}/assets",
+            format!("/api/sessions/{}/assets?tree=true", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets/report-manifest",
+            format!("/api/sessions/{}/assets/report-manifest", session.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/assets/{asset_id}",
             format!("/api/sessions/{}/assets/{catalog_id}", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets/{asset_id}/diff-pair",
+            format!("/api/sessions/{}/assets/{catalog_id}/diff-pair", session.id),
             StatusCode::OK,
         ),
         (

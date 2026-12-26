@@ -85,6 +85,9 @@ const TALK_ROSTER_VAR: &str = "talk.peers";
 /// The template value that tells an asset worker how it makes assets with its tools.
 const ASSET_TOOLS_VAR: &str = "asset.tools";
 
+/// The template value that carries a project's or session's art direction into an asset node.
+const ART_DIRECTION_VAR: &str = "art.direction";
+
 /// How long a flow node's CLI may run.
 // shortcut: flow nodes do not take the agent's session budgets (12 turns, 5 minutes would kill a
 // normal coding node); a flow-level node budget replaces this bound in a later task.
@@ -632,6 +635,8 @@ pub struct SessionRunContext {
     /// The commit each other writable Git folder of the unit starts at (folder id → its card's
     /// or session's branch head there): the folders its run works on in run worktrees.
     pub folder_bases: BTreeMap<String, String>,
+    /// The session's snapshotted art direction (`None` when empty or for a step's verdict check).
+    pub art_direction: Option<ArtDirection>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for
@@ -641,13 +646,20 @@ pub fn node_kinds(flow: &FlowGraph) -> BTreeMap<NodeId, OutputKind> {
     (flow.nodes.iter())
         .filter_map(|n| {
             let NodeKind::Agent {
-                required_output: Some(kind),
-                ..
+                required_output, ..
             } = &n.kind
             else {
                 return None;
             };
-            Some((n.id.clone(), *kind))
+            let task_kind = n.ui_meta.as_ref().and_then(|m| {
+                let tid = m.turn_id.as_ref()?;
+                m.turn_tasks
+                    .as_deref()?
+                    .iter()
+                    .find(|t| &t.turn_id == tid)?
+                    .output_kind
+            });
+            Some((n.id.clone(), task_kind.or(*required_output)?))
         })
         .collect()
 }
@@ -691,6 +703,53 @@ pub fn given_values_part(
         source: Some("given".to_owned()),
         content,
     })
+}
+
+/// Puts `art` into the main prompt of every planned work node of `flow` that
+/// [`flow_engine::art_direction::gets_art_direction`] selects (an asset worker, or a node whose
+/// output is [`OutputKind::Asset`]), carried through its own template value so user text in `art`
+/// is never expanded again, and recorded as [`PromptPartOrigin::ArtDirection`] on its bundle.
+pub fn apply_art_direction(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    node_kinds: &BTreeMap<NodeId, OutputKind>,
+    art: &ArtDirection,
+    art_dir: Option<&str>,
+) {
+    let Some(part) = flow_engine::art_direction::art_direction_part(art, art_dir, None) else {
+        return;
+    };
+    let has_prompt_in = prompt_in_targets(flow);
+    for node in &mut flow.nodes {
+        let (
+            NodeKind::Harness {
+                prompt_template,
+                static_vars,
+                output_globs,
+                ..
+            },
+            Some(plan),
+        ) = (&mut node.kind, planned.get_mut(&node.id))
+        else {
+            continue;
+        };
+        let output = node_output_contract(
+            &plan.snapshot.output_contract,
+            node_kinds.get(&node.id).copied(),
+            output_globs,
+        )
+        .kind();
+        let is_worker = plan.snapshot.asset_worker.is_some();
+        if !flow_engine::art_direction::gets_art_direction(is_worker, output, InvocationKind::Work)
+        {
+            continue;
+        }
+        let vars = static_vars.get_or_insert_with(BTreeMap::new);
+        vars.insert(ART_DIRECTION_VAR.to_owned(), part.content.clone());
+        let prompt_in = has_prompt_in.contains(&node.id);
+        *prompt_template = with_slot(prompt_template, ART_DIRECTION_VAR, prompt_in);
+        plan.prompt.main_parts.push(part.clone());
+    }
 }
 
 /// The session side of a step run's invocations: their ids.
@@ -942,7 +1001,8 @@ pub struct InvocationBridge {
     plugin_servers: BTreeMap<NodeId, WiredPluginServer>,
     /// The run's event sink, so a cancelled asking run still records its token telemetry on the run.
     event_sink: Option<Arc<crate::run_manager::DaemonEventSink>>,
-    /// The run's other writable Git folders, committed with the node's own worktree when it asks.
+    /// The run's other writable Git folders, committed with the node's own worktree when it asks
+    /// and, for a code agent without a shell, when it hands its work in.
     folders: Vec<RunFolder>,
 }
 
@@ -1344,7 +1404,7 @@ impl HarnessAdapter for InvocationBridge {
                 ))
             }
             // A code agent that cannot run a shell has its work committed on submit, through the
-            // worktree driver's checkpoint, in its run worktree only.
+            // worktree driver's checkpoint, in its run worktree and in each other folder's.
             (None, Some(outcome))
                 if self.submit_commits
                     && outcome.exit_code == 0
@@ -1352,10 +1412,22 @@ impl HarnessAdapter for InvocationBridge {
                     && !snapshot.tools.shell
                     && snapshot.output_contract.kind() == flow_contracts::OutputKind::Code =>
             {
-                let runs = self.store.paths().worktrees.join("runs");
+                let paths = self.store.paths();
+                let runs = paths.worktrees.join("runs");
                 let hidden = format!("refs/flows/{run_id}/{node_id}/submit_{iteration}");
+                // Each other folder under its own ref (`<node>@<folder id>`), as when it asks.
+                let folders = (self.folders.iter()).filter_map(|f| {
+                    let tree = paths.run_folder_worktree(&run_id, &node_id, &f.slug)?;
+                    let node = folder_worktree_node(&node_id, &f.id);
+                    Some((
+                        tree,
+                        format!("refs/flows/{run_id}/{node}/submit_{iteration}"),
+                    ))
+                });
                 let driver = self.store.worktree_driver().as_ref();
-                flow_git_cas::commit_on_submit(driver, &runs, &workdir, &hidden).await?;
+                for (tree, hidden) in std::iter::once((workdir.clone(), hidden)).chain(folders) {
+                    flow_git_cas::commit_on_submit(driver, &runs, &tree, &hidden).await?;
+                }
                 Ok(outcome)
             }
             // A non-zero exit or a quota signal is the engine's to judge, as before.

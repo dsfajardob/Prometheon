@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  ArtDirectionResponse,
   ArtifactRecord,
   AssetCatalogRecord,
   AssetKind,
+  Blake3Hash,
+  ProjectId,
   SessionAssetRecord,
   SessionViewProps,
   TurnId,
@@ -23,8 +26,8 @@ import {
   Type as TypeIcon,
 } from 'lucide-react';
 import { FIELD_CLASS, SectionHeading } from '@prometheon/ui';
-import { createAssetCatalogApiClient, useSessionStore } from '@prometheon/domain';
-import type { AssetCatalogApiClient } from '@prometheon/domain';
+import { createArtDirectionApiClient, createAssetCatalogApiClient, useSessionStore } from '@prometheon/domain';
+import type { ArtDirectionApiClient, AssetCatalogApiClient } from '@prometheon/domain';
 import { ArtifactPreviewDrawer } from '@prometheon/inspectors';
 import { resolveApiBaseUrl } from '../origin';
 import { AssetDetailPanel, assetFacts } from './AssetDetailPanel';
@@ -93,13 +96,17 @@ function latestVersions(records: readonly AssetCatalogRecord[]): readonly AssetC
   return [...byPlace.values()];
 }
 
+const EMPTY_REFERENCE_HASHES: ReadonlySet<Blake3Hash> = new Set();
+
 export interface AssetsViewProps extends SessionViewProps {
   /** Reads the session's collected files; by default the daemon's, when the screen has one. */
   readonly catalogClient?: AssetCatalogApiClient | undefined;
+  /** Reads and updates the project's art direction; by default the daemon's, when the screen has one. */
+  readonly artDirectionClient?: ArtDirectionApiClient | undefined;
 }
 
 export function AssetsView(props: AssetsViewProps): ReactElement {
-  const { session, agents, catalogClient: catalogClientProp } = props;
+  const { session, agents, catalogClient: catalogClientProp, artDirectionClient: artDirectionClientProp } = props;
   const [groupMode, setGroupMode] = useState<AssetGroupMode>('flow');
   const [kindFilter, setKindFilter] = useState<'ALL' | AssetKind>('ALL');
   const artifactsClient = useSessionStore((state) => state.artifactsClient);
@@ -113,8 +120,43 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
     () => catalogClientProp ?? (sessionClient !== null ? createAssetCatalogApiClient(resolveApiBaseUrl()) : null),
     [catalogClientProp, sessionClient],
   );
+  const artDirectionClient = useMemo<ArtDirectionApiClient | null>(
+    () => artDirectionClientProp ?? (sessionClient !== null ? createArtDirectionApiClient(resolveApiBaseUrl()) : null),
+    [artDirectionClientProp, sessionClient],
+  );
+  const projectId =
+    session.project_id !== null && session.project_id !== undefined && session.project_id.length > 0
+      ? session.project_id
+      : null;
+  const activeProjectRef = useRef<ProjectId | null>(projectId);
   const [collected, setCollected] = useState<{ readonly sessionId: string; readonly list: readonly AssetCatalogRecord[] } | null>(null);
+  const [artRefs, setArtRefs] = useState<{ readonly projectId: ProjectId; readonly hashes: ReadonlySet<Blake3Hash> } | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
+
+  useEffect(() => {
+    activeProjectRef.current = projectId;
+  }, [projectId]);
+
+  useEffect(() => {
+    if (projectId === null || artDirectionClient === null) {
+      return undefined;
+    }
+    let cancelled = false;
+    artDirectionClient.getArtDirection(projectId).then(
+      (response) => {
+        if (!cancelled) {
+          setArtRefs({
+            projectId,
+            hashes: new Set((response.art_direction.references ?? []).map((ref) => ref.file.hash)),
+          });
+        }
+      },
+      () => {
+        if (!cancelled) setArtRefs({ projectId, hashes: EMPTY_REFERENCE_HASHES });
+      },
+    );
+    return (): void => { cancelled = true; };
+  }, [artDirectionClient, projectId]);
 
   useEffect(() => {
     if (artifactsClient === null) {
@@ -170,6 +212,20 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
     agents.find((agent) => agent.id === record.agent_id)?.name ?? record.agent_id ?? record.node_id;
 
   const collectedList = catalogClient !== null && collected !== null && collected.sessionId === session.id ? collected.list : [];
+  const referenceHashes =
+    projectId !== null && artDirectionClient !== null && artRefs !== null && artRefs.projectId === projectId
+      ? artRefs.hashes
+      : EMPTY_REFERENCE_HASHES;
+  const handleReferenceAdded = (
+    targetProjectId: ProjectId,
+    response: ArtDirectionResponse,
+    addedHash: Blake3Hash,
+  ): void => {
+    if (activeProjectRef.current !== targetProjectId) return;
+    const hashes = new Set<Blake3Hash>((response.art_direction.references ?? []).map((ref) => ref.file.hash));
+    hashes.add(addedHash);
+    setArtRefs({ projectId: targetProjectId, hashes });
+  };
   const usesCollected = collectedList.length > 0;
   const openRecord = collectedList.find((record) => record.id === openId) ?? null;
   const shownCollected = kindFilter === 'ALL' ? collectedList : collectedList.filter((record) => record.file.kind === kindFilter);
@@ -238,7 +294,16 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
       ) : null}
 
       {openRecord !== null && catalogClient !== null ? (
-        <AssetDetailPanel sessionId={session.id} asset={openRecord} client={catalogClient} onClose={() => { setOpenId(null); }} />
+        <AssetDetailPanel
+          sessionId={session.id}
+          asset={openRecord}
+          client={catalogClient}
+          projectId={projectId}
+          artDirectionClient={artDirectionClient}
+          inReferences={referenceHashes.has(openRecord.file.hash)}
+          onReferenceAdded={handleReferenceAdded}
+          onClose={() => { setOpenId(null); }}
+        />
       ) : null}
 
       {usesCollected ? (

@@ -1332,6 +1332,9 @@ pub enum PromptPartOrigin {
     CardContext,
     PeerQuestion,
     RuntimeFooter,
+    /// The project's art direction told to an asset agent: data about how its files should
+    /// look, only ever in the main prompt.
+    ArtDirection,
 }
 
 /// Which prompt slot a [`PromptPartRecord`] belongs to.
@@ -2195,6 +2198,7 @@ mod tests {
             PromptPartOrigin::CardContext,
             PromptPartOrigin::PeerQuestion,
             PromptPartOrigin::RuntimeFooter,
+            PromptPartOrigin::ArtDirection,
         ];
         let part = |origin| ComposedPromptPart {
             origin,
