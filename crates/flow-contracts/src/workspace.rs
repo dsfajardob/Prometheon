@@ -98,11 +98,12 @@ pub fn is_safe_relative_path(raw: &str) -> bool {
     has_normal_segment
 }
 
-/// The key a node's worktree of another folder is leased and kept under:
-/// `<node_id>@<folder_slug>` ([`WorkspacePaths::run_folder_worktree`]).
+/// A node's name in another folder: `<node_id>@<folder>`. With the folder's slug it names the
+/// node's worktree there ([`WorkspacePaths::run_folder_worktree`]); with the folder's id, its
+/// lease and its hidden refs (`refs/flows/<run>/<node_id>@<folder id>/<tag>_<n>`).
 #[must_use]
-pub fn folder_worktree_node(node_id: &NodeId, folder_slug: &str) -> NodeId {
-    NodeId::from(format!("{node_id}@{folder_slug}"))
+pub fn folder_worktree_node(node_id: &NodeId, folder: &str) -> NodeId {
+    NodeId::from(format!("{node_id}@{folder}"))
 }
 
 /// The id as a path segment, or `None` when it is not exactly one plain segment (empty, `..`,

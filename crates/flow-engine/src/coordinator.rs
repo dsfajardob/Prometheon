@@ -3045,8 +3045,8 @@ pub fn compute_result_branches(
 
 /// [`compute_result_branches`] in each of the run's other folders: the head each such node left
 /// there (its snapshot's `folder_heads`) when it moved from the folder's base, on
-/// `prometheon/run-<first8>/<folder slug>` in that folder's repository, with `/<node_id>` after
-/// it when several nodes left one there.
+/// `prometheon/run-<first8>/<folder slug>` in that folder's repository (`-<folder slug>` in the
+/// workspace's own), with `/<node_id>` after it when several nodes left one there.
 #[must_use]
 pub fn compute_folder_result_branches(
     run_id: &RunId,
@@ -3072,7 +3072,8 @@ fn name_result_branches(
 ) -> Vec<RunResultBranch> {
     let short_run: String = run_id.as_str().chars().take(8).collect();
     let base = match folder {
-        Some(folder) => format!("prometheon/run-{short_run}/{}", folder.slug),
+        Some(f) if f.in_workspace_repo => format!("prometheon/run-{short_run}-{}", f.slug),
+        Some(f) => format!("prometheon/run-{short_run}/{}", f.slug),
         None => format!("prometheon/run-{short_run}"),
     };
     let multi = heads.len() > 1;
