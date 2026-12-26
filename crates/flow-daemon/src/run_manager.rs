@@ -866,6 +866,8 @@ pub struct ActiveRunHandle {
     workspace_root: PathBuf,
     workspace_db: WorkspaceDb,
     worktree_driver: Arc<dyn WorktreeDriver>,
+    /// The CLI and agent of each of its agent nodes (FTR-METER).
+    clis: Vec<(HarnessId, AgentId)>,
 }
 
 impl ActiveRunHandle {
@@ -1388,6 +1390,17 @@ impl RunManager {
         reg.handles
             .get(run_id)
             .map(|h| (h.workspace_db.clone(), h.session_id.clone()))
+    }
+
+    /// The CLIs the runs going on now use: each with the run's session and the agent on it.
+    pub async fn active_clis(&self) -> Vec<(HarnessId, Option<SessionId>, AgentId)> {
+        let reg = self.registry.read().await;
+        (reg.handles.values())
+            .flat_map(|h| {
+                (h.clis.iter())
+                    .map(|(cli, agent)| (cli.clone(), h.session_id.clone(), agent.clone()))
+            })
+            .collect()
     }
 
     /// Returns the set of currently active run IDs managed by this daemon.
@@ -2536,6 +2549,10 @@ impl RunManager {
             let canonical = tokio::fs::canonicalize(&docs.dir).await.ok();
             read_only_dirs.extend(std::iter::once(docs.dir.clone()).chain(canonical));
         }
+        // The CLI and agent of each planned node, for the Plans page while the run goes on.
+        let clis = (planned.values())
+            .map(|p| (p.snapshot.provider.clone(), p.snapshot.agent_id.clone()))
+            .collect();
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
                 .with_session(session)
@@ -2760,6 +2777,7 @@ impl RunManager {
                     workspace_root: store.paths().workspace_root.clone(),
                     workspace_db: db.clone(),
                     worktree_driver: Arc::clone(&worktree_driver),
+                    clis,
                 },
             );
         }

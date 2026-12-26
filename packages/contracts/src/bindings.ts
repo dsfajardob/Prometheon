@@ -6523,6 +6523,19 @@ export type PinDashboardMetricRequest = {
 	unit?: string | null,
 };
 
+/**  What is known of one CLI on the Plans page, beside its windows. */
+export type PlanCliFacts = {
+	harness_id: HarnessId,
+	/**  The sign-in state the daemon's detection found; never probed to answer. */
+	login: LoginState,
+	/**  The sessions and agents of the runs going on now that use this CLI. */
+	active_sessions: SessionId[],
+	active_agents: AgentId[],
+	last_limit_at_utc_ms?: number | null,
+	/**  The tokens its runs reported that started since its last kept hit; `None` without one. */
+	tokens_since_last_limit?: number | null,
+};
+
 /**
  *  The shares (in percent) at which a window warns and turns critical; the user's settings
  *  (`plan_meter`), 80 and 95 when unset.
@@ -6606,6 +6619,10 @@ export type PlanWindowState = {
 	sample: PlanWindowSample,
 	read_at_utc_ms: number,
 	level: PlanWindowLevel,
+	/**  The reading is more than 15 minutes old: the screen says how old. */
+	stale?: boolean,
+	/**  The window's reset time has passed since it was read: its share is no longer known. */
+	reset_since?: boolean,
 };
 
 /**  Why a plan's worth is not shown for a period, in words the screen can say. */
@@ -6666,6 +6683,7 @@ export type PlansOverviewResponse = {
 	windows: PlanWindowState[],
 	limit_events: ProviderLimitEvent[],
 	thresholds: PlanMeterThresholds,
+	clis?: PlanCliFacts[],
 };
 
 /**  A tool the user runs from a surface by an explicit click. */
@@ -7905,6 +7923,11 @@ export type ProviderLimitEvent = {
 	hit_at_utc_ms: number,
 	invocation_id?: string | null,
 	session_id?: SessionId | null,
+	/**
+	 *  The tokens this CLI's runs reported between its previous kept hit and this one (runs
+	 *  that started in between); `None` for its first kept hit. A fact, never a forecast.
+	 */
+	tokens_before?: number | null,
 };
 
 /**  The person's answer to one question. */

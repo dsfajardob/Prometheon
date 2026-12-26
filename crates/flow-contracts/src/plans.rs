@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{HarnessId, SessionId};
+use crate::{AgentId, HarnessId, LoginState, SessionId};
 
 /// One window as a CLI printed it (a stream line, or its output after a run). `window_key` is
 /// the CLI's own name for the window (`5h`, `weekly`); `used_percent` is `None` when the CLI
@@ -68,6 +68,12 @@ pub struct PlanWindowState {
     #[specta(type = specta_typescript::Number)]
     pub read_at_utc_ms: i64,
     pub level: PlanWindowLevel,
+    /// The reading is more than 15 minutes old: the screen says how old.
+    #[serde(default)]
+    pub stale: bool,
+    /// The window's reset time has passed since it was read: its share is no longer known.
+    #[serde(default)]
+    pub reset_since: bool,
 }
 
 /// A limit a CLI reported hitting during a run.
@@ -88,6 +94,29 @@ pub struct ProviderLimitEvent {
     pub invocation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<SessionId>,
+    /// The tokens this CLI's runs reported between its previous kept hit and this one (runs
+    /// that started in between); `None` for its first kept hit. A fact, never a forecast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub tokens_before: Option<u64>,
+}
+
+/// What is known of one CLI on the Plans page, beside its windows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PlanCliFacts {
+    pub harness_id: HarnessId,
+    /// The sign-in state the daemon's detection found; never probed to answer.
+    pub login: LoginState,
+    /// The sessions and agents of the runs going on now that use this CLI.
+    pub active_sessions: Vec<SessionId>,
+    pub active_agents: Vec<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub last_limit_at_utc_ms: Option<i64>,
+    /// The tokens its runs reported that started since its last kept hit; `None` without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub tokens_since_last_limit: Option<u64>,
 }
 
 /// The shares (in percent) at which a window warns and turns critical; the user's settings
@@ -113,6 +142,8 @@ pub struct PlansOverviewResponse {
     pub windows: Vec<PlanWindowState>,
     pub limit_events: Vec<ProviderLimitEvent>,
     pub thresholds: PlanMeterThresholds,
+    #[serde(default)]
+    pub clis: Vec<PlanCliFacts>,
 }
 
 #[cfg(test)]
