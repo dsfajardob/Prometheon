@@ -3394,7 +3394,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - RETENTION: [ ]RETENTION-01 [ ]RETENTION-02 [ ]RETENTION-03 [ ]RETENTION-04 [ ]RETENTION-05 [ ]RETENTION-06 [ ]RETENTION-07
 
 **EPC-016**
-- SHELL: [ ]SHELL-01 [ ]SHELL-02 [ ]SHELL-03 [ ]SHELL-04 [ ]SHELL-05
+- SHELL: [ ]SHELL-01 [x]SHELL-02 [ ]SHELL-03 [ ]SHELL-04 [ ]SHELL-05
 - HOME: [ ]HOME-01 [ ]HOME-02 [ ]HOME-03
 - ACCESS: [x]ACCESS-01 [ ]ACCESS-02 [ ]ACCESS-03
 - HELP: [ ]HELP-01 [ ]HELP-02 [ ]HELP-03
