@@ -1499,11 +1499,12 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     if before < 56 {
         crate::usage_db::backfill_from_invocations(pool).await?;
     }
-    // Step 57 is kept free for Line B's PRICING (EPC-013), which reaches `dev` first.
-    // EPC-015's four steps below are PROVISIONAL: 58 to 61 here, after PRICING's 57. Renumber
-    // them again if `dev` takes more steps before this branch is merged onto it. All four are
-    // additive and run on every store below the app's number, so a store that already has them
-    // is unchanged.
+    // Step 57 is kept free for Line B's PRICING (EPC-013); EPC-015's four steps below are 58 to
+    // 61. Either line may reach `dev` first, and a store this line stamps 61 has no step 57.
+    // Whichever line lands second numbers its steps above the other's highest and raises
+    // `WORKSPACE_SCHEMA_VERSION` with them, so every store of the first line still runs them;
+    // nothing may be gated on `before < 57`. All steps are additive and run on every store below
+    // the app's number, so a store that already has them is unchanged.
     // Asset tries and picture requests (EPC-015 FTR-ASSET, step 58; written as 38 on its feature
     // branch, then 48, 54 and 56 at the `dev` syncs).
     apply_additive_migration(pool, MIGRATION_EPC015_ASSET_WORK).await?;
