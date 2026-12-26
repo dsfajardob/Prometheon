@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  AgentProfile,
   AssetTry,
   AssetWay,
   Blake3Hash,
@@ -9,26 +10,20 @@ import type {
   ComparedRunFigures,
   SessionId,
 } from '@prometheon/contracts';
-import { alignComparedSessionAssets, compareAsset, isPassiveRasterImageMime, latestAssetVersions } from '@prometheon/contracts';
+import { alignComparedSessionAssets, compareAsset, isPassiveRasterImageMime, latestAssetVersions, soleAgentWay } from '@prometheon/contracts';
+import { useAgentRosterStore } from '@prometheon/domain';
 import type { AssetCatalogApiClient } from '@prometheon/domain';
 import { Badge } from '@prometheon/ui';
 import {
   formatAssetKindLabel,
   formatAssetMeasures,
+  formatAssetWay,
   formatByteSize,
   formatDurationCompact,
   formatTokensCompact,
   formatUsd,
 } from './sessionFormatters';
 
-/** The ways in the words the asset detail uses. */
-const WAY_LABELS: Readonly<Record<AssetWay, string>> = {
-  template: 'Template',
-  code: 'Code',
-  picture: "Its CLI's picture maker",
-  tool: 'A tool from the Library',
-  by_hand: 'By hand',
-};
 
 export interface ComparedSessionRef {
   readonly id: SessionId;
@@ -44,12 +39,17 @@ export interface AssetComparisonStripProps {
   readonly loadInvocation?: ((invocationId: string) => Promise<ComparedRunFigures>) | undefined;
   /** Where a kept blob is served, for the preview picture of a file that cannot be shown itself. */
   readonly blobUrl: (hash: Blake3Hash) => string;
+  /** The agents, to name the way of a file no try reported; by default the roster's. */
+  readonly agents?: readonly AgentProfile[] | undefined;
 }
+
+type AgentWays = ReadonlyMap<string, AssetWay>;
 
 async function readSide(
   client: AssetCatalogApiClient,
   sessionId: SessionId,
   loadInvocation: AssetComparisonStripProps['loadInvocation'],
+  agentWays: AgentWays,
 ): Promise<ComparedAsset[]> {
   const page = await client.listSessionAssets(sessionId, { tree: true });
   // One read per run: a run that made several assets is asked once.
@@ -67,7 +67,7 @@ async function readSide(
       ? client.getSessionAsset(sessionId, record.id).then((detail) => detail.made ?? null, () => null)
       : Promise.resolve(null);
     const [made, run] = await Promise.all([madeRead, runOf(record.invocation_id)]);
-    return compareAsset(record, made, run);
+    return compareAsset(record, made, run, record.agent_id != null ? (agentWays.get(record.agent_id) ?? null) : null);
   }));
 }
 
@@ -126,7 +126,7 @@ function SideCell(props: {
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="truncate font-mono font-medium text-card-foreground" title={record.relative_path}>{record.relative_path}</span>
         <span data-testid={`${testId}-way`} className="text-muted-foreground">
-          {asset.way !== null ? WAY_LABELS[asset.way] : 'Way not reported'}
+          {asset.way !== null ? formatAssetWay(asset.way) : 'Way not reported'}
         </span>
         <span data-testid={`${testId}-figures`} className="text-[11px] tabular-nums text-muted-foreground" title="Tokens and cost are those of the run that made it">
           {figuresOf(asset)}
@@ -139,17 +139,23 @@ function SideCell(props: {
 /** The collected assets of two sessions of one flow side by side, each place on one row. */
 export function AssetComparisonStrip(props: AssetComparisonStripProps): ReactElement {
   const { left, right, client, loadInvocation, blobUrl } = props;
+  const rosterAgents = useAgentRosterStore((s) => s.agents);
+  const agents = props.agents ?? rosterAgents;
+  const agentWays = useMemo<AgentWays>(() => new Map(agents.flatMap((agent): [string, AssetWay][] => {
+    const sole = soleAgentWay(agent);
+    return sole !== null ? [[agent.id, sole]] : [];
+  })), [agents]);
   const key = `${left.id}\u0000${right.id}`;
   const [state, setState] = useState<StripState | null>(null);
 
   useEffect(() => {
     let live = true;
-    Promise.all([readSide(client, left.id, loadInvocation), readSide(client, right.id, loadInvocation)]).then(
+    Promise.all([readSide(client, left.id, loadInvocation, agentWays), readSide(client, right.id, loadInvocation, agentWays)]).then(
       ([l, r]) => { if (live) setState({ key, kind: 'loaded', pairs: alignComparedSessionAssets(l, r) }); },
       () => { if (live) setState({ key, kind: 'error' }); },
     );
     return (): void => { live = false; };
-  }, [client, loadInvocation, left.id, right.id, key]);
+  }, [client, loadInvocation, left.id, right.id, key, agentWays]);
 
   const shown = state !== null && state.key === key ? state : null;
   const pairs = shown?.kind === 'loaded' ? shown.pairs : [];

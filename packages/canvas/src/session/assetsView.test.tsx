@@ -5,6 +5,7 @@ import { ASSET_KINDS } from '@prometheon/contracts';
 import type {
   AgentProfile,
   ArtDirectionResponse,
+  ArtifactRecord,
   AssetCatalogRecord,
   AssetDetailResponse,
   AssetHandle,
@@ -217,12 +218,13 @@ function renderView(
     readonly onSelectTurn?: (turnId: string) => void;
     readonly onOpenView?: (viewId: 'summary' | 'turn' | 'board' | 'plan' | 'graph' | 'usage' | 'assets' | 'timeline' | 'replay') => void;
     readonly onOpenCard?: (cardId: string) => void;
+    readonly agents?: readonly AgentProfile[];
   } = {},
 ): ReturnType<typeof render> {
   const viewEl = (
     <AssetsView
       session={opts.session ?? baseSession()}
-      agents={AGENTS}
+      agents={opts.agents ?? AGENTS}
       flows={[]}
       selectedTurnId={null}
       onSelectTurn={opts.onSelectTurn ?? vi.fn()}
@@ -330,6 +332,45 @@ describe('AssetsView responsive tile wall, ?tree=true, grouping & 11-kind filter
     renderView(emptyClient, { session: legacy });
     await waitFor(() => { expect(emptyClient.listSessionAssets).toHaveBeenCalledWith(SESSION); });
     expect(await screen.findByTestId('asset-card-ast_1')).toBeDefined();
+  });
+});
+
+describe('AssetsView browser-check fixes (epic 015, 1440x900)', () => {
+  const artifact = (id: string, relative_path: string, type: ArtifactRecord['type'], mime: string): ArtifactRecord => ({
+    id, session_id: SESSION, turn_id: 'trn_art', producer: 'artist', iteration: 0, name: relative_path.split('/').pop() ?? id,
+    relative_path, type, mime, blake3_hash: `h_${id}`, size_bytes: 10, created_at_utc_ms: 1,
+  });
+
+  it('lists only the kinds it has, shows a tool-made file once (in the wall), names a studio maker\'s way and marks references solidly', async () => {
+    const listArtifacts = vi.fn(() => Promise.resolve([artifact('art_logo', 'assets/logo.png', 'image', 'image/png'), artifact('art_notes', 'outputs/notes.md', 'document', 'text/markdown')]));
+    useSessionStore.getState().setArtifactsClient({ listArtifacts, contentUrl: (id) => `http://daemon/api/artifacts/${id}/content`, loadText: () => Promise.resolve('') });
+    const templateMaker: AgentProfile = {
+      ...mkAgent('agt_tpl', 'Template Maker'),
+      runtime: {
+        runtime_kind: 'cli_harness', provider: 'LocalCli', model: 'default', effort: null, system_prompt: '', main_prompt: '{{prompt}}',
+        tools: { read: true, edit: false, shell: false, web: false, library_item_ids: [] },
+        asset_worker: { ways: ['template'], output_path: 'assets/{way}', candidate_count: 1 },
+      },
+    };
+    const studioFile = record('asc_studio', 'Image', 'image/svg+xml', { relative_path: 'assets/template/badge.svg', agent_id: 'agt_tpl' });
+    const { container } = renderView(fakeClient([[LOGO_V3, THEME, studioFile]]), { agents: [...AGENTS, templateMaker], artDirectionClient: fakeArtClient([LOGO_V3]) });
+    await screen.findByTestId('collected-asset-asc_studio');
+
+    const kinds = within(screen.getByTestId('assets-kind-select')).getAllByRole('option').map((o) => o.textContent);
+    expect(kinds).toEqual(['Every kind', 'Image', 'Sound']);
+
+    await screen.findByTestId('artifact-row-art_notes');
+    expect(screen.queryByTestId('artifact-row-art_logo')).toBeNull();
+
+    fireEvent.change(screen.getByTestId('assets-group-select'), { target: { value: 'way' } });
+    expect(await screen.findByTestId('assets-group-Template')).toBeDefined();
+    expect(within(screen.getByTestId('assets-group-Template')).getByTestId('collected-asset-asc_studio')).toBeDefined();
+
+    const reference = await screen.findByTestId('collected-asset-reference-asc_logo3');
+    expect(reference.className).toContain('bg-popover');
+    expect(reference.className).not.toMatch(/bg-status-accent\/\d/);
+    expect(screen.getByRole('option', { name: 'By flow' })).toBeDefined();
+    assertCleanDesign(container);
   });
 });
 

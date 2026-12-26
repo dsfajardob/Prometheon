@@ -5,6 +5,7 @@ import type {
   AssetKind,
   AssetMeasures,
   AssetSource,
+  AssetWay,
   BoardColumn,
   HarnessOverview,
   FlowRepeat,
@@ -484,19 +485,36 @@ export function formatAssetMeasures(measures: AssetMeasures | null | undefined):
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
+/** A way of making a file, in the words the asset detail uses. */
+export function formatAssetWay(way: AssetWay): string {
+  switch (way) {
+    case 'template':
+      return 'Template';
+    case 'picture':
+      return "Its CLI's picture maker";
+    case 'by_hand':
+      return 'By hand';
+    case 'code':
+      return 'Code';
+    case 'tool':
+      return 'A tool from the Library';
+    default:
+      return way satisfies never;
+  }
+}
+
 /** How a kept file was made: its way, and what it was made from when that says more. */
 export function formatAssetSource(source: AssetSource): { readonly way: string; readonly from: string | null } {
+  const way = formatAssetWay(source.from);
   switch (source.from) {
     case 'template':
-      return { way: 'Template', from: source.template_id };
+      return { way, from: source.template_id };
     case 'picture':
-      return { way: "Its CLI's picture maker", from: source.prompt };
+      return { way, from: source.prompt };
     case 'by_hand':
-      return { way: 'By hand', from: null };
     case 'code':
-      return { way: 'Code', from: null };
     case 'tool':
-      return { way: 'A tool from the Library', from: null };
+      return { way, from: null };
     default: {
       const unreachable: never = source;
       return unreachable;

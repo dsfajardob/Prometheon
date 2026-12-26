@@ -491,7 +491,8 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(await screen.findByText('sober-shell-concept.png')).toBeDefined();
     expect(screen.getByText('viewport-gizmo.glb')).toBeDefined();
     const kindOptions = Array.from(screen.getByTestId('assets-kind-select').querySelectorAll('option'), (o) => o.textContent);
-    expect(kindOptions).toEqual(['Every kind', 'Text', 'Code', 'Image', 'Video', '3D Model', 'Log', 'Binary', 'Sound', 'Font', 'Scene', 'Data']);
+    // Only the kinds the session has.
+    expect(kindOptions).toEqual(['Every kind', 'Image', '3D Model']);
     // No artifacts client in the store: the view asks no daemon and shows no Artifacts section.
     expect(screen.queryByTestId('artifacts-section')).toBeNull();
   });

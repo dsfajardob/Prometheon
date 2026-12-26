@@ -14,7 +14,7 @@ import type {
   SessionViewProps,
   TurnId,
 } from '@prometheon/contracts';
-import { ASSET_KINDS, isPassiveRasterImageMime, latestAssetVersions, readAssetKind } from '@prometheon/contracts';
+import { ASSET_KINDS, isPassiveRasterImageMime, latestAssetVersions, readAssetKind, soleAgentWay } from '@prometheon/contracts';
 import {
   AppWindow,
   AudioLines,
@@ -45,7 +45,7 @@ import { AssetDetailModal } from './AssetDetailModal';
 import { assetFacts } from './AssetDetailPanel';
 import { CardDetailContext } from './CardDetailDrawer';
 import { useSessionTree } from './SessionTreeBreadcrumb';
-import { formatAssetKindLabel, formatAssetSource, formatByteSize } from './sessionFormatters';
+import { formatAssetKindLabel, formatAssetSource, formatAssetWay, formatByteSize } from './sessionFormatters';
 
 type AssetGroupMode = 'flow' | 'turn' | 'card' | 'way' | 'agent';
 
@@ -100,15 +100,11 @@ function groupItems<T>(items: readonly T[], keyOf: ((item: T) => string) | null)
 }
 
 const GROUP_OPTIONS: readonly NativeSelectOption[] = [
-  { value: 'flow', label: 'By flow / factory' },
+  { value: 'flow', label: 'By flow' },
   { value: 'turn', label: 'By turn' },
   { value: 'card', label: 'By card' },
   { value: 'way', label: 'By way' },
   { value: 'agent', label: 'By agent' },
-];
-const KIND_OPTIONS: readonly NativeSelectOption[] = [
-  { value: 'ALL', label: 'Every kind' },
-  ...ASSET_KINDS.map((kind) => ({ value: kind, label: formatAssetKindLabel(kind) })),
 ];
 const EMPTY_REFERENCE_HASHES: ReadonlySet<Blake3Hash> = new Set();
 const EMPTY_WAYS: Readonly<Record<string, string>> = {};
@@ -284,8 +280,12 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
     cardId !== null && cardId !== undefined ? (cardLabelById.get(cardId) ?? cardId) : 'No card';
   const flowLabel = (sid: SessionId | null | undefined): string =>
     sid == null ? (sessionTitleById.get(session.id) ?? 'Session flow') : (sessionTitleById.get(sid) ?? sid);
-  const wayLabel = (record: AssetCatalogRecord): string =>
-    record.made_by.by === 'not_reported' ? 'Not reported' : (wayByAssetId[record.id] ?? 'Asset tool');
+  // A file no try reported was still made the one way its agent allows, when it allows one.
+  const wayLabel = (record: AssetCatalogRecord): string => {
+    if (record.made_by.by === 'try') return wayByAssetId[record.id] ?? 'Asset tool';
+    const sole = soleAgentWay(agents.find((agent) => agent.id === record.agent_id));
+    return sole !== null ? formatAssetWay(sole) : 'Not reported';
+  };
   const agentName = (record: AssetCatalogRecord): string =>
     agents.find((agent) => agent.id === record.agent_id)?.name ?? record.agent_id ?? record.node_id;
 
@@ -350,6 +350,15 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
       : (asset) => asset.producer_agent,
   );
   const shownCount = usesCollected ? shownCollected.length : filteredAssets.length;
+  // Only the kinds this session has, and the one chosen so the choice stays shown.
+  const presentKinds = new Set<AssetKind>(usesCollected ? collectedList.map((record) => record.file.kind) : session.assets.map((asset) => asset.kind));
+  const kindOptions: readonly NativeSelectOption[] = [
+    { value: 'ALL', label: 'Every kind' },
+    ...ASSET_KINDS.filter((kind) => presentKinds.has(kind) || kind === kindFilter).map((kind) => ({ value: kind, label: formatAssetKindLabel(kind) })),
+  ];
+  // A file the wall shows (a tool's, or one a node kept) is not listed again with the artifacts.
+  const wallPaths = new Set(collectedList.map((record) => record.relative_path));
+  const listedArtifacts = usesCollected ? artifacts.filter((artifact) => !wallPaths.has(artifact.relative_path)) : artifacts;
   const showCollectedHeadings = groupMode !== 'flow' || hasMultipleSessions || collectedBuckets.length > 1;
 
   return (
@@ -380,7 +389,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
               labelHidden
               testId="assets-kind-select"
               value={kindFilter}
-              options={KIND_OPTIONS}
+              options={kindOptions}
               onChange={(val) => { setKindFilter(val === 'ALL' ? 'ALL' : readAssetKind(val)); }}
             />
           </>
@@ -402,7 +411,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
 
       {compareWith === null && artifactsClient !== null ? (
         <ArtifactPreviewDrawer
-          artifacts={artifacts}
+          artifacts={listedArtifacts}
           contentUrl={artifactsClient.contentUrl}
           loadText={artifactsClient.loadText}
         />
@@ -454,7 +463,10 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                           </span>
                         )}
                         <div className="absolute right-2 top-2 flex items-center gap-1">
-                          {referenceHashes.has(record.file.hash) ? <Badge tone="accent">Reference</Badge> : null}
+                          {/* Solid, so it reads over any picture. */}
+                          {referenceHashes.has(record.file.hash) ? (
+                            <span data-testid={`collected-asset-reference-${record.id}`} className="inline-flex items-center rounded-sm border border-status-accent/40 bg-popover px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap text-status-accent shadow-sm">Reference</span>
+                          ) : null}
                           <Badge tone="neutral">{formatAssetKindLabel(record.file.kind)}</Badge>
                         </div>
                       </div>
@@ -483,8 +495,9 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
           client={catalogClient}
           loadInvocation={sessionClient?.getInvocationDetail}
           blobUrl={blobUrl}
+          agents={agents}
         />
-      ) : shownCount === 0 && artifacts.length === 0 ? (
+      ) : shownCount === 0 && listedArtifacts.length === 0 ? (
         <div
           data-testid="assets-empty-state"
           className="text-[13px] text-muted-foreground"
