@@ -21,7 +21,7 @@ import type {
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, FieldErrorText, NativeSelect } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, useAttachmentHost } from '@prometheon/ui';
 import { RotateCcw } from 'lucide-react';
 import { formatOverrideLayerLabel } from './ModelControl';
 import {
@@ -653,42 +653,49 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   ]);
 
   const activeAgentId: AgentId | null = isEditing ? initialAgent.id : null;
+  // A project agent's picture is a picture of its project's CAS (avatar_cas_hash, saved with the
+  // form); a global agent's is the file beside its definition, stored at once by its own route.
+  const pictureHost = useAttachmentHost();
+  const casPictures = effectiveProjectId !== null ? pictureHost : null;
   const resolvedAvatarUrl: string | null =
-    activeAgentId !== null &&
-    resolveAvatarUrl !== undefined &&
-    values.avatarFile !== null &&
-    values.avatarFile.trim().length > 0
-      ? resolveAvatarUrl(activeAgentId, values.avatarUpdatedAt)
-      : null;
+    casPictures !== null
+      ? (values.avatarCasHash !== null ? casPictures.url(values.avatarCasHash) : null)
+      : activeAgentId !== null &&
+          resolveAvatarUrl !== undefined &&
+          values.avatarFile !== null &&
+          values.avatarFile.trim().length > 0
+        ? resolveAvatarUrl(activeAgentId, values.avatarUpdatedAt)
+        : null;
 
-  async function handleUploadAvatarFile(file: File): Promise<void> {
-    if (activeAgentId === null || uploadingAvatar || onUploadAvatar === undefined) return;
+  async function changeAvatar(
+    change: (agentId: AgentId) => Promise<Partial<AgentFormValues> | null>,
+    failure: string,
+  ): Promise<void> {
+    if (activeAgentId === null || uploadingAvatar) return;
     setUploadingAvatar(true);
     clearLocalErrors(['avatar']);
     try {
-      const updated = await onUploadAvatar(activeAgentId, file);
-      if (updated === null) return;
-      setValues((prev) => ({ ...prev, avatarFile: updated.ui_meta?.avatar_file ?? null, avatarUpdatedAt: updated.updated_at_utc_ms }));
+      const next = await change(activeAgentId);
+      if (next !== null) setValues((prev) => ({ ...prev, ...next }));
     } catch (err: unknown) {
-      setLocalErrors((prev) => ({ ...prev, avatar: err instanceof Error ? err.message : 'Failed to upload picture.' }));
+      setLocalErrors((prev) => ({ ...prev, avatar: err instanceof Error ? err.message : failure }));
     } finally {
       setUploadingAvatar(false);
     }
   }
 
-  async function handleRemoveAvatar(): Promise<void> {
-    if (activeAgentId === null || uploadingAvatar || onDeleteAvatar === undefined) return;
-    setUploadingAvatar(true);
-    clearLocalErrors(['avatar']);
-    try {
-      if (!(await onDeleteAvatar(activeAgentId))) return;
-      setValues((prev) => ({ ...prev, avatarFile: null }));
-    } catch (err: unknown) {
-      setLocalErrors((prev) => ({ ...prev, avatar: err instanceof Error ? err.message : 'Failed to remove picture.' }));
-    } finally {
-      setUploadingAvatar(false);
-    }
-  }
+  const handleUploadAvatarFile = (file: File): Promise<void> => changeAvatar(async (agentId) => {
+    if (casPictures !== null) return { avatarCasHash: (await casPictures.upload(file)).hash };
+    const updated = onUploadAvatar === undefined ? null : await onUploadAvatar(agentId, file);
+    return updated === null ? null : { avatarFile: updated.ui_meta?.avatar_file ?? null, avatarUpdatedAt: updated.updated_at_utc_ms };
+  }, 'Failed to upload picture.');
+
+  // Back to the identicon: no picture and no glyph.
+  const handleRemoveAvatar = (): Promise<void> => changeAvatar(async (agentId) => {
+    if (casPictures !== null) return { avatarCasHash: null, iconGlyph: '' };
+    if (onDeleteAvatar === undefined || !(await onDeleteAvatar(agentId))) return null;
+    return { avatarFile: null, iconGlyph: '' };
+  }, 'Failed to remove picture.');
 
   async function handleRunPersonalizedCommand(command: string): Promise<void> {
     if (
@@ -792,7 +799,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       <IdentitySection
         agentId={activeAgentId}
         avatarUrl={resolvedAvatarUrl}
-        values={values}
+        // The field shows a picture while it has a file name: for a project agent its hash is one.
+        values={casPictures !== null ? { ...values, avatarFile: values.avatarCasHash } : values}
         submitting={submitting}
         uploadingAvatar={uploadingAvatar}
         avatarError={getFieldError('avatar')}

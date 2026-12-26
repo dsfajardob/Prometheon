@@ -283,3 +283,6 @@ export { useInvocationRecord } from './useInvocationRecord';
 
 export { PluginSettingsForm } from './PluginSettingsForm';
 export type { PluginSettingsFormProps } from './PluginSettingsForm';
+
+export { AttachmentHostContext, AttachmentPasteZone, PICTURE_TYPES, useAttachmentHost, withAttachmentLinks } from './AttachmentPasteZone';
+export type { AttachmentHost, AttachmentPasteZoneProps, AttachmentUpload, PastedAttachment } from './AttachmentPasteZone';
