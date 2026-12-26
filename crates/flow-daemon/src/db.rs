@@ -400,6 +400,7 @@ impl DaemonDb {
             session_count: None,
             last_run_at_utc_ms: None,
             archived_at_utc_ms: graph.ui_meta.as_ref().and_then(|m| m.archived_at_utc_ms),
+            deleted_at_utc_ms: None,
         })
     }
 
@@ -1678,6 +1679,7 @@ fn row_to_flow_summary(row: &SqliteRow) -> Result<FlowSummary, DaemonError> {
         session_count: None,
         last_run_at_utc_ms: None,
         archived_at_utc_ms,
+        deleted_at_utc_ms: None,
     })
 }
 

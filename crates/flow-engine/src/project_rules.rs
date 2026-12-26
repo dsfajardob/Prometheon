@@ -1724,6 +1724,8 @@ mod tests {
             updated_at_utc_ms: 1_700_000_000_000,
             available: None,
             settings: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         }
     }
 
@@ -1882,6 +1884,8 @@ mod tests {
             created_at_utc_ms: 1_700_000_000_000,
             updated_at_utc_ms: 1_700_000_000_000,
             loop_guard: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         }
     }
 
