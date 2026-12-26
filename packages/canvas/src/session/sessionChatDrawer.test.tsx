@@ -303,6 +303,10 @@ describe('Session chat drawer (1440x900)', () => {
     stream.emit(message('cmg_2', { role: 'agent', agent_node_id: 'agent-dev', content: 'On it.', in_reply_to: 'cmg_1' }));
     stream.emit(message('cmg_3', { role: 'orchestrator', content: 'Noted.' }));
     stream.emit(message('cmg_4', { role: 'system', content: 'Paused session' }));
+    stream.emit(message('cmg_5', { role: 'orchestrator', content: 'Done.' }));
+    // Only the first orchestrator message explains the word; its repeat stays plain.
+    expect(within(screen.getByTestId('chat-message-cmg_3')).getByTestId('term-hint-orchestrator').textContent).toBe('Orchestrator');
+    expect(screen.getAllByTestId('term-hint-orchestrator')).toHaveLength(1);
     const items = ['cmg_1', 'cmg_cmd', 'cmg_2', 'cmg_3', 'cmg_4'].map((id) => screen.getByTestId(`chat-message-${id}`));
     expect(items.map((el) => el.getAttribute('data-role'))).toEqual(['user', 'system', 'agent', 'orchestrator', 'system']);
     expect(items.map((el) => el.textContent?.split(/\d/)[0])).toEqual(['You', 'Note Added card C-', 'Developer', 'Orchestrator', 'Note Paused session']);

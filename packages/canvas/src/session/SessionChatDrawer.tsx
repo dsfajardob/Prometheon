@@ -6,7 +6,7 @@ import {
   useAgentRosterStore, useChatStore, useConnectionStore, useNavigationStore, useSessionStore,
 } from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, EventStreamClient } from '@prometheon/domain';
-import { AttachmentPasteZone, Button, DrawerShell, FIELD_CLASS, PICTURE_TYPES, Select, SelectItem, cn, isEditableElementFocused, useAttachmentHost } from '@prometheon/ui';
+import { AttachmentPasteZone, Button, DrawerShell, FIELD_CLASS, PICTURE_TYPES, Select, SelectItem, TermHint, cn, isEditableElementFocused, useAttachmentHost } from '@prometheon/ui';
 import type { AttachmentUpload, PastedAttachment } from '@prometheon/ui';
 import { MessageSquare, Paperclip, Plus, X } from 'lucide-react';
 import { readAttachment } from './NewSessionModal';
@@ -154,11 +154,13 @@ interface MessageItemProps {
   /** The names of the thread's files known so far, by artifact id. */
   readonly fileNames: Readonly<Record<string, string>>;
   readonly artifacts: ArtifactsApiClient | null;
+  /** The first orchestrator message of the feed explains the word; its repeats stay plain. */
+  readonly explainsRole?: boolean | undefined;
 }
 
 /** One message; drawn again only when one of its props changes, not on each keystroke. */
 const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactElement {
-  const { message, label, attribution, fileNames, artifacts } = props;
+  const { message, label, attribution, fileNames, artifacts, explainsRole = false } = props;
   const time = new Date(message.created_at_utc_ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const fileList = message.attachment_ids.length === 0 ? null : (
     <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]">
@@ -185,7 +187,11 @@ const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactEle
   return (
     <article data-testid={`chat-message-${message.id}`} data-role={message.role} className={cn('rounded-lg px-3 py-2', ROLE_SURFACE[message.role])}>
       <header className="mb-0.5 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
-        <span className={cn('truncate font-medium', message.role === 'agent' ? 'text-status-accent' : 'text-foreground')}>{label}</span>
+        {explainsRole ? (
+          <span className="font-medium text-foreground"><TermHint term="orchestrator" /></span>
+        ) : (
+          <span className={cn('truncate font-medium', message.role === 'agent' ? 'text-status-accent' : 'text-foreground')}>{label}</span>
+        )}
         <time className="shrink-0 tabular-nums" dateTime={new Date(message.created_at_utc_ms).toISOString()}>{time}</time>
       </header>
       {message.content.length > 0 ? <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">{message.content}</p> : null}
@@ -266,6 +272,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const chatId = chosenId ?? listing?.chats.find((c) => c.is_default)?.id ?? listing?.chats[0]?.id ?? null;
   const thread = useChatStore(selectChatThread(chatId ?? ''));
   const messages = useChatStore(selectChatMessages(chatId ?? ''));
+  const firstOrchestratorId = messages.find((m) => m.role === 'orchestrator')?.id;
   const [opened] = useState(() => drafts?.get(sessionId));
   const [draft, setDraft] = useState(opened?.text ?? '');
   const [caret, setCaret] = useState(draft.length);
@@ -576,6 +583,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
               attribution={message.role === 'orchestrator' || message.role === 'agent' ? attributionText(message.attribution, harnesses) : null}
               fileNames={fileNames}
               artifacts={artifacts}
+              explainsRole={message.id === firstOrchestratorId}
             />
           ))}
           {/* A notice is laid over this line's place: the line steps aside for it, so the two never overlap. */}

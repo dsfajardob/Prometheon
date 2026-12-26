@@ -79,6 +79,12 @@ describe('TermHint', () => {
     expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
+  it('cancels its click, so a label around it never flips the switch', () => {
+    render(<label><input type="checkbox" /> Human <TermHint term="gate">gate</TermHint></label>);
+    // A browser runs a label's activation only for a click nobody cancelled.
+    expect(fireEvent.click(screen.getByTestId('term-hint-gate'))).toBe(false);
+  });
+
   it('shows no Learn more link where no Glossary is mounted', () => {
     render(<TermHint term="flow" />);
     fireEvent.focus(screen.getByTestId('term-hint-flow'));

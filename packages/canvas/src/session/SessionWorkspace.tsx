@@ -84,7 +84,7 @@ import type {
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { ActionMenu, AttachmentHostContext, Button, DropdownMenuItem, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, toast } from '@prometheon/ui';
+import { ActionMenu, AttachmentHostContext, Button, DropdownMenuItem, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, toast } from '@prometheon/ui';
 import { projectPictureHost } from '../pictureHost';
 import {
   AlertTriangle,
@@ -950,7 +950,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
                 <div className="flex flex-col gap-1">
                   <span id="session-delivery-timing-label" className="text-xs font-medium text-muted-foreground">
-                    When to deliver
+                    When to <TermHint term="delivery">deliver</TermHint>
                   </span>
                   <DeliveryTimingSelect
                     testId="session-delivery-timing"

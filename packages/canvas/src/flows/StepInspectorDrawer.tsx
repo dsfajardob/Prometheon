@@ -38,7 +38,7 @@ import {
   useFlowGraphStore,
 } from '@prometheon/domain';
 import type { FlowGraphStoreState, FlowStepPatch, OverridesApiClient } from '@prometheon/domain';
-import { Badge, Button, DrawerShell, FieldErrorText, Input, ToggleGroup, ToggleGroupItem, cn, toast } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, FieldErrorText, Input, TermHint, ToggleGroup, ToggleGroupItem, cn, toast } from '@prometheon/ui';
 import {
   ArrowDownRight,
   ArrowRight,
@@ -848,7 +848,7 @@ export function StepInspectorDrawer(
           <label className="flex cursor-pointer items-center justify-between gap-3">
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="text-xs font-medium text-foreground">Wait for me</span>
-              <span className="text-[11px] text-muted-foreground">The session stops before this step, every round, until you say Continue</span>
+              <span className="text-[11px] text-muted-foreground">The session stops before this step, every <TermHint term="round">round</TermHint>, until you say Continue</span>
             </span>
             <input
               type="checkbox"
