@@ -452,6 +452,52 @@ async function readPipedStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+// A 1x1 PNG. `write-png` appends its `mark`, so two marks make two different files.
+const SMALL_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+// FAKE_CLI_HELPER_CALLS_FILE names a JSON file of [command, arguments] pairs: each is called through
+// the `prometheon-tool` helper on PATH, as an agent would, and what it answered is appended to
+// `<file>.out` as one JSON line per run: [{ command, code, out }, ...]. The pair
+// ["write-png", { path, mark }] instead writes a small PNG at `path` in the working folder, as
+// an agent's own code would; ["write-file", { path, text | hex | size | link }] writes the text,
+// the bytes in hex, `size` zero bytes, or a link to `link`.
+function callToolsThroughHelper() {
+  const file = process.env.FAKE_CLI_HELPER_CALLS_FILE;
+  if (!file || !fs.existsSync(file)) {
+    return;
+  }
+  const calls = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const answers = calls.map(([command, args]) => {
+    if (command === 'write-png') {
+      fs.mkdirSync(path.dirname(args.path), { recursive: true });
+      fs.writeFileSync(args.path, Buffer.concat([SMALL_PNG, Buffer.from(String(args.mark ?? ''))]));
+      return { command, code: 0, out: 'written' };
+    }
+    if (command === 'write-file') {
+      fs.mkdirSync(path.dirname(args.path), { recursive: true });
+      fs.rmSync(args.path, { force: true });
+      if (args.link !== undefined) {
+        fs.symlinkSync(args.link, args.path);
+      } else if (args.hex !== undefined) {
+        fs.writeFileSync(args.path, Buffer.from(args.hex, 'hex'));
+      } else {
+        fs.writeFileSync(args.path, args.size !== undefined ? Buffer.alloc(args.size) : String(args.text ?? ''));
+      }
+      return { command, code: 0, out: 'written' };
+    }
+    const run = spawnSync('prometheon-tool', [command, JSON.stringify(args ?? {})], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 20_000,
+    });
+    return { command, code: run.status, out: `${run.stdout ?? ''}${run.stderr ?? ''}`.trim() };
+  });
+  fs.appendFileSync(`${file}.out`, `${JSON.stringify(answers)}\n`);
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
 
@@ -683,6 +729,8 @@ async function main() {
     fs.writeFileSync(targetPath, body, 'utf8');
     writtenDeliverable = opts.deliverable;
   }
+
+  callToolsThroughHelper();
 
   for (const kind of opts.unknownEvents) {
     process.stdout.write(`${JSON.stringify({ type: kind, provider: opts.provider })}\n`);

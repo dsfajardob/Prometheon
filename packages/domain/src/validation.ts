@@ -1,17 +1,54 @@
 import {
-  breakRuleProblems, CONTEXT_ROOTS, FLOW_INPUT_SOURCE, flowHasCardSteps, getNodeKindTag, isPortCompatible, mixedStepProblems, nodeContracts, nodeInStep, quotedName,
-  repeatProblems, repeatProblemText, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, subflowNodeProblems, TALK_LINE_INTO_SUBFLOW,
-  trimStepText, validateDataFields,
+  ASSET_CANDIDATES_DEFAULT, ASSET_TRIES_DEFAULT, breakRuleProblems, CANONICAL_PORTS, CONTEXT_ROOTS, FLOW_INPUT_SOURCE,
+  flowHasCardSteps, getNodeKindTag, isPortCompatible, mixedStepProblems, nodeContracts, nodeInStep, quotedName,
+  repeatProblems, repeatProblemText, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, subflowNodeProblems,
+  TALK_LINE_INTO_SUBFLOW, trimStepText, validateDataFields,
 } from '@prometheon/contracts';
 import type {
-  AgentId, AgentProfile, FlowEdge, FlowGraph, FlowNode, FlowTurnDef, HarnessId, NodeId,
-  OutputContract, OutputKind, StepId, ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
+  AgentId, AgentProfile, CatalogModelEntry, FlowEdge, FlowGraph, FlowNode, FlowTurnDef,
+  HarnessDescriptor, HarnessId, HarnessModelDef, NodeId, OutputContract, OutputKind, StepId,
+  ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
 } from '@prometheon/contracts';
+import { mayCarryStopsYolo } from './reviewAdvisers';
+
+export const REVIEWER_MODEL_LACKS_VISION_CODE: string = 'reviewer_model_lacks_vision';
+
+type CatalogEntriesLookup =
+  | ReadonlyMap<HarnessId, readonly CatalogModelEntry[]>
+  | Readonly<Partial<Record<HarnessId, readonly CatalogModelEntry[]>>>;
+
+function isCatalogMap(value: CatalogEntriesLookup): value is ReadonlyMap<HarnessId, readonly CatalogModelEntry[]> {
+  return value instanceof Map;
+}
 
 export interface SemanticValidationContext {
   readonly agents?: readonly AgentProfile[] | ReadonlyMap<AgentId, AgentProfile> | undefined;
+  readonly harnesses?: readonly HarnessDescriptor[] | ReadonlyMap<HarnessId, HarnessDescriptor> | undefined;
+  readonly catalogEntries?: CatalogEntriesLookup | undefined;
   readonly installedHarnesses?: ReadonlySet<HarnessId> | undefined;
   readonly disabledNodes?: ReadonlySet<NodeId> | undefined;
+}
+
+/**
+ * Resolves whether `modelId` supports vision from merged catalog entries (active entries checked
+ * first) or `HarnessDescriptor.models` (`descriptorModels`). Returns `null` when unknown or unset.
+ * Zero hardcoded model IDs; twin of `flow_engine::catalog_rules::model_supports_vision`.
+ */
+export function modelSupportsVision(
+  modelId: string,
+  catalogEntries?: readonly CatalogModelEntry[] | null,
+  descriptorModels?: readonly HarnessModelDef[] | null,
+): boolean | null {
+  const trimmed = modelId.trim();
+  if (trimmed.length === 0) return null;
+  const fromCatalog = catalogEntries?.find(
+    (entry) => entry.removed !== true && entry.model.id === trimmed,
+  )?.model.supports_vision;
+  if (typeof fromCatalog === 'boolean') return fromCatalog;
+  const fromDescriptor = descriptorModels?.find(
+    (model) => model.id === trimmed,
+  )?.supports_vision;
+  return typeof fromDescriptor === 'boolean' ? fromDescriptor : null;
 }
 
 function findForwardCycles(
@@ -594,6 +631,7 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
   const nodeKindForTurn = (n: FlowNode, tid: StepId): OutputKind => {
     const tk = n.ui_meta?.turn_tasks?.find((t) => t.turn_id === tid)?.output_kind;
     if (tk != null) return tk;
+    if ('SubFlow' in n.kind) return n.kind.SubFlow.output_kind;
     if (!('Agent' in n.kind)) return 'Any';
     const ro = n.kind.Agent.required_output;
     if (ro != null && ro !== 'Any') return ro;
@@ -614,7 +652,7 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
   for (const turn of turns) {
     // A step with no enabled agent is one of the step problems above, declared output or not.
     if (turn.output_kind == null || turn.output_kind === 'Any') continue;
-    const active = graph.nodes.filter((n) => ('Agent' in n.kind || 'Harness' in n.kind) && !isDisabled(n, context.disabledNodes) && nodeInStep(n, turn.id));
+    const active = graph.nodes.filter((n) => ('Agent' in n.kind || 'Harness' in n.kind || 'SubFlow' in n.kind) && !isDisabled(n, context.disabledNodes) && nodeInStep(n, turn.id));
     if (active.length > 0 && !active.some((n) => { const k = nodeKindForTurn(n, turn.id); return k === 'Any' || k === turn.output_kind; })) push('error', 'turn_incompatible_output', `Step "${turn.title}" expects ${turn.output_kind} output.`, { turn_id: turn.id });
   }
 
@@ -634,6 +672,7 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     if ('LoopController' in n.kind) return tk === target || loopMembers(n).some((id) => ((m) => m !== undefined && produces(m, target, seen))(nodeMap.get(id)));
     if ('Router' in n.kind) return tk === target || graph.edges.some((e) => e.target_node === n.id && e.kind === 'Forward' && e.interaction !== 'Conversation' && ((s) => s !== undefined && produces(s, target, seen))(nodeMap.get(e.source_node)));
     if ('SubFlow' in n.kind) return n.kind.SubFlow.output_kind === target || (n.kind.SubFlow.output_kind === 'Any' && tk === target);
+    if ('Code' in n.kind) return n.kind.Code.output_kind === target || (n.ui_meta?.turn_tasks?.some((t) => t.output_kind === target) ?? false) || (n.kind.Code.output_kind === 'Any' && tk === target);
     return 'Harness' in n.kind && tk === target;
   };
   for (const e of graph.edges) {
@@ -643,11 +682,14 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     if (e.fan_out === true && !((dt === undefined || dt === 'Json' || dt === 'Any') && src !== undefined && produces(src, 'Cards'))) push('error', 'invalid_fan_out_source', `Fan-out edge "${e.id}" requires a Cards source.`, { edge_id: e.id, node_id: e.source_node, turn_id: t });
     if (e.when != null && hasVerdict(e.when) && !((dt === undefined || dt === 'Json' || dt === 'Text' || dt === 'Any') && src !== undefined && produces(src, 'Verdict'))) push('error', 'invalid_verdict_source', `Verdict condition on edge "${e.id}" requires a Verdict source.`, { edge_id: e.id, node_id: e.source_node, turn_id: t });
   }
+  // A condition inside a loop needs no default: what it holds back ends the round.
+  const loops = graph.nodes.filter((n) => 'LoopController' in n.kind).map((n) => new Set(loopMembers(n)));
+  const inLoop = (e: FlowEdge): boolean => loops.some((m) => m.has(e.source_node) && m.has(e.target_node));
   for (const n of graph.nodes) {
     const t = n.ui_meta?.turn_id ?? null;
     const fwd = graph.edges.filter((e) => e.source_node === n.id && e.kind === 'Forward' && e.interaction !== 'Conversation');
     const conds = fwd.map((e) => e.when?.trim() ?? '').filter(Boolean);
-    if (conds.length > 0 && !fwd.some((e) => e.is_default === true) && !isExhaustiveVerdict(conds)) push('error', 'non_exhaustive_conditional_branches', `Conditional branches from "${n.label || n.id}" need a default or approved/rejected verdict paths.`, { node_id: n.id, turn_id: t });
+    if (fwd.some((e) => (e.when?.trim() ?? '') !== '' && !inLoop(e)) && !fwd.some((e) => e.is_default === true) && !isExhaustiveVerdict(conds)) push('error', 'non_exhaustive_conditional_branches', `Conditional branches from "${n.label || n.id}" need a default or approved/rejected verdict paths.`, { node_id: n.id, turn_id: t });
     if ('Router' in n.kind) {
       const routes = n.kind.Router.routes ?? [];
       const whens = routes.map((r) => r.when?.trim() ?? '').filter(Boolean);
@@ -669,6 +711,78 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     if (t === null && mTurns.size > 1) push('error', 'loop_crosses_turns', `Loop "${n.label || n.id}" spans multiple steps.`, { loop_id: n.id, node_id: n.id });
   }
 
+  const harnessMap = new Map<HarnessId, HarnessDescriptor>();
+  if (context.harnesses instanceof Map) { for (const [id, d] of context.harnesses) harnessMap.set(id, d); }
+  else if (Array.isArray(context.harnesses)) { for (const d of context.harnesses) harnessMap.set(d.harness_id, d); }
+  const catalogEntriesFor = (id: HarnessId): readonly CatalogModelEntry[] | undefined => {
+    const src = context.catalogEntries;
+    if (src === undefined) return undefined;
+    if (isCatalogMap(src)) return src.get(id);
+    return src[id];
+  };
+  const edgeDeliversAsset = (e: FlowEdge, seen = new Set<NodeId>()): boolean => {
+    if (e.kind !== 'Forward' || e.interaction === 'Conversation') return false;
+    const src = nodeMap.get(e.source_node);
+    if (src === undefined || off(src)) return false;
+    const dst = nodeMap.get(e.target_node);
+    if (
+      src.outputs.some((p) => p.id === e.source_port && p.data_type === 'Asset') ||
+      (dst?.inputs.some((p) => p.id === e.target_port && p.data_type === 'Asset') ?? false)
+    ) return true;
+    if (seen.has(src.id)) return false;
+    seen.add(src.id);
+    if ('Input' in src.kind) return typeof src.kind.Input.value === 'object' && 'Asset' in src.kind.Input.value;
+    if ('LoopController' in src.kind) {
+      if (e.source_port === CANONICAL_PORTS.LOOP_CONTINUE) {
+        return graph.edges.some((inc) => inc.target_node === src.id && edgeDeliversAsset(inc, seen));
+      }
+      return produces(src, 'Asset');
+    }
+    if ('Router' in src.kind) {
+      return produces(src, 'Asset') || graph.edges.some((inc) => inc.target_node === src.id && edgeDeliversAsset(inc, seen));
+    }
+    return produces(src, 'Asset');
+  };
+  const inTurnActive = (m: FlowNode, sid: StepId): boolean =>
+    ('Agent' in m.kind || 'Code' in m.kind || 'Harness' in m.kind) && !off(m) && nodeInStep(m, sid);
+  const stepProducesAsset = (sid: StepId): boolean => {
+    const step = turnMap.get(sid)?.turn;
+    if (step === undefined) return false;
+    if (step.output_kind === 'Asset') return true;
+    if (step.output_kind != null && step.output_kind !== 'Any') return false;
+    return graph.nodes.some((m) => inTurnActive(m, sid) && produces(m, 'Asset'));
+  };
+  const stepReceivesAssetOutput = (sid: StepId): boolean => {
+    const step = turnMap.get(sid)?.turn;
+    if (step === undefined) return false;
+    if (step.requires?.some(stepProducesAsset) === true) return true;
+    return step.prerequisite_outputs?.some((name) =>
+      turns.some((u) => u.order_index < step.order_index && u.output_name === name && stepProducesAsset(u.id)),
+    ) === true;
+  };
+  const nodeReceivesAsset = (n: FlowNode): boolean => {
+    if (graph.edges.some((e) => e.target_node === n.id && e.source_node !== n.id && edgeDeliversAsset(e))) return true;
+    const refs = [...(n.ui_meta?.turn_id != null ? [n.ui_meta.turn_id] : []), ...(n.ui_meta?.turn_tasks?.map((x) => x.turn_id) ?? [])];
+    return refs.some(stepReceivesAssetOutput);
+  };
+  const stepIsAssetFed = (sid: StepId): boolean => {
+    if (stepReceivesAssetOutput(sid) || turnMap.get(sid)?.turn.output_kind === 'Asset') return true;
+    if (graph.nodes.some((m) => inTurnActive(m, sid) && produces(m, 'Asset'))) return true;
+    return graph.edges.some((e) => {
+      const dst = nodeMap.get(e.target_node);
+      return dst !== undefined && !off(dst) && nodeInStep(dst, sid) && edgeDeliversAsset(e);
+    });
+  };
+  const isSelfReviewingAssetWorker = (profile: AgentProfile): boolean => {
+    if (profile.runtime.runtime_kind !== 'cli_harness' || profile.runtime.asset_worker == null) return false;
+    const aw = profile.runtime.asset_worker;
+    return (aw.max_tries ?? ASSET_TRIES_DEFAULT) > 1 || (aw.candidate_count ?? ASSET_CANDIDATES_DEFAULT) > 1;
+  };
+  const nodeNeedsVision = (n: FlowNode, profile: AgentProfile): boolean =>
+    isSelfReviewingAssetWorker(profile) ||
+    nodeReceivesAsset(n) ||
+    (mayCarryStopsYolo(graph, n) && n.ui_meta?.turn_id != null && stepIsAssetFed(n.ui_meta.turn_id));
+
   const enabledAgents: FlowNode[] = [];
   const byName = new Map<string, Array<{ readonly node: FlowNode; readonly agentId: AgentId | null }>>();
   for (const n of graph.nodes) {
@@ -685,6 +799,22 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
       if (p.runtime.runtime_kind === 'cli_harness') {
         const eff = n.ui_meta?.override_patch?.provider ?? n.kind.Agent.overrides?.provider ?? p.runtime.provider;
         if (context.installedHarnesses !== undefined && !context.installedHarnesses.has(eff)) push('error', 'harness_not_installed', `${p.name} requires uninstalled CLI harness "${eff}".`, { node_id: n.id, turn_id: t });
+        const rawModel = n.ui_meta?.override_patch?.model ?? n.kind.Agent.overrides?.model ?? p.runtime.model;
+        const effModel = rawModel.trim().length > 0 ? rawModel : null;
+        if (
+          effModel !== null &&
+          modelSupportsVision(effModel, catalogEntriesFor(eff), harnessMap.get(eff)?.models) === false &&
+          nodeNeedsVision(n, p)
+        ) {
+          const nodeName = n.label.trim() || n.id;
+          const agentName = p.name.trim() || p.id;
+          push(
+            'warning',
+            REVIEWER_MODEL_LACKS_VISION_CODE,
+            `${nodeName} (agent '${agentName}') uses model '${effModel}', which lacks vision to review visual assets.`,
+            { node_id: n.id, turn_id: t },
+          );
+        }
       } else if (!p.runtime.enabled || (p.runtime.approved_hash?.trim().length ?? 0) === 0) push('error', 'custom_program_not_enabled', `Custom agent "${p.name}" is not enabled.`, { node_id: n.id, turn_id: t });
     }
   }

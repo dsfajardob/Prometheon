@@ -516,6 +516,7 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
                 web: false,
                 library_item_ids: vec![],
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Code {
             check_command: Some("cargo test".to_owned()),
@@ -575,6 +576,7 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
                 web: false,
                 library_item_ids: vec![],
             },
+            asset_worker: None,
         },
         output_contract: created.output_contract.clone(),
         budgets: created.budgets.clone(),
@@ -740,7 +742,7 @@ async fn flow_graph_templates_returns_4_templates_that_all_pass_put_flows_valida
     let (status, templates): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(templates.len(), 12);
+    assert_eq!(templates.len(), 18);
 
     for expected_id in [
         "tpl_software_factory",
@@ -755,6 +757,12 @@ async fn flow_graph_templates_returns_4_templates_that_all_pass_put_flows_valida
         "flw_single_agent",
         "tpl_parallel_fanout",
         "tpl_bounded_loop",
+        "tpl_image_assets",
+        "tpl_tool_assets",
+        "tpl_marketing",
+        "tpl_game_studio",
+        "tpl_game_studio_loop",
+        "tpl_game_dev",
     ] {
         assert!(
             templates.iter().any(|t| t.id.as_str() == expected_id),
@@ -961,6 +969,7 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
                     web: false,
                     library_item_ids: vec![],
                 },
+                asset_worker: None,
             },
             output_contract: OutputContract::Any,
             budgets: InvocationBudgets {

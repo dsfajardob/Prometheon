@@ -72,6 +72,7 @@ pub fn resolve_agent(
                 system_prompt,
                 main_prompt,
                 tools,
+                asset_worker: _,
             } => (
                 provider.clone(),
                 (!model.trim().is_empty()).then(|| model.clone()),
@@ -747,6 +748,7 @@ mod tests {
                     web: false,
                     library_item_ids: Vec::new(),
                 },
+                asset_worker: None,
             },
             output_contract: OutputContract::Code {
                 check_command: None,

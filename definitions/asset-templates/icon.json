@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "id": "icon",
+  "name": "Icon",
+  "description": "A square app icon: a rounded tile with one or two letters in the middle.",
+  "sort_index": 10,
+  "view_width": 64,
+  "view_height": 64,
+  "params": [
+    { "kind": "color", "name": "background", "default": "#2F6FEB" },
+    { "kind": "color", "name": "foreground", "default": "#FFFFFF" },
+    { "kind": "text", "name": "letters", "default": "A", "max_chars": 2 },
+    { "kind": "size", "name": "width", "default": 256, "min": 16, "max": 1024 }
+  ],
+  "shapes": [
+    { "shape": "rect", "x": 0, "y": 0, "width": 64, "height": 64, "radius": 14, "style": { "fill": { "param": "background" } } },
+    { "shape": "rect", "x": 2, "y": 2, "width": 60, "height": 60, "radius": 12, "style": { "fill": "none", "stroke": { "param": "foreground" }, "stroke_width": 1, "opacity": 0.25 } },
+    { "shape": "text", "x": 32, "y": 42, "size": 28, "text": { "param": "letters" }, "anchor": "middle", "weight": "bold", "style": { "fill": { "param": "foreground" } } }
+  ]
+}

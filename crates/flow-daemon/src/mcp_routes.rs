@@ -19,9 +19,9 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    AgentToolName, QUESTION_CHOICE_MAX_CHARS, QUESTION_CHOICES_MAX, QUESTION_TEXT_MAX_CHARS,
-    QUESTIONS_PER_ASKING_MAX, TASK_PROGRESS_TOOL_NAME, TASK_SUB_ENDED_TOOL_NAME,
-    TASK_SUB_STARTED_TOOL_NAME, ToolCallRecord,
+    ASSET_DESCRIPTION_MAX_CHARS, AgentToolName, QUESTION_CHOICE_MAX_CHARS, QUESTION_CHOICES_MAX,
+    QUESTION_TEXT_MAX_CHARS, QUESTIONS_PER_ASKING_MAX, TASK_PROGRESS_TOOL_NAME,
+    TASK_SUB_ENDED_TOOL_NAME, TASK_SUB_STARTED_TOOL_NAME, ToolCallRecord,
 };
 use flow_engine::NO_PROSE_QUESTIONS_RULE;
 use serde_json::{Value, json};
@@ -79,6 +79,15 @@ pub(crate) fn tool_result(reply: ToolReply) -> Value {
 /// The `tools/list` entry of a tool: its name, one sentence and the JSON schema of its arguments.
 fn tool_def(tool: AgentToolName) -> Value {
     let string = json!({ "type": "string" });
+    let side = json!({ "type": "integer", "minimum": 16, "maximum": 4096 });
+    let size = json!({
+        "type": "object",
+        "properties": { "width": side, "height": side },
+        "required": ["width", "height"]
+    });
+    let folder =
+        json!({ "type": "string", "description": "A folder below your output path, like icons." });
+    let line = json!({ "type": "string", "maxLength": ASSET_DESCRIPTION_MAX_CHARS, "description": "One line about the file." });
     let (description, properties, required): (String, Value, Value) = match tool {
         AgentToolName::SubmitOutput => (
             format!(
@@ -180,6 +189,57 @@ fn tool_def(tool: AgentToolName) -> Value {
                 "unit": string
             }),
             json!(["name", "value"]),
+        ),
+        AgentToolName::ListTemplates => (
+            "List the templates you may fill: each one's id, what it draws and its values."
+                .to_owned(),
+            json!({}),
+            json!([]),
+        ),
+        AgentToolName::FillTemplate => (
+            "Make an SVG file from a template: it is written at <your output path>/<folder>/<name>.svg."
+                .to_owned(),
+            json!({
+                "template_id": string,
+                "name": { "type": "string", "description": "1 to 80 letters, digits, '-' or '_'." },
+                "values": { "type": "object", "additionalProperties": string },
+                "folder": folder, "description": line
+            }),
+            json!(["template_id", "name"]),
+        ),
+        AgentToolName::MakePicture => (
+            "Say which picture you make with your own CLI's picture maker; hand its files in with save_asset, with the same folder."
+                .to_owned(),
+            json!({
+                "name": string, "prompt": string, "seed": string,
+                "size": size,
+                "references": { "type": "array", "items": string },
+                "folder": folder
+            }),
+            json!(["name", "prompt"]),
+        ),
+        AgentToolName::AskForPicture => (
+            "Ask the person to make a picture, then stop: you are run again when it is there."
+                .to_owned(),
+            json!({
+                "name": string, "prompt": string,
+                "size": size,
+                "references": { "type": "array", "items": string },
+                "folder": folder
+            }),
+            json!(["name", "prompt"]),
+        ),
+        AgentToolName::SaveAsset => (
+            "Hand in the files you made for one asset; take says which one is kept (from 0)."
+                .to_owned(),
+            json!({
+                "name": string,
+                "files": { "type": "array", "items": string },
+                "take": { "type": "integer", "minimum": 0 },
+                "way": { "type": "string", "enum": ["code", "tool"] },
+                "folder": folder, "description": line
+            }),
+            json!(["name", "files"]),
         ),
         AgentToolName::OpenContext => (
             "Read the project's context: with no name, the list of its context files and specifications; with a name, that file's text or that specification."
@@ -391,4 +451,30 @@ async fn list_tool_calls(
         }
     }
     Ok(Json(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_asset_tool_schemas_show_their_optional_arguments() {
+        let both: &[&str] = &["folder", "description"];
+        for (tool, keys) in [
+            (AgentToolName::FillTemplate, both),
+            (AgentToolName::SaveAsset, both),
+            (AgentToolName::MakePicture, &["folder"]),
+            (AgentToolName::AskForPicture, &["folder"]),
+        ] {
+            let schema = &tool_def(tool)["inputSchema"];
+            for key in keys {
+                let required = schema["required"].as_array().cloned().unwrap_or_default();
+                assert!(
+                    schema["properties"][key]["type"] == "string",
+                    "{tool:?} {key}"
+                );
+                assert!(!required.contains(&json!(key)), "{tool:?} {key}");
+            }
+        }
+    }
 }

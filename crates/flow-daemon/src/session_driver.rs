@@ -22,15 +22,15 @@ use flow_contracts::{
     FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
     GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
     MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult,
-    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, PortId,
-    QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunEvent, RunId, RunKeyScope,
-    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
-    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
-    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepId, StoredEvent, StructuredCardDraft,
-    TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage,
-    ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig,
-    card_branch_name, documents_of_record_paths, generate_prefixed_ulid, now_utc_ms,
-    session_branch_name,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord,
+    PictureRequest, PictureRequestState, PortId, QuotaStatus, RoundTeamSummary, RunDetailsResponse,
+    RunEvent, RunId, RunKeyScope, RunResultBranch, RunStatus, Session, SessionAssetRecord,
+    SessionBranch, SessionCard, SessionCheckpoint, SessionCommand, SessionEvent, SessionId,
+    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepId,
+    StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest,
+    TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId, TurnOutputRecord,
+    TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name, documents_of_record_paths,
+    generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -40,6 +40,8 @@ use flow_contracts::{
 use flow_contracts::{ChangeSetId, ChangeSetRecord, ContextNodeValue, StepInputDef};
 use flow_engine::{
     CodeOutputCheck, PathChange, TurnRoundFlowEngine,
+    asset_collection::stray_asset_findings,
+    asset_paths::effective_asset_paths,
     break_rules::eval_break_rules,
     coordinator::continuations_restarting_with_loop,
     evaluate_added_paths,
@@ -97,6 +99,7 @@ use flow_git_cas::{
     delivery::{CardBranchDeletion, branch_changed_paths, read_branch_file, squashed_card_head},
     ensure_card_checkout, git_raw_below,
 };
+use futures_util::future::BoxFuture;
 use tokio::{
     sync::{broadcast, oneshot},
     task::JoinSet,
@@ -611,6 +614,7 @@ struct Driver {
     sid: SessionId,
     graph: FlowGraph,
     overrides: Vec<SessionNodeOverride>,
+    art_direction: Option<flow_contracts::ArtDirection>,
     state: SessionState,
     entry: EntryInputs,
     running: JoinSet<(UnitKey, RunResult)>,
@@ -737,6 +741,17 @@ struct UnitBranch {
     folder_id: String,
     /// Another folder than the workspace's own: the run's work there is its `folder_heads`.
     extra: bool,
+}
+
+/// A unit's branch with the branches of its other folders, or why they cannot be made.
+type UnitBranches = Result<(Option<UnitBranch>, Vec<UnitBranch>), String>;
+
+/// What a card's pending candidate swaps leave of the start of its run: nothing to start (the
+/// attempt has ended), or a run, with the unit's branches when a swap that put a file in the
+/// card's worktree for its CLI made them.
+enum SwapsFirst {
+    Ended,
+    Run(Option<UnitBranches>),
 }
 
 /// What [`move_unit_branch`] did: its note for the turn, and the commit it put on the branch with
@@ -1963,6 +1978,7 @@ impl Driver {
         // have been handed. Card planning builds the same graph ([`session_run_graph`]).
         let graph = session_run_graph(&snap)?;
         let overrides = snap.node_overrides.unwrap_or_default();
+        let art_direction = snap.art_direction.filter(|a| !a.is_empty());
         // Each turn runs the step it was launched for ([`turn_steps`]), as the run graph holds
         // it: an entry for a node that is off narrows what stands in for it, its checker's too.
         let steps = graph
@@ -2345,6 +2361,7 @@ impl Driver {
             sid: sid.clone(),
             graph,
             overrides,
+            art_direction,
             state,
             entry,
             running: JoinSet::new(),
@@ -2913,7 +2930,7 @@ impl Driver {
                     Some(repair) => Some(repair),
                     None => self.revision(&key).await?,
                 };
-                Box::pin(self.start_run(key, repair)).await?;
+                self.start_run_boxed(key, repair).await?;
             }
             // The driver checks an output as soon as its run ends (`finish_run`).
             EngineCommand::CheckOutput { .. } => return Ok(false),
@@ -2929,7 +2946,7 @@ impl Driver {
                     t.activity.push(make_turn_activity_item(text.clone(), now))
                 })
                 .await?;
-                Box::pin(self.start_run(key, Some(message))).await?;
+                self.start_run_boxed(key, Some(message)).await?;
             }
             // A checked step completes only once its check passed or a person let it through.
             EngineCommand::CompleteTurn { turn_id } => {
@@ -3503,6 +3520,12 @@ impl Driver {
             .iter()
             .any(|q| q.turn_id == turn_id && q.card_id == card_id)
         {
+            return Ok(());
+        }
+        // A picture still wanted keeps it waiting too, YOLO and answers by the agent or not.
+        let db = self.store.db();
+        let pictures = db.list_pending_picture_requests(Some(&self.sid)).await?;
+        if (pictures.iter()).any(|p| p.turn_id == turn_id && p.card_id == card_id) {
             return Ok(());
         }
         self.apply(EngineEvent::QuestionsAnswered {
@@ -4868,22 +4891,189 @@ impl Driver {
         Ok(())
     }
 
+    /// [`Self::start_run`], built and boxed in its own frame: the start of a run is on the
+    /// driver's deepest call chain (a route's take back, requeue, reopen, `exec`, start of a run)
+    /// and its caller keeps only a pointer (a debug build keeps every future it builds in its
+    /// frame).
+    fn start_run_boxed(
+        &mut self,
+        key: UnitKey,
+        repair: Option<String>,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(self.start_run(key, repair))
+    }
+
+    /// [`Self::swaps_first`], built and boxed in its own frame, as [`Self::start_run_boxed`].
+    fn swaps_first_boxed<'a>(
+        &'a mut self,
+        key: &'a UnitKey,
+        step: &'a FlowTurnDef,
+        repair: Option<&'a str>,
+        session: &'a mut Option<Session>,
+        card: &'a mut Option<SessionCard>,
+    ) -> BoxFuture<'a, Result<SwapsFirst, DaemonError>> {
+        Box::pin(self.swaps_first(key, step, repair, session, card))
+    }
+
+    /// The card's pending candidate swaps, taken before its run starts: `Ended` when they end
+    /// the attempt (refused, or the picked file is the card's whole work), else `Run`, with the
+    /// unit's branches when a swap put a file in the card's worktree for its CLI; the session
+    /// and the card are then read again as the swaps left them.
+    async fn swaps_first(
+        &mut self,
+        key: &UnitKey,
+        step: &FlowTurnDef,
+        repair: Option<&str>,
+        session: &mut Option<Session>,
+        card: &mut Option<SessionCard>,
+    ) -> Result<SwapsFirst, DaemonError> {
+        use crate::candidate_swaps_db::{CandidateSwapOutcome, run_pending_candidate_swaps};
+        let (Some(sess), Some(card_ref)) = (session.as_ref(), card.as_ref()) else {
+            return Ok(SwapsFirst::Run(None));
+        };
+        let unit_card_id = self.unit_card_id(key);
+        let db = self.store.db();
+        // A swap is taken by the card's unit of the step that made the file only (the one a
+        // pick runs again); the card's other steps leave it waiting.
+        let mut swaps = Vec::new();
+        for swap in db
+            .list_pending_candidate_swaps(&self.sid, &card_ref.id)
+            .await?
+        {
+            let made_in = db.get_catalog_asset(&swap.asset_id).await?;
+            if made_in.is_none_or(|(a, _)| a.turn_id.is_none_or(|t| t == key.turn_id)) {
+                swaps.push(swap);
+            }
+        }
+        if swaps.is_empty() {
+            return Ok(SwapsFirst::Run(None));
+        }
+        let prose = self.feedback(key).is_some_and(|n| !n.trim().is_empty())
+            || repair.is_some_and(|r| !r.trim().is_empty());
+        let mut ensured = Box::pin(self.branch_base(&key.turn_id, sess, Some(card_ref))).await;
+        let applied = match &mut ensured {
+            Ok((ub, others)) => {
+                let res = Box::pin(run_pending_candidate_swaps(
+                    (&self.store, &self.runs),
+                    (sess, &key.turn_id, card_ref),
+                    &swaps,
+                    prose,
+                ))
+                .await
+                .map_err(|e| e.to_string());
+                // A swap commits on the card's branch of the picked file's folder, which may be
+                // any writable Git folder: every folder's base moves to its head.
+                if res.is_ok() {
+                    let heads: Vec<(PathBuf, String)> = (ub.iter().chain(others.iter()))
+                        .map(|b| (b.repo.clone(), format!("refs/heads/{}^{{commit}}", b.name)))
+                        .collect();
+                    let mut moved = Vec::with_capacity(heads.len());
+                    for (repo, head) in &heads {
+                        moved.push(git_text(repo, &["rev-parse", "--verify", head]).await.ok());
+                    }
+                    let branches = ub.iter_mut().chain(others.iter_mut());
+                    for (b, sha) in branches.zip(moved) {
+                        if let Some(sha) = sha {
+                            b.base = sha;
+                        }
+                    }
+                }
+                res
+            }
+            Err(reason) => Err(reason.clone()),
+        };
+        let last_file = match applied {
+            Err(reason) => {
+                let key = key.clone();
+                self.running.spawn(async move { (key, Err(reason)) });
+                return Ok(SwapsFirst::Ended);
+            }
+            Ok(CandidateSwapOutcome::None) => return Ok(SwapsFirst::Run(None)),
+            Ok(CandidateSwapOutcome::MaterializedForCli) => {
+                *session = self.store.db().get_session(&self.sid, None).await?;
+                *card = (session.as_ref()).and_then(|s| {
+                    (s.cards.iter())
+                        .find(|c| Some(&c.id) == unit_card_id.as_ref())
+                        .cloned()
+                });
+                return Ok(SwapsFirst::Run(Some(ensured)));
+            }
+            Ok(CandidateSwapOutcome::CompleteWithoutCli(last_file)) => last_file,
+        };
+        let kind = step.output_kind.unwrap_or(OutputKind::Any);
+        if let Some((ref prod, ref fh)) = last_file
+            && kind == OutputKind::Asset
+        {
+            let port = PortId::from(flow_contracts::ports::HARNESS_OUT_ASSET);
+            self.entry
+                .insert((prod.clone(), port), FlowValue::Asset(fh.clone()));
+        }
+        self.apply(EngineEvent::RunFinished { key: key.clone() })?;
+        let is_int = self.state.integration_turn.as_ref() == Some(&key.turn_id);
+        let mut rec = OutputValidationRecord {
+            expected_kind: kind,
+            delivered_kind: Some(kind),
+            passed: true,
+            errors: Vec::new(),
+            attempt: NonZeroU32::MIN,
+        };
+        if kind != OutputKind::Verdict && !is_int {
+            let ev = EngineEvent::OutputChecked {
+                key: key.clone(),
+                record: rec.clone(),
+            };
+            let checked = [ev];
+            let merged = Box::pin(self.merge_done_cards(&key.turn_id, &checked));
+            let refused = merged.await?;
+            if !refused.is_empty() {
+                (rec.passed, rec.errors) = (false, refused);
+            }
+        }
+        let (passed, errors) = (rec.passed, rec.errors.clone());
+        self.apply(EngineEvent::OutputChecked {
+            key: key.clone(),
+            record: rec.clone(),
+        })?;
+        self.records.entry(key.clone()).or_default().push(rec);
+        let cp = if passed { Cp::Succeeded } else { Cp::Failed };
+        Box::pin(self.checkpoint(key, cp, None)).await?;
+        if passed {
+            Box::pin(self.end_card_loop(key, None)).await?;
+        } else {
+            Box::pin(self.card_failed(key, None, true)).await?;
+        }
+        let node_id = last_file.map_or_else(|| NodeId::from(step.id.as_str()), |(n, _)| n);
+        let ev = SessionEvent::OutputChecked {
+            turn_id: key.turn_id.clone(),
+            node_id,
+            result: OutputCheckResult { findings: errors },
+        };
+        let scope = (None, None, unit_card_id.as_ref());
+        Box::pin(self.scoped(scope, ev)).await?;
+        Ok(SwapsFirst::Ended)
+    }
+
     /// Compiles the unit's step slice and starts it as a run with the session's brief, the
     /// unit's card and any repair asked for; a slice that does not compile or start ends the
     /// attempt at once with the reason.
     async fn start_run(&mut self, key: UnitKey, repair: Option<String>) -> Result<(), DaemonError> {
         let step = self.step(&key.turn_id)?;
         self.documents_in(&key.turn_id).await;
-        let session = self.store.db().get_session(&self.sid, None).await?;
+        let mut session = self.store.db().get_session(&self.sid, None).await?;
         let (asked, cards) = (session.as_ref())
             .map(|s| (s.brief.clone(), s.cards.clone()))
             .unwrap_or_default();
         // The step takes of what the session was asked only what it asks for.
         let (brief, asked_missing) = (step_brief(&step, &asked), asked_missing(&step, asked));
         let unit_card_id = self.unit_card_id(&key);
-        let card = cards
+        let mut card = cards
             .into_iter()
             .find(|c| Some(&c.id) == unit_card_id.as_ref());
+        let first = self.swaps_first_boxed(&key, &step, repair.as_deref(), &mut session, &mut card);
+        let pre_branch = match first.await? {
+            SwapsFirst::Ended => return Ok(()),
+            SwapsFirst::Run(made) => made,
+        };
         let feedback = match (self.feedback(&key), session.as_ref(), card.as_ref()) {
             (Some(note), Some(_), Some(card)) => {
                 // As re-anchored when the card's diff was last made (CHANGES-06).
@@ -4976,20 +5166,27 @@ impl Driver {
             }),
             node_kinds: BTreeMap::new(),
             key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
+            handed_in: handed_in_pictures(self.store.db(), &self.sid, &key, unit_card_id.as_ref())
+                .await?,
             round_report,
             session_flow: None,
             folder_bases: BTreeMap::new(),
+            art_direction: self.art_direction.clone(),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
-        let (branch, others) = match session.as_ref() {
-            Some(s) => match self
-                .branch_base(&key.turn_id, s, context.card.as_ref())
-                .await
-            {
-                Ok((branch, others)) => (Ok(branch), others),
-                Err(reason) => (Err(reason), Vec::new()),
+        let ensured = match pre_branch {
+            Some(ensured) => ensured,
+            None => match session.as_ref() {
+                Some(s) => {
+                    self.branch_base(&key.turn_id, s, context.card.as_ref())
+                        .await
+                }
+                None => Ok((None, Vec::new())),
             },
-            None => (Ok(None), Vec::new()),
+        };
+        let (branch, others) = match ensured {
+            Ok((branch, others)) => (Ok(branch), others),
+            Err(reason) => (Err(reason), Vec::new()),
         };
         context.folder_bases = (others.iter())
             .map(|b| (b.folder_id.clone(), b.base.clone()))
@@ -5108,23 +5305,8 @@ impl Driver {
                     None if plain => (PickUp::AfterFailure, Vec::new()),
                     None => (PickUp::Start, Vec::new()),
                 };
-                if let (Some(b), PickUp::Cut(cp)) = (&branch, &mut pick_up) {
-                    let ws_port =
-                        flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
-                    for snap in cp.completed.values_mut() {
-                        if let Some(FlowValue::Workspace(ws)) = snap.outputs.get_mut(&ws_port)
-                            && !ws.commit_sha.is_empty()
-                            && ws.commit_sha != b.base
-                            && git_text(
-                                &b.repo,
-                                &["merge-base", "--is-ancestor", &ws.commit_sha, &b.base],
-                            )
-                            .await
-                            .is_ok()
-                        {
-                            ws.commit_sha.clone_from(&b.base);
-                        }
-                    }
+                if let PickUp::Cut(cp) = &mut pick_up {
+                    Box::pin(follow_branch_bases(cp, branch.as_ref(), &others)).await;
                 }
                 for node in fresh {
                     let text = format!(
@@ -5194,10 +5376,9 @@ impl Driver {
                     session: Some(context),
                 };
                 let base = branch.as_ref().map(|b| b.base.clone());
-                let start = self
-                    .runs
-                    .start_run_picking_up(launch, pick_up, base, external_talk);
-                let started = (Box::pin(start).await).map_err(|e| DaemonError::from(e).to_string());
+                let start =
+                    (self.runs).start_run_picking_up_boxed(launch, pick_up, base, external_talk);
+                let started = (start.await).map_err(|e| DaemonError::from(e).to_string());
                 if started.is_ok() {
                     self.branches.insert(key.clone(), branch);
                     self.folder_branches.insert(key.clone(), others);
@@ -5560,7 +5741,7 @@ impl Driver {
         turn_id: &TurnId,
         session: &Session,
         card: Option<&SessionCard>,
-    ) -> Result<(Option<UnitBranch>, Vec<UnitBranch>), String> {
+    ) -> UnitBranches {
         let store = self.store.as_ref();
         let folders = load_probed_project_folders(store, session.project_id.as_ref(), 0)
             .await
@@ -6012,7 +6193,8 @@ impl Driver {
                 let mut unread = None;
                 let moved = match moved.await {
                     Ok(moved) if kind == OutputKind::Code => {
-                        let mut ev = unit_git(&delivery, &branch, &details, in_step).await;
+                        let mut ev =
+                            unit_git(&delivery, &branch, &details, (&self.graph, in_step)).await;
                         if let Ok(g) = ev.as_mut()
                             && key.attempt > NonZeroU32::MIN
                             && unit_card_id.is_some()
@@ -6083,7 +6265,7 @@ impl Driver {
                 let moved = moved.await;
                 let ev = match &moved {
                     Ok(_) if kind == OutputKind::Code => {
-                        Some(unit_git(&delivery, unit, details, in_step).await)
+                        Some(unit_git(&delivery, unit, details, (&self.graph, in_step)).await)
                     }
                     Ok(_) | Err(_) => None,
                 };
@@ -6123,7 +6305,19 @@ impl Driver {
             .ok()
             .filter(|d| d.summary.status == RunStatus::Succeeded);
         let out = ok.and_then(|d| pick_step_output_snapshot(&self.graph, &step, &contracts, d));
-        let value = out.and_then(|n| step_value(kind, &n.outputs));
+        // An asset worker's files are the collector's to keep, not its node's `asset` port
+        // (that holds only what output globs captured): an Asset step counts both, each once.
+        let kept = match ok.filter(|_| kind == OutputKind::Asset) {
+            Some(d) => {
+                let first = out.map(|n| &n.node_id);
+                let run = &d.summary.run_id;
+                kept_step_files(self.store.db(), &self.graph, &step, run, first).await
+            }
+            None => Vec::new(),
+        };
+        let value = (out.and_then(|n| step_value(kind, &n.outputs)))
+            .or_else(|| kept.first().cloned().map(FlowValue::Asset));
+        let kept_assets = files_not_in(value.as_ref(), kept);
         let node_id = out.map_or_else(|| NodeId::from(step.id.as_str()), |n| n.node_id.clone());
         let contract = contract_for(kind);
         // A Cards step's cards are read from its output and checked as evidence.
@@ -6171,6 +6365,7 @@ impl Driver {
             owner_routes,
             git,
             check_command: (kind == OutputKind::Code).then_some(check_cmd).flatten(),
+            assets: kept_assets,
             ..OutputEvidence::default()
         };
         let context = OutputCheckContext {
@@ -6568,6 +6763,7 @@ impl Driver {
                 }
             }
         }
+        self.say_pictures_asked(&key, unit_run_id.as_ref()).await?;
         self.apply(EngineEvent::QuestionsAsked { key: key.clone() })?;
         self.save_attempt(&key, Cp::Failed, None, None).await?;
         let slot = (key.turn_id.clone(), key.card_id.clone());
@@ -6595,6 +6791,40 @@ impl Driver {
             self.picks_up.insert(slot, run_id);
         }
         Ok(())
+    }
+
+    /// Says on the turn which pictures the run asked the person for (so the session's time moves
+    /// and its waiting line shows at once); nothing for a run that asked only questions.
+    async fn say_pictures_asked(
+        &mut self,
+        key: &UnitKey,
+        run_id: Option<&RunId>,
+    ) -> Result<(), DaemonError> {
+        let Some(run_id) = run_id else {
+            return Ok(());
+        };
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM picture_requests WHERE run_id = ?1 AND state = 'pending'
+             ORDER BY asked_at_utc_ms ASC, rowid ASC",
+        )
+        .bind(run_id.as_str())
+        .fetch_all(self.store.db().pool())
+        .await?;
+        if names.is_empty() {
+            return Ok(());
+        }
+        let card = (key.card_id.as_ref())
+            .and_then(|id| self.state.cards.iter().find(|c| &c.id == id))
+            .map(|c| format!("{} asked", c.code));
+        let text = format!(
+            "{} for a picture: {}",
+            card.as_deref().unwrap_or("Asked"),
+            names.join(", ")
+        );
+        self.edit_turn(&key.turn_id, |t, now| {
+            t.activity.push(make_turn_activity_item(text.clone(), now));
+        })
+        .await
     }
 
     /// Records what a reviewing attempt that passed its check decided on the card (for a
@@ -7200,6 +7430,7 @@ impl Driver {
                     card_branch: card_branch.clone(),
                     worktree,
                     mode: session.commit_author_mode,
+                    asset_paths: effective_asset_paths(folder.asset_rules.as_ref()),
                 });
             }
         }
@@ -7561,7 +7792,9 @@ impl Driver {
         } else {
             TurnStatus::WaitingForYou
         };
-        let text = format!("On hold: {}", self.hold_note(&reason));
+        let pictures = matches!(reason, HoldReason::Answers(_))
+            && self.waits_for_pictures_only(turn_id).await?;
+        let text = format!("On hold: {}", self.hold_note(&reason, pictures));
         let session = self.store.db().get_session(&self.sid, None).await?;
         let turns = session.map(|s| s.turns).unwrap_or_default();
         if turns
@@ -7589,8 +7822,20 @@ impl Driver {
         self.event(event, None).await
     }
 
-    /// Why the turn waits, in plain words.
-    fn hold_note(&self, reason: &HoldReason) -> String {
+    /// Whether the units of `turn_id` that asked wait for pictures and for no answer.
+    async fn waits_for_pictures_only(&self, turn_id: &TurnId) -> Result<bool, DaemonError> {
+        let db = self.store.db();
+        let questions = db.list_pending_questions(Some(&self.sid)).await?;
+        if questions.iter().any(|q| &q.turn_id == turn_id) {
+            return Ok(false);
+        }
+        let pictures = db.list_pending_picture_requests(Some(&self.sid)).await?;
+        Ok(pictures.iter().any(|p| &p.turn_id == turn_id))
+    }
+
+    /// Why the turn waits, in plain words; `pictures`: what its units that asked wait for are
+    /// pictures.
+    fn hold_note(&self, reason: &HoldReason, pictures: bool) -> String {
         match reason {
             HoldReason::MissingOutputs(names) => format!("waiting for {}", names.join(", ")),
             HoldReason::Failed => "a step failed; retry it to go on".to_owned(),
@@ -7611,15 +7856,18 @@ impl Driver {
             HoldReason::NoCards => "waiting for cards to work on".to_owned(),
             HoldReason::WaitingDelivery => "waiting for the delivery to be decided".to_owned(),
             HoldReason::PlanLimit => "waiting for a plan limit to clear".to_owned(),
-            HoldReason::Answers(codes) if codes.is_empty() => "waiting for your answer".to_owned(),
             // Every card may wait at once (a card that asked holds no place): name the first five.
             HoldReason::Answers(codes) => {
                 const SHOWN: usize = 5;
+                let what = if pictures { "picture" } else { "answer" };
+                if codes.is_empty() {
+                    return format!("waiting for your {what}");
+                }
                 let more = codes.len().saturating_sub(SHOWN);
                 let more = (more > 0).then(|| format!(" and {more} more"));
                 let shown = codes.get(..SHOWN).unwrap_or(codes).join(", ");
                 format!(
-                    "waiting for your answer on {shown}{}",
+                    "waiting for your {what} on {shown}{}",
                     more.unwrap_or_default()
                 )
             }
@@ -8795,11 +9043,13 @@ impl Driver {
                 .collect(),
             // A check is no unit's work: it runs unkeyed.
             key_scope: None,
+            handed_in: BTreeMap::new(),
             round_report: None,
             session_flow: None,
             folder_bases: (others.into_iter())
                 .map(|b| (b.folder_id, b.base))
                 .collect(),
+            art_direction: None,
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,
@@ -10907,6 +11157,94 @@ fn pick_step_output_snapshot<'a>(
         })
 }
 
+/// The files the asset collector kept in `run` for the nodes of `step`, those of `first` before
+/// the others: read only, each once by its bytes, its name masked as the store masks a file's
+/// name (MASKING). A store that cannot be read gives none, and the check then says so.
+async fn kept_step_files(
+    db: &WorkspaceDb,
+    graph: &FlowGraph,
+    step: &FlowTurnDef,
+    run: &RunId,
+    first: Option<&NodeId>,
+) -> Vec<flow_contracts::AssetHandle> {
+    let in_step = (graph.nodes.iter())
+        .filter(|n| n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id))
+        .map(|n| &n.id)
+        .filter(|id| Some(*id) != first);
+    let mut files = Vec::new();
+    for node in first.into_iter().chain(in_step) {
+        match db.list_run_assets(run, node).await {
+            Ok(rows) => files.extend(rows.into_iter().map(|r| r.file)),
+            Err(err) => tracing::warn!(%run, %node, error = %err, "kept files not read"),
+        }
+    }
+    files_not_in(None, files)
+}
+
+/// `files` without the one `value` holds and without repeats (by bytes), in their order, each
+/// name masked (MASKING).
+fn files_not_in(
+    value: Option<&FlowValue>,
+    files: Vec<flow_contracts::AssetHandle>,
+) -> Vec<flow_contracts::AssetHandle> {
+    let mut seen: BTreeSet<Blake3Hash> = BTreeSet::new();
+    if let Some(FlowValue::Asset(held)) = value {
+        seen.insert(held.hash.clone());
+    }
+    (files.into_iter())
+        .filter(|f| seen.insert(f.hash.clone()))
+        .map(|mut f| {
+            f.filename = flow_engine::mask_secrets(&f.filename).into_owned();
+            f
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod kept_asset_tests {
+    use super::*;
+
+    fn file(bytes: &str, filename: &str) -> flow_contracts::AssetHandle {
+        flow_contracts::AssetHandle {
+            hash: Blake3Hash::new(blake3::hash(bytes.as_bytes()).to_hex().to_string()),
+            kind: AssetKind::Image,
+            mime: "image/png".to_owned(),
+            size_bytes: 1,
+            filename: filename.to_owned(),
+            producer_node: NodeId::from("agent-code"),
+        }
+    }
+
+    #[test]
+    fn the_files_a_collector_kept_pass_an_asset_steps_check_each_once_and_masked() {
+        let check = output_check_for(OutputKind::Asset);
+        let checked = |value: Option<FlowValue>, assets| {
+            let evidence = OutputEvidence {
+                assets,
+                ..OutputEvidence::default()
+            };
+            let contract = contract_for(OutputKind::Asset);
+            (check.check(&OutputCheckContext {
+                contract,
+                value,
+                evidence,
+            }))
+            .findings
+        };
+        assert!(!checked(None, Vec::new()).is_empty(), "no file, no pass");
+        let key = format!("{}{}", "sk-", "a1".repeat(12));
+        let hero = file("hero", "hero.png");
+        let kept = vec![hero.clone(), file("tiles", &key), hero.clone()];
+        // The step's own `asset` port holds the hero: the evidence adds only the other file.
+        let value = Some(FlowValue::Asset(hero));
+        let more = files_not_in(value.as_ref(), kept);
+        assert_eq!(more.len(), 1);
+        assert!(more.iter().all(|f| !f.filename.contains(&key)), "{more:?}");
+        assert!(checked(None, more.clone()).is_empty());
+        assert!(checked(value, more).is_empty());
+    }
+}
+
 fn keep_outputs(
     entry: &mut EntryInputs,
     graph: &FlowGraph,
@@ -11314,6 +11652,22 @@ async fn session_question_runs(
             None => {}
         }
     }
+    // A run that asked for a picture asked as one that asked a question does.
+    let pictures: Vec<(String, Option<String>, String, bool)> = sqlx::query_as(
+        "SELECT turn_id, card_id, run_id, state = 'pending' FROM picture_requests
+         WHERE session_id = ?1",
+    )
+    .bind(sid.as_str())
+    .fetch_all(db.pool())
+    .await?;
+    for (turn_raw, card_raw, run_raw, is_pending) in pictures {
+        let run_id = RunId::new(run_raw);
+        out.ever_asked_runs.insert(run_id.clone());
+        if is_pending {
+            let slot = (TurnId(turn_raw), card_raw.map(CardId));
+            out.pending_by_run.insert((slot.0, slot.1, run_id));
+        }
+    }
     if !out.pending_orphans.is_empty() {
         let starts: Vec<(String, i64)> = sqlx::query_as("SELECT id, started_at_ms FROM runs")
             .fetch_all(db.pool())
@@ -11353,7 +11707,41 @@ async fn run_pending_question_nodes(
     .bind(card_id.map(CardId::as_str))
     .fetch_all(db.pool())
     .await?;
-    Ok(nodes.into_iter().map(NodeId).collect())
+    // And the nodes of the run that wait for a picture they asked for.
+    let pictures: Vec<String> = sqlx::query_scalar(
+        "SELECT node_id FROM picture_requests
+         WHERE session_id = ?1 AND run_id = ?2 AND turn_id = ?3
+           AND ((?4 IS NULL AND card_id IS NULL) OR card_id = ?4) AND state = 'pending'
+         ORDER BY asked_at_utc_ms ASC, rowid ASC",
+    )
+    .bind(sid.as_str())
+    .bind(run_id.as_str())
+    .bind(turn_id.as_str())
+    .bind(card_id.map(CardId::as_str))
+    .fetch_all(db.pool())
+    .await?;
+    Ok(nodes.into_iter().chain(pictures).map(NodeId).collect())
+}
+
+/// The pictures the person handed in for the unit of `key` (its step, and the card it works
+/// on), by the node that asked for each.
+async fn handed_in_pictures(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    key: &UnitKey,
+    card_id: Option<&CardId>,
+) -> Result<BTreeMap<NodeId, Vec<PictureRequest>>, DaemonError> {
+    let mut by_node: BTreeMap<NodeId, Vec<PictureRequest>> = BTreeMap::new();
+    for request in db.list_session_picture_requests(sid).await? {
+        let fulfilled = matches!(request.state, PictureRequestState::Fulfilled { .. });
+        if fulfilled && request.turn_id == key.turn_id && request.card_id.as_ref() == card_id {
+            by_node
+                .entry(request.node_id.clone())
+                .or_default()
+                .push(request);
+        }
+    }
+    Ok(by_node)
 }
 
 /// Collects the latest hidden-ref commit (`refs/flows/<run_id>/<node_id>/{ask,iter,submit}_<n>`)
@@ -11609,13 +11997,18 @@ async fn move_unit_branch(
 /// The Git evidence of a code step's unit once its run's work is on the unit branch: its
 /// commits when the branch changed anything since the run started, and a clean tree when no
 /// node of the step left changes uncommitted (its checkpoint committed none for it). A code
-/// agent that cannot run a shell had its changes committed when it handed them in.
+/// agent that cannot run a shell had its changes committed when it handed them in. A flow
+/// step's `workspace` is no checkpoint but the head of its child's branch, the work the child
+/// delivered from its own base (and checked at its handover): it is never read as leftovers.
 async fn unit_git(
     delivery: &GitDeliveryDriver,
     unit: &UnitBranch,
     details: &RunDetailsResponse,
-    in_step: impl Fn(&NodeId) -> bool,
+    (graph, in_step): (&FlowGraph, impl Fn(&NodeId) -> bool),
 ) -> Result<flow_contracts::GitEvidence, String> {
+    let flow_step = |id: &NodeId| {
+        (graph.nodes.iter()).any(|n| &n.id == id && matches!(n.kind, NodeKind::SubFlow { .. }))
+    };
     let (repo, head) = (&unit.repo, format!("refs/heads/{}", unit.name));
     let changed = git_text(repo, &["diff", "--quiet", &unit.base, &head])
         .await
@@ -11624,7 +12017,11 @@ async fn unit_git(
     let count = git_text(repo, &["rev-list", "--count", &range]).await?;
     let mut tree_clean = true;
     let workspace = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
-    for node in details.nodes.iter().filter(|n| in_step(&n.node_id)) {
+    // A flow step's head in every folder (its `commit_sha` here, its `folder_heads` elsewhere)
+    // is its child's delivered work, never a checkpoint: only the other nodes are read.
+    let checkpoints =
+        (details.nodes.iter()).filter(|n| in_step(&n.node_id) && !flow_step(&n.node_id));
+    for node in checkpoints {
         let Some(FlowValue::Workspace(snap)) = node.outputs.get(&workspace) else {
             continue;
         };
@@ -11785,6 +12182,8 @@ struct CardMerge {
     /// Where `WorkspacePaths::card_worktree` puts the card's checkout in this repository.
     worktree: PathBuf,
     mode: CommitAuthorMode,
+    /// The folder's asset paths: a new binary file outside them is refused; empty checks none.
+    asset_paths: Vec<String>,
 }
 
 fn finding(message: String, path: Option<String>) -> OutputFinding {
@@ -12108,9 +12507,11 @@ async fn merge_all_or_none<'a>(
 /// Checks, under the repository's lock, that a card can be merged without merging it: the
 /// files its commits add against the clean-code patterns, a session branch that is not a
 /// symbolic ref nor open in any checkout (the user's included), the repository's identity
-/// (author and committer), and a dry merge onto the session head with the cards before it in
-/// `probed` (each repository's tree so far). `false` when the card's branch is not in this
-/// repository. Forbidden files and conflicts are the agent's to fix; the rest is the user's.
+/// (author and committer), the binary files the card adds against the folder's asset paths,
+/// and a dry merge onto the session head with the cards before it in `probed` (each
+/// repository's tree so far). `false` when the card's branch is not in this repository.
+/// Forbidden files, stray binary files and conflicts are the agent's to fix; the rest is the
+/// user's.
 async fn precheck_card(
     delivery: &GitDeliveryDriver,
     m: &CardMerge,
@@ -12174,6 +12575,31 @@ async fn precheck_card(
     let rejected = CodeOutputCheck.check_clean_code(&check).findings;
     if !rejected.is_empty() {
         return Err(Refusal::Agent(rejected));
+    }
+    // A new file Git marks binary (`-\t-\t<path>` in numstat) outside the folder's asset paths
+    // is its agent's to move. Git reads the trees: no file is opened here.
+    if !m.asset_paths.is_empty() {
+        let card_side = format!("{session_head}...{card_head}");
+        let numstat = [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--numstat",
+            "-z",
+            "--diff-filter=A",
+            &card_side,
+            "--",
+        ];
+        let listed = git_text(repo, &numstat).await.map_err(Refusal::User)?;
+        let binary: Vec<String> = (listed.split('\0'))
+            .filter_map(|record| record.trim_start().strip_prefix("-\t-\t"))
+            .map(str::to_owned)
+            .collect();
+        let stray = stray_asset_findings(&binary, &m.asset_paths);
+        if !stray.is_empty() {
+            return Err(Refusal::Agent(stray));
+        }
     }
     let is_ancestor = |a: String, b: String| async move {
         git_text(repo, &["merge-base", "--is-ancestor", &a, &b])
@@ -12390,6 +12816,41 @@ async fn git_out(
 }
 
 /// [`git_out`] with no ceiling: its output, or why it failed.
+/// A cut run picked up again goes on from its branches: a completed node's workspace whose
+/// commit the unit's branch base already holds starts at that base, and so does each other
+/// folder's head at its own folder's base, so the run never goes back behind what was handed on.
+async fn follow_branch_bases(
+    cp: &mut flow_engine::coordinator::RunCheckpoint,
+    main: Option<&UnitBranch>,
+    others: &[UnitBranch],
+) {
+    let ws_port = PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
+    for snap in cp.completed.values_mut() {
+        let Some(FlowValue::Workspace(ws)) = snap.outputs.get_mut(&ws_port) else {
+            continue;
+        };
+        if let Some(b) = main
+            && behind_base(&b.repo, &ws.commit_sha, &b.base).await
+        {
+            ws.commit_sha.clone_from(&b.base);
+        }
+        for (folder, head) in ws.folder_heads.iter_mut().flatten() {
+            let Some(b) = others.iter().find(|b| &b.folder_id == folder) else {
+                continue;
+            };
+            if behind_base(&b.repo, head, &b.base).await {
+                head.clone_from(&b.base);
+            }
+        }
+    }
+}
+
+/// Whether `head` is an earlier commit of `base` in `repo`.
+async fn behind_base(repo: &Path, head: &str, base: &str) -> bool {
+    let args = ["merge-base", "--is-ancestor", head, base];
+    !head.is_empty() && head != base && git_text(repo, &args).await.is_ok()
+}
+
 pub(crate) async fn git_text(dir: &Path, args: &[&str]) -> Result<String, String> {
     match git_out(dir, args, None).await? {
         (true, out, _) => Ok(out),
@@ -12880,7 +13341,10 @@ mod merge_tests {
     use flow_contracts::{CommitAuthorMode, FlowGraph, RunDetailsResponse};
     use flow_git_cas::{GitDeliveryDriver, SharedRepoLocks};
 
-    use super::{CardMerge, Refusal, UnitBranch, merge_all_or_none, move_unit_branch};
+    use super::{
+        CardMerge, Refusal, UnitBranch, follow_branch_bases, merge_all_or_none, move_unit_branch,
+        unit_git,
+    };
 
     type Res = Result<(), Box<dyn std::error::Error>>;
 
@@ -12937,6 +13401,109 @@ mod merge_tests {
         Ok(false)
     }
 
+    /// A cut run picked up again starts every folder at its branch's base when that base holds
+    /// the head the cut run left there, not only the workspace's own; a head the base does not
+    /// hold, or a folder with no branch, is left as it was.
+    #[tokio::test]
+    async fn a_cut_run_picks_every_folder_up_at_its_branch_base() -> Res {
+        use std::collections::BTreeMap;
+
+        use flow_contracts::{
+            FlowValue, GitSnapshot, NodeExecutionSnapshot, NodeId, NodeRunStatus, PortId, ports,
+        };
+
+        let tmp = tempfile::TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let mut commits = Vec::new();
+        for name in ["main", "site"] {
+            let repo = root.join(name);
+            std::fs::create_dir_all(&repo)?;
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["config", "user.name", "T"],
+                &["config", "user.email", "t@example.invalid"],
+                &["commit", "-q", "--allow-empty", "-m", "one"],
+            ] {
+                git(&repo, args)?;
+            }
+            let first = git(&repo, &["rev-parse", "HEAD"])?;
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"])?;
+            commits.push((repo.clone(), first, git(&repo, &["rev-parse", "HEAD"])?));
+        }
+        let [
+            (main_repo, main_first, main_base),
+            (site_repo, site_first, site_base),
+        ] = <[_; 2]>::try_from(commits).map_err(|_| "two repositories")?;
+        let branch = |repo: &Path, folder: &str, base: &str| UnitBranch {
+            repo: repo.to_path_buf(),
+            name: "prometheon/session-t".to_owned(),
+            base: base.to_owned(),
+            worktree: None,
+            folder_id: folder.to_owned(),
+            extra: folder != "f_main",
+        };
+        let main = branch(&main_repo, "f_main", &main_base);
+        let others = [branch(&site_repo, "f_site", &site_base)];
+        let heads = BTreeMap::from([
+            ("f_site".to_owned(), site_first.clone()),
+            ("f_gone".to_owned(), site_first.clone()),
+        ]);
+        let ws_port = PortId::from(ports::HARNESS_OUT_WORKSPACE);
+        let workspace = GitSnapshot {
+            repo_root: main_repo.clone(),
+            commit_sha: main_first,
+            hidden_ref: String::new(),
+            diff_asset: None,
+            folder_heads: Some(heads),
+        };
+        let done = NodeExecutionSnapshot {
+            node_id: NodeId::new("dev"),
+            status: NodeRunStatus::Succeeded,
+            iteration: 1,
+            token_usage: Default::default(),
+            quota_status: Default::default(),
+            break_reason: None,
+            outputs: BTreeMap::from([(ws_port.clone(), FlowValue::Workspace(workspace))]),
+            log_asset: None,
+            error: None,
+            composed_prompt: None,
+        };
+        let mut cp = flow_engine::coordinator::RunCheckpoint::default();
+        cp.completed.insert(NodeId::new("dev"), done);
+        follow_branch_bases(&mut cp, Some(&main), &others).await;
+        let workspace_of = |s: &NodeExecutionSnapshot| {
+            if let Some(FlowValue::Workspace(ws)) = s.outputs.get(&ws_port) {
+                Some(ws.clone())
+            } else {
+                None
+            }
+        };
+        let ws = cp.completed.values().find_map(workspace_of);
+        let ws = ws.ok_or("the workspace output")?;
+        let heads = ws.folder_heads.unwrap_or_default();
+        assert_eq!(
+            (
+                ws.commit_sha.as_str(),
+                heads.get("f_site"),
+                heads.get("f_gone")
+            ),
+            (main_base.as_str(), Some(&site_base), Some(&site_first))
+        );
+        // A base that does not hold the head (here: the head is newer) leaves it.
+        let older = [branch(&site_repo, "f_site", &site_first)];
+        let mut again = flow_engine::coordinator::RunCheckpoint::default();
+        let mut snap = cp.completed.remove(&NodeId::new("dev")).ok_or("dev")?;
+        if let Some(FlowValue::Workspace(ws)) = snap.outputs.get_mut(&ws_port) {
+            ws.folder_heads = Some(BTreeMap::from([("f_site".to_owned(), site_base.clone())]));
+        }
+        again.completed.insert(NodeId::new("dev"), snap);
+        follow_branch_bases(&mut again, None, &older).await;
+        let kept = again.completed.values().find_map(workspace_of);
+        let kept = kept.and_then(|ws| ws.folder_heads);
+        assert_eq!(kept.unwrap_or_default().get("f_site"), Some(&site_base));
+        Ok(())
+    }
+
     /// Two cards finish together and the second is refused (a forbidden file, or a conflict
     /// with the first): neither is merged and the session branch does not move.
     #[tokio::test]
@@ -12981,6 +13548,7 @@ mod merge_tests {
                 card_branch: format!("prometheon/card-t-{code}"),
                 worktree: repo.join("none"),
                 mode: CommitAuthorMode::KeepAgentName,
+                asset_paths: Vec::new(),
             };
             let merges = [merge("A"), merge("B")];
             let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
@@ -13074,6 +13642,83 @@ mod merge_tests {
             } else {
                 assert_eq!(note, None);
                 assert_eq!(std::fs::read_to_string(wt.join("new.txt"))?, "work\n");
+            }
+        }
+        Ok(())
+    }
+
+    /// A flow step's head (the child's delivered commit, its tree unlike its parent's) is the
+    /// step's work, never changes left uncommitted, in the workspace's folder (`commit_sha`) and
+    /// in another folder (its `folder_heads`); the same commit as an agent's checkpoint is.
+    #[tokio::test]
+    async fn a_flow_steps_head_is_delivered_work_not_leftovers() -> Res {
+        let tmp = tempfile::TempDir::new()?;
+        let repo = std::fs::canonicalize(tmp.path())?;
+        let card = "prometheon/card-t-G";
+        std::fs::write(repo.join("README.md"), "# Hop\n")?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.invalid"],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "base"],
+            &["switch", "-q", "-c", card],
+        ] {
+            git(&repo, args)?;
+        }
+        let base = git(&repo, &["rev-parse", "HEAD"])?;
+        std::fs::write(repo.join("hop.js"), "// hop\n")?;
+        git(&repo, &["add", "-A"])?;
+        git(&repo, &["commit", "-q", "-m", "Hop"])?;
+        let head = git(&repo, &["rev-parse", "HEAD"])?;
+        let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+        for extra in [false, true] {
+            let unit = UnitBranch {
+                repo: repo.clone(),
+                name: card.to_owned(),
+                base: base.clone(),
+                worktree: None,
+                folder_id: "fld".to_owned(),
+                extra,
+            };
+            // In another folder the run's head there is in `folder_heads`, not `commit_sha`.
+            let ws = if extra {
+                serde_json::json!({"Workspace": {"repo_root": repo, "commit_sha": "",
+                    "hidden_ref": "", "diff_asset": null, "folder_heads": {"fld": head}}})
+            } else {
+                serde_json::json!({"Workspace": {"repo_root": repo, "commit_sha": head,
+                    "hidden_ref": "", "diff_asset": null}})
+            };
+            for (kind, clean) in [
+                (
+                    serde_json::json!({"SubFlow": {"flow_id": "flw_game", "output_kind": "Code"}}),
+                    true,
+                ),
+                (
+                    serde_json::json!({"Agent": {"agent_id": "agt_x", "output_globs": []}}),
+                    false,
+                ),
+            ] {
+                let graph: FlowGraph = serde_json::from_value(serde_json::json!({
+                    "id": "g", "name": "g", "description": "", "edges": [],
+                    "nodes": [{"id": "game", "label": "Game", "position": {"x": 0.0, "y": 0.0},
+                        "kind": kind, "inputs": [], "outputs": []}],
+                }))?;
+                let details: RunDetailsResponse = serde_json::from_value(serde_json::json!({
+                    "summary": {"run_id": "r", "flow_id": "f", "status": "Succeeded",
+                        "started_at_ms": 0, "finished_at_ms": null,
+                        "total_tokens": {"input_tokens": 0, "output_tokens": 0}},
+                    "nodes": [{"node_id": "game", "status": "Succeeded", "iteration": 1,
+                        "token_usage": {"input_tokens": 0, "output_tokens": 0},
+                        "quota_status": "Healthy", "break_reason": null,
+                        "outputs": {"workspace": ws}, "log_asset": null, "error": null}],
+                }))?;
+                let got = unit_git(&driver, &unit, &details, (&graph, |_: &_| true)).await?;
+                assert_eq!(
+                    (got.commits_after_start, got.tree_clean),
+                    (1, clean),
+                    "extra {extra}: {graph:?}"
+                );
             }
         }
         Ok(())

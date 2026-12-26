@@ -92,13 +92,15 @@ function lastStepKinds(flow: SubflowRulesFlow): OutputKind[] {
 /**
  * Whether a flow step that runs `flow` can return as `want` (`return_kind_ok`). A flow that works
  * cards never gives a verdict or cards; one that declares returns gives data, and cards when it
- * returns `cards`; any flow gives what its last step returns.
+ * returns `cards`; any flow gives what its last step returns, and a flow that makes assets fills a
+ * place for code: its files are work in the folder.
  */
 export function returnKindOk(flow: SubflowRulesFlow, want: OutputKind): boolean {
   const declared = declaredReturns(flow.interface);
   if (isCardFlow(flow.turns)) return want !== 'Verdict' && want !== 'Cards';
+  const gives = (kind: OutputKind): boolean => kind === 'Any' || kind === want || (want === 'Code' && kind === 'Asset');
   return want === 'Any' || (want === 'Data' && declared.length > 0) || (want === 'Cards' && declared.some((r) => r.name === 'cards'))
-    || lastStepKinds(flow).some((kind) => kind === 'Any' || kind === want);
+    || lastStepKinds(flow).some(gives);
 }
 
 /** Why the text of a name of a flow's context cannot be read there, if it cannot (`ref_problem`). */

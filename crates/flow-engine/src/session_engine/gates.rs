@@ -246,8 +246,36 @@ pub fn send_back_checkpoints(
     for cp in checkpoints.iter().filter(ours) {
         latest.insert((&cp.turn_id, cp.card_id.as_ref()), cp);
     }
+    next_attempts(latest.into_values(), round, now)
+}
+
+/// The next attempt a candidate pick starts: one `Pending` checkpoint after the card's unit of
+/// the step that made the picked file (`turn_id`; `card_id` `None` for the round's integration
+/// step), when its latest attempt passed in `round`. Unlike a send back at the card's own gate,
+/// the card's other per-card steps keep the attempt that passed: a pick runs none of them.
+#[must_use]
+pub fn pick_checkpoint(
+    turn_id: &TurnId,
+    card_id: Option<&CardId>,
+    checkpoints: &[SessionCheckpoint],
+    round: u32,
+    now: i64,
+) -> Option<SessionCheckpoint> {
+    let latest = (checkpoints.iter())
+        .filter(|cp| &cp.turn_id == turn_id && cp.card_id.as_ref() == card_id)
+        .max_by_key(|cp| cp.attempt);
+    next_attempts(latest, round, now).pop()
+}
+
+/// The `Pending` next attempt of each of `latest` (one checkpoint per unit) that passed in
+/// `round`.
+fn next_attempts<'a>(
+    latest: impl IntoIterator<Item = &'a SessionCheckpoint>,
+    round: u32,
+    now: i64,
+) -> Vec<SessionCheckpoint> {
     latest
-        .into_values()
+        .into_iter()
         .filter(|cp| cp.state == CardExecutionState::Succeeded && cp.round == Some(round))
         .map(|cp| SessionCheckpoint {
             attempt: cp.attempt.saturating_add(1),
@@ -355,7 +383,26 @@ mod tests {
             .map(|c| (c.turn_id.as_str(), c.card_id.clone(), c.attempt.get()))
             .collect();
         let a = Some(CardId::new("crd_a"));
-        assert_eq!(picked, [("trn_1", a.clone(), 2), ("trn_2", a, 2)]);
+        assert_eq!(picked, [("trn_1", a.clone(), 2), ("trn_2", a.clone(), 2)]);
+        // A candidate pick on the card runs only its unit of the step that made the file.
+        let crd_a = CardId::new("crd_a");
+        let pick = pick_checkpoint(&TurnId::new("trn_1"), Some(&crd_a), &cps, 1, 9);
+        let pick = pick.map(|c| {
+            (
+                c.turn_id.as_str().to_owned(),
+                c.card_id,
+                c.attempt.get(),
+                c.state,
+            )
+        });
+        assert_eq!(
+            pick,
+            Some(("trn_1".to_owned(), a, 2, CardExecutionState::Pending))
+        );
+        assert_eq!(
+            pick_checkpoint(&TurnId::new("trn_1"), Some(&crd_a), &cps, 2, 9),
+            None
+        );
     }
 
     /// A card gate rebuilt after a restart stands as it did live: the decision folded after

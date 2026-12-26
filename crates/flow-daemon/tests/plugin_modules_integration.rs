@@ -310,6 +310,8 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
                 turn_id: None,
                 card_id: None,
                 workspace_root: on_ws.clone(),
+                working_dir: on_ws.clone(),
+                asset_worker: None,
                 grants: ToolGrantSet {
                     tools: vec![AgentToolName::SubmitOutput],
                     ..ToolGrantSet::default()

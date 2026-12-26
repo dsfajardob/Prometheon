@@ -846,7 +846,7 @@ describe('output renderer plugins', () => {
             producer_node: 'node_1',
           },
         },
-        testId: 'output-renderer-plain',
+        testId: 'output-renderer-asset',
         expected: 'diagram.png',
       },
       { kind: 'Cards', value: { Json: [{ code: 'C-1', title: 'Register output renderers' }] }, testId: 'output-renderer-plain', expected: 'Register output renderers' },

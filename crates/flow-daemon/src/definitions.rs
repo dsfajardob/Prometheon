@@ -12,11 +12,14 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentRuntimeConfig, AgentUiMetadata, BillingMode, EffortId, FallbackEntry,
+    AgentOverride, AgentRuntimeConfig, AgentUiMetadata, BillingMode, EffortId, FallbackEntry,
     FieldValidationError, FlowConfigFile, FlowGraph, HarnessDefinitionFile, HarnessId,
     HarnessRegistry, ModelPrice, NodeKind, catalog::LoginProbeStatus,
 };
-use flow_engine::fallback::{FallbackHarnessFacts, FallbackNeeds, validate_fallback_entries};
+use flow_engine::{
+    asset_paths::output_path_problem,
+    fallback::{FallbackHarnessFacts, FallbackNeeds, validate_fallback_entries},
+};
 use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncWriteExt;
@@ -148,6 +151,13 @@ pub fn load_session_definition_entries_from(custom_root: Option<&Path>) -> Vec<(
 #[must_use]
 pub fn load_agent_definition_entries() -> Vec<(String, String)> {
     load_agent_definition_entries_from(None)
+}
+
+/// Loads raw `(filename, json)` entries for the shipped asset templates from disk or embedded
+/// fallback.
+#[must_use]
+pub fn load_asset_template_definition_entries() -> Vec<(String, String)> {
+    load_definition_entries_from(None, "asset-templates", embedded_fallback::ASSET_TEMPLATES)
 }
 
 /// Loads raw `(filename, json)` entries for flow template definitions from disk or embedded fallback.
@@ -1038,7 +1048,34 @@ pub fn agent_runtime_cli_id_errors(
     errors
 }
 
-/// Validates every agent node override's model/effort/fallback IDs in a [`FlowConfigFile`] (D-058).
+/// An override's `asset_output_path` that a run cannot use (`unknown_output_path_name` and the
+/// other codes of [`output_path_problem`]), named `<prefix>.asset_output_path`.
+#[must_use]
+pub fn output_path_errors(prefix: &str, ov: &AgentOverride) -> Vec<FieldValidationError> {
+    let problem = ov.asset_output_path.as_ref().and_then(output_path_problem);
+    let error = problem.map(|(code, message)| FieldValidationError {
+        field: under(prefix, "asset_output_path"),
+        code: code.to_owned(),
+        message,
+    });
+    error.into_iter().collect()
+}
+
+/// The checks of a flow node's override: flag-safe CLI IDs (D-058) and its output path.
+fn flow_node_override_errors(prefix: &str, ov: &AgentOverride) -> Vec<FieldValidationError> {
+    let mut errors = agent_cli_id_errors(
+        prefix,
+        prefix,
+        ov.model.as_deref(),
+        ov.effort.as_ref().map(EffortId::as_str),
+        ov.fallback_models.as_deref().unwrap_or(&[]),
+    );
+    errors.extend(output_path_errors(prefix, ov));
+    errors
+}
+
+/// Validates every agent node override's model/effort/fallback IDs (D-058) and output path in
+/// a [`FlowConfigFile`].
 pub fn ensure_flow_config_cli_ids(
     config: &FlowConfigFile,
 ) -> Result<(), Vec<FieldValidationError>> {
@@ -1048,14 +1085,7 @@ pub fn ensure_flow_config_cli_ids(
         .enumerate()
         .flat_map(|(idx, agent)| {
             agent.overrides.iter().flat_map(move |ov| {
-                let p = format!("agents[{idx}].overrides");
-                agent_cli_id_errors(
-                    &p,
-                    &p,
-                    ov.model.as_deref(),
-                    ov.effort.as_ref().map(EffortId::as_str),
-                    ov.fallback_models.as_deref().unwrap_or(&[]),
-                )
+                flow_node_override_errors(&format!("agents[{idx}].overrides"), ov)
             })
         })
         .collect();
@@ -1066,7 +1096,8 @@ pub fn ensure_flow_config_cli_ids(
     }
 }
 
-/// Validates every agent node override's model/effort/fallback IDs in a [`FlowGraph`] (D-058).
+/// Validates every agent node override's model/effort/fallback IDs (D-058) and output path in
+/// a [`FlowGraph`].
 pub fn ensure_flow_graph_cli_ids(graph: &FlowGraph) -> Result<(), Vec<FieldValidationError>> {
     let errors: Vec<_> = graph
         .nodes
@@ -1076,16 +1107,7 @@ pub fn ensure_flow_graph_cli_ids(graph: &FlowGraph) -> Result<(), Vec<FieldValid
             NodeKind::Agent {
                 overrides: Some(ov),
                 ..
-            } => {
-                let p = format!("nodes[{idx}].overrides");
-                agent_cli_id_errors(
-                    &p,
-                    &p,
-                    ov.model.as_deref(),
-                    ov.effort.as_ref().map(EffortId::as_str),
-                    ov.fallback_models.as_deref().unwrap_or(&[]),
-                )
-            }
+            } => flow_node_override_errors(&format!("nodes[{idx}].overrides"), ov),
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
@@ -1160,6 +1182,7 @@ mod tests {
             ("flows", embedded_fallback::FLOWS),
             ("harnesses", embedded_fallback::HARNESSES),
             ("sessions", embedded_fallback::SESSIONS),
+            ("asset-templates", embedded_fallback::ASSET_TEMPLATES),
         ] {
             let disk_entries = read_json_dir_sync(&defs_root.join(subdir));
             assert!(
@@ -1266,7 +1289,7 @@ mod tests {
             let expected_version = match id {
                 "ClaudeCode" => Some("2.1.352"),
                 "Codex" => Some("0.177.1"),
-                "Antigravity" => Some("1.6.1"),
+                "Antigravity" => Some("1.6.4"),
                 "Pi" => Some("1.8.0"),
                 "OpenCode" => Some("2.6.5"),
                 _ => None,

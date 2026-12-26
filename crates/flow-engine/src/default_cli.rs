@@ -113,6 +113,7 @@ pub(crate) mod tests {
                         .collect(),
                     default_effort: None,
                     price_per_mtok: None,
+                    supports_vision: None,
                     local: None,
                 })
                 .collect(),

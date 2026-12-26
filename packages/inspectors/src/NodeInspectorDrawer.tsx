@@ -6,12 +6,14 @@ import {
   describeNodeAgent,
   flowNodeHarnessId,
   getNodeKindTag,
-  levelTone,
   windowShare,
+  windowTone,
 } from '@prometheon/contracts';
 import type {
   AgentPerformanceCardPayload,
   AgentProfile,
+  AssetCatalogId,
+  AssetCatalogRecord,
   BreakReason,
   ComposedPromptBundle,
   ComposedSystemPrompt,
@@ -56,6 +58,7 @@ import type { PluginTraceEntry } from './CustomMetricsSection';
 import { countAgentTurnsInGraph } from './agentTurns';
 import { PromptSourcesPanel, isComposedPromptPart } from './PromptSourcesPanel';
 import { ToolCallsPanel } from './ToolCallsPanel';
+import { NodeAssetThumbnails } from './NodeAssetThumbnails';
 
 export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly invocation?: InvocationRecord | null | undefined;
@@ -65,6 +68,10 @@ export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly nodeSnapshot?: NodeExecutionSnapshot | null | undefined;
   /** Both prompts of the latest invocation; without it the run's composed system prompt is shown. */
   readonly promptBundle?: ComposedPromptBundle | null | undefined;
+  /** Optional catalog records for passive-image thumbnails with descriptions. */
+  readonly catalogAssets?: readonly AssetCatalogRecord[] | undefined;
+  /** Optional session asset content URL resolver for `catalogAssets`. */
+  readonly assetContentUrl?: ((assetId: AssetCatalogId) => string) | undefined;
   /** Opens the full InvocationInspectorDrawer for an invocation id when supplied by the host. */
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
   /** Where a node inside other flows sits, from the top session down to the node itself. */
@@ -430,20 +437,17 @@ function StuckDetailsNotice(props: { readonly stuck: StuckDetails }): ReactEleme
 const PLAN_FILL = { calm: 'bg-status-success', amber: 'bg-status-warning', red: 'bg-status-error', none: 'bg-muted-foreground/30' } as const;
 
 /** The plan windows of the node's CLI as it printed them, beside the run's other limits; "not
- *  reported" for a share never printed (or no longer true after a reset), nothing before the
- *  windows are read. */
+ *  reported" for a share never printed (or no longer true after a reset); nothing for a CLI that
+ *  never printed one, or before the windows are read. */
 function PlanWindowBars(props: { readonly harnessId: string | null }): ReactElement | null {
-  const windows = useContext(PlanWindowsContext);
-  if (windows === null || props.harnessId === null) return null;
-  const own = windows.filter((w) => w.harness_id === props.harnessId);
-  if (own.length === 0) {
-    return <p data-testid="inspector-plan-windows" className="text-xs text-muted-foreground">{`Plan windows: ${WINDOW_NOT_REPORTED}`}</p>;
-  }
+  const view = useContext(PlanWindowsContext);
+  const own = (view?.windows ?? []).filter((w) => w.harness_id === props.harnessId);
+  if (own.length === 0) return null;
   return (
     <ul data-testid="inspector-plan-windows" aria-label="Plan windows" className="space-y-1.5">
       {own.map((w) => {
         const share = windowShare(w);
-        const tone = share === null ? 'none' : levelTone(w.level);
+        const tone = windowTone(w);
         const shown = share === null ? WINDOW_NOT_REPORTED : `${String(Math.round(share))}% used`;
         return (
           <li key={w.sample.window_key} className="space-y-1">
@@ -479,6 +483,8 @@ export function NodeInspectorDrawer(
     agentCardPayload,
     nodeSnapshot,
     promptBundle,
+    catalogAssets,
+    assetContentUrl,
     loadToolCalls,
     invocationId,
     loadInvocation,
@@ -908,6 +914,7 @@ export function NodeInspectorDrawer(
             testId="inspector-agent-card-preview"
           />
         ) : null}
+        <NodeAssetThumbnails node={node} runtime={runtime} apiBaseUrl={apiBaseUrl} catalogAssets={catalogAssets} assetContentUrl={assetContentUrl} promptText={composedPrompt?.rendered ?? null} onOpenAssets={(): void => { setActiveTab('assets'); }} />
         <div
           role="tablist"
           aria-label="Node inspector sections"

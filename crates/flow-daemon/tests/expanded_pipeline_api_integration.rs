@@ -221,8 +221,10 @@ async fn sessions_inside(d: &RunningDaemon, ws: &Path, sid: &str) -> TestResult<
         turn_id: None,
         card_id: None,
         workspace_root: ws.to_path_buf(),
+        working_dir: ws.to_path_buf(),
         grants: ToolGrantSet::default(),
         output_contract: OutputContract::Any,
+        asset_worker: None,
     };
     let scope = CoordinatorScope::new(sid, None, vec![CoordinatorCommandKind::SessionState], 0);
     let ticket = (d.state().tool_service).issue_coordinator(ctx, scope, Duration::from_secs(60));

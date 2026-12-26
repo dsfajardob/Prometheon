@@ -139,7 +139,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
   it('loads built-in agents, flows, and session templates cleanly from bundled definitions', () => {
     const agents = createStarterAgents(1_700_000_000_000);
-    expect(agents).toHaveLength(18);
+    expect(agents).toHaveLength(25);
     expect(
       agents.slice(0, 6).every((a) => a.ui_meta?.backing_kind === 'CliHarnessClass'),
     ).toBe(true);
@@ -170,6 +170,12 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       'flw_single_agent',
       'tpl_parallel_fanout',
       'tpl_bounded_loop',
+      'tpl_image_assets',
+      'tpl_tool_assets',
+      'tpl_marketing',
+      'tpl_game_studio',
+      'tpl_game_studio_loop',
+      'tpl_game_dev',
     ]);
     for (const def of flowDefs) {
       const wsInput = def.inputs.find((i) => i.media_kind === 'Workspace');
@@ -638,8 +644,8 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
     // 3. Runtime DefinitionRegistry registration & discovery with zero code changes
     const registry = createDefinitionRegistry();
-    expect(registry.listAgents()).toHaveLength(18);
-    expect(registry.listFlowTemplates()).toHaveLength(12);
+    expect(registry.listAgents()).toHaveLength(25);
+    expect(registry.listFlowTemplates()).toHaveLength(18);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
 
@@ -648,7 +654,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       1_700_000_000_123,
     );
     expect(regAgent.ok).toBe(true);
-    expect(registry.listAgents()).toHaveLength(19);
+    expect(registry.listAgents()).toHaveLength(26);
     expect(
       registry.listAgents().some((a) => a.id === 'agt_backlog_architect'),
     ).toBe(true);
@@ -673,7 +679,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       { asTemplate: true },
     );
     expect(regTemplate.ok).toBe(true);
-    expect(registry.listFlowTemplates()).toHaveLength(13);
+    expect(registry.listFlowTemplates()).toHaveLength(19);
     expect(
       registry.listFlowTemplates().some((g) => g.id === 'tpl_custom_factory'),
     ).toBe(true);
@@ -738,11 +744,11 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
     // Reset restores built-in baseline cleanly
     registry.reset();
-    expect(registry.listAgents()).toHaveLength(18);
-    expect(registry.listFlowTemplates()).toHaveLength(12);
+    expect(registry.listAgents()).toHaveLength(25);
+    expect(registry.listFlowTemplates()).toHaveLength(18);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
-    expect(defaultDefinitionRegistry.listAgents()).toHaveLength(18);
+    expect(defaultDefinitionRegistry.listAgents()).toHaveLength(25);
   });
 
   it('exercises HarnessConfigApiClient & Spec003ApiClient import/export and offline fallback', async () => {

@@ -153,6 +153,8 @@ async fn tools_list_includes_ask_user_schema_and_submit_output_no_prose_rule() -
                 turn_id: Some(TurnId::new("trn_schema")),
                 card_id: None,
                 workspace_root: ws.path().to_path_buf(),
+                working_dir: ws.path().to_path_buf(),
+                asset_worker: None,
                 grants: ToolGrantSet {
                     tools,
                     ask_agents: Vec::new(),
@@ -355,6 +357,8 @@ async fn ask_user_records_questions_enforces_caps_dedups_known_answers_and_refus
                 turn_id: tid,
                 card_id: cid,
                 workspace_root: ws.path().to_path_buf(),
+                working_dir: ws.path().to_path_buf(),
+                asset_worker: None,
                 grants: ToolGrantSet {
                     tools: vec![flow_contracts::AgentToolName::AskUser],
                     ask_agents: Vec::new(),
@@ -862,6 +866,7 @@ async fn create_cli_agent(
                 web: false,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract,
         budgets: InvocationBudgets {
@@ -982,9 +987,11 @@ fn session_ctx(
         given: None,
         node_kinds: BTreeMap::new(),
         key_scope: None,
+        handed_in: Default::default(),
         round_report: None,
         session_flow: None,
         folder_bases: Default::default(),
+        art_direction: None,
     }
 }
 
@@ -1527,6 +1534,8 @@ async fn grant_and_prompt_agree_across_policies_app_tools_checker_adviser_consul
             turn_id: Some(turn_id.clone()),
             card_id: Some(card.id.clone()),
             workspace_root: ws_dir.clone(),
+            working_dir: ws_dir.clone(),
+            asset_worker: None,
             grants: ToolGrantSet {
                 tools: vec![flow_contracts::AgentToolName::AskUser],
                 ask_agents: Vec::new(),

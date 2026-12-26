@@ -28,12 +28,12 @@ use axum::{
 };
 use flow_contracts::{
     ACTIVITY_FEED_WINDOW_MS, ActivityKind, Actor, AgentId, AgentProfile, AgentRuntimeConfig,
-    AttentionKind, AttentionSnapshot, BoardColumn, CardId, CliProviderDetector, CodeLanguage,
-    DeliveryId, DeliveryOutcome, EventStore, FlowGraph, FlowId, FlowNode, GateDecision, GateId,
-    GateKind, HarnessDetection, HarnessId, HarnessRegistry, InvocationBudgets, LoginState,
-    NewEvent, NodeId, NodeKind, NodePosition, OpenGate, OutputContract, OutputKind, ProjectId,
-    QuestionId, RunId, Session, SessionEvent, SessionStatus, TurnStatus, UserQuestion,
-    default_ports_for_kind, now_utc_ms,
+    AssetHandle, AssetKind, AttentionKind, AttentionSnapshot, Blake3Hash, BoardColumn, CardId,
+    CliProviderDetector, CodeLanguage, DeliveryId, DeliveryOutcome, EventStore, FlowGraph, FlowId,
+    FlowNode, GateDecision, GateId, GateKind, HarnessDetection, HarnessId, HarnessRegistry,
+    InvocationBudgets, LoginState, NewEvent, NodeId, NodeKind, NodePosition, OpenGate,
+    OutputContract, OutputKind, PictureHandedInBy, ProjectId, QuestionId, RunId, Session,
+    SessionEvent, SessionStatus, TurnStatus, UserQuestion, default_ports_for_kind, now_utc_ms,
     session_runtime::{BreakpointTarget, HeldBreakpointState},
 };
 use flow_daemon::{
@@ -42,6 +42,7 @@ use flow_daemon::{
         AttentionRead, LeftOutReason, WORKSPACE_READ_BOUND, read_attention, read_attention_within,
     },
     breakpoints_routes::{HoldUnit, SessionBreakpoints},
+    picture_requests_db::NewPictureRequest,
     start_daemon_with_detector,
 };
 use flow_harnesses::DefaultHarnessRegistry;
@@ -1234,5 +1235,130 @@ async fn what_happened_lists_recent_events_of_the_last_three_days_only() -> Test
             .all(|item| item.session_title != "Ancient" && item.project_name == "Alpha"),
         "{snapshot:#?}"
     );
+    Ok(())
+}
+
+/// A picture an agent asked for is one row (ASSET-04D) with its session, turn, card and agent;
+/// the turn and the card it stands for give none, the rows keep the one order, the row is gone
+/// once the picture is handed in, and a workspace whose requests cannot be read still shows
+/// its other rows.
+#[tokio::test]
+async fn a_wanted_picture_waits_until_it_is_handed_in_and_an_unreadable_one_hides_nothing_else()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let roots = ["a", "b"].map(|n| tmp.path().join(n));
+    for root in &roots {
+        std::fs::create_dir_all(root)?;
+    }
+    let d = boot(&tmp.path().join("data")).await?;
+    let a = project(&d, "Alpha", &roots[0]).await?;
+    let b = project(&d, "Beta", &roots[1]).await?;
+    let waiting = || turns_to(TurnStatus::WaitingForYou, SessionStatus::NeedsYou);
+
+    // Alpha: a waiting turn with a blocked card; one picture for the turn, one for the card.
+    let art = session(&d, &a, "Art", waiting()).await?;
+    let card = json!({"title": "Logo", "brief": "", "column": "Backlog", "tags": [],
+        "depends_on_codes": []});
+    let uri = format!("/api/sessions/{}/cards", art.id);
+    let art: Session = serde_json::from_value(send(&d, Method::POST, &uri, card).await?)?;
+    let card_id = art.cards.first().ok_or("no card")?.id.clone();
+    support::set_card_column(&a.1, &art.id, &card_id, BoardColumn::Blocked).await?;
+    let turn_id = art.turns.first().ok_or("no turn")?.id.clone();
+    let ask = |name: &str, card_id: Option<CardId>| NewPictureRequest {
+        session_id: art.id.clone(),
+        turn_id: turn_id.clone(),
+        card_id,
+        run_id: RunId::new("run_1"),
+        node_id: NodeId::new("nod_art"),
+        invocation_id: "inv_1".to_owned(),
+        agent_id: AgentId::new("agt_painter"),
+        name: name.to_owned(),
+        prompt: "A red fox".to_owned(),
+        size: None,
+        references: Vec::new(),
+        watch_folder: None,
+        target_stem: format!("assets/{name}"),
+    };
+    let hero = a.1.db().record_picture_request(ask("hero", None)).await?;
+    let logo = (a.1.db())
+        .record_picture_request(ask("logo", Some(card_id.clone())))
+        .await?;
+
+    // Beta: a waiting turn, and a request row this build cannot read.
+    let other = session(&d, &b, "Other", waiting()).await?;
+    sqlx::query(
+        "INSERT INTO picture_requests (id, session_id, turn_id, run_id, node_id, invocation_id, \
+         agent_id, try_id, name, scope_key, request_json, asked_at_utc_ms, state) \
+         VALUES ('pic_bad', ?1, 'trn_x', 'run_x', 'nod_x', 'inv_x', 'agt_x', 'atr_x', 'bad', \
+         'trn_x', '{', 1, 'pending')",
+    )
+    .bind(other.id.as_str())
+    .execute(b.1.db().pool())
+    .await?;
+
+    let read = read_attention(d.state()).await.map_err(|e| e.0.detail)?;
+    let left: Vec<_> = (read.left_out.iter())
+        .map(|l| (l.project_name.as_str(), l.why))
+        .collect();
+    assert_eq!(left, [("Beta", LeftOutReason::ReadFailed("pictures"))]);
+    let snapshot = attention(&d).await?;
+    assert_eq!(snapshot, read.snapshot);
+    let ids = |s: &AttentionSnapshot| -> BTreeSet<String> {
+        s.items.iter().map(|i| i.id.clone()).collect()
+    };
+    let waits = format!("att_turn_{}", other.turns.first().ok_or("no turn")?.id);
+    let (hero_row, logo_row) = (
+        format!("att_pic_{}", hero.id),
+        format!("att_pic_{}", logo.id),
+    );
+    let want = BTreeSet::from([hero_row.clone(), logo_row.clone(), waits.clone()]);
+    assert_eq!(ids(&snapshot), want, "{snapshot:#?}");
+    let order = |i: &flow_contracts::AttentionItem| (-i.waiting_since_utc_ms, i.id.clone());
+    assert!(snapshot.items.is_sorted_by_key(order), "{snapshot:#?}");
+    let row = (snapshot.items.iter())
+        .find(|i| i.id == logo_row)
+        .ok_or("no picture row")?;
+    let shown = (
+        row.kind,
+        row.sentence.as_str(),
+        row.action_label.as_str(),
+        row.waiting_since_utc_ms,
+    );
+    let sentence = "Make this picture: logo";
+    let want = (
+        AttentionKind::PictureWanted,
+        sentence,
+        "Hand in",
+        logo.asked_at_utc_ms,
+    );
+    assert_eq!(shown, want);
+    let about = (&row.session_id, &row.turn_id, &row.card_id, &row.card_code);
+    let want = (
+        &art.id,
+        &Some(turn_id),
+        &Some(card_id),
+        &Some("C-1".to_owned()),
+    );
+    assert_eq!(about, want);
+    assert_eq!(row.agent_id, Some(AgentId::new("agt_painter")));
+
+    // The hand-in: its row is gone from the next snapshot, the card's picture still waits and
+    // still stands for the turn.
+    let file = AssetHandle {
+        hash: Blake3Hash::new("hero"),
+        kind: AssetKind::Image,
+        mime: "image/png".to_owned(),
+        size_bytes: 10,
+        filename: "hero.png".to_owned(),
+        producer_node: NodeId::new("nod_art"),
+    };
+    let by = PictureHandedInBy::Upload;
+    let name = "hero.png".to_owned();
+    a.1.db()
+        .fulfil_picture_request(&hero.id, file, by, name)
+        .await?;
+    let after = attention(&d).await?;
+    assert_eq!(ids(&after), BTreeSet::from([logo_row, waits]), "{after:#?}");
+    d.shutdown().await;
     Ok(())
 }

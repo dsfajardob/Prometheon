@@ -757,6 +757,7 @@ mod tests {
             can_launch: true,
             skipped_step_ids: vec![],
             checks: vec![],
+            auto_disabled_nodes: None,
         };
         let held = SessionPreflightReport {
             checks: vec![SessionPreflightCheck {

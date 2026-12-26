@@ -68,6 +68,7 @@ function dotClass(kind: AttentionRow['kind']): string {
     case 'SessionPaused':
     case 'UnreadProgram':
     case 'UnreadCodeNode':
+    case 'PictureWanted':
     case null:
       return 'bg-status-warning';
     default:
@@ -84,7 +85,8 @@ type RowAction =
   | { readonly kind: 'resume' }
   | { readonly kind: 'try-now'; readonly harnessId: HarnessId }
   | { readonly kind: 'open-agent'; readonly projectId: ProjectId | null }
-  | { readonly kind: 'open-flows' };
+  | { readonly kind: 'open-flows' }
+  | { readonly kind: 'hand-in-picture' };
 
 /** The place of a row, by its kind; null when it has none (then no button is drawn). */
 function rowAction(item: AttentionRow, gates: readonly OpenGate[], sessions: readonly Session[]): RowAction | null {
@@ -132,6 +134,8 @@ function rowAction(item: AttentionRow, gates: readonly OpenGate[], sessions: rea
       return { kind: 'open-agent', projectId: null };
     case 'UnreadCodeNode':
       return { kind: 'open-flows' };
+    case 'PictureWanted':
+      return inSession ? { kind: 'hand-in-picture' } : null;
     // Questions are answered in their session; a kind this build does not know opens it too.
     case 'AgentQuestion':
     case 'DeliveryWaiting':
@@ -151,11 +155,13 @@ export interface NeedsYouSectionProps {
   readonly onResolveAttention?: ((item: AttentionRow, decision: AttentionResolutionDecision) => void | Promise<void>) | undefined;
   /** Tries a held CLI now; without it one is made for the daemon's address. */
   readonly limitsClient?: LimitsApiClient | undefined;
+  /** Opens the dialog of a wanted picture; without it the row opens its session. */
+  readonly onHandInPicture?: ((item: AttentionRow) => Promise<void>) | undefined;
 }
 
 /** "Needs you": what waits for the person, in the daemon's order, one button per row. */
 export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
-  const { sessions, onOpenSession, onOpenProject, onResolveAttention, limitsClient } = props;
+  const { sessions, onOpenSession, onOpenProject, onResolveAttention, limitsClient, onHandInPicture } = props;
   const items = useAttentionStore((state) => state.items);
   const notices = useAttentionStore((state) => state.notices);
   const count = useAttentionStore(selectAttentionCount);
@@ -288,6 +294,10 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
         return;
       case 'open-flows':
         useNavigationStore.getState().setActivePage('flows');
+        return;
+      case 'hand-in-picture':
+        if (onHandInPicture === undefined) onOpenSession(sessionId);
+        else run(item, () => onHandInPicture(item));
         return;
       default:
         return action satisfies never;

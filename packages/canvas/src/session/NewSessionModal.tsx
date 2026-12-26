@@ -92,13 +92,14 @@ import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, isRepeatField, launchRepeat, setNodeEnabled } from './launchFormHelpers';
 import { RepeatLaunchSection } from './RepeatLaunchSection';
 import { SubFlowLaunchPreview } from './SubFlowLaunchPreview';
+import { StudioLaunchReadiness, isStartAvailabilityCheck } from './StudioLaunchReadiness';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { EstimateRanges } from './EstimateRanges';
 import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatAppetiteMinutes } from './estimateFormat';
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
-import { deriveActivePluginGrants } from '../workspace/ProjectAgentsOverridesView';
+import { AssetOutputPathOverride, deriveActivePluginGrants, withOutputPath } from '../workspace/ProjectAgentsOverridesView';
 import { EnvironmentStartLine, sessionHarnessIds } from '../workspace/ProjectEnvironmentPanel';
 
 function setSessionNodeGrant(
@@ -190,6 +191,8 @@ const LABEL_CLASS = 'text-xs font-medium text-muted-foreground';
 
 /** The launch choices a flow launch adds to the request; title, brief and turns are unused. */
 const EMPTY_CHOICES: CreateSessionRequest = { title: '', brief: '', yolo_enabled: false, turns: [] };
+/** How long the checks wait after the last letter of a typed value before running again. */
+export const GIVEN_RECHECK_DELAY_MS = 300;
 
 const IMPACT_BY_STATUS: Record<FolderPreflightStatus, DisabledImpactSeverity> = {
   Fail: 'breaks_flow',
@@ -818,6 +821,8 @@ function NewSessionModalBody(
   const preflightKey = launchReq === null ? '' : JSON.stringify({ ...launchReq, title: '', brief: '', named_inputs: null, attachments: null });
 
   const launchReqRef = useRef<CreateSessionRequest | null>(launchReq);
+  // A given value is being typed: the next checks wait for a pause instead of running per letter.
+  const givenTypedRef = useRef<boolean>(false);
   useEffect(() => {
     launchReqRef.current = launchReq;
   });
@@ -838,15 +843,18 @@ function NewSessionModalBody(
     );
   }, [spec003Client]);
 
-  // Checks run again whenever a launch choice changes; typed text does not re-run them.
+  // Checks run again whenever a launch choice changes; typed entry inputs do not re-run them, and
+  // a typed given value re-runs them once typing pauses. An answer a newer change replaced is dropped.
   useEffect(() => {
+    const typed = givenTypedRef.current;
+    givenTypedRef.current = false;
     const current = launchReqRef.current;
     if (preflightKey.length === 0 || current === null) return undefined;
     // Checks never need the files themselves.
     const { attachments: _files, ...req } = current;
     let cancelled = false;
     const seedKey = `${req.project_id ?? ''}:${req.flow_id ?? ''}`;
-    void runChecks(req).then((checked) => {
+    const check = (): void => { void runChecks(req).then((checked) => {
       if (cancelled || checked === null) return;
       setPreflight(checked.answer);
       setPreflightRefusal(checked.refusal);
@@ -868,9 +876,12 @@ function NewSessionModalBody(
       }));
       if (d.delivery_policy != null && !userToggledYoloRef.current) setYoloEnabled(d.yolo_enabled);
       if (d.selected_folder_ids != null) setCheckedFolderIds(new Set(d.selected_folder_ids));
-    });
+    }); };
+    const timer = typed ? setTimeout(check, GIVEN_RECHECK_DELAY_MS) : null;
+    if (timer === null) check();
     return () => {
       cancelled = true;
+      if (timer !== null) clearTimeout(timer);
     };
   }, [preflightKey, runChecks, launchReqRef]);
 
@@ -1204,12 +1215,18 @@ function NewSessionModalBody(
                     <AlertDescription>{preflightRefusal}</AlertDescription>
                   </Alert>
                 ) : null}
-                {(preflight?.report.checks ?? []).filter((c) => c.status !== 'Pass').map((c) => (
+                {(preflight?.report.checks ?? []).filter((c) => c.status !== 'Pass' && !isStartAvailabilityCheck(c)).map((c) => (
                   <Alert key={c.id} variant={c.status === 'Fail' ? 'destructive' : 'warning'} testId={`new-session-preflight-${c.id}`}>
                     <AlertTitle>{c.summary}</AlertTitle>
                     {c.remediation != null ? <AlertDescription>{c.remediation}</AlertDescription> : null}
                   </Alert>
                 ))}
+                {selectedFlow !== undefined ? (
+                  <StudioLaunchReadiness
+                    flow={selectedFlow} flows={resolvedFlows} agents={agents} choices={choices} report={preflight?.report ?? null}
+                    onGivenChange={(given, typed): void => { givenTypedRef.current = typed; setChoices((c) => ({ ...c, given_values: given })); }}
+                  />
+                ) : null}
                 {selectedFlow !== undefined ? <SubFlowLaunchPreview flow={selectedFlow} flows={resolvedFlows} /> : null}
                 <div className="flex items-start justify-between gap-3">
                   <p data-testid="new-session-launch-summary" className="text-xs text-muted-foreground">{launchSummary.join(' ')}</p>
@@ -1256,6 +1273,18 @@ function NewSessionModalBody(
                               </div>
                             </div>
                           ))}
+                          <AssetOutputPathOverride
+                            id={`new-session-node-output-path-${node.id}`} className="pl-5" boundLayer="session" agent={matchedAgent}
+                            flowNode={flowOv} projectId={chosenProject?.id} session={sessionOv} folderClient={spec002Client}
+                            folders={chosenProject?.linked_folders.filter((f) => checkedFolderIds.has(f.id))}
+                            onChange={(next): void => {
+                              setChoices((c) => {
+                                const others = (c.node_overrides ?? []).filter((o) => o.node_id !== node.id);
+                                const changes = withOutputPath(c.node_overrides?.find((o) => o.node_id === node.id)?.changes, next);
+                                return { ...c, node_overrides: changes !== null ? [...others, { node_id: node.id, changes }] : others };
+                              });
+                            }}
+                          />
                         </div>
                       );
                     })}
@@ -1782,18 +1811,20 @@ const ESTIMATE_BLOCK_CLASS = 'min-h-17.5 space-y-0.5';
 
 /**
  * The plans of the session's CLIs before it starts: each CLI's tightest window as it printed it,
- * or "not reported". Nothing before the windows are read or when no CLI is chosen.
+ * or "not reported" for one that printed windows without a share now. A CLI that never printed a
+ * window is left out; nothing before the windows are read.
  */
 function PlanPreviewLine(props: { readonly harnessIds: readonly string[] }): ReactElement | null {
-  const windows = useContext(PlanWindowsContext);
+  const windows = useContext(PlanWindowsContext)?.windows ?? [];
   const harnesses = useAgentRosterStore((s) => s.harnesses);
-  if (windows === null || props.harnessIds.length === 0) return null;
-  const parts = props.harnessIds.map((id) => {
+  const parts = props.harnessIds.flatMap((id) => {
+    if (!windows.some((w) => w.harness_id === id)) return [];
     const name = harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? id;
     const w = tightestWindow(windows, id);
     const share = w === null ? null : windowShare(w);
-    return w === null || share === null ? `${name} ${WINDOW_NOT_REPORTED}` : `${name} ${w.sample.label} ${String(Math.round(share))}% used`;
+    return [w === null || share === null ? `${name} ${WINDOW_NOT_REPORTED}` : `${name} ${w.sample.label} ${String(Math.round(share))}% used`];
   });
+  if (parts.length === 0) return null;
   return (
     <span data-testid="new-session-plan-preview" className="text-[11px] tabular-nums text-muted-foreground">
       {`Plans: ${parts.join(' · ')}`}

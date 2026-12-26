@@ -4,8 +4,11 @@
 use std::{collections::BTreeMap, fmt::Write};
 
 use flow_contracts::{
-    CardId, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentSide, ReviewCommentState, TurnId,
+    CardId, MediaCommentAnchor, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentSide,
+    ReviewCommentState, TurnId,
 };
+
+use crate::media_review::{MediaBriefContext, format_media_anchor};
 
 fn matches_at(file_lines: &[String], start_idx: usize, quoted: &[&str]) -> bool {
     let Some(end_idx) = start_idx.checked_add(quoted.len()) else {
@@ -18,6 +21,9 @@ fn matches_at(file_lines: &[String], start_idx: usize, quoted: &[&str]) -> bool 
 
 fn reanchor_one(comment: &ReviewComment, files: &BTreeMap<String, Vec<String>>) -> ReviewComment {
     let mut out = comment.clone();
+    if comment.media_anchor.is_some() {
+        return out;
+    }
     match comment.side {
         ReviewCommentSide::Old => return out,
         ReviewCommentSide::New => {}
@@ -75,7 +81,7 @@ fn reanchor_one(comment: &ReviewComment, files: &BTreeMap<String, Vec<String>>) 
 /// - If the file is missing, the quoted lines disappeared, or they appear at more than one place,
 ///   the comment is marked [`ReviewCommentAnchorStatus::LineChanged`] and keeps its original
 ///   `line_text`, `start_line`, and `end_line` (never guessing).
-/// - `Old`-side comments are returned unchanged.
+/// - `Old`-side comments and media-anchored comments are returned unchanged without scanning text.
 #[must_use]
 pub fn reanchor_comments(
     comments: &[ReviewComment],
@@ -102,10 +108,31 @@ pub fn comment_subject_error(comment: &ReviewComment) -> Option<&'static str> {
     }
 }
 
+const IN_PLACE_EDIT_HINT: &str = "Hint: Your CLI supports image generation/editing — prefer editing the existing image in place around the pinned coordinates (passing the current file as a reference) instead of regenerating from scratch.";
+
+fn sanitize_inline(text: &str) -> String {
+    text.trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 /// Formats a card's [`ReviewCommentState::Open`] comments into the text a developer's next run
 /// reads, ordered by file path and line number. Returns an empty string when no comments are open.
 #[must_use]
 pub fn open_comments_brief(comments: &[ReviewComment]) -> String {
+    open_comments_brief_with_media(comments, &MediaBriefContext::default())
+}
+
+/// Formats a card's [`ReviewCommentState::Open`] comments with optional media context: resolves
+/// pixel dimensions and durations from [`flow_contracts::AssetMeasures`], forwards `source_path`
+/// when revising exported assets, and appends an in-place edit hint only when
+/// `context.asset_generation` is `true` and an open image pin is present.
+#[must_use]
+pub fn open_comments_brief_with_media(
+    comments: &[ReviewComment],
+    context: &MediaBriefContext,
+) -> String {
     let mut open: Vec<&ReviewComment> = comments
         .iter()
         .filter(|comment| comment.state == ReviewCommentState::Open)
@@ -124,30 +151,71 @@ pub fn open_comments_brief(comments: &[ReviewComment]) -> String {
     });
 
     let mut out = String::new();
+    let mut has_image_pin = false;
     for (idx, comment) in open.iter().enumerate() {
         if idx > 0 {
             out.push_str("\n\n");
         }
-        let _ = write!(out, "### {}:", comment.path);
-        if comment.start_line == comment.end_line {
-            let _ = write!(out, "{}", comment.start_line);
-        } else {
-            let _ = write!(out, "{}-{}", comment.start_line, comment.end_line);
+        let asset_info = context.info_for(comment.asset_id.as_ref(), &comment.path);
+        match &comment.media_anchor {
+            Some(anchor) => {
+                if matches!(
+                    anchor,
+                    MediaCommentAnchor::ImagePoint { .. } | MediaCommentAnchor::ImageBox { .. }
+                ) {
+                    has_image_pin = true;
+                }
+                let anchor_desc =
+                    format_media_anchor(anchor, asset_info.and_then(|i| i.measures.as_ref()));
+                let _ = write!(out, "### {} — {anchor_desc}", comment.path);
+                match comment.side {
+                    ReviewCommentSide::Old => out.push_str(" (old)"),
+                    ReviewCommentSide::New => {}
+                }
+                match comment.anchor_status {
+                    ReviewCommentAnchorStatus::LineChanged => out.push_str(" (file changed)"),
+                    ReviewCommentAnchorStatus::Anchored => {}
+                }
+            }
+            None => {
+                let _ = write!(out, "### {}:", comment.path);
+                if comment.start_line == comment.end_line {
+                    let _ = write!(out, "{}", comment.start_line);
+                } else {
+                    let _ = write!(out, "{}-{}", comment.start_line, comment.end_line);
+                }
+                match comment.side {
+                    ReviewCommentSide::Old => out.push_str(" (old)"),
+                    ReviewCommentSide::New => {}
+                }
+                match comment.anchor_status {
+                    ReviewCommentAnchorStatus::LineChanged => out.push_str(" (line changed)"),
+                    ReviewCommentAnchorStatus::Anchored => {}
+                }
+                for line in comment.line_text.split('\n') {
+                    out.push_str("\n> ");
+                    out.push_str(line);
+                }
+            }
         }
-        match comment.side {
-            ReviewCommentSide::Old => out.push_str(" (old)"),
-            ReviewCommentSide::New => {}
-        }
-        match comment.anchor_status {
-            ReviewCommentAnchorStatus::LineChanged => out.push_str(" (line changed)"),
-            ReviewCommentAnchorStatus::Anchored => {}
-        }
-        for line in comment.line_text.split('\n') {
-            out.push_str("\n> ");
-            out.push_str(line);
+        if let Some(src) = asset_info
+            .and_then(|i| i.source_path.as_deref())
+            .map(sanitize_inline)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = write!(
+                out,
+                "\nSource file: {src} (edit the source file and re-export {}).",
+                sanitize_inline(&comment.path)
+            );
         }
         out.push_str("\n\n");
         out.push_str(&comment.body);
+    }
+
+    if context.asset_generation && has_image_pin {
+        out.push_str("\n\n");
+        out.push_str(IN_PLACE_EDIT_HINT);
     }
     out
 }
@@ -157,11 +225,16 @@ mod tests {
     use std::collections::BTreeMap;
 
     use flow_contracts::{
-        CardId, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide,
-        ReviewCommentState, SessionId, TurnId,
+        AssetCatalogId, AssetMeasures, AssetTryId, CardId, MediaCommentAnchor, ReviewComment,
+        ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide, ReviewCommentState,
+        SessionId, TurnId,
     };
 
-    use super::{comment_subject_error, open_comments_brief, reanchor_comments};
+    use super::{
+        IN_PLACE_EDIT_HINT, comment_subject_error, open_comments_brief,
+        open_comments_brief_with_media, reanchor_comments,
+    };
+    use crate::media_review::{MediaBriefContext, MediaCommentAssetInfo};
 
     fn make_comment(
         id: &str,
@@ -191,6 +264,8 @@ mod tests {
             anchor_status: ReviewCommentAnchorStatus::Anchored,
             created_at_ms: 100,
             updated_at_ms: 100,
+            asset_id: None,
+            media_anchor: None,
         }
     }
 
@@ -407,5 +482,132 @@ mod tests {
             Handle the error path.";
         assert_eq!(open_comments_brief(&comments), expected);
         assert_eq!(open_comments_brief(&comments[1..3]), "");
+    }
+
+    #[test]
+    fn reanchor_preserves_media_comments_without_scanning_file_text() {
+        let mut media = make_comment(
+            "c_m",
+            "assets/hero.png",
+            ReviewCommentSide::New,
+            0..=0,
+            "",
+            "Brighten eyes.",
+            ReviewCommentState::Open,
+        );
+        media.asset_id = Some(AssetCatalogId::new("asc_1"));
+        media.media_anchor = Some(MediaCommentAnchor::ImagePoint {
+            x_norm: 0.25,
+            y_norm: 0.5,
+        });
+        assert_eq!(
+            reanchor_comments(std::slice::from_ref(&media), &BTreeMap::new()),
+            vec![media]
+        );
+    }
+
+    #[test]
+    fn open_comments_brief_formats_media_anchors_source_path_and_edit_hint() {
+        let media = |id, path, asset: Option<&str>, ts, anchor, body| {
+            let mut c = make_comment(
+                id,
+                path,
+                ReviewCommentSide::New,
+                0..=0,
+                "",
+                body,
+                ReviewCommentState::Open,
+            );
+            c.created_at_ms = ts;
+            c.asset_id = asset.map(AssetCatalogId::new);
+            c.media_anchor = Some(anchor);
+            c
+        };
+        let comments = vec![
+            media(
+                "c_1",
+                "assets/hero.png",
+                Some("asc_hero"),
+                100,
+                MediaCommentAnchor::ImagePoint {
+                    x_norm: 0.25,
+                    y_norm: 0.5,
+                },
+                "Soften the shadow.",
+            ),
+            media(
+                "c_2",
+                "assets/hero.png",
+                Some("asc_hero"),
+                101,
+                MediaCommentAnchor::ImageBox {
+                    x_norm: 0.1,
+                    y_norm: 0.2,
+                    width_norm: 0.3,
+                    height_norm: 0.4,
+                },
+                "Sharpen the emblem.",
+            ),
+            media(
+                "c_3",
+                "assets/theme.ogg",
+                None,
+                102,
+                MediaCommentAnchor::MediaTimestamp {
+                    start_ms: 1500,
+                    end_ms: Some(2750),
+                },
+                "Remove the pop.",
+            ),
+            media(
+                "c_4",
+                "assets/prop.glb",
+                Some("asc_prop"),
+                103,
+                MediaCommentAnchor::CandidateChoice {
+                    try_id: AssetTryId::new("ast_9"),
+                    candidate_index: 1,
+                },
+                "Take candidate 2.",
+            ),
+        ];
+        let mut ctx = MediaBriefContext::default();
+        ctx.assets_by_id.insert(
+            AssetCatalogId::new("asc_hero"),
+            MediaCommentAssetInfo {
+                measures: Some(AssetMeasures {
+                    width_px: Some(1000),
+                    height_px: Some(500),
+                    ..AssetMeasures::default()
+                }),
+                source_path: Some("work/hero.aseprite".to_owned()),
+            },
+        );
+        ctx.assets_by_id.insert(
+            AssetCatalogId::new("asc_prop"),
+            MediaCommentAssetInfo {
+                measures: None,
+                source_path: Some("work/prop.blend".to_owned()),
+            },
+        );
+
+        let without_gen = open_comments_brief_with_media(&comments, &ctx);
+        for snippet in [
+            "### assets/hero.png — point (0.25, 0.5; 250, 250 px of 1000x500 px)",
+            "### assets/hero.png — box (0.1, 0.2, 0.3x0.4; 100, 100, 300x200 px of 1000x500 px)",
+            "Source file: work/hero.aseprite",
+            "### assets/prop.glb — candidate #2 (index 1, try ast_9)",
+            "Source file: work/prop.blend",
+            "### assets/theme.ogg — timestamp 00:01.500-00:02.750",
+        ] {
+            assert!(without_gen.contains(snippet), "missing: {snippet}");
+        }
+        assert!(!without_gen.contains(IN_PLACE_EDIT_HINT));
+
+        ctx.asset_generation = true;
+        assert!(open_comments_brief_with_media(&comments, &ctx).ends_with(IN_PLACE_EDIT_HINT));
+        assert!(
+            !open_comments_brief_with_media(&comments[2..3], &ctx).contains(IN_PLACE_EDIT_HINT)
+        );
     }
 }

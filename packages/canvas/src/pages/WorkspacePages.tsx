@@ -34,6 +34,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   buildRunPriceLookup,
+  createAssetCatalogApiClient,
   createContextFilesApiClient,
   createPlanMeterClient,
   createSearchApiClient,
@@ -632,6 +633,8 @@ function WatchWallRoute(props: {
 /** The compare page over the sessions loaded in the app. */
 function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | undefined }): ReactElement {
   const sessions = useSessionStore((state) => state.sessions);
+  const apiBaseUrl = useMemo(() => resolveApiBaseUrl().replace(/\/+$/, ''), []);
+  const catalogClient = useMemo(() => createAssetCatalogApiClient(apiBaseUrl), [apiBaseUrl]);
   const client = props.spec003Client;
   if (client === undefined) {
     return <p data-testid="page-compare" className="p-6 text-xs text-muted-foreground">Comparing needs the daemon.</p>;
@@ -641,6 +644,8 @@ function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | u
       client={client}
       sessions={sessions}
       onOpenSession={(id) => { useNavigationStore.getState().openSession(id); }}
+      assetCatalogClient={catalogClient}
+      blobUrl={(hash) => `${apiBaseUrl}/api/assets/${encodeURIComponent(hash)}`}
     />
   );
 }

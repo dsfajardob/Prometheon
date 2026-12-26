@@ -472,6 +472,7 @@ mod tests {
             ignored_files_to_copy: None,
             is_git_repo: Some(true),
             link_status: None,
+            asset_rules: None,
         }
     }
 

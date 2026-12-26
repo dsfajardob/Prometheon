@@ -23,17 +23,23 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, ApiErrorEnvelope, AssetKind, AssetStore, CheckDirectoryRequest,
-    CheckDirectoryResponse, CliProviderDetector, DEFAULT_CHAT_ID_PREFIX, FlowGraph, FlowId,
-    FlowNode, FlowTemplateId, FlowValue, GitSnapshot, HarnessDefinitionFile, HarnessDetection,
-    HarnessOverview, LoginState, NodeId, NodeKind, NodePosition, Project, ProjectFlowBinding,
-    ProjectSpecDetail, ReviewComment, ReviewCommentAnchorStatus, RunDetailsResponse, RunStatus,
-    Session, StartRunResponse, WorkspacePaths, default_ports_for_kind,
+    ART_REFERENCE_PRODUCER, AgentProfile, ApiErrorEnvelope, ArtDirection, ArtReference,
+    ArtReferenceId, AssetFolder, AssetHandle, AssetKind, AssetMadeBy, AssetStore,
+    CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, DEFAULT_CHAT_ID_PREFIX,
+    FlowGraph, FlowId, FlowNode, FlowTemplateId, FlowValue, GitSnapshot, HarnessDefinitionFile,
+    HarnessDetection, HarnessOverview, LoginState, NodeId, NodeKind, NodePosition, Project,
+    ProjectFlowBinding, ProjectSpecDetail, ReviewComment, ReviewCommentAnchorStatus,
+    RunDetailsResponse, RunStatus, SceneFile, SceneManifest, Session, StartRunResponse, TurnId,
+    WorkspacePaths, default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, LOCK_OWNER_FILE_NAME, PersistingAssetStore, RunningDaemon, WorkspaceDb,
-    WorkspaceLookup, acquire_dir_lock, agent_configs::agent_config_path,
-    flow_configs::flow_config_path, start_daemon_with_detector,
+    WorkspaceLookup, acquire_dir_lock,
+    agent_configs::agent_config_path,
+    asset_catalog_db::{CollectedFile, CollectedNodeRun},
+    flow_configs::flow_config_path,
+    picture_requests_db::NewPictureRequest,
+    start_daemon_with_detector,
 };
 use flow_harnesses::HostCliProviderDetector;
 use serde::de::DeserializeOwned;
@@ -537,6 +543,75 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     seed_db
         .insert_trial_run(&started.run_id, &agent.id, "Audit trial")
         .await?;
+    // A picture request watching `art/`, which holds one picture.
+    tokio::fs::create_dir_all(project_dir.join("art")).await?;
+    tokio::fs::write(
+        project_dir.join("art/fox.png"),
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR",
+    )
+    .await?;
+    let picture = seed_db
+        .record_picture_request(NewPictureRequest {
+            session_id: session.id.clone(),
+            turn_id: TurnId::new("trn_audit"),
+            card_id: None,
+            run_id: started.run_id.clone(),
+            node_id: NodeId::from("in_1"),
+            invocation_id: "inv_audit".to_owned(),
+            agent_id: agent.id.clone(),
+            name: "fox".to_owned(),
+            prompt: "A fox".to_owned(),
+            size: None,
+            references: Vec::new(),
+            watch_folder: Some(AssetFolder::new("art")?),
+            target_stem: "art/fox".to_owned(),
+        })
+        .await?;
+    // A collected file of the session, kept at `art/fox.png` (which holds other bytes).
+    let catalog_row = CollectedNodeRun {
+        session_id: Some(session.id.clone()),
+        turn_id: None,
+        card_id: None,
+        run_id: started.run_id.clone(),
+        node_id: NodeId::from("in_1"),
+        iteration: 1,
+        invocation_id: None,
+        agent_id: None,
+        folder_id: None,
+    };
+    let collected = CollectedFile {
+        relative_path: "art/fox.png".to_owned(),
+        file: asset.clone(),
+        measures: None,
+        scene: None,
+        description: None,
+        made_by: AssetMadeBy::NotReported,
+        in_lfs: false,
+    };
+    // A kept scene of one page, served from the same kept bytes.
+    let scene = CollectedFile {
+        relative_path: "art/scene".to_owned(),
+        file: AssetHandle {
+            kind: AssetKind::Scene,
+            mime: "text/html".to_owned(),
+            ..asset.clone()
+        },
+        scene: Some(SceneManifest {
+            entry: "index.html".to_owned(),
+            files: vec![SceneFile {
+                path: "index.html".to_owned(),
+                hash: asset.hash.clone(),
+                mime: "text/html".to_owned(),
+                size_bytes: asset.size_bytes,
+            }],
+        }),
+        ..collected.clone()
+    };
+    let catalog = seed_db
+        .keep_collected_assets(&catalog_row, vec![collected, scene])
+        .await?;
+    let catalog_id = catalog.first().ok_or("no catalog row")?.id.clone();
+    let scene_id = catalog.get(1).ok_or("no scene row")?.id.clone();
     // A child's handover, so the handover GETs read a row (HANDOVER-03C).
     let handover = flow_contracts::HandoverRecord {
         child_session_id: flow_contracts::SessionId::new("ses_audit_child"),
@@ -576,6 +651,31 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         given_values: None,
     });
     seed_db.create_session(&child).await?;
+    // One art direction reference picture so GET .../references/{reference_id}/content streams real bytes.
+    let art_ref_blob = PersistingAssetStore::new(&project_paths.assets, seed_db.clone())
+        .put_bytes(
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR",
+            "ref.png",
+            AssetKind::Image,
+            "image/png",
+            &NodeId::from(ART_REFERENCE_PRODUCER),
+        )
+        .await?;
+    let art_ref_id = ArtReferenceId::new("arf_audit");
+    seed_db
+        .save_art_direction(
+            &ArtDirection {
+                references: vec![ArtReference {
+                    id: art_ref_id.clone(),
+                    file: art_ref_blob,
+                    note: None,
+                    added_at_utc_ms: 1,
+                }],
+                ..ArtDirection::default()
+            },
+            Some(0),
+        )
+        .await?;
     seed_db.pool().close().await;
     drop(seed_db);
 
@@ -800,6 +900,19 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/projects/{id}/agent-overrides",
             format!("/api/projects/{}/agent-overrides", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/art-direction",
+            format!("/api/projects/{}/art-direction", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/art-direction/references/{reference_id}/content",
+            format!(
+                "/api/projects/{}/art-direction/references/{}/content",
+                project.id, art_ref_id
+            ),
             StatusCode::OK,
         ),
         (
@@ -1344,6 +1457,70 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/library/local-mcp",
             "/api/library/local-mcp".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/asset-templates",
+            "/api/asset-templates".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/picture-requests",
+            format!("/api/sessions/{}/picture-requests", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/picture-requests/{request_id}",
+            format!(
+                "/api/sessions/{}/picture-requests/{}",
+                session.id, picture.id
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/picture-requests/{request_id}/watched/{name}",
+            format!(
+                "/api/sessions/{}/picture-requests/{}/watched/fox.png",
+                session.id, picture.id
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets",
+            format!("/api/sessions/{}/assets", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets",
+            format!("/api/sessions/{}/assets?tree=true", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets/report-manifest",
+            format!("/api/sessions/{}/assets/report-manifest", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets/{asset_id}",
+            format!("/api/sessions/{}/assets/{catalog_id}", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets/{asset_id}/diff-pair",
+            format!("/api/sessions/{}/assets/{catalog_id}/diff-pair", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets/{asset_id}/content",
+            format!("/api/sessions/{}/assets/{catalog_id}/content", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets/{asset_id}/scene/{*path}",
+            format!(
+                "/api/sessions/{}/assets/{scene_id}/scene/index.html",
+                session.id
+            ),
             StatusCode::OK,
         ),
         (

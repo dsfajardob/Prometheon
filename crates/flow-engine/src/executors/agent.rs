@@ -316,7 +316,29 @@ impl NodeExecutor for AgentExecutor {
         };
 
         let workdir = if let Some(sub) = output_subdir {
-            let target = base_dir.join(sub);
+            // A link on the way would put the agent's work outside the project.
+            let mut target = base_dir.clone();
+            for part in Path::new(sub).components() {
+                target.push(part);
+                let meta = tokio::fs::symlink_metadata(&target).await;
+                if meta.is_ok_and(|m| m.file_type().is_symlink()) {
+                    let why = format!(
+                        "The output path '{sub}' goes through a link. Choose a folder inside the project."
+                    );
+                    return Ok(self
+                        .failed_result(
+                            &req,
+                            worktree_path,
+                            None,
+                            TokenUsage::default(),
+                            QuotaStatus::Healthy,
+                            None,
+                            false,
+                            NodeExecutionFailure::Execution(why),
+                        )
+                        .await);
+                }
+            }
             tokio::fs::create_dir_all(&target).await?;
             target
         } else {

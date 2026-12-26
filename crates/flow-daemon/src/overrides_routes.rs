@@ -30,7 +30,9 @@ use flow_engine::{
 use serde::Deserialize;
 
 use crate::{
-    definitions::{agent_cli_id_errors, ensure_no_secret, typed_fallback_id_errors},
+    definitions::{
+        agent_cli_id_errors, ensure_no_secret, output_path_errors, typed_fallback_id_errors,
+    },
     error::{DaemonError, Spec002ApiError},
     overrides_db::{
         ALL_AGENTS_SCOPE_KEY, OverrideRevisionConflict, UpsertOverrideError, is_empty_override,
@@ -191,7 +193,8 @@ fn validate_override_update(
 }
 
 /// The CLI-option checks of an agent change: a model, effort or fallback id that could be
-/// read as an option, and environment variable names. Fields are named under `prefix`.
+/// read as an option, environment variable names, and an output path a run cannot use. Fields
+/// are named under `prefix`.
 pub(crate) fn agent_override_option_errors(
     prefix: &str,
     patch: &AgentOverride,
@@ -208,6 +211,7 @@ pub(crate) fn agent_override_option_errors(
     if let Some(env_names) = patch.env_names.as_deref() {
         errors.extend(validate_env_names(env_names));
     }
+    errors.extend(output_path_errors(prefix, patch));
     errors
 }
 

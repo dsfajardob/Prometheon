@@ -33,7 +33,7 @@ use flow_daemon::{
     AgentToolService, DaemonConfig, InvocationRequest, InvocationRunner, RunningDaemon,
     WorkspaceStores, plans_db, start_daemon_with_detector,
 };
-use flow_harnesses::DefaultHarnessRegistry;
+use flow_harnesses::{DefaultHarnessRegistry, HeadlessHarnessAdapter};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -90,11 +90,94 @@ impl HarnessAdapter for Printed {
     }
 }
 
+/// A local model server that does not answer: an outage, never a limit.
+struct Unreachable;
+
+#[async_trait]
+impl HarnessAdapter for Unreachable {
+    async fn execute(
+        &self,
+        _: HarnessRequest,
+        _: mpsc::Sender<RawLogChunk>,
+        _: CancellationToken,
+    ) -> ContractResult<HarnessOutcome> {
+        Err(ContractError::Harness(
+            "local_server_unreachable: no answer".into(),
+        ))
+    }
+}
+
+/// Codex's own command line, played by the fake CLI with `script`, its home in `home`.
+struct FakeCodex(PathBuf, PathBuf);
+
+#[async_trait]
+impl HarnessAdapter for FakeCodex {
+    async fn execute(
+        &self,
+        mut req: HarnessRequest,
+        logs: mpsc::Sender<RawLogChunk>,
+        cancel: CancellationToken,
+    ) -> ContractResult<HarnessOutcome> {
+        let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/fake-cli-provider.mjs");
+        let cl = &mut req.command_line;
+        let mut args = vec![
+            fake.to_string_lossy().into_owned(),
+            "--provider".into(),
+            "codex".into(),
+        ];
+        args.append(&mut cl.args);
+        (cl.program, cl.args) = ("node".into(), args);
+        let set = &mut cl.env.set;
+        set.insert("FAKE_CLI_NO_DELIVERABLE".into(), "1".into());
+        set.insert(
+            "FAKE_CLI_STREAM_FIXTURE".into(),
+            self.0.to_string_lossy().into_owned(),
+        );
+        set.insert("CODEX_HOME".into(), self.1.to_string_lossy().into_owned());
+        HeadlessHarnessAdapter::new(200)
+            .execute(req, logs, cancel)
+            .await
+    }
+}
+
+fn runner(adapter: Arc<dyn HarnessAdapter>, cli: &str) -> InvocationRunner {
+    InvocationRunner {
+        environment: Default::default(),
+        harnesses: Arc::new(DefaultHarnessRegistry::default()),
+        adapter,
+        tools: AgentToolService::default(),
+        endpoint: ToolEndpoint {
+            base_url: "http://127.0.0.1:9".into(),
+        },
+        helper: PathBuf::from("/nonexistent/prometheon-tool"),
+        data_dir: None,
+        holds: None,
+        detection: Some(support::nowhere_detection(&[cli])),
+    }
+}
+
+/// As every run of a flow or a session step asks: no node events of its own.
+fn request(plan: InvocationPlan) -> InvocationRequest {
+    InvocationRequest {
+        plan,
+        owned_paths: None,
+        check_command: None,
+        publish_node_events: false,
+        cancel: CancellationToken::new(),
+        coordinator: None,
+    }
+}
+
 fn plan(ws: &std::path::Path) -> TestResult<InvocationPlan> {
+    plan_on(ws, "ClaudeCode", "claude-opus-4-6")
+}
+
+fn plan_on(ws: &std::path::Path, cli: &str, model: &str) -> TestResult<InvocationPlan> {
     let agent: AgentConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "agent_id": "agt_dev", "name": "Dev", "role": "Dev",
-        "category": "Cli", "harness_class": "ClaudeCodeHarness", "provider": "ClaudeCode",
-        "model": "claude-opus-4-6", "system_prompt": "", "main_prompt": "",
+        "category": "Cli", "harness_class": format!("{cli}Harness"), "provider": cli,
+        "model": model, "system_prompt": "", "main_prompt": "",
         "output_contract": { "kind": "any" },
         "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] },
         "fallback_models": [], "fallback_when_judging": false, "capabilities": [],
@@ -128,7 +211,9 @@ fn plan(ws: &std::path::Path) -> TestResult<InvocationPlan> {
 }
 
 /// A run's stream: a window read, the same again (no new row), a change, then the limit hit
-/// on that window. All kept in the workspace store, nothing asked of the CLI.
+/// on that window, recorded though the run (as a flow's or a session step's) publishes no node
+/// events. A local server that does not answer is no limit. All kept in the workspace store,
+/// nothing asked of the CLI.
 #[tokio::test]
 async fn windows_a_run_printed_are_kept_on_change_and_its_limit_hit_recorded() -> TestResult {
     let tmp = TempDir::new()?;
@@ -142,29 +227,13 @@ async fn windows_a_run_printed_are_kept_on_change_and_its_limit_hit_recorded() -
         rejected.to_string(),
     ];
     let adapter = Arc::new(Printed(Mutex::new(lines), true, AtomicUsize::new(0)));
-    let runner = InvocationRunner {
-        environment: Default::default(),
-        harnesses: Arc::new(DefaultHarnessRegistry::default()),
-        adapter: Arc::clone(&adapter) as Arc<dyn HarnessAdapter>,
-        tools: AgentToolService::default(),
-        endpoint: ToolEndpoint {
-            base_url: "http://127.0.0.1:9".into(),
-        },
-        helper: PathBuf::from("/nonexistent/prometheon-tool"),
-        data_dir: None,
-        holds: None,
-        detection: Some(support::nowhere_detection(&["ClaudeCode"])),
-    };
-    let req = InvocationRequest {
-        plan: plan(tmp.path())?,
-        owned_paths: None,
-        check_command: None,
-        publish_node_events: true,
-        cancel: CancellationToken::new(),
-        coordinator: None,
-    };
-    runner.run(&store, req).await;
+    let printed = Arc::clone(&adapter) as Arc<dyn HarnessAdapter>;
+    runner(printed, "ClaudeCode")
+        .run(&store, request(plan(tmp.path())?))
+        .await;
     assert_eq!(adapter.2.load(Ordering::SeqCst), 1, "one run, no probe");
+    let down = runner(Arc::new(Unreachable), "ClaudeCode");
+    down.run(&store, request(plan(tmp.path())?)).await;
     let pool = store.db().pool();
     let history: Vec<(Option<f64>, String)> = sqlx::query_as(
         "SELECT used_percent, source FROM plan_readings WHERE harness_id = 'ClaudeCode'
@@ -195,6 +264,48 @@ async fn windows_a_run_printed_are_kept_on_change_and_its_limit_hit_recorded() -
         })
         .collect();
     assert_eq!(hit, [("ClaudeCode", Some("five_hour"), true)]);
+    Ok(())
+}
+
+/// Codex's windows come from its session record, at the end of a run that ended by itself,
+/// through the fake CLI: they reach the store.
+#[tokio::test]
+async fn codex_windows_from_its_record_reach_the_store() -> TestResult {
+    let tmp = TempDir::new()?;
+    let store = WorkspaceStores::new().open(tmp.path()).await?;
+    let home = tmp.path().join("codex-home");
+    let record = home.join("sessions/2026/12/26/rollout-2026-12-26T10-00-00-thr_w.jsonl");
+    let limits = json!({"primary": {"used_percent": 64.0, "window_minutes": 300, "resets_at": 1_797_916_375}});
+    let payload = json!({"type": "token_count", "info": {"total_token_usage": {"input_tokens": 10, "output_tokens": 1}}, "rate_limits": limits});
+    let line =
+        json!({"timestamp": "2026-12-26T10:00:05Z", "type": "event_msg", "payload": payload});
+    let script = [
+        json!({"type": "thread.started", "thread_id": "thr_w"}),
+        json!({"fake_cli": {"append_file": record, "line": line.to_string()}}),
+        json!({"type": "turn.completed", "usage": {"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": 1}}),
+    ];
+    let fixture = tmp.path().join("stream.jsonl");
+    let lines: Vec<String> = script.iter().map(Value::to_string).collect();
+    std::fs::write(&fixture, lines.join("\n"))?;
+    let codex = runner(Arc::new(FakeCodex(fixture, home)), "Codex");
+    codex
+        .run(
+            &store,
+            request(plan_on(tmp.path(), "Codex", "gpt-6.2-sol")?),
+        )
+        .await;
+    let (windows, _) = plans_db::read_plans(store.db().pool(), now_utc_ms()).await?;
+    let kept: Vec<_> = (windows.iter())
+        .map(|(h, s, _)| {
+            (
+                h.as_str(),
+                s.window_key.as_str(),
+                s.used_percent,
+                s.resets_at_utc_ms,
+            )
+        })
+        .collect();
+    assert_eq!(kept, [("Codex", "5h", Some(64.0), Some(1_797_916_375_000))]);
     Ok(())
 }
 
@@ -312,6 +423,8 @@ async fn the_plans_page_serves_facts_and_never_asks_a_cli() -> TestResult {
     let readings = [
         (sample("5h", 85.0, Some(now + DAY_MS)), now - 60_000),
         (sample("weekly", 30.0, Some(now - 60_000)), now - DAY_MS),
+        // Read 61 days ago: no longer served (a read never prunes).
+        (sample("monthly", 97.0, None), now - 61 * DAY_MS),
     ]
     .map(|(sample, at)| PlanWindowReading {
         harness_id: HarnessId::new("Codex"),
@@ -321,12 +434,19 @@ async fn the_plans_page_serves_facts_and_never_asks_a_cli() -> TestResult {
         invocation_id: None,
     });
     plans_db::save_readings(pool, &readings, now).await?;
-    for at in [now - 3 * DAY_MS, now - DAY_MS] {
+    // Two hits on the 5-hour window before its reading, then one that names no window, its
+    // reset an hour ahead: the CLI itself is at its limit until then.
+    let hour = 3_600_000;
+    for (at, key, resets) in [
+        (now - 3 * DAY_MS, Some("5h"), None),
+        (now - DAY_MS, Some("5h"), None),
+        (now - 60_000, None, Some(now + hour)),
+    ] {
         let hit = ProviderLimitEvent {
             harness_id: HarnessId::new("Codex"),
-            window_key: Some("5h".into()),
+            window_key: key.map(Into::into),
             message: None,
-            resets_at_utc_ms: None,
+            resets_at_utc_ms: resets,
             hit_at_utc_ms: at,
             invocation_id: None,
             session_id: None,
@@ -381,16 +501,23 @@ async fn the_plans_page_serves_facts_and_never_asks_a_cli() -> TestResult {
     let before: Vec<_> = (body["limit_events"].as_array().ok_or("no hits")?.iter())
         .map(|h| h["tokens_before"].clone())
         .collect();
-    assert_eq!(before, [Value::Null, json!(302)]);
+    assert_eq!(before, [Value::Null, json!(302), json!(42)]);
     let cli = &body["clis"][0];
     assert_eq!(
         (
             &cli["harness_id"],
             &cli["login"],
-            &cli["tokens_since_last_limit"]
+            &cli["tokens_since_last_limit"],
+            &cli["at_limit_until_utc_ms"],
         ),
-        (&json!("Codex"), &json!("signed_in"), &json!(42))
+        (
+            &json!("Codex"),
+            &json!("signed_in"),
+            &json!(0),
+            &json!(now + hour)
+        )
     );
+    assert_eq!(body["stores_left_out"], json!(0));
     assert_eq!(
         asked.load(Ordering::SeqCst),
         1,

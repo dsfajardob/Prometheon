@@ -14,10 +14,11 @@ use crate::{TurnRoundFlowEngine, disabled_effects::bypass_disabled_nodes};
 
 /// The graph a session launched as `snap` runs: its flow compiled, with the nodes off for the
 /// session passed over ([`bypass_disabled_nodes`]: their downstream is handed what they would
-/// have been handed) and the launch values of its text inputs. The set START froze at launch
-/// is exact (the flow's own off flags are already in it, less the nodes the session turned
-/// back on); older snapshots fall back to the session's own switches on top of the flow's
-/// flags.
+/// have been handed), the launch values of its text inputs and the values it was given
+/// (`ui_meta.given`, read as `given.<name>`). The set START froze at launch is exact (the
+/// flow's own off flags are already in it, less the nodes the session turned back on, plus the
+/// nodes the start turned off because they cannot work here); older snapshots fall back to the
+/// session's own switches on top of the flow's flags.
 ///
 /// # Errors
 /// The flow does not compile.
@@ -45,6 +46,9 @@ pub fn session_run_graph(snap: &SessionLaunchSnapshot) -> ContractResult<FlowGra
                 *value = FlowValue::Text(text.clone());
             }
         }
+    }
+    if let Some(given) = &snap.given_values {
+        graph.ui_meta.get_or_insert_with(Default::default).given = Some(given.clone());
     }
     Ok(graph)
 }
@@ -269,6 +273,54 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+        Ok(())
+    }
+
+    /// A node the start turned off (in the frozen set) is passed over like any node that is off,
+    /// and the values the session was given reach the graph it runs.
+    #[test]
+    fn the_run_graph_passes_over_nodes_the_start_turned_off_and_holds_what_it_was_given()
+    -> Result<(), String> {
+        let agent = |id: &str| {
+            json!({ "node_id": id, "label": id, "agent_id": "agt",
+            "turn_id": "s1", "position": { "x": 0, "y": 0 } })
+        };
+        let link = |id: &str, from: &str, to: &str| {
+            json!({ "id": id, "from_node": from,
+            "from_port": if from == "start" { "out" } else { "text" }, "to_node": to,
+            "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff" })
+        };
+        let given = json!({ "way": "picture" });
+        for (given_values, want) in [(given.clone(), Some(given)), (Value::Null, None)] {
+            let snap: SessionLaunchSnapshot = serde_json::from_value(json!({
+                "flow": { "schema_version": 1, "flow_id": "flw_t", "name": "T",
+                    "description": "", "is_template": false,
+                    "engine_class": "TurnRoundFlowEngine",
+                    "start_node": { "node_id": "start", "label": "Start",
+                        "position": { "x": 0, "y": 0 } },
+                    "end_node": { "node_id": "end", "label": "End",
+                        "position": { "x": 9, "y": 0 } },
+                    "turns": [{ "id": "s1", "order_index": 1, "title": "Make",
+                        "description": "" }],
+                    "inputs": [], "loops": [], "agents": [agent("pic"), agent("rev")],
+                    "connections": [link("e1", "start", "pic"), link("e2", "pic", "rev")] },
+                "skipped_step_ids": [], "disabled_node_ids": ["pic"],
+                "given_values": given_values, "launched_at_utc_ms": 0
+            }))
+            .map_err(|e| e.to_string())?;
+            let graph = session_run_graph(&snap).map_err(|e| e.to_string())?;
+            let ids = |n: &FlowNode| n.id.to_string();
+            assert!(!graph.nodes.iter().map(ids).any(|id| id == "pic"));
+            let edges: Vec<(&str, &str)> = (graph.edges.iter())
+                .map(|e| (e.source_node.as_str(), e.target_node.as_str()))
+                .collect();
+            assert!(edges.contains(&("start", "rev")), "{edges:?}");
+            let got = graph.ui_meta.and_then(|m| m.given);
+            assert_eq!(
+                serde_json::to_value(got).map_err(|e| e.to_string())?,
+                json!(want)
+            );
+        }
         Ok(())
     }
 }

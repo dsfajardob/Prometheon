@@ -561,6 +561,20 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it('covers the whole window even inside a spaced list: the scrim takes no margin', () => {
+    render(
+      <div className="space-y-5">
+        <p>Above</p>
+        <Dialog open onOpenChange={(): void => undefined}>
+          <DialogContent testId="spaced-dialog"><DialogTitle>Spaced</DialogTitle></DialogContent>
+        </Dialog>
+        <p>Below</p>
+      </div>,
+    );
+    const scrim = screen.getByTestId('spaced-dialog').parentElement;
+    expect(scrim?.className.split(/\s+/)).toEqual(expect.arrayContaining(['fixed', 'inset-0', 'm-0']));
+  });
+
   it('gives the focus back to the menu trigger when a menu item opened the dialog', () => {
     function FromMenu(): ReactElement {
       const [open, setOpen] = useState(false);
