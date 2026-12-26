@@ -1,8 +1,7 @@
 import { useEffect } from 'react';
 import type { ReactElement } from 'react';
-import {
-  levelTone, tightestWindow, useAgentRosterStore, useNavigationStore, usePlanMeterStore, useRunTelemetryStore, windowShare,
-} from '@prometheon/domain';
+import { levelTone, tightestWindow, windowShare } from '@prometheon/contracts';
+import { useAgentRosterStore, useNavigationStore, usePlanMeterStore, useRunTelemetryStore } from '@prometheon/domain';
 import type { PlanMeterClient } from '@prometheon/domain';
 import { TONE_FILL } from './PlansPage';
 

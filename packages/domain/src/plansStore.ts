@@ -303,61 +303,6 @@ export function createPlanMeterClient(baseUrl: string): PlanMeterClient {
   };
 }
 
-/** How a window or CLI reads at a glance: no colour when nothing is known. */
-export type MeterTone = 'calm' | 'amber' | 'red' | 'none';
-
-export function levelTone(level: PlanWindowLevel): MeterTone {
-  switch (level) {
-    case 'ok': return 'calm';
-    case 'warning': return 'amber';
-    case 'critical':
-    case 'exhausted': return 'red';
-    case 'unknown': return 'none';
-    default: return level satisfies never;
-  }
-}
-
-/** A share the CLI did not print, or one no longer true after its reset: never a guess. */
-export const WINDOW_NOT_REPORTED = 'not reported';
-
-/** `2d 4h`, `3h 05m`, `12m`, `under a minute`. */
-export function formatSpan(ms: number): string {
-  const minutes = Math.floor(Math.max(0, ms) / 60_000);
-  if (minutes < 1) return 'under a minute';
-  const [d, h, m] = [Math.floor(minutes / 1440), Math.floor((minutes % 1440) / 60), minutes % 60];
-  if (d > 0) return `${String(d)}d ${String(h)}h`;
-  if (h > 0) return `${String(h)}h ${String(m).padStart(2, '0')}m`;
-  return `${String(m)}m`;
-}
-
-/** The share shown for a window: none once it reset or when the CLI printed none. */
-export function windowShare(w: PlanWindowState): number | null {
-  if (w.reset_since === true || (w.sample.used_percent == null && w.level !== 'exhausted')) return null;
-  if (w.level === 'exhausted') return 100;
-  return w.sample.used_percent ?? null;
-}
-
-/** The words under a window's bar: its reset, how old the reading is, or that it reset since. */
-export function windowNotes(w: PlanWindowState, nowUtcMs: number): readonly string[] {
-  const notes: string[] = [];
-  const resets = w.sample.resets_at_utc_ms;
-  if (w.reset_since === true && resets != null) notes.push(`reset ${formatSpan(nowUtcMs - resets)} ago: not known until the CLI runs again`);
-  else if (resets != null) notes.push(`resets in ${formatSpan(resets - nowUtcMs)}`);
-  if (w.stale === true) notes.push(`read ${formatSpan(nowUtcMs - w.read_at_utc_ms)} ago`);
-  return notes;
-}
-
-/** The tightest window of one CLI that has a share, for its sidebar bar; `null` without one. */
-export function tightestWindow(windows: readonly PlanWindowState[], harnessId: string): PlanWindowState | null {
-  let best: PlanWindowState | null = null;
-  for (const w of windows) {
-    const share = w.harness_id === harnessId ? windowShare(w) : null;
-    if (share === null) continue;
-    if (best === null || share > (windowShare(best) ?? -1)) best = w;
-  }
-  return best;
-}
-
 /** Why the thresholds cannot be saved, or `null`. */
 export function thresholdsError(t: PlanMeterThresholds): string | null {
   const whole = Number.isInteger(t.warn_percent) && Number.isInteger(t.critical_percent);
