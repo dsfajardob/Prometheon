@@ -47,6 +47,9 @@ export type { DrawerShellProps } from './DrawerShell';
 export { ErrorBanner } from './ErrorBanner';
 export type { ErrorBannerProps } from './ErrorBanner';
 
+export { ErrorBoundary, ErrorState } from './ErrorBoundary';
+export type { ErrorBoundaryProps, ErrorStateProps } from './ErrorBoundary';
+
 export { FieldErrorText } from './FieldErrorText';
 export type { FieldErrorTextProps } from './FieldErrorText';
 
@@ -85,6 +88,9 @@ export type { PanelProps } from './Panel';
 
 export { PortPill } from './PortPill';
 export type { PortPillProps, UiPortDataType } from './PortPill';
+
+export { RelativeTime, formatRelativeTime } from './RelativeTime';
+export type { RelativeTimeProps } from './RelativeTime';
 
 export { PromptTextarea } from './PromptTextarea';
 export type { PromptTextareaProps } from './PromptTextarea';
@@ -233,11 +239,14 @@ export {
   NodeStatusBadge,
   QuotaStatusBadge,
   RunStatusBadge,
+  StatusIndicator,
 } from './StatusBadge';
 export type {
   NodeStatusBadgeProps,
   QuotaStatusBadgeProps,
   RunStatusBadgeProps,
+  StatusIndicatorProps,
+  StatusShape,
   UiNodeStatus,
   UiQuotaKind,
   UiRunStatus,
