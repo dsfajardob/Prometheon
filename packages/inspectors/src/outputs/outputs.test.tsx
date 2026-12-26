@@ -45,6 +45,26 @@ describe('typed outputs, documents and failure summaries at 1440x900', () => {
     await waitFor(() => { expect(screen.getByTestId('data-output-copy').textContent).toBe('Copied'); });
   });
 
+  it('prints a unit only when the key states it, and reads small date numbers as seconds', () => {
+    const json = { duration: 90, cost: 3, size: 12, started_at: 1766700000, created_at_utc_ms: 1766700000000 };
+    render(<DataOutputRenderer kind="Data" name="metrics" value={{ Json: json }} check={null} apiBaseUrl="" />);
+    expect(screen.getByTestId('data-output-row-duration').textContent).toBe('durationnumber90');
+    expect(screen.getByTestId('data-output-row-cost').textContent).toBe('costnumber3');
+    expect(screen.getByTestId('data-output-row-size').textContent).toBe('sizenumber12');
+    const seconds = screen.getByTestId('data-output-row-started_at').textContent;
+    expect(seconds).toContain('2025');
+    expect(seconds).toBe(screen.getByTestId('data-output-row-created_at_utc_ms').textContent?.replace('created_at_utc_ms', 'started_at'));
+  });
+
+  it('a refused clipboard leaves Copy as it was', async () => {
+    const writeText = vi.fn((): Promise<void> => Promise.reject(new Error('denied')));
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(<DataOutputRenderer kind="Data" name="metrics" value={{ Json: { a: 1 } }} check={null} apiBaseUrl="" />);
+    fireEvent.click(screen.getByTestId('data-output-copy'));
+    await waitFor(() => { expect(writeText).toHaveBeenCalled(); });
+    expect(screen.getByTestId('data-output-copy').textContent).toBe('Copy');
+  });
+
   it('renders headings, lists, tables and CAS images, and blocks scripts, handlers and outside loads', () => {
     const markdown = [
       '# Report',
@@ -69,9 +89,20 @@ describe('typed outputs, documents and failure summaries at 1440x900', () => {
     const blocked = screen.getAllByTestId('markdown-blocked-image').map((node) => node.textContent);
     expect(blocked).toEqual(['Image not loaded: https://evil.example/x.png', 'Image not loaded: data:image/png;base64,AAAA']);
     expect(container.querySelector('script')).toBeNull();
-    expect(container.innerHTML).not.toMatch(/onerror|alert\(1\)|href="javascript/);
+    expect(container.querySelector('[onerror]')).toBeNull();
+    expect(container.querySelector('a[href^="javascript"]')).toBeNull();
+    expect(container.textContent).toContain('<script>alert(1)</script>');
     expect(container.textContent).toContain('click (javascript:alert(3))');
     expect(screen.getByRole('link', { name: 'mail' }).getAttribute('href')).toBe('mailto:a@b.c');
+  });
+
+  it('keeps angle-bracket text in prose as written', () => {
+    const { container } = render(<MarkdownDocumentViewer markdown={'The function returns Vec<String> and takes Option<T>.\n\n- Result<u8, Error>\n\n| Map<K, V> |\n| --- |\n| <main> |'} />);
+    expect(container.querySelector('p')?.textContent).toBe('The function returns Vec<String> and takes Option<T>.');
+    expect(container.querySelector('li')?.textContent).toBe('Result<u8, Error>');
+    expect(container.querySelector('th')?.textContent).toBe('Map<K, V>');
+    expect(container.querySelector('td')?.textContent).toBe('<main>');
+    expect(container.querySelector('main')).toBeNull();
   });
 
   it('draws valid Mermaid flowcharts and shows other diagrams as source with the reason', () => {

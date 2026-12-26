@@ -31,15 +31,18 @@ function formatDuration(ms: number): string {
   return `${String(minutes)} min ${String(Math.round((ms % 60_000) / 1000))} s`;
 }
 
-/** A number read with the unit its key names; a plain number otherwise. */
+/** Below this a date number is in seconds (what `date +%s` gives), from it on in milliseconds. */
+const MILLISECONDS_FROM = 1e11;
+
+/** A number read with the unit its key's suffix states (`_ms`, `_bytes`, `_usd`, ...); a plain number otherwise. */
 export function formatNumber(key: string, value: number): string {
-  if (DATE_KEY.test(key)) return formatDate(value);
-  if (/(_ms|^ms|duration)$/i.test(key)) return formatDuration(value);
-  if (/(_bytes|^bytes|^size)$/i.test(key)) return formatBytes(value);
-  if (/(_usd|^cost)$/i.test(key)) return `$${value.toFixed(2)}`;
-  if (/(_pct|_percent|^percent)$/i.test(key)) return `${String(value)}%`;
-  if (/tokens$/i.test(key)) return `${value.toLocaleString()} tokens`;
-  if (/(_s|_secs|_seconds)$/i.test(key)) return `${String(value)} s`;
+  if (DATE_KEY.test(key)) return formatDate(Math.abs(value) >= MILLISECONDS_FROM ? value : value * 1000);
+  if (/_ms$/i.test(key)) return formatDuration(value);
+  if (/_bytes$/i.test(key)) return formatBytes(value);
+  if (/_usd$/i.test(key)) return `$${value.toFixed(2)}`;
+  if (/_(pct|percent)$/i.test(key)) return `${String(value)}%`;
+  if (/_tokens$/i.test(key)) return `${value.toLocaleString()} tokens`;
+  if (/_(s|secs|seconds)$/i.test(key)) return `${String(value)} s`;
   return value.toLocaleString();
 }
 
@@ -154,7 +157,7 @@ function JsonDataBody({ json }: { readonly json: Value }): ReactElement {
   const [asJson, setAsJson] = useState(false);
   const [copied, setCopied] = useState(false);
   const copy = (): void => {
-    void navigator.clipboard.writeText(JSON.stringify(json, null, 2)).then(() => { setCopied(true); });
+    void navigator.clipboard.writeText(JSON.stringify(json, null, 2)).then(() => { setCopied(true); }, () => { setCopied(false); });
   };
   return (
     <div className="flex flex-col gap-1.5">
