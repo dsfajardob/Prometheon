@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ClipboardEvent, KeyboardEvent, ReactElement } from 'react';
 import type { AgentAttribution, ChatId, ChatLimits, ChatMentionTarget, ChatMessage, ChatMessageId, ChatRole, HarnessOverview, SessionId } from '@prometheon/contracts';
 import {
@@ -6,7 +6,8 @@ import {
   useAgentRosterStore, useChatStore, useConnectionStore, useNavigationStore, useSessionStore,
 } from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, EventStreamClient } from '@prometheon/domain';
-import { Button, DrawerShell, FIELD_CLASS, Select, SelectItem, cn, isEditableElementFocused } from '@prometheon/ui';
+import { AttachmentPasteZone, Button, DrawerShell, FIELD_CLASS, PICTURE_TYPES, Select, SelectItem, cn, isEditableElementFocused, useAttachmentHost } from '@prometheon/ui';
+import type { AttachmentUpload, PastedAttachment } from '@prometheon/ui';
 import { MessageSquare, Paperclip, Plus, X } from 'lucide-react';
 import { readAttachment } from './NewSessionModal';
 import { OfflineGuard } from '../ConnectionStatusStrip';
@@ -269,6 +270,15 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const [draft, setDraft] = useState(opened?.text ?? '');
   const [caret, setCaret] = useState(draft.length);
   const [files, setFiles] = useState<readonly File[]>(opened?.files ?? []);
+  // A pasted picture goes to the project's CAS first; its bytes then go with the message as a file.
+  const pictureHost = useAttachmentHost();
+  const [pictures, setPictures] = useState<readonly PastedAttachment[]>([]);
+  const [pictureFiles, setPictureFiles] = useState<Readonly<Record<string, File>>>({});
+  const uploadPicture = useMemo<AttachmentUpload | null>(() => pictureHost === null ? null : async (file) => {
+    const stored = await pictureHost.upload(file);
+    setPictureFiles((known) => ({ ...known, [stored.hash]: file }));
+    return stored;
+  }, [pictureHost]);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [lastSent, setLastSent] = useState<SentMessage | null>(null);
@@ -411,18 +421,21 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     setNotice(null);
   };
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
-    const pasted = Array.from(event.clipboardData.items)
+    const all = Array.from(event.clipboardData.items)
       .filter((item) => item.kind === 'file')
       .map((item) => item.getAsFile())
       .filter((file): file is File => file !== null);
+    // With a project, pictures are left to the paste zone around the composer, which uploads them.
+    const pasted = uploadPicture === null ? all : all.filter((file) => !PICTURE_TYPES.includes(file.type));
     if (pasted.length === 0) return;
-    event.preventDefault();
+    if (pasted.length === all.length) event.preventDefault();
     addFiles(pasted);
   };
 
   const content = draft.trim();
   const offline = useConnectionStore((state) => state.reach === 'offline');
-  const canSend = !offline && chatId !== null && listing !== null && !sending && (content.length > 0 || files.length > 0);
+  const sentFiles = [...files, ...pictures.flatMap((picture) => pictureFiles[picture.hash] ?? [])];
+  const canSend = !offline && chatId !== null && listing !== null && !sending && (content.length > 0 || sentFiles.length > 0);
   // A send that ends gives the focus back to the composer when it fell to the page (a Send button
   // the mouse pressed is disabled meanwhile) or stayed in the chat; never from a field elsewhere.
   const takeFocusBack = (): void => {
@@ -431,7 +444,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   };
   const send = async (): Promise<void> => {
     if (!canSend) return;
-    const problem = limitProblem(content, files, listing.limits);
+    const problem = limitProblem(content, sentFiles, listing.limits);
     if (problem !== null) {
       setNotice(problem);
       takeFocusBack();
@@ -440,7 +453,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     // Until it answers, what it took is no draft; if it fails, it goes back to whichever drawer is open.
     let settle: (back: ChatDraft | null) => void = () => undefined;
     inFlight.current = new Promise((resolve) => { settle = resolve; });
-    let back: ChatDraft | null = { text: draft, files };
+    let back: ChatDraft | null = { text: draft, files: sentFiles };
     // The daemon's own sentence when it refused the message (a 4xx: a secret it found, say); any
     // other failure (the browser's "Failed to fetch") reads as one sentence.
     let refusal: string | null = null;
@@ -454,7 +467,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     } };
     setSending(true);
     try {
-      const attachments = await Promise.all(files.map(readAttachment));
+      const attachments = await Promise.all(sentFiles.map(readAttachment));
       const answer = await useChatStore.getState().sendMessage(watched, chatId, { content, ...(attachments.length > 0 ? { attachments } : {}) });
       if (answer === null) {
         setNotice(refusal ?? STRINGS.sendFailed);
@@ -464,6 +477,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
       followRef.current = true;
       editDraft('', 0);
       setFiles([]);
+      setPictures([]);
       const unknown = answer.route.kind === 'unknown_mention';
       setLastSent({ chatId, id: answer.message.id, unanswered: !answer.dispatched && !unknown });
       // The note listing whom one can ask is stored with the message: fetch it if the stream is late.
@@ -607,6 +621,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
           {notice === null ? null : (
             <p role="alert" data-testid="chat-composer-notice" title={notice} className="absolute inset-x-0 bottom-full mb-1 line-clamp-3 break-words bg-background text-[11px] text-status-warning">{notice}</p>
           )}
+          <AttachmentPasteZone upload={uploadPicture} attachments={pictures} onAttachmentsChange={setPictures} disabled={sending} testId="chat-pictures">
           <textarea
             ref={composerRef}
             rows={3}
@@ -624,6 +639,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
             readOnly={sending}
             className={cn(FIELD_CLASS, 'h-auto w-full resize-none py-2 leading-relaxed')}
           />
+          </AttachmentPasteZone>
           <div className="flex items-center gap-2">
             <input ref={fileInputRef} type="file" multiple hidden data-testid="chat-file-input" onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
             <Button variant="ghost" size="icon-sm" ariaLabel={STRINGS.attach} title={STRINGS.attach} disabled={sending} onClick={() => { fileInputRef.current?.click(); }} className="mr-auto">
