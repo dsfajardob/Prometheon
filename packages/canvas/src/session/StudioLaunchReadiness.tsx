@@ -13,7 +13,7 @@ import type {
 import { useAgentRosterStore } from '@prometheon/domain';
 import { Field, FieldDescription, FieldLabel, Input, SectionHeading } from '@prometheon/ui';
 
-/** The start fails: with the values given, a step reaches only nodes that are off. */
+/** The start fails: with the values given, none of the agents a step would use can run. */
 const ROUTED_ONLY_DISABLED = 'routed_only_disabled';
 /** A node the start turned off is reached, and the session runs without it. */
 const AUTO_DISABLED_PREFIX = 'node_auto_disabled:';
@@ -28,6 +28,10 @@ const WAY_LABELS: Readonly<Record<AssetWay, string>> = {
 };
 
 type GivenValues = { [key in string]: string };
+
+/** The fields of a value a flow takes, in words: a name the flow gave in code reads as a question. */
+const TAKE_LABELS: Readonly<Record<string, string>> = { way: 'How to make it' };
+const takeLabel = (name: string): string => TAKE_LABELS[name] ?? name;
 
 /** The checks this block says in its own words, so the dialog does not repeat them as alerts. */
 export function isStartAvailabilityCheck(check: SessionPreflightCheck): boolean {
@@ -136,7 +140,7 @@ export function StudioLaunchReadiness(props: {
         const hint = take.description != null && take.description.length > 0 ? take.description : null;
         return (
           <Field key={take.name}>
-            <FieldLabel htmlFor={id} required={take.required === true}>{take.name}</FieldLabel>
+            <FieldLabel htmlFor={id} required={take.required === true}>{takeLabel(take.name)}</FieldLabel>
             <Input
               id={id}
               testId={id}

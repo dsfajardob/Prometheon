@@ -188,10 +188,10 @@ pub fn evaluate_given_reachability(
         let all_off = !routed.is_empty() && routed.iter().all(|id| is_off(id));
         if all_off && (!auto.is_empty() || members.iter().any(|id| !is_off(id))) {
             let summary = format!(
-                "With the values given, step '{}' reaches only nodes that are off.",
+                "With the values given, none of the agents step '{}' would use can run: each is turned off or cannot run on this computer.",
                 step.title.trim()
             );
-            let fix = Some("Give other values, or let the nodes it reaches run on this computer.");
+            let fix = Some("Give other values, or turn those agents on or install what they need.");
             let (status, step_id) = (FolderPreflightStatus::Fail, Some(step.id.clone()));
             checks.push(check(
                 "routed_only_disabled",

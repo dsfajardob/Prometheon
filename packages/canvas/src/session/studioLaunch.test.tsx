@@ -6,7 +6,7 @@ import { GIVEN_RECHECK_DELAY_MS, NewSessionModal } from './NewSessionModal';
 
 const OFF_SUMMARY = 'Its CLI cannot make pictures itself. The session runs without it.';
 const OFF_FIX = 'Choose a CLI that can make pictures for it.';
-const BLOCKED = "With the values given, step 'Make' reaches only nodes that are off.";
+const BLOCKED = "With the values given, none of the agents step 'Make' would use can run: each is turned off or cannot run on this computer.";
 const OFF: AutoDisabledNode = { node_id: 'n_pic', step_id: 's_make', reasons: ['no_picture_maker'], summary: OFF_SUMMARY, remediation: OFF_FIX };
 
 function agentOf(id: string, provider: string, ways: AssetWay[]): AgentProfile {
@@ -109,7 +109,7 @@ describe('starting a studio flow (STUDIO-03, 1440x900)', () => {
 
   it('shows what the flow takes and each asset maker with its CLI and ways; a maker off here is quiet text', async () => {
     await openStart();
-    expect(screen.getByLabelText('way')).toBe(screen.getByTestId('new-session-given-way'));
+    expect(screen.getByLabelText('How to make it')).toBe(screen.getByTestId('new-session-given-way'));
     expect(screen.getByText('template or picture; all runs both.')).toBeTruthy();
     const rows: ReadonlyArray<[string, string]> = [
       ['n_tpl', 'Template maker Claude Code · Templates, Code'],
