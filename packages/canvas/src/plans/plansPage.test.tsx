@@ -49,8 +49,11 @@ describe('Plans page (1440x900, METER-04)', () => {
     Object.defineProperty(window, 'innerWidth', { writable: true, value: 1440 });
     Object.defineProperty(window, 'innerHeight', { writable: true, value: 900 });
     usePlanMeterStore.setState({ overview: null, error: null });
+    // The fixture's windows are timed from NOW: the screen's clock is pinned there (only Date).
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
   });
-  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
   it('shows countdowns, stale and reset-since readings and the facts of a CLI that prints none', async () => {
     render(<PlansPage client={client()} nowUtcMs={NOW} />);
@@ -104,6 +107,8 @@ describe('the plan meter stays current without polling (1440x900, METER fix roun
     Object.defineProperty(window, 'innerWidth', { writable: true, value: 1440 });
     Object.defineProperty(window, 'innerHeight', { writable: true, value: 900 });
     usePlanMeterStore.setState({ overview: null, error: null });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
   });
   afterEach(() => { cleanup(); vi.useRealTimers(); });
 
