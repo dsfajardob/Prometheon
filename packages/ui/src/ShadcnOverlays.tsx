@@ -4,7 +4,6 @@ import {
   useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -12,6 +11,7 @@ import {
 import type { KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react';
 import { Button } from './Button';
 import { cn } from './classNames';
+import { focusablesIn, trapTab, useFocusReturn } from './focusTrap';
 
 /* -------------------------------------------------------------------------- */
 /* Tabs                                                                       */
@@ -267,13 +267,6 @@ export interface DialogContentProps {
   readonly children: ReactNode;
 }
 
-const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-function focusablesIn(panel: HTMLElement): readonly HTMLElement[] {
-  return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
-}
-
 /**
  * The open dialog keeps the focus: it starts where the caller put it (`autoFocus`) or on the
  * first control, Tab and Shift+Tab go round inside, and on close it goes back to the control
@@ -290,36 +283,10 @@ export function DialogContent(props: DialogContentProps): ReactElement {
   } = props;
   const ctx = useContext(DialogContext);
   const panelRef = useRef<HTMLDivElement>(null);
-  // Read while the dialog first renders, before any control of it takes the focus.
-  const [opener] = useState<Element | null>(() => document.activeElement);
-
-  useLayoutEffect(() => {
-    const panel = panelRef.current;
-    if (panel !== null && !panel.contains(document.activeElement)) (focusablesIn(panel)[0] ?? panel.parentElement)?.focus();
-    return (): void => {
-      const active = document.activeElement;
-      const lost = active === null || active === document.body || (panel?.contains(active) ?? false);
-      if (lost && opener instanceof HTMLElement && opener.isConnected) opener.focus();
-    };
-  }, [opener]);
+  useFocusReturn(panelRef, (panel) => focusablesIn(panel)[0] ?? panel.parentElement);
 
   const keepFocusInside = (event: KeyboardEvent<HTMLDivElement>): void => {
-    const panel = panelRef.current;
-    if (event.key !== 'Tab' || panel === null) return;
-    // A dialog opened inside this one keeps its own Tab.
-    event.stopPropagation();
-    const controls = focusablesIn(panel);
-    const first = controls[0];
-    const last = controls[controls.length - 1];
-    if (first === undefined || last === undefined) {
-      event.preventDefault();
-      return;
-    }
-    const active = document.activeElement;
-    if (event.shiftKey ? active === first || !panel.contains(active) : active === last || !panel.contains(active)) {
-      event.preventDefault();
-      (event.shiftKey ? last : first).focus();
-    }
+    trapTab(event, panelRef.current);
   };
 
   return (
