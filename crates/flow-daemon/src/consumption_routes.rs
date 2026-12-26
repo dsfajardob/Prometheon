@@ -3,7 +3,7 @@
 //! read-only, never opened for writing by a GET) on the daemon's local clock. The rules are
 //! `flow_engine::consumption`; the SQL is `consumption_db`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use axum::{
     Json, Router,
@@ -259,8 +259,11 @@ async fn build(
     check_level(p)?;
     let now = now_utc_ms();
     let offset = crate::triggers_service::utc_offset_minutes(state, now).await;
+    // A removed project is still summed, read-only, until it is forgotten for good.
+    let removed = state.db.list_removed_workspaces().await?;
+    let removed_ids: HashSet<_> = removed.iter().map(|e| e.id.clone()).collect();
     let entries = state.db.list_workspaces().await?;
-    let entries: Vec<_> = (entries.into_iter())
+    let entries: Vec<_> = (entries.into_iter().chain(removed))
         .filter(|e| p.level == DashboardLevel::All || p.project_id.as_ref() == Some(&e.id))
         .collect();
     if entries.is_empty() && p.level != DashboardLevel::All {
@@ -272,7 +275,7 @@ async fn build(
             Ok(WorkspaceLookup::Open(store)) => stores.push((e, store)),
             Ok(WorkspaceLookup::Uninitialized(_)) => {}
             Ok(WorkspaceLookup::Outdated(_) | WorkspaceLookup::Unavailable(_)) | Err(_) => {
-                missing += 1
+                missing += u32::from(removed_ids.contains(&e.id));
             }
         }
     }
@@ -356,7 +359,10 @@ async fn build(
                         kind: Some(kind),
                         label: label.clone(),
                         opens,
-                        removed: kind == DashboardRowKind::Deleted,
+                        removed: kind == DashboardRowKind::Deleted
+                            || (kind == DashboardRowKind::Project
+                                && p.level == DashboardLevel::All
+                                && removed_ids.contains(&entry.id)),
                         ..RowSum::default()
                     });
                 add(&mut sum.g, g);

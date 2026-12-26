@@ -150,7 +150,7 @@ const MIGRATION_EPC015_MEDIA_REVIEW: &str = include_str!("../migrations/epc015_m
 pub const WORKSPACE_SCHEMA_VERSION: i64 = 63;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
-pub const DAEMON_SCHEMA_VERSION: u32 = 1;
+pub const DAEMON_SCHEMA_VERSION: u32 = 2;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1317,6 +1317,12 @@ async fn run_daemon_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
             "SELECT 1 FROM pragma_table_info('agent_profiles') WHERE name = 'library_item_id'",
             "ALTER TABLE agent_profiles ADD COLUMN library_item_id TEXT",
         ),
+        // Step 2 (EPC-013 CONSUMPTION): a removed project keeps its entry, marked, so its
+        // store's usage is still summed until it is forgotten for good.
+        (
+            "SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'removed_at_utc_ms'",
+            "ALTER TABLE workspaces ADD COLUMN removed_at_utc_ms INTEGER",
+        ),
     ] {
         let present: Option<i64> = sqlx::query_scalar(probe_sql).fetch_optional(pool).await?;
         if present.is_none() {
@@ -1333,7 +1339,7 @@ async fn run_daemon_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
     )
     .execute(pool)
     .await?;
-    // Version 1 is the idempotent baseline above; a numbered step added later bumps the version.
+    // Version 1 is the idempotent baseline above; step 2 is the projects' removed mark.
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {DAEMON_SCHEMA_VERSION}"
     )))
