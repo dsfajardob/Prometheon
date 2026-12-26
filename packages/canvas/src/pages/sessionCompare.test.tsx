@@ -17,7 +17,7 @@ const turnSide = (id: string, status: 'Done' | 'Failed', verdict: string) => ({ 
 const ANSWER: SessionCompareResponse = {
   flow_id: 'flw_1',
   left: side('ses_a', 'First'),
-  right: side('ses_b', 'Second'),
+  right: { ...side('ses_b', 'Second'), turns: 1 },
   setting_differences: [{ key: 'agent.qa.model', label: 'qa · Model', left: 'sonnet', right: 'haiku' }],
   turns: [
     { key: 'build', round: 1, left: { ...turnSide('t1', 'Done', 'ok'), title: 'Build', verdicts: [] }, right: { ...turnSide('u1', 'Done', 'ok'), title: 'Build', verdicts: [] }, differs: false },
@@ -57,6 +57,9 @@ describe('SessionComparePage (COMPARE-03, 1440x900)', () => {
     expect(screen.getByTestId('compare-turn-1-right').textContent).toContain('Verdict: pass');
     expect(screen.getByTestId('compare-turn-2-right').textContent).toBe('Not run');
     expect(screen.getByTestId('compare-totals').textContent).toContain('1 min 30 s · 1.5k tokens');
+    const totals = within(screen.getByTestId('compare-totals')).getAllByRole('cell').map((c) => c.textContent);
+    expect(totals[0]).toContain('· 2 turns ·');
+    expect(totals[1]).toContain('· 1 turn ·');
   });
 
   it('moves between turn rows with the arrow keys', async () => {

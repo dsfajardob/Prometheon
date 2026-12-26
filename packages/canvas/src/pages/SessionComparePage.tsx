@@ -132,7 +132,7 @@ export function SessionComparePage(props: SessionComparePageProps): ReactElement
                 <tr data-testid="compare-totals" className="border-t border-border tabular-nums">
                   <th scope="row" className="px-2 py-1.5 text-left font-normal text-muted-foreground">In all</th>
                   {[result.left, result.right].map((s) => (
-                    <td key={s.session_id} className="px-2 py-1.5">{seconds(s.duration_ms)} · {compact(s.tokens)} tokens · {String(s.turns)} turns · {String(s.cards_done)} cards done</td>
+                    <td key={s.session_id} className="px-2 py-1.5">{seconds(s.duration_ms)} · {compact(s.tokens)} tokens · {`${String(s.turns)} ${s.turns === 1 ? 'turn' : 'turns'}`} · {String(s.cards_done)} cards done</td>
                   ))}
                 </tr>
                 {result.turns.map((t: ComparedTurn, i) => (
