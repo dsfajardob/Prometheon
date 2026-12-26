@@ -62,15 +62,18 @@ pub(crate) async fn read_invocations(
         InvocationScope::Run => 1,
         InvocationScope::Session => 2,
     };
-    let sql =
-        "SELECT id, run_id, node_id, agent_id, iteration, is_demo, succeeded, started_at_utc_ms,
-            duration_ms, input_tokens, output_tokens, cost_usd, incomplete_metrics, reasoning_text,
-            reported_tool_calls_json, custom_kpis_json, prompt_parts_json, output_validation_json,
-            error_class, error_message, stuck_json, meant_harness_id, meant_model, moved_reason,
-            agent_snapshot_json, kind, session_id, turn_id, card_id, sub_agent_count
-         FROM invocations
-         WHERE (?2 = 0 AND id = ?1) OR (?2 = 1 AND run_id = ?1) OR (?2 = 2 AND session_id = ?1)
-         ORDER BY started_at_utc_ms, id";
+    let sql = "SELECT i.id, i.run_id, i.node_id, i.agent_id, i.iteration, i.is_demo, i.succeeded,
+            i.started_at_utc_ms, i.duration_ms, i.input_tokens, i.output_tokens, i.cost_usd,
+            i.incomplete_metrics, i.reasoning_text, i.reported_tool_calls_json, i.custom_kpis_json,
+            i.prompt_parts_json, i.output_validation_json, i.error_class, i.error_message,
+            i.stuck_json, i.meant_harness_id, i.meant_model, i.moved_reason, i.agent_snapshot_json,
+            i.kind, i.session_id, i.turn_id, i.card_id, i.sub_agent_count,
+            u.invocation_id AS usage_id, u.input_tokens AS reported_input,
+            u.output_tokens AS reported_output, u.cached_tokens AS reported_cached
+         FROM invocations AS i LEFT JOIN usage_records AS u ON u.invocation_id = i.id
+         WHERE (?2 = 0 AND i.id = ?1) OR (?2 = 1 AND i.run_id = ?1)
+            OR (?2 = 2 AND i.session_id = ?1)
+         ORDER BY i.started_at_utc_ms, i.id";
     let rows = sqlx::query(sql)
         .bind(key)
         .bind(mode)
@@ -127,6 +130,21 @@ pub(crate) async fn read_invocations(
             output_tokens: unsigned(row.try_get("output_tokens")?),
             cost_usd: row.try_get("cost_usd")?,
             incomplete_metrics: row.try_get::<i64, _>("incomplete_metrics")? != 0,
+            // What its usage record holds, a count not reported kept as `None` (FTR-USAGE).
+            reported_tokens: match row.try_get::<Option<String>, _>("usage_id")? {
+                None => None,
+                Some(_) => Some(flow_contracts::ReportedTokens {
+                    input_tokens: row
+                        .try_get::<Option<i64>, _>("reported_input")?
+                        .map(unsigned),
+                    output_tokens: row
+                        .try_get::<Option<i64>, _>("reported_output")?
+                        .map(unsigned),
+                    cached_tokens: row
+                        .try_get::<Option<i64>, _>("reported_cached")?
+                        .map(unsigned),
+                }),
+            },
             reasoning_text: row.try_get("reasoning_text")?,
             reported_tool_calls: parse_json(row.try_get("reported_tool_calls_json")?),
             custom_kpis: parse_json(row.try_get("custom_kpis_json")?),

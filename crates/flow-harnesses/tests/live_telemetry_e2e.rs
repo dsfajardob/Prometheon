@@ -125,6 +125,7 @@ struct Seen {
     stdout: String,
     system: String,
     notes: Vec<HarnessTelemetryNote>,
+    times: Vec<HarnessTelemetryNote>,
     /// Whether the last chunk of all was a telemetry note.
     ends_with_note: bool,
 }
@@ -138,6 +139,11 @@ impl Seen {
             LogStream::Stderr => {}
             LogStream::System => {
                 for note in text.lines().filter_map(HarnessTelemetryNote::from_log_line) {
+                    // The run's times (FTR-USAGE) come in a note of their own once the CLI exits.
+                    if note.times.is_some() {
+                        self.times.push(note);
+                        continue;
+                    }
                     self.notes.push(note);
                     self.ends_with_note = true;
                 }
@@ -393,6 +399,16 @@ async fn the_codex_record_is_followed_and_never_counted_twice() -> TestResult {
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.token_usage, tokens(400, 50), "counted twice");
     assert_eq!(seen.notes.len(), 1);
+    // One note of the run's times, in order: taken, started, first output, exited.
+    let times = seen
+        .times
+        .first()
+        .and_then(|note| note.times)
+        .ok_or("no times")?;
+    let first = times.first_output_at_utc_ms.ok_or("no first output")?;
+    let started = times.started_at_utc_ms.ok_or("no start")?;
+    assert!(times.queued_at_utc_ms <= started && started <= first);
+    assert!(first <= times.finished_at_utc_ms && seen.times.len() == 1);
     assert_eq!(
         seen.notes.first().and_then(record_usage),
         Some(tokens(400, 50))
@@ -670,6 +686,7 @@ fn codex_reads_only_the_session_count_out_of_its_record() {
             cached_input_tokens: Some(100),
             reasoning_tokens: Some(20),
             cost_usd: None,
+            not_reported: None,
         }]
     );
     // A prompt that mentions the word, an answer, and a count line without numbers yield nothing.

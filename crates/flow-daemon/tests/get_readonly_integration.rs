@@ -1046,6 +1046,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/usage",
+            "/api/usage?group_by=agent".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/projects/{id}/context-files",
             format!("/api/projects/{}/context-files", project.id),
             StatusCode::OK,
@@ -1084,6 +1089,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}/timeline",
             format!("/api/sessions/{}/timeline", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/usage",
+            format!("/api/sessions/{}/usage", session.id),
             StatusCode::OK,
         ),
         (

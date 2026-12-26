@@ -924,6 +924,7 @@ mod tests {
             cached_input_tokens: Some(50),
             reasoning_tokens: None,
             cost_usd: Some(0.02),
+            not_reported: None,
         }));
         assert!(
             result_evs

@@ -658,6 +658,7 @@ mod tests {
                         cached_input_tokens: None,
                         reasoning_tokens: None,
                         cost_usd: None,
+                        not_reported: None,
                     },
                 },
                 SubAgentStreamEvent::Ended(SubAgentEnd {

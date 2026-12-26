@@ -13,10 +13,11 @@ use async_trait::async_trait;
 use flow_contracts::{
     CliHarnessBackend, ContractError, ContractResult, EnvChanges, HarnessAdapter,
     HarnessCommandLine, HarnessCommandOutput, HarnessInsideNote, HarnessOutcome, HarnessRegistry,
-    HarnessRequest, HarnessStreamEvent, HarnessTelemetryNote, LogStream, NodeId,
-    ProcessWatchPolicy, QuotaStatus, RawLogChunk, ScratchFile, StreamSource, SubAgentStreamEvent,
-    TelemetryReportingState, TokenUsage, TrackedProcessRecord, TrackedProcessState, UsageScope,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms, traits::ProcessRegistrySink,
+    HarnessRequest, HarnessRunTimes, HarnessStreamEvent, HarnessTelemetryNote, LogStream, NodeId,
+    ProcessWatchPolicy, QuotaStatus, RawLogChunk, ReportedTokens, ScratchFile, StreamSource,
+    SubAgentStreamEvent, TelemetryReportingState, TokenUsage, TrackedProcessRecord,
+    TrackedProcessState, UnreportedTokens, UsageScope, generate_prefixed_ulid,
+    is_safe_relative_path, now_utc_ms, traits::ProcessRegistrySink,
 };
 use flow_engine::{
     MaskedStream, SECRET_REMOVED_MARK, mask_json_value, mask_secrets, mend_masked_json,
@@ -302,6 +303,11 @@ impl HeadlessHarnessAdapter {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StreamSummary {
     pub token_usage: TokenUsage,
+    /// The counts as the CLI reported them: each `None` until a report holds it, never 0 in its
+    /// place (FTR-USAGE).
+    pub reported_tokens: ReportedTokens,
+    /// The tool calls the stream showed.
+    pub tool_calls: u32,
     pub quota_status: QuotaStatus,
     pub result_json: Option<Value>,
     pub text: String,
@@ -323,7 +329,25 @@ pub struct StreamSummary {
     sub_agent_refs: Vec<String>,
 }
 
+/// Folds one reported count: a delta adds, a total replaces; a count not reported changes
+/// nothing, so a count no report held stays `None`.
+fn fold_count(slot: &mut Option<u64>, value: Option<u64>, scope: UsageScope) {
+    if let Some(value) = value {
+        *slot = Some(match scope {
+            UsageScope::Delta => slot.unwrap_or(0).saturating_add(value),
+            UsageScope::Total => value,
+        });
+    }
+}
+
 impl StreamSummary {
+    /// The agent turns the CLI's final result reports (`num_turns`); `None` when it reports none.
+    #[must_use]
+    pub fn agent_turns(&self) -> Option<u32> {
+        let turns = self.result_json.as_ref()?.get("num_turns")?.as_u64()?;
+        u32::try_from(turns).ok()
+    }
+
     fn record_sub_agent_ref(&mut self, cli_ref: String) {
         if !cli_ref.is_empty()
             && self.sub_agent_refs.len() < MAX_SUB_AGENT_EXPORTS
@@ -347,8 +371,22 @@ impl StreamSummary {
                     self.has_text_line = true;
                     self.text.push_str(&text);
                 }
-                HarnessStreamEvent::Usage { usage, scope, .. } => {
+                HarnessStreamEvent::Usage {
+                    usage,
+                    scope,
+                    cached_input_tokens,
+                    not_reported,
+                    ..
+                } => {
                     self.any_usage = true;
+                    let left_out = |f: fn(UnreportedTokens) -> bool| not_reported.is_some_and(f);
+                    let reported = &mut self.reported_tokens;
+                    let input = (!left_out(UnreportedTokens::input)).then_some(usage.input_tokens);
+                    let output =
+                        (!left_out(UnreportedTokens::output)).then_some(usage.output_tokens);
+                    fold_count(&mut reported.input_tokens, input, scope);
+                    fold_count(&mut reported.output_tokens, output, scope);
+                    fold_count(&mut reported.cached_tokens, cached_input_tokens, scope);
                     match scope {
                         UsageScope::Delta => {
                             self.token_usage = self.token_usage.saturating_add(&usage);
@@ -400,9 +438,11 @@ impl StreamSummary {
                     let entry = self.unknown_event_kinds.entry(kind).or_insert(0);
                     *entry = entry.saturating_add(1);
                 }
+                HarnessStreamEvent::ToolCall { .. } => {
+                    self.tool_calls = self.tool_calls.saturating_add(1);
+                }
                 HarnessStreamEvent::Reasoning { .. }
                 | HarnessStreamEvent::ReasoningDelta { .. }
-                | HarnessStreamEvent::ToolCall { .. }
                 | HarnessStreamEvent::ToolResult { .. }
                 | HarnessStreamEvent::LogLine { .. }
                 | HarnessStreamEvent::Asset { .. }
@@ -416,6 +456,11 @@ impl StreamSummary {
     pub fn merge(mut stdout: Self, stderr: Self) -> Self {
         stdout.any_usage |= stderr.any_usage;
         stdout.token_usage = stdout.token_usage.saturating_add(&stderr.token_usage);
+        let (out, err) = (&mut stdout.reported_tokens, stderr.reported_tokens);
+        fold_count(&mut out.input_tokens, err.input_tokens, UsageScope::Delta);
+        fold_count(&mut out.output_tokens, err.output_tokens, UsageScope::Delta);
+        fold_count(&mut out.cached_tokens, err.cached_tokens, UsageScope::Delta);
+        stdout.tool_calls = stdout.tool_calls.saturating_add(stderr.tool_calls);
         stdout.quota_status = merge_quota_status(stdout.quota_status, stderr.quota_status);
         stdout.unknown_event_count = stdout
             .unknown_event_count
@@ -939,6 +984,8 @@ fn process_parsed_line(
 #[derive(Default)]
 struct StreamCaptureState {
     summary: StreamSummary,
+    /// When this stream gave its first bytes.
+    first_output_at: Option<i64>,
     pending_line: Vec<u8>,
     pending_tail_parsed: bool,
     masked: MaskedStream,
@@ -1118,6 +1165,7 @@ async fn drain_stream<R>(
             Ok(bytes_read) => {
                 let chunks = {
                     let mut state = lock_capture_state(&capture);
+                    state.first_output_at.get_or_insert_with(now_utc_ms);
                     let emitted = state.masked.push(&read_buf[..bytes_read]);
                     if emitted.is_empty() {
                         Vec::new()
@@ -1378,7 +1426,13 @@ fn cut_note_line(events: Vec<HarnessStreamEvent>, partial: Option<TokenUsage>) -
     if events.is_empty() && partial.is_none() {
         return None;
     }
-    HarnessTelemetryNote { events, partial }.to_log_line()
+    let times = None;
+    HarnessTelemetryNote {
+        events,
+        partial,
+        times,
+    }
+    .to_log_line()
 }
 
 /// Sends the last telemetry note of a run whose `execute` future is dropped before it has an
@@ -1432,6 +1486,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         if cancel.is_cancelled() {
             return Err(ContractError::Cancelled);
         }
+        let queued_at = now_utc_ms();
 
         let program = req.command_line.program;
         let stdin_payload = req.command_line.stdin;
@@ -1560,6 +1615,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 .into());
             }
         };
+        let started_at = now_utc_ms();
         let mut guard = match ProcessTreeGuard::attach(&child) {
             Ok(guard) => guard,
             Err(source) => {
@@ -1798,6 +1854,26 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             let _ = file.flush().await;
         }
 
+        // The run's times, as one note once the CLI has exited (FTR-USAGE).
+        let first_output = [&stdout_capture, &stderr_capture]
+            .iter()
+            .filter_map(|capture| lock_capture_state(capture).first_output_at)
+            .min();
+        let times = HarnessRunTimes {
+            queued_at_utc_ms: queued_at,
+            started_at_utc_ms: Some(started_at),
+            first_output_at_utc_ms: first_output,
+            finished_at_utc_ms: now_utc_ms(),
+        };
+        let times_note = HarnessTelemetryNote {
+            times: Some(times),
+            ..HarnessTelemetryNote::default()
+        };
+        // On the live channel only: the run's log file keeps the CLI's bytes as they came.
+        if let Some(line) = times_note.to_log_line() {
+            let chunk = system_chunk(&req.node_id, &line);
+            let _ = tokio::time::timeout(CUT_NOTE_SEND_TIMEOUT, log_tx.send(chunk)).await;
+        }
         let stdout_acc =
             finalize_capture_state(&stdout_capture, harness.as_deref(), LogStream::Stdout);
         let stderr_acc =

@@ -1383,6 +1383,7 @@ async fn record_work_session(
         usage_incomplete: None,
         cut_patch_artifact_id: None,
         stuck: None,
+        reported: None,
     };
     store.db().record_invocation(&plan, &result).await?;
     Ok(())
