@@ -187,6 +187,17 @@ async fn pictures_upload_into_the_workspace_cas_and_only_a_project_agent_names_o
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(body["fields"][0]["code"], "payload_too_large");
 
+    // A request without a project answers the JSON error shape; a direction mark leaves the name.
+    let (status, _, body) = send(&d, Method::POST, "/api/assets", PNG.to_vec()).await?;
+    let body: Value = serde_json::from_slice(&body)?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["fields"][0]["field"], "project_id", "{body}");
+    let named = format!("{upload}&name=%E2%80%AEgnp%E2%81%A6.exe");
+    let (status, _, body) = send(&d, Method::POST, &named, [PNG, b"bidi"].concat()).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let handle: AssetHandle = serde_json::from_slice(&body)?;
+    assert_eq!(handle.filename, "gnp.exe");
+
     // A picture stored only in another project, for the checks below.
     let other_root = tmp.path().join("other");
     std::fs::create_dir_all(&other_root)?;

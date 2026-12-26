@@ -131,7 +131,8 @@ pub fn one_line(text: &str, max_chars: usize, mask: &dyn Fn(&str) -> Cow<'_, str
 
 /// The Unicode bidirectional marks, embeddings, overrides and isolates: each can reorder the
 /// text a reader sees.
-fn is_direction_mark(c: char) -> bool {
+#[must_use]
+pub fn is_direction_mark(c: char) -> bool {
     matches!(
         c,
         '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
