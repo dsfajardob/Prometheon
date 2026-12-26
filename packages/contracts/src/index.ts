@@ -4,6 +4,7 @@ export * from './pluginSurfaces';
 export * from './projectsAgents';
 export * from './agentProfileRules';
 export * from './assetKinds';
+export * from './assetComparison';
 export * from './gateRules';
 export * from './loopPolicyRules';
 export * from './assetWorkerRules';
