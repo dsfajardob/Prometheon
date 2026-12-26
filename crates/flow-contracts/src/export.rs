@@ -92,9 +92,9 @@ use crate::catalog::{
     ModelCatalogOverridesFile, RemovedModelWarning,
 };
 use crate::environment::{
-    BillingEnvVar, DaemonHealth, EnvAuditSummary, EnvCatalogFile, EnvCliReadName, EnvHeldBack,
-    EnvHeldBackReason, EnvNameRules, EnvScope, EnvStartPreview, HarnessEnvFacts, ProjectEnvPolicy,
-    ProjectEnvironmentResponse, StartupWarning, StartupWarningKind,
+    BillingEnvVar, BillingSignalDef, DaemonHealth, EnvAuditSummary, EnvCatalogFile, EnvCliReadName,
+    EnvHeldBack, EnvHeldBackReason, EnvNameRules, EnvScope, EnvStartPreview, HarnessEnvFacts,
+    ProjectEnvPolicy, ProjectEnvironmentResponse, StartupWarning, StartupWarningKind,
 };
 use crate::invocations::*;
 use crate::library::*;
@@ -889,6 +889,7 @@ pub fn collect_types() -> Types {
         .register::<EnvHeldBack>()
         .register::<EnvAuditSummary>()
         .register::<BillingEnvVar>()
+        .register::<BillingSignalDef>()
         .register::<HarnessEnvFacts>()
         .register::<ProjectEnvironmentResponse>()
         .register::<EnvCliReadName>()
@@ -915,6 +916,20 @@ pub fn collect_types() -> Types {
         .register::<crate::usage::UsageTotals>()
         .register::<crate::usage::ReportedUsage>()
         .register::<crate::usage::UsageSource>()
+        .register::<crate::pricing::BillingMode>()
+        .register::<crate::pricing::BillingClass>()
+        .register::<crate::pricing::CostSource>()
+        .register::<crate::pricing::PriceSource>()
+        .register::<crate::pricing::RunCostSnapshot>()
+        .register::<crate::pricing::PlanPriceEntry>()
+        .register::<crate::pricing::PlanWorthSummary>()
+        .register::<crate::pricing::PlanWorthOmitted>()
+        .register::<crate::pricing::PlanWorthRow>()
+        .register::<crate::pricing::PlanWorthResponse>()
+        .register::<crate::pricing::SessionCostLimitView>()
+        .register::<crate::pricing::SessionCostLimit>()
+        .register::<crate::pricing::MoneyBreakdown>()
+        .register::<crate::pricing::CostCeilingSettings>()
         .register::<crate::usage::UsageResponse>()
         .register::<crate::usage::ConsultCell>()
         .register::<crate::usage::ColumnDuration>()

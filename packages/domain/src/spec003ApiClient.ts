@@ -1781,7 +1781,7 @@ export function parseSessionPreflightResponse(value: unknown, field: string = 'S
   };
 }
 
-const LIMIT_KINDS: readonly LimitKind[] = ['rounds', 'wall_clock', 'token_budget', 'quota', 'conversation'];
+const LIMIT_KINDS: readonly LimitKind[] = ['rounds', 'wall_clock', 'token_budget', 'quota', 'conversation', 'billed_cost'];
 
 function parsePauseReason(value: unknown, field: string): PauseReason {
   const rec = expectRecord(value, field);

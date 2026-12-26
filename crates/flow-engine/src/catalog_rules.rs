@@ -233,6 +233,7 @@ fn bare_model(id: &str) -> HarnessModelDef {
         efforts: Vec::new(),
         default_effort: None,
         price_per_mtok: None,
+        local: None,
     }
 }
 
@@ -452,6 +453,7 @@ mod tests {
             efforts: efforts.iter().map(|e| EffortId::new(*e)).collect(),
             default_effort: efforts.first().map(|e| EffortId::new(*e)),
             price_per_mtok: None,
+            local: None,
         }
     }
 

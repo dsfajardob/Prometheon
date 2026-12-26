@@ -31,6 +31,7 @@ pub mod mixed;
 pub mod overrides;
 pub mod plugins;
 pub mod preferences;
+pub mod pricing;
 pub mod processes;
 pub mod projects_agents;
 pub mod prompt_lab;
@@ -46,6 +47,12 @@ pub mod tools;
 pub mod traits;
 pub mod trials;
 pub mod triggers;
+pub use pricing::{
+    BillingClass, BillingMode, CostCeilingSettings, CostSource, DEFAULT_ARTIFACT_LIMIT_BYTES,
+    MoneyBreakdown, PlanPriceEntry, PlanWorthOmitted, PlanWorthResponse, PlanWorthRow,
+    PlanWorthSummary, PriceDate, PriceSource, RunCostSnapshot, SessionCostLimit,
+    SessionCostLimitView,
+};
 pub mod usage;
 pub mod versions;
 pub mod workspace;
@@ -93,10 +100,10 @@ pub use disclaimer::{
     DisclaimerDefinitionFile, DisclaimerSection, DisclaimerStatus, DisclaimerTopic, DisclaimerView,
 };
 pub use environment::{
-    BillingEnvVar, DaemonHealth, ENV_CATALOG_SCHEMA_VERSION, EnvAuditSummary, EnvCatalogFile,
-    EnvCliReadName, EnvFilterRequest, EnvHeldBack, EnvHeldBackReason, EnvNameRules, EnvScope,
-    EnvStartPreview, HarnessEnvFacts, ProjectEnvPolicy, ProjectEnvironmentResponse, StartupWarning,
-    StartupWarningKind,
+    BillingEnvVar, BillingSignalDef, DaemonHealth, ENV_CATALOG_SCHEMA_VERSION, EnvAuditSummary,
+    EnvCatalogFile, EnvCliReadName, EnvFilterRequest, EnvHeldBack, EnvHeldBackReason, EnvNameRules,
+    EnvScope, EnvStartPreview, HarnessEnvFacts, ProjectEnvPolicy, ProjectEnvironmentResponse,
+    StartupWarning, StartupWarningKind,
 };
 pub use flow_context::*;
 pub use flow_schema::{

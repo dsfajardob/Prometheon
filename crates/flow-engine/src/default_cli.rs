@@ -113,6 +113,7 @@ pub(crate) mod tests {
                         .collect(),
                     default_effort: None,
                     price_per_mtok: None,
+                    local: None,
                 })
                 .collect(),
             default_model: Some("m-default".to_owned()),

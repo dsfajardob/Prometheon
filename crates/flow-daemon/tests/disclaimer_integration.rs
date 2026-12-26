@@ -454,3 +454,98 @@ async fn auto_resume_at_boot_without_acceptance_resumes_nothing() -> TestResult 
     d.shutdown().await;
     Ok(())
 }
+
+/// The record of one billed run of `usd` in session `sid` (FTR-PRICING).
+fn billed_run(
+    sid: &SessionId,
+    dir: &Path,
+    usd: f64,
+) -> TestResult<(
+    flow_contracts::session_runtime::InvocationPlan,
+    flow_contracts::session_runtime::InvocationResult,
+)> {
+    let tools =
+        json!({"read": true, "edit": false, "shell": false, "web": false, "library_item_ids": []});
+    let agent = json!({
+        "schema_version": 1, "agent_id": "agt_ok", "name": "ok", "role": "worker", "category": "Cli",
+        "harness_class": "HermesHarness", "provider": "Hermes", "model": "hermes-default", "system_prompt": "",
+        "main_prompt": "", "output_contract": {"kind": "any"}, "fallback_models": [], "capabilities": [],
+        "fallback_when_judging": false, "budgets": {"timeout_secs": 60}, "tools": tools,
+    });
+    let plan = serde_json::from_value(json!({
+        "invocation_id": "inv_billed", "kind": "work", "run_id": "run_billed", "node_id": "n_build",
+        "agent_id": "agt_ok", "iteration": 1, "session_id": sid, "budgets": {"timeout_secs": 60},
+        "agent_snapshot": agent,
+        "invocation": {"system_prompt": "", "prompt": "Go", "conversation": {"mode": "fresh"}, "permissions": tools,
+            "working_dir": dir, "extra_dirs": [], "mcp_servers": [], "scratch_dir": dir},
+        "prompt": flow_contracts::ComposedPromptBundle::default(),
+        "grants": flow_contracts::ToolGrantSet::default(),
+    }))?;
+    let result = serde_json::from_value(json!({
+        "invocation_id": "inv_billed", "started_at_utc_ms": 1, "duration_ms": 5,
+        "output_validation": [], "usage": [],
+        "cost": {"cost_usd": usd, "source": "cli_reported", "billing_class": "billed", "partial": true},
+    }))?;
+    Ok((plan, result))
+}
+
+/// A session whose billed runs reached its cost limit starts nothing more: deciding the gate
+/// pauses it at the limit with no CLI started, and it runs once the limit is raised.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_at_its_cost_limit_pauses_before_the_next_step() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s, gate) = gated_session(&dirs).await?;
+    let limit = format!("/api/sessions/{}/cost-limit", s.id);
+    assert_eq!(
+        send(&d, Method::PUT, &limit, json!({"max_billed_usd": 5.0}))
+            .await?
+            .0,
+        200
+    );
+    let store = d.state().workspaces.open(dirs.1.path()).await?;
+    let (plan, result) = billed_run(&s.id, dirs.1.path(), 6.0)?;
+    store.db().record_invocation(&plan, &result).await?;
+    let decide = format!(
+        "/api/sessions/{}/gates/{}/decide",
+        s.id,
+        gate["gate_id"].as_str().unwrap_or_default()
+    );
+    let approve = json!({"expected_version": 1, "decision": {"decision": "approve"}});
+    assert_eq!(send(&d, Method::POST, &decide, approve).await?.0, 202);
+    let at_limit = Some(PauseReason::Limit {
+        kind: flow_contracts::session_runtime::LimitKind::BilledCost,
+    });
+    let paused = wait_session(&d, &s.id, |x| x.pause_reason == at_limit).await?;
+    assert_eq!(paused.status, SessionStatus::Paused);
+    let calls = dirs.2.path().join("calls.log");
+    assert!(!calls.exists(), "a run started past the cost limit");
+    let (_, view) = send(&d, Method::GET, &limit, Value::Null).await?;
+    // The run moved and one attempt had no price: its $6 floor counts toward the limit, and
+    // the run is named as not fully priced.
+    let read = (view["max_billed_usd"].as_f64(), view["billed_usd"].as_f64());
+    assert_eq!(read, (Some(5.0), Some(6.0)), "{view}");
+    assert_eq!(view["billed_unpriced_runs"], 1, "{view}");
+    // A new limit at or below what is billed would not lift the pause: refused.
+    assert_eq!(
+        send(&d, Method::PUT, &limit, json!({"max_billed_usd": 6.0}))
+            .await?
+            .0,
+        422
+    );
+    assert_eq!(
+        send(&d, Method::PUT, &limit, json!({"max_billed_usd": 10.0}))
+            .await?
+            .0,
+        200
+    );
+    let resume = format!("/api/sessions/{}/resume", s.id);
+    assert_eq!(send(&d, Method::POST, &resume, json!({})).await?.0, 202);
+    wait_session(&d, &s.id, |x| x.status == SessionStatus::Completed).await?;
+    assert!(
+        calls.exists(),
+        "the resume after raising the limit ran the step"
+    );
+    d.shutdown().await;
+    Ok(())
+}

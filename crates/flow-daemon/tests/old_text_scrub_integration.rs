@@ -376,12 +376,15 @@ fn copies(paths: &WorkspacePaths) -> TestResult<usize> {
         .count())
 }
 
-/// A text column whose CHECK takes only some words: one of them, never the key.
+/// A text column whose CHECK takes only some words, or that a trigger keeps as it is: a valid
+/// value, never the key.
 fn checked_word(table: &str, column: &str) -> Option<&'static str> {
     match (table, column) {
         ("usage_records", "source") => Some("run"),
         ("usage_records", "cost_source") => Some("catalog"),
         ("usage_records", "billing_class") => Some("plan"),
+        // A set cost is frozen (step 57): its date is always a date, never a text to mask.
+        ("usage_records", "price_date") => Some("2027-01-01"),
         _ => None,
     }
 }

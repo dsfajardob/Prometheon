@@ -49,7 +49,7 @@ pub struct StorageVersionHeader {
 /// keys, in one flat object. It wraps `AppSettings` (whose shape does not change) rather than
 /// being a second settings file. Both header fields are optional, so a file written before
 /// storage was versioned still loads.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct DaemonSettingsFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_version: Option<u32>,

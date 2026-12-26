@@ -670,6 +670,7 @@ pub fn build_router(
         .merge(crate::ws_routes::watch_router())
         .merge(crate::search_routes::search_router())
         .merge(crate::usage_routes::usage_router())
+        .merge(crate::plans_routes::plans_router())
         .merge(harness_templates_router())
         .merge(flow_configs_router())
         .merge(crate::flow_tree_routes::flow_tree_router())

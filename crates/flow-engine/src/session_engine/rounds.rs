@@ -299,6 +299,7 @@ pub fn limit_reason(kind: LimitKind, plan: &RoundPlan) -> String {
         ),
         LimitKind::Quota => "A plan limit of a CLI was reached.".to_owned(),
         LimitKind::Conversation => "A conversation has no messages left.".to_owned(),
+        LimitKind::BilledCost => "The session's billed cost limit was reached.".to_owned(),
     }
 }
 

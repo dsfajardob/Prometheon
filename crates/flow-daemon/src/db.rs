@@ -123,6 +123,14 @@ const MIGRATION_EPC012_PROJECT_DASHBOARD: &str =
 const MIGRATION_EPC011_SEARCH_INDEX: &str = include_str!("../migrations/search_index.sql");
 const MIGRATION_EPC010_CONTEXT_FILES: &str = include_str!("../migrations/epc010_context_files.sql");
 const MIGRATION_EPC013_USAGE_RECORDS: &str = include_str!("../migrations/epc013_usage_records.sql");
+const MIGRATION_EPC013_PRICING: &str = include_str!("../migrations/epc013_pricing.sql");
+/// A run's cost is frozen once set (FTR-PRICING): its own statement, as a trigger body holds `;`.
+const USAGE_COST_FROZEN_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS usage_records_cost_frozen
+    BEFORE UPDATE OF cost_usd, cost_source, price_date, billing_class, cost_partial ON usage_records
+    WHEN OLD.cost_source IS NOT NULL AND (NEW.cost_usd IS NOT OLD.cost_usd
+        OR NEW.cost_source IS NOT OLD.cost_source OR NEW.price_date IS NOT OLD.price_date
+        OR NEW.billing_class IS NOT OLD.billing_class OR NEW.cost_partial IS NOT OLD.cost_partial)
+    BEGIN SELECT RAISE(ABORT, 'a run''s cost does not change once it is set'); END";
 const MIGRATION_EPC006_CHANGE_SETS: &str = include_str!("../migrations/epc006_change_sets.sql");
 const MIGRATION_EPC006_CHILD_SESSIONS: &str =
     include_str!("../migrations/epc006_child_sessions.sql");
@@ -132,7 +140,7 @@ const MIGRATION_EPC006_SESSION_MEASURES_TREE: &str =
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 56;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 57;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1512,6 +1520,11 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     if before < 56 {
         crate::usage_db::backfill_from_invocations(pool).await?;
     }
+    // Each usage record's frozen cost and the user's plan prices (EPC-013 FTR-PRICING, step 57).
+    apply_additive_migration(pool, MIGRATION_EPC013_PRICING).await?;
+    // Replaced, not kept: a store an earlier build took to this step holds an older text.
+    (sqlx::query("DROP TRIGGER IF EXISTS usage_records_cost_frozen").execute(pool)).await?;
+    sqlx::query(USAGE_COST_FROZEN_TRIGGER).execute(pool).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -1786,6 +1799,9 @@ pub struct PersistingAssetStore {
     inner: FsAssetStore,
     db: WorkspaceDb,
     on_saved: Option<AssetSavedCallback>,
+    /// The app data folder whose settings hold `cost_limits.artifact_limit_bytes`, read at each
+    /// artifact saved; `None`: the 200 MB default.
+    limit_from: Option<PathBuf>,
 }
 
 impl fmt::Debug for PersistingAssetStore {
@@ -1804,6 +1820,7 @@ impl PersistingAssetStore {
             inner: FsAssetStore::new(assets_dir),
             db,
             on_saved: None,
+            limit_from: None,
         }
     }
 
@@ -1813,7 +1830,39 @@ impl PersistingAssetStore {
             inner: self.inner.clone(),
             db: self.db.clone(),
             on_saved: None,
+            limit_from: self.limit_from.clone(),
         }
+    }
+
+    /// Reads the artifact size limit from the app settings in `data_dir` (FTR-PRICING).
+    #[must_use]
+    pub fn with_limit_from(mut self, data_dir: Option<PathBuf>) -> Self {
+        self.limit_from = data_dir;
+        self
+    }
+
+    /// Refuses an artifact over the limit (raw logs are records, not artifacts).
+    async fn check_size(&self, size: u64, name: &str, kind: AssetKind) -> ContractResult<()> {
+        if kind == AssetKind::Log {
+            return Ok(());
+        }
+        let max = match &self.limit_from {
+            Some(dir) => (crate::settings::read_user_settings(dir).await.ok())
+                .and_then(|s| s.cost_limits)
+                .map_or(flow_contracts::DEFAULT_ARTIFACT_LIMIT_BYTES, |l| {
+                    l.artifact_limit_bytes
+                }),
+            None => flow_contracts::DEFAULT_ARTIFACT_LIMIT_BYTES,
+        };
+        if size <= max {
+            return Ok(());
+        }
+        let mb = |bytes: u64| bytes.div_ceil(1024 * 1024);
+        Err(ContractError::InvalidInput(format!(
+            "'{name}' is {} MB, over the {} MB artifact limit in Settings.",
+            mb(size),
+            mb(max)
+        )))
     }
 
     #[must_use]
@@ -1899,6 +1948,11 @@ impl AssetStore for PersistingAssetStore {
         mime: &str,
         producer: &NodeId,
     ) -> ContractResult<AssetHandle> {
+        let size = tokio::fs::metadata(path).await?.len();
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        self.check_size(size, &name, kind).await?;
         self.persist_saved(self.inner.put_file(path, kind, mime, producer).await?)
             .await
     }
@@ -1911,6 +1965,8 @@ impl AssetStore for PersistingAssetStore {
         mime: &str,
         producer: &NodeId,
     ) -> ContractResult<AssetHandle> {
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        self.check_size(size, filename, kind).await?;
         self.persist_saved(
             self.inner
                 .put_bytes(bytes, filename, kind, mime, producer)
@@ -2951,7 +3007,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -3024,7 +3080,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -3071,7 +3127,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',
@@ -3110,7 +3166,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%'",
         )
@@ -3175,7 +3231,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
 
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'project_linked_folders'",
@@ -3568,7 +3624,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let nullable: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('sessions') WHERE \"notnull\" = 0 \
              AND cid >= (SELECT cid FROM pragma_table_info('sessions') \
@@ -3645,7 +3701,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         let key: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('handovers') WHERE pk > 0 ORDER BY pk",
         )
@@ -3834,7 +3890,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (56, 56));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (57, 57));
         // The same shape as a new store, and a second pass changes nothing.
         assert_eq!(store_shape(pool).await?, want);
         run_workspace_migrations(pool).await?;

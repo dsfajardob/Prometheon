@@ -6,7 +6,7 @@ import type {
 } from '@prometheon/contracts';
 import { createEnvironmentApiClient, useNavigationStore, useProjectStore } from '@prometheon/domain';
 import type {
-  CatalogApiClient, EnvironmentApiClient, HarnessConfigApiClient, SettingsApiClient, Spec002ApiClient, Spec003ApiClient, StorageApiClient, WorkerApiClient,
+  CatalogApiClient, EnvironmentApiClient, HarnessConfigApiClient, PlansApiClient, SettingsApiClient, Spec002ApiClient, Spec003ApiClient, StorageApiClient, WorkerApiClient,
 } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
@@ -31,6 +31,8 @@ export interface SettingsClients {
   readonly spec002Client?: Spec002ApiClient | undefined;
   /** Reads and saves who answers a session's chat (Orchestrator); without one that section only shows. */
   readonly settingsApiClient?: SettingsApiClient | undefined;
+  /** Plan prices, plan worth, model prices; with a worker client and none given, the daemon's. */
+  readonly plansClient?: PlansApiClient | undefined;
   readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
   readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
   readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;

@@ -69,6 +69,12 @@ pub struct UsageRecord {
     pub harness_id: Option<HarnessId>,
     #[serde(default)]
     pub source: UsageSource,
+    /// What it cost, frozen when it finished (FTR-PRICING); `None` before a cost was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<crate::RunCostSnapshot>,
+    /// It used a tool from the user's library (a library skill or agent).
+    #[serde(default)]
+    pub used_library_tool: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,7 +171,7 @@ impl UsageGroupBy {
 
 /// The totals of one group of usage records. A sum is `None` when no record of the group reported
 /// that count; the `*_not_reported` counts say how many records left it out.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct UsageTotals {
     /// The group's key (agent id, harness id, card id, turn id, `<session id>:<round>`, session
     /// id or flow id); `None` for records without one (a run outside a session, say).
@@ -185,11 +191,24 @@ pub struct UsageTotals {
     pub checked_outputs: u32,
     pub valid_outputs: u32,
     pub limit_hits: u32,
+    /// What the records cost, billed apart from the plan's API-equivalent (FTR-PRICING).
+    #[serde(default)]
+    pub money: crate::MoneyBreakdown,
+    /// Records whose billing is not known: counted in the API-equivalent ("billing not
+    /// confirmed").
+    #[serde(default)]
+    pub unknown_billing: u32,
+    /// Records that used a tool from the user's library.
+    #[serde(default)]
+    pub library_tool_runs: u32,
+    /// The latest price day (`YYYY-MM-DD`) a counted record was priced at from the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priced_as_of: Option<String>,
 }
 
 /// `GET /api/usage`: the totals of the usage records that match, over the known workspaces,
 /// and, with `group_by`, one row per group (largest token count first).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct UsageResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_by: Option<UsageGroupBy>,
@@ -235,7 +254,7 @@ pub struct GateWaitTime {
 }
 
 /// `GET /api/sessions/{id}/usage`: a session's usage, read from its workspace's records.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct SessionUsageReport {
     pub session_id: SessionId,
     /// The header: the session's totals.

@@ -12,9 +12,9 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentRuntimeConfig, AgentUiMetadata, EffortId, FallbackEntry, FieldValidationError,
-    FlowConfigFile, FlowGraph, HarnessDefinitionFile, HarnessRegistry, NodeKind,
-    catalog::LoginProbeStatus,
+    AgentRuntimeConfig, AgentUiMetadata, BillingMode, EffortId, FallbackEntry,
+    FieldValidationError, FlowConfigFile, FlowGraph, HarnessDefinitionFile, HarnessId,
+    HarnessRegistry, ModelPrice, NodeKind, catalog::LoginProbeStatus,
 };
 use flow_engine::fallback::{FallbackHarnessFacts, FallbackNeeds, validate_fallback_entries};
 use flow_harnesses::DefaultHarnessRegistry;
@@ -763,6 +763,124 @@ pub fn build_harness_registry(data_dir: Option<&Path>) -> Arc<dyn HarnessRegistr
 
 pub use crate::secret_scan::{detect_secret_pattern, ensure_no_secret};
 
+/// What a run of `model` on `harness` is priced at and how the user says it is paid, from the
+/// harness files as they are now (FTR-PRICING): a price the user set since the daemon started
+/// counts at once.
+pub async fn harness_pricing(
+    data_dir: Option<PathBuf>,
+    harness: HarnessId,
+    model: Option<String>,
+) -> HarnessPricing {
+    let read = tokio::task::spawn_blocking(move || {
+        let defs = load_harness_definitions(data_dir.as_deref());
+        let def = defs
+            .into_iter()
+            .find(|d| d.definition.harness_id == harness)?;
+        let entry = (def.definition.models.iter()).find(|m| Some(&m.id) == model.as_ref());
+        Some(HarnessPricing {
+            price: entry.and_then(|m| m.price_per_mtok),
+            mode: def.definition.billing_mode.unwrap_or(BillingMode::Auto),
+            local: entry.and_then(|m| m.local).unwrap_or(false),
+        })
+    });
+    read.await.ok().flatten().unwrap_or(HarnessPricing {
+        price: None,
+        mode: BillingMode::Auto,
+        local: false,
+    })
+}
+
+/// What a harness file says about paying for one model's runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HarnessPricing {
+    /// Its price per million tokens, when the file sets one.
+    pub price: Option<ModelPrice>,
+    /// How the user says the CLI's runs are paid.
+    pub mode: BillingMode,
+    /// The model runs on this computer (`local: true`).
+    pub local: bool,
+}
+
+/// Sets the user's price of `model` in `{data_dir}/harnesses/<harness>.json`, every other key of
+/// that file kept. The model must be one the merged harness file lists; the price is dated
+/// today unless it says its day.
+///
+/// # Errors
+/// The harness or model is not known, an amount is below 0, the file holds a secret, or it
+/// cannot be read or written.
+pub async fn write_model_price(
+    data_dir: &Path,
+    harness: &HarnessId,
+    model: &str,
+    mut price: ModelPrice,
+) -> Result<ModelPrice, String> {
+    let amounts = [Some(price.input), Some(price.output), price.cached_input];
+    if amounts
+        .iter()
+        .flatten()
+        .any(|v| !(v.is_finite() && *v >= 0.0))
+    {
+        return Err("A price is 0 or more dollars per million tokens.".to_owned());
+    }
+    let defs = load_harness_definitions(Some(data_dir));
+    let def = (defs.iter().find(|d| &d.definition.harness_id == harness))
+        .ok_or_else(|| format!("No harness '{harness}'."))?;
+    if !def.definition.models.iter().any(|m| m.id == model) {
+        return Err(format!("'{harness}' has no model '{model}'."));
+    }
+    price.effective_date = price
+        .effective_date
+        .or_else(|| flow_engine::pricing::price_date_of(flow_contracts::now_utc_ms()));
+    price.source = Some(flow_contracts::PriceSource::User);
+    let path = data_dir.join("harnesses").join(format!("{harness}.json"));
+    let mut file: serde_json::Map<String, serde_json::Value> =
+        match tokio::fs::read_to_string(&path).await {
+            Ok(text) => {
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+            Err(e) => return Err(e.to_string()),
+        };
+    file.insert("harness_id".to_owned(), harness.as_str().into());
+    let mut priced = serde_json::to_value(price).map_err(|e| e.to_string())?;
+    // A cleared cached rate is written as `null`: left out, the shipped one would show through.
+    if let serde_json::Value::Object(fields) = &mut priced {
+        fields
+            .entry("cached_input")
+            .or_insert(serde_json::Value::Null);
+    }
+    let models = file
+        .entry("models")
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let serde_json::Value::Array(models) = models else {
+        return Err(format!("{}: `models` is not a list.", path.display()));
+    };
+    match (models.iter_mut())
+        .find(|m| m.get("id").and_then(serde_json::Value::as_str) == Some(model))
+    {
+        Some(serde_json::Value::Object(entry)) => {
+            entry.insert("price_per_mtok".to_owned(), priced);
+        }
+        Some(_) => {
+            return Err(format!(
+                "{}: a model entry is not an object.",
+                path.display()
+            ));
+        }
+        None => models.push(serde_json::json!({ "id": model, "price_per_mtok": priced })),
+    }
+    let doc = serde_json::Value::Object(file);
+    ensure_no_secret(&doc).map_err(|e| e.message)?;
+    let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    tokio::fs::create_dir_all(data_dir.join("harnesses"))
+        .await
+        .map_err(|e| e.to_string())?;
+    atomic_write_file(&path, &format!("{text}\n"))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(price)
+}
+
 /// Refuses model or effort identifiers starting with `-` or containing whitespace (D-058).
 pub fn validate_cli_flag_safe_id(field: &str, raw: &str) -> Result<(), String> {
     if raw.starts_with('-') || raw.chars().any(char::is_whitespace) {
@@ -1159,7 +1277,8 @@ mod tests {
                 "{id} unexpected checked_versions"
             );
             // Size defaults are our own rough heuristics, labelled as such, so every harness
-            // ships them; prices are claims about a provider and are never shipped (below).
+            // ships them; a price is a claim about a provider, shipped only as read from its
+            // published list and dated (below).
             assert!(
                 entry.definition.estimate_defaults.is_some(),
                 "{id} must ship estimate_defaults"
@@ -1175,11 +1294,14 @@ mod tests {
                     "{id}/{} unexpected default_effort",
                     model.id
                 );
-                assert!(
-                    model.price_per_mtok.is_none(),
-                    "{id}/{} must not ship price_per_mtok",
-                    model.id
-                );
+                if let Some(price) = model.price_per_mtok {
+                    assert!(
+                        price.source == Some(flow_contracts::PriceSource::ProviderList)
+                            && price.effective_date.is_some(),
+                        "{id}/{} ships a price that is not the provider's dated list",
+                        model.id
+                    );
+                }
             }
             for cmd in &entry.definition.commands {
                 let expected_parser = match (id, cmd.command.as_str()) {
