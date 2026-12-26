@@ -2366,6 +2366,11 @@ async fn update_agent(
     }
     crate::library_routes::check_agent_lib_ids(&state, existing.project_id.as_ref(), &req.runtime)
         .await?;
+    if let Some(hash) = (req.avatar_cas_hash.as_deref())
+        .filter(|hash| existing.avatar_cas_hash.as_deref() != Some(*hash))
+    {
+        check_avatar_blob(&state, entry_opt.as_ref(), hash).await?;
+    }
     let runtime = locked_agent_runtime(&existing.runtime, req.runtime)?;
 
     let existing_avatar_file = existing
@@ -2416,6 +2421,41 @@ async fn update_agent(
     )
     .await?;
     Ok((etag_header(new_rev), Json(saved)).into_response())
+}
+
+/// A picture an agent names by its CAS address must be stored already: a project agent's in
+/// its project's workspace, a global agent's in a known workspace (where `GET /api/assets`
+/// finds it). Anything else is a 422 on `avatar_cas_hash`.
+async fn check_avatar_blob(
+    state: &AppState,
+    entry_opt: Option<&WorkspaceListEntry>,
+    hash: &str,
+) -> Result<(), Spec002ApiError> {
+    use flow_contracts::AssetStore as _;
+    let hash = flow_contracts::Blake3Hash::new(hash);
+    let stored = match entry_opt {
+        Some(entry) => open_project_store_for_write(state, &entry.root_path)
+            .await?
+            .asset_store()
+            .blob_path(&hash)
+            .is_ok(),
+        None => (state.workspaces)
+            .resolve_asset(&state.db, &hash)
+            .await
+            .is_ok(),
+    };
+    if stored {
+        return Ok(());
+    }
+    let message = "Upload the picture first: no stored picture has this address.".to_owned();
+    Err(Spec002ApiError::unprocessable(
+        message.clone(),
+        vec![FieldValidationError {
+            field: "avatar_cas_hash".to_owned(),
+            code: "avatar_not_stored".to_owned(),
+            message,
+        }],
+    ))
 }
 
 /// Deletes an agent profile. For global agents, removes `{data_dir}/agents/{id}.json` first and

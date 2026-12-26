@@ -407,6 +407,87 @@ fn render_project_folders_summary(project: &Project) -> String {
     out
 }
 
+/// A file the person attached at launch, as an agent's brief names it. `stored_image` is the
+/// path of its blob in the workspace CAS when it is a picture stored there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BriefAttachment {
+    pub name: String,
+    pub stored_image: Option<PathBuf>,
+}
+
+/// The brief with the launch's attached files: an agent whose CLI reads pictures is handed each
+/// stored picture by its CAS path; every other file, and every file for an agent that cannot,
+/// is named by its file name. No attachment leaves the brief as it is.
+#[must_use]
+fn brief_with_attachments(brief: &str, files: &[BriefAttachment], reads_images: bool) -> String {
+    if files.is_empty() {
+        return brief.to_owned();
+    }
+    let (pictures, named): (Vec<&BriefAttachment>, Vec<&BriefAttachment>) =
+        (files.iter()).partition(|f| reads_images && f.stored_image.is_some());
+    let mut out = brief.trim_end().to_owned();
+    let mut section = |heading: &str, items: Vec<String>| {
+        if items.is_empty() {
+            return;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(heading);
+        for item in items {
+            out.push_str("\n- ");
+            out.push_str(&item);
+        }
+    };
+    let paths = (pictures.iter().filter_map(|f| f.stored_image.as_ref()))
+        .map(|path| path.display().to_string())
+        .collect();
+    section("## Attached pictures (open each file to see it)", paths);
+    section(
+        "## Attached files",
+        named.iter().map(|f| f.name.clone()).collect(),
+    );
+    out
+}
+
+/// Names the launch's attached files in the brief of each agent node in `reads_images` (the
+/// planned ones): by CAS path where the value is `true`, by file name otherwise. A node with no
+/// brief is left alone. Returns the folders of the pictures handed by path, which the run lets
+/// its CLIs read.
+pub fn attach_files_to_briefs(
+    flow: &mut FlowGraph,
+    files: &[BriefAttachment],
+    reads_images: &BTreeMap<NodeId, bool>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if files.is_empty() {
+        return dirs;
+    }
+    for node in &mut flow.nodes {
+        let (
+            NodeKind::Harness {
+                static_vars: Some(vars),
+                ..
+            },
+            Some(&reads),
+        ) = (&mut node.kind, reads_images.get(&node.id))
+        else {
+            continue;
+        };
+        let Some(brief) = vars.get_mut("brief") else {
+            continue;
+        };
+        *brief = brief_with_attachments(brief, files, reads);
+        if reads {
+            let parents = (files.iter()).filter_map(|f| f.stored_image.as_deref()?.parent());
+            dirs.extend(parents.map(Path::to_path_buf));
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
 // ─── 3. PROMPT TEMPLATE RENDERER ────────────────────────────────────────────
 
 /// Pure single-pass `{{var}}` template renderer for agent `main_prompt` strings.
@@ -1661,6 +1742,99 @@ mod tests {
 
     use super::*;
     use crate::validate_flow;
+
+    /// Stored pictures go by their CAS path to an agent that reads pictures; every other file,
+    /// and every file for one that cannot, goes by its name; an agent not planned, or with no
+    /// brief, and a launch with no file change nothing.
+    #[test]
+    fn attached_files_go_into_each_brief_by_path_or_by_name() {
+        let agent = |id: &str, brief: Option<&str>| {
+            let statics = brief
+                .map(|b| ("brief".to_owned(), b.to_owned()))
+                .into_iter();
+            let kind = NodeKind::Harness {
+                cli_bin: "fake-cli".to_owned(),
+                args_template: Vec::new(),
+                prompt_template: "{{brief}}".to_owned(),
+                output_globs: Vec::new(),
+                agent_id: None,
+                harness_id: None,
+                env: None,
+                scratch_files: None,
+                stdin: None,
+                static_vars: Some(statics.collect()),
+            };
+            let (inputs, outputs) = flow_contracts::default_ports_for_kind(&kind);
+            FlowNode {
+                id: NodeId::from(id),
+                label: id.to_owned(),
+                position: flow_contracts::NodePosition::default(),
+                kind,
+                inputs,
+                outputs,
+                ui_meta: None,
+            }
+        };
+        let ids = ["sees", "blind", "unplanned", "no_brief"];
+        let mut flow = FlowGraph {
+            nodes: ids
+                .map(|id| agent(id, (id != "no_brief").then_some("Fix it\n")))
+                .to_vec(),
+            id: flow_contracts::FlowId::from("flw_attach"),
+            name: String::new(),
+            description: String::new(),
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        let reads = [("sees", true), ("blind", false), ("no_brief", true)]
+            .map(|(id, reads)| (NodeId::from(id), reads));
+        let files = [
+            BriefAttachment {
+                name: "shot.png".to_owned(),
+                stored_image: Some(PathBuf::from("/w/.prometheon/assets/ab/abcd")),
+            },
+            BriefAttachment {
+                name: "notes.md".to_owned(),
+                stored_image: None,
+            },
+        ];
+        let reads = BTreeMap::from(reads);
+        let dirs = attach_files_to_briefs(&mut flow, &files, &reads);
+        assert_eq!(dirs, vec![PathBuf::from("/w/.prometheon/assets/ab")]);
+        let pictures =
+            "## Attached pictures (open each file to see it)\n- /w/.prometheon/assets/ab/abcd";
+        let brief_of = |flow: &FlowGraph, id: &str| match &flow
+            .nodes
+            .iter()
+            .find(|n| n.id.as_str() == id)
+            .map(|n| &n.kind)
+        {
+            Some(NodeKind::Harness { static_vars, .. }) => {
+                static_vars.as_ref().and_then(|v| v.get("brief").cloned())
+            }
+            _ => None,
+        };
+        let expected = [
+            (
+                "sees",
+                Some(format!(
+                    "Fix it\n\n{pictures}\n\n## Attached files\n- notes.md"
+                )),
+            ),
+            (
+                "blind",
+                Some("Fix it\n\n## Attached files\n- shot.png\n- notes.md".to_owned()),
+            ),
+            ("unplanned", Some("Fix it\n".to_owned())),
+            ("no_brief", None),
+        ];
+        for (id, brief) in expected {
+            assert_eq!(brief_of(&flow, id), brief, "{id}");
+        }
+        let before = flow.clone();
+        assert!(attach_files_to_briefs(&mut flow, &[], &reads).is_empty());
+        assert_eq!(flow, before);
+    }
 
     fn sample_project(core_instruction: &str) -> Project {
         Project {

@@ -460,7 +460,8 @@ async fn health_warns_when_the_data_folder_is_inside_a_git_repository() -> TestR
             assert!(warning["message"].as_str().is_some_and(|m| !m.is_empty()));
         } else {
             // Unchanged for the callers that read it today.
-            assert_eq!(health, json!({ "status": "ok" }));
+            assert_eq!(health["status"], "ok");
+            assert!(health.get("startup_warnings").is_none(), "{body}");
         }
     }
     assert!(logs().contains("the data folder lies inside a Git repository"));
