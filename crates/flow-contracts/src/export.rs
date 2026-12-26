@@ -1039,6 +1039,7 @@ pub fn collect_types() -> Types {
         .register::<crate::inside::SubRunTokens>()
         .register::<crate::inside::SubRunRecord>()
         .register::<crate::inside::InvocationSubAgentUsage>()
+        .register::<crate::inside::SubAgentShare>()
         .register::<crate::inside::SubAgentStart>()
         .register::<crate::inside::SubAgentEnd>()
         .register::<crate::inside::ProcessKind>()
