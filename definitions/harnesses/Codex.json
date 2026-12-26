@@ -60,7 +60,8 @@
     {
       "id": "gpt-5.3-codex",
       "label": "GPT-5.3 Codex",
-      "efforts": ["low", "medium", "high"]
+      "efforts": ["low", "medium", "high"],
+      "price_per_mtok": { "input": 1.75, "output": 14, "cached_input": 0.175, "effective_date": "2026-12-25", "source": "provider_list" }
     },
     {
       "id": "gpt-5.3-codex-mini",

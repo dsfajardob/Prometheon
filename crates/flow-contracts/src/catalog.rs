@@ -83,6 +83,13 @@ pub struct ModelPrice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub cached_input: Option<f64>,
+    /// The day this price was read (`YYYY-MM-DD`), frozen with each run priced by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<String>)]
+    pub effective_date: Option<crate::PriceDate>,
+    /// Where the price was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::PriceSource>,
 }
 
 /// A labelled range, `min` to `max` inclusive. A definition file with `min` above `max` does
@@ -189,6 +196,9 @@ pub struct HarnessModelDef {
     pub default_effort: Option<EffortId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_per_mtok: Option<ModelPrice>,
+    /// The model runs on this computer: its runs are billed as local and cost nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<bool>,
 }
 
 /// One personalized command of a CLI as its definition file declares it. The registry turns it
@@ -271,6 +281,13 @@ pub struct HarnessDefinitionFile {
     /// an empty list: it reads none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing_env_vars: Option<Vec<BillingEnvVar>>,
+    /// How the user says this CLI's runs are paid (FTR-PRICING). Left out, it is `Auto`: read
+    /// from each run's billing variables. A word, never a key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_mode: Option<crate::BillingMode>,
+    /// What the CLI's stream says about how a run is paid, when its class reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_signal: Option<crate::environment::BillingSignalDef>,
     /// What this CLI cannot be told to leave out of a run (its own memory, instruction files
     /// above the working folder), one plain sentence each. Shown to the user; the flags and
     /// variables that do hold something stay in the harness class.

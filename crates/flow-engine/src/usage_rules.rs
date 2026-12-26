@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use flow_contracts::{
-    BoardColumn, CardId, ColumnDuration, GateId, GateWaitTime, ReportedTokens, SessionEvent,
-    UsageRecord, UsageTotals,
+    BoardColumn, CardId, ColumnDuration, GateId, GateWaitTime, MoneyBreakdown, ReportedTokens,
+    SessionEvent, UsageRecord, UsageTotals,
 };
 
 /// How many checked outputs passed, of how many were checked.
@@ -108,6 +108,28 @@ pub fn add_totals(into: &mut UsageTotals, other: &UsageTotals) {
     into.checked_outputs = into.checked_outputs.saturating_add(other.checked_outputs);
     into.valid_outputs = into.valid_outputs.saturating_add(other.valid_outputs);
     into.limit_hits = into.limit_hits.saturating_add(other.limit_hits);
+    add_money(&mut into.money, &other.money);
+    into.unknown_billing = into.unknown_billing.saturating_add(other.unknown_billing);
+    into.library_tool_runs = (into.library_tool_runs).saturating_add(other.library_tool_runs);
+    if other.priced_as_of > into.priced_as_of {
+        into.priced_as_of.clone_from(&other.priced_as_of);
+    }
+}
+
+/// Adds `other`'s money to `into`: dollars by class, and each class's run counts.
+pub fn add_money(into: &mut MoneyBreakdown, other: &MoneyBreakdown) {
+    into.billed_usd += other.billed_usd;
+    into.plan_api_equivalent_usd += other.plan_api_equivalent_usd;
+    let counts = [
+        (&mut into.unpriced_runs, other.unpriced_runs),
+        (&mut into.billed_priced_runs, other.billed_priced_runs),
+        (&mut into.billed_unpriced_runs, other.billed_unpriced_runs),
+        (&mut into.plan_priced_runs, other.plan_priced_runs),
+        (&mut into.plan_unpriced_runs, other.plan_unpriced_runs),
+    ];
+    for (n, more) in counts {
+        *n = n.saturating_add(more);
+    }
 }
 
 /// The tokens of a group, for ordering: the counts reported (a count not reported adds none).
@@ -258,6 +280,8 @@ mod tests {
             limit_hit: false,
             is_demo: demo,
             custom_kpis: Vec::new(),
+            used_library_tool: false,
+            cost: None,
         }
     }
 

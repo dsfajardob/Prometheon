@@ -215,7 +215,7 @@ pub fn guard_breach(limits: &SessionGuardLimits, usage: GuardUsage) -> Option<Li
 #[must_use]
 pub const fn guard_cut(kind: LimitKind) -> Option<CutRunReason> {
     match kind {
-        LimitKind::Rounds | LimitKind::Conversation => None,
+        LimitKind::Rounds | LimitKind::Conversation | LimitKind::BilledCost => None,
         LimitKind::WallClock => Some(CutRunReason::Timeout),
         LimitKind::TokenBudget => Some(CutRunReason::TokenBudget),
         LimitKind::Quota => Some(CutRunReason::Quota),

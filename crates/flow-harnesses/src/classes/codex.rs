@@ -633,6 +633,7 @@ mod tests {
         assert!(start.contains(&HarnessStreamEvent::SessionStarted {
             session_id: "thr_1".to_owned(),
             model: Some("gpt-5.4".to_owned()),
+            billing: None,
         }));
 
         let done = CodexHarness.parse_stream_line(

@@ -50,7 +50,8 @@
     {
       "id": "qwen3.5-4b-agentic-coder-v4-mlx",
       "label": "qwen3.5-4b-agentic-coder-v4-mlx",
-      "efforts": []
+      "efforts": [],
+      "local": true
     },
     {
       "id": "opencode-default",

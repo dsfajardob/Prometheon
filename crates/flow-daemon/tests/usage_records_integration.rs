@@ -187,6 +187,63 @@ async fn usage_totals_keep_not_reported_apart_from_zero_and_skip_demos() -> Test
     Ok(())
 }
 
+/// PRICING-01: a usage record's cost is set once and then frozen.
+#[tokio::test]
+async fn a_run_cost_is_frozen_once_set() -> TestResult {
+    let ws = TempDir::new()?;
+    let paths = WorkspacePaths::of(ws.path());
+    std::fs::create_dir_all(&paths.root)?;
+    let db = WorkspaceDb::connect(&paths.store_db).await?;
+    let pool = db.pool();
+    sqlx::query(
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, started_at_utc_ms)
+         VALUES ('inv_p', 'run_p', 'n', 'agt_a', 0)",
+    )
+    .execute(pool)
+    .await?;
+    let used: (i64, Option<f64>) =
+        sqlx::query_as("SELECT used_library_tool, cost_usd FROM usage_records")
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(used, (0, None));
+    let set = "UPDATE usage_records SET cost_usd = ?1, cost_source = ?2, price_date = '2026-12-01',
+        billing_class = 'plan' WHERE invocation_id = 'inv_p'";
+    sqlx::query(set)
+        .bind(0.42)
+        .bind("catalog")
+        .execute(pool)
+        .await?;
+    // The same cost again changes nothing; another one is refused.
+    sqlx::query(set)
+        .bind(0.42)
+        .bind("catalog")
+        .execute(pool)
+        .await?;
+    let changed = sqlx::query(set)
+        .bind(0.5)
+        .bind("catalog")
+        .execute(pool)
+        .await;
+    assert!(changed.is_err_and(|e| e.to_string().contains("does not change")));
+    // Other columns still change.
+    sqlx::query("UPDATE usage_records SET used_library_tool = 1")
+        .execute(pool)
+        .await?;
+    let bad =
+        sqlx::query("UPDATE usage_records SET billing_class = 'free' WHERE cost_source IS NULL")
+            .execute(pool)
+            .await;
+    assert!(bad.is_ok(), "no row without a cost: nothing to check");
+    let unknown = sqlx::query(
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, started_at_utc_ms,
+            billing_class) VALUES ('inv_q', 'run_p', 'n', 'agt_a', 0, 'free')",
+    )
+    .execute(pool)
+    .await;
+    assert!(unknown.is_err(), "a billing class is one of the four");
+    Ok(())
+}
+
 /// USAGE review 1: a store at 55 holding invocations takes step 56 with their usage records
 /// filled once: an old row's counts are reported only where it counted some, the rest is NULL,
 /// and a second pass changes nothing.
@@ -302,5 +359,91 @@ async fn a_store_at_55_with_invocations_upgrades_with_their_usage_kept() -> Test
     // A second pass changes nothing.
     let again = WorkspaceDb::connect(&paths.store_db).await?;
     assert_eq!(read(again.pool().clone()).await?, kept);
+    Ok(())
+}
+
+/// PRICING-01 (Line A): a populated store at 56 takes step 57 with its rows kept: their cost is
+/// not set yet, no library tool is counted, an invocation without a record does not get one
+/// (step 56 filled them once), and the frozen-cost trigger guards the new columns.
+#[tokio::test]
+async fn a_populated_store_at_56_upgrades_to_57_with_its_rows_kept() -> TestResult {
+    let ws = TempDir::new()?;
+    let paths = WorkspacePaths::of(ws.path());
+    std::fs::create_dir_all(&paths.root)?;
+    let db = WorkspaceDb::connect(&paths.store_db).await?;
+    sqlx::raw_sql(
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, input_tokens,
+            output_tokens, started_at_utc_ms, source)
+         VALUES ('inv_a', 'run_1', 'dev', 'agt_a', 100, 40, 1, 'run'),
+            ('inv_b', 'run_1', 'qa', 'agt_b', NULL, NULL, 2, 'trial');
+         INSERT INTO invocations (id, run_id, node_id, agent_id, started_at_utc_ms, input_tokens,
+            output_tokens) VALUES ('inv_late', 'run_1', 'dev', 'agt_a', 3, 5, 5);
+         DROP TRIGGER usage_records_cost_frozen;
+         ALTER TABLE usage_records DROP COLUMN cost_usd;
+         ALTER TABLE usage_records DROP COLUMN cost_source;
+         ALTER TABLE usage_records DROP COLUMN price_date;
+         ALTER TABLE usage_records DROP COLUMN billing_class;
+         ALTER TABLE usage_records DROP COLUMN used_library_tool;
+         ALTER TABLE usage_records DROP COLUMN cost_partial;
+         PRAGMA user_version = 56",
+    )
+    .execute(db.pool())
+    .await?;
+    db.pool().close().await;
+    drop(db);
+
+    let upgraded = WorkspaceDb::connect(&paths.store_db).await?;
+    let pool = upgraded.pool();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(version, 57);
+    type Kept = (
+        String,
+        Option<i64>,
+        Option<i64>,
+        String,
+        Option<f64>,
+        Option<String>,
+        i64,
+    );
+    let rows: Vec<Kept> = sqlx::query_as(
+        "SELECT invocation_id, input_tokens, output_tokens, source, cost_usd, cost_source,
+            used_library_tool FROM usage_records ORDER BY invocation_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(
+        rows,
+        [
+            (
+                "inv_a".to_owned(),
+                Some(100),
+                Some(40),
+                "run".to_owned(),
+                None,
+                None,
+                0
+            ),
+            (
+                "inv_b".to_owned(),
+                None,
+                None,
+                "trial".to_owned(),
+                None,
+                None,
+                0
+            ),
+        ]
+    );
+    // The cost is set once, then frozen.
+    sqlx::query("UPDATE usage_records SET cost_usd = 0.5, cost_source = 'catalog' WHERE invocation_id = 'inv_a'")
+        .execute(pool)
+        .await?;
+    let refrozen =
+        sqlx::query("UPDATE usage_records SET cost_usd = 0.9 WHERE invocation_id = 'inv_a'")
+            .execute(pool)
+            .await;
+    assert!(refrozen.is_err());
     Ok(())
 }
