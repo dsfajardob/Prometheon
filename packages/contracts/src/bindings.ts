@@ -783,6 +783,8 @@ export type AppSettings = {
 	plan_prices?: PlanPriceEntry[] | null,
 	/**  The ceilings on what sessions spend and their artifacts take (FTR-PRICING). */
 	cost_limits?: CostCeilingSettings | null,
+	/**  The shares at which a plan window warns and turns critical (FTR-METER; 80 and 95). */
+	plan_meter?: PlanMeterThresholds | null,
 };
 
 export type AppearancePreferences = {
@@ -5195,22 +5197,22 @@ export type HarnessReportSection = { kind: "facts"; title: string; items: Report
  */
 export type HarnessStreamEvent = 
 /**  Text the agent wrote for the reader. */
-({ type: "text"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "text"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  Incremental text delta streamed by the agent. */
-({ type: "text_delta"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "text_delta"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  The agent's reasoning, when the harness streams it. */
-({ type: "reasoning"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "reasoning"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  Incremental reasoning delta streamed by the agent. */
-({ type: "reasoning_delta"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "reasoning_delta"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**
  *  The agent started using a tool. `call_id` pairs it with its result when the CLI runs
  *  tools in parallel.
  */
-({ type: "tool_call"; name: string; summary: string; call_id?: string | null }) & { billing?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; text?: never } | 
+({ type: "tool_call"; name: string; summary: string; call_id?: string | null }) & { billing?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; text?: never } | 
 /**  A tool finished. */
-({ type: "tool_result"; name: string; ok: boolean; summary: string; call_id?: string | null }) & { billing?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; text?: never } | 
+({ type: "tool_result"; name: string; ok: boolean; summary: string; call_id?: string | null }) & { billing?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; text?: never } | 
 /**  A diagnostic or progress log line emitted by the harness subprocess. */
-({ type: "log_line"; line: string; source?: StreamSource | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; status?: never; summary?: never; text?: never } | 
+({ type: "log_line"; line: string; source?: StreamSource | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; status?: never; summary?: never; text?: never } | 
 /**
  *  Tokens spent. `usage.input_tokens` counts fresh input, including what the provider wrote
  *  to its cache; input served FROM the cache is reported separately in `cached_input_tokens`.
@@ -5234,26 +5236,28 @@ export type HarnessStreamEvent =
 	cache_read_tokens?: number | null,
 }) | 
 /**  The agent produced a file worth keeping (a picture, a document). */
-({ type: "asset"; path: string; kind?: AssetKind | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | ({ type: "quota"; status: QuotaStatus }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; summary?: never; text?: never } | 
+({ type: "asset"; path: string; kind?: AssetKind | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | ({ type: "quota"; status: QuotaStatus }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; summary?: never; text?: never } | 
+/**  How much of a plan window the CLI says is used (FTR-METER). */
+({ type: "plan_window"; sample: PlanWindowSample }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  A rate-limit, quota, or budget limit was reached during the invocation. */
-({ type: "limit_hit"; kind: string; message?: string | null; reset_unix_ms?: number | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "limit_hit"; kind: string; message?: string | null; reset_unix_ms?: number | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  The id to pass back in `ConversationMode::Resume` or `Fork`. */
-({ type: "conversation"; conversation_id: string }) & { billing?: never; call_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "conversation"; conversation_id: string }) & { billing?: never; call_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  A CLI session started and reported its session identifier. */
 ({ type: "session_started"; session_id: string; model?: string | null; 
 /**
  *  How the CLI says this run is paid (FTR-PRICING), derived by its class: `Unknown` for
  *  a value it does not recognise. Absent when the CLI says nothing.
  */
-billing?: BillingClass | null }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; source?: never; status?: never; summary?: never; text?: never } | 
+billing?: BillingClass | null }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  The final answer of the invocation. */
-({ type: "result"; text: string; json?: Value | null }) & { billing?: never; call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "result"; text: string; json?: Value | null }) & { billing?: never; call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  Explicit final completion event of the stream. */
-({ type: "final"; text: string; json?: Value | null }) & { billing?: never; call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | ({ type: "error"; message: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "final"; text: string; json?: Value | null }) & { billing?: never; call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never } | ({ type: "error"; message: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  A structured line of a kind this harness class does not map. */
-({ type: "unknown"; kind: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "unknown"; kind: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  An unrecognized stream event preserved with its optional raw payload. */
-({ type: "unknown_event"; kind: string; raw?: string | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
+({ type: "unknown_event"; kind: string; raw?: string | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
 
 /**
  *  A node held at a breakpoint now (`GET /api/sessions/{id}/breakpoints/held`), with the id
@@ -7054,6 +7058,30 @@ export type PinDashboardMetricRequest = {
 	unit?: string | null,
 };
 
+/**  What is known of one CLI on the Plans page, beside its windows. */
+export type PlanCliFacts = {
+	harness_id: HarnessId,
+	/**  The sign-in state the daemon's detection found; never probed to answer. */
+	login: LoginState,
+	/**  The sessions and agents of the runs going on now that use this CLI. */
+	active_sessions: SessionId[],
+	active_agents: AgentId[],
+	last_limit_at_utc_ms?: number | null,
+	/**  The tokens its runs reported that started since its last kept hit; `None` without one. */
+	tokens_since_last_limit?: number | null,
+	/**  Until when a hit that named no window holds: the CLI itself is at its limit before it. */
+	at_limit_until_utc_ms?: number | null,
+};
+
+/**
+ *  The shares (in percent) at which a window warns and turns critical; the user's settings
+ *  (`plan_meter`), 80 and 95 when unset.
+ */
+export type PlanMeterThresholds = {
+	warn_percent: number,
+	critical_percent: number,
+};
+
 /**  What the user pays for one CLI's plan each month, from a day on (`AppSettings.plan_prices`). */
 export type PlanPriceEntry = {
 	harness_id: HarnessId,
@@ -7070,6 +7098,15 @@ export type PlanQuotaWindow = {
 	reset_note: string,
 };
 
+/**  Where a reading came from. */
+export type PlanReadingSource = 
+/**  A line the CLI streamed during a run. */
+"stream" | 
+/**  The CLI's output once a run ended. */
+"post_run" | 
+/**  A limit the CLI reported hitting. */
+"limit_hit";
+
 /**
  *  Cards that may run together: every prerequisite of a card in wave `number` is Done or in
  *  an earlier wave. Waves count from 1.
@@ -7077,6 +7114,57 @@ export type PlanQuotaWindow = {
 export type PlanWave = {
 	number: number,
 	card_codes: string[],
+};
+
+/**  How full a window is against the user's thresholds. */
+export type PlanWindowLevel = 
+/**  Under the warning threshold. */
+"ok" | 
+/**  At or over the warning threshold. */
+"warning" | 
+/**  At or over the critical threshold. */
+"critical" | 
+/**  The CLI reported the window's limit hit, and it has not reset since. */
+"exhausted" | 
+/**  The CLI named the window without a share. */
+"unknown";
+
+/**  One kept reading of a window, at the time it was read (60 days are kept). */
+export type PlanWindowReading = {
+	harness_id: HarnessId,
+	sample: PlanWindowSample,
+	read_at_utc_ms: number,
+	source: PlanReadingSource,
+	invocation_id?: string | null,
+};
+
+/**
+ *  One window as a CLI printed it (a stream line, or its output after a run). `window_key` is
+ *  the CLI's own name for the window (`5h`, `weekly`); `used_percent` is `None` when the CLI
+ *  named the window without a share.
+ */
+export type PlanWindowSample = {
+	window_key: string,
+	label: string,
+	used_percent?: number | null,
+	resets_at_utc_ms?: number | null,
+};
+
+/**  Where one window stands: its latest reading and its level. */
+export type PlanWindowState = {
+	harness_id: HarnessId,
+	sample: PlanWindowSample,
+	read_at_utc_ms: number,
+	level: PlanWindowLevel,
+	/**  The reading is more than 15 minutes old: the screen says how old. */
+	stale?: boolean,
+	/**  The window's reset time has passed since it was read: its share is no longer known. */
+	reset_since?: boolean,
+	/**
+	 *  Until when a limit hit on this window holds (exhausted before it); `None` without one.
+	 *  The screen weighs it against its own clock.
+	 */
+	exhausted_until_utc_ms?: number | null,
 };
 
 /**  Why a plan's worth is not shown for a period, in words the screen can say. */
@@ -7130,6 +7218,19 @@ export type PlanWorthSummary = {
 	 *  a plan price.
 	 */
 	multiplier?: number | null,
+};
+
+/**  `GET /api/plans`: every CLI's windows and recent limit hits, over the known workspaces. */
+export type PlansOverviewResponse = {
+	windows: PlanWindowState[],
+	limit_events: ProviderLimitEvent[],
+	thresholds: PlanMeterThresholds,
+	clis?: PlanCliFacts[],
+	/**
+	 *  Known workspaces whose store could not be read (outdated, unavailable or failing): their
+	 *  readings, hits and tokens are not in these figures.
+	 */
+	stores_left_out?: number,
 };
 
 /**  A tool the user runs from a surface by an explicit click. */
@@ -8362,6 +8463,23 @@ export type ProtectedDocumentSnapshot = {
 	/**  The step that declared it in `protected_documents`. */
 	step_id: StepId,
 	locked_at_utc_ms: number,
+};
+
+/**  A limit a CLI reported hitting during a run. */
+export type ProviderLimitEvent = {
+	harness_id: HarnessId,
+	/**  The window it names, when the CLI named one. */
+	window_key?: string | null,
+	message?: string | null,
+	resets_at_utc_ms?: number | null,
+	hit_at_utc_ms: number,
+	invocation_id?: string | null,
+	session_id?: SessionId | null,
+	/**
+	 *  The tokens this CLI's runs reported between its previous kept hit and this one (runs
+	 *  that started in between); `None` for its first kept hit. A fact, never a forecast.
+	 */
+	tokens_before?: number | null,
 };
 
 /**  The person's answer to one question. */

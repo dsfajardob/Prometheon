@@ -160,8 +160,9 @@ impl_cli_harness_backend! {
             })
         }
 
-        /// Reads only `token_count` lines, and of them only the session's running total: every
-        /// other line of the record holds prompts, answers or tool output and is never parsed.
+        /// Reads only `token_count` lines, and of them only the session's running total and its
+        /// plan windows: every other line of the record holds prompts, answers or tool output
+        /// and is never parsed.
         fn parse_session_record_line(&self, line: &str) -> Vec<HarnessStreamEvent> {
             if !line.contains(r#""token_count""#) {
                 return Vec::new();
@@ -173,13 +174,18 @@ impl_cli_harness_backend! {
             if payload.and_then(|p| p.get("type")).and_then(Value::as_str) != Some("token_count") {
                 return Vec::new();
             }
-            payload
+            let usage = payload
                 .and_then(|p| p.get("info"))
                 .and_then(|info| info.get("total_token_usage"))
                 .and_then(Value::as_object)
-                .and_then(|u| codex_usage_event_from_obj(u, None, UsageScope::Total))
-                .into_iter()
-                .collect()
+                .and_then(|u| codex_usage_event_from_obj(u, None, UsageScope::Total));
+            // The same line states the plan's two windows (FTR-METER): read here, after the
+            // fact, never probed.
+            let windows = (payload.and_then(|p| p.get("rate_limits")))
+                .and_then(Value::as_object)
+                .map(super::plan_windows::codex_windows)
+                .unwrap_or_default();
+            usage.into_iter().chain(windows).collect()
         }
 
         fn reports_sub_agents(&self) -> bool {

@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
   ALL_TURN_OUTPUT_REQUIREMENTS,
+  PlanWindowsContext,
+  WINDOW_NOT_REPORTED,
   repeatProblems,
+  tightestWindow,
+  windowShare,
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
@@ -52,6 +56,7 @@ import {
   isYoloOn,
   parseAndValidateSessionTemplateJson,
   Spec002ApiError,
+  useAgentRosterStore,
   useAppSettingsStore,
   useDisclaimerStore,
   usePluginsStore,
@@ -1755,6 +1760,7 @@ function NewSessionModalBody(
                 </span>
               ) : null}
               <EnvironmentStartLine projectId={chosenProject?.id ?? null} harnessIds={sessionHarnessIds(agents, flowLaunch ? agentNodes : [], flowLaunch ? [] : turns.flatMap((t) => t.agentNames))} />
+              <PlanPreviewLine harnessIds={sessionHarnessIds(agents, flowLaunch ? agentNodes : [], flowLaunch ? [] : turns.flatMap((t) => t.agentNames))} />
               {!hasChosenProject ? (
                 <p
                   data-testid="new-session-project-hint"
@@ -1802,6 +1808,29 @@ function NewSessionModalBody(
 
 /** Four `text-xs` lines (1rem each) with their 0.125rem gaps. */
 const ESTIMATE_BLOCK_CLASS = 'min-h-17.5 space-y-0.5';
+
+/**
+ * The plans of the session's CLIs before it starts: each CLI's tightest window as it printed it,
+ * or "not reported" for one that printed windows without a share now. A CLI that never printed a
+ * window is left out; nothing before the windows are read.
+ */
+function PlanPreviewLine(props: { readonly harnessIds: readonly string[] }): ReactElement | null {
+  const windows = useContext(PlanWindowsContext)?.windows ?? [];
+  const harnesses = useAgentRosterStore((s) => s.harnesses);
+  const parts = props.harnessIds.flatMap((id) => {
+    if (!windows.some((w) => w.harness_id === id)) return [];
+    const name = harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? id;
+    const w = tightestWindow(windows, id);
+    const share = w === null ? null : windowShare(w);
+    return [w === null || share === null ? `${name} ${WINDOW_NOT_REPORTED}` : `${name} ${w.sample.label} ${String(Math.round(share))}% used`];
+  });
+  if (parts.length === 0) return null;
+  return (
+    <span data-testid="new-session-plan-preview" className="text-[11px] tabular-nums text-muted-foreground">
+      {`Plans: ${parts.join(' · ')}`}
+    </span>
+  );
+}
 
 type PreRunRead = PreRunEstimateResponse | 'loading' | 'failed';
 

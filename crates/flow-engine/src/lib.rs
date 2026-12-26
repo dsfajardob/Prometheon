@@ -65,6 +65,7 @@ pub mod mixed_flow;
 pub mod orphan_reaper;
 pub mod output_checks;
 pub mod overrides;
+pub mod plan_meter;
 pub mod plugin_enablement;
 pub mod plugin_manifest;
 pub mod preferences;

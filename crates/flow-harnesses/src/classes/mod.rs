@@ -15,6 +15,7 @@ pub mod codex;
 pub mod hermes;
 pub mod opencode;
 pub mod pi;
+mod plan_windows;
 
 pub use antigravity::AntigravityHarness;
 pub use claude::ClaudeCodeHarness;

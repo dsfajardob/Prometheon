@@ -33,6 +33,7 @@ pub mod live;
 pub mod media_review;
 pub mod mixed;
 pub mod overrides;
+pub mod plans;
 pub mod plugins;
 pub mod preferences;
 pub mod pricing;
@@ -52,6 +53,10 @@ pub mod tools;
 pub mod traits;
 pub mod trials;
 pub mod triggers;
+pub use plans::{
+    PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
+    PlanWindowSample, PlanWindowState, PlansOverviewResponse, ProviderLimitEvent,
+};
 pub use pricing::{
     BillingClass, BillingMode, CostCeilingSettings, CostSource, DEFAULT_ARTIFACT_LIMIT_BYTES,
     MoneyBreakdown, PlanPriceEntry, PlanWorthOmitted, PlanWorthResponse, PlanWorthRow,

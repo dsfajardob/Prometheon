@@ -32,7 +32,8 @@ export const plansPricesSectionPlugin: SettingsSectionPlugin = {
   id: 'plans',
   label: 'Plans and prices',
   order: 65,
-  loadComponent: () => import('./PlansPricesSection'),
+  // The prices moved to the Plans page; Settings keeps a link (METER-04).
+  loadComponent: () => import('./PlansLinkSection'),
   isAvailable: (context) => context.hasDaemon,
   searchEntries: () => PLANS_PRICES_SEARCH_ENTRIES,
 };

@@ -34,6 +34,8 @@ import {
 import { Handle, Position } from '@xyflow/react';
 import { ArrowLeftRight, FolderOpen, Play, Terminal, User } from 'lucide-react';
 import { AssetWayBadges } from './AgentCard';
+import { PlanMeterRing } from './PlanMeterRing';
+import { flowNodeHarnessId } from '@prometheon/contracts';
 import { getOutputKindBadgeStyle } from './agentHelpers';
 import { joinClassNames } from './classNames';
 import { ModelControl } from './ModelControl';
@@ -551,11 +553,14 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
       minHeightClass="min-h-[82px]"
       agentId={described.agentId}
       headerRight={
-        <span
-          title={`Produces ${outputStyle.label}`}
-          className="font-mono text-[11px] font-medium leading-none text-muted-foreground"
-        >
-          {`→ ${outputStyle.label}`}
+        <span className="inline-flex items-center gap-1.5">
+          <PlanMeterRing harnessId={flowNodeHarnessId(node, rosterAgents ?? [])} testId={`agent-node-plan-ring-${node.id}`} />
+          <span
+            title={`Produces ${outputStyle.label}`}
+            className="font-mono text-[11px] font-medium leading-none text-muted-foreground"
+          >
+            {`→ ${outputStyle.label}`}
+          </span>
         </span>
       }
       middleSlot={

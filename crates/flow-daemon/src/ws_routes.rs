@@ -766,9 +766,10 @@ async fn ws_global_events(
 ) -> Result<Response, Spec002ApiError> {
     let (db, workspaces) = (state.db.clone(), Arc::clone(&state.workspaces));
     let attention = Arc::clone(&state.attention);
+    let plans = state.limit_holds.watch_plans();
     Ok(ws.on_upgrade(move |sock| {
         let (tx, rx) = sock.split();
-        drive_global_stream(tx, rx, db, workspaces, query, attention)
+        drive_global_stream(tx, rx, db, workspaces, query, (attention, plans))
     }))
 }
 
@@ -781,13 +782,21 @@ async fn attention_changed(rx: &mut Option<AttentionReceiver>) -> Option<Arc<Att
     rx.borrow_and_update().clone()
 }
 
+/// Waits for the next save of plan readings or a limit hit; never, once the daemon's counter is
+/// gone.
+async fn plans_moved(rx: &mut tokio::sync::watch::Receiver<u64>) {
+    if rx.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
 async fn drive_global_stream<Tx, Rx, E>(
     mut ws_tx: Tx,
     mut ws_rx: Rx,
     db: crate::db::DaemonDb,
     workspaces: Arc<crate::workspace_stores::WorkspaceStores>,
     query: WsCursorQuery,
-    attention: Arc<AttentionWatch>,
+    (attention, mut plans): (Arc<AttentionWatch>, tokio::sync::watch::Receiver<u64>),
 ) where
     Tx: Sink<Message, Error = E> + Unpin,
     Rx: Stream<Item = Result<Message, E>> + Unpin,
@@ -833,6 +842,13 @@ async fn drive_global_stream<Tx, Rx, E>(
                 Some((_, None)) => resync = true,
                 None => {}
             },
+            () = plans_moved(&mut plans) => {
+                // Plan readings or a limit hit were saved: the app reads GET /api/plans again.
+                let frame = serde_json::json!({ "seq": 0, "ts_utc_ms": now_utc_ms(), "plans_changed": true });
+                if !send_json(&mut ws_tx, &frame).await {
+                    return;
+                }
+            }
             Some(snapshot) = attention_changed(&mut frames) => {
                 let frame = AttentionChangedFrame::new(now_utc_ms(), (*snapshot).clone());
                 if !send_json(&mut ws_tx, &frame).await {
@@ -1473,7 +1489,7 @@ mod tests {
                 tail: false,
                 attention: false,
             },
-            Arc::default(),
+            (Arc::default(), tokio::sync::watch::channel(0).1),
         ));
         // The first pass attaches ws_a (read-only, found on disk) at its watermark 2 before the
         // test writes seq 3: written earlier, seq 3 sits below since_seq=50 and is rightly skipped.

@@ -184,6 +184,10 @@ struct Trace {
     /// Which counts (input, output) the CLI's session record gave when its interim usage was
     /// kept: those were reported, even when its stream gave none.
     record_reported: (bool, bool),
+    /// The plan windows read and not kept yet, and the last one taken of each (FTR-METER).
+    windows: (Vec<PlanWindowReading>, Vec<PlanWindowReading>),
+    /// The window the CLI named in its last limit hit (its own name for it).
+    limit_window: Option<String>,
 }
 
 /// What the CLI reported of the invocation's usage (FTR-USAGE). The counts are the sums kept in
@@ -264,6 +268,7 @@ pub(crate) fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
         | E::LogLine { .. }
         | E::Usage { .. }
         | E::Quota { .. }
+        | E::PlanWindow { .. }
         | E::LimitHit { .. }
         | E::Conversation { .. }
         | E::SessionStarted { .. }
@@ -291,6 +296,8 @@ struct Watch {
     budgets: (InvocationBudgets, Instant),
     checks: bool,
     live: mpsc::Receiver<LiveInput>,
+    /// Told after plan readings are saved; `None` without a hold scheduler (some tests).
+    plans: Option<LimitHoldScheduler>,
 }
 
 impl Watch {
@@ -400,6 +407,26 @@ impl Watch {
         }
     }
 
+    /// Keeps the plan windows read since the last call in the workspace store (FTR-METER). A
+    /// failed write loses only those readings: the run goes on.
+    async fn keep_windows(&self, trace: &mut Trace) {
+        if trace.windows.0.is_empty() {
+            return;
+        }
+        let mut readings = std::mem::take(&mut trace.windows.0);
+        for r in &mut readings {
+            r.invocation_id = Some(self.plan.2.clone());
+        }
+        let saved = crate::plans_db::save_readings(self.db.pool(), &readings, now_utc_ms()).await;
+        match saved {
+            Ok(()) => self
+                .plans
+                .iter()
+                .for_each(LimitHoldScheduler::plans_changed),
+            Err(err) => tracing::warn!(error = %err, "plan windows not kept"),
+        }
+    }
+
     async fn persist_inside(&self, inside: &InsideTracker, changes: &[SubRunChange]) {
         if changes.is_empty() {
             return;
@@ -477,7 +504,40 @@ impl Watch {
     }
 }
 
+/// A window read again without a change is kept once more after this, so its read time (and
+/// whether it is stale) stays true on a long run without a row per line.
+const WINDOW_REFRESH_MS: i64 = 5 * 60_000;
+
 impl Trace {
+    /// Takes a plan window the current attempt's CLI printed: kept when it says something new,
+    /// or to refresh its read time; a repeat is dropped.
+    fn note_window(&mut self, sample: &PlanWindowSample, source: PlanReadingSource) {
+        let Some(harness) = self.attempt_starts.last().map(|a| a.harness.clone()) else {
+            return;
+        };
+        let now = now_utc_ms();
+        let same = |r: &PlanWindowReading, harness: &HarnessId| {
+            r.harness_id == *harness && r.sample.window_key == sample.window_key
+        };
+        let (pending, taken) = &mut self.windows;
+        let last = taken.iter().find(|r| same(r, &harness));
+        let fresh = last.is_some_and(|r| now.saturating_sub(r.read_at_utc_ms) < WINDOW_REFRESH_MS);
+        if fresh && !flow_engine::plan_meter::is_change(last.map(|r| &r.sample), sample) {
+            return;
+        }
+        let reading = PlanWindowReading {
+            harness_id: harness,
+            sample: sample.clone(),
+            read_at_utc_ms: now,
+            source,
+            invocation_id: None,
+        };
+        taken.retain(|r| !same(r, &reading.harness_id));
+        pending.retain(|r| !same(r, &reading.harness_id));
+        taken.push(reading.clone());
+        pending.push(reading);
+    }
+
     /// Each attempt's usage with the CLI and model it ran on, oldest first.
     fn attempts_usage(&self) -> Vec<crate::pricing_db::AttemptUsage> {
         let ends = (self.attempt_starts.iter().skip(1).map(|a| a.from))
@@ -575,6 +635,10 @@ impl Trace {
                 }
             } else if let E::Conversation { conversation_id } = event {
                 self.session_id = Some(conversation_id.clone());
+            } else if let E::PlanWindow { sample } = event {
+                self.note_window(sample, PlanReadingSource::Stream);
+            } else if let E::LimitHit { kind, .. } = event {
+                self.limit_window = Some(kind.clone());
             } else if let E::Reasoning { text } | E::ReasoningDelta { text } = event {
                 self.reasoning.push_str(text);
             } else if let E::ToolCall { .. } = event {
@@ -664,6 +728,13 @@ async fn consume(
         // Telemetry and inside notes feed live state only, never the sealed log.
         if let Some(note) = telemetry_note(&chunk) {
             trace.live.observe_note(&note);
+            // The windows a CLI's session record states, read after the fact (FTR-METER).
+            for event in &note.events {
+                if let HarnessStreamEvent::PlanWindow { sample } = event {
+                    trace.note_window(sample, PlanReadingSource::PostRun);
+                }
+            }
+            watch.keep_windows(&mut trace).await;
             watch.progress(&mut trace);
             continue;
         }
@@ -688,6 +759,7 @@ async fn consume(
             let sub_events = backend.parse_sub_agent_line(line.trim_end(), src);
             watch.observe_sub_events(&mut trace, sub_events).await;
         }
+        watch.keep_windows(&mut trace).await;
         watch.check(&mut trace, &cancel).await;
         if max_turns.is_some_and(|cap| trace.turns > cap.get()) && !trace.turns_exceeded {
             trace.turns_exceeded = true;
@@ -708,6 +780,7 @@ async fn consume(
             watch.observe_sub_events(&mut trace, sub_events).await;
         }
     }
+    watch.keep_windows(&mut trace).await;
     if watch.checks && !cancel.is_cancelled() {
         trace.live.checking();
     }
@@ -930,7 +1003,32 @@ impl InvocationRunner {
             } else {
                 let (cut_on, agent) =
                     (req.plan.agent_snapshot.provider.clone(), &req.plan.agent_id);
-                let why = limit_why_for(class).filter(|_| req.publish_node_events);
+                let found = limit_why_for(class);
+                let why = found.filter(|_| req.publish_node_events);
+                // The hit as the CLI reported it, for the Plans page (FTR-METER): a quota limit
+                // of an attempt that ran, whoever started it. A server that did not answer is
+                // no limit.
+                if let (Some(LimitWhy::Quota), false) = (found, moves.starting) {
+                    let hit = ProviderLimitEvent {
+                        harness_id: cut_on.clone(),
+                        window_key: trace.limit_window.take(),
+                        message: Some("quota".to_owned()),
+                        resets_at_utc_ms: trace.reset_at,
+                        hit_at_utc_ms: now_utc_ms(),
+                        invocation_id: Some(req.plan.invocation_id.to_string()),
+                        session_id: req.plan.session_id.clone(),
+                        tokens_before: None,
+                    };
+                    match crate::plans_db::record_limit(store.db().pool(), &hit).await {
+                        Ok(()) => self
+                            .holds
+                            .iter()
+                            .for_each(LimitHoldScheduler::plans_changed),
+                        Err(err) => {
+                            tracing::warn!(error = %err, "limit hit not kept for the Plans page")
+                        }
+                    }
+                }
                 if let (Some(holds), Some(why), false) = (&self.holds, why, moves.starting) {
                     let reset = trace.reset_at.take();
                     holds
@@ -1698,6 +1796,7 @@ impl InvocationRunner {
             budgets: (plan.budgets.clone(), clock),
             checks: plan.expected_output.is_some(),
             live,
+            plans: self.holds.clone(),
         }
     }
 }

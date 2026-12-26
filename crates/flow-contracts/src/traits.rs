@@ -985,6 +985,12 @@ pub trait CliHarnessBackend: Send + Sync {
         Vec::new()
     }
 
+    /// Pure. The plan windows a CLI printed once a run ended (`output` is the end of what it
+    /// printed). Empty (the default): this CLI prints none, and nothing is ever probed.
+    fn read_post_run_plan_windows(&self, _output: &str) -> Vec<crate::PlanWindowSample> {
+        Vec::new()
+    }
+
     /// Whether this class reads its CLI's sub-agents at all. `false` (the default): the CLI
     /// says nothing about them that the class understands, and a run of it shows "This CLI
     /// does not report its sub-agents" where their tree would be.

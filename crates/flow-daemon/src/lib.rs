@@ -106,6 +106,7 @@ pub mod overrides_db;
 pub mod overrides_routes;
 pub mod picture_requests_db;
 pub mod picture_requests_routes;
+pub mod plans_db;
 pub mod plans_routes;
 pub mod plugin_check;
 pub mod plugin_context;

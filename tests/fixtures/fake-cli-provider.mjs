@@ -765,6 +765,15 @@ async function main() {
     return;
   }
 
+  // FAKE_CLI_PLAN_WINDOWS: Claude Code's unified windows as JSON (FTR-METER), e.g.
+  // {"five_hour":{"utilization":0.42,"resetsAt":1797916375}}, printed as its rate_limit_event.
+  if (process.env.FAKE_CLI_PLAN_WINDOWS) {
+    const unifiedWindows = JSON.parse(process.env.FAKE_CLI_PLAN_WINDOWS);
+    process.stdout.write(
+      `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows } })}\n`,
+    );
+  }
+
   process.stdout.write(
     `${JSON.stringify({
       type: 'usage',

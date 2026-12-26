@@ -17,9 +17,12 @@ use axum::{
     routing::{get, put},
 };
 use flow_contracts::{
-    FieldValidationError, HarnessId, ModelPrice, MoneyBreakdown, PlanPriceEntry, PlanWorthResponse,
-    PlanWorthRow, SessionCostLimit, SessionCostLimitView, SessionId, UsageGroupBy, now_utc_ms,
+    FieldValidationError, HarnessId, LoginState, ModelPrice, MoneyBreakdown, PlanCliFacts,
+    PlanMeterThresholds, PlanPriceEntry, PlanWindowState, PlanWorthResponse, PlanWorthRow,
+    PlansOverviewResponse, SessionCostLimit, SessionCostLimitView, SessionId, UsageGroupBy,
+    now_utc_ms,
 };
+use flow_engine::plan_meter::{has_reset, is_stale, limit_holds_until, window_level};
 use flow_engine::{
     pricing::{compute_plan_worth, plan_worth_months},
     usage_rules::add_money,
@@ -37,6 +40,8 @@ type ApiResult<T> = Result<T, Spec002ApiError>;
 
 pub fn plans_router() -> Router<AppState> {
     Router::new()
+        .route("/plans", get(get_plans))
+        .route("/plans/thresholds", put(put_plan_thresholds))
         .route("/plans/prices", get(get_plan_prices).put(put_plan_prices))
         .route("/plans/worth", get(get_plan_worth))
         .route("/harnesses/{id}/models/{model}/price", put(put_model_price))
@@ -53,6 +58,170 @@ fn refused(field: &str, message: String) -> Spec002ApiError {
         message: message.clone(),
     }];
     Spec002ApiError::unprocessable(message, fields)
+}
+
+/// The newest limit hits the Plans page lists; older ones still count for a window's level.
+const HITS_SHOWN: usize = 20;
+
+/// Every CLI's plan windows, limit hits and facts over the known workspaces (FTR-METER): only
+/// what CLIs printed and the daemon already knows; nothing is probed, nothing forecast, and
+/// nothing is written (a GET). A store that cannot be read is left out and counted.
+async fn get_plans(State(state): State<AppState>) -> ApiResult<Json<PlansOverviewResponse>> {
+    let now = now_utc_ms();
+    let settings = crate::settings::read_user_settings(&state.data_dir).await?;
+    let thresholds = settings.plan_meter.unwrap_or_default();
+    let mut latest = BTreeMap::new();
+    let (mut hits, mut pools, mut stores_left_out) = (Vec::new(), Vec::new(), 0_u32);
+    for entry in state.db.list_workspaces().await? {
+        let store = match state.workspaces.lookup(&entry.root_path).await {
+            Ok(WorkspaceLookup::Open(store)) => store,
+            Ok(WorkspaceLookup::Uninitialized(_)) => continue,
+            Ok(WorkspaceLookup::Outdated(_) | WorkspaceLookup::Unavailable(_)) | Err(_) => {
+                stores_left_out += 1;
+                continue;
+            }
+        };
+        let pool = store.db().pool().clone();
+        let (windows, found) = match crate::plans_db::read_plans(&pool, now).await {
+            Ok(read) => read,
+            Err(err) => {
+                tracing::warn!(error = %err, "a workspace's plan windows could not be read");
+                stores_left_out += 1;
+                continue;
+            }
+        };
+        for (harness, sample, read_at) in windows {
+            let key = (harness, sample.window_key.clone());
+            if latest.get(&key).is_none_or(|(_, at)| *at < read_at) {
+                latest.insert(key, (sample, read_at));
+            }
+        }
+        hits.extend(found);
+        pools.push(pool);
+    }
+    hits.sort_by_key(|h| h.hit_at_utc_ms);
+    let windows: Vec<PlanWindowState> = (latest.into_iter())
+        .map(|((harness_id, key), (sample, read_at))| {
+            let exhausted_until = (hits.iter())
+                .filter(|h| {
+                    h.harness_id == harness_id
+                        && h.window_key.as_deref() == Some(key.as_str())
+                        && h.hit_at_utc_ms >= read_at
+                })
+                .map(|h| {
+                    let reset = sample.resets_at_utc_ms;
+                    limit_holds_until(h.hit_at_utc_ms, h.resets_at_utc_ms, reset, read_at)
+                })
+                .max();
+            PlanWindowState {
+                level: window_level(&sample, exhausted_until, now, thresholds),
+                stale: is_stale(read_at, now),
+                reset_since: has_reset(&sample, now),
+                exhausted_until_utc_ms: exhausted_until,
+                harness_id,
+                sample,
+                read_at_utc_ms: read_at,
+            }
+        })
+        .collect();
+    let detected = state.detection_cache.get().await;
+    let active = state.run_manager.active_clis().await;
+    let mut ids: Vec<HarnessId> = (detected
+        .iter()
+        .filter(|d| d.installed)
+        .map(|d| d.harness_id.clone()))
+    .chain(windows.iter().map(|w| w.harness_id.clone()))
+    .chain(hits.iter().map(|h| h.harness_id.clone()))
+    .chain(active.iter().map(|(h, ..)| h.clone()))
+    .collect();
+    ids.sort();
+    ids.dedup();
+    // The spans whose tokens are summed: before each hit shown (since the CLI's hit before it)
+    // and since each CLI's last hit, in one grouped query per workspace.
+    let shown_from = hits.len().saturating_sub(HITS_SHOWN);
+    let mut spans: Vec<(HarnessId, i64, Option<i64>)> = Vec::new();
+    let mut before_span = Vec::new();
+    for (i, hit) in hits.iter().enumerate().skip(shown_from) {
+        let earlier = hits.get(..i).unwrap_or_default().iter().rev();
+        let previous = earlier
+            .filter(|h| h.harness_id == hit.harness_id)
+            .map(|h| h.hit_at_utc_ms)
+            .next();
+        before_span.push(previous.map(|from| {
+            spans.push((hit.harness_id.clone(), from, Some(hit.hit_at_utc_ms)));
+            spans.len() - 1
+        }));
+    }
+    let last_hits: Vec<Option<(i64, usize)>> = (ids.iter())
+        .map(|id| {
+            let last = hits
+                .iter()
+                .rev()
+                .find(|h| h.harness_id == *id)?
+                .hit_at_utc_ms;
+            spans.push((id.clone(), last, None));
+            Some((last, spans.len() - 1))
+        })
+        .collect();
+    let mut sums = vec![0_u64; spans.len()];
+    for pool in &pools {
+        match crate::plans_db::tokens_in_spans(pool, &spans).await {
+            Ok(found) => (sums.iter_mut().zip(found)).for_each(|(s, f)| *s = s.saturating_add(f)),
+            Err(err) => tracing::warn!(error = %err, "a workspace's tokens could not be summed"),
+        }
+    }
+    let sum_of = |i: usize| sums.get(i).copied().unwrap_or(0);
+    let mut clis = Vec::with_capacity(ids.len());
+    for (harness_id, last) in ids.into_iter().zip(last_hits) {
+        let on: Vec<_> = active.iter().filter(|(h, ..)| *h == harness_id).collect();
+        let mut active_sessions: Vec<SessionId> =
+            on.iter().filter_map(|(_, s, _)| s.clone()).collect();
+        let mut active_agents: Vec<_> = on.iter().map(|(.., a)| a.clone()).collect();
+        active_sessions.sort();
+        active_sessions.dedup();
+        active_agents.sort();
+        active_agents.dedup();
+        let login = (detected.iter().find(|d| d.harness_id == harness_id))
+            .map_or(LoginState::Unknown, |d| d.login);
+        // A hit that named no window holds the CLI itself.
+        let at_limit_until = (hits.iter())
+            .filter(|h| h.harness_id == harness_id && h.window_key.is_none())
+            .map(|h| limit_holds_until(h.hit_at_utc_ms, h.resets_at_utc_ms, None, h.hit_at_utc_ms))
+            .max()
+            .filter(|until| *until > now);
+        clis.push(PlanCliFacts {
+            harness_id,
+            login,
+            active_sessions,
+            active_agents,
+            last_limit_at_utc_ms: last.map(|(at, _)| at),
+            tokens_since_last_limit: last.map(|(_, i)| sum_of(i)),
+            at_limit_until_utc_ms: at_limit_until,
+        });
+    }
+    let mut limit_events = hits.split_off(shown_from);
+    for (hit, span) in limit_events.iter_mut().zip(before_span) {
+        hit.tokens_before = span.map(sum_of);
+    }
+    Ok(Json(PlansOverviewResponse {
+        windows,
+        limit_events,
+        thresholds,
+        clis,
+        stores_left_out,
+    }))
+}
+
+/// Sets the shares at which a window warns and turns critical, checked and written as every
+/// settings change is (file first): 0 < warning < critical <= 100.
+async fn put_plan_thresholds(
+    State(state): State<AppState>,
+    Json(thresholds): Json<PlanMeterThresholds>,
+) -> ApiResult<Json<PlanMeterThresholds>> {
+    let _writing = state.settings_writes.lock().await;
+    let patch = serde_json::json!({ "plan_meter": thresholds });
+    let Json(saved) = crate::settings::patch_settings_locked(&state, patch).await?;
+    Ok(Json(saved.plan_meter.unwrap_or_default()))
 }
 
 async fn get_plan_prices(State(state): State<AppState>) -> ApiResult<Json<Vec<PlanPriceEntry>>> {

@@ -91,6 +91,7 @@ impl LiveWorkerState {
             | HarnessStreamEvent::Asset { .. }
             | HarnessStreamEvent::Conversation { .. }
             | HarnessStreamEvent::SessionStarted { .. }
+            | HarnessStreamEvent::PlanWindow { .. }
             | HarnessStreamEvent::Error { .. }
             | HarnessStreamEvent::Unknown { .. }
             | HarnessStreamEvent::UnknownEvent { .. } => None,
