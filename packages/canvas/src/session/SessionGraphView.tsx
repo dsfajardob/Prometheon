@@ -25,6 +25,7 @@ import type {
   TurnStatus,
   YoloConfig,
 } from '@prometheon/contracts';
+import { latestAssetVersions } from '@prometheon/contracts';
 import { createAssetCatalogApiClient, formatReported, isAutoGate, isWaitingToResume, runningInvocationOf, sessionYoloSwitches, shownCount, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import type { AssetCatalogApiClient, DurableEventFrame, EventStreamClient, ExpandedPipeline, QueuedNode, RunningInvocation } from '@prometheon/domain';
 import { loadHandoverDrawer } from '@prometheon/inspectors';
@@ -2222,16 +2223,6 @@ type NestedOpen =
   | { readonly kind: 'session'; readonly sessionId: SessionId }
   | { readonly kind: 'handover'; readonly handover: HandoverRecord }
   | ({ readonly kind: 'node' } & NestedOpenNode);
-
-function latestAssetVersions(records: readonly AssetCatalogRecord[]): readonly AssetCatalogRecord[] {
-  const byPlace = new Map<string, AssetCatalogRecord>();
-  for (const r of records) {
-    const key = `${r.session_id ?? ''}\u0000${r.folder_id ?? ''}\u0000${r.relative_path.toLowerCase()}`;
-    const prev = byPlace.get(key);
-    if (prev === undefined || r.version > prev.version) byPlace.set(key, r);
-  }
-  return [...byPlace.values()];
-}
 
 function subtreeSessionIds(pipeline: SessionPipelineResponse, rootId: SessionId): ReadonlySet<SessionId> {
   const parentOf = new Map<SessionId, SessionId | null>(pipeline.nodes.map((n) => [n.session.session_id, n.session.parent_session_id ?? null]));
