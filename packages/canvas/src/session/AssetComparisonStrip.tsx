@@ -1,0 +1,187 @@
+import { useEffect, useState } from 'react';
+import type { ReactElement } from 'react';
+import type {
+  AssetTry,
+  AssetWay,
+  Blake3Hash,
+  ComparedAsset,
+  ComparedAssetPair,
+  ComparedRunFigures,
+  SessionId,
+} from '@prometheon/contracts';
+import { alignComparedSessionAssets, compareAsset, isPassiveRasterImageMime, latestAssetVersions } from '@prometheon/contracts';
+import type { AssetCatalogApiClient } from '@prometheon/domain';
+import { Badge } from '@prometheon/ui';
+import {
+  formatAssetKindLabel,
+  formatAssetMeasures,
+  formatByteSize,
+  formatDurationCompact,
+  formatTokensCompact,
+  formatUsd,
+} from './sessionFormatters';
+
+/** The ways in the words the asset detail uses. */
+const WAY_LABELS: Readonly<Record<AssetWay, string>> = {
+  template: 'Template',
+  code: 'Code',
+  picture: "Its CLI's picture maker",
+  tool: 'A tool from the Library',
+  by_hand: 'By hand',
+};
+
+export interface ComparedSessionRef {
+  readonly id: SessionId;
+  readonly title: string;
+}
+
+export interface AssetComparisonStripProps {
+  /** Two sessions of one flow; each side reads its whole tree (child sessions included). */
+  readonly left: ComparedSessionRef;
+  readonly right: ComparedSessionRef;
+  readonly client: AssetCatalogApiClient;
+  /** Reads the run that made an asset (`GET /api/invocations/{id}`); without it no tokens or cost show. */
+  readonly loadInvocation?: ((invocationId: string) => Promise<ComparedRunFigures>) | undefined;
+  /** Where a kept blob is served, for the preview picture of a file that cannot be shown itself. */
+  readonly blobUrl: (hash: Blake3Hash) => string;
+}
+
+async function readSide(
+  client: AssetCatalogApiClient,
+  sessionId: SessionId,
+  loadInvocation: AssetComparisonStripProps['loadInvocation'],
+): Promise<ComparedAsset[]> {
+  const page = await client.listSessionAssets(sessionId, { tree: true });
+  // One read per run: a run that made several assets is asked once.
+  const runs = new Map<string, Promise<ComparedRunFigures | null>>();
+  const runOf = (invocationId: string | null | undefined): Promise<ComparedRunFigures | null> => {
+    if (invocationId == null || loadInvocation === undefined) return Promise.resolve(null);
+    const known = runs.get(invocationId);
+    if (known !== undefined) return known;
+    const read = loadInvocation(invocationId).catch(() => null);
+    runs.set(invocationId, read);
+    return read;
+  };
+  return Promise.all(latestAssetVersions(page.assets).map(async (record) => {
+    const madeRead: Promise<AssetTry | null> = record.made_by.by === 'try'
+      ? client.getSessionAsset(sessionId, record.id).then((detail) => detail.made ?? null, () => null)
+      : Promise.resolve(null);
+    const [made, run] = await Promise.all([madeRead, runOf(record.invocation_id)]);
+    return compareAsset(record, made, run);
+  }));
+}
+
+type StripState =
+  | { readonly key: string; readonly kind: 'loaded'; readonly pairs: readonly ComparedAssetPair[] }
+  | { readonly key: string; readonly kind: 'error' };
+
+/** How it was made and what it took, in one line of figures. */
+function figuresOf(asset: ComparedAsset): string {
+  const { record } = asset;
+  return [
+    formatByteSize(record.file.size_bytes),
+    formatAssetMeasures(record.measures),
+    asset.duration_ms !== null ? `Made in ${formatDurationCompact(asset.duration_ms)}` : null,
+    asset.tokens !== null ? `${formatTokensCompact(asset.tokens)} tokens` : null,
+    asset.cost_usd != null ? formatUsd(asset.cost_usd) : null,
+  ].filter((part): part is string => part !== null).join(' · ');
+}
+
+function SideCell(props: {
+  readonly asset: ComparedAsset | null;
+  readonly sessionId: SessionId;
+  readonly testId: string;
+  readonly client: AssetCatalogApiClient;
+  readonly blobUrl: (hash: Blake3Hash) => string;
+}): ReactElement {
+  const { asset, sessionId, testId, client } = props;
+  if (asset === null) {
+    return (
+      <div data-testid={testId} className="flex min-h-24 items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground">
+        Not in this session
+      </div>
+    );
+  }
+  const { record } = asset;
+  const contentUrl = client.assetContentUrl(sessionId, record.id);
+  const thumb = isPassiveRasterImageMime(record.file.mime)
+    ? contentUrl
+    : record.preview_file != null && isPassiveRasterImageMime(record.preview_file.mime)
+      ? props.blobUrl(record.preview_file.hash)
+      : null;
+  return (
+    <div data-testid={testId} className="flex min-h-24 gap-3 rounded-lg border border-border bg-card p-2.5 text-xs shadow-card">
+      <div className="flex size-20 shrink-0 flex-col items-center justify-center gap-1.5 overflow-hidden rounded-md bg-muted/60 text-muted-foreground">
+        {thumb !== null ? (
+          <img src={thumb} alt={record.relative_path} loading="lazy" className="h-full w-full object-cover" />
+        ) : (
+          <>
+            <span className="text-[11px]">{formatAssetKindLabel(record.file.kind)}</span>
+            <a href={contentUrl} download={record.file.filename} data-testid={`${testId}-download`}>
+              <Badge>Download</Badge>
+            </a>
+          </>
+        )}
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="truncate font-mono font-medium text-card-foreground" title={record.relative_path}>{record.relative_path}</span>
+        <span data-testid={`${testId}-way`} className="text-muted-foreground">
+          {asset.way !== null ? WAY_LABELS[asset.way] : 'Way not reported'}
+        </span>
+        <span data-testid={`${testId}-figures`} className="text-[11px] tabular-nums text-muted-foreground" title="Tokens and cost are those of the run that made it">
+          {figuresOf(asset)}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** The collected assets of two sessions of one flow side by side, each place on one row. */
+export function AssetComparisonStrip(props: AssetComparisonStripProps): ReactElement {
+  const { left, right, client, loadInvocation, blobUrl } = props;
+  const key = `${left.id}\u0000${right.id}`;
+  const [state, setState] = useState<StripState | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    Promise.all([readSide(client, left.id, loadInvocation), readSide(client, right.id, loadInvocation)]).then(
+      ([l, r]) => { if (live) setState({ key, kind: 'loaded', pairs: alignComparedSessionAssets(l, r) }); },
+      () => { if (live) setState({ key, kind: 'error' }); },
+    );
+    return (): void => { live = false; };
+  }, [client, loadInvocation, left.id, right.id, key]);
+
+  const shown = state !== null && state.key === key ? state : null;
+  const pairs = shown?.kind === 'loaded' ? shown.pairs : [];
+  const both = pairs.filter((p) => p.left !== null && p.right !== null).length;
+  const onlyLeft = pairs.filter((p) => p.right === null).length;
+  const onlyRight = pairs.filter((p) => p.left === null).length;
+
+  return (
+    <section data-testid="asset-comparison-strip" className="space-y-2.5">
+      <div className="grid grid-cols-2 gap-3 text-xs font-medium text-foreground">
+        <span className="truncate">{left.title}</span>
+        <span className="truncate">{right.title}</span>
+      </div>
+      {shown === null ? (
+        <p className="text-xs text-muted-foreground">Reading the assets of both sessions…</p>
+      ) : shown.kind === 'error' ? (
+        <p role="alert" className="text-xs text-status-error">The assets of these sessions could not be read.</p>
+      ) : pairs.length === 0 ? (
+        <p className="text-xs text-muted-foreground">Neither session kept any assets.</p>
+      ) : (
+        <>
+          <p data-testid="asset-comparison-counts" className="text-[11px] tabular-nums text-muted-foreground">
+            {String(both)} in both · {String(onlyLeft)} only in {left.title} · {String(onlyRight)} only in {right.title}
+          </p>
+          {pairs.map((pair, i) => (
+            <div key={pair.key} data-testid={`asset-pair-${String(i)}`} data-paired={pair.left !== null && pair.right !== null} className="grid grid-cols-2 gap-3">
+              <SideCell asset={pair.left} sessionId={left.id} testId={`asset-pair-${String(i)}-left`} client={client} blobUrl={blobUrl} />
+              <SideCell asset={pair.right} sessionId={right.id} testId={`asset-pair-${String(i)}-right`} client={client} blobUrl={blobUrl} />
+            </div>
+          ))}
+        </>
+      )}
+    </section>
+  );
+}

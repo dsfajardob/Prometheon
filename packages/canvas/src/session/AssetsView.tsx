@@ -14,7 +14,7 @@ import type {
   SessionViewProps,
   TurnId,
 } from '@prometheon/contracts';
-import { ASSET_KINDS, isPassiveRasterImageMime, readAssetKind } from '@prometheon/contracts';
+import { ASSET_KINDS, isPassiveRasterImageMime, latestAssetVersions, readAssetKind } from '@prometheon/contracts';
 import {
   AppWindow,
   AudioLines,
@@ -39,6 +39,7 @@ import {
 import type { ArtDirectionApiClient, AssetCatalogApiClient } from '@prometheon/domain';
 import { ArtifactPreviewDrawer } from '@prometheon/inspectors';
 import { resolveApiBaseUrl } from '../origin';
+import { AssetComparisonStrip } from './AssetComparisonStrip';
 import { AssetDetailModal } from './AssetDetailModal';
 import { assetFacts } from './AssetDetailPanel';
 import { CardDetailContext } from './CardDetailDrawer';
@@ -97,17 +98,6 @@ function groupItems<T>(items: readonly T[], keyOf: ((item: T) => string) | null)
   return Array.from(map, ([label, list]) => ({ label, items: list }));
 }
 
-/** The newest content of each session, place and path: the list has every version as a row. */
-function latestVersions(records: readonly AssetCatalogRecord[]): readonly AssetCatalogRecord[] {
-  const byPlace = new Map<string, AssetCatalogRecord>();
-  for (const record of records) {
-    const key = `${record.session_id ?? ''}\u0000${record.folder_id ?? ''}\u0000${record.relative_path.toLowerCase()}`;
-    const known = byPlace.get(key);
-    if (known === undefined || record.version > known.version) byPlace.set(key, record);
-  }
-  return [...byPlace.values()];
-}
-
 const EMPTY_REFERENCE_HASHES: ReadonlySet<Blake3Hash> = new Set();
 const EMPTY_WAYS: Readonly<Record<string, string>> = {};
 
@@ -162,6 +152,17 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
   const [artRefs, setArtRefs] = useState<{ readonly projectId: ProjectId; readonly hashes: ReadonlySet<Blake3Hash> } | null>(null);
   const [waysCache, setWaysCache] = useState<{ readonly sessionId: string; readonly byId: Readonly<Record<string, string>> } | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [compare, setCompare] = useState<{ readonly sessionId: SessionId; readonly otherId: SessionId } | null>(null);
+  // Only another session of the same flow can be compared, as on the compare page.
+  const sameFlowSessions = useMemo(
+    () => (session.flow_id == null ? [] : allSessions
+      .filter((s) => s.id !== session.id && s.flow_id === session.flow_id)
+      .toSorted((a, b) => b.created_at_utc_ms - a.created_at_utc_ms)),
+    [allSessions, session.id, session.flow_id],
+  );
+  const compareWith = compare !== null && compare.sessionId === session.id
+    ? (sameFlowSessions.find((s) => s.id === compare.otherId) ?? null)
+    : null;
 
   useEffect(() => {
     activeProjectRef.current = projectId;
@@ -218,7 +219,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
       const req = hasChildSessions
         ? catalogClient.listSessionAssets(sessionId, { tree: true })
         : catalogClient.listSessionAssets(sessionId);
-      req.then((page) => { keep(latestVersions(page.assets)); }, () => { keep([]); });
+      req.then((page) => { keep(latestAssetVersions(page.assets)); }, () => { keep([]); });
     };
     read();
     const handle = stream?.openSessionStream(sessionId, {
@@ -346,45 +347,61 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
     >
       {/* Filter bar */}
       <div className="flex flex-wrap items-center gap-2">
-        <select
-          aria-label="Group assets by"
-          data-testid="assets-group-select"
-          value={groupMode}
-          onChange={(e) => {
-            const val = e.target.value;
-            if (val === 'flow' || val === 'turn' || val === 'card' || val === 'way' || val === 'agent') {
-              setGroupMode(val);
-            }
-          }}
-          className={FIELD_CLASS}
-        >
-          <option value="flow">By flow / factory</option>
-          <option value="turn">By turn</option>
-          <option value="card">By card</option>
-          <option value="way">By way</option>
-          <option value="agent">By agent</option>
-        </select>
+        {compareWith !== null ? null : (
+          <>
+            <select
+              aria-label="Group assets by"
+              data-testid="assets-group-select"
+              value={groupMode}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === 'flow' || val === 'turn' || val === 'card' || val === 'way' || val === 'agent') {
+                  setGroupMode(val);
+                }
+              }}
+              className={FIELD_CLASS}
+            >
+              <option value="flow">By flow / factory</option>
+              <option value="turn">By turn</option>
+              <option value="card">By card</option>
+              <option value="way">By way</option>
+              <option value="agent">By agent</option>
+            </select>
 
-        <select
-          aria-label="Filter assets by kind"
-          data-testid="assets-kind-select"
-          value={kindFilter}
-          onChange={(e) => {
-            const val = e.target.value;
-            setKindFilter(val === 'ALL' ? 'ALL' : readAssetKind(val));
-          }}
-          className={FIELD_CLASS}
-        >
-          <option value="ALL">Every kind</option>
-          {ASSET_KINDS.map((kind) => (
-            <option key={kind} value={kind}>
-              {formatAssetKindLabel(kind)}
-            </option>
-          ))}
-        </select>
+            <select
+              aria-label="Filter assets by kind"
+              data-testid="assets-kind-select"
+              value={kindFilter}
+              onChange={(e) => {
+                const val = e.target.value;
+                setKindFilter(val === 'ALL' ? 'ALL' : readAssetKind(val));
+              }}
+              className={FIELD_CLASS}
+            >
+              <option value="ALL">Every kind</option>
+              {ASSET_KINDS.map((kind) => (
+                <option key={kind} value={kind}>
+                  {formatAssetKindLabel(kind)}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+        {catalogClient !== null && sameFlowSessions.length > 0 ? (
+          <select
+            aria-label="Compare with another session"
+            data-testid="assets-compare-select"
+            value={compareWith?.id ?? ''}
+            onChange={(e) => { const id = e.target.value; setCompare(id === '' ? null : { sessionId: session.id, otherId: id }); }}
+            className={`${FIELD_CLASS} ml-auto`}
+          >
+            <option value="">{compareWith === null ? 'Compare with another session' : 'Stop comparing'}</option>
+            {sameFlowSessions.map((s) => <option key={s.id} value={s.id}>{s.title.length > 0 ? s.title : s.id}</option>)}
+          </select>
+        ) : null}
       </div>
 
-      {artifactsClient !== null ? (
+      {compareWith === null && artifactsClient !== null ? (
         <ArtifactPreviewDrawer
           artifacts={artifacts}
           contentUrl={artifactsClient.contentUrl}
@@ -408,7 +425,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
         />
       ) : null}
 
-      {usesCollected && catalogClient !== null ? (
+      {compareWith === null && usesCollected && catalogClient !== null ? (
         <div data-testid="collected-assets" className="space-y-5">
           {collectedBuckets.map((bucket) => (
             <section key={bucket.label} data-testid={`assets-group-${bucket.label}`} className="space-y-2.5">
@@ -460,7 +477,15 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
         </div>
       ) : null}
 
-      {shownCount === 0 && artifacts.length === 0 ? (
+      {compareWith !== null && catalogClient !== null ? (
+        <AssetComparisonStrip
+          left={{ id: session.id, title: session.title.length > 0 ? session.title : 'This session' }}
+          right={{ id: compareWith.id, title: compareWith.title.length > 0 ? compareWith.title : compareWith.id }}
+          client={catalogClient}
+          loadInvocation={sessionClient?.getInvocationDetail}
+          blobUrl={blobUrl}
+        />
+      ) : shownCount === 0 && artifacts.length === 0 ? (
         <div
           data-testid="assets-empty-state"
           className="text-[13px] text-muted-foreground"
