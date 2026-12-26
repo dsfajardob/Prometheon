@@ -231,6 +231,8 @@ pub enum AssetRefusal {
     NotAPicture,
     #[error("'{name}' was made as {first}. A save that changes its type is refused.")]
     TypeChanged { name: String, first: String },
+    #[error("The candidates of one try are all {first}; this one is {other}.")]
+    CandidateOfOtherType { first: String, other: String },
     #[error("This agent's output does not accept {mime}.")]
     NotAccepted { mime: &'static str },
     #[error("This agent may not use the {} way.", way_word(*.way))]
@@ -361,14 +363,29 @@ pub fn choose_candidate(
     })
 }
 
-/// Another candidate of a finished try is taken; nothing is made again.
+/// Another candidate of a finished try is taken; nothing is made again. Its bytes go where the
+/// taken file is, under its name, so it must be of the taken file's type.
 ///
 /// # Errors
-/// [`AssetRefusal::NoSuchCandidate`] when `index` is past the end.
+/// [`AssetRefusal::NoSuchCandidate`] when `index` is past the end,
+/// [`AssetRefusal::CandidateOfOtherType`] when the candidate's type is not the taken one's.
 pub fn retake_candidate(taken: &AssetTaken, index: u32) -> Result<AssetTaken, AssetRefusal> {
     let count = u32::try_from(taken.candidates.len()).unwrap_or(u32::MAX);
-    if index >= count {
+    let at = |i: u32| {
+        taken
+            .candidates
+            .get(usize::try_from(i).unwrap_or(usize::MAX))
+    };
+    let Some(wanted) = at(index) else {
         return Err(AssetRefusal::NoSuchCandidate { count });
+    };
+    if let Some(now) = at(taken.taken_index)
+        && now.mime != wanted.mime
+    {
+        return Err(AssetRefusal::CandidateOfOtherType {
+            first: now.mime.clone(),
+            other: wanted.mime.clone(),
+        });
     }
     Ok(AssetTaken {
         taken_index: index,
@@ -843,6 +860,18 @@ mod tests {
             retake_candidate(&taken, 3),
             Err(AssetRefusal::NoSuchCandidate { count: 3 })
         );
+        // A candidate of another type is never written under the taken file's name.
+        let mixed = AssetTaken {
+            candidates: vec![handle("image/png"), handle("image/webp")],
+            ..taken
+        };
+        assert_eq!(
+            retake_candidate(&mixed, 1),
+            Err(AssetRefusal::CandidateOfOtherType {
+                first: "image/png".to_owned(),
+                other: "image/webp".to_owned(),
+            })
+        );
     }
 
     #[test]
@@ -1038,6 +1067,13 @@ mod tests {
                     first: "image/png".to_owned(),
                 },
                 "'logo' was made as image/png. A save that changes its type is refused.",
+            ),
+            (
+                AssetRefusal::CandidateOfOtherType {
+                    first: "image/png".to_owned(),
+                    other: "image/webp".to_owned(),
+                },
+                "The candidates of one try are all image/png; this one is image/webp.",
             ),
             (
                 AssetRefusal::NotAccepted { mime: "image/gif" },

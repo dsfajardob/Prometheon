@@ -20,7 +20,7 @@ use flow_contracts::{
 use flow_engine::{
     asset_measures::read_measures,
     asset_probe::probe_file_type,
-    asset_worker::retake_candidate,
+    asset_worker::{AssetRefusal, retake_candidate},
     evaluate_gate_decision, mask_secrets,
     media_review::{
         ReportAssetInput, build_report_asset_manifest, is_passive_raster_image_mime,
@@ -123,8 +123,14 @@ async fn select_candidate(
         .await?
         .and_then(|t| t.taken)
         .ok_or_else(|| bad("asset_id", "no_asset_try", "No taken file."))?;
-    retake_candidate(&taken, req.candidate_index)
-        .map_err(|err| bad("candidate_index", "no_such_candidate", &err.to_string()))?;
+    retake_candidate(&taken, req.candidate_index).map_err(|err| {
+        let code = if matches!(err, AssetRefusal::CandidateOfOtherType { .. }) {
+            "candidate_of_other_type"
+        } else {
+            "no_such_candidate"
+        };
+        bad("candidate_index", code, &err.to_string())
+    })?;
 
     let anchor = MediaCommentAnchor::CandidateChoice {
         try_id: try_id.clone(),

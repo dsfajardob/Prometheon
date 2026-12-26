@@ -833,6 +833,12 @@ async fn handed_in_files_are_checked_kept_and_counted() -> TestResult {
         let out = s(json!({ "name": name, "files": [rel], "way": "code" })).await;
         assert_eq!(said(&out), sentence, "{rel}");
     }
+    // Candidates of two types in one try: any may be taken later, under the one name.
+    let mixed = json!({ "name": "duo", "files": ["art/new.png", "art/photo.jpg"], "way": "code" });
+    assert_eq!(
+        said(&s(mixed).await),
+        "The candidates of one try are all image/png; this one is image/jpeg."
+    );
     assert_eq!(files_in(&store.paths().assets), stored);
     assert_eq!(db.list_session_asset_tries(&sid).await?.len(), tries.len());
     assert!(!ws.join("art/bad.png").exists() && ws.join("art/new.png").exists());

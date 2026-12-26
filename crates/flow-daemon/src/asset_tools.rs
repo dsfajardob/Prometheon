@@ -885,7 +885,7 @@ async fn save(
     }
     let first = first_type(store, ctx, &name).await?;
     let output_path = output_path_for_way(&config.output_path, way).map_err(|e| e.to_string())?;
-    let mut files = Vec::new();
+    let mut files: Vec<(HandedIn, &'static str)> = Vec::new();
     for rel in &args.files {
         let file = handed_in(ctx, rel, Some(output_path.as_str())).await?;
         if file.extension.is_empty() {
@@ -897,6 +897,13 @@ async fn save(
         let (probe, first) = (file.probed.as_ref(), first.as_deref());
         let mime = check_asset_file(&name, &file.extension, probe, first, size, accepted(ctx))
             .map_err(|e| e.to_string())?;
+        // Any candidate may be taken later in place of this one: all are of one type.
+        if let Some(&(_, one)) = files.first()
+            && one != mime
+        {
+            let (first, other) = (one.to_owned(), mime.to_owned());
+            return Err(AssetRefusal::CandidateOfOtherType { first, other }.to_string());
+        }
         files.push((file, mime));
     }
     let index = usize::try_from(pick.index).unwrap_or(usize::MAX);
