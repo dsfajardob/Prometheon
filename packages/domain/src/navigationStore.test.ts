@@ -246,4 +246,10 @@ describe('useNavigationStore', () => {
     expect(strip?.progressRatio).toBe(0.5);
     expect(empty).toMatchObject({ turnDots: [], workingAgentIds: [], elapsedMs: 0, progressRatio: 0 });
   });
+
+  it('counts sessions whose work still goes on as running now', () => {
+    const statuses = ['Running', 'Pausing', 'BetweenRounds', 'Paused', 'NeedsYou', 'Completed'] as const;
+    const sessions = statuses.map((status) => makeSession({ id: `ses_${status}`, status }));
+    expect(computeRunningNowStrips(sessions, 0).map((strip) => strip.session.status)).toEqual(['Running', 'Pausing', 'BetweenRounds']);
+  });
 });

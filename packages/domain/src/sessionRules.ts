@@ -1343,13 +1343,16 @@ export interface RunningNowStrip {
   readonly progressRatio: number;
 }
 
+/** Work still goes on: started CLI runs finish while `Pausing`; `BetweenRounds` starts its next round by itself. */
+const RUNNING_NOW_STATUSES: readonly SessionStatus[] = ['Running', 'Pausing', 'BetweenRounds'];
+
 /** The sessions running now, in the order given, projected for Home's strips. */
 export function computeRunningNowStrips(
   sessions: readonly Session[],
   nowMs: number,
 ): readonly RunningNowStrip[] {
   return sessions
-    .filter((session) => session.status === 'Running')
+    .filter((session) => RUNNING_NOW_STATUSES.includes(session.status))
     .map((session) => {
       const turns = session.turns.slice().sort((a, b) => a.order_index - b.order_index);
       const workingAgentIds: AgentId[] = [];
