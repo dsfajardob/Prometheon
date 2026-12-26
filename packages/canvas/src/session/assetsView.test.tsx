@@ -1,9 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
-import type { AssetCatalogRecord, AssetDetailResponse, AssetKind, Session } from '@prometheon/contracts';
-import { useSessionStore } from '@prometheon/domain';
-import type { AssetCatalogApiClient, DurableEventFrame, EventStreamClient, EventStreamListener } from '@prometheon/domain';
+import type { ArtDirectionResponse, AssetCatalogRecord, AssetDetailResponse, AssetKind, Session } from '@prometheon/contracts';
+import { Spec002ApiError, useSessionStore } from '@prometheon/domain';
+import type { ArtDirectionApiClient, AssetCatalogApiClient, DurableEventFrame, EventStreamClient, EventStreamListener } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import { AssetsView } from './AssetsView';
 
@@ -22,6 +22,11 @@ const LOGO_V3 = record('asc_logo3', 'Image', 'image/png', { relative_path: 'asse
 const LOGO_V2 = record('asc_logo2', 'Image', 'image/png', { relative_path: 'assets/logo.png', version: 2 });
 const LOGO_V1 = record('asc_logo1', 'Image', 'image/png', { relative_path: 'assets/logo.png', version: 1 });
 const THEME = record('asc_theme', 'Audio', 'audio/ogg', { relative_path: 'assets/theme.ogg', measures: { duration_ms: 12_000 }, description: '<b>loud</b> theme' });
+const BANNER = record('asc_banner', 'Image', 'image/webp', { relative_path: 'assets/banner.webp' });
+const MARK_SVG = record('asc_svg', 'Image', 'image/svg+xml', { relative_path: 'assets/mark.svg' });
+const CLIP = record('asc_clip', 'Video', 'video/mp4', { relative_path: 'assets/clip.mp4' });
+const LEVEL = record('asc_scene', 'Scene', 'text/html', { relative_path: 'assets/level/index.html' });
+const SCRIPT = record('asc_code', 'Code', 'text/typescript', { relative_path: 'assets/app.ts' });
 
 const DETAILS: Readonly<Record<string, AssetDetailResponse>> = {
   asc_logo3: {
@@ -29,6 +34,11 @@ const DETAILS: Readonly<Record<string, AssetDetailResponse>> = {
     made: { id: 'try_1', run_id: 'run_1', node_id: 'artist', invocation_id: 'inv_1', agent_id: 'agt_art', name: 'logo', try_number: 1, source: { from: 'picture', prompt: 'a blue logo' }, started_at_utc_ms: 1 },
   },
   asc_theme: { asset: THEME, versions: [], in_project: 'not_there' },
+  asc_banner: { asset: BANNER, versions: [], in_project: 'same' },
+  asc_svg: { asset: MARK_SVG, versions: [], in_project: 'same' },
+  asc_clip: { asset: CLIP, versions: [], in_project: 'same' },
+  asc_scene: { asset: LEVEL, versions: [], in_project: 'same' },
+  asc_code: { asset: SCRIPT, versions: [], in_project: 'same' },
 };
 
 type Lister = AssetCatalogApiClient['listSessionAssets'];
@@ -67,9 +77,40 @@ function frame(sessionId: string, eventType: string): DurableEventFrame {
   };
 }
 
-function view(client: AssetCatalogApiClient, session: Session = makeSession({ id: SESSION })): ReturnType<typeof render> {
+function artResponse(records: readonly AssetCatalogRecord[]): ArtDirectionResponse {
+  return {
+    art_direction: { style: '', palette: [], avoid: [], sizes: [], references: records.map((r, i) => ({ id: `arf_${String(i + 1)}`, file: r.file, added_at_utc_ms: 1 })) },
+    revision: records.length,
+  };
+}
+
+interface FakeArtClient extends ArtDirectionApiClient {
+  readonly getArtDirection: Mock<ArtDirectionApiClient['getArtDirection']>;
+  readonly uploadReference: Mock<ArtDirectionApiClient['uploadReference']>;
+  readonly useAssetAsReference: Mock<ArtDirectionApiClient['useAssetAsReference']>;
+}
+
+function fakeArtClient(initial: readonly AssetCatalogRecord[] = [], promote?: ArtDirectionApiClient['useAssetAsReference']): FakeArtClient {
+  let refs = [...initial];
+  const getArtDirection = vi.fn<ArtDirectionApiClient['getArtDirection']>(() => Promise.resolve(artResponse(refs)));
+  const uploadReference = vi.fn<ArtDirectionApiClient['uploadReference']>(() => Promise.reject(new Error('unexpected upload')));
+  const useAssetAsReference = vi.fn<ArtDirectionApiClient['useAssetAsReference']>(
+    promote ?? ((_projectId, req) => {
+      refs = [...refs, [LOGO_V3, BANNER].find((r) => r.file.hash === req.hash) ?? LOGO_V3];
+      return Promise.resolve(artResponse(refs));
+    }),
+  );
+  return {
+    getArtDirection, uploadReference, useAssetAsReference,
+    saveArtDirection: vi.fn(() => Promise.resolve(artResponse(refs))),
+    deleteReference: vi.fn(() => Promise.resolve(artResponse(refs))),
+    referenceContentUrl: (projectId, refId) => `http://daemon/api/projects/${projectId}/art-direction/references/${refId}/content`,
+  };
+}
+
+function view(client: AssetCatalogApiClient, session: Session = makeSession({ id: SESSION }), artDirectionClient?: ArtDirectionApiClient): ReturnType<typeof render> {
   return render(
-    <AssetsView session={session} agents={[]} flows={[]} selectedTurnId={null} onSelectTurn={() => {}} onOpenView={() => {}} visibleViewIds={[]} onAddTurn={() => {}} catalogClient={client} />,
+    <AssetsView session={session} agents={[]} flows={[]} selectedTurnId={null} onSelectTurn={() => {}} onOpenView={() => {}} visibleViewIds={[]} onAddTurn={() => {}} catalogClient={client} artDirectionClient={artDirectionClient} />,
   );
 }
 
@@ -152,5 +193,83 @@ describe('the Assets view lists what was collected (ASSETPATH-05E, 1440x900)', (
     act(() => { for (const l of listeners) l.onEvent?.(frame(SESSION, 'assets_collected')); });
     expect(await screen.findByTestId('collected-asset-asc_logo3')).toBeDefined();
     expect(client.listSessionAssets).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Use as reference on collected raster pictures (ART-05C, 1440x900)', () => {
+  const PROJECT_SESSION = makeSession({ id: SESSION, project_id: 'prj_art' });
+
+  it('promotes a raster picture by hash and filename without uploading bytes, and marks existing references disabled', async () => {
+    const artClient = fakeArtClient([BANNER]);
+    view(fakeClient([[LOGO_V3, BANNER]]), PROJECT_SESSION, artClient);
+
+    fireEvent.click(await screen.findByTestId('collected-asset-asc_logo3'));
+    const panel = await screen.findByTestId('asset-detail-panel');
+    const button = await within(panel).findByTestId('asset-detail-use-as-reference');
+    expect(button.textContent).toBe('Use as reference');
+    expect(button.hasAttribute('disabled')).toBe(false);
+
+    fireEvent.click(button);
+    await waitFor(() => {
+      expect(artClient.useAssetAsReference).toHaveBeenCalledWith('prj_art', { hash: 'h_asc_logo3', name: 'logo.png' });
+    });
+    expect(artClient.uploadReference).not.toHaveBeenCalled();
+    expect((await within(panel).findByTestId('asset-detail-reference-added')).textContent).toContain('reference picture');
+    expect(button.textContent).toBe('In references');
+    expect(button.hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(screen.getByTestId('collected-asset-asc_banner'));
+    const bannerBtn = await within(screen.getByTestId('asset-detail-panel')).findByTestId('asset-detail-use-as-reference');
+    expect(bannerBtn.textContent).toBe('In references');
+    expect(bannerBtn.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('hides Use as reference when the session has no project_id', async () => {
+    const artClient = fakeArtClient();
+    view(fakeClient([[LOGO_V3]]), makeSession({ id: SESSION, project_id: null }), artClient);
+
+    fireEvent.click(await screen.findByTestId('collected-asset-asc_logo3'));
+    const panel = await screen.findByTestId('asset-detail-panel');
+    await within(panel).findByTestId('asset-detail-made');
+    expect(within(panel).queryByTestId('asset-detail-use-as-reference')).toBeNull();
+    expect(artClient.getArtDirection).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'SVG', item: MARK_SVG },
+    { label: 'sound', item: THEME },
+    { label: 'video', item: CLIP },
+    { label: 'scene', item: LEVEL },
+    { label: 'code file', item: SCRIPT },
+  ])('shows no Use as reference button for a $label', async ({ item }) => {
+    const artClient = fakeArtClient();
+    view(fakeClient([[item]]), PROJECT_SESSION, artClient);
+
+    fireEvent.click(await screen.findByTestId(`collected-asset-${item.id}`));
+    const panel = await screen.findByTestId('asset-detail-panel');
+    await within(panel).findByTestId('asset-detail-made');
+    expect(within(panel).queryByTestId('asset-detail-use-as-reference')).toBeNull();
+    expect(within(panel).queryByRole('button', { name: /use as reference|in references/i })).toBeNull();
+  });
+
+  it('shows a 422 too_many sentence inline', async () => {
+    const sentence = 'At most 6 reference pictures. Remove one first.';
+    const artClient = fakeArtClient([], () =>
+      Promise.reject(
+        new Spec002ApiError(422, sentence, [{ field: 'references', code: 'too_many', message: sentence }]),
+      ),
+    );
+    view(fakeClient([[LOGO_V3]]), PROJECT_SESSION, artClient);
+
+    fireEvent.click(await screen.findByTestId('collected-asset-asc_logo3'));
+    const panel = await screen.findByTestId('asset-detail-panel');
+    const button = await within(panel).findByTestId('asset-detail-use-as-reference');
+    fireEvent.click(button);
+
+    const err = await within(panel).findByTestId('asset-detail-reference-error');
+    expect(err.getAttribute('role')).toBe('alert');
+    expect(err.textContent).toBe(sentence);
+    expect(button.textContent).toBe('Use as reference');
+    expect(button.hasAttribute('disabled')).toBe(false);
   });
 });

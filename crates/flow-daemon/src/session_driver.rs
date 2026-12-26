@@ -613,6 +613,7 @@ struct Driver {
     sid: SessionId,
     graph: FlowGraph,
     overrides: Vec<SessionNodeOverride>,
+    art_direction: Option<flow_contracts::ArtDirection>,
     state: SessionState,
     entry: EntryInputs,
     running: JoinSet<(UnitKey, RunResult)>,
@@ -1965,6 +1966,7 @@ impl Driver {
         // have been handed. Card planning builds the same graph ([`session_run_graph`]).
         let graph = session_run_graph(&snap)?;
         let overrides = snap.node_overrides.unwrap_or_default();
+        let art_direction = snap.art_direction.filter(|a| !a.is_empty());
         // Each turn runs the step it was launched for ([`turn_steps`]), as the run graph holds
         // it: an entry for a node that is off narrows what stands in for it, its checker's too.
         let steps = graph
@@ -2347,6 +2349,7 @@ impl Driver {
             sid: sid.clone(),
             graph,
             overrides,
+            art_direction,
             state,
             entry,
             running: JoinSet::new(),
@@ -4989,6 +4992,7 @@ impl Driver {
             round_report,
             session_flow: None,
             folder_bases: BTreeMap::new(),
+            art_direction: self.art_direction.clone(),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let (branch, others) = match session.as_ref() {
@@ -8853,6 +8857,7 @@ impl Driver {
             folder_bases: (others.into_iter())
                 .map(|b| (b.folder_id, b.base))
                 .collect(),
+            art_direction: None,
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,

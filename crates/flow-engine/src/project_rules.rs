@@ -323,7 +323,8 @@ pub fn compose_origin_labeled_prompts(
             | PromptPartOrigin::PluginContext
             | PromptPartOrigin::CardContext
             | PromptPartOrigin::PeerQuestion
-            | PromptPartOrigin::RuntimeFooter => {}
+            | PromptPartOrigin::RuntimeFooter
+            | PromptPartOrigin::ArtDirection => {}
         }
     }
 

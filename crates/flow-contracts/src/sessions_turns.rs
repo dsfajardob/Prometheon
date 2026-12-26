@@ -1323,6 +1323,10 @@ pub struct SessionLaunchSnapshot {
     /// The values the flow takes, by name (`given.<name>`), as the session was given them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub given_values: Option<BTreeMap<String, String>>,
+    /// The project's art direction as it was at launch; a later edit never reaches this
+    /// session. Absent on sessions launched before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art_direction: Option<crate::ArtDirection>,
     #[specta(type = specta_typescript::Number)]
     pub launched_at_utc_ms: i64,
 }
@@ -2436,10 +2440,24 @@ mod tests {
         assert_eq!(snapshot.skipped_step_ids, vec![StepId::from("spec")]);
         assert_eq!(snapshot.max_rounds, NonZeroU32::new(3));
         assert_eq!(snapshot.yolo, None);
+        assert_eq!(snapshot.art_direction, None);
         let json = serde_json::to_string(&snapshot)?;
+        assert!(!json.contains("art_direction"), "{json}");
         assert_eq!(
             serde_json::from_str::<SessionLaunchSnapshot>(&json)?,
             snapshot
+        );
+        let with_art = SessionLaunchSnapshot {
+            art_direction: Some(crate::ArtDirection {
+                style: "Flat shading".to_owned(),
+                ..crate::ArtDirection::default()
+            }),
+            ..snapshot
+        };
+        let json = serde_json::to_string(&with_art)?;
+        assert_eq!(
+            serde_json::from_str::<SessionLaunchSnapshot>(&json)?,
+            with_art
         );
         Ok(())
     }

@@ -693,6 +693,7 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         round_report: None,
         session_flow: None,
         folder_bases: Default::default(),
+        art_direction: None,
         node_overrides: std::collections::BTreeMap::from([(
             NodeId::from("sess_node"),
             flow_contracts::AgentOverride {

@@ -3636,6 +3636,7 @@ export function createSpec003ApiClient(
 const PROMPT_PART_ORIGINS: readonly PromptPartOrigin[] = [
   'AgentSystem', 'ProjectInstruction', 'ProjectFolders', 'SkillsAndRules', 'LibrarySkills',
   'PinnedContext', 'PluginContext', 'MainTemplate', 'HandoffBrief', 'CardContext', 'PeerQuestion', 'RuntimeFooter',
+  'ArtDirection',
 ];
 function parsePromptPartOrigin(v: unknown, f: string): PromptPartOrigin {
   const origin = PROMPT_PART_ORIGINS.find((o) => o === v);

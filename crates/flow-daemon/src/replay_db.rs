@@ -329,6 +329,7 @@ mod tests {
             round_report: None,
             session_flow: None,
             folder_bases: Default::default(),
+            art_direction: None,
         }
     }
 

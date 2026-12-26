@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use flow_contracts::{
-    ASSET_DESCRIPTION_MAX_CHARS, ASSET_FILE_MAX_BYTES, AgentId, AgentToolResult,
+    ASSET_DESCRIPTION_MAX_CHARS, ASSET_FILE_MAX_BYTES, AgentId, AgentToolResult, ArtDirection,
     AskForPictureToolArgs, AssetFileProblem, AssetFolder, AssetHandle, AssetKind, AssetSource,
     AssetStore as _, AssetTaken, AssetTemplate, AssetTryId, AssetWay, AssetWorkerConfig,
     FillTemplateToolArgs, MakePictureToolArgs, OutputContract, PICTURE_PROMPT_MAX_CHARS,
@@ -26,13 +26,14 @@ use flow_contracts::{
     session_runtime::InvocationKind,
 };
 use flow_engine::{
+    art_direction::references_for_picture,
     asset_collection::asset_problem_sentence,
     asset_paths::{
         FoundAtTarget, WritePlace, asset_target_path_in, case_clashes, decide_asset_write,
         output_path_for_way, portable_path_problem,
     },
     asset_probe::{ProbedFile, probe_file_type, usual_extension},
-    asset_templates::{render_asset_template, template_summary},
+    asset_templates::{bind_template_palette, render_asset_template, template_summary},
     asset_worker::{
         AssetRefusal, TryDecision, check_asset_file, choose_candidate, evaluate_try,
         safe_asset_name,
@@ -402,6 +403,18 @@ pub async fn fill_template(
     answer(fill(store, ctx, data_dir, args).await)
 }
 
+/// The art direction in force for `ctx`: a session run's launch snapshot, else the project's.
+async fn art_direction(store: &WorkspaceStore, ctx: &ToolContext) -> Result<ArtDirection, String> {
+    let db = store.db();
+    let art = match &ctx.session_id {
+        Some(sid) => (db.get_session(sid, None).await.map_err(fail)?)
+            .and_then(|s| s.launch_snapshot)
+            .and_then(|s| s.art_direction),
+        None => (db.get_art_direction().await.map_err(fail)?).map(|(art, _, _)| art),
+    };
+    Ok(art.unwrap_or_default())
+}
+
 /// Every check comes before anything is written: the way, the name, the template, the tries
 /// left, the values and the path. Only then is the file stored, written and its try recorded.
 async fn fill(
@@ -423,7 +436,9 @@ async fn fill(
         ));
     };
     try_left(store, ctx, config, &name).await?;
-    let rendered = render_asset_template(template, &args.values).map_err(|e| e.to_string())?;
+    let art = art_direction(store, ctx).await?;
+    let values = bind_template_palette(template, &args.values, &art.palette);
+    let rendered = render_asset_template(template, &values).map_err(|e| e.to_string())?;
     let bytes = rendered.svg.into_bytes();
     let probed = probe_file_type(&bytes);
     let first = first_type(store, ctx, &name).await?;
@@ -496,7 +511,9 @@ async fn picture(
         "png",
     )?;
     try_left(store, ctx, config, &name).await?;
-    let references = kept_references(store, ctx, &args.references).await?;
+    let own = kept_references(store, ctx, &args.references).await?;
+    let art = art_direction(store, ctx).await?;
+    let references = references_for_picture(&art, own);
     let source = AssetSource::Picture {
         prompt: args.prompt,
         size: args.size,
@@ -600,16 +617,20 @@ async fn ask(
     let target_stem = path.strip_suffix(".png").unwrap_or(&path).to_owned();
     let db = store.db();
     let session = db.get_session(session_id, None).await.map_err(fail)?;
-    if session.is_none_or(|s| is_ended(s.status)) {
+    let Some(session) = session.filter(|s| !is_ended(s.status)) else {
         return Err("This session has ended.".to_owned());
-    }
+    };
     if waiting_in_run(store, ctx, &name).await? >= PICTURE_REQUESTS_PER_RUN_MAX {
         return Err(format!(
             "This run already waits for {PICTURE_REQUESTS_PER_RUN_MAX} pictures. {STOP_NOTE}"
         ));
     }
     try_left(store, ctx, config, &name).await?;
-    let references = kept_references(store, ctx, &args.references).await?;
+    let own = kept_references(store, ctx, &args.references).await?;
+    let art = (session.launch_snapshot)
+        .and_then(|s| s.art_direction)
+        .unwrap_or_default();
+    let references = references_for_picture(&art, own);
     let new = NewPictureRequest {
         session_id: session_id.clone(),
         turn_id: turn_id.clone(),

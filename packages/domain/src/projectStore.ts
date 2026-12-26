@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
   AgentId,
+  ArtDirectionResponse,
+  ArtReferenceId,
   CopySpecToProjectRequest,
   CopySpecToProjectResponse,
   CreateProjectRequest,
@@ -17,6 +19,7 @@ import type {
   ProjectSpecDetail,
   ProjectSpecSummary,
   RagStrategyInfo,
+  SaveArtDirectionRequest,
   SpecId,
   SpecProgressReport,
   SpecVersionDiff,
@@ -29,6 +32,8 @@ import type {
   UpdateContextFileRequest,
 } from '@prometheon/contracts';
 import { mapApiErrorsToFields } from './agentFormRules';
+import { ART_DIRECTION_CONFLICT_MESSAGE } from './artDirectionApiClient';
+import type { ArtDirectionApiClient } from './artDirectionApiClient';
 import { DEFAULT_RAG_STRATEGIES, Spec002ApiError } from './spec002ApiClient';
 import type { ContextFilesApiClient } from './contextFilesApiClient';
 import type {
@@ -45,6 +50,7 @@ export type ProjectWorkspaceTab =
   | 'agents'
   | 'specs'
   | 'instruction'
+  | 'art-direction'
   | 'folders'
   | 'settings';
 
@@ -56,6 +62,7 @@ export const PROJECT_WORKSPACE_TABS: readonly ProjectWorkspaceTab[] = [
   'agents',
   'specs',
   'instruction',
+  'art-direction',
   'folders',
   'settings',
 ];
@@ -86,6 +93,10 @@ interface ProjectStoreData {
   readonly loadingSpecProgressId: string | null;
   readonly specDiff: SpecVersionDiff | null;
   readonly loadingSpecDiff: boolean;
+  readonly artDirectionByProject: Readonly<Record<string, ArtDirectionResponse>>;
+  readonly loadingArtDirection: boolean;
+  readonly savingArtDirection: boolean;
+  readonly artDirectionConflict: string | null;
   readonly errorMessage: string | null;
   readonly fieldErrors: Record<string, string>;
   /** The open project's context files (FTR-FILES), kept with the project they were read for. */
@@ -163,6 +174,10 @@ export interface ProjectStoreState extends ProjectStoreData {
   readonly deleteLinkedFolder: (client: Spec002ApiClient, projectId: ProjectId, folderId: string) => Promise<boolean>;
   readonly loadFolderBranches: (client: Spec002ApiClient, folderId: string) => Promise<readonly string[]>;
   readonly loadFolderPreflight: (client: Spec002ApiClient, folderId: string) => Promise<FolderPreflightReport | null>;
+  readonly loadArtDirection: (client: ArtDirectionApiClient, projectId: ProjectId) => Promise<ArtDirectionResponse | null>;
+  readonly saveArtDirection: (client: ArtDirectionApiClient, projectId: ProjectId, req: SaveArtDirectionRequest) => Promise<ArtDirectionResponse | null>;
+  readonly uploadArtReference: (client: ArtDirectionApiClient, projectId: ProjectId, file: Blob, name: string, note?: string) => Promise<ArtDirectionResponse | null>;
+  readonly deleteArtReference: (client: ArtDirectionApiClient, projectId: ProjectId, referenceId: ArtReferenceId) => Promise<ArtDirectionResponse | null>;
   readonly clearErrors: () => void;
   readonly reset: () => void;
 }
@@ -212,6 +227,10 @@ function createInitialData(): ProjectStoreData {
     loadingSpecProgressId: null,
     specDiff: null,
     loadingSpecDiff: false,
+    artDirectionByProject: {},
+    loadingArtDirection: false,
+    savingArtDirection: false,
+    artDirectionConflict: null,
     errorMessage: null,
     fieldErrors: {},
     contextFiles: null,
@@ -265,6 +284,7 @@ function upsertSpecSummary(
 
 let workspaceRequestSeq = 0;
 let ragStrategiesRequestSeq = 0;
+let artDirectionRequestSeq = 0;
 
 export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
   create<ProjectStoreState>((set, get) => ({
@@ -763,8 +783,56 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
       catch (err: unknown) { set((s) => ({ loadingFolderPreflightId: s.loadingFolderPreflightId === folderId ? null : s.loadingFolderPreflightId, ...extractError(err) })); return null; }
     },
 
+    async loadArtDirection(client, projectId) {
+      artDirectionRequestSeq += 1;
+      const reqSeq = artDirectionRequestSeq;
+      set({ loadingArtDirection: true, artDirectionConflict: null, errorMessage: null, fieldErrors: {} });
+      try {
+        const res = await client.getArtDirection(projectId);
+        if (reqSeq !== artDirectionRequestSeq) return get().artDirectionByProject[projectId] ?? null;
+        set((s) => ({ artDirectionByProject: { ...s.artDirectionByProject, [projectId]: res }, loadingArtDirection: false }));
+        return res;
+      } catch (err: unknown) {
+        if (reqSeq !== artDirectionRequestSeq) return null;
+        set({ loadingArtDirection: false, ...extractError(err) });
+        return null;
+      }
+    },
+    async saveArtDirection(client, projectId, req) {
+      set({ savingArtDirection: true, artDirectionConflict: null, errorMessage: null, fieldErrors: {} });
+      try {
+        const res = await client.saveArtDirection(projectId, req);
+        set((s) => ({ artDirectionByProject: { ...s.artDirectionByProject, [projectId]: res }, savingArtDirection: false }));
+        return res;
+      } catch (err: unknown) {
+        if (err instanceof Spec002ApiError && err.status === 409) {
+          set({ savingArtDirection: false, artDirectionConflict: ART_DIRECTION_CONFLICT_MESSAGE, errorMessage: null, fieldErrors: {} });
+          return null;
+        }
+        set({ savingArtDirection: false, ...extractError(err) });
+        return null;
+      }
+    },
+    async uploadArtReference(client, projectId, file, name, note) {
+      set({ savingArtDirection: true, artDirectionConflict: null, errorMessage: null, fieldErrors: {} });
+      try {
+        const res = await client.uploadReference(projectId, file, name, note);
+        set((s) => ({ artDirectionByProject: { ...s.artDirectionByProject, [projectId]: res }, savingArtDirection: false }));
+        return res;
+      } catch (err: unknown) { set({ savingArtDirection: false, ...extractError(err) }); return null; }
+    },
+    async deleteArtReference(client, projectId, referenceId) {
+      set({ savingArtDirection: true, artDirectionConflict: null, errorMessage: null, fieldErrors: {} });
+      try {
+        const res = await client.deleteReference(projectId, referenceId);
+        set((s) => ({ artDirectionByProject: { ...s.artDirectionByProject, [projectId]: res }, savingArtDirection: false }));
+        return res;
+      } catch (err: unknown) { set({ savingArtDirection: false, ...extractError(err) }); return null; }
+    },
+
     clearErrors(): void {
       set({
+        artDirectionConflict: null,
         errorMessage: null,
         fieldErrors: {},
       });
@@ -849,6 +917,7 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
       contextFilesRequestSeq += 1;
       workspaceRequestSeq += 1;
       ragStrategiesRequestSeq += 1;
+      artDirectionRequestSeq += 1;
       set(createInitialData());
     },
   }));

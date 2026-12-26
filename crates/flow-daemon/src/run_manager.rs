@@ -67,7 +67,7 @@ use crate::{
     InvocationRunner,
     agent_configs::build_harness_overviews,
     agent_executor::{
-        AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext,
+        AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext, apply_art_direction,
         apply_session_context_with_answers, apply_talk_roster, grant_asset_tools,
         grant_question_asking, grant_step_app_tools, grant_talk_lines, plan_answer_only_peers,
         plan_nodes, refresh_main_parts, set_system_prompts, talk_lines,
@@ -93,6 +93,7 @@ use crate::{
     recovery::CasCutProbe,
     replay_db::RunKeying,
     routes::HarnessDetectionCache,
+    run_art::{materialize_run_art, run_has_asset_node},
     session_storage::run_docs_snapshot,
     settings::read_local_model_server_url,
     trial_runs::{field_err, map_trial_bind_errors, start_trial_repo, store_trial_check},
@@ -1855,6 +1856,7 @@ impl RunManager {
         let mut trial_meta = None;
         let mut session = None;
         let mut authored_session_flow = None;
+        let mut plain_node_kinds = BTreeMap::new();
         let mut flow = match launch {
             RunLaunch::Config {
                 config,
@@ -1924,6 +1926,18 @@ impl RunManager {
                     extracted.definition_version = config.definition_version;
                     extracted
                 };
+                plain_node_kinds = (effective_config.agents.iter())
+                    .filter_map(|a| {
+                        let task_kind = a.turn_id.as_ref().and_then(|tid| {
+                            a.turn_tasks
+                                .as_deref()?
+                                .iter()
+                                .find(|t| &t.turn_id == tid)?
+                                .output_kind
+                        });
+                        Some((a.node_id.clone(), task_kind.or(a.output_kind)?))
+                    })
+                    .collect();
                 let mut bound = bind_flow_config(
                     &effective_config,
                     &binding,
@@ -2013,6 +2027,7 @@ impl RunManager {
                     if !effective_disabled.is_empty() {
                         flow = flow_engine::bypass_disabled_nodes(&flow, &effective_disabled);
                     }
+                    plain_node_kinds = crate::agent_executor::node_kinds(&flow);
                 }
                 bind_flow_graph(
                     flow,
@@ -2497,6 +2512,18 @@ impl RunManager {
                 }
             }
         }
+        let (art_direction, effective_node_kinds) = if is_trial {
+            (None, BTreeMap::new())
+        } else if let Some(ctx) = &session {
+            (ctx.art_direction.clone(), ctx.node_kinds.clone())
+        } else {
+            let art = db
+                .get_art_direction()
+                .await?
+                .map(|(art, _, _)| art)
+                .filter(|art| !art.is_empty());
+            (art, plain_node_kinds)
+        };
         let session = match session.zip(project) {
             Some((ctx, project)) => {
                 let scope = match ctx.card.as_ref() {
@@ -2529,6 +2556,25 @@ impl RunManager {
                 None
             }
         };
+        let run_art = match art_direction
+            .as_ref()
+            .filter(|_| run_has_asset_node(&flow, &planned, &effective_node_kinds))
+        {
+            Some(art) => {
+                let materialized = Box::pin(materialize_run_art(
+                    &workspace,
+                    store.asset_store().as_ref(),
+                    &run_id,
+                    art,
+                ))
+                .await
+                .map_err(DaemonError::Unprocessable)?;
+                let art_dir = materialized.as_ref().and_then(|a| a.dir.to_str());
+                apply_art_direction(&mut flow, &mut planned, &effective_node_kinds, art, art_dir);
+                materialized
+            }
+            None => None,
+        };
         // The project's read-only folders, as stored and as the system resolves them (on macOS
         // `/tmp` is `/private/tmp`); a folder that is missing is passed as stored.
         let mut read_only_dirs: Vec<PathBuf> = Vec::new();
@@ -2555,6 +2601,14 @@ impl RunManager {
         // A run of a session's tree reads what its sessions inside handed over beside the code.
         if let Some(top) = top_session_id.as_ref().or(session_id.as_ref()) {
             for dir in crate::handover_assets::tree_handover_read_only(&workspace, top).await {
+                if !read_only_dirs.contains(&dir) {
+                    read_only_dirs.push(dir);
+                }
+            }
+        }
+        if let Some(art) = &run_art {
+            let canonical = tokio::fs::canonicalize(&art.dir).await.ok();
+            for dir in std::iter::once(art.dir.clone()).chain(canonical) {
                 if !read_only_dirs.contains(&dir) {
                     read_only_dirs.push(dir);
                 }
@@ -2801,6 +2855,7 @@ impl RunManager {
             let _done_guard = DoneGuard { done_tx, active };
             let _run_guard = run_guard;
             let _run_docs = run_docs;
+            let run_art = run_art;
             let _queue_watch = queue_watch;
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
@@ -2866,6 +2921,7 @@ impl RunManager {
                 }
             };
 
+            drop(run_art);
             flusher_stop.cancel();
             let _ = flusher_handle.await;
             sink.flush_logs().await;

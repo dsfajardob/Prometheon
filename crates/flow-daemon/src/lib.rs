@@ -13,6 +13,8 @@ pub mod agent_configs;
 pub mod agent_executor;
 pub mod appetite_overrun;
 pub mod appetite_planning;
+pub mod art_direction_db;
+pub mod art_direction_routes;
 pub mod artifacts_db;
 pub mod artifacts_routes;
 pub mod asset_catalog_db;
@@ -123,6 +125,7 @@ pub mod round_compaction;
 pub mod round_outputs;
 pub mod rounds_db;
 pub mod routes;
+pub mod run_art;
 pub mod run_manager;
 pub mod scene_routes;
 pub mod search_db;
@@ -198,6 +201,7 @@ pub use routes::{
     AppState, HarnessDetectionCache, NormalizedOrigin, OriginDecision, OriginPolicy,
     TAURI_APP_ORIGINS, build_router, evaluate_origin_request,
 };
+pub use run_art::{RunArt, materialize_run_art, remove_run_art};
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
 pub use tool_service::{AgentToolService, ToolContext};
 pub use workspace_stores::{WorkspaceLookup, WorkspaceStore, WorkspaceStores};

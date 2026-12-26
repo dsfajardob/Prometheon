@@ -132,6 +132,7 @@ const MIGRATION_EPC006_SESSION_MEASURES_TREE: &str =
 const MIGRATION_EPC015_ASSET_WORK: &str = include_str!("../migrations/epc015_asset_work.sql");
 const MIGRATION_EPC015_ASSET_COLLECTION: &str =
     include_str!("../migrations/epc015_asset_collection.sql");
+const MIGRATION_EPC015_ART_DIRECTION: &str = include_str!("../migrations/epc015_art_direction.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
@@ -1498,8 +1499,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
         crate::usage_db::backfill_from_invocations(pool).await?;
     }
     // Step 57 is kept free for Line B's PRICING (EPC-013), which reaches `dev` first.
-    // EPC-015's two steps below are PROVISIONAL: 58 and 59 here, after PRICING's 57. Renumber
-    // them again if `dev` takes more steps before this branch is merged onto it. Both are
+    // EPC-015's four steps below are PROVISIONAL: 58 to 61 here, after PRICING's 57. Renumber
+    // them again if `dev` takes more steps before this branch is merged onto it. All four are
     // additive and run on every store below the app's number, so a store that already has them
     // is unchanged.
     // Asset tries and picture requests (EPC-015 FTR-ASSET, step 58; written as 38 on its feature
@@ -1508,6 +1509,10 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // The catalog of collected files and a linked folder's asset rules (EPC-015 FTR-ASSETPATH,
     // step 59; written as 49, then 55 and 57, after ASSET's step).
     apply_additive_migration(pool, MIGRATION_EPC015_ASSET_COLLECTION).await?;
+    // The project's optional art direction, one singleton row per workspace (EPC-015 FTR-ART,
+    // step 60; written as 50 on its feature branch, after ASSETPATH's 49). It reads no table of
+    // another step.
+    apply_additive_migration(pool, MIGRATION_EPC015_ART_DIRECTION).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"

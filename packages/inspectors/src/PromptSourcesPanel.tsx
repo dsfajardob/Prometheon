@@ -20,6 +20,7 @@ const ORIGIN_PRESENTATION: Readonly<Record<PromptPartOrigin, { readonly label: s
   CardContext: { label: 'Card context', tone: 'neutral' },
   PeerQuestion: { label: 'Peer question', tone: 'accent' },
   RuntimeFooter: { label: 'Runtime footer', tone: 'neutral' },
+  ArtDirection: { label: 'Art direction', tone: 'info' },
 };
 
 function isPromptPartOrigin(value: unknown): value is PromptPartOrigin {

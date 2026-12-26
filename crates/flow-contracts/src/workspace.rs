@@ -191,6 +191,13 @@ impl WorkspacePaths {
         Some(self.run_dir(run_id)?.join("docs"))
     }
 
+    /// `runs/<run_id>/art`: a step run's read-only copies of the art direction's reference
+    /// pictures.
+    #[must_use]
+    pub fn run_art_dir(&self, run_id: &RunId) -> Option<PathBuf> {
+        Some(self.run_dir(run_id)?.join("art"))
+    }
+
     /// `runs/<run_id>/logs`.
     #[must_use]
     pub fn run_logs_dir(&self, run_id: &RunId) -> Option<PathBuf> {
@@ -386,8 +393,13 @@ mod tests {
             paths.plugin_data_dir("knowledge"),
             Some(PathBuf::from("/work/shop/.prometheon/plugins/knowledge"))
         );
+        assert_eq!(
+            paths.run_art_dir(&RunId::new("run_1")),
+            Some(PathBuf::from("/work/shop/.prometheon/runs/run_1/art"))
+        );
         for bad in ["", "..", "../x", "a/b", "/abs", "."] {
             assert_eq!(paths.run_dir(&RunId::new(bad)), None, "{bad:?}");
+            assert_eq!(paths.run_art_dir(&RunId::new(bad)), None, "{bad:?}");
             assert_eq!(
                 paths.library_source_dir(&LibrarySourceId::new(bad)),
                 None,
