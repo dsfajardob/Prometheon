@@ -3,12 +3,13 @@ import type { ClipboardEvent, KeyboardEvent, ReactElement } from 'react';
 import type { AgentAttribution, ChatId, ChatLimits, ChatMentionTarget, ChatMessage, ChatMessageId, ChatRole, HarnessOverview, SessionId } from '@prometheon/contracts';
 import {
   findSecretPatternMatches, getModelsForProvider, selectChatMessages, selectChatSession, selectChatThread, selectIsAwaitingReply,
-  useAgentRosterStore, useChatStore, useNavigationStore, useSessionStore,
+  useAgentRosterStore, useChatStore, useConnectionStore, useNavigationStore, useSessionStore,
 } from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, EventStreamClient } from '@prometheon/domain';
 import { Button, DrawerShell, FIELD_CLASS, Select, SelectItem, cn, isEditableElementFocused } from '@prometheon/ui';
 import { MessageSquare, Paperclip, Plus, X } from 'lucide-react';
 import { readAttachment } from './NewSessionModal';
+import { OfflineGuard } from '../ConnectionStatusStrip';
 
 /** Every string the chat shows, in one place for the translation that comes later. */
 const STRINGS = {
@@ -420,7 +421,8 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   };
 
   const content = draft.trim();
-  const canSend = chatId !== null && listing !== null && !sending && (content.length > 0 || files.length > 0);
+  const offline = useConnectionStore((state) => state.reach === 'offline');
+  const canSend = !offline && chatId !== null && listing !== null && !sending && (content.length > 0 || files.length > 0);
   // A send that ends gives the focus back to the composer when it fell to the page (a Send button
   // the mouse pressed is disabled meanwhile) or stayed in the chat; never from a field elsewhere.
   const takeFocusBack = (): void => {
@@ -637,9 +639,11 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
                 {STRINGS.chars(chars, limits?.max_chars ?? 0)}
               </span>
             ) : null}
-            <Button variant="secondary" size="sm" testId="chat-send" disabled={!canSend} onClick={() => { void send(); }}>
-              {STRINGS.send}
-            </Button>
+            <OfflineGuard>{() => (
+              <Button variant="secondary" size="sm" testId="chat-send" disabled={!canSend} onClick={() => { void send(); }}>
+                {STRINGS.send}
+              </Button>
+            )}</OfflineGuard>
           </div>
         </div>
       </div>
