@@ -118,7 +118,7 @@ async fn health_names_the_daemon_version_and_its_clock() -> TestResult {
 }
 
 #[tokio::test]
-async fn pictures_upload_into_the_workspace_cas_and_an_avatar_must_be_stored() -> TestResult {
+async fn pictures_upload_into_the_workspace_cas_and_only_a_project_agent_names_one() -> TestResult {
     let tmp = TempDir::new()?;
     let root = tmp.path().join("project");
     std::fs::create_dir_all(&root)?;
@@ -187,33 +187,100 @@ async fn pictures_upload_into_the_workspace_cas_and_an_avatar_must_be_stored() -
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(body["fields"][0]["code"], "payload_too_large");
 
-    // PUT keeps an avatar address only when that picture is stored, for both scopes.
-    for scope in [project["id"].clone(), Value::Null] {
-        let (status, agent) = send_json(
-            &d,
-            Method::POST,
-            "/api/agents",
-            &agent_body(&scope, &Value::Null),
+    // A picture stored only in another project, for the checks below.
+    let other_root = tmp.path().join("other");
+    std::fs::create_dir_all(&other_root)?;
+    let other = json!({ "name": "Other", "description": "", "root_path": other_root });
+    let (_, other) = send_json(&d, Method::POST, "/api/projects", &other).await?;
+    let other_upload = format!(
+        "/api/assets?project_id={}",
+        other["id"].as_str().unwrap_or_default()
+    );
+    let (status, _, body) =
+        send(&d, Method::POST, &other_upload, [JPEG, b"other"].concat()).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let elsewhere = json!(
+        serde_json::from_slice::<AssetHandle>(&body)?
+            .hash
+            .to_string()
+    );
+
+    // Create and PUT keep an avatar address only for a picture stored in the agent's own
+    // project; a global agent never takes one.
+    let code_of = |v: &Value| {
+        (
+            v["fields"][0]["field"].clone(),
+            v["fields"][0]["code"].clone(),
         )
-        .await?;
-        assert_eq!(status, StatusCode::CREATED, "{agent}");
-        let uri = format!("/api/agents/{}", agent["id"].as_str().unwrap_or_default());
-        let missing = json!("0".repeat(64));
+    };
+    let not_stored = (json!("avatar_cas_hash"), json!("avatar_not_stored"));
+    let global = (json!("avatar_cas_hash"), json!("avatar_global_agent"));
+    let missing = json!("0".repeat(64));
+    let stored = json!(png_hash);
+    let scope = project["id"].clone();
+    let (status, refused) = send_json(
+        &d,
+        Method::POST,
+        "/api/agents",
+        &agent_body(&scope, &missing),
+    )
+    .await?;
+    assert_eq!(
+        (status, code_of(&refused)),
+        (StatusCode::UNPROCESSABLE_ENTITY, not_stored.clone())
+    );
+    let (status, agent) = send_json(
+        &d,
+        Method::POST,
+        "/api/agents",
+        &agent_body(&scope, &Value::Null),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let uri = format!("/api/agents/{}", agent["id"].as_str().unwrap_or_default());
+    for wrong in [&missing, &elsewhere] {
         let (status, refused) =
-            send_json(&d, Method::PUT, &uri, &agent_body(&scope, &missing)).await?;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
-        assert_eq!(refused["fields"][0]["field"], "avatar_cas_hash");
-        let stored = json!(png_hash);
-        let (status, saved) =
-            send_json(&d, Method::PUT, &uri, &agent_body(&scope, &stored)).await?;
+            send_json(&d, Method::PUT, &uri, &agent_body(&scope, wrong)).await?;
         assert_eq!(
-            (status, &saved["avatar_cas_hash"]),
-            (StatusCode::OK, &stored),
-            "{saved}"
+            (status, code_of(&refused)),
+            (StatusCode::UNPROCESSABLE_ENTITY, not_stored.clone())
         );
-        let (_, read) = send_json(&d, Method::GET, &uri, &Value::Null).await?;
-        assert_eq!(read["avatar_cas_hash"], stored);
     }
+    let (status, saved) = send_json(&d, Method::PUT, &uri, &agent_body(&scope, &stored)).await?;
+    assert_eq!(
+        (status, &saved["avatar_cas_hash"]),
+        (StatusCode::OK, &stored),
+        "{saved}"
+    );
+    let (_, read) = send_json(&d, Method::GET, &uri, &Value::Null).await?;
+    assert_eq!(read["avatar_cas_hash"], stored);
+
+    let (status, refused) = send_json(
+        &d,
+        Method::POST,
+        "/api/agents",
+        &agent_body(&Value::Null, &stored),
+    )
+    .await?;
+    assert_eq!(
+        (status, code_of(&refused)),
+        (StatusCode::UNPROCESSABLE_ENTITY, global.clone())
+    );
+    let (status, agent) = send_json(
+        &d,
+        Method::POST,
+        "/api/agents",
+        &agent_body(&Value::Null, &Value::Null),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let uri = format!("/api/agents/{}", agent["id"].as_str().unwrap_or_default());
+    let (status, refused) =
+        send_json(&d, Method::PUT, &uri, &agent_body(&Value::Null, &stored)).await?;
+    assert_eq!(
+        (status, code_of(&refused)),
+        (StatusCode::UNPROCESSABLE_ENTITY, global)
+    );
     d.shutdown().await;
     Ok(())
 }
