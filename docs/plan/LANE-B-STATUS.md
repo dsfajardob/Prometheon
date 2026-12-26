@@ -5,7 +5,7 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 ## Now
 - **2026-12-26 (one Opus agent; pace on CPU):** B5, B6 on `dev`; B7, `USAGE`, `PRICING`, `METER` on `lane-b`. CONSUMPTION (step 63) review BLOCK (4): fix round on `task/CONSUMPTION-FIX` (one sub-agent, user's request). `SEEN-01..03` + `02B` on `feature/EPC-021-SEEN` (step 64), waiting for the fixed CONSUMPTION to re-merge before its feature gate and review. LANGUAGE waits for H9.
 - **Split (Line A, 2026-12-26):** Line A takes B9 (016 SHELL, HOME, ACCESS, HELP) and B10 (RETENTION); RETENTION-04+ after CONSUMPTION is on `dev`, keeping `keep_tree_usage` in the purge transaction. Line B: CONSUMPTION, SEEN, LANGUAGE, B13-B15.
-- **Rulings:** CONSUMPTION-03 size cap 1100 (+1065, one query path; user approved). CONSUMPTION-04 drops `remove_kept_usage_for_entity` + acceptance 3 (no restore path); a project delete marks `removed_at_utc_ms` (forget for good: `POST /projects/{id}/forget`); `StoreUnavailable` added. 06: the new Dashboard takes the sidebar page (ruling (a), `WorkspacePages.tsx`). 06B sums by `invocations.session_id` (the runner writes no `usage_records`).
+- **Rulings:** CONSUMPTION's are in `reviews/CONSUMPTION.md` (03 cap 1100, user approved; removed projects keep usage until forgotten).
 
 ## Done on lane-b
 - B0-B3 on `dev` (M1 `a1bccaea`); `RESULTS` `761c32d2`, `PREVIEW` `79e0a8c7`; reviews in `docs/plan/lane-b/reviews/`.
