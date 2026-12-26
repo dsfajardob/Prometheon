@@ -578,7 +578,7 @@ fn parse_claude_json(
             // status word this class does not know is none. A refusal while the run goes on with
             // extra usage is a warning.
             let overage = info.get("isUsingOverage").and_then(Value::as_bool) == Some(true);
-            match info.get("status").and_then(Value::as_str) {
+            let mut events = match info.get("status").and_then(Value::as_str) {
                 Some("rejected") if !overage => vec![
                     HarnessStreamEvent::LimitHit {
                         kind,
@@ -598,7 +598,10 @@ fn parse_claude_json(
                     },
                 }],
                 Some(_) | None => Vec::new(),
-            }
+            };
+            // The plan windows it states, apart from any hit (FTR-METER).
+            events.extend(super::plan_windows::claude_windows(info));
+            events
         }
         Some("result") => {
             let usage_event = claude_result_usage(map);

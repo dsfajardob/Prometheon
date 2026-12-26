@@ -197,6 +197,8 @@ async fn wait_or_stop(stop: &CancellationToken) -> bool {
 struct Picture {
     usage: Option<HarnessStreamEvent>,
     quota: Option<HarnessStreamEvent>,
+    /// The newest reading of each plan window, by its key (FTR-METER).
+    windows: Vec<HarnessStreamEvent>,
 }
 
 impl Picture {
@@ -206,11 +208,19 @@ impl Picture {
             self.usage = Some(event);
         } else if matches!(event, HarnessStreamEvent::Quota { .. }) {
             self.quota = Some(event);
+        } else if let HarnessStreamEvent::PlanWindow { sample } = &event {
+            let key = sample.window_key.clone();
+            self.windows.retain(|kept| {
+                !matches!(kept, HarnessStreamEvent::PlanWindow { sample } if sample.window_key == key)
+            });
+            self.windows.push(event);
         }
     }
 
     fn events(&self) -> Vec<HarnessStreamEvent> {
-        self.usage.iter().chain(&self.quota).cloned().collect()
+        (self.usage.iter().chain(&self.quota).chain(&self.windows))
+            .cloned()
+            .collect()
     }
 }
 
