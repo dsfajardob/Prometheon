@@ -23,7 +23,7 @@ import type {
   TurnStatus,
   YoloConfig,
 } from '@prometheon/contracts';
-import { isAutoGate, isWaitingToResume, runningInvocationOf, sessionYoloSwitches, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import { formatReported, isAutoGate, isWaitingToResume, runningInvocationOf, sessionYoloSwitches, shownCount, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import type { DurableEventFrame, EventStreamClient, QueuedNode, RunningInvocation } from '@prometheon/domain';
 import { turnGateKind, useLiveYolo } from './SessionTurnLine';
 import { SessionInvocationContext } from './SessionWorkspace';
@@ -2856,12 +2856,14 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                       : '—'}
                   </span>
                   <span className="tabular-nums text-foreground">
-                    {formatTokensInteger(
-                      resolvedSelectedAgent.tokens.input_tokens,
+                    {formatReported(
+                      shownCount(resolvedSelectedAgent.tokens.input_tokens, resolvedSelectedAgent.reported_tokens?.input_tokens),
+                      formatTokensInteger,
                     )}{' '}
                     in /{' '}
-                    {formatTokensInteger(
-                      resolvedSelectedAgent.tokens.output_tokens,
+                    {formatReported(
+                      shownCount(resolvedSelectedAgent.tokens.output_tokens, resolvedSelectedAgent.reported_tokens?.output_tokens),
+                      formatTokensInteger,
                     )}{' '}
                     out
                   </span>

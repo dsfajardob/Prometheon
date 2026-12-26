@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS usage_records (
 -- gains it.
 ALTER TABLE usage_records ADD COLUMN source TEXT NOT NULL DEFAULT 'run' CHECK (source IN ('run', 'trial'));
 
+CREATE INDEX IF NOT EXISTS idx_usage_records_started ON usage_records(started_at_utc_ms);
 CREATE INDEX IF NOT EXISTS idx_usage_records_session ON usage_records(session_id, round, started_at_utc_ms);
 CREATE INDEX IF NOT EXISTS idx_usage_records_run ON usage_records(run_id, node_id);
 CREATE INDEX IF NOT EXISTS idx_usage_records_agent ON usage_records(agent_id, started_at_utc_ms);

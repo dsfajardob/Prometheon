@@ -96,14 +96,28 @@ pub(crate) async fn tree_counts(
 /// and time (as its Usage view sums them).
 fn own_counts(session: &Session, waiting: u32) -> SessionTreeCounts {
     let turns = session.turns.iter();
+    let tokens = (turns.clone()).fold(TokenUsage::default(), |sum, t| {
+        sum.saturating_add(&t.tokens)
+    });
+    let reported = (turns.clone().flat_map(|t| &t.agents)).map(|a| a.reported_tokens);
     SessionTreeCounts {
         waiting_count: waiting,
         cards_count: u32::try_from(session.cards.len()).unwrap_or(u32::MAX),
-        tokens: (turns.clone()).fold(TokenUsage::default(), |sum, t| {
-            sum.saturating_add(&t.tokens)
-        }),
+        tokens,
+        tokens_not_reported: not_reported(tokens, reported),
         active_ms: turns.fold(0, |sum, t| sum.saturating_add(t.duration_ms)),
     }
+}
+
+/// Whether a session's tokens read "not reported": it counted none, and a CLI of its agents left
+/// a count out (FTR-USAGE: never a 0 for a count nobody reported).
+fn not_reported(
+    counted: TokenUsage,
+    mut agents: impl Iterator<Item = Option<flow_contracts::ReportedTokens>>,
+) -> bool {
+    counted.input_tokens == 0
+        && counted.output_tokens == 0
+        && agents.any(|r| r.is_some_and(|r| r.input_tokens.is_none() || r.output_tokens.is_none()))
 }
 
 fn refused(code: &str, why: String) -> Spec002ApiError {
@@ -231,4 +245,32 @@ async fn retry_unit(db: &WorkspaceDb, link: &ChildSessionLink) -> Result<(), Spe
     }
     let why = "The session kept changing; try again";
     Err(Spec002ApiError::conflict(why, Vec::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flow_contracts::ReportedTokens;
+
+    #[test]
+    fn a_tree_row_says_not_reported_only_when_nothing_was_counted() {
+        let left_out = Some(ReportedTokens {
+            input_tokens: Some(0),
+            output_tokens: None,
+            cached_tokens: None,
+        });
+        let whole = Some(ReportedTokens {
+            input_tokens: Some(0),
+            output_tokens: Some(0),
+            cached_tokens: None,
+        });
+        let none = TokenUsage::default();
+        let some = TokenUsage {
+            input_tokens: 12,
+            output_tokens: 0,
+        };
+        assert!(not_reported(none, [whole, left_out].into_iter()));
+        assert!(!not_reported(some, [left_out].into_iter()));
+        assert!(!not_reported(none, [whole, None].into_iter()));
+    }
 }

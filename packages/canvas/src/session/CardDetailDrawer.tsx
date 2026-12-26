@@ -14,7 +14,7 @@ import type {
   SubRunState,
   TestRunReport,
 } from '@prometheon/contracts';
-import { buildSubRunTree, startedSubAgentsLabel, subRunStateLabel, subRunTitle, useSessionStore } from '@prometheon/domain';
+import { NOT_REPORTED, buildSubRunTree, invocationTotal, startedSubAgentsLabel, subRunStateLabel, subRunTitle, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
 import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
 import { Button, DrawerShell, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea } from '@prometheon/ui';
@@ -52,6 +52,11 @@ export interface CardDetailDrawerProps {
   /** Opens the full diff with its comments; the store's card diff when left out. */
   readonly onOpenChanges?: (() => void) | undefined;
   readonly initialTab?: CardDetailTab | undefined;
+}
+
+/** A run's tokens on its line: a count no CLI reported reads so, never as 0. */
+function runTokens(total: number | null): string {
+  return total === null ? `tokens ${NOT_REPORTED}` : `${formatTokensCompact(total)} tokens`;
 }
 
 /** The dot of a timeline line, by what happened. */
@@ -321,7 +326,7 @@ function InvocationsTab(props: { readonly runs: readonly InvocationRecord[]; rea
             <span aria-hidden="true" className={`size-2 rounded-full ${run.succeeded ? 'bg-status-success' : 'bg-status-error'}`} />
             <span className="min-w-0 truncate text-foreground">{`${run.agent_id} · iteration ${String(run.iteration)}`}</span>
             <span className="tabular-nums text-muted-foreground">
-              {`${formatClockTime(run.started_at_utc_ms, false)} · ${formatDurationCompact(run.duration_ms)} · ${formatTokensCompact(run.input_tokens + run.output_tokens)} tokens`}
+              {`${formatClockTime(run.started_at_utc_ms, false)} · ${formatDurationCompact(run.duration_ms)} · ${runTokens(invocationTotal(run))}`}
             </span>
           </button>
         </li>
