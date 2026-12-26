@@ -984,6 +984,7 @@ fn session_ctx(
         key_scope: None,
         round_report: None,
         session_flow: None,
+        folder_bases: Default::default(),
     }
 }
 

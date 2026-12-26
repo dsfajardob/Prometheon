@@ -287,7 +287,7 @@ async fn a_session_s_runs_leave_no_run_branch_while_a_plain_run_publishes_one() 
         git(&ws, &["merge-base", "--is-ancestor", &row.head_sha, &ses])?;
         // The run's record names the commit its work ended at, and no branch.
         let details = run_details(&d, row.run_id.as_str()).await?;
-        let named = RunResultBranch { node_id: NodeId::from("n_build"), branch: String::new(), commit: row.head_sha.clone() };
+        let named = RunResultBranch { node_id: NodeId::from("n_build"), branch: String::new(), commit: row.head_sha.clone(), folder_id: None };
         assert_eq!(details.result_branches, Some(vec![named]));
         // A plain run still publishes its branch and lists it.
         let flow = [("n_build", "STEP_BUILD", "build")];

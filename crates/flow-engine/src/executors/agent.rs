@@ -11,11 +11,11 @@ use flow_contracts::{
     GitSnapshot, HarnessAdapter, HarnessCommandLine, HarnessRequest, NodeExecutionRequest,
     NodeExecutionResult, NodeExecutor, NodeId, NodeKind, PortId, QuotaStatus, RawLogChunk,
     RunEvent, RunEventSink, RunId, ScratchFile, TokenUsage, WorktreeDriver, WorktreeMergeOutcome,
-    ports, traits::NodeExecutionFailure,
+    folder_worktree_node, ports, traits::NodeExecutionFailure,
 };
 use tokio::sync::mpsc;
 
-use super::LeaseTrackingWorktreeDriver;
+use super::{LeaseTrackingWorktreeDriver, RunFolder};
 use crate::{
     project_rules::{node_prompt_variables, render_agent_main_prompt, render_node_prompt},
     replay_keys::{hand_long_texts_as_files, input_folder, inputs_dir},
@@ -30,6 +30,7 @@ pub struct AgentExecutor {
     workspace_is_git: bool,
     workspace_git_head: Option<String>,
     node_output_subdirs: BTreeMap<NodeId, String>,
+    folders: Vec<RunFolder>,
 }
 
 impl AgentExecutor {
@@ -48,7 +49,70 @@ impl AgentExecutor {
             workspace_is_git: true,
             workspace_git_head: None,
             node_output_subdirs: BTreeMap::new(),
+            folders: Vec::new(),
         }
+    }
+
+    /// The run's other writable Git folders, each worked on in a worktree of its own.
+    #[must_use]
+    pub fn with_folders(mut self, folders: Vec<RunFolder>) -> Self {
+        self.folders = folders;
+        self
+    }
+
+    /// The node's worktree of `folder`: at the head the first workspace input handed on there
+    /// (else the folder's base), with the heads the other inputs handed on there merged in; and
+    /// that start commit when nothing was merged.
+    async fn acquire_folder(
+        &self,
+        req: &NodeExecutionRequest,
+        folder: &RunFolder,
+        ws_inputs: &[(NodeId, GitSnapshot)],
+    ) -> Result<(PathBuf, Option<String>), NodeExecutionFailure> {
+        let (run, node) = (&req.run_id, &req.node.id);
+        let lease = folder_worktree_node(node, &folder.slug);
+        let dest =
+            (req.workspace.run_folder_worktree(run, node, &folder.slug)).ok_or_else(|| {
+                let why = format!("invalid worktree path for folder '{}'", folder.slug);
+                NodeExecutionFailure::Contract(ContractError::InvalidInput(why))
+            })?;
+        let at = |commit: &str| GitSnapshot {
+            repo_root: folder.repo.clone(),
+            commit_sha: commit.to_owned(),
+            hidden_ref: String::new(),
+            diff_asset: None,
+            folder_heads: None,
+        };
+        let mut handed = (ws_inputs.iter())
+            .filter_map(|(src, snap)| Some((src, snap.folder_heads.as_ref()?.get(&folder.id)?)));
+        let first = handed.next();
+        let rest: Vec<_> = handed.collect();
+        let unmerged = rest.is_empty();
+        let base = at(first.map_or(folder.base.as_str(), |(_, head)| head.as_str()));
+        let reuse = req.iteration > 1
+            && rest.is_empty()
+            && (self.worktree_driver)
+                .can_reuse_worktree(run, &lease, &base.commit_sha)
+                .await;
+        let path = (self
+            .worktree_driver
+            .acquire(run, &lease, &base, &dest, reuse))
+        .await
+        .map_err(NodeExecutionFailure::Contract)?;
+        for (src, head) in rest {
+            match self.worktree_driver.merge_snapshot(&path, &at(head)).await {
+                Ok(WorktreeMergeOutcome::Clean) => {}
+                Ok(WorktreeMergeOutcome::Conflict) => {
+                    let first = first.map_or("", |(src, _)| src.as_str());
+                    return Err(NodeExecutionFailure::Execution(format!(
+                        "the work of {first} and {src} conflicts in {}",
+                        folder.slug
+                    )));
+                }
+                Err(err) => return Err(NodeExecutionFailure::Contract(err)),
+            }
+        }
+        Ok((path, unmerged.then_some(base.commit_sha)))
     }
 
     #[must_use]
@@ -215,6 +279,7 @@ impl NodeExecutor for AgentExecutor {
                         commit_sha: self.workspace_git_head.clone().unwrap_or_default(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     },
                     &[][..],
                 ),
@@ -285,6 +350,27 @@ impl NodeExecutor for AgentExecutor {
         } else {
             req.workspace.workspace_root.clone()
         };
+
+        let mut folder_trees = Vec::with_capacity(self.folders.len());
+        for folder in &self.folders {
+            match self.acquire_folder(&req, folder, &ws_inputs).await {
+                Ok((path, start)) => folder_trees.push((folder, path, start)),
+                Err(failure) => {
+                    let (usage, healthy) = (TokenUsage::default(), QuotaStatus::Healthy);
+                    let failed = self.failed_result(
+                        &req,
+                        worktree_path,
+                        None,
+                        usage,
+                        healthy,
+                        None,
+                        false,
+                        failure,
+                    );
+                    return Ok(failed.await);
+                }
+            }
+        }
 
         let workdir = if let Some(sub) = output_subdir {
             let target = base_dir.join(sub);
@@ -448,6 +534,37 @@ impl NodeExecutor for AgentExecutor {
         let mut checkpoint_ref = None;
         let mut rolled_back_to_ref = None;
 
+        // Each other folder is checkpointed under the node's hidden ref, unless the node rolls
+        // back (its folders roll back with its worktree).
+        let hidden_ref = format!("refs/flows/{}/{}/iter_{}", req.run_id, node_id, iteration);
+        let rolls_back =
+            quota_exhausted && req.prev_clean_snapshot.is_some() && worktree_path.is_some();
+        let mut folder_heads = BTreeMap::new();
+        for (folder, path, start) in folder_trees.iter().filter(|_| !rolls_back) {
+            match self.worktree_driver.checkpoint(path, &hidden_ref).await {
+                // A folder the node left as it was keeps the commit it started at.
+                Ok(snap) => {
+                    let unchanged = start.as_ref().filter(|_| snap.diff_asset.is_none());
+                    let head = unchanged.map_or(snap.commit_sha, Clone::clone);
+                    folder_heads.insert(folder.id.clone(), head);
+                }
+                Err(err) => {
+                    let failed = self.failed_result(
+                        &req,
+                        worktree_path,
+                        log_asset,
+                        outcome.token_usage,
+                        outcome.quota_status,
+                        None,
+                        false,
+                        NodeExecutionFailure::Contract(err),
+                    );
+                    return Ok(failed.await);
+                }
+            }
+        }
+        let folder_heads = (!folder_heads.is_empty()).then_some(folder_heads);
+
         if let Some(wt_path) = worktree_path.as_deref() {
             if quota_exhausted && let Some(prev_snap) = req.prev_clean_snapshot.clone() {
                 if let Err(err) = self
@@ -474,8 +591,6 @@ impl NodeExecutor for AgentExecutor {
                     FlowValue::Workspace(prev_snap),
                 );
             } else {
-                let hidden_ref =
-                    format!("refs/flows/{}/{}/iter_{}", req.run_id, node_id, iteration);
                 let mut snap = match self.worktree_driver.checkpoint(wt_path, &hidden_ref).await {
                     Ok(snap) => snap,
                     Err(err) => {
@@ -494,6 +609,7 @@ impl NodeExecutor for AgentExecutor {
                     }
                 };
                 snap.repo_root = req.workspace.workspace_root.clone();
+                snap.folder_heads = folder_heads;
                 checkpoint_ref = Some(hidden_ref);
                 outputs.insert(
                     PortId::from(ports::HARNESS_OUT_WORKSPACE),
@@ -508,6 +624,7 @@ impl NodeExecutor for AgentExecutor {
                     commit_sha: String::new(),
                     hidden_ref: String::new(),
                     diff_asset: None,
+                    folder_heads,
                 }),
             );
         }

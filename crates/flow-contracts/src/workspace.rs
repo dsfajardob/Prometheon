@@ -98,6 +98,13 @@ pub fn is_safe_relative_path(raw: &str) -> bool {
     has_normal_segment
 }
 
+/// The key a node's worktree of another folder is leased and kept under:
+/// `<node_id>@<folder_slug>` ([`WorkspacePaths::run_folder_worktree`]).
+#[must_use]
+pub fn folder_worktree_node(node_id: &NodeId, folder_slug: &str) -> NodeId {
+    NodeId::from(format!("{node_id}@{folder_slug}"))
+}
+
 /// The id as a path segment, or `None` when it is not exactly one plain segment (empty, `..`,
 /// or containing a separator).
 fn segment(id: &str) -> Option<&str> {
@@ -198,6 +205,19 @@ impl WorkspacePaths {
                 .join(segment(run_id.as_str())?)
                 .join(segment(node_id.as_str())?),
         )
+    }
+
+    /// `worktrees/runs/<run_id>/<node_id>@<folder_slug>`: the checkout one node of a flow run
+    /// works in for another writable Git folder of the project, beside its own.
+    #[must_use]
+    pub fn run_folder_worktree(
+        &self,
+        run_id: &RunId,
+        node_id: &NodeId,
+        folder_slug: &str,
+    ) -> Option<PathBuf> {
+        segment(folder_slug)?;
+        self.run_worktree(run_id, &folder_worktree_node(node_id, folder_slug))
     }
 
     /// `agents/<agent_id>.avatar.<ext>`: the picture of one project agent.

@@ -3513,6 +3513,12 @@ async fn control_inside(
     }
 }
 
+/// Whether a session inside `root`, at any depth, has not ended.
+async fn live_inside(db: &crate::db::WorkspaceDb, root: &SessionId) -> Result<bool, DaemonError> {
+    let tree = db.session_tree(root, None).await?;
+    Ok(tree.iter().skip(1).any(|inside| !is_ended(inside.status)))
+}
+
 /// Whether a session inside follows its parent's `control`: a pause or a stop now passes over
 /// one paused on its own (by the person, at a limit, a quota or a failure); a resume lifts
 /// only what [`parent_resume_lifts`] allows; a cancel, a finish or a stop reaches every one.
@@ -3640,6 +3646,16 @@ async fn control_one(
                 finishing_runs: 0,
             }),
         };
+        // A failed pass paused the sessions inside (`pause_inside`): the person's stop or cancel
+        // of it ends them by the spread after this one; the failed session stays as it is.
+        if matches!(next, Err(LifecycleError::Ended(SessionStatus::Failed)))
+            && !by_parent
+            && matches!(control, SessionControl::Stop | SessionControl::Cancel)
+            && live_inside(db, &sid).await?
+        {
+            let session = with_stopped_by(store, &state.session_drivers, session).await?;
+            return Ok((false, (StatusCode::ACCEPTED, Json(session))));
+        }
         let next = next.map_err(|err| {
             let detail = match err {
                 LifecycleError::Ended(status) => format!("The session has ended ({status:?})"),
@@ -4615,10 +4631,12 @@ async fn stop_rounds(
 ) -> Controlled {
     let sid = SessionId::new(id);
     let (store, session) = find_session_store_for_write(&state, &sid).await?;
-    if let Some(refused) = stop_refusal(&session) {
+    // A failed session has no round left: its stop ends at once what its failure paused.
+    let failed = session.status == SessionStatus::Failed && live_inside(store.db(), &sid).await?;
+    if !failed && let Some(refused) = stop_refusal(&session) {
         return Err(refused);
     }
-    if req.when == StopWhen::Now {
+    if failed || req.when == StopWhen::Now {
         return Box::pin(control_session(&state, sid, SessionControl::Stop)).await;
     }
     let mut tries = SessionTries::new(&store, session);
