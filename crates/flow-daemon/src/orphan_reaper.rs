@@ -425,6 +425,9 @@ async fn workspace_needs_sweep(
         || !collect_sweepable_run_subdirs(paths, db, active_source, &HashSet::new(), "art")
             .await
             .is_empty()
+        || !collect_sweepable_run_subdirs(paths, db, active_source, &HashSet::new(), "media")
+            .await
+            .is_empty()
 }
 
 fn has_dead_lock_owner(lock_dir: &Path) -> bool {
@@ -642,6 +645,7 @@ async fn sweep_workspace_db_with_source(
         if !active_source.read().await.contains(&run_id) && !protected_runs.contains(&run_id) {
             crate::session_storage::remove_run_docs(paths, &run_id).await;
             crate::run_art::remove_run_art(paths, &run_id).await;
+            crate::run_media::remove_run_media(paths, &run_id).await;
         }
     }
     for (_, run_id) in
@@ -657,6 +661,20 @@ async fn sweep_workspace_db_with_source(
             continue;
         }
         crate::run_art::remove_run_art(paths, &run_id).await;
+    }
+    for (_, run_id) in
+        collect_sweepable_run_subdirs(paths, db, active_source, &protected_runs, "media").await
+    {
+        if active_source.read().await.contains(&run_id)
+            || protected_runs.contains(&run_id)
+            || matches!(
+                db.get_run_status(&run_id).await,
+                Ok(Some(RunStatus::Queued | RunStatus::Running)) | Err(_)
+            )
+        {
+            continue;
+        }
+        crate::run_media::remove_run_media(paths, &run_id).await;
     }
     Ok(report)
 }
@@ -712,6 +730,7 @@ async fn interrupt_crashed_runs_live(
             if !active_source.read().await.contains(&run_id) && !skip_runs.contains(&run_id) {
                 crate::session_storage::remove_run_docs(paths, &run_id).await;
                 crate::run_art::remove_run_art(paths, &run_id).await;
+                crate::run_media::remove_run_media(paths, &run_id).await;
             }
         }
     }
