@@ -50,7 +50,7 @@ pub mod triggers;
 pub use pricing::{
     BillingClass, BillingMode, CostCeilingSettings, CostSource, DEFAULT_ARTIFACT_LIMIT_BYTES,
     MoneyBreakdown, PlanPriceEntry, PlanWorthOmitted, PlanWorthSummary, PriceDate, PriceSource,
-    RunCostSnapshot,
+    RunCostSnapshot, SessionCostLimit,
 };
 pub mod usage;
 pub mod versions;

@@ -2989,12 +2989,6 @@ impl Driver {
             EngineCommand::DispatchAutoAnswer { invocation_id } => {
                 return Box::pin(self.dispatch_auto_answer(invocation_id)).await;
             }
-            // A CLI's plan is used up. Nothing reports it to the engine yet (PRICING-03 sends
-            // QuotaChanged and pauses that CLI's runs): no progress here.
-            EngineCommand::PauseRuns { harness_id, .. } => {
-                tracing::info!(session_id = %self.sid, harness = %harness_id, "plan used up");
-                return Ok(false);
-            }
             EngineCommand::EndSession { status } => {
                 if !std::mem::replace(&mut self.finished, true) {
                     (self.ended, self.ends_tree) = (Some(status), true);
@@ -7611,9 +7605,6 @@ impl Driver {
             HoldReason::NoCards => "waiting for cards to work on".to_owned(),
             HoldReason::WaitingDelivery => "waiting for the delivery to be decided".to_owned(),
             HoldReason::PlanLimit => "waiting for a plan limit to clear".to_owned(),
-            HoldReason::CostCeiling => {
-                "the session's billed runs reached its cost limit".to_owned()
-            }
             HoldReason::Answers(codes) if codes.is_empty() => "waiting for your answer".to_owned(),
             // Every card may wait at once (a card that asked holds no place): name the first five.
             HoldReason::Answers(codes) => {
@@ -7635,7 +7626,10 @@ impl Driver {
         let guard = Arc::clone(&self.control).lock_owned().await;
         let session = self.store.db().get_session(&self.sid, None).await?;
         let halt = session.and_then(|s| self.halt(&s));
-        if halt.is_some() || self.paused_for_disclaimer().await? {
+        if halt.is_some()
+            || self.paused_for_disclaimer().await?
+            || self.paused_at_cost_limit().await?
+        {
             return Ok(None);
         }
         Ok(Some(guard))
@@ -7648,7 +7642,37 @@ impl Driver {
         if crate::disclaimer::is_accepted(self.runs.data_dir()).await {
             return Ok(false);
         }
-        let reason = PauseReason::DisclaimerRequired;
+        self.pause_for(PauseReason::DisclaimerRequired).await
+    }
+
+    /// Pauses the session with [`LimitKind::BilledCost`] once its billed runs reached its limit
+    /// (FTR-PRICING): the one a person set for it, else the app's. Running work finishes; a
+    /// resume goes on only once the limit was raised. True when nothing may start.
+    async fn paused_at_cost_limit(&mut self) -> Result<bool, DaemonError> {
+        let pool = self.store.db().pool();
+        let own = crate::pricing_db::session_cost_limit(pool, &self.sid).await?;
+        let max = match own {
+            Some(max) => Some(max),
+            None => match self.runs.data_dir() {
+                Some(dir) => (crate::settings::read_user_settings(dir).await.ok())
+                    .and_then(|s| s.cost_limits)
+                    .and_then(|l| l.max_session_billed_usd),
+                None => None,
+            },
+        };
+        if max.is_none() {
+            return Ok(false);
+        }
+        let billed = crate::pricing_db::session_billed_usd(pool, &self.sid).await?;
+        if !flow_engine::pricing::over_cost_limit(billed, max) {
+            return Ok(false);
+        }
+        let kind = LimitKind::BilledCost;
+        self.pause_for(PauseReason::Limit { kind }).await
+    }
+
+    /// Pauses the session for `reason`, the turn left as it is. True: nothing may start.
+    async fn pause_for(&mut self, reason: PauseReason) -> Result<bool, DaemonError> {
         let finishing_runs = u32::try_from(self.running.len()).unwrap_or(u32::MAX);
         let mut moved = None;
         self.try_edit(|s| {
@@ -9871,8 +9895,7 @@ const fn closes_round(command: &EngineCommand) -> bool {
         | EngineCommand::Hold { .. }
         | EngineCommand::OpenGate { .. }
         | EngineCommand::BlockSession { .. }
-        | EngineCommand::DispatchAutoAnswer { .. }
-        | EngineCommand::PauseRuns { .. } => false,
+        | EngineCommand::DispatchAutoAnswer { .. } => false,
     }
 }
 
@@ -9881,8 +9904,7 @@ const fn settles(command: &EngineCommand) -> bool {
         EngineCommand::CheckOutput { .. }
         | EngineCommand::CompleteTurn { .. }
         | EngineCommand::MoveCard { .. }
-        | EngineCommand::Hold { .. }
-        | EngineCommand::PauseRuns { .. } => true,
+        | EngineCommand::Hold { .. } => true,
         EngineCommand::StartRound { .. }
         | EngineCommand::StartTurn { .. }
         | EngineCommand::RepairOutput { .. }

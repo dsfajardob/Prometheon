@@ -924,6 +924,7 @@ pub fn collect_types() -> Types {
         .register::<crate::pricing::PlanPriceEntry>()
         .register::<crate::pricing::PlanWorthSummary>()
         .register::<crate::pricing::PlanWorthOmitted>()
+        .register::<crate::pricing::SessionCostLimit>()
         .register::<crate::pricing::MoneyBreakdown>()
         .register::<crate::pricing::CostCeilingSettings>()
         .register::<crate::usage::UsageResponse>()

@@ -151,6 +151,8 @@ struct Trace {
     reset_at: Option<i64>,
     /// Which of the user's variables the last started CLI was given and which were held back.
     env_audit: Option<EnvAuditSummary>,
+    /// How the CLI said the run is paid (FTR-PRICING), its class only.
+    billing: Option<BillingClass>,
     /// The changes a chat reply's commands made so far, across its attempts.
     coordinator_changes: u32,
     /// Whether the chat was told that the reply runs without its commands.
@@ -523,8 +525,14 @@ impl Trace {
                     (UsageScope::Total, false) => UsageReplace::Attempt,
                 };
                 self.record_usage(entry, replace);
-            } else if let E::SessionStarted { session_id: id, .. } = event {
+            } else if let E::SessionStarted {
+                session_id: id,
+                billing,
+                ..
+            } = event
+            {
                 self.session_id = Some(id.clone());
+                self.billing = billing.or(self.billing);
             } else if let E::Conversation { conversation_id } = event {
                 self.session_id = Some(conversation_id.clone());
             } else if let E::Reasoning { text } | E::ReasoningDelta { text } = event {
@@ -1012,7 +1020,12 @@ impl InvocationRunner {
             cut_patch_artifact_id: moves.patch.clone(),
             stuck,
             reported: Some(reported),
+            cost: None,
         };
+        let audit = trace.env_audit.as_ref();
+        let priced =
+            crate::pricing_db::run_cost(self.data_dir.clone(), plan, &result, trace.billing, audit);
+        result.cost = Some(priced.await);
         let inside_ctx = InsidePersistContext {
             run_id: &plan.run_id,
             node_id: &plan.node_id,

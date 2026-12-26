@@ -69,7 +69,7 @@ pub struct RunCostSnapshot {
     pub billing_class: BillingClass,
 }
 
-/// What the user pays for one CLI's plan each month, from a day on (`plan_prices`).
+/// What the user pays for one CLI's plan each month, from a day on (`AppSettings.plan_prices`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct PlanPriceEntry {
     pub harness_id: HarnessId,
@@ -132,6 +132,14 @@ pub struct MoneyBreakdown {
     pub plan_api_equivalent_usd: f64,
     /// Runs without a figure (no price, or tokens not reported): the sums leave them out.
     pub unpriced_runs: u32,
+}
+
+/// The billed cost limit a person sets for one session (`PUT /api/sessions/{id}/cost-limit`),
+/// over the app's `max_session_billed_usd`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionCostLimit {
+    #[specta(type = specta_typescript::Number)]
+    pub max_billed_usd: f64,
 }
 
 /// The default cap on what one session's artifacts may take: 200 MB.

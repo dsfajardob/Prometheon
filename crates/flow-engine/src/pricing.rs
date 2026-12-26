@@ -121,6 +121,13 @@ pub fn split_money<'a>(runs: impl IntoIterator<Item = &'a RunCostSnapshot>) -> M
     out
 }
 
+/// Whether a session's billed runs reached its limit: `max` is the session's own when a person
+/// raised it, else the app's `max_session_billed_usd`. No limit is never reached.
+#[must_use]
+pub fn over_cost_limit(billed_usd: f64, max: Option<f64>) -> bool {
+    max.is_some_and(|max| billed_usd >= max)
+}
+
 /// What one CLI's plan was worth over `[from, to)`: shown only for whole calendar months (UTC)
 /// that are over, for one CLI (`filtered` is a view filtered by more than that), and with a
 /// plan price for every month. `runs` are this CLI's runs in the period.
@@ -173,6 +180,13 @@ pub fn compute_plan_worth<'a>(
         period_to_utc_ms: to_utc_ms,
         multiplier: (plan_usd > 0.0).then(|| api / plan_usd),
     })
+}
+
+/// The day (UTC) `utc_ms` falls in, as prices are dated.
+#[must_use]
+pub fn price_date_of(utc_ms: i64) -> Option<PriceDate> {
+    let (year, month, day) = civil(utc_ms.div_euclid(DAY_MS));
+    PriceDate::parse(&format!("{year:04}-{month:02}-{day:02}"))
 }
 
 /// The (year, month) a time is the first instant of, `None` when it is not a month's start.
@@ -380,6 +394,12 @@ mod tests {
     -> Result<(), String> {
         let ms = |y: i64, m: i64| days(y, m, 1) * DAY_MS;
         assert_eq!(civil(days(2028, 2, 29)), (2028, 2, 29));
+        assert!(over_cost_limit(5.0, Some(5.0)) && !over_cost_limit(4.9, Some(5.0)));
+        assert!(!over_cost_limit(1e9, None));
+        assert_eq!(
+            price_date_of(ms(2026, 11) + DAY_MS + 5),
+            PriceDate::parse("2026-11-02")
+        );
         let claude = HarnessId::new("ClaudeCode");
         let price = |from: &str, usd| -> Result<PlanPriceEntry, String> {
             Ok(PlanPriceEntry {

@@ -3,8 +3,8 @@
 //! the CLI did not report is NULL ("not reported"), never 0; demo records are never summed.
 
 use flow_contracts::{
-    AgentId, ConsultCell, InvocationRecord, NodeId, ReportedTokens, RunId, SessionId, UsageGroupBy,
-    UsageTotals,
+    AgentId, ConsultCell, InvocationRecord, MoneyBreakdown, NodeId, ReportedTokens, RunId,
+    SessionId, UsageGroupBy, UsageTotals,
     harness::AdapterErrorClass,
     session_runtime::{InvocationKind, InvocationPlan, InvocationResult},
 };
@@ -30,8 +30,34 @@ const ROUND_OF: &str = "(SELECT json_extract(t.value, '$.round') FROM sessions A
     json_each(s.session_json, '$.turns') AS t
     WHERE s.id = {s} AND json_valid(s.session_json) AND json_extract(t.value, '$.id') = {t})";
 
-/// Stores the usage record of a finished invocation, replacing an earlier one of the same id.
-/// Its flow comes from its run, its round from its turn as the session holds it now.
+/// The columns a usage record's later write replaces; its cost (FTR-PRICING) is kept once set.
+const UPSERT_TAIL: &str = "ON CONFLICT (invocation_id) DO UPDATE SET run_id = excluded.run_id,
+    node_id = excluded.node_id, agent_id = excluded.agent_id, harness_id = excluded.harness_id,
+    model = excluded.model, effort = excluded.effort, flow_id = excluded.flow_id,
+    session_id = excluded.session_id, turn_id = excluded.turn_id, card_id = excluded.card_id,
+    round = excluded.round, iteration = excluded.iteration,
+    parent_invocation_id = excluded.parent_invocation_id,
+    consult_target = excluded.consult_target, input_tokens = excluded.input_tokens,
+    output_tokens = excluded.output_tokens, cached_tokens = excluded.cached_tokens,
+    started_at_utc_ms = excluded.started_at_utc_ms,
+    first_output_at_utc_ms = excluded.first_output_at_utc_ms,
+    finished_at_utc_ms = excluded.finished_at_utc_ms, agent_turns = excluded.agent_turns,
+    tool_calls = excluded.tool_calls, valid_output = excluded.valid_output,
+    limit_hit = excluded.limit_hit, source = excluded.source,
+    used_library_tool = MAX(usage_records.used_library_tool, excluded.used_library_tool),
+    cost_usd = CASE WHEN usage_records.cost_source IS NULL THEN excluded.cost_usd
+        ELSE usage_records.cost_usd END,
+    price_date = CASE WHEN usage_records.cost_source IS NULL THEN excluded.price_date
+        ELSE usage_records.price_date END,
+    billing_class = CASE WHEN usage_records.cost_source IS NULL THEN excluded.billing_class
+        ELSE usage_records.billing_class END,
+    cost_source = COALESCE(usage_records.cost_source, excluded.cost_source)";
+
+/// Stores the usage record of a finished invocation. A later write of the same id (a retry, a
+/// requeue) updates its counts and keeps the cost it was first given, so no catalog edit or
+/// second pass reprices a past run. Its flow comes from its run, its round from its turn as
+/// the session holds it now; it used a library tool when one of its sub-runs was a library
+/// item.
 pub(crate) async fn insert_record(
     conn: &mut SqliteConnection,
     plan: &InvocationPlan,
@@ -46,17 +72,22 @@ pub(crate) async fn insert_record(
     let limit_hit = result.error_class == Some(AdapterErrorClass::RateLimit);
     let snapshot = &plan.agent_snapshot;
     let model = Some(mask_secrets(&snapshot.model)).filter(|m| !m.is_empty());
+    let cost = result.cost.as_ref();
     let round = ROUND_OF.replace("{s}", "?8").replace("{t}", "?9");
     let sql = format!(
-        "INSERT OR REPLACE INTO usage_records (invocation_id, run_id, node_id, agent_id,
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id,
             harness_id, model, effort, flow_id, session_id, turn_id, card_id, round, iteration,
             parent_invocation_id, consult_target, input_tokens, output_tokens, cached_tokens,
             started_at_utc_ms, first_output_at_utc_ms, finished_at_utc_ms, agent_turns,
-            tool_calls, valid_output, limit_hit, is_demo, source)
+            tool_calls, valid_output, limit_hit, is_demo, source, cost_usd, cost_source,
+            price_date, billing_class, used_library_tool)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT flow_id FROM runs WHERE id = ?2), ?8, ?9,
             ?10, {round}, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, 0,
             CASE WHEN EXISTS (SELECT 1 FROM trial_runs WHERE run_id = ?2) THEN 'trial'
-                ELSE 'run' END)"
+                ELSE 'run' END, ?24, ?25, ?26, ?27,
+            EXISTS (SELECT 1 FROM sub_runs WHERE invocation_id = ?1
+                AND library_item_id IS NOT NULL))
+         {UPSERT_TAIL}"
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&plan.invocation_id)
@@ -82,9 +113,21 @@ pub(crate) async fn insert_record(
         .bind(reported.tool_calls.map(i64::from))
         .bind(valid)
         .bind(i64::from(limit_hit))
+        .bind(cost.and_then(|c| c.cost_usd))
+        .bind(cost.and_then(|c| wire_word(&c.source)))
+        .bind(cost.and_then(|c| c.price_date).map(|d| d.to_string()))
+        .bind(cost.and_then(|c| wire_word(&c.billing_class)))
         .execute(conn)
         .await?;
     Ok(())
+}
+
+/// The snake-case word a unit enum variant is on the wire and in the store.
+fn wire_word<T: serde::Serialize>(value: &T) -> Option<String> {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(word)) => Some(word),
+        Ok(_) | Err(_) => None,
+    }
 }
 
 /// Stores the usage record of a custom program's test run (FTR-USAGE: test runs spend real
@@ -172,7 +215,13 @@ const TOTALS: &str = "COUNT(*) AS invocations,
     SUM(cached_tokens IS NULL) AS cached_not_reported,
     COALESCE(SUM(finished_at_utc_ms - started_at_utc_ms), 0) AS duration_ms,
     SUM(tool_calls) AS tool_calls, SUM(valid_output IS NOT NULL) AS checked_outputs,
-    COALESCE(SUM(valid_output = 1), 0) AS valid_outputs, COALESCE(SUM(limit_hit), 0) AS limit_hits";
+    COALESCE(SUM(valid_output = 1), 0) AS valid_outputs, COALESCE(SUM(limit_hit), 0) AS limit_hits,
+    COALESCE(SUM(CASE WHEN billing_class = 'billed' THEN cost_usd END), 0.0) AS billed_usd,
+    COALESCE(SUM(CASE WHEN billing_class IN ('plan', 'unknown') THEN cost_usd END), 0.0)
+        AS api_equivalent_usd,
+    COALESCE(SUM(cost_usd IS NULL AND billing_class IS NOT 'local'), 0) AS unpriced_runs,
+    COALESCE(SUM(billing_class = 'unknown'), 0) AS unknown_billing,
+    COALESCE(SUM(used_library_tool), 0) AS library_tool_runs";
 
 /// The same columns summed over group rows (the rest of the groups past a limit).
 const TOTALS_OF_GROUPS: &str = "SUM(invocations) AS invocations,
@@ -181,7 +230,9 @@ const TOTALS_OF_GROUPS: &str = "SUM(invocations) AS invocations,
     SUM(output_not_reported) AS output_not_reported, SUM(cached_not_reported) AS cached_not_reported,
     SUM(duration_ms) AS duration_ms, SUM(tool_calls) AS tool_calls,
     SUM(checked_outputs) AS checked_outputs, SUM(valid_outputs) AS valid_outputs,
-    SUM(limit_hits) AS limit_hits";
+    SUM(limit_hits) AS limit_hits, SUM(billed_usd) AS billed_usd,
+    SUM(api_equivalent_usd) AS api_equivalent_usd, SUM(unpriced_runs) AS unpriced_runs,
+    SUM(unknown_billing) AS unknown_billing, SUM(library_tool_runs) AS library_tool_runs";
 
 /// Which records a read counts (never demos): those of one session and/or one flow, started
 /// in `[since, until)`. Only the filters that are set reach the SQL, so each read uses its index.
@@ -268,6 +319,14 @@ fn totals_of(row: &SqliteRow) -> Result<UsageTotals, sqlx::Error> {
         checked_outputs: count(row, "checked_outputs")?,
         valid_outputs: count(row, "valid_outputs")?,
         limit_hits: count(row, "limit_hits")?,
+        money: MoneyBreakdown {
+            billed_usd: row.try_get::<Option<f64>, _>("billed_usd")?.unwrap_or(0.0),
+            plan_api_equivalent_usd: (row.try_get::<Option<f64>, _>("api_equivalent_usd")?)
+                .unwrap_or(0.0),
+            unpriced_runs: count(row, "unpriced_runs")?,
+        },
+        unknown_billing: count(row, "unknown_billing")?,
+        library_tool_runs: count(row, "library_tool_runs")?,
     })
 }
 

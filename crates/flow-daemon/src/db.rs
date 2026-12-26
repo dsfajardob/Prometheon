@@ -1797,6 +1797,9 @@ pub struct PersistingAssetStore {
     inner: FsAssetStore,
     db: WorkspaceDb,
     on_saved: Option<AssetSavedCallback>,
+    /// The app data folder whose settings hold `cost_limits.artifact_limit_bytes`, read at each
+    /// artifact saved; `None`: the 200 MB default.
+    limit_from: Option<PathBuf>,
 }
 
 impl fmt::Debug for PersistingAssetStore {
@@ -1815,6 +1818,7 @@ impl PersistingAssetStore {
             inner: FsAssetStore::new(assets_dir),
             db,
             on_saved: None,
+            limit_from: None,
         }
     }
 
@@ -1824,7 +1828,39 @@ impl PersistingAssetStore {
             inner: self.inner.clone(),
             db: self.db.clone(),
             on_saved: None,
+            limit_from: self.limit_from.clone(),
         }
+    }
+
+    /// Reads the artifact size limit from the app settings in `data_dir` (FTR-PRICING).
+    #[must_use]
+    pub fn with_limit_from(mut self, data_dir: Option<PathBuf>) -> Self {
+        self.limit_from = data_dir;
+        self
+    }
+
+    /// Refuses an artifact over the limit (raw logs are records, not artifacts).
+    async fn check_size(&self, size: u64, name: &str, kind: AssetKind) -> ContractResult<()> {
+        if kind == AssetKind::Log {
+            return Ok(());
+        }
+        let max = match &self.limit_from {
+            Some(dir) => (crate::settings::read_user_settings(dir).await.ok())
+                .and_then(|s| s.cost_limits)
+                .map_or(flow_contracts::DEFAULT_ARTIFACT_LIMIT_BYTES, |l| {
+                    l.artifact_limit_bytes
+                }),
+            None => flow_contracts::DEFAULT_ARTIFACT_LIMIT_BYTES,
+        };
+        if size <= max {
+            return Ok(());
+        }
+        let mb = |bytes: u64| bytes.div_ceil(1024 * 1024);
+        Err(ContractError::InvalidInput(format!(
+            "'{name}' is {} MB, over the {} MB artifact limit in Settings.",
+            mb(size),
+            mb(max)
+        )))
     }
 
     #[must_use]
@@ -1910,6 +1946,11 @@ impl AssetStore for PersistingAssetStore {
         mime: &str,
         producer: &NodeId,
     ) -> ContractResult<AssetHandle> {
+        let size = tokio::fs::metadata(path).await?.len();
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        self.check_size(size, &name, kind).await?;
         self.persist_saved(self.inner.put_file(path, kind, mime, producer).await?)
             .await
     }
@@ -1922,6 +1963,8 @@ impl AssetStore for PersistingAssetStore {
         mime: &str,
         producer: &NodeId,
     ) -> ContractResult<AssetHandle> {
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        self.check_size(size, filename, kind).await?;
         self.persist_saved(
             self.inner
                 .put_bytes(bytes, filename, kind, mime, producer)
