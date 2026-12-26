@@ -78,6 +78,7 @@ pub mod prompt_history;
 pub mod prompt_lab;
 pub mod question_rules;
 pub mod replay_keys;
+pub mod retention_rules;
 pub mod review_comments;
 pub mod run_processes;
 pub mod sanitize;
