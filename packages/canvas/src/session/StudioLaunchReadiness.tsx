@@ -41,35 +41,65 @@ function withGivenValue(given: CreateSessionRequest['given_values'], name: strin
   return Object.keys(next).length > 0 ? next : null;
 }
 
+/** How deep flows inside flows go (the daemon's `MAX_CHILD_DEPTH`). */
+const MAX_NESTED_DEPTH = 3;
+
 interface WorkerRow {
+  /** The node's id in the top flow; `<flow id>/<node id>` in a flow inside it. */
+  readonly key: string;
   readonly node: FlowNode;
+  /** The name of the flow inside that holds it; `null` in the top flow. */
+  readonly within: string | null;
   readonly provider: string | null;
   readonly ways: readonly AssetWay[];
   readonly off: AutoDisabledNode | undefined;
 }
 
 /**
- * The asset workers of `flow`, and every node the start turns off, with the CLI each runs on:
- * this session's change, else the flow's, else the agent's own.
+ * The asset workers of `flow` and of the flows it runs inside (each flow once, however many steps
+ * run it), and every node the start turns off, with the CLI each runs on: this session's change
+ * (top flow only), else the flow's, else the agent's own.
  */
 function workerRows(
   flow: FlowGraph,
+  flows: readonly FlowGraph[],
   agents: readonly AgentProfile[],
   choices: CreateSessionRequest,
   autoOff: readonly AutoDisabledNode[],
 ): WorkerRow[] {
-  return flow.nodes.flatMap((node) => {
-    const off = autoOff.find((a) => a.node_id === node.id);
-    const agentNode = 'Agent' in node.kind ? node.kind.Agent : null;
-    const runtime = agents.find((a) => a.id === agentNode?.agent_id)?.runtime;
-    const cli = runtime?.runtime_kind === 'cli_harness' ? runtime : null;
-    const worker = cli?.asset_worker ?? null;
-    if (worker === null && off === undefined) return [];
-    const session = choices.node_overrides?.find((o) => o.node_id === node.id)?.changes.provider;
-    const provider = session ?? node.ui_meta?.override_patch?.provider ?? agentNode?.overrides?.provider ?? cli?.provider ?? null;
-    const ways = ASSET_WAYS.filter((way) => worker?.ways.includes(way) === true);
-    return [{ node, provider, ways, off }];
-  });
+  const rowsOf = (graph: FlowGraph, within: string | null): WorkerRow[] =>
+    graph.nodes.flatMap((node) => {
+      const off = within === null ? autoOff.find((a) => a.node_id === node.id) : undefined;
+      const agentNode = 'Agent' in node.kind ? node.kind.Agent : null;
+      const runtime = agents.find((a) => a.id === agentNode?.agent_id)?.runtime;
+      const cli = runtime?.runtime_kind === 'cli_harness' ? runtime : null;
+      const worker = cli?.asset_worker ?? null;
+      if (worker === null && off === undefined) return [];
+      const session = within === null ? choices.node_overrides?.find((o) => o.node_id === node.id)?.changes.provider : undefined;
+      const provider = session ?? node.ui_meta?.override_patch?.provider ?? agentNode?.overrides?.provider ?? cli?.provider ?? null;
+      const ways = ASSET_WAYS.filter((way) => worker?.ways.includes(way) === true);
+      const key = within === null ? node.id : `${graph.id}/${node.id}`;
+      return [{ key, node, within, provider, ways, off }];
+    });
+  const rows = rowsOf(flow, null);
+  const seen = new Set<string>([flow.id]);
+  let level: readonly FlowGraph[] = [flow];
+  for (let depth = 1; depth <= MAX_NESTED_DEPTH && level.length > 0; depth += 1) {
+    const next: FlowGraph[] = [];
+    for (const graph of level) {
+      for (const node of graph.nodes) {
+        const step = 'SubFlow' in node.kind ? node.kind.SubFlow : null;
+        if (step === null || seen.has(step.flow_id)) continue;
+        seen.add(step.flow_id);
+        const inner = flows.find((f) => f.id === step.flow_id);
+        if (inner === undefined) continue;
+        rows.push(...rowsOf(inner, inner.name));
+        next.push(inner);
+      }
+    }
+    level = next;
+  }
+  return rows;
 }
 
 const sentence = (summary: string, remediation: string | null | undefined): string =>
@@ -77,24 +107,28 @@ const sentence = (summary: string, remediation: string | null | undefined): stri
 
 /**
  * What a start of `flow` is given and what it can make here: one field per value the flow takes
- * (each change checks the start again), each asset worker with its CLI and ways, the workers this
- * computer cannot run (the session runs without them) and the steps that would reach only those.
+ * (each change checks the start again), each asset worker of the flow and of the flows inside it
+ * with its CLI and ways, the workers this computer cannot run (the session runs without them)
+ * and the steps that would reach only those.
  */
 export function StudioLaunchReadiness(props: {
   readonly flow: FlowGraph;
+  /** The flows the flow may run inside it, to list their asset makers too. */
+  readonly flows: readonly FlowGraph[];
   readonly agents: readonly AgentProfile[];
   readonly choices: CreateSessionRequest;
   readonly report: SessionPreflightReport | null;
   /** `typed`: the value was typed (not cleared), so the caller may wait before checking again. */
   readonly onGivenChange: (given: GivenValues | null, typed: boolean) => void;
 }): ReactElement | null {
-  const { flow, agents, choices, report, onGivenChange } = props;
+  const { flow, flows, agents, choices, report, onGivenChange } = props;
   const harnesses = useAgentRosterStore((s) => s.harnesses);
   const takes = flow.ui_meta?.interface?.takes ?? [];
-  const rows = workerRows(flow, agents, choices, report?.auto_disabled_nodes ?? []);
+  const rows = workerRows(flow, flows, agents, choices, report?.auto_disabled_nodes ?? []);
   const blocked = (report?.checks ?? []).filter((c) => c.id === ROUTED_ONLY_DISABLED && c.status === 'Fail');
   if (takes.length === 0 && rows.length === 0 && blocked.length === 0) return null;
-  const cliName = (id: string): string => harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? id;
+  // Never a raw CLI id: the descriptor's name, or 'Unknown CLI' while the list does not know it.
+  const cliName = (id: string): string => harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? 'Unknown CLI';
   return (
     <section data-testid="studio-launch-readiness" className="space-y-3">
       {takes.map((take) => {
@@ -131,9 +165,10 @@ export function StudioLaunchReadiness(props: {
         <div className="space-y-1.5">
           <SectionHeading title="Asset makers" count={rows.length} />
           <ul className="space-y-1.5 text-xs">
-            {rows.map(({ node, provider, ways, off }) => (
-              <li key={node.id} data-testid={`studio-launch-worker-${node.id}`} className="space-y-0.5">
+            {rows.map(({ key, node, within, provider, ways, off }) => (
+              <li key={key} data-testid={`studio-launch-worker-${key}`} className="space-y-0.5">
                 <p className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+                  {within !== null ? <span className="text-muted-foreground">{`${within} ›`}</span> : null}
                   <span className={off !== undefined ? 'text-muted-foreground' : 'font-medium text-foreground'}>{node.label}</span>
                   {provider !== null ? <span className="text-muted-foreground">{cliName(provider)}</span> : null}
                   {ways.length > 0 ? <span className="text-muted-foreground">{`· ${ways.map((way) => WAY_LABELS[way]).join(', ')}`}</span> : null}

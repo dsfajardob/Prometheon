@@ -1218,7 +1218,7 @@ function NewSessionModalBody(
                 ))}
                 {selectedFlow !== undefined ? (
                   <StudioLaunchReadiness
-                    flow={selectedFlow} agents={agents} choices={choices} report={preflight?.report ?? null}
+                    flow={selectedFlow} flows={resolvedFlows} agents={agents} choices={choices} report={preflight?.report ?? null}
                     onGivenChange={(given, typed): void => { givenTypedRef.current = typed; setChoices((c) => ({ ...c, given_values: given })); }}
                   />
                 ) : null}
