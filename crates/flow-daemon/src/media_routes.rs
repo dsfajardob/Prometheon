@@ -185,8 +185,7 @@ async fn select_candidate(
         start_line: 0,
         end_line: 0,
         line_text: String::new(),
-        body: prose_note
-            .unwrap_or_else(|| format!("Select candidate #{}", req.candidate_index + 1)),
+        body: prose_note.unwrap_or_else(|| format!("Picked candidate {}", req.candidate_index + 1)),
         state: ReviewCommentState::Open,
         developer_answer: None,
         anchor_status: ReviewCommentAnchorStatus::Anchored,

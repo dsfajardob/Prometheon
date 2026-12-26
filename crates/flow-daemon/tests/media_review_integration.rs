@@ -12,7 +12,8 @@
 //! 2. `session_driver::start_run` zero-regeneration branch swap (`decide_asset_write`, commit,
 //!    next `asset_catalog` version via `keep_collected_assets`, swap applied + comment `Resolved`,
 //!    unit completed with zero CLI invocations).
-//! 3. Pre-CLI worktree materialization when other open review comments exist.
+//! 3. Another open comment still leaves a swap without a CLI run (the comment stays open); a
+//!    pick sent with a note is a send back in words: the CLI runs once, the picked file in place.
 
 mod support;
 
@@ -464,6 +465,7 @@ async fn select_candidate_route_zero_regen_swap_and_pre_cli_materialization() ->
             })
         );
         assert_eq!((sel_resp.swap.candidate_index, sel_resp.swap.applied_at_ms), (1, None));
+        assert_eq!(sel_resp.comment.body, "Picked candidate 2");
 
         // AC 2: zero-regeneration swap onto card branch, asset_catalog v2, Resolved comment, 0 CLI runs.
         let (_, gates2) = wait_gate(&d, &ws, &sid, |s, g| {
@@ -487,7 +489,15 @@ async fn select_candidate_route_zero_regen_swap_and_pre_cli_materialization() ->
         assert_eq!(comments_after.len(), 1);
         assert_eq!(comments_after[0].state, ReviewCommentState::Resolved);
 
-        // AC 3: when another open comment exists, materializes candidate #0 into worktree BEFORE CLI runs.
+        // AC 3: another open comment does not make a swap run the CLI: the pin stays open, the
+        // picked file is on the card's branch and no invocation started.
+        let invocations = || async {
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM invocations")
+                .fetch_one(store.db().pool())
+                .await?;
+            Ok::<i64, Box<dyn std::error::Error>>(n)
+        };
+        let started_before = invocations().await?;
         let head_sha = String::from_utf8_lossy(&git_out(&ws, &["rev-parse", &cb])?).trim().to_owned();
         send(
             &d,
@@ -502,16 +512,6 @@ async fn select_candidate_route_zero_regen_swap_and_pre_cli_materialization() ->
             }),
         )
         .await?;
-        std::fs::write(
-            rec.join("make.calls"),
-            json!([
-                ["write-png", { "path": "art/c2.png", "mark": "cand0_edited" }],
-                ["save-asset", { "name": "hero", "files": ["art/c2.png"], "way": "code", "take": 0 }]
-            ])
-            .to_string(),
-        )?;
-        let _ = std::fs::remove_file(rec.join("seen_before_cli.png"));
-
         send(
             &d,
             Method::POST,
@@ -519,13 +519,60 @@ async fn select_candidate_route_zero_regen_swap_and_pre_cli_materialization() ->
             json!({ "asset_id": heroes_v2[0].id, "candidate_index": 0, "note": null }),
         )
         .await?;
-        wait_gate(&d, &ws, &sid, |s, g| {
+        let (_, gates3) = wait_gate(&d, &ws, &sid, |s, g| {
             s.cards.first().is_some_and(|c| gate_of(g, c).is_some_and(|og| og.gate_id != gate_2.gate_id))
         })
         .await?;
-        assert_eq!(cli_runs(), 2, "CLI should run once for the open ImagePoint comment");
+        let gate_3 = gate_of(&gates3, &card_a).ok_or("no gate 3")?.clone();
+        assert_eq!(cli_runs(), 1, "a swap starts no CLI, even with another comment open");
+        assert_eq!(invocations().await?, started_before, "a swap starts no invocation");
+        let branch_bytes = git_out(&ws, &["show", &format!("{cb}:art/hero.png")])?;
+        assert_eq!(hash_of(&branch_bytes), hash_0);
+        let comments_3: Vec<ReviewComment> =
+            serde_json::from_value(send(&d, Method::GET, &comments_uri, Value::Null).await?)?;
+        let pin = (comments_3.iter())
+            .find(|c| c.body == "MEDIA-03B-PIN: brighten emblem")
+            .ok_or("no pin")?;
+        assert_eq!(pin.state, ReviewCommentState::Open, "the pin waits for a send back");
+        let picks: Vec<_> = (comments_3.iter())
+            .filter(|c| matches!(c.media_anchor, Some(MediaCommentAnchor::CandidateChoice { .. })))
+            .map(|c| (c.body.as_str(), c.state))
+            .collect();
+        assert_eq!(
+            picks,
+            [
+                ("Picked candidate 2", ReviewCommentState::Resolved),
+                ("Picked candidate 1", ReviewCommentState::Resolved)
+            ]
+        );
+
+        // AC 4: a pick sent with a note is a send back in words: candidate #1 is in the worktree
+        // before the CLI starts, and the CLI runs once with the open pin in its prompt.
+        std::fs::write(
+            rec.join("make.calls"),
+            json!([
+                ["write-png", { "path": "art/c2.png", "mark": "cand1_edited" }],
+                ["save-asset", { "name": "hero", "files": ["art/c2.png"], "way": "code", "take": 0 }]
+            ])
+            .to_string(),
+        )?;
+        let _ = std::fs::remove_file(rec.join("seen_before_cli.png"));
+        let heroes_v3 = list_hero().await?;
+        assert_eq!((heroes_v3[0].version, &heroes_v3[0].file.hash), (3, &hash_0));
+        send(
+            &d,
+            Method::POST,
+            &sel_uri,
+            json!({ "asset_id": heroes_v3[0].id, "candidate_index": 1, "note": "Warmer, please." }),
+        )
+        .await?;
+        wait_gate(&d, &ws, &sid, |s, g| {
+            s.cards.first().is_some_and(|c| gate_of(g, c).is_some_and(|og| og.gate_id != gate_3.gate_id))
+        })
+        .await?;
+        assert_eq!(cli_runs(), 2, "the note runs the CLI once");
         let seen_before = std::fs::read(rec.join("seen_before_cli.png"))?;
-        assert_eq!(hash_of(&seen_before), hash_0, "candidate #0 must be in worktree before CLI starts");
+        assert_eq!(hash_of(&seen_before), hash_1, "candidate #1 must be in worktree before CLI starts");
         let prompt_hit = std::fs::read_dir(&prompts)?
             .filter_map(Result::ok)
             .filter_map(|e| std::fs::read_to_string(e.path()).ok())
