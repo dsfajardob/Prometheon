@@ -11,7 +11,11 @@
 //! goes on that folder's session branch (a session) or result branch (a plain run), never into
 //! the user's checkout; a flow step hands back the head of each folder its child changed; a
 //! writable folder without Git runs in place, one run at a time; Stop and delete remove the
-//! extra worktrees. Real git with a sandboxed global config; only a fake CLI runs.
+//! extra worktrees. fix/folder-worktrees-2: a folder of the workspace's own checkout is reached
+//! inside the node's worktree and a linked worktree of its repository gets one of its own; code
+//! nodes that write code use them too; a run that asks keeps its work in every folder; a rebuilt
+//! driver knows where each folder's branch stood. Real git with a sandboxed global config; only
+//! fake CLIs run.
 
 mod support;
 
@@ -39,23 +43,37 @@ use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// Detects Hermes at the given script, a fake CLI.
-struct FakeHermes(PathBuf);
+/// Detects Hermes and Claude Code at the given scripts, fake CLIs.
+struct FakeClis(PathBuf, PathBuf);
 
 #[async_trait::async_trait]
-impl CliProviderDetector for FakeHermes {
+impl CliProviderDetector for FakeClis {
     async fn detect(&self) -> Vec<HarnessDetection> {
-        vec![HarnessDetection {
-            harness_id: flow_contracts::HarnessId::new("Hermes"),
+        let found = |id: &str, path: &PathBuf| HarnessDetection {
+            harness_id: flow_contracts::HarnessId::new(id),
             installed: true,
             version: Some("1.0.0-fake".to_owned()),
-            resolved_path: Some(self.0.clone()),
+            resolved_path: Some(path.clone()),
             login: flow_contracts::LoginState::SignedIn,
             checked_versions: None,
             checked_version_notice: None,
-        }]
+        };
+        vec![found("Hermes", &self.0), found("ClaudeCode", &self.1)]
     }
 }
+
+/// The fake Claude Code (`tests/fixtures/fake-cli-provider.mjs`): its first call that names a
+/// `site` folder writes `pre.md` there and then asks the person a question.
+const CLAUDE: &str = r#"#!/bin/sh
+input=$(cat)
+site=$(printf '%s\n' "$* $input" | sed -n "s/.*\*\*site\*\* (\`\([^\`]*\)\`).*/\1/p" | head -n 1)
+if [ -n "$site" ] && [ ! -f 'ROOT/asked' ]; then
+  touch 'ROOT/asked'
+  export FAKE_CLI_PRE_ASK_FILE="$site/pre.md" FAKE_CLI_PRE_ASK_CONTENT='pre'
+  export FAKE_CLI_ASK_USER_JSON='{"questions":[{"question":"Which engine?","why":"It decides the schema.","choices":["A","B"],"default_answer":"A"}]}'
+fi
+printf '%s' "$input" | node 'FIXTURE' --provider claude "$@"
+"#;
 
 /// The fake CLI: it keeps its arguments, waits (at most a minute) while `ROOT/hold` is there,
 /// takes a turn in the folder its prompt names `notes` (an overlap is logged), writes
@@ -89,6 +107,27 @@ fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
         .output()?;
     assert!(out.status.success(), "git {args:?}: {out:?}");
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+/// The output of a Git command that may fail (`None`).
+fn try_git(dir: &Path, args: &[&str]) -> TestResult<Option<String>> {
+    let config = support::test_git_config().ok_or("no sandbox config")?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .output()?;
+    let text = String::from_utf8(out.stdout)?.trim().to_owned();
+    Ok(out.status.success().then_some(text))
+}
+
+/// The path the prompts in `args` name the folder `label` by.
+fn shown_path(args: &str, label: &str) -> Option<String> {
+    let (_, rest) = args.split_once(&format!("**{label}** (`"))?;
+    Some(rest.split_once('`')?.0.to_owned())
 }
 
 /// A repository at `dir` with one commit on `main`.
@@ -174,16 +213,17 @@ async fn save_flow(d: &RunningDaemon, config: Value) -> TestResult {
     Ok(())
 }
 
-/// A global agent on the fake Hermes; its id.
-async fn agent(d: &RunningDaemon, name: &str) -> TestResult<Value> {
+/// A global agent on the fake Hermes, or on `provider` with `model`; its id.
+async fn agent(d: &RunningDaemon, name: &str, on: Option<(&str, &str)>) -> TestResult<Value> {
+    let (provider, model) = on.unwrap_or(("Hermes", "hermes-default"));
     let agent = flow_contracts::CreateAgentProfileRequest {
         project_id: None,
         name: name.to_owned(),
         role: "Writer".to_owned(),
         avatar_cas_hash: None,
         runtime: flow_contracts::AgentRuntimeConfig::CliHarness {
-            provider: flow_contracts::HarnessId::from("Hermes"),
-            model: "hermes-default".to_owned(),
+            provider: flow_contracts::HarnessId::from(provider),
+            model: model.to_owned(),
             effort: None,
             system_prompt: String::new(),
             main_prompt: "Do the work.".to_owned(),
@@ -210,23 +250,29 @@ async fn agent(d: &RunningDaemon, name: &str) -> TestResult<Value> {
     Ok(agent["id"].clone())
 }
 
-/// A daemon over `root` with the fake CLI, the flows `flw_one` (one step of one agent) and
+/// A daemon over `root` with the fake CLIs, the flows `flw_one` (one step of one agent) and
 /// `flw_top` (one flow step running `flw_one`), and a project over the repository `root/game`
-/// that links each `(label, access)` of `links` at `root/<label>`; the project as read back.
+/// that links each `(path, access)` of `links` at `root/<path>`, labelled by its last part; the
+/// project as read back.
 async fn setup(root: &Path, links: &[(&str, &str)]) -> TestResult<(RunningDaemon, Value)> {
     use std::os::unix::fs::PermissionsExt;
-    let cli = root.join("hermes");
-    std::fs::write(&cli, SCRIPT.replace("ROOT", &root.display().to_string()))?;
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let (cli, claude) = (root.join("hermes"), root.join("claude"));
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let fixture = std::fs::canonicalize(fixture.join("fake-cli-provider.mjs"))?;
+    let shim = CLAUDE.replace("FIXTURE", &fixture.display().to_string());
+    for (path, text) in [(&cli, SCRIPT), (&claude, &shim)] {
+        std::fs::write(path, text.replace("ROOT", &root.display().to_string()))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
     let config = DaemonConfig {
         data_dir: root.join("data"),
         port: 0,
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d =
-        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
-    let worker = agent(&d, "worker").await?;
+    let found = Arc::new(FakeClis(cli, claude));
+    let d = start_daemon_with_detector(support::accepted(config), found).await?;
+    let worker = agent(&d, "worker", None).await?;
     let step = |id: &str| json!([{"id": id, "order_index": 1, "title": id, "description": "", "output_kind": "Any"}]);
     let one = json!([{"node_id": "build", "label": "build", "agent_id": worker, "turn_id": "work", "position": {"x": 1, "y": 0}}]);
     save_flow(
@@ -257,8 +303,9 @@ async fn setup(root: &Path, links: &[(&str, &str)]) -> TestResult<(RunningDaemon
     let (status, project) = send(&d, Method::POST, "/api/projects", body).await?;
     assert_eq!(status, StatusCode::CREATED, "{project}");
     let id = project["id"].as_str().ok_or("no project id")?.to_owned();
-    for (label, access) in links {
-        let body = json!({"path": root.join(label), "label": label, "is_primary_output": false,
+    for (path, access) in links {
+        let label = path.rsplit('/').next().unwrap_or(path);
+        let body = json!({"path": root.join(path), "label": label, "is_primary_output": false,
             "access": access, "description": ""});
         let uri = format!("/api/projects/{id}/folders");
         let (status, linked) = send(&d, Method::POST, &uri, body).await?;
@@ -530,6 +577,146 @@ async fn cancel_and_delete_remove_the_worktrees_of_the_other_folders() -> TestRe
         })
         .await?;
     }
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A plain run of `flow_id` in `project`, waited for until it ends.
+async fn plain_run(
+    d: &RunningDaemon,
+    project: &Value,
+    flow_id: &str,
+) -> TestResult<RunDetailsResponse> {
+    let body = json!({"project_id": project["id"]});
+    let uri = format!("/api/flows/{flow_id}/runs");
+    let (status, started) = send(d, Method::POST, &uri, body).await?;
+    assert!(status.is_success(), "{started}");
+    let run_id = RunId::new(started["run_id"].as_str().ok_or("no run id")?);
+    wait_for("the run to end", async || {
+        Ok(!matches!(
+            run(d, &run_id).await?.summary.status,
+            RunStatus::Queued | RunStatus::Running
+        ))
+    })
+    .await?;
+    let details = run(d, &run_id).await?;
+    assert_eq!(details.summary.status, RunStatus::Succeeded, "{details:?}");
+    Ok(details)
+}
+
+/// The branch the run published in the folder `id`.
+fn branch_in(details: &RunDetailsResponse, id: &str) -> TestResult<String> {
+    let listed = details.result_branches.clone().unwrap_or_default();
+    let found = listed.iter().find(|b| b.folder_id.as_deref() == Some(id));
+    Ok(found
+        .ok_or(format!("no branch in {id}: {listed:?}"))?
+        .branch
+        .clone())
+}
+
+#[tokio::test]
+async fn a_folder_of_the_workspaces_own_checkout_is_reached_inside_the_nodes_worktree() -> TestResult
+{
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let game = root.join("game");
+    repo(&game)?;
+    std::fs::create_dir_all(game.join("site"))?;
+    std::fs::write(game.join("site/index.md"), "site\n")?;
+    git(&game, &["add", "-A"])?;
+    git(&game, &["commit", "-m", "site"])?;
+    let (d, project) = setup(&root, &[("game/site", "ReadWrite")]).await?;
+    let sid = start_session(&d, &project, "flw_one").await?;
+    completed(&d, &sid).await?;
+
+    // The prompt names `site` inside the node's worktree; its work rides the session branch.
+    let runs = session_runs(&d, &game, &sid).await?;
+    let run_id = runs.first().ok_or("no run")?;
+    let args = std::fs::read_to_string(root.join("args.txt"))?;
+    let shown = shown_path(&args, "site").ok_or("site is not named")?;
+    let tree = game.join(format!(".prometheon/worktrees/runs/{run_id}/"));
+    assert!(shown.starts_with(&tree.display().to_string()), "{shown}");
+    assert!(shown.ends_with("/site") && !shown.contains('@'), "{shown}");
+    let branch = session_branch_name(&sid);
+    let file = format!("{branch}:site/launch.md");
+    assert_eq!(git(&game, &["show", &file])?, "launch");
+    assert!(!game.join("site/launch.md").exists());
+    assert_eq!(git(&game, &["status", "--porcelain", "-uall"])?, "");
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_linked_worktree_of_the_workspaces_repo_gets_a_run_worktree_and_branch_of_its_own()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (game, site) = (root.join("game"), root.join("site"));
+    repo(&game)?;
+    let at = site.display().to_string();
+    git(&game, &["worktree", "add", &at, "-b", "feature"])?;
+    std::fs::write(site.join("feature.md"), "feature\n")?;
+    git(&site, &["add", "-A"])?;
+    git(&site, &["commit", "-m", "feature"])?;
+    let before = checkout(&site)?;
+    let (d, project) = setup(&root, &[("site", "ReadWrite")]).await?;
+    let details = plain_run(&d, &project, "flw_one").await?;
+
+    // Its work is on a branch of its own beside the run's, from the folder's own branch.
+    let short: String = details.summary.run_id.as_str().chars().take(8).collect();
+    let branch = branch_in(&details, &folder_id(&project, "site")?)?;
+    assert_eq!(branch, format!("prometheon/run-{short}-site"));
+    assert_eq!(
+        git(&game, &["show", &format!("{branch}:launch.md")])?,
+        "launch"
+    );
+    git(&game, &["merge-base", "--is-ancestor", "feature", &branch])?;
+    let args = std::fs::read_to_string(root.join("args.txt"))?;
+    let shown = shown_path(&args, "site").ok_or("site is not named")?;
+    let runs = game.join(".prometheon/worktrees/runs/");
+    assert!(shown.starts_with(&runs.display().to_string()), "{shown}");
+    // The user's checkout of `site`: the same HEAD, branch and files.
+    assert_eq!(checkout(&site)?[..3], before[..3]);
+    assert!(!site.join("launch.md").exists());
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_code_node_that_writes_code_works_on_the_other_folders_in_their_worktrees() -> TestResult
+{
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (game, site) = (root.join("game"), root.join("site"));
+    repo(&game)?;
+    repo(&site)?;
+    let before = checkout(&site)?;
+    let (d, project) = setup(&root, &[("site", "ReadWrite")]).await?;
+    // It writes into `folders.site` of its input, else into the folder itself.
+    let script = r#"payload=$(cat)
+site=$(printf '%s' "$payload" | sed -n 's/.*"folders":{"site":"\([^"]*\)"}.*/\1/p')
+[ -n "$site" ] || site='SITE'
+echo code > "$site/code.txt"
+echo '{"done": true}'
+"#
+    .replace("SITE", &site.display().to_string());
+    let step = json!([{"id": "work", "order_index": 1, "title": "work", "description": "", "output_kind": "Code"}]);
+    let mut config = flow("flw_code", step, json!([]), json!([]), &[("start", "code")]);
+    config["code_nodes"] = json!([{"node_id": "code", "label": "code", "language": "Shell",
+        "script": script, "output_kind": "Code", "writes_code": true, "timeout_secs": 30,
+        "env_names": [], "reviewed": true, "turn_id": "work", "position": {"x": 1, "y": 0}}]);
+    save_flow(&d, config).await?;
+    let details = plain_run(&d, &project, "flw_code").await?;
+
+    let short: String = details.summary.run_id.as_str().chars().take(8).collect();
+    let branch = branch_in(&details, &folder_id(&project, "site")?)?;
+    assert_eq!(branch, format!("prometheon/run-{short}/site"));
+    assert_eq!(
+        git(&site, &["show", &format!("{branch}:code.txt")])?,
+        "code"
+    );
+    assert_eq!(checkout(&site)?, before);
+    assert!(!site.join("code.txt").exists());
     d.shutdown().await;
     Ok(())
 }

@@ -1221,6 +1221,10 @@ pub struct CodeNodeStdinPayload {
     pub inputs: BTreeMap<PortId, FlowValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// A node that writes code: each other writable Git folder of the run, by its name in the
+    /// run (the slug of its label), in the node's worktree of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<BTreeMap<String, PathBuf>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

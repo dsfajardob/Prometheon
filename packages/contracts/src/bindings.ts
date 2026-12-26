@@ -1957,6 +1957,11 @@ export type CodeNodeStdinPayload = {
 	workspace_root: string,
 	inputs: { [key in PortId]: FlowValue },
 	prompt?: string | null,
+	/**
+	 *  A node that writes code: each other writable Git folder of the run, by its name in the
+	 *  run (the slug of its label), in the node's worktree of it.
+	 */
+	folders?: { [key in string]: string } | null,
 };
 
 export type CodeNodeTestRunRequest = {

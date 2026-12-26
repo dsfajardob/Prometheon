@@ -5559,6 +5559,10 @@ impl Driver {
             .map_err(|e| e.0.detail)?;
         let bindings = session.folder_bindings.clone().unwrap_or_default();
         let root = tokio::fs::canonicalize(&store.paths().workspace_root).await;
+        let probe = flow_git_cas::worktree::probe_git_workspace;
+        let own = probe(&store.paths().workspace_root)
+            .await
+            .map(|i| i.common_dir);
         let delivery = self.runs.delivery_driver();
         let (mut base, mut others) = (None, Vec::new());
         for folder in folders
@@ -5666,7 +5670,8 @@ impl Driver {
             let here = tokio::fs::canonicalize(repo).await;
             if matches!((&here, &root), (Ok(a), Ok(b)) if a == b) {
                 base = Some(unit);
-            } else {
+            } else if own.is_none() || probe(repo).await.map(|i| i.common_dir) != own {
+                // A folder of the workspace's own repository shares its branches.
                 others.push(UnitBranch {
                     extra: true,
                     ..unit

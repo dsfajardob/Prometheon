@@ -2135,13 +2135,14 @@ impl RunManager {
             }
         }
 
-        // The project's other writable Git folders: each node works on them in run worktrees.
-        let run_folders = match project_ctx.as_ref().filter(|_| !is_trial) {
+        // The project's other writable Git folders: each node works on them in run worktrees,
+        // or inside its own worktree for a folder its own branch holds.
+        let (run_folders, inside_folders) = match project_ctx.as_ref().filter(|_| !is_trial) {
             Some((project, _)) => {
                 let bases = session.as_ref().map(|c| &c.folder_bases);
                 run_folders(project, &workspace.workspace_root, bases).await
             }
-            None => Vec::new(),
+            None => (Vec::new(), Vec::new()),
         };
 
         validate_flow(&flow).map_err(DaemonError::Validation)?;
@@ -2230,7 +2231,7 @@ impl RunManager {
                     session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
                     changes,
                     is_git_workspace,
-                    folders: &run_folders,
+                    folders: (&run_folders, &inside_folders),
                 },
             ))
             .await
@@ -2610,6 +2611,7 @@ impl RunManager {
             node_output_subdirs.clone(),
             run_folders.clone(),
         );
+        let code_folders = run_folders.clone();
         // A Code node reaches the plugins on for it through the helper and a ticket of its own.
         let code_tools = crate::code_executor::CodePluginTools {
             service: self.invocation_runner.tools.clone(),
@@ -2653,7 +2655,8 @@ impl RunManager {
                     )
                     .with_identity_env(code_identity)
                     .with_plugin_tools(code_tools)
-                    .with_environment(code_env.0, code_env.1),
+                    .with_environment(code_env.0, code_env.1)
+                    .with_folders(code_folders),
                 );
                 // Inside its place in line: a node taken out of the line before it ran is not keyed.
                 let code = RunKeying::wrap(keying.as_ref(), code);
@@ -3662,54 +3665,75 @@ struct PluginRunScope<'a> {
     /// The project's and the session's changes laid over each node's own.
     changes: RunAgentChanges<'a>,
     is_git_workspace: bool,
-    /// The run's other writable Git folders, named in each node's prompt by its worktree.
-    folders: &'a [RunFolder],
+    /// The run's other writable Git folders, named in each node's prompt by its worktree of
+    /// each; and those reached inside the node's own worktree (folder id, path in the repository).
+    folders: (&'a [RunFolder], &'a [(String, PathBuf)]),
 }
 
 /// `project` as one node of a run sees it: each other writable Git folder of the run at the
-/// node's run worktree of it ([`WorkspacePaths::run_folder_worktree`]), never its real path.
+/// node's run worktree of it ([`WorkspacePaths::run_folder_worktree`]), or inside the node's own
+/// worktree ([`WorkspacePaths::run_worktree`]) for one its own branch holds; never the user's.
 fn on_run_worktrees(
     project: &Project,
-    folders: &[RunFolder],
+    (folders, inside): (&[RunFolder], &[(String, PathBuf)]),
     workspace: &WorkspacePaths,
     run_id: &RunId,
     node_id: &NodeId,
 ) -> Project {
+    let join = |tree: PathBuf, rel: &Path| {
+        if rel.as_os_str().is_empty() {
+            tree
+        } else {
+            tree.join(rel)
+        }
+    };
     let mut seen = project.clone();
     for linked in &mut seen.linked_folders {
-        let Some(folder) = folders.iter().find(|f| f.id == linked.id) else {
-            continue;
-        };
-        if let Some(tree) = workspace.run_folder_worktree(run_id, node_id, &folder.slug) {
-            let inside = folder.prefix.as_os_str().is_empty();
-            linked.path = if inside {
-                tree
-            } else {
-                tree.join(&folder.prefix)
-            };
+        let own = (folders.iter()).find(|f| f.id == linked.id).and_then(|f| {
+            let tree = workspace.run_folder_worktree(run_id, node_id, &f.slug)?;
+            Some(join(tree, &f.prefix))
+        });
+        let within = (inside.iter())
+            .find(|(id, _)| *id == linked.id)
+            .and_then(|(_, rel)| Some(join(workspace.run_worktree(run_id, node_id)?, rel)));
+        if let Some(path) = own.or(within) {
+            linked.path = path;
         }
     }
     seen
 }
 
-/// The project's writable Git folders outside the workspace's own repository, each with the
-/// commit a run's nodes start from there: the session unit's branch head (`bases`, which also
-/// names the folders a session's run works on), else the folder's `HEAD`.
+/// The project's other writable Git folders, each with the commit a run's nodes start from
+/// there: the session unit's branch head (`bases`, which also names the folders a session's run
+/// works on), else the folder's `HEAD`. A plain folder of the workspace's own checkout, and in a
+/// session any folder of its repository (they share the session's branches), is reached inside
+/// the node's own worktree instead (folder id, its path in the repository).
 async fn run_folders(
     project: &Project,
     root: &Path,
     bases: Option<&BTreeMap<String, String>>,
-) -> Vec<RunFolder> {
-    let own = probe_git_workspace(root).await.map(|info| info.common_dir);
-    let mut folders: Vec<RunFolder> = Vec::new();
+) -> (Vec<RunFolder>, Vec<(String, PathBuf)>) {
+    let own = probe_git_workspace(root).await;
+    let root = tokio::fs::canonicalize(root)
+        .await
+        .unwrap_or_else(|_| root.to_path_buf());
+    let (mut folders, mut inside): (Vec<RunFolder>, _) = (Vec::new(), Vec::new());
     let writable = (project.linked_folders.iter())
         .filter(|f| f.access == flow_contracts::FolderAccessMode::ReadWrite);
     for folder in writable {
         let Some(info) = probe_git_workspace(&folder.path).await else {
             continue;
         };
-        // The workspace's own repository is worked on in the node's own worktree.
-        if own.as_ref() == Some(&info.common_dir) {
+        let repo =
+            (tokio::fs::canonicalize(&folder.path).await).unwrap_or_else(|_| folder.path.clone());
+        let shared = own.as_ref().filter(|o| o.common_dir == info.common_dir);
+        if repo == root {
+            continue;
+        }
+        if let Some(own) = shared
+            && (own.toplevel == info.toplevel || bases.is_some())
+        {
+            inside.push((folder.id.clone(), info.prefix));
             continue;
         }
         let base = match bases {
@@ -3737,14 +3761,13 @@ async fn run_folders(
             } else {
                 slug.to_owned()
             },
-            repo: tokio::fs::canonicalize(&folder.path)
-                .await
-                .unwrap_or_else(|_| folder.path.clone()),
+            repo,
             prefix: info.prefix,
             base,
+            in_workspace_repo: shared.is_some(),
         });
     }
-    folders
+    (folders, inside)
 }
 
 /// Library and plugin injection for every agent node. Plugins come only from the enablement
@@ -4621,7 +4644,7 @@ mod tests {
                 session: None,
                 changes: RunAgentChanges::default(),
                 is_git_workspace: false,
-                folders: &[],
+                folders: (&[], &[]),
             },
         )
         .await;
