@@ -412,9 +412,7 @@ fn launch_attachments(
     session: Option<&flow_contracts::Session>,
     assets: &dyn AssetStore,
 ) -> Vec<BriefAttachment> {
-    let files = (session.and_then(|s| s.launch_snapshot.as_ref()))
-        .and_then(|launch| launch.attachments.as_deref())
-        .unwrap_or_default();
+    let files = session.map_or(&[][..], crate::sessions_routes::attached_by_person);
     (files.iter())
         .map(|file| BriefAttachment {
             name: file.name.clone(),

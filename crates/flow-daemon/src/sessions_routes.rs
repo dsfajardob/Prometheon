@@ -1522,6 +1522,27 @@ async fn put_launch_blob(
         .map_err(|err| Spec002ApiError::internal(err.to_string()))
 }
 
+/// The name of the daemon's own stored copy of a finished-spec brief among the launch's files.
+const LAUNCH_SPEC_NAME: &str = "spec.md";
+
+/// The files the person attached at launch, without the daemon's own copy of a finished-spec
+/// brief: that copy is the brief itself, pushed last by [`store_launch_blobs`].
+pub(crate) fn attached_by_person(session: &Session) -> &[SessionAttachment] {
+    let Some(launch) = session.launch_snapshot.as_ref() else {
+        return &[];
+    };
+    let files = launch.attachments.as_deref().unwrap_or_default();
+    let spec_copy = launch.input_is_spec == Some(true)
+        && !session.brief.trim().is_empty()
+        && files
+            .last()
+            .is_some_and(|f| f.name == LAUNCH_SPEC_NAME && matches!(f.kind, AssetKind::Text));
+    match files.split_last() {
+        Some((_, before)) if spec_copy => before,
+        Some(_) | None => files,
+    }
+}
+
 /// Puts the launch's flow, project settings, attachments and (when the brief is a finished
 /// spec) the brief into the workspace CAS. Blobs are content-addressed and get no metadata
 /// row here, so a blob of a launch that fails later is harmless and reused by the next one.
@@ -1546,7 +1567,7 @@ async fn store_launch_blobs(
     let mut files = files;
     if req.input_is_spec == Some(true) && !brief.trim().is_empty() {
         let spec = SessionAttachment {
-            name: "spec.md".to_owned(),
+            name: LAUNCH_SPEC_NAME.to_owned(),
             path: String::new(),
             kind: AssetKind::Text,
             hash: None,

@@ -1,0 +1,221 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+#![cfg(unix)]
+
+//! What a session's agents are told about its files (EPC-016 review, findings 2, 8 and 9), over
+//! a fake Codex that keeps each prompt: a finished spec is the brief and never an attached file;
+//! a picture, attached at launch or pasted as a `cas:` line, is handed over as its read-only
+//! copy `<hash>.<ext>` in the run's media folder.
+
+mod support;
+
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request, header},
+};
+use flow_contracts::{
+    AgentProfile, CliProviderDetector, FlowConfigFile, FlowEngineBackend, HarnessDetection,
+    HarnessId, LoginState, Session, SessionStatus,
+};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, agent_configs::persist_global_agent_profile_file_first,
+    start_daemon_with_detector,
+};
+use flow_engine::TurnRoundFlowEngine;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+struct FakeCodex(PathBuf);
+
+#[async_trait]
+impl CliProviderDetector for FakeCodex {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: HarnessId::new("Codex"),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.0.clone()),
+            login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        }]
+    }
+}
+
+async fn send(d: &RunningDaemon, method: Method, uri: &str, body: Body) -> TestResult<Value> {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, d.addr().to_string())
+        .header(header::ORIGIN, d.origin())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body)?;
+    let resp = d.router().oneshot(req).await?;
+    let (status, bytes) = (resp.status(), to_bytes(resp.into_body(), 4 << 20).await?);
+    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(format!("{uri}: {status} {value}").into());
+    }
+    Ok(value)
+}
+
+async fn ok(d: &RunningDaemon, method: Method, uri: &str, body: &Value) -> TestResult<Value> {
+    send(d, method, uri, Body::from(serde_json::to_vec(body)?)).await
+}
+
+/// A daemon over a fake Codex that writes each prompt (arguments and stdin) to `logs/p.*` and
+/// the picture files that exist at that moment to `logs/seen`, with one vision agent in a
+/// one-step flow and a project at `ws`.
+struct Bench {
+    d: RunningDaemon,
+    project_id: Value,
+    logs: TempDir,
+    _data: TempDir,
+}
+
+async fn bench(ws: &Path) -> TestResult<Bench> {
+    let (data, logs) = (TempDir::new()?, TempDir::new()?);
+    let fake = std::fs::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs"),
+    )?;
+    let (fake, dir) = (fake.display(), logs.path().display());
+    let shim = format!(
+        "#!/bin/sh\n\
+         case \" $* \" in *\" --version \"*|*\" -V \"*) exec node '{fake}' --provider codex \"$@\" ;; esac\n\
+         input=$(cat)\n\
+         pf=$(mktemp '{dir}/p.XXXXXX')\n\
+         printf '%s\\n%s' \"$*\" \"$input\" > \"$pf\"\n\
+         ls '{ws}'/.prometheon/runs/*/media/* 2>/dev/null >> '{dir}/seen' || true\n\
+         export FAKE_CLI_NO_DELIVERABLE=1\n\
+         printf '%s' \"$input\" | exec node '{fake}' --provider codex \"$@\"\n",
+        ws = ws.display(),
+    );
+    let cli = logs.path().join("codex");
+    std::fs::write(&cli, shim)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(FakeCodex(cli))).await?;
+    let catalog = json!({"schema_version": 1, "harnesses": {"Codex": {"harness_id": "Codex", "cli_models": [],
+        "user_overrides": [{"id": "gpt-vision", "label": "Vision", "efforts": [], "supports_vision": true}],
+        "removed_model_ids": []}}});
+    ok(&d, Method::PUT, "/api/catalog", &catalog).await?;
+    let agent: AgentProfile = serde_json::from_value(json!({
+        "id": "agt_eye", "project_id": null, "name": "Eye", "role": "worker", "avatar_cas_hash": null,
+        "runtime": {"runtime_kind": "cli_harness", "provider": "Codex", "model": "gpt-vision", "effort": null,
+            "system_prompt": "", "main_prompt": "Look: {{brief}}", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+        "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+    }))?;
+    let registry = d.state().harness_registry.as_ref();
+    persist_global_agent_profile_file_first(
+        &d.state().db,
+        data.path(),
+        &agent,
+        registry,
+        false,
+        None,
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_eye", "name": "Eye", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "build", "order_index": 1, "title": "build", "description": "", "output_kind": "Any"}],
+        "agents": [{"node_id": "a1", "label": "a1", "agent_id": "agt_eye", "turn_id": "build", "position": {"x": 1, "y": 0}}],
+        "connections": [{"id": "e1", "from_node": "start", "from_port": "out", "to_node": "a1", "to_port": "prompt",
+            "kind": "Forward", "interaction": "OutputHandoff"}],
+        "inputs": [], "loops": [],
+    }))?;
+    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+    ok(&d, Method::POST, "/api/flows", &graph).await?;
+    let project = json!({"name": "P", "description": "", "root_path": ws});
+    let project_id = ok(&d, Method::POST, "/api/projects", &project).await?["id"].clone();
+    Ok(Bench {
+        d,
+        project_id,
+        logs,
+        _data: data,
+    })
+}
+
+impl Bench {
+    /// Starts a session with `extra` on top of the base request and waits for it to end.
+    async fn run(&self, extra: Value) -> TestResult<Session> {
+        let mut req = json!({"project_id": self.project_id, "flow_id": "flw_eye", "title": "t",
+            "yolo_enabled": false, "turns": [], "max_rounds": 1});
+        for (key, value) in extra.as_object().ok_or("extra")? {
+            req[key] = value.clone();
+        }
+        let sid = ok(&self.d, Method::POST, "/api/sessions", &req).await?["id"]
+            .as_str()
+            .ok_or("no session id")?
+            .to_owned();
+        for _ in 0..300 {
+            let uri = format!("/api/sessions/{sid}");
+            let s: Session =
+                serde_json::from_value(ok(&self.d, Method::GET, &uri, &Value::Null).await?)?;
+            if !matches!(s.status, SessionStatus::Running | SessionStatus::Pausing) {
+                return Ok(s);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err("the session never ended".into())
+    }
+
+    fn prompts(&self) -> TestResult<Vec<String>> {
+        let mut prompts = Vec::new();
+        for entry in std::fs::read_dir(self.logs.path())? {
+            let path = entry?.path();
+            let named_p = path.file_name().and_then(|n| n.to_str());
+            if named_p.is_some_and(|n| n.starts_with("p.")) {
+                prompts.push(std::fs::read_to_string(path)?);
+            }
+        }
+        if prompts.is_empty() {
+            return Err("the CLI was never called".into());
+        }
+        Ok(prompts)
+    }
+}
+
+/// Finding 2: the daemon keeps a finished spec as `spec.md` among the launch's files, but that
+/// copy is the brief itself: no agent is told a file is attached.
+#[tokio::test]
+async fn a_session_from_a_finished_spec_names_no_attached_file() -> TestResult {
+    let ws = TempDir::new()?;
+    let bench = bench(ws.path()).await?;
+    let session = bench
+        .run(json!({"brief": "# Spec\nShip the parser", "input_is_spec": true}))
+        .await?;
+    let files = (session.launch_snapshot.as_ref()).and_then(|s| s.attachments.clone());
+    let names: Vec<_> = files.iter().flatten().map(|f| f.name.clone()).collect();
+    assert_eq!(names, ["spec.md"], "the spec is still kept with the launch");
+    for prompt in bench.prompts()? {
+        assert!(prompt.contains("Ship the parser"), "{prompt}");
+        assert!(!prompt.contains("## Attached"), "{prompt}");
+    }
+    bench.d.shutdown().await;
+    Ok(())
+}
