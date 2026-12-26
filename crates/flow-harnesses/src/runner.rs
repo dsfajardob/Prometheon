@@ -14,8 +14,8 @@ use flow_contracts::{
     CliHarnessBackend, ContractError, ContractResult, EnvChanges, HarnessAdapter,
     HarnessCommandLine, HarnessCommandOutput, HarnessInsideNote, HarnessOutcome, HarnessRegistry,
     HarnessRequest, HarnessRunTimes, HarnessStreamEvent, HarnessTelemetryNote, LogStream, NodeId,
-    ProcessWatchPolicy, QuotaStatus, RawLogChunk, ReportedTokens, ScratchFile, StreamSource,
-    SubAgentStreamEvent, TelemetryReportingState, TokenUsage, TrackedProcessRecord,
+    PlanWindowSample, ProcessWatchPolicy, QuotaStatus, RawLogChunk, ReportedTokens, ScratchFile,
+    StreamSource, SubAgentStreamEvent, TelemetryReportingState, TokenUsage, TrackedProcessRecord,
     TrackedProcessState, UnreportedTokens, UsageScope, generate_prefixed_ulid,
     is_safe_relative_path, now_utc_ms, traits::ProcessRegistrySink,
 };
@@ -327,6 +327,8 @@ pub struct StreamSummary {
     session_id: Option<String>,
     /// Distinct child sub-agent refs observed on the stream, in first-seen order.
     sub_agent_refs: Vec<String>,
+    /// The newest reading of each plan window the CLI printed, by key (FTR-METER).
+    pub plan_windows: Vec<PlanWindowSample>,
 }
 
 /// Folds one reported count: a delta adds, a total replaces; a count not reported changes
@@ -441,13 +443,17 @@ impl StreamSummary {
                 HarnessStreamEvent::ToolCall { .. } => {
                     self.tool_calls = self.tool_calls.saturating_add(1);
                 }
+                HarnessStreamEvent::PlanWindow { sample } => {
+                    self.plan_windows
+                        .retain(|kept| kept.window_key != sample.window_key);
+                    self.plan_windows.push(sample);
+                }
                 HarnessStreamEvent::Reasoning { .. }
                 | HarnessStreamEvent::ReasoningDelta { .. }
                 | HarnessStreamEvent::ToolResult { .. }
                 | HarnessStreamEvent::LogLine { .. }
                 | HarnessStreamEvent::Asset { .. }
                 | HarnessStreamEvent::LimitHit { .. }
-                | HarnessStreamEvent::PlanWindow { .. }
                 | HarnessStreamEvent::Conversation { .. } => {}
             }
         }
@@ -477,6 +483,12 @@ impl StreamSummary {
         stdout.tool_server_failure = stdout.tool_server_failure.or(stderr.tool_server_failure);
         for sub_ref in stderr.sub_agent_refs {
             stdout.record_sub_agent_ref(sub_ref);
+        }
+        for window in stderr.plan_windows {
+            stdout
+                .plan_windows
+                .retain(|kept| kept.window_key != window.window_key);
+            stdout.plan_windows.push(window);
         }
         stdout
     }
@@ -1826,11 +1838,16 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             let _ = tokio::time::timeout(Duration::from_millis(100), log_tx.send(chunk)).await;
         }
 
+        let mut record_windows = Vec::new();
         let exit_status = match wait_outcome {
             Ok(status) => {
-                // The CLI's own stream reported the end: the record's counts were interim.
+                // The CLI's own stream reported the end: the record's counts were interim, but
+                // its plan windows are read once more now that the run is over (FTR-METER).
                 if let Some(task) = follower {
-                    task.abort();
+                    let last = last_record_read(&follow_stop, task).await;
+                    record_windows = (last.into_iter())
+                        .filter(|e| matches!(e, HarnessStreamEvent::PlanWindow { .. }))
+                        .collect();
                 }
                 cut_guard.armed = false;
                 status
@@ -1869,6 +1886,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         };
         let times_note = HarnessTelemetryNote {
             times: Some(times),
+            events: record_windows,
             ..HarnessTelemetryNote::default()
         };
         // On the live channel only: the run's log file keeps the CLI's bytes as they came.
@@ -2242,6 +2260,29 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn the_summary_keeps_the_newest_reading_of_each_plan_window() {
+        let window = |key: &str, used: f64| HarnessStreamEvent::PlanWindow {
+            sample: PlanWindowSample {
+                window_key: key.to_owned(),
+                label: key.to_owned(),
+                used_percent: Some(used),
+                resets_at_utc_ms: None,
+            },
+        };
+        let mut summary = StreamSummary::default();
+        let events = vec![
+            window("five_hour", 10.0),
+            window("seven_day", 3.0),
+            window("five_hour", 12.0),
+        ];
+        summary.fold_events(StreamSource::Stdout, events);
+        let kept: Vec<(&str, Option<f64>)> = (summary.plan_windows.iter())
+            .map(|w| (w.window_key.as_str(), w.used_percent))
+            .collect();
+        assert_eq!(kept, [("seven_day", Some(3.0)), ("five_hour", Some(12.0))]);
     }
 
     #[test]

@@ -285,13 +285,19 @@ mod claude {
     /// Claude prints `rate_limit_event` whenever its plan's limits change. Line 11 is a healthy
     /// one (`status: allowed`, though its `overageStatus` reads `rejected`), printed after both
     /// sub-agents started (lines 4, 8) and before their work (12 to 24): no limit hit, no quota
-    /// change, and the sub-agent events around it are the same as without it.
+    /// change (only its plan window, FTR-METER), and the sub-agent events around it are the
+    /// same as without it.
     #[test]
     fn a_healthy_rate_limit_event_gives_no_limit_hit() {
         let healthy = line(FIRST, 11);
         assert!(healthy.contains("\"type\":\"rate_limit_event\""));
         assert!(healthy.contains("\"status\":\"allowed\"") && healthy.contains("\"rejected\""));
-        assert_eq!(run_events(healthy), Vec::new());
+        let events = run_events(healthy);
+        assert!(
+            (events.iter()).all(|e| matches!(e, HarnessStreamEvent::PlanWindow { .. })),
+            "{events:?}"
+        );
+        assert_eq!(events.len(), 1);
         assert!(sub_events(healthy).is_empty());
         let sub_agents_of = |lines: &[(usize, &str)]| -> Vec<String> {
             (lines.iter())
