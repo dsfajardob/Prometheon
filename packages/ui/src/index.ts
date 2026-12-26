@@ -44,6 +44,9 @@ export type {
 export { DrawerShell } from './DrawerShell';
 export type { DrawerShellProps } from './DrawerShell';
 
+export { LiveAnnouncer, announce, useAnnounceTransition } from './LiveAnnouncer';
+export { SkipToContentLink, MAIN_CONTENT_ID } from './SkipToContentLink';
+
 export { ErrorBanner } from './ErrorBanner';
 export type { ErrorBannerProps } from './ErrorBanner';
 
