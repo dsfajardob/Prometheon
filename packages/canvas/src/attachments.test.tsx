@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
-import type { AgentProfile, CreateAgentProfileRequest, PostChatMessageRequest, Project, UpdateAgentProfileRequest, UserQuestion } from '@prometheon/contracts';
+import type { AgentProfile, CreateAgentProfileRequest, PostChatMessageRequest, Project, ProjectSpecDetail, UpdateAgentProfileRequest, UpdateProjectSpecRequest, UserQuestion } from '@prometheon/contracts';
 import { createFakeQuestionApiClient, createStarterAgents, useChatStore, useQuestionStore } from '@prometheon/domain';
 import type { ChatApiClient } from '@prometheon/domain';
 import { makeHarnessOverviewsFromDefinitions } from '@prometheon/domain/testing';
@@ -101,6 +101,22 @@ describe('pasted pictures (1440x900)', () => {
     expect(postMessage.mock.calls[0]?.[1].attachments?.map((file) => [file.name, file.kind])).toEqual([['shot.png', 'Image']]);
     expect(host.upload).toHaveBeenCalledTimes(2);
     expect(FORBIDDEN.test(document.body.innerHTML)).toBe(false);
+  });
+
+  it('saves a picture into the spec document it was pasted in, not the one open at Save', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(() => Promise.resolve(new Response(JSON.stringify({ hash: HASH, kind: 'Image', mime: 'image/png', size_bytes: 4, filename: 'shot.png', producer_node: 'upload' }), { status: 201 }))));
+    const project: Project = { id: 'prj_1', name: 'P', description: '', root_path: '/w', asset_output_subdir: 'outputs', linked_folders: [], core_instruction: DEFAULT_CORE_INSTRUCTION, created_at_utc_ms: 1, updated_at_utc_ms: 1 };
+    const spec = { id: 'spc_1', project_id: 'prj_1', title: 'Spec', status: 'Draft' as const, current_version: 1, updated_at_utc_ms: 1 };
+    const detail: ProjectSpecDetail = { spec, versions: [{ id: 'spv_1', spec_id: 'spc_1', version: 1, markdown_body: 'Req', author_label: 'user', created_at_utc_ms: 1, documents: [{ path: 'requirements.md', content: 'Req' }, { path: 'design.md', content: 'Design' }] }] };
+    const onUpdateSpec = vi.fn<(id: string, request: UpdateProjectSpecRequest) => Promise<ProjectSpecDetail | null>>(() => Promise.resolve(detail));
+    render(<SpecsTab project={project} specs={[spec]} activeSpecDetail={detail} includeArchived={false} onToggleIncludeArchived={vi.fn()} onSelectSpec={vi.fn()} onCreateSpec={vi.fn(() => Promise.resolve(null))} onUpdateSpec={onUpdateSpec} onCopyToProject={vi.fn(() => Promise.resolve(null))} />);
+    paste(screen.getByTestId('spec-editor-body'), picture('shot.png'));
+    await screen.findByTestId(`attachment-chip-${HASH}`);
+    fireEvent.click(screen.getByTestId('spec-doc-tab-design.md'));
+    expect(screen.queryByTestId(`attachment-chip-${HASH}`)).toBeNull();
+    fireEvent.click(screen.getByTestId('spec-save-version-button'));
+    await waitFor(() => { expect(onUpdateSpec).toHaveBeenCalledTimes(1); });
+    expect(onUpdateSpec.mock.calls[0]?.[1]).toMatchObject({ documents: [{ path: 'requirements.md', content: `Req\n${LINK}` }, { path: 'design.md', content: 'Design' }] });
   });
 
   it('leaves a paste that holds text alone, and adds late uploads to the list as it is then', async () => {
