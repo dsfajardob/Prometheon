@@ -143,8 +143,9 @@ describe('MEDIA-05B cross-view thumbnails and vision warnings (1440x900)', () =>
     fireEvent.click(await screen.findByTestId('summary-write-text'));
     const plain = screen.getByTestId('summary-plain-text').textContent ?? '';
     expect(plain).toContain('assets/badge.png');
-    expect(plain).toContain('inlined <=200 KB');
-    expect(plain).toContain('omitted');
+    expect(plain).toContain('assets/poster.png (Image');
+    expect(plain).not.toContain('inlined');
+    expect(plain).not.toContain('<=200 KB');
     assertCleanUi(container, screen.getByTestId('summary-media-thumbnails'));
   });
 

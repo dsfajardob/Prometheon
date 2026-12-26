@@ -11346,6 +11346,8 @@ export type SummaryImage = {
 	name: string,
 	card_id?: CardId | null,
 	mime: string,
+	/**  Where the picture is in its folder: a picture the session's Assets also list is shown once. */
+	relative_path?: string | null,
 };
 
 /**  A process a run left running that nothing ended, named by its kind and program name only. */

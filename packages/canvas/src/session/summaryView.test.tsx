@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ArtifactRecord, Session, SessionSummaryResponse, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
+import type { ArtifactRecord, Session, SessionReportAssetManifest, SessionSummaryResponse, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
 import { createSpec003ApiClient, createStarterAgents, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
@@ -52,6 +52,24 @@ afterEach(() => {
 });
 
 describe('SummaryView (SUMMARY-03, 1440x900)', () => {
+  it('shows a picture once: one the Media assets list holds is not under What it looks like again', async () => {
+    installClients();
+    const images = [
+      { artifact_id: 'art_img', name: 'screen.png', card_id: 'crd_1', mime: 'image/png', relative_path: 'a/screen.png' },
+      { artifact_id: 'art_other', name: 'other.png', mime: 'image/png', relative_path: 'shots/other.png' },
+    ];
+    const getSessionSummary = vi.fn(() => Promise.resolve({ ...SUMMARY, report: { ...SUMMARY.report, images } }));
+    useSessionStore.setState({ client: { ...createSpec003ApiClient('http://daemon.test'), getSessionSummary } });
+    const manifest: SessionReportAssetManifest = {
+      inlined_bytes: 0, truncated: false,
+      entries: [{ asset_id: 'asc_1', relative_path: 'a/screen.png', kind: 'Image', mime: 'image/png', size_bytes: 3, inline_base64: null, omitted_large_binary: false }],
+    };
+    render(<SummaryView {...props(SESSION)} apiBaseUrl="http://daemon.test" mediaReviewClient={{ getAssetDiffPair: vi.fn(), selectCandidate: vi.fn(), getSessionReportAssetManifest: vi.fn().mockResolvedValue(manifest) }} />);
+    await screen.findByTestId('summary-media-thumbnails');
+    expect(await screen.findByTestId('summary-shot-art_other')).toBeDefined();
+    expect(screen.queryByTestId('summary-shot-art_img')).toBeNull();
+  });
+
   it('shows each section the daemon computed, its screenshots, and copies its sanitized Markdown', async () => {
     installClients();
     const writeText = vi.fn(() => Promise.resolve());
