@@ -436,6 +436,28 @@ impl WorkspaceDb {
         row.as_ref().map(row_to_record).transpose()
     }
 
+    /// Whether one of `session_ids` kept a later version on the line of `record`: then `record`
+    /// is listed with that file as an earlier version, whoever made it.
+    pub async fn later_version_kept_by(
+        &self,
+        record: &AssetCatalogRecord,
+        session_ids: &[SessionId],
+    ) -> Result<bool, DaemonError> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM asset_catalog
+             WHERE place_key = ?1 AND path_key = ?2 AND version > ?3
+               AND session_id IN (SELECT value FROM json_each(?4))
+             LIMIT 1",
+        )
+        .bind(record_place_key(record))
+        .bind(path_key(&record.relative_path))
+        .bind(i64::from(record.version))
+        .bind(serde_json::to_string(session_ids)?)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(found.is_some())
+    }
+
     /// Distinct cards that hold a review comment pinned to `asset_id` in `session_id`.
     pub async fn comment_card_ids_for_asset(
         &self,

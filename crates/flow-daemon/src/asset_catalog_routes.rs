@@ -98,7 +98,9 @@ pub(crate) async fn session_store(
 }
 
 /// The kept file `aid` of the session `sid` (or a child session in `sid`'s tree) with its
-/// scene's files: 404 for an unknown one or one of an unrelated session.
+/// scene's files, or an earlier version listed with one of their files: a path's versions are
+/// one line per linked folder, so another session (or a run outside one) may have made it. 404
+/// for an unknown one or one of an unrelated session.
 pub(crate) async fn asset_of(
     store: &WorkspaceStore,
     sid: &SessionId,
@@ -113,10 +115,13 @@ pub(crate) async fn asset_of(
             "Asset '{aid}' not found"
         )));
     };
+    if record.session_id.as_ref() == Some(sid) {
+        return Ok((record, scene));
+    }
+    let tree = store.db().session_tree_ids(sid).await?;
     let in_scope = match record.session_id.as_ref() {
-        Some(owner) if owner == sid => true,
-        Some(owner) => store.db().session_tree_ids(sid).await?.contains(owner),
-        None => false,
+        Some(owner) if tree.contains(owner) => true,
+        Some(_) | None => store.db().later_version_kept_by(&record, &tree).await?,
     };
     if !in_scope {
         return Err(Spec002ApiError::not_found(format!(
