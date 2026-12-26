@@ -672,6 +672,7 @@ mod tests {
             cached_input_tokens: Some(40),
             reasoning_tokens: Some(10),
             cost_usd: None,
+            not_reported: None,
         }));
         assert!(
             ok.iter()

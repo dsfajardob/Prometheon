@@ -165,6 +165,39 @@ struct Trace {
     inside: Box<InsideTracker>,
     /// What the last look under an asset worker's output paths found, kept once it passed.
     asset_look: Option<AssetLook>,
+    /// Which counts (input, output) the CLI's session record gave when its interim usage was
+    /// kept: those were reported, even when its stream gave none.
+    record_reported: (bool, bool),
+}
+
+/// What the CLI reported of the invocation's usage (FTR-USAGE). The counts are the sums kept in
+/// `usage` (sub-agents' tokens in them once, per their accounting); a count stays "not reported"
+/// when neither the stream nor the session record held it. Sub-agents' counts alone do not make
+/// it reported: without the CLI's own count the sum would fall short, and must not read as whole.
+fn reported_usage<'a>(
+    trace: &Trace,
+    usage: impl Iterator<Item = &'a InvocationModelUsage>,
+    tool_calls_seen: bool,
+) -> ReportedUsage {
+    let (mut input, mut output, mut cached) = (0_u64, 0_u64, 0_u64);
+    for u in usage {
+        input = input.saturating_add(u.usage.input_tokens);
+        output = output.saturating_add(u.usage.output_tokens);
+        cached = cached.saturating_add(u.cached_input_tokens);
+    }
+    let (stream, (record_input, record_output)) =
+        (trace.summary.reported_tokens, trace.record_reported);
+    ReportedUsage {
+        tokens: ReportedTokens {
+            input_tokens: (stream.input_tokens.is_some() || record_input).then_some(input),
+            output_tokens: (stream.output_tokens.is_some() || record_output).then_some(output),
+            // A session record never holds a cached count: only the stream reports one.
+            cached_tokens: stream.cached_tokens.is_some().then_some(cached),
+        },
+        agent_turns: trace.summary.agent_turns(),
+        // A CLI with no machine-readable stream reports no tool calls: unknown, not 0.
+        tool_calls: tool_calls_seen.then_some(trace.summary.tool_calls),
+    }
 }
 
 /// How an incoming usage entry replaces earlier entries of the current attempt.
@@ -477,6 +510,7 @@ impl Trace {
                 cached_input_tokens,
                 reasoning_tokens,
                 cost_usd,
+                ..
             } = event
             {
                 let entry = InvocationModelUsage {
@@ -633,7 +667,8 @@ async fn consume(
     if watch.checks && !cancel.is_cancelled() {
         trace.live.checking();
     }
-    if let Some(interim) = trace.live.take_interim(&model) {
+    if let Some((interim, reported)) = trace.live.take_interim(&model) {
+        trace.record_reported = reported;
         trace.record_usage(interim, UsageReplace::Model);
     }
     let run_was_cut = cancel.is_cancelled()
@@ -934,6 +969,9 @@ impl InvocationRunner {
         };
         let harness_id = &plan.agent_snapshot.provider;
         let usage = aggregate_usage_by_model(trace.usage.iter().map(|u| (harness_id, u)));
+        let structured = (self.harnesses.get(harness_id))
+            .is_some_and(|b| b.harness_capabilities().structured_stream);
+        let reported = reported_usage(&trace, usage.iter().map(|(_, u)| u), structured);
         // A cut run's usage, and a failed run's that holds an interim count, may fall short.
         let incomplete = (!trace.asked_clean_exit
             && matches!(
@@ -984,6 +1022,7 @@ impl InvocationRunner {
             usage_incomplete: incomplete.then_some(true),
             cut_patch_artifact_id: moves.patch.clone(),
             stuck,
+            reported: Some(reported),
         };
         let inside_ctx = InsidePersistContext {
             run_id: &plan.run_id,

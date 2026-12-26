@@ -202,6 +202,7 @@ import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
 import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
+import { parseReportedTokens } from './usageApiClient';
 import { parseHandoverRecord } from './handoversApiClient';
 import { LIMIT_KINDS as LIVE_LIMIT_KINDS, knownWord, parseLiveToolCall, parseWorkerState } from './eventStreamClient';
 import { PROCESS_KIND_WORDS, SUB_AGENT_TOKEN_WORDS, SUB_RUN_MODE_WORDS, SUB_RUN_STATE_WORDS } from './insideRun';
@@ -1198,6 +1199,9 @@ function parseTurnAgentExecution(
       rec['incomplete_metrics'],
       `${field}.incomplete_metrics`,
     ),
+    ...(rec['reported_tokens'] != null
+      ? { reported_tokens: parseReportedTokens(rec['reported_tokens'], `${field}.reported_tokens`) }
+      : {}),
   };
 }
 
@@ -2849,6 +2853,7 @@ function parseSessionTreeRow(value: unknown, field: string): SessionTreeRow {
     waiting_count: expectNumber(rec['waiting_count'], `${field}.waiting_count`),
     cards_count: expectNumber(rec['cards_count'], `${field}.cards_count`),
     tokens: parseTokenUsage(rec['tokens'], `${field}.tokens`),
+    ...(rec['tokens_not_reported'] === true ? { tokens_not_reported: true } : {}),
     active_ms: expectNumber(rec['active_ms'], `${field}.active_ms`),
   };
 }

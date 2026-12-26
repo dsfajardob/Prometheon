@@ -177,6 +177,10 @@ pub struct SessionTreeRow {
     pub waiting_count: u32,
     pub cards_count: u32,
     pub tokens: TokenUsage,
+    /// Its agents counted no tokens and a CLI left a count out: "not reported", never 0
+    /// (FTR-USAGE).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tokens_not_reported: bool,
     #[specta(type = specta_typescript::Number)]
     pub active_ms: u64,
 }

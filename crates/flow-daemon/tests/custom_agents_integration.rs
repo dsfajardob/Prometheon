@@ -401,6 +401,20 @@ async fn custom_agent_import_hash_gate_prepare_trial_and_library_sync() -> TestR
         serde_json::from_str(&row.try_get::<String, _>("custom_kpis_json")?)?;
     assert_eq!(kpis.len(), 1);
     assert_eq!(kpis[0].label, "latency_ms");
+    // Its usage record: a test run's real tokens, marked as one, with its KPIs (FTR-USAGE).
+    let usage: (Option<i64>, Option<i64>, String, String) = sqlx::query_as(
+        "SELECT input_tokens, output_tokens, source, custom_kpis_json FROM usage_records
+         WHERE run_id = ?1 AND agent_id = ?2",
+    )
+    .bind(started.run_id.as_str())
+    .bind(imported.id.as_str())
+    .fetch_one(ws_db.pool())
+    .await?;
+    assert_eq!(
+        (usage.0, usage.1, usage.2.as_str()),
+        (Some(64), Some(32), "trial")
+    );
+    assert!(usage.3.contains("latency_ms"));
 
     // 7. Library CustomAgent installs disabled, blocks delete with 409, and auto-disables on update apply.
     let (_, _proj): (_, Project) = send_json(

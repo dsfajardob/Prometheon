@@ -92,6 +92,7 @@ pub mod timeline;
 pub mod timeline_replay;
 pub mod trial_flow;
 pub mod triggers;
+pub mod usage_rules;
 pub mod validator;
 pub mod version_diff;
 

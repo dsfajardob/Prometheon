@@ -2239,6 +2239,17 @@ export type CodeNodeTestRunResponse = {
 	error?: string | null,
 };
 
+/**
+ *  How long the session's cards stayed in one board column, counted from their recorded moves
+ *  (a card's time before its first move is not known, so it is not counted).
+ */
+export type ColumnDuration = {
+	column: BoardColumn,
+	duration_ms: number,
+	/**  The cards that spent time there. */
+	cards: number,
+};
+
 export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
 
 /**  One side of a comparison: the session's totals. */
@@ -2335,6 +2346,14 @@ export type ConfirmableAction = "duplicate_flow" | "delete_flow" | "delete_nodes
 /**  Every action asks unless `skip` names it. */
 export type ConfirmationPreferences = {
 	skip?: ConfirmableAction[] | null,
+};
+
+/**  One cell of a session's consult matrix: the consults one agent asked of another. */
+export type ConsultCell = {
+	asker_agent_id: AgentId,
+	target_agent_id: AgentId,
+	consults: number,
+	tokens: ReportedTokens,
 };
 
 export type ContextFileId = string;
@@ -4472,6 +4491,16 @@ export type GateKind =
 /**  A human review node of the flow graph asks the user. */
 "node_human_review";
 
+/**  How long one gate of the session waited for a person. */
+export type GateWaitTime = {
+	gate_id: GateId,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	waited_ms: number,
+	/**  Still waiting: `waited_ms` runs to the time of the read. */
+	open: boolean,
+};
+
 /**
  *  The general section of the app settings (`GET` and `PATCH /api/settings/general`), kept in
  *  `AppSettings::after_restart`.
@@ -5014,6 +5043,8 @@ export type HarnessStreamEvent =
 	reasoning_tokens?: number | null,
 	/**  The cost the CLI itself reported, in US dollars. */
 	cost_usd?: number | null,
+	/**  The counts of `usage` the CLI left out; absent when it reported both. */
+	not_reported?: UnreportedTokens | null,
 } & ({
 	cached_input_tokens?: number | null,
 } & {
@@ -5290,6 +5321,11 @@ export type InvocationDetailResponse = {
 	output_tokens: number,
 	cost_usd?: number | null,
 	incomplete_metrics: boolean,
+	/**
+	 *  The counts as the CLI reported them, from the usage record (see
+	 *  [`crate::InvocationRecord::reported_tokens`]).
+	 */
+	reported_tokens?: ReportedTokens | null,
 	reasoning_text?: string | null,
 	reported_tool_calls?: CustomAgentReportedToolCall[],
 	custom_kpis?: CustomAgentKpi[],
@@ -5498,6 +5534,12 @@ export type InvocationRecord = {
 	output_tokens: number,
 	cost_usd?: number | null,
 	incomplete_metrics: boolean,
+	/**
+	 *  The counts as the CLI reported them, each `None` when not reported (FTR-USAGE), from the
+	 *  invocation's usage record. Absent when it has none: `input_tokens` and `output_tokens`
+	 *  are then the only counts.
+	 */
+	reported_tokens?: ReportedTokens | null,
 	reasoning_text?: string | null,
 	reported_tool_calls?: CustomAgentReportedToolCall[],
 	custom_kpis?: CustomAgentKpi[],
@@ -5553,6 +5595,11 @@ export type InvocationResult = {
 	cut_patch_artifact_id?: string | null,
 	/**  Why the guard stopped it, when `error_class` is `Stuck`. */
 	stuck?: StuckDetails | null,
+	/**
+	 *  What the CLI's stream reported of its usage, "not reported" kept (FTR-USAGE). `usage`
+	 *  holds the sums; a count no report held is `None` here.
+	 */
+	reported?: ReportedUsage | null,
 };
 
 /**
@@ -8179,6 +8226,24 @@ export type ReportMeter = {
 /**  How a fact or meter should read at a glance. Maps to the `--status-*` tokens in the UI. */
 export type ReportTone = "neutral" | "good" | "warning" | "critical";
 
+/**  The token counts as a CLI reported them: each one `None` when it was not reported. */
+export type ReportedTokens = {
+	input_tokens?: number | null,
+	output_tokens?: number | null,
+	/**  Input tokens read from the CLI's prompt cache (`cached_tokens`, `cache_read_input_tokens`). */
+	cached_tokens?: number | null,
+};
+
+/**
+ *  What a CLI reported of one invocation's usage, as its stream showed it: the counts with
+ *  "not reported" kept, its agent turns and the tool calls seen.
+ */
+export type ReportedUsage = {
+	tokens: ReportedTokens,
+	agent_turns?: number | null,
+	tool_calls?: number | null,
+};
+
 /**
  *  Which taken-back cards go back from Done to the Backlog: every one when `card_ids` is
  *  `None`.
@@ -10048,6 +10113,11 @@ export type SessionTreeRow = {
 	waiting_count: number,
 	cards_count: number,
 	tokens: TokenUsage,
+	/**
+	 *  Its agents counted no tokens and a CLI left a count out: "not reported", never 0
+	 *  (FTR-USAGE).
+	 */
+	tokens_not_reported?: boolean,
 	active_ms: number,
 };
 
@@ -10087,6 +10157,28 @@ export type SessionTurn = {
 	 *  stored.
 	 */
 	card_progress?: TurnCardProgress | null,
+};
+
+/**  `GET /api/sessions/{id}/usage`: a session's usage, read from its workspace's records. */
+export type SessionUsageReport = {
+	session_id: SessionId,
+	/**  The header: the session's totals. */
+	totals: UsageTotals,
+	/**
+	 *  The agents with a record whose input or output count was not reported, or that never
+	 *  finished: their totals fall short.
+	 */
+	incomplete_agents: AgentId[],
+	by_agent: UsageTotals[],
+	by_harness: UsageTotals[],
+	by_turn: UsageTotals[],
+	/**  Keyed `<session id>:<round>`. */
+	by_round: UsageTotals[],
+	/**  The ten cards that used the most tokens. */
+	top_cards: UsageTotals[],
+	consults: ConsultCell[],
+	column_durations: ColumnDuration[],
+	gate_waits: GateWaitTime[],
 };
 
 /**
@@ -11394,6 +11486,11 @@ export type TurnAgentExecution = {
 	note?: string | null,
 	consult_targets: string[],
 	incomplete_metrics: boolean,
+	/**
+	 *  The counts as the CLI reported them, each `None` when not reported (FTR-USAGE). Absent on
+	 *  rows kept before it: `tokens` and `cached_tokens` are then the only counts.
+	 */
+	reported_tokens?: ReportedTokens | null,
 	/**  Set when a person changed this run at a breakpoint. */
 	override_audit?: RunOverrideAudit | null,
 };
@@ -11486,6 +11583,12 @@ export type TurnProgressFigure = {
 };
 
 export type TurnStatus = "Pending" | "Running" | "WaitingForYou" | "Done" | "Skipped" | "Failed";
+
+/**
+ *  The counts a usage report left out. They read 0 in its `usage` and are "not reported", never
+ *  0 (FTR-USAGE).
+ */
+export type UnreportedTokens = "input" | "output" | "input_and_output";
 
 export type UpdateAgentProfileRequest = {
 	name: string,
@@ -11624,11 +11727,107 @@ export type UpsertProjectAgentOverridesRequest = {
 	updates: ProjectAgentOverrideUpdate[],
 };
 
+/**  What usage totals are grouped by: one SQL view each (`usage_by_<group>`). */
+export type UsageGroupBy = "agent" | 
+/**  The CLI harness (`group_by=provider` on `GET /api/usage`). */
+"harness" | "card" | "turn" | "round" | "session" | "flow" | 
+/**  What started it: a run or session, or an agent's test run (`UsageSource`). */
+"source";
+
+/**  One finished invocation's usage, as the store's `usage_records` row holds it. */
+export type UsageRecord = {
+	/**  The invocation's id (`invocations.id`): one record per invocation. */
+	invocation_id: string,
+	run_id: RunId,
+	node_id: NodeId,
+	agent_id: AgentId,
+	/**  The CLI harness that ran it; `None` for a custom program. */
+	harness_id?: HarnessId | null,
+	source?: UsageSource,
+	model?: string | null,
+	effort?: EffortId | null,
+	flow_id?: FlowId | null,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	/**  The session round it ran in. */
+	round?: number | null,
+	/**  The loop iteration of its node, from 1. */
+	iteration: number,
+	/**  A consult's asker: the invocation whose agent asked. */
+	parent_invocation_id?: string | null,
+	/**
+	 *  Set on a consult: the node that was asked (with `parent_invocation_id`, one cell of the
+	 *  consult matrix).
+	 */
+	consult_target?: NodeId | null,
+	tokens: ReportedTokens,
+	/**  When it was queued to run; `None` when it started at once. */
+	queued_at_utc_ms?: number | null,
+	started_at_utc_ms: number,
+	first_output_at_utc_ms?: number | null,
+	finished_at_utc_ms?: number | null,
+	/**  The agent turns the CLI reported (`num_turns`); `None` when not reported. */
+	agent_turns?: number | null,
+	/**  The tool calls seen; `None` when the CLI's output shows none it could count. */
+	tool_calls?: number | null,
+	/**  The output passed its check; `None` when no check ran. */
+	valid_output?: boolean | null,
+	/**  It ended on a CLI usage limit. */
+	limit_hit: boolean,
+	/**  A demo run's record: kept, never counted in the totals. */
+	is_demo: boolean,
+	custom_kpis?: CustomAgentKpi[],
+};
+
+/**
+ *  `GET /api/usage`: the totals of the usage records that match, over the known workspaces,
+ *  and, with `group_by`, one row per group (largest token count first).
+ */
+export type UsageResponse = {
+	group_by?: UsageGroupBy | null,
+	totals: UsageTotals,
+	groups: UsageTotals[],
+	/**  The groups past the read's limit, summed as one row; absent when none were left out. */
+	rest?: UsageTotals | null,
+};
+
 /**
  *  Whether a usage figure is what was spent since the previous usage event or the running
  *  total of the invocation. A harness reports whichever its CLI prints; the runner folds both.
  */
 export type UsageScope = "delta" | "total";
+
+/**  What started an invocation whose usage is recorded. */
+export type UsageSource = 
+/**  A flow run or a session. */
+"run" | 
+/**  An agent's test run: real tokens, no session. */
+"trial";
+
+/**
+ *  The totals of one group of usage records. A sum is `None` when no record of the group reported
+ *  that count; the `*_not_reported` counts say how many records left it out.
+ */
+export type UsageTotals = {
+	/**
+	 *  The group's key (agent id, harness id, card id, turn id, `<session id>:<round>`, session
+	 *  id or flow id); `None` for records without one (a run outside a session, say).
+	 */
+	key?: string | null,
+	invocations: number,
+	tokens: ReportedTokens,
+	input_not_reported: number,
+	output_not_reported: number,
+	cached_not_reported: number,
+	/**  Summed over the records that finished. */
+	duration_ms: number,
+	tool_calls?: number | null,
+	/**  Outputs checked, and how many of them passed. */
+	checked_outputs: number,
+	valid_outputs: number,
+	limit_hits: number,
+};
 
 /**  Why an estimate has no USD range. */
 export type UsdMissing = 

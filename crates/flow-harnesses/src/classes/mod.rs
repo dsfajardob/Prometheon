@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use flow_contracts::{
     AgentInvocation, ConversationMode, EffortId, HarnessCommandLine, HarnessStreamEvent,
-    McpServerSpec, ScratchFile, StreamSource, TokenUsage, ToolPermissions, UsageScope,
+    McpServerSpec, ScratchFile, StreamSource, TokenUsage, ToolPermissions, UnreportedTokens,
+    UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -300,6 +301,9 @@ pub(crate) fn build_usage_event(
     {
         return None;
     }
+    // A count the CLI left out stays "not reported" (FTR-USAGE): input counts as reported when
+    // either of its parts is.
+    let not_reported = UnreportedTokens::of(fresh_input.or(cache_write_tokens), output_tokens);
     let input_tokens = fresh_input
         .unwrap_or(0)
         .saturating_add(cache_write_tokens.unwrap_or(0));
@@ -314,6 +318,7 @@ pub(crate) fn build_usage_event(
         cached_input_tokens,
         reasoning_tokens,
         cost_usd,
+        not_reported,
     })
 }
 

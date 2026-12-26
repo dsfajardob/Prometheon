@@ -2355,6 +2355,10 @@ pub struct InvocationResult {
     /// Why the guard stopped it, when `error_class` is `Stuck`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<StuckDetails>,
+    /// What the CLI's stream reported of its usage, "not reported" kept (FTR-USAGE). `usage`
+    /// holds the sums; a count no report held is `None` here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<crate::ReportedUsage>,
 }
 
 /// What made the guard step in: the same tool calls repeated without progress, or silence.
@@ -2676,6 +2680,10 @@ pub struct InvocationDetailResponse {
     #[specta(type = Option<specta_typescript::Number>)]
     pub cost_usd: Option<f64>,
     pub incomplete_metrics: bool,
+    /// The counts as the CLI reported them, from the usage record (see
+    /// [`crate::InvocationRecord::reported_tokens`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_tokens: Option<crate::ReportedTokens>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_text: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

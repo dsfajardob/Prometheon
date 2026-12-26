@@ -49,6 +49,7 @@ pub mod tools;
 pub mod traits;
 pub mod trials;
 pub mod triggers;
+pub mod usage;
 pub mod versions;
 pub mod workspace;
 
@@ -115,7 +116,7 @@ pub use harness::{
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessDetection, HarnessId,
     HarnessOverview, HarnessReportSection, HarnessStreamEvent, InvocationPreview,
     InvocationPreviewRequest, LoginState, McpServerSpec, ReportFact, ReportMeter, ReportTone,
-    RunHarnessCommandRequest, ScratchFile, StreamSource, UsageScope,
+    RunHarnessCommandRequest, ScratchFile, StreamSource, UnreportedTokens, UsageScope,
 };
 pub use inside::*;
 pub use invocations::*;
@@ -270,6 +271,10 @@ pub use triggers::{
     FILE_WATCH_STABLE_SECONDS, RunTriggerRequest, SessionToTriggerRequest, TriggerAttribution,
     TriggerConfig, TriggerDraft, TriggerDryRun, TriggerId, TriggerKind, TriggerOverlapPolicy,
     TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, Weekday,
+};
+pub use usage::{
+    ColumnDuration, ConsultCell, GateWaitTime, ReportedTokens, ReportedUsage, SessionUsageReport,
+    UsageGroupBy, UsageRecord, UsageResponse, UsageSource, UsageTotals,
 };
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,

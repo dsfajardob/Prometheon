@@ -247,6 +247,10 @@ pub struct TurnAgentExecution {
     pub note: Option<String>,
     pub consult_targets: Vec<String>,
     pub incomplete_metrics: bool,
+    /// The counts as the CLI reported them, each `None` when not reported (FTR-USAGE). Absent on
+    /// rows kept before it: `tokens` and `cached_tokens` are then the only counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_tokens: Option<crate::ReportedTokens>,
     /// Set when a person changed this run at a breakpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_audit: Option<RunOverrideAudit>,

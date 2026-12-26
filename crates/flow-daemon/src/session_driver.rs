@@ -7450,6 +7450,14 @@ impl Driver {
         let spent: Vec<_> = (details.nodes.iter())
             .filter_map(|n| Some((agent_of(&n.node_id)?, n.token_usage)))
             .collect();
+        // What the CLIs reported, "not reported" kept (FTR-USAGE), from the run's usage records.
+        let pool = self.store.db().pool();
+        let run_id = &details.summary.run_id;
+        let reported: Vec<_> = (crate::usage_db::reported_by_node(pool, run_id).await)
+            .map_err(DaemonError::from)?
+            .into_iter()
+            .filter_map(|(node, tokens)| Some((agent_of(&node)?, tokens)))
+            .collect();
         let now = now_utc_ms();
         let mut assets: Vec<SessionAssetRecord> = (details.nodes.iter())
             .filter(|n| agent_of(&n.node_id).is_some())
@@ -7548,6 +7556,13 @@ impl Driver {
                 let agent = turn.agents.iter_mut().find(|a| a.agent_id == agent_id);
                 if let Some(agent) = agent.filter(|_| agent_id.is_some()) {
                     add_tokens(&mut agent.tokens, used);
+                }
+            }
+            for (agent_id, tokens) in &reported {
+                let agent = turn.agents.iter_mut().find(|a| &a.agent_id == agent_id);
+                if let Some(agent) = agent.filter(|_| agent_id.is_some()) {
+                    let into = agent.reported_tokens.get_or_insert_default();
+                    flow_engine::usage_rules::add_reported(into, tokens);
                 }
             }
         })

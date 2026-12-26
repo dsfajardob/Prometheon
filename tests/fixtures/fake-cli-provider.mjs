@@ -768,9 +768,14 @@ async function main() {
   process.stdout.write(
     `${JSON.stringify({
       type: 'usage',
+      // FAKE_CLI_TOKENS_IN=none leaves the input count out; FAKE_CLI_CACHED_TOKENS adds the
+      // cache reads (FTR-USAGE).
       usage: {
-        input_tokens: opts.tokensIn,
+        ...(process.env.FAKE_CLI_TOKENS_IN === 'none' ? {} : { input_tokens: opts.tokensIn }),
         output_tokens: opts.tokensOut,
+        ...(process.env.FAKE_CLI_CACHED_TOKENS === undefined
+          ? {}
+          : { cache_read_input_tokens: parseNonNegativeInt(process.env.FAKE_CLI_CACHED_TOKENS, 0) }),
       },
     })}\n`,
   );
@@ -782,6 +787,9 @@ async function main() {
     model: opts.model,
     effort: opts.effort,
     deliverable: writtenDeliverable,
+    ...(process.env.FAKE_CLI_NUM_TURNS === undefined
+      ? {}
+      : { num_turns: parseNonNegativeInt(process.env.FAKE_CLI_NUM_TURNS, 0) }),
   };
   if (opts.resultText !== null) {
     resultEvent.subtype = (opts.exitCode ?? 0) === 0 ? 'success' : 'error_during_execution';

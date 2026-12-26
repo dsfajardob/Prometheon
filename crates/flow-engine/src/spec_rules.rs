@@ -830,6 +830,7 @@ mod tests {
                     note: None,
                     consult_targets: Vec::new(),
                     incomplete_metrics: false,
+                    reported_tokens: None,
                     override_audit: None,
                 })
                 .collect(),
