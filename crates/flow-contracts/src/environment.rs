@@ -183,6 +183,17 @@ pub struct BillingEnvVar {
     pub effect: String,
 }
 
+/// What a CLI's own stream says about how a run is paid, as its harness class reads it
+/// (FTR-PRICING): only the class it derives is kept, never the value the CLI printed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct BillingSignalDef {
+    /// Where in the stream it is, in words (`apiKeySource` of the init line).
+    pub field: String,
+    /// CLI versions the reading was checked with; empty: not confirmed.
+    #[serde(default)]
+    pub checked_versions: String,
+}
+
 /// The environment facts of one harness definition file, read through
 /// `HarnessRegistry::env_facts`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]

@@ -1082,7 +1082,15 @@ export type BillingClass =
 /**  On the user's plan: its dollar figure is what the same tokens would cost on the API. */
 "plan" | 
 /**  Billed per token to the account a billing variable named. */
-"billed";
+"billed" | 
+/**  On a model server on the user's own machine: free. */
+"local" | 
+/**
+ *  Nothing says how it was paid (no plan window seen in the last 7 days, no billing
+ *  variable, no statement of the CLI it recognises): its dollar figure counts with the
+ *  plan's API-equivalent, and the screen says "billing not confirmed".
+ */
+"unknown";
 
 /**
  *  One environment variable that changes who pays for a CLI's work, as its harness definition
@@ -1103,6 +1111,17 @@ export type BillingMode = "auto" |
 "plan" | 
 /**  Always billed per token. */
 "billed";
+
+/**
+ *  What a CLI's own stream says about how a run is paid, as its harness class reads it
+ *  (FTR-PRICING): only the class it derives is kept, never the value the CLI printed.
+ */
+export type BillingSignalDef = {
+	/**  Where in the stream it is, in words (`apiKeySource` of the init line). */
+	field: string,
+	/**  CLI versions the reading was checked with; empty: not confirmed. */
+	checked_versions?: string,
+};
 
 export type Blake3Hash = string;
 
@@ -2441,7 +2460,9 @@ export type CostSource =
 /**  The model has no price: no figure. */
 "no_price" | 
 /**  The CLI did not report the tokens to price: no figure. */
-"not_reported";
+"not_reported" | 
+/**  A local model ran it: it cost nothing. */
+"local";
 
 export type CreateAgentProfileRequest = {
 	project_id?: ProjectId | null,
@@ -4618,6 +4639,8 @@ export type HarnessDefinitionFile = {
 	 *  from each run's billing variables. A word, never a key.
 	 */
 	billing_mode?: BillingMode | null,
+	/**  What the CLI's stream says about how a run is paid, when its class reads it. */
+	billing_signal?: BillingSignalDef | null,
 	/**
 	 *  What this CLI cannot be told to leave out of a run (its own memory, instruction files
 	 *  above the working folder), one plain sentence each. Shown to the user; the flags and
@@ -4739,22 +4762,22 @@ export type HarnessReportSection = { kind: "facts"; title: string; items: Report
  */
 export type HarnessStreamEvent = 
 /**  Text the agent wrote for the reader. */
-({ type: "text"; text: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "text"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  Incremental text delta streamed by the agent. */
-({ type: "text_delta"; text: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "text_delta"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  The agent's reasoning, when the harness streams it. */
-({ type: "reasoning"; text: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "reasoning"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  Incremental reasoning delta streamed by the agent. */
-({ type: "reasoning_delta"; text: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "reasoning_delta"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**
  *  The agent started using a tool. `call_id` pairs it with its result when the CLI runs
  *  tools in parallel.
  */
-({ type: "tool_call"; name: string; summary: string; call_id?: string | null }) & { conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; text?: never } | 
+({ type: "tool_call"; name: string; summary: string; call_id?: string | null }) & { billing?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; text?: never } | 
 /**  A tool finished. */
-({ type: "tool_result"; name: string; ok: boolean; summary: string; call_id?: string | null }) & { conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; text?: never } | 
+({ type: "tool_result"; name: string; ok: boolean; summary: string; call_id?: string | null }) & { billing?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; text?: never } | 
 /**  A diagnostic or progress log line emitted by the harness subprocess. */
-({ type: "log_line"; line: string; source?: StreamSource | null }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; status?: never; summary?: never; text?: never } | 
+({ type: "log_line"; line: string; source?: StreamSource | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; status?: never; summary?: never; text?: never } | 
 /**
  *  Tokens spent. `usage.input_tokens` counts fresh input, including what the provider wrote
  *  to its cache; input served FROM the cache is reported separately in `cached_input_tokens`.
@@ -4778,21 +4801,26 @@ export type HarnessStreamEvent =
 	cache_read_tokens?: number | null,
 }) | 
 /**  The agent produced a file worth keeping (a picture, a document). */
-({ type: "asset"; path: string; kind?: AssetKind | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | ({ type: "quota"; status: QuotaStatus }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; summary?: never; text?: never } | 
+({ type: "asset"; path: string; kind?: AssetKind | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | ({ type: "quota"; status: QuotaStatus }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; summary?: never; text?: never } | 
 /**  A rate-limit, quota, or budget limit was reached during the invocation. */
-({ type: "limit_hit"; kind: string; message?: string | null; reset_unix_ms?: number | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "limit_hit"; kind: string; message?: string | null; reset_unix_ms?: number | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  The id to pass back in `ConversationMode::Resume` or `Fork`. */
-({ type: "conversation"; conversation_id: string }) & { call_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "conversation"; conversation_id: string }) & { billing?: never; call_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  A CLI session started and reported its session identifier. */
-({ type: "session_started"; session_id: string; model?: string | null }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "session_started"; session_id: string; model?: string | null; 
+/**
+ *  How the CLI says this run is paid (FTR-PRICING), derived by its class: `Unknown` for
+ *  a value it does not recognise. Absent when the CLI says nothing.
+ */
+billing?: BillingClass | null }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  The final answer of the invocation. */
-({ type: "result"; text: string; json?: Value | null }) & { call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "result"; text: string; json?: Value | null }) & { billing?: never; call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  Explicit final completion event of the stream. */
-({ type: "final"; text: string; json?: Value | null }) & { call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | ({ type: "error"; message: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "final"; text: string; json?: Value | null }) & { billing?: never; call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | ({ type: "error"; message: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  A structured line of a kind this harness class does not map. */
-({ type: "unknown"; kind: string }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "unknown"; kind: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  An unrecognized stream event preserved with its optional raw payload. */
-({ type: "unknown_event"; kind: string; raw?: string | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
+({ type: "unknown_event"; kind: string; raw?: string | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
 
 /**
  *  A node held at a breakpoint now (`GET /api/sessions/{id}/breakpoints/held`), with the id
@@ -6504,6 +6532,17 @@ export type PlanWave = {
 	card_codes: string[],
 };
 
+/**  Why a plan's worth is not shown for a period, in words the screen can say. */
+export type PlanWorthOmitted = 
+/**  The period is not whole calendar months (UTC). */
+"not_whole_months" | 
+/**  The period reaches into the month that is not over yet. */
+"month_not_over" | 
+/**  The view is filtered by more than one CLI: a plan is one CLI's. */
+"filtered" | 
+/**  The user gave no plan price for this CLI in the period. */
+"no_plan_price";
+
 /**
  *  What one CLI's plan was worth over a period: the API price of the tokens its plan runs used,
  *  beside what the plan cost.
@@ -6518,6 +6557,11 @@ export type PlanWorthSummary = {
 	unpriced_runs: number,
 	period_from_utc_ms: number,
 	period_to_utc_ms: number,
+	/**
+	 *  How many times the plan's price its API-equivalent was: only over whole past months with
+	 *  a plan price.
+	 */
+	multiplier?: number | null,
 };
 
 /**  A tool the user runs from a surface by an explicit click. */

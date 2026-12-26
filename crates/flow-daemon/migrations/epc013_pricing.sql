@@ -3,9 +3,9 @@
 -- what the user pays for each CLI's plan. A cost without a price or without reported tokens is
 -- NULL with its reason in cost_source, never 0.
 ALTER TABLE usage_records ADD COLUMN cost_usd REAL;
-ALTER TABLE usage_records ADD COLUMN cost_source TEXT CHECK (cost_source IN ('cli_reported', 'catalog', 'no_price', 'not_reported'));
+ALTER TABLE usage_records ADD COLUMN cost_source TEXT CHECK (cost_source IN ('cli_reported', 'catalog', 'no_price', 'not_reported', 'local'));
 ALTER TABLE usage_records ADD COLUMN price_date TEXT;
-ALTER TABLE usage_records ADD COLUMN billing_class TEXT CHECK (billing_class IN ('plan', 'billed'));
+ALTER TABLE usage_records ADD COLUMN billing_class TEXT CHECK (billing_class IN ('plan', 'billed', 'local', 'unknown'));
 ALTER TABLE usage_records ADD COLUMN used_library_tool INTEGER NOT NULL DEFAULT 0;
 
 -- What the user pays for a CLI's plan each month, from a day on (`YYYY-MM-DD`), until the next entry

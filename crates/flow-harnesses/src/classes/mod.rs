@@ -263,6 +263,7 @@ pub(crate) fn ev_session_started(
         HarnessStreamEvent::SessionStarted {
             session_id: id.to_owned(),
             model,
+            billing: None,
         },
         HarnessStreamEvent::Conversation {
             conversation_id: id.to_owned(),

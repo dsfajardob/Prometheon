@@ -29,6 +29,12 @@ pub enum BillingClass {
     Plan,
     /// Billed per token to the account a billing variable named.
     Billed,
+    /// On a model server on the user's own machine: free.
+    Local,
+    /// Nothing says how it was paid (no plan window seen in the last 7 days, no billing
+    /// variable, no statement of the CLI it recognises): its dollar figure counts with the
+    /// plan's API-equivalent, and the screen says "billing not confirmed".
+    Unknown,
 }
 
 /// Where a run's dollar figure came from.
@@ -43,6 +49,8 @@ pub enum CostSource {
     NoPrice,
     /// The CLI did not report the tokens to price: no figure.
     NotReported,
+    /// A local model ran it: it cost nothing.
+    Local,
 }
 
 /// A run's cost as it was when the run finished, never computed again (a later price change
@@ -92,6 +100,25 @@ pub struct PlanWorthSummary {
     pub period_from_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
     pub period_to_utc_ms: i64,
+    /// How many times the plan's price its API-equivalent was: only over whole past months with
+    /// a plan price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub multiplier: Option<f64>,
+}
+
+/// Why a plan's worth is not shown for a period, in words the screen can say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanWorthOmitted {
+    /// The period is not whole calendar months (UTC).
+    NotWholeMonths,
+    /// The period reaches into the month that is not over yet.
+    MonthNotOver,
+    /// The view is filtered by more than one CLI: a plan is one CLI's.
+    Filtered,
+    /// The user gave no plan price for this CLI in the period.
+    NoPlanPrice,
 }
 
 /// Money over a set of runs, kept apart by how they were paid.

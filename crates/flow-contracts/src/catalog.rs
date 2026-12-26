@@ -282,6 +282,9 @@ pub struct HarnessDefinitionFile {
     /// from each run's billing variables. A word, never a key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing_mode: Option<crate::BillingMode>,
+    /// What the CLI's stream says about how a run is paid, when its class reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_signal: Option<crate::environment::BillingSignalDef>,
     /// What this CLI cannot be told to leave out of a run (its own memory, instruction files
     /// above the working folder), one plain sentence each. Shown to the user; the flags and
     /// variables that do hold something stay in the harness class.

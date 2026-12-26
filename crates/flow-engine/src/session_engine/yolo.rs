@@ -252,8 +252,11 @@ fn deadlock(
             | HoldReason::Answers(_) => {
                 return None;
             }
-            // Only the user can add cards to a plan that made none.
-            HoldReason::MissingOutputs(_) | HoldReason::RoundLimit | HoldReason::NoCards => {}
+            // Only the user can add cards to a plan that made none, or raise a cost ceiling.
+            HoldReason::MissingOutputs(_)
+            | HoldReason::RoundLimit
+            | HoldReason::NoCards
+            | HoldReason::CostCeiling => {}
             HoldReason::Failed => {
                 blocked.extend(state.units.iter().filter_map(|((_, card), u)| {
                     (u.round == state.round && u.phase == UnitPhase::Failed)
