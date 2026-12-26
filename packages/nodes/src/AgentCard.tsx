@@ -313,7 +313,6 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     ? `Version ${String(installOffer.available_version)} is available (you have ${String(installOffer.installed_version)})`
     : '';
 
-  const [failedAvatarSrc, setFailedAvatarSrc] = useState<string | null>(null);
   const [isLibraryDragOver, setIsLibraryDragOver] = useState<boolean>(false);
   const [isFlipped, setIsFlipped] = useState<boolean>(false);
 
@@ -432,25 +431,25 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       onAttachLibraryItem(agent, itemId);
     }
   }
-  const avatarFile = uiMeta?.avatar_file?.trim() ?? '';
+  // An uploaded picture (a CAS hash or a stored file) shows through the
+  // identicon, which falls back to the agent's own pattern if it fails to load.
+  const hasUploadedAvatar =
+    (agent.avatar_cas_hash?.trim() ?? '').length > 0 ||
+    (uiMeta?.avatar_file?.trim() ?? '').length > 0;
   const resolvedAvatarUrl =
-    avatarFile.length > 0 && avatarUrl != null && avatarUrl.trim().length > 0
+    hasUploadedAvatar && avatarUrl != null && avatarUrl.trim().length > 0
       ? avatarUrl
       : null;
 
   const avatarElement: ReactElement =
-    resolvedAvatarUrl !== null && failedAvatarSrc !== resolvedAvatarUrl ? (
-      <img
-        src={resolvedAvatarUrl}
-        alt={agent.name}
-        data-testid={`agent-avatar-${agent.id}`}
-        onError={(): void => {
-          setFailedAvatarSrc(resolvedAvatarUrl);
-        }}
-        className={joinClassNames(
-          'shrink-0 rounded-lg object-cover select-none',
-          compact ? 'h-8 w-8' : showPerformanceCard ? 'h-12 w-12' : 'h-10 w-10',
-        )}
+    resolvedAvatarUrl !== null ? (
+      <IdenticonAvatar
+        seed={agent.id}
+        name={agent.name}
+        avatarUrl={resolvedAvatarUrl}
+        size={compact ? 32 : showPerformanceCard ? 48 : 40}
+        testId={`agent-avatar-${agent.id}`}
+        className="rounded-lg"
       />
     ) : showPerformanceCard && performanceCard !== null ? (
       <AgentFigureArt

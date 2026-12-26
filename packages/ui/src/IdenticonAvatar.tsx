@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { cn } from './classNames';
 
@@ -90,8 +91,10 @@ export function IdenticonAvatar(props: IdenticonAvatarProps): ReactElement {
   const altText =
     name !== undefined && name.trim().length > 0 ? name.trim() : 'Agent avatar';
   const trimmedAvatarUrl = avatarUrl?.trim() ?? '';
+  // A picture that fails to load falls back to the identicon of the same seed.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
-  if (trimmedAvatarUrl.length > 0) {
+  if (trimmedAvatarUrl.length > 0 && failedUrl !== trimmedAvatarUrl) {
     return (
       <img
         src={trimmedAvatarUrl}
@@ -100,6 +103,9 @@ export function IdenticonAvatar(props: IdenticonAvatarProps): ReactElement {
         height={safeSize}
         data-seed={seed}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
+        onError={(): void => {
+          setFailedUrl(trimmedAvatarUrl);
+        }}
         className={cn(
           'shrink-0 rounded-md border border-border bg-muted object-cover',
           className,
