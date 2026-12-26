@@ -523,6 +523,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             interface: None,
             archived_at_utc_ms: None,
             given: None,
+            deleted_at_utc_ms: None,
         }),
     };
 
@@ -810,6 +811,7 @@ fn build_single_agent_test_flow(
             interface: None,
             archived_at_utc_ms: None,
             given: None,
+            deleted_at_utc_ms: None,
         }),
     }
 }

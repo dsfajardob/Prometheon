@@ -815,6 +815,8 @@ async fn unapproved_and_modified_custom_programs_are_listed_and_unreadable_ones_
         created_at_utc_ms: at,
         updated_at_utc_ms: at,
         loop_guard: None,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     };
 
     d.state()

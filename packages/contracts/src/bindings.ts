@@ -507,6 +507,17 @@ export type AgentProfile = {
 	loop_guard?: LoopGuardConfig | null,
 	created_at_utc_ms: number,
 	updated_at_utc_ms: number,
+	/**
+	 *  When the agent was archived; missing means it is not. Archived agents leave the
+	 *  everyday lists and keep everything they hold (`ui_meta.archived` is the same fact as a
+	 *  flag).
+	 */
+	archived_at_utc_ms?: number | null,
+	/**
+	 *  When the agent was deleted; missing means it is not. A deleted agent stays in Recently
+	 *  Deleted for 7 days and can be restored until then.
+	 */
+	deleted_at_utc_ms?: number | null,
 };
 
 export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: HarnessId; model: string; effort?: EffortId | null; system_prompt: string; main_prompt: string; tools: ToolPermissions; 
@@ -3186,6 +3197,40 @@ export type DefinitionUpdates = {
 };
 
 /**
+ *  The app's records a delete takes away, counted. They go to Recently Deleted first and can be
+ *  restored for 7 days.
+ */
+export type DeleteImpactCounts = {
+	sessions: number,
+	runs: number,
+	cards: number,
+	flows: number,
+	agents: number,
+	/**
+	 *  Assets the app holds in `<workspace>/.prometheon/`; files a flow put in the user's
+	 *  folders are never counted here.
+	 */
+	assets: number,
+};
+
+/**
+ *  What deleting a project, session, flow or agent would do, shown before the user confirms.
+ *  Filled by the daemon; it changes nothing.
+ */
+export type DeleteImpactPreview = {
+	/**  The app's records that go away. */
+	removed: DeleteImpactCounts,
+	/**  The user's folders, with every file in them, that stay exactly as they are. */
+	kept_folders: string[],
+	/**  Commits already delivered to the user's branches; they stay. */
+	kept_delivered_commits: number,
+	/**  Branches with undelivered work. Each is removed unless the user opts in to keep it. */
+	undelivered_branches: UndeliveredBranch[],
+	/**  Until when the delete can be undone from Recently Deleted. */
+	restorable_until_utc_ms: number,
+};
+
+/**
  *  A delivery puts the session branch's work into the user's branch; it is the only thing that
  *  writes a user branch. The driver computes the result without any checkout
  *  (`git merge-tree --write-tree`, then `git commit-tree` as the repository's identity, with
@@ -4049,6 +4094,11 @@ export type FlowGraphUiMeta = {
 	/**  When the flow was archived (`FlowConfigFile::archived_at_utc_ms`), carried both ways. */
 	archived_at_utc_ms?: number | null,
 	/**
+	 *  When the flow was deleted; missing means it is not. A deleted flow stays in Recently
+	 *  Deleted for 7 days and can be restored until then.
+	 */
+	deleted_at_utc_ms?: number | null,
+	/**
 	 *  The values the session running this graph was given (`given.<name>`); never saved with
 	 *  a flow.
 	 */
@@ -4316,6 +4366,11 @@ export type FlowSummary = {
 	last_run_at_utc_ms?: number | null,
 	/**  `FlowConfigFile::archived_at_utc_ms`. */
 	archived_at_utc_ms?: number | null,
+	/**
+	 *  When the flow was deleted; missing means it is not. A deleted flow stays in Recently
+	 *  Deleted for 7 days and can be restored until then.
+	 */
+	deleted_at_utc_ms?: number | null,
 };
 
 /**  Declarative talk-line connection between two nodes: who may consult whom, and how often. */
@@ -7895,6 +7950,16 @@ export type Project = {
 	updated_at_utc_ms: number,
 	available?: boolean | null,
 	settings?: ProjectSettings | null,
+	/**
+	 *  When the project was archived; missing means it is not. Archived projects leave the
+	 *  everyday lists and keep everything they hold.
+	 */
+	archived_at_utc_ms?: number | null,
+	/**
+	 *  When the project was deleted; missing means it is not. A deleted project stays in Recently
+	 *  Deleted for 7 days and can be restored until then.
+	 */
+	deleted_at_utc_ms?: number | null,
 };
 
 /**  A project's change to one agent. */
@@ -9477,6 +9542,16 @@ export type Session = {
 	assets: SessionAssetRecord[],
 	created_at_utc_ms: number,
 	updated_at_utc_ms: number,
+	/**
+	 *  When the session was archived; missing means it is not. Archived sessions leave the
+	 *  everyday lists and keep everything they hold.
+	 */
+	archived_at_utc_ms?: number | null,
+	/**
+	 *  When the session was deleted; missing means it is not. A deleted session stays in Recently
+	 *  Deleted for 7 days and can be restored until then.
+	 */
+	deleted_at_utc_ms?: number | null,
 };
 
 export type SessionAssetRecord = {
@@ -12141,6 +12216,19 @@ export type TurnProgressFigure = {
 };
 
 export type TurnStatus = "Pending" | "Running" | "WaitingForYou" | "Done" | "Skipped" | "Failed";
+
+/**
+ *  A Git branch with work that never reached one of the user's branches. A delete removes it
+ *  unless the user chooses to keep it.
+ */
+export type UndeliveredBranch = {
+	/**  The Git folder that holds the branch. */
+	folder: string,
+	/**  The branch name, e.g. `prometheon/run-1a2b3c4d`. */
+	branch: string,
+	/**  Commits on the branch that no branch of the user's has. */
+	undelivered_commits: number,
+};
 
 /**
  *  The counts a usage report left out. They read 0 in its `usage` and are "not reported", never

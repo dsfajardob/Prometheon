@@ -1135,6 +1135,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             interface: None,
             archived_at_utc_ms: None,
             given: None,
+            deleted_at_utc_ms: None,
         }),
     };
 

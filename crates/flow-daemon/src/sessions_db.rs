@@ -2419,6 +2419,8 @@ mod tests {
             protected_documents: None,
             spec_unchecked: None,
             active_nodes: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         };
 
         db.create_session(&session).await?;
