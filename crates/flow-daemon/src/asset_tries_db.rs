@@ -105,7 +105,7 @@ async fn insert_taken_artifact(
         "INSERT INTO artifacts (id, session_id, turn_id, card_id, chat_id, invocation_id,
             producer, iteration, name, relative_path, artifact_type, mime, blake3_hash,
             size_bytes, created_at_utc_ms, content_text, offloaded)
-         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, '', 0)",
+         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, '', 1)",
     )
     .bind(&record.id)
     .bind(record.session_id.as_str())

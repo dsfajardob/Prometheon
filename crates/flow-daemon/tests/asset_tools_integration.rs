@@ -20,14 +20,14 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use axum::{
     body::{Body, to_bytes},
-    http::{Method, Request, header},
+    http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
     ART_REFERENCE_PRODUCER, AgentId, ArtDirection, ArtReference, ArtReferenceId, ArtifactFilter,
-    AssetHandle, AssetKind, AssetMadeBy, AssetSource, AssetStore as _, EdgeKind, FlowEdge,
-    FlowGraph, FlowId, FlowNode, GateDecision, GateDecisionRequest, NodeId, NodeKind, NodePosition,
-    OutputKind, PortId, RunDetailsResponse, RunId, RunStatus, Session, SessionId, SessionStatus,
-    ToolGrantSet, TurnId, WorkspacePaths, default_ports_for_kind, ports,
+    ArtifactRecord, AssetHandle, AssetKind, AssetMadeBy, AssetSource, AssetStore as _, EdgeKind,
+    FlowEdge, FlowGraph, FlowId, FlowNode, GateDecision, GateDecisionRequest, NodeId, NodeKind,
+    NodePosition, OutputKind, PortId, RunDetailsResponse, RunId, RunStatus, Session, SessionId,
+    SessionStatus, ToolGrantSet, TurnId, WorkspacePaths, default_ports_for_kind, ports,
     session_runtime::InvocationKind,
 };
 use flow_daemon::{
@@ -337,6 +337,37 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     assert_eq!(details.summary.status, RunStatus::Succeeded, "{details:?}");
+    // The taken files' artifacts serve their bytes: they are in the CAS, not in the row.
+    let listed = send(
+        &d,
+        Method::GET,
+        "/api/artifacts?session_id=ses_assets",
+        Value::Null,
+    )
+    .await?;
+    let records: Vec<ArtifactRecord> = serde_json::from_value(listed)?;
+    let pictures: Vec<_> = (records.iter())
+        .filter(|a| a.mime.starts_with("image/"))
+        .collect();
+    assert!(pictures.len() >= 2, "{records:?}");
+    for a in pictures {
+        let req = Request::builder()
+            .uri(format!("/api/artifacts/{}/content", a.id))
+            .header(header::HOST, d.addr().to_string())
+            .header(header::ORIGIN, d.origin())
+            .body(Body::empty())?;
+        let resp = d.router().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK, "{}", a.relative_path);
+        let body = to_bytes(resp.into_body(), 16 << 20).await?;
+        assert_eq!(
+            u64::try_from(body.len())?,
+            a.size_bytes,
+            "{}",
+            a.relative_path
+        );
+        let hash = blake3::hash(&body).to_hex();
+        assert_eq!(hash.as_str(), a.blake3_hash.as_str(), "{}", a.relative_path);
+    }
     d.shutdown().await;
 
     // What each invocation's helper calls answered, by node: one list per invocation.
