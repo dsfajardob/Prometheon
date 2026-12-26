@@ -124,6 +124,16 @@ pub trait WorktreeDriver: Send + Sync {
     ) -> ContractResult<()> {
         Ok(())
     }
+
+    /// Whether the files at `worktree`'s `HEAD` differ from those of `commit` (commits an agent
+    /// made itself count); `None` when this driver cannot tell.
+    async fn head_differs_from(
+        &self,
+        _worktree: &Path,
+        _commit: &str,
+    ) -> ContractResult<Option<bool>> {
+        Ok(None)
+    }
 }
 
 #[async_trait]
