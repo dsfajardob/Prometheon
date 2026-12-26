@@ -8,7 +8,7 @@ import type {
 import { useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
 import {
-  AttachmentPasteZone, Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, PageContainer, Panel, PromptTextarea, SectionHeading, Tabs, TabsList, TabsTrigger, withAttachmentLinks,
+  AttachmentPasteZone, Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, PageContainer, Panel, PictureThumbnails, PromptTextarea, SectionHeading, Tabs, TabsList, TabsTrigger, withAttachmentLinks,
 } from '@prometheon/ui';
 import type { NativeSelectOption, PastedAttachment } from '@prometheon/ui';
 import { projectPictureHost } from '../pictureHost';
@@ -148,7 +148,8 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
   const [newPictures, setNewPictures] = useState<readonly PastedAttachment[]>([]);
   // Per spec and document: a picture belongs to the document it was pasted in.
   const [docPictures, setDocPictures] = useState<Readonly<Record<string, readonly PastedAttachment[]>>>({});
-  const pictureUpload = useMemo(() => projectPictureHost(project.id)?.upload ?? null, [project.id]);
+  const pictureHost = useMemo(() => projectPictureHost(project.id), [project.id]);
+  const pictureUpload = pictureHost?.upload ?? null;
   const [detailTab, setDetailTab] = useState<'editor' | 'diff' | 'progress'>('editor');
   const [activeHeadingOffset, setActiveHeadingOffset] = useState<number | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -990,6 +991,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       <div className="md:col-span-9">
                         <AttachmentPasteZone key={activeDocKey} upload={pictureUpload} attachments={docPictures[activeDocKey] ?? []} onAttachmentsChange={(next) => { setDocPictures((all) => ({ ...all, [activeDocKey]: next })); }} disabled={submittingUpdate} testId="spec-editor-pictures">
                         <PromptTextarea id="spec-editor-body" label={`Markdown (${activeDoc.path})`} value={draftBody} onChange={(nextValue: string): void => { patchEditorOverride({ documents: draftDocs.map((d) => d.path === activeDoc.path ? { ...d, content: nextValue } : d) }); }} rows={14} disabled={submittingUpdate} showMetrics error={bodyError} hint={`Saving appends v${String(activeSpecDetail.spec.current_version + 1)} without overwriting prior versions.`} testId="spec-editor-body" />
+                        <PictureThumbnails text={draftBody} pictureUrl={pictureHost?.url ?? null} testId="spec-editor-picture-lines" />
                         </AttachmentPasteZone>
                       </div>
                       <aside data-testid="spec-heading-outline" className="rounded-md border border-border bg-muted/30 p-2.5 md:col-span-3">

@@ -19,6 +19,8 @@ export { Badge } from './Badge';
 export type { BadgeProps, BadgeTone, BadgeVariant } from './Badge';
 
 export { Button } from './Button';
+export { PictureThumbnails, TextWithPictures, casPictureHash, splitPictureLines } from './CasPictureText';
+export type { PictureTextPart, TextWithPicturesProps } from './CasPictureText';
 export { VirtualList, groupByMonth } from './VirtualList';
 export type { VirtualListProps } from './VirtualList';
 export type { ButtonProps, ButtonSize, ButtonVariant } from './Button';

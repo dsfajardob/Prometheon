@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import { cn } from '@prometheon/ui';
+import { casPictureHash, cn } from '@prometheon/ui';
 import { buildAssetUrl } from '../AssetAndDiffPanel';
 import { MermaidDiagramBlock } from './MermaidDiagramBlock';
 
@@ -24,7 +24,6 @@ const TABLE_ROW = /^\s*\|/;
 const TABLE_RULE = /^\s*\|?\s*:?-{2,}/;
 const INLINE = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*]+\*|_[^_]+_)|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)/g;
 const SAFE_LINK = /^(https?:|mailto:)/i;
-const CAS_IMAGE = /^(?:cas:|\/api\/assets\/)([0-9a-f]{64})$/i;
 
 function tableCells(line: string): string[] {
   return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
@@ -35,12 +34,10 @@ function isBlockStart(lines: readonly string[], index: number): boolean {
   return HEADING.test(line) || LIST_ITEM.test(line) || FENCE.test(line) || (TABLE_ROW.test(line) && TABLE_RULE.test(lines[index + 1] ?? ''));
 }
 
-/** Only an image in the workspace's asset store loads; any other address is refused. */
+/** Only an image in the workspace's asset store loads (`casPictureHash`, the one rule); any other address is refused. */
 export function resolveImageSource(src: string, apiBaseUrl: string): string | null {
-  const base = apiBaseUrl.replace(/\/+$/, '');
-  const local = base.length > 0 && src.startsWith(`${base}/`) ? src.slice(base.length) : src;
-  const hash = CAS_IMAGE.exec(local)?.[1];
-  return hash === undefined ? null : buildAssetUrl(apiBaseUrl, hash);
+  const hash = casPictureHash(src, apiBaseUrl);
+  return hash === null ? null : buildAssetUrl(apiBaseUrl, hash);
 }
 
 /** Splits markdown into headings, fenced code, lists and paragraphs. Pure; never produces HTML: a tag in prose is drawn as text. */
