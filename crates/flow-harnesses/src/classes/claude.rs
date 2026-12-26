@@ -565,7 +565,8 @@ fn parse_claude_json(
                 .get("rate_limit_info")
                 .and_then(Value::as_object)
                 .unwrap_or(map);
-            let kind = first_non_empty_str(info, &["rateLimitType", "status", "kind"])
+            // The window refused; a refusal that names none holds the CLI ("rate_limit").
+            let kind = first_non_empty_str(info, &["rateLimitType", "kind"])
                 .unwrap_or("rate_limit")
                 .to_owned();
             let message = first_non_empty_str(info, &["message", "status"]).map(str::to_owned);
@@ -1036,8 +1037,26 @@ mod tests {
                         reset_unix_ms,
                     },
                 },
+                // The refused window, with no share: the window the hit holds.
+                HarnessStreamEvent::PlanWindow {
+                    sample: flow_contracts::PlanWindowSample {
+                        window_key: "five_hour".to_owned(),
+                        label: "5 hours".to_owned(),
+                        used_percent: None,
+                        resets_at_utc_ms: Some(1_700_000_000_000),
+                    },
+                },
             ]
         );
+        // A refusal that names no window holds the CLI, never a window called "rejected".
+        let unnamed = ClaudeCodeHarness.parse_stream_line(
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}"#,
+            StreamSource::Stdout,
+        );
+        assert!(matches!(
+            unnamed.first(),
+            Some(HarnessStreamEvent::LimitHit { kind, .. }) if kind == "rate_limit"
+        ));
         assert_eq!(
             limit("allowed_warning"),
             vec![HarnessStreamEvent::Quota {
