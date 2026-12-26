@@ -1664,6 +1664,21 @@ impl WorktreeDriver for GitWorktreeDriver {
         .await?;
         Ok(())
     }
+
+    async fn head_differs_from(
+        &self,
+        worktree: &Path,
+        commit: &str,
+    ) -> ContractResult<Option<bool>> {
+        if commit.trim().is_empty() || commit.starts_with('-') {
+            return Ok(None);
+        }
+        let tree = |rev: String| async move {
+            run_git_stdout_trimmed(worktree, ["rev-parse", "--verify", rev.as_str()]).await
+        };
+        let head = tree("HEAD^{tree}".to_owned()).await?;
+        Ok(Some(head != tree(format!("{commit}^{{tree}}")).await?))
+    }
 }
 
 #[cfg(test)]
