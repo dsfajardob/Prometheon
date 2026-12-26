@@ -52,7 +52,7 @@ import { SessionWorkspace } from '../session/SessionWorkspace';
 import { HomeOverviewPage } from './HomeOverviewPage';
 import { FlowRunFacts } from '../flows/FlowsOverviewPage';
 import { SessionTurnLine } from '../session/SessionTurnLine';
-import { AgentAvatarStack } from './RunningNowSection';
+import { AgentAvatarStack, formatElapsed } from './RunningNowSection';
 
 function makeProject(overrides: Partial<Project> = {}): Project {
   const rootPath = overrides.root_path ?? '/Users/dev/calculadora';
@@ -897,7 +897,9 @@ describe('Home sections, flow facts and running turn avatars (HOME-03, 1440x900)
     expect(screen.getByTestId('home-running-agents-ses_run-agt_starter_backend')).toBeTruthy();
     expect(screen.queryByTestId('home-running-agents-ses_run-agt_starter_qa')).toBeNull();
     expect(screen.getByTestId('home-running-progress-ses_run').getAttribute('aria-valuenow')).toBe('50');
-    expect(screen.getByTestId('home-running-elapsed-ses_run').textContent).toBe('25 min');
+    // Since the running turn started (10 min ago), not the session's first turn.
+    expect(screen.getByTestId('home-running-elapsed-ses_run').textContent).toBe('10 min');
+    expect(formatElapsed(72 * 3_600_000 + 5 * 60_000)).toBe('3 d 0 h');
 
     // Continue lists three; flows show the daemon's counts and nothing it did not report.
     expect(within(screen.getByTestId('home-section-continue')).getAllByTestId(/^home-continue-card-/)).toHaveLength(3);

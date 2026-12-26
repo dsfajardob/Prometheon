@@ -48,11 +48,13 @@ export function AgentAvatarStack(props: AgentAvatarStackProps): ReactElement | n
   );
 }
 
-/** Elapsed time to the minute, as the minute clock reads it: "12 min", "1 h 5 min". */
-function formatElapsed(ms: number): string {
+/** Elapsed time to the minute, as the minute clock reads it: "12 min", "1 h 5 min", "3 d 2 h". */
+export function formatElapsed(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
   if (minutes < 1) return '< 1 min';
-  return minutes < 60 ? `${String(minutes)} min` : `${String(Math.floor(minutes / 60))} h ${String(minutes % 60)} min`;
+  if (minutes < 60) return `${String(minutes)} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${String(hours)} h ${String(minutes % 60)} min` : `${String(Math.floor(hours / 24))} d ${String(hours % 24)} h`;
 }
 
 function turnShape(status: TurnStatus): StatusShape {
@@ -114,8 +116,8 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
               >
                 <span className="block h-full rounded-full bg-status-running" style={{ width: `${String(percent)}%` }} />
               </span>
-              <span data-testid={`home-running-elapsed-${session.id}`} className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-                {formatElapsed(strip.elapsedMs)}
+              <span data-testid={`home-running-elapsed-${session.id}`} title="Since the running turn started" className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                {strip.elapsedMs === null ? null : formatElapsed(strip.elapsedMs)}
               </span>
             </li>
           );
