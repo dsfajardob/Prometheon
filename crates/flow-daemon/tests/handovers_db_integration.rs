@@ -252,6 +252,7 @@ async fn the_loops_at_their_limit_are_the_child_s_capped_ones() -> TestResult {
             ended_by: None,
             round: Some(1),
             base_sha: None,
+            folder_bases: None,
             updated_at_utc_ms: 1,
         })
         .await?;

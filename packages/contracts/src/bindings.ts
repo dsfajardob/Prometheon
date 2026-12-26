@@ -1957,6 +1957,11 @@ export type CodeNodeStdinPayload = {
 	workspace_root: string,
 	inputs: { [key in PortId]: FlowValue },
 	prompt?: string | null,
+	/**
+	 *  A node that writes code: each other writable Git folder of the run, by its name in the
+	 *  run (the slug of its label), in the node's worktree of it.
+	 */
+	folders?: { [key in string]: string } | null,
 };
 
 export type CodeNodeTestRunRequest = {
@@ -8723,6 +8728,8 @@ export type SessionCheckpoint = {
 	 *  so a rebuilt driver can still put the run's work on it. Nothing else of the run.
 	 */
 	base_sha?: string | null,
+	/**  The same for each other writable Git folder of the run (folder id → commit). */
+	folder_bases?: { [key in string]: string } | null,
 	updated_at_utc_ms: number,
 };
 

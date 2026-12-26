@@ -824,6 +824,8 @@ pub struct InvocationBridge {
     plugin_servers: BTreeMap<NodeId, WiredPluginServer>,
     /// The run's event sink, so a cancelled asking run still records its token telemetry on the run.
     event_sink: Option<Arc<crate::run_manager::DaemonEventSink>>,
+    /// The run's other writable Git folders, committed with the node's own worktree when it asks.
+    folders: Vec<RunFolder>,
 }
 
 impl InvocationBridge {
@@ -844,6 +846,7 @@ impl InvocationBridge {
             submit_commits: false,
             plugin_servers: BTreeMap::new(),
             event_sink: None,
+            folders: Vec::new(),
         }
     }
 
@@ -857,8 +860,9 @@ impl InvocationBridge {
     /// With `on` (a run in a Git workspace), commits the run worktree changes of each code
     /// agent that cannot run a shell (so cannot commit) once its CLI succeeded.
     #[must_use]
-    pub fn with_submit_commits(mut self, on: bool) -> Self {
+    pub fn with_submit_commits(mut self, on: bool, folders: Vec<RunFolder>) -> Self {
         self.submit_commits = on;
+        self.folders = folders;
         self
     }
 
@@ -1152,18 +1156,29 @@ impl HarnessAdapter for InvocationBridge {
                             .await;
                     }
                     if self.submit_commits {
-                        let runs = self.store.paths().worktrees.join("runs");
+                        let paths = self.store.paths();
+                        let runs = paths.worktrees.join("runs");
                         let hidden = format!("refs/flows/{run_id}/{node_id}/ask_{iteration}");
+                        // Each other folder under its own ref (`<node>@<folder id>`).
+                        let folders = (self.folders.iter()).filter_map(|f| {
+                            let tree = paths.run_folder_worktree(&run_id, &node_id, &f.slug)?;
+                            let node = folder_worktree_node(&node_id, &f.id);
+                            Some((tree, format!("refs/flows/{run_id}/{node}/ask_{iteration}")))
+                        });
                         let driver = self.store.worktree_driver().as_ref();
-                        if let Err(err) =
-                            flow_git_cas::commit_on_submit(driver, &runs, &workdir, &hidden).await
+                        for (tree, hidden) in
+                            std::iter::once((workdir.clone(), hidden)).chain(folders)
                         {
-                            tracing::warn!(
-                                %run_id,
-                                %node_id,
-                                error = %err,
-                                "pre-ask worktree snapshot not saved"
-                            );
+                            let saved =
+                                flow_git_cas::commit_on_submit(driver, &runs, &tree, &hidden).await;
+                            if let Err(err) = saved {
+                                tracing::warn!(
+                                    %run_id,
+                                    %node_id,
+                                    error = %err,
+                                    "pre-ask worktree snapshot not saved"
+                                );
+                            }
                         }
                     }
                 }

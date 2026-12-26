@@ -1265,6 +1265,7 @@ mod tests {
                 ended_by,
                 round: Some(1),
                 base_sha: None,
+                folder_bases: None,
                 updated_at_utc_ms: 1,
             })
         };

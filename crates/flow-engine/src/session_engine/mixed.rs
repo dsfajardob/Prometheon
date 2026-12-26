@@ -442,6 +442,7 @@ mod tests {
             ended_by: None,
             round: Some(round),
             base_sha: None,
+            folder_bases: None,
             updated_at_utc_ms: 0,
         }
     }
