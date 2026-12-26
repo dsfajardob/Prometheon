@@ -58,6 +58,15 @@ macro_rules! warn {
     };
 }
 
+/// A node as a sentence names it: its label, else its id (the editor's `n.label || n.id`).
+fn label_or_id(node: &FlowNode) -> &str {
+    if node.label.is_empty() {
+        node.id.as_str()
+    } else {
+        &node.label
+    }
+}
+
 /// Pure semantic validation of a [`FlowGraph`] against [`ValidationContext`].
 #[must_use]
 pub fn validate_flow_diagnostics(
@@ -557,7 +566,11 @@ impl<'a> V<'a> {
                 && !fwd.iter().any(|e| e.is_default == Some(true))
                 && !is_exhaustive_verdict(&conds)
             {
-                err!(self, "non_exhaustive_conditional_branches", "Lacks default", node_id: Some(node.id.clone()), turn_id: t.clone());
+                let msg = format!(
+                    "Conditional branches from \"{}\" need a default or approved/rejected verdict paths.",
+                    label_or_id(node)
+                );
+                err!(self, "non_exhaustive_conditional_branches", msg, node_id: Some(node.id.clone()), turn_id: t.clone());
             }
             if let NodeKind::Router { routes, .. } = &node.kind {
                 let whens: Vec<_> = routes
@@ -573,7 +586,11 @@ impl<'a> V<'a> {
                     && !routes.iter().any(|r| r.is_default)
                     && !is_exhaustive_verdict(&whens)
                 {
-                    err!(self, "non_exhaustive_conditional_branches", "Router lacks default", node_id: Some(node.id.clone()), turn_id: t);
+                    let msg = format!(
+                        "Router \"{}\" needs a default route or approved/rejected verdict routes.",
+                        label_or_id(node)
+                    );
+                    err!(self, "non_exhaustive_conditional_branches", msg, node_id: Some(node.id.clone()), turn_id: t);
                 }
             }
         }
