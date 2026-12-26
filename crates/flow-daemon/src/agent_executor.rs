@@ -824,7 +824,8 @@ pub struct InvocationBridge {
     plugin_servers: BTreeMap<NodeId, WiredPluginServer>,
     /// The run's event sink, so a cancelled asking run still records its token telemetry on the run.
     event_sink: Option<Arc<crate::run_manager::DaemonEventSink>>,
-    /// The run's other writable Git folders, committed with the node's own worktree when it asks.
+    /// The run's other writable Git folders, committed with the node's own worktree when it asks
+    /// and, for a code agent without a shell, when it hands its work in.
     folders: Vec<RunFolder>,
 }
 
@@ -1203,7 +1204,7 @@ impl HarnessAdapter for InvocationBridge {
                     .unwrap_or_else(|| "The CLI did not run.".to_owned()),
             )),
             // A code agent that cannot run a shell has its work committed on submit, through the
-            // worktree driver's checkpoint, in its run worktree only.
+            // worktree driver's checkpoint, in its run worktree and in each other folder's.
             (None, Some(outcome))
                 if self.submit_commits
                     && outcome.exit_code == 0
@@ -1211,10 +1212,22 @@ impl HarnessAdapter for InvocationBridge {
                     && !snapshot.tools.shell
                     && snapshot.output_contract.kind() == flow_contracts::OutputKind::Code =>
             {
-                let runs = self.store.paths().worktrees.join("runs");
+                let paths = self.store.paths();
+                let runs = paths.worktrees.join("runs");
                 let hidden = format!("refs/flows/{run_id}/{node_id}/submit_{iteration}");
+                // Each other folder under its own ref (`<node>@<folder id>`), as when it asks.
+                let folders = (self.folders.iter()).filter_map(|f| {
+                    let tree = paths.run_folder_worktree(&run_id, &node_id, &f.slug)?;
+                    let node = folder_worktree_node(&node_id, &f.id);
+                    Some((
+                        tree,
+                        format!("refs/flows/{run_id}/{node}/submit_{iteration}"),
+                    ))
+                });
                 let driver = self.store.worktree_driver().as_ref();
-                flow_git_cas::commit_on_submit(driver, &runs, &workdir, &hidden).await?;
+                for (tree, hidden) in std::iter::once((workdir.clone(), hidden)).chain(folders) {
+                    flow_git_cas::commit_on_submit(driver, &runs, &tree, &hidden).await?;
+                }
                 Ok(outcome)
             }
             // A non-zero exit or a quota signal is the engine's to judge, as before.

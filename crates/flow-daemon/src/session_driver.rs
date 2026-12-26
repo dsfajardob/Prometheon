@@ -5078,14 +5078,20 @@ impl Driver {
                 }
                 // Its work must follow its branch: a workspace an earlier run handed on starts
                 // at the branch's head, which holds that work and what this unit committed
-                // since (the first answer of a repair).
-                if let Some(b) = &branch {
-                    for node in &mut slice.graph.nodes {
-                        if let NodeKind::Input {
-                            value: FlowValue::Workspace(snap),
-                        } = &mut node.kind
-                        {
+                // since (the first answer of a repair). So does each other folder, at its own
+                // branch's head, never at the head the earlier run left there.
+                for node in &mut slice.graph.nodes {
+                    if let NodeKind::Input {
+                        value: FlowValue::Workspace(snap),
+                    } = &mut node.kind
+                    {
+                        if let Some(b) = &branch {
                             snap.commit_sha.clone_from(&b.base);
+                        }
+                        for (folder, head) in snap.folder_heads.iter_mut().flatten() {
+                            if let Some(base) = context.folder_bases.get(folder) {
+                                head.clone_from(base);
+                            }
                         }
                     }
                 }

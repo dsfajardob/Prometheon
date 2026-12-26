@@ -332,10 +332,10 @@ pub async fn acquire_folders<'a>(
 
 /// Checkpoints each of `trees` under its own hidden ref, `refs/flows/<run>/<node>@<folder id>/
 /// iter_<n>`: the head of each folder (folder id → commit), the commit it started at for one the
-/// node left as it was.
+/// node left as it was (no file differs from it, its agent's own commits included).
 ///
 /// # Errors
-/// When Git cannot commit a folder.
+/// When Git cannot commit or read a folder.
 pub async fn checkpoint_folders(
     driver: &LeaseTrackingWorktreeDriver,
     req: &NodeExecutionRequest,
@@ -346,7 +346,11 @@ pub async fn checkpoint_folders(
         let node = folder_worktree_node(&req.node.id, &tree.folder.id);
         let hidden_ref = format!("refs/flows/{}/{node}/iter_{}", req.run_id, req.iteration);
         let snap = driver.checkpoint(&tree.path, &hidden_ref).await?;
-        let unchanged = tree.start.as_ref().filter(|_| snap.diff_asset.is_none());
+        let mut unchanged = None;
+        if let Some(start) = &tree.start {
+            let differs = driver.head_differs_from(&tree.path, start).await?;
+            unchanged = (!differs.unwrap_or(snap.diff_asset.is_some())).then_some(start);
+        }
         let head = unchanged.map_or(snap.commit_sha, Clone::clone);
         heads.insert(tree.folder.id.clone(), head);
     }
@@ -543,6 +547,14 @@ impl WorktreeDriver for LeaseTrackingWorktreeDriver {
         other: &GitSnapshot,
     ) -> ContractResult<WorktreeMergeOutcome> {
         self.inner.merge_snapshot(worktree, other).await
+    }
+
+    async fn head_differs_from(
+        &self,
+        worktree: &Path,
+        commit: &str,
+    ) -> ContractResult<Option<bool>> {
+        self.inner.head_differs_from(worktree, commit).await
     }
 
     async fn publish_branch(
