@@ -12,8 +12,8 @@
 //! 2. `session_driver::start_run` zero-regeneration branch swap (`decide_asset_write`, commit,
 //!    next `asset_catalog` version via `keep_collected_assets`, swap applied + comment `Resolved`,
 //!    unit completed with zero CLI invocations).
-//! 3. Another open comment still leaves a swap without a CLI run (the comment stays open); a
-//!    pick sent with a note is a send back in words: the CLI runs once, the picked file in place.
+//! 3. Another open comment still leaves a swap without a CLI run (the comment stays open).
+//! 4. A pick takes no note: one sent answers 422 and records nothing.
 
 mod support;
 
@@ -257,7 +257,7 @@ fn hash_of(bytes: &[u8]) -> Blake3Hash {
 }
 
 #[tokio::test]
-async fn select_candidate_route_zero_regen_swap_and_pre_cli_materialization() -> TestResult {
+async fn select_candidate_route_zero_regen_swap_and_no_note() -> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let [bin, helper, rec, prompts, ws, data] =
@@ -546,38 +546,26 @@ async fn select_candidate_route_zero_regen_swap_and_pre_cli_materialization() ->
             ]
         );
 
-        // AC 4: a pick sent with a note is a send back in words: candidate #1 is in the worktree
-        // before the CLI starts, and the CLI runs once with the open pin in its prompt.
-        std::fs::write(
-            rec.join("make.calls"),
-            json!([
-                ["write-png", { "path": "art/c2.png", "mark": "cand1_edited" }],
-                ["save-asset", { "name": "hero", "files": ["art/c2.png"], "way": "code", "take": 0 }]
-            ])
-            .to_string(),
-        )?;
-        let _ = std::fs::remove_file(rec.join("seen_before_cli.png"));
+        // AC 4: a pick takes no note (it never starts a CLI): one sent answers 422 naming `note`
+        // and records nothing; the card's gate stays open.
         let heroes_v3 = list_hero().await?;
         assert_eq!((heroes_v3[0].version, &heroes_v3[0].file.hash), (3, &hash_0));
-        send(
+        let (status, body) = send_raw(
             &d,
             Method::POST,
             &sel_uri,
             json!({ "asset_id": heroes_v3[0].id, "candidate_index": 1, "note": "Warmer, please." }),
         )
         .await?;
-        wait_gate(&d, &ws, &sid, |s, g| {
-            s.cards.first().is_some_and(|c| gate_of(g, c).is_some_and(|og| og.gate_id != gate_3.gate_id))
-        })
-        .await?;
-        assert_eq!(cli_runs(), 2, "the note runs the CLI once");
-        let seen_before = std::fs::read(rec.join("seen_before_cli.png"))?;
-        assert_eq!(hash_of(&seen_before), hash_1, "candidate #1 must be in worktree before CLI starts");
-        let prompt_hit = std::fs::read_dir(&prompts)?
-            .filter_map(Result::ok)
-            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-            .any(|p| p.contains("MEDIA-03B-PIN: brighten emblem"));
-        assert!(prompt_hit, "expected open ImagePoint comment in rerun CLI prompt");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.to_string().contains("pick_takes_no_note"), "{body}");
+        let comments_4: Vec<ReviewComment> =
+            serde_json::from_value(send(&d, Method::GET, &comments_uri, Value::Null).await?)?;
+        assert_eq!(comments_4.len(), comments_3.len());
+        assert!(store.db().list_pending_candidate_swaps(&SessionId::new(&sid), &card_a.id).await?.is_empty());
+        let (_, gates4) = wait_gate(&d, &ws, &sid, |_, _| true).await?;
+        assert_eq!(gate_of(&gates4, &card_a).map(|g| &g.gate_id), Some(&gate_3.gate_id));
+        assert_eq!((cli_runs(), invocations().await?), (1, started_before));
         Ok(())
     }
     .await;

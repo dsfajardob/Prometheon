@@ -35,7 +35,7 @@ use tokio::io::AsyncReadExt;
 use crate::{
     asset_catalog_db::record_place_key,
     asset_catalog_routes::{asset_of, session_store, session_store_and_session},
-    card_comments_routes::{MAX_COMMENT_BODY_CHARS, MAX_COMMENTS_PER_CARD},
+    card_comments_routes::MAX_COMMENTS_PER_CARD,
     definitions::ensure_no_secret,
     delivery_routes::refused,
     diff_routes::{bad, default_comment_folder_id, safe_path},
@@ -92,16 +92,14 @@ async fn select_candidate(
         return Err(bad("asset_id", "invalid_asset_id", "Invalid asset ID."));
     }
     check_no_secret("asset_id", raw_aid)?;
-    let prose_note = match req.note.as_deref() {
-        Some(raw) if raw.chars().count() > MAX_COMMENT_BODY_CHARS => {
-            return Err(bad("note", "body_too_long", "Note too long."));
-        }
-        Some(raw) => {
-            check_no_secret("note", raw)?;
-            (!raw.trim().is_empty()).then(|| raw.trim().to_owned())
-        }
-        None => None,
-    };
+    // A pick never starts a CLI: words for the agent go in a comment and a send back.
+    if req.note.is_some() {
+        return Err(bad(
+            "note",
+            "pick_takes_no_note",
+            "A pick takes no note: write a comment and send the card back instead.",
+        ));
+    }
 
     let (asset, scene) = db
         .get_catalog_asset(&req.asset_id)
@@ -140,7 +138,7 @@ async fn select_candidate(
         .map_err(|fe| Spec002ApiError::unprocessable(fe.message.clone(), vec![fe]))?;
 
     let decision = GateDecision::SendBack {
-        note: prose_note.clone().unwrap_or_default(),
+        note: String::new(),
     };
     let (gate, _) = db
         .list_gates(Some(&sid))
@@ -201,7 +199,7 @@ async fn select_candidate(
         start_line: 0,
         end_line: 0,
         line_text: String::new(),
-        body: prose_note.unwrap_or_else(|| format!("Picked candidate {}", req.candidate_index + 1)),
+        body: format!("Picked candidate {}", req.candidate_index + 1),
         state: ReviewCommentState::Open,
         developer_answer: None,
         anchor_status: ReviewCommentAnchorStatus::Anchored,

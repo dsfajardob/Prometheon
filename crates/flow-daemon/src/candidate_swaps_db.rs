@@ -126,8 +126,9 @@ impl WorkspaceDb {
 /// Applies the card's pending swaps: each picked candidate is written where the asset was kept
 /// (committed on the card's branch in a Git folder), kept as the asset's next version, and its
 /// comment resolved. A swap starts no CLI: the unit completes with the picked file even while
-/// other comments stay open (they wait for the person's next send back). Only a note sent with
-/// the pick (`prose_note`, a send back in words) runs the CLI, with the picked file in place.
+/// other comments stay open (they wait for the person's next send back). A pick takes no note;
+/// only a unit sent back in words while a swap waits (`prose_note`) runs the CLI, with the
+/// picked file in place.
 pub(crate) async fn run_pending_candidate_swaps(
     (store, runs): (&WorkspaceStore, &RunManager),
     (sess, turn_id, card): (&Session, &TurnId, &SessionCard),
