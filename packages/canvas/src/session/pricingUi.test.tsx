@@ -100,7 +100,9 @@ describe('Settings > Plans and prices (PRICING-04)', () => {
 
   it('a model with no price reads not priced and a saved price is marked as yours', async () => {
     const saveModelPrice = vi.fn((_h: string, _m: string, p: ModelPrice) => Promise.resolve({ ...p, source: 'user' as const, effective_date: '2026-12-25' }));
-    render(<ModelPriceCatalogEditor client={{ saveModelPrice }} harnesses={[harness([{ id: 'm1', label: 'Model one', efforts: [] }])]} />);
+    render(<ModelPriceCatalogEditor client={{ saveModelPrice }} harnesses={[harness([{ id: 'm1', label: 'Model one', efforts: [] }, { id: 'mlx', label: 'Local', efforts: [], local: true }])]} />);
+    expect(screen.getByTestId('model-price-ClaudeCode-mlx').textContent).toContain('Runs on this computer');
+    expect(screen.queryByTestId('model-price-mlx-input')).toBeNull();
     const row = screen.getByTestId('model-price-ClaudeCode-m1');
     expect(row.textContent).toContain('not priced');
     fireEvent.change(screen.getByTestId('model-price-m1-input'), { target: { value: '3' } });
