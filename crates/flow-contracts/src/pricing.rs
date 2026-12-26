@@ -107,6 +107,17 @@ pub struct PlanWorthSummary {
     pub multiplier: Option<f64>,
 }
 
+/// One CLI's plan worth over a period (`GET /api/plans/worth`): the summary, or why it is not
+/// shown.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PlanWorthRow {
+    pub harness_id: HarnessId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<PlanWorthSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted: Option<PlanWorthOmitted>,
+}
+
 /// Why a plan's worth is not shown for a period, in words the screen can say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]

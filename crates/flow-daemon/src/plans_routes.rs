@@ -9,22 +9,33 @@
 //! through the settings path), a model's price in the user's harness file, and the billed cost
 //! limit a person sets for one session (its workspace store).
 
+use std::collections::BTreeMap;
+
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, State},
+    extract::{Path as AxumPath, Query, State},
     routing::{get, put},
 };
 use flow_contracts::{
-    FieldValidationError, HarnessId, ModelPrice, PlanPriceEntry, SessionCostLimit, SessionId,
+    FieldValidationError, HarnessId, ModelPrice, MoneyBreakdown, PlanPriceEntry, PlanWorthRow,
+    SessionCostLimit, SessionId, UsageGroupBy, now_utc_ms,
 };
+use flow_engine::pricing::compute_plan_worth;
+use serde::Deserialize;
 
-use crate::{error::Spec002ApiError, routes::AppState};
+use crate::{
+    error::{DaemonError, Spec002ApiError},
+    routes::AppState,
+    usage_db::{self, UsageFilter},
+    workspace_stores::WorkspaceLookup,
+};
 
 type ApiResult<T> = Result<T, Spec002ApiError>;
 
 pub fn plans_router() -> Router<AppState> {
     Router::new()
         .route("/plans/prices", get(get_plan_prices).put(put_plan_prices))
+        .route("/plans/worth", get(get_plan_worth))
         .route("/harnesses/{id}/models/{model}/price", put(put_model_price))
         .route("/sessions/{id}/cost-limit", put(put_session_cost_limit))
 }
@@ -89,4 +100,57 @@ async fn put_session_cost_limit(
         .await
         .map_err(|e| Spec002ApiError::internal(e.to_string()))?;
     Ok(Json(limit))
+}
+
+#[derive(Debug, Deserialize)]
+struct WorthQuery {
+    from_utc_ms: i64,
+    to_utc_ms: i64,
+}
+
+/// What each CLI with a plan price was worth over `[from, to)`, summed over the known
+/// workspaces, or why it is not shown (only whole past months). Reads only.
+async fn get_plan_worth(
+    State(state): State<AppState>,
+    Query(q): Query<WorthQuery>,
+) -> ApiResult<Json<Vec<PlanWorthRow>>> {
+    let prices = (crate::settings::read_user_settings(&state.data_dir).await?)
+        .plan_prices
+        .unwrap_or_default();
+    let filter = UsageFilter {
+        since_utc_ms: Some(q.from_utc_ms),
+        until_utc_ms: Some(q.to_utc_ms),
+        ..UsageFilter::default()
+    };
+    let mut money: BTreeMap<String, MoneyBreakdown> = BTreeMap::new();
+    for entry in state.db.list_workspaces().await? {
+        let store = match state.workspaces.lookup(&entry.root_path).await? {
+            WorkspaceLookup::Open(store) => store,
+            WorkspaceLookup::Outdated(_)
+            | WorkspaceLookup::Unavailable(_)
+            | WorkspaceLookup::Uninitialized(_) => continue,
+        };
+        let pool = store.db().pool();
+        let found = usage_db::groups(pool, &filter, UsageGroupBy::Harness, None, true).await;
+        for row in found.map_err(DaemonError::from)?.kept {
+            let into = money.entry(row.key.unwrap_or_default()).or_default();
+            into.billed_usd += row.money.billed_usd;
+            into.plan_api_equivalent_usd += row.money.plan_api_equivalent_usd;
+            into.unpriced_runs = into.unpriced_runs.saturating_add(row.money.unpriced_runs);
+        }
+    }
+    let mut clis: Vec<&HarnessId> = prices.iter().map(|p| &p.harness_id).collect();
+    clis.sort();
+    clis.dedup();
+    let period = (q.from_utc_ms, q.to_utc_ms);
+    let rows = clis.into_iter().map(|h| {
+        let spent = money.get(h.as_str()).cloned().unwrap_or_default();
+        let worth = compute_plan_worth(h, &prices, &spent, period, now_utc_ms(), false);
+        PlanWorthRow {
+            harness_id: h.clone(),
+            omitted: worth.as_ref().err().copied(),
+            summary: worth.ok(),
+        }
+    });
+    Ok(Json(rows.collect()))
 }

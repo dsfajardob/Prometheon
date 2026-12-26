@@ -130,14 +130,14 @@ pub fn over_cost_limit(billed_usd: f64, max: Option<f64>) -> bool {
 
 /// What one CLI's plan was worth over `[from, to)`: shown only for whole calendar months (UTC)
 /// that are over, for one CLI (`filtered` is a view filtered by more than that), and with a
-/// plan price for every month. `runs` are this CLI's runs in the period.
+/// plan price for every month. `money` is that of this CLI's runs in the period.
 ///
 /// # Errors
 /// Why it is not shown, in words the screen can say ([`PlanWorthOmitted`]).
-pub fn compute_plan_worth<'a>(
+pub fn compute_plan_worth(
     harness_id: &HarnessId,
     prices: &[PlanPriceEntry],
-    runs: impl IntoIterator<Item = &'a RunCostSnapshot>,
+    money: &MoneyBreakdown,
     (from_utc_ms, to_utc_ms): (i64, i64),
     now_utc_ms: i64,
     filtered: bool,
@@ -169,7 +169,6 @@ pub fn compute_plan_worth<'a>(
             (year, month + 1)
         };
     }
-    let money = split_money(runs);
     let api = money.plan_api_equivalent_usd;
     Ok(PlanWorthSummary {
         harness_id: harness_id.clone(),
@@ -418,7 +417,14 @@ mod tests {
         }];
         let now = ms(2026, 12) + 5 * DAY_MS;
         let worth = |from: i64, to: i64, filtered| {
-            compute_plan_worth(&claude, &prices, &runs, (from, to), now, filtered)
+            compute_plan_worth(
+                &claude,
+                &prices,
+                &split_money(&runs),
+                (from, to),
+                now,
+                filtered,
+            )
         };
         // October at 100 (the price from September 15th), November at 200.
         let two = worth(ms(2026, 10), ms(2026, 12), false);

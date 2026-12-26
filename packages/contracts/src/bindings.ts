@@ -6552,6 +6552,16 @@ export type PlanWorthOmitted =
 "no_plan_price";
 
 /**
+ *  One CLI's plan worth over a period (`GET /api/plans/worth`): the summary, or why it is not
+ *  shown.
+ */
+export type PlanWorthRow = {
+	harness_id: HarnessId,
+	summary?: PlanWorthSummary | null,
+	omitted?: PlanWorthOmitted | null,
+};
+
+/**
  *  What one CLI's plan was worth over a period: the API price of the tokens its plan runs used,
  *  beside what the plan cost.
  */
@@ -11513,6 +11523,8 @@ export type UsageTotals = {
 	unknown_billing?: number,
 	/**  Records that used a tool from the user's library. */
 	library_tool_runs?: number,
+	/**  The latest price day (`YYYY-MM-DD`) a counted record was priced at from the catalog. */
+	priced_as_of?: string | null,
 };
 
 /**  Why an estimate has no USD range. */

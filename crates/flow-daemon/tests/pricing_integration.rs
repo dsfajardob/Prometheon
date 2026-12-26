@@ -186,6 +186,17 @@ async fn prices_are_written_to_the_users_files_and_limits_are_checked() -> TestR
     assert_eq!((status, &saved), (StatusCode::OK, &prices));
     let (_, read) = send(&d, Method::GET, "/api/plans/prices", Value::Null).await?;
     assert_eq!(read, prices);
+    // November 2026 is over: its plan worth is shown; a range into a month not over is not.
+    let worth = "/api/plans/worth?from_utc_ms=1793491200000&to_utc_ms=1796083200000";
+    let (status, rows) = send(&d, Method::GET, worth, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(rows[0]["summary"]["plan_usd"], 100.0, "{rows}");
+    let open_month = format!(
+        "/api/plans/worth?from_utc_ms=1793491200000&to_utc_ms={}",
+        i64::MAX / 2
+    );
+    let (_, rows) = send(&d, Method::GET, &open_month, Value::Null).await?;
+    assert_eq!(rows[0]["omitted"], "not_whole_months", "{rows}");
     let twice = json!([prices[0], prices[0]]);
     assert_eq!(
         send(&d, Method::PUT, "/api/plans/prices", twice).await?.0,

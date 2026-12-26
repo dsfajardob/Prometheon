@@ -1,0 +1,123 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { HarnessOverview, ModelPrice, PlanPriceEntry, SessionUsageReport, UsageTotals } from '@prometheon/contracts';
+import { moneyShown } from '@prometheon/domain';
+import { makeSession } from '@prometheon/domain/testing';
+import { CostLimitsEditor, ModelPriceCatalogEditor, PlanPricesEditor, PlanWorthView } from '../settings/PlansPricesSection';
+import { SessionPauseBanner } from './SessionPauseBanner';
+import { UsageView } from './UsageView';
+
+afterEach(cleanup);
+
+const totals = (over: Partial<UsageTotals> = {}): UsageTotals => ({
+  key: null, invocations: 4, tokens: { input_tokens: 1000, output_tokens: 200, cached_tokens: 0 },
+  input_not_reported: 0, output_not_reported: 0, cached_not_reported: 0, duration_ms: 1000, tool_calls: null,
+  checked_outputs: 0, valid_outputs: 0, limit_hits: 0, ...over,
+});
+
+const priced = totals({
+  money: { billed_usd: 1.5, plan_api_equivalent_usd: 12.25, unpriced_runs: 1 },
+  unknown_billing: 1, library_tool_runs: 2, priced_as_of: '2026-12-01',
+});
+
+const report = (sum: UsageTotals): SessionUsageReport => ({
+  session_id: 'ses_1', totals: sum, incomplete_agents: [], by_agent: [{ ...sum, key: 'agt_dev' }], by_harness: [], by_turn: [],
+  by_round: [], top_cards: [], consults: [], column_durations: [], gate_waits: [],
+});
+
+const harness = (models: HarnessOverview['descriptor']['models']): HarnessOverview => ({
+  descriptor: {
+    harness_id: 'ClaudeCode', harness_class: 'ClaudeCodeHarness', display_name: 'Claude Code', binary_name: 'claude',
+    capabilities: { structured_stream: true, list_models: false }, commands: [], default_model: null, models,
+  },
+  detection: { harness_id: 'ClaudeCode', installed: true, login: 'signed_in' },
+});
+
+describe('Money reads as the daemon priced it (PRICING-04)', () => {
+  it('reads not priced, never $0, when no record was priced', () => {
+    expect(moneyShown(totals()).billed).toBe('not priced');
+    expect(moneyShown(totals({ money: { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 4 } })).apiEquivalent).toBe('not priced');
+    expect(moneyShown(null).billed).toBe('not priced');
+    const shown = moneyShown(priced);
+    expect([shown.billed, shown.apiEquivalent, shown.pricedAsOf]).toEqual(['$1.50', '$12.25', 'priced as of 2026-12-01']);
+    expect(shown.notes).toEqual(['1 run not priced', '1 run: billing not confirmed', '2 runs used a tool from your library']);
+  });
+
+  it('the usage view shows billed and API-equivalent side by side with the price date and the notes', async () => {
+    render(<UsageView session={makeSession({ id: 'ses_1' })} usageClient={{ sessionUsage: () => Promise.resolve(report(priced)) }} />);
+    await waitFor(() => { expect(screen.getByTestId('usage-billed').textContent).toBe('$1.50'); });
+    expect(screen.getByTestId('usage-api-equivalent').textContent).toBe('$12.25');
+    const notes = screen.getByTestId('usage-money-notes').textContent ?? '';
+    for (const text of ['priced as of 2026-12-01', 'billing not confirmed', 'used a tool from your library']) expect(notes).toContain(text);
+    const row = within(screen.getByTestId('usage-by-agent')).getByText('agt_dev').closest('tr');
+    expect(row?.textContent).toContain('$1.50');
+  });
+
+  it('a session paused at its cost limit shows what it billed, raises the limit then resumes, or stops', async () => {
+    const session = makeSession({ id: 'ses_1', status: 'Paused', paused_at_utc_ms: 1, pause_reason: { reason: 'limit', kind: 'billed_cost' } });
+    const saveSessionCostLimit = vi.fn((_id: string, max: number) => Promise.resolve({ max_billed_usd: max }));
+    const onResume = vi.fn();
+    const onStop = vi.fn();
+    render(
+      <SessionPauseBanner
+        session={session} busy={false} onStopNow={vi.fn()} onResume={onResume}
+        costLimit={{ usageClient: { sessionUsage: () => Promise.resolve(report(priced)) }, plansClient: { saveSessionCostLimit }, onStop }}
+      />,
+    );
+    expect((await screen.findByTestId('session-cost-limit-billed')).textContent).toContain('$1.50');
+    expect(screen.queryByTestId('session-pause-resume')).toBeNull();
+    fireEvent.change(screen.getByTestId('session-cost-limit-input'), { target: { value: '25' } });
+    fireEvent.click(screen.getByTestId('session-cost-limit-raise'));
+    await waitFor(() => { expect(onResume).toHaveBeenCalledTimes(1); });
+    expect(saveSessionCostLimit).toHaveBeenCalledWith('ses_1', 25);
+    fireEvent.click(screen.getByTestId('session-cost-limit-stop'));
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Settings > Plans and prices (PRICING-04)', () => {
+  it('saves a plan price from its month and explains a plan worth that is not shown', async () => {
+    const savePlanPrices = vi.fn((list: readonly PlanPriceEntry[]) => Promise.resolve([...list]));
+    render(<PlanPricesEditor client={{ planPrices: () => Promise.resolve([]), savePlanPrices }} harnesses={[harness([])]} />);
+    fireEvent.click(await screen.findByTestId('plan-add'));
+    fireEvent.change(screen.getByTestId('plan-name-0'), { target: { value: 'Max' } });
+    fireEvent.change(screen.getByTestId('plan-usd-0'), { target: { value: '100' } });
+    fireEvent.change(screen.getByTestId('plan-from-0'), { target: { value: '2026-11' } });
+    fireEvent.click(screen.getByTestId('plan-prices-save'));
+    await waitFor(() => { expect(savePlanPrices).toHaveBeenCalledTimes(1); });
+    expect(savePlanPrices.mock.calls[0]?.[0]).toEqual([{ harness_id: 'ClaudeCode', plan_name: 'Max', monthly_usd: 100, effective_from: '2026-11-01' }]);
+
+    const planWorth = vi.fn(() => Promise.resolve([
+      { harness_id: 'ClaudeCode', summary: { harness_id: 'ClaudeCode', plan_usd: 100, api_equivalent_usd: 420, unpriced_runs: 0, period_from_utc_ms: 0, period_to_utc_ms: 1, multiplier: 4.2 } },
+      { harness_id: 'Codex', omitted: 'no_plan_price' as const },
+    ]));
+    render(<PlanWorthView client={{ planWorth }} harnesses={[harness([])]} nowUtcMs={Date.UTC(2026, 11, 25)} />);
+    expect((await screen.findByTestId('plan-worth-ClaudeCode')).textContent).toContain('4.2×');
+    expect(screen.getByTestId('plan-worth-Codex').textContent).toContain('No plan price is set for this CLI.');
+    // The latest whole month that is over: November 2026.
+    expect(planWorth).toHaveBeenCalledWith(Date.UTC(2026, 10, 1), Date.UTC(2026, 11, 1));
+  });
+
+  it('a model with no price reads not priced and a saved price is marked as yours', async () => {
+    const saveModelPrice = vi.fn((_h: string, _m: string, p: ModelPrice) => Promise.resolve({ ...p, source: 'user' as const, effective_date: '2026-12-25' }));
+    render(<ModelPriceCatalogEditor client={{ saveModelPrice }} harnesses={[harness([{ id: 'm1', label: 'Model one', efforts: [] }])]} />);
+    const row = screen.getByTestId('model-price-ClaudeCode-m1');
+    expect(row.textContent).toContain('not priced');
+    fireEvent.change(screen.getByTestId('model-price-m1-input'), { target: { value: '3' } });
+    fireEvent.change(screen.getByTestId('model-price-m1-output'), { target: { value: '15' } });
+    fireEvent.click(screen.getByTestId('model-price-m1-save'));
+    await waitFor(() => { expect(row.textContent).toContain('yours · 2026-12-25'); });
+    expect(saveModelPrice).toHaveBeenCalledWith('ClaudeCode', 'm1', { input: 3, output: 15, cached_input: null });
+  });
+
+  it('saves the session cost limit and the artifact limit, keeping the default of 200 MB', async () => {
+    const patchSettings = vi.fn((patch: object) => Promise.resolve(patch));
+    render(<CostLimitsEditor workerClient={{ getSettings: () => Promise.resolve({}), patchSettings }} />);
+    const mb = screen.getByTestId('cost-limit-artifact-mb');
+    await waitFor(() => { expect((mb as HTMLInputElement).value).toBe('200'); });
+    fireEvent.change(screen.getByTestId('cost-limit-session-usd'), { target: { value: '10' } });
+    fireEvent.click(screen.getByTestId('cost-limits-save'));
+    await waitFor(() => { expect(patchSettings).toHaveBeenCalledTimes(1); });
+    expect(patchSettings).toHaveBeenCalledWith({ cost_limits: { max_session_billed_usd: 10, artifact_limit_bytes: 200 * 1024 * 1024 } });
+  });
+});
