@@ -346,6 +346,26 @@ impl WorkspaceDb {
         Ok(newest.pop())
     }
 
+    /// Number of distinct `(place_key, path_key)` entries in `asset_catalog` whose latest version
+    /// was collected strictly before `before_utc_ms`. Read-only.
+    pub async fn count_assets_made_before(&self, before_utc_ms: i64) -> Result<u32, DaemonError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)
+             FROM asset_catalog AS a
+             WHERE a.collected_at_utc_ms < ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM asset_catalog AS b
+                   WHERE b.place_key = a.place_key
+                     AND b.path_key = a.path_key
+                     AND b.version > a.version
+               )",
+        )
+        .bind(before_utc_ms)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(u32::try_from(count.max(0)).unwrap_or(u32::MAX))
+    }
+
     async fn versions_of(
         &self,
         place_key: &str,

@@ -12,16 +12,22 @@
 
 mod support;
 
+use std::time::Duration;
+
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use flow_contracts::{
     ART_REFERENCE_MAX_BYTES, ART_REFERENCE_PRODUCER, ApiErrorEnvelope, ArtDirection,
-    ArtDirectionResponse, ArtReference, ArtReferenceId, AssetHandle, AssetKind, AssetStore,
-    Blake3Hash, HexColor, NodeId, PaletteColor, PictureSize, Project, UsualSize,
+    ArtDirectionResponse, ArtReference, ArtReferenceId, AssetHandle, AssetKind, AssetMadeBy,
+    AssetStore, Blake3Hash, HexColor, NodeId, PaletteColor, PictureSize, Project, RunId, SessionId,
+    UsualSize, now_utc_ms,
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, WorkspaceLookup,
+    asset_catalog_db::{CollectedFile, CollectedNodeRun},
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -803,6 +809,189 @@ async fn from_asset_delete_and_content_serving_enforce_safety_and_isolation() ->
             .await?
             .0,
         nf
+    );
+    daemon.shutdown().await;
+    Ok(())
+}
+
+async fn wait_next_ms(since_utc_ms: i64) {
+    while now_utc_ms() <= since_utc_ms {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+fn collected_png(relative_path: &str, hash: &str) -> CollectedFile {
+    CollectedFile {
+        relative_path: relative_path.to_owned(),
+        file: AssetHandle {
+            hash: Blake3Hash::new(hash),
+            kind: AssetKind::Image,
+            mime: "image/png".to_owned(),
+            size_bytes: 32,
+            filename: "asset.png".to_owned(),
+            producer_node: NodeId::new("artist_1"),
+        },
+        measures: None,
+        scene: None,
+        description: None,
+        made_by: AssetMadeBy::NotReported,
+        in_lfs: false,
+    }
+}
+
+async fn assert_cold_get_readonly(
+    daemon: &RunningDaemon,
+    root: &std::path::Path,
+    uri: &str,
+) -> TestResult<ArtDirectionResponse> {
+    daemon.state().workspaces.close_all().await;
+    let db = root.join(".prometheon/store.db");
+    let before = tokio::fs::metadata(&db).await?;
+    let (st, resp): (_, ArtDirectionResponse) = send_json(daemon, Method::GET, uri, None).await?;
+    let after = tokio::fs::metadata(&db).await?;
+    assert_eq!(
+        (st, after.len(), after.modified()?),
+        (StatusCode::OK, before.len(), before.modified()?)
+    );
+    if let WorkspaceLookup::Open(ro) = daemon.state().workspaces.lookup(root).await? {
+        assert!(!ro.is_writable(), "GET must stay read-only");
+    }
+    Ok(resp)
+}
+
+#[tokio::test]
+async fn assets_made_before_tracks_latest_versions_and_keeps_get_readonly() -> TestResult {
+    let (tmp, daemon, project) = boot_with_project().await?;
+    let uri = format!("/api/projects/{}/art-direction", project.id);
+    let ses_run = CollectedNodeRun {
+        session_id: Some(SessionId::new("ses_art_count")),
+        turn_id: None,
+        card_id: None,
+        run_id: RunId::new("run_1"),
+        node_id: NodeId::new("artist_1"),
+        iteration: 1,
+        invocation_id: None,
+        agent_id: None,
+        folder_id: None,
+    };
+    let folder_run = CollectedNodeRun {
+        folder_id: Some("fld_1".to_owned()),
+        ..ses_run.clone()
+    };
+
+    // Revision 0 with pre-existing collected assets answers None and stays read-only.
+    let pre_ws = tmp.path().join("pre_ws");
+    tokio::fs::create_dir_all(&pre_ws).await?;
+    let (_, pre_proj): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "Pre", "description": "", "root_path": pre_ws })),
+    )
+    .await?;
+    let pre_store = daemon.state().workspaces.open(&pre_proj.root_path).await?;
+    let pre_ts = pre_store
+        .db()
+        .keep_collected_assets(&ses_run, vec![collected_png("art/pre.png", "h_pre_1")])
+        .await?[0]
+        .collected_at_utc_ms;
+    assert_eq!(pre_store.db().count_assets_made_before(pre_ts).await?, 0);
+    assert_eq!(
+        pre_store.db().count_assets_made_before(pre_ts + 1).await?,
+        1
+    );
+    let pre_uri = format!("/api/projects/{}/art-direction", pre_proj.id);
+    let rev0 = assert_cold_get_readonly(&daemon, &pre_proj.root_path, &pre_uri).await?;
+    assert_eq!((rev0.revision, rev0.assets_made_before), (0, None));
+
+    // First save with empty catalog -> Some(0) on PUT and cold read-only GET.
+    let (st, v1): (_, ArtDirectionResponse) = send_json(
+        &daemon,
+        Method::PUT,
+        &uri,
+        Some(body_with("style", json!("Gouache"))),
+    )
+    .await?;
+    assert_eq!(
+        (st, v1.revision, v1.assets_made_before),
+        (StatusCode::OK, 1, Some(0))
+    );
+    let g1 = assert_cold_get_readonly(&daemon, &project.root_path, &uri).await?;
+    assert_eq!(g1.assets_made_before, Some(0));
+
+    // Collect 3 distinct (place_key, path_key) entries (one with 2 case-folded versions).
+    wait_next_ms(v1.updated_at_utc_ms.ok_or("missing v1 timestamp")?).await;
+    let store = daemon.state().workspaces.open(&project.root_path).await?;
+    let b1 = store
+        .db()
+        .keep_collected_assets(
+            &ses_run,
+            vec![
+                collected_png("art/Hero.png", "h1"),
+                collected_png("art/bg.png", "h2"),
+            ],
+        )
+        .await?;
+    let b2 = store
+        .db()
+        .keep_collected_assets(&ses_run, vec![collected_png("art/hero.png", "h3")])
+        .await?;
+    let b3 = store
+        .db()
+        .keep_collected_assets(&folder_run, vec![collected_png("art/hero.png", "h4")])
+        .await?;
+    let last_ts = b1
+        .iter()
+        .chain(&b2)
+        .chain(&b3)
+        .map(|r| r.collected_at_utc_ms)
+        .max()
+        .ok_or("missing collected timestamp")?;
+    let (_, after_collect): (_, ArtDirectionResponse) =
+        send_json(&daemon, Method::GET, &uri, None).await?;
+    assert_eq!(after_collect.assets_made_before, Some(0));
+
+    // Edit art direction after collection -> PUT and cold read-only GET report Some(3).
+    wait_next_ms(last_ts).await;
+    let (st, v2): (_, ArtDirectionResponse) = send_json(
+        &daemon,
+        Method::PUT,
+        &uri,
+        Some(body_with("style", json!("Ink and wash"))),
+    )
+    .await?;
+    assert_eq!(
+        (st, v2.revision, v2.assets_made_before),
+        (StatusCode::OK, 2, Some(3))
+    );
+    let g2 = assert_cold_get_readonly(&daemon, &project.root_path, &uri).await?;
+    assert_eq!(g2.assets_made_before, Some(3));
+
+    // Re-collecting one entry after the edit drops the count by 1; a new asset does not raise it.
+    wait_next_ms(v2.updated_at_utc_ms.ok_or("missing v2 timestamp")?).await;
+    let store = daemon.state().workspaces.open(&project.root_path).await?;
+    store
+        .db()
+        .keep_collected_assets(
+            &ses_run,
+            vec![
+                collected_png("art/Hero.png", "h5"),
+                collected_png("art/new.png", "h6"),
+            ],
+        )
+        .await?;
+    let (_, g3): (_, ArtDirectionResponse) = send_json(&daemon, Method::GET, &uri, None).await?;
+    assert_eq!(g3.assets_made_before, Some(2));
+    let (st, noop): (_, ArtDirectionResponse) = send_json(
+        &daemon,
+        Method::PUT,
+        &uri,
+        Some(body_with("style", json!("Ink and wash"))),
+    )
+    .await?;
+    assert_eq!(
+        (st, noop.revision, noop.assets_made_before),
+        (StatusCode::OK, 2, Some(2))
     );
     daemon.shutdown().await;
     Ok(())
