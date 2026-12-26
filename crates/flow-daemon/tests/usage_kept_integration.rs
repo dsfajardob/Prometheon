@@ -211,6 +211,64 @@ async fn deleting_a_session_then_its_project_keeps_the_month_total_and_counts_no
 }
 
 #[tokio::test]
+async fn a_live_project_whose_store_cannot_be_read_is_counted_apart_and_the_others_still_sum()
+-> TestResult {
+    let (data, good, broken) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let now = now_utc_ms();
+    let store = WorkspaceStores::new().open(good.path()).await?;
+    sqlx::query(
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, harness_id,
+            input_tokens, output_tokens, started_at_utc_ms, finished_at_utc_ms)
+         VALUES ('inv_1', 'run_1', 'n', 'agt_0', 'Codex', 70, 5, ?1, ?1 + 1000)",
+    )
+    .bind(now - 86_400_000)
+    .execute(store.db().pool())
+    .await?;
+    drop(store);
+    // A live project whose store.db is not a database.
+    let dot = broken.path().join(".prometheon");
+    std::fs::create_dir_all(&dot)?;
+    std::fs::write(
+        dot.join("store.db"),
+        b"this is not a SQLite database, not at all",
+    )?;
+    let db = DaemonDb::connect(data.path()).await?;
+    for (id, root) in [("prj_good", good.path()), ("prj_broken", broken.path())] {
+        sqlx::query(
+            "INSERT INTO workspaces (id, name, root_path, created_at_utc_ms, updated_at_utc_ms)
+             VALUES (?1, ?1, ?2, 1, 1)",
+        )
+        .bind(id)
+        .bind(std::fs::canonicalize(root)?.to_string_lossy().into_owned())
+        .execute(db.pool())
+        .await?;
+    }
+    db.pool().close().await;
+
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon(support::accepted(config)).await?;
+    let all = month(&d, ALL).await?;
+    assert_eq!(tokens(&all), 75.0);
+    let omitted: Vec<(String, f64)> = (all["omitted"].as_array().ok_or("omitted")?.iter())
+        .map(|o| {
+            (
+                o["reason"].as_str().unwrap_or("").to_owned(),
+                o["runs"].as_f64().unwrap_or(0.0),
+            )
+        })
+        .collect();
+    assert!(
+        omitted.contains(&("store_unavailable".to_owned(), 1.0)),
+        "the unreadable project is counted apart: {omitted:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_state_db_at_1_takes_the_removed_mark_and_keeps_its_projects() -> TestResult {
     let data = TempDir::new()?;
     let db = DaemonDb::connect(data.path()).await?;

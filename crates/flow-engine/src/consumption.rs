@@ -283,12 +283,14 @@ pub fn compute_kpis(facts: &KpiFacts) -> Vec<DashboardKpi> {
 }
 
 /// One disclosure per reason that leaves runs out, in a fixed order, each listing at most
-/// [`OMITTED_RUN_IDS_SHOWN`] runs. For [`OmittedRunReason::StoreMissing`] the caller counts
-/// projects, which have no run ids.
+/// [`OMITTED_RUN_IDS_SHOWN`] runs. For [`OmittedRunReason::StoreMissing`] and
+/// [`OmittedRunReason::StoreUnavailable`] the caller counts projects (`stores`: removed ones
+/// gone from disk, live ones that could not be read), which have no run ids.
+/// /// projects, which have no run ids.
 #[must_use]
 pub fn omitted_summaries(
     left_out: &[(OmittedRunReason, RunId)],
-    stores_missing: u32,
+    (stores_missing, stores_unavailable): (u32, u32),
 ) -> Vec<OmittedRunSummary> {
     let reasons = [
         OmittedRunReason::Running,
@@ -314,12 +316,17 @@ pub fn omitted_summaries(
             })
         })
         .collect();
-    if stores_missing > 0 {
-        out.push(OmittedRunSummary {
-            reason: OmittedRunReason::StoreMissing,
-            runs: stores_missing,
-            run_ids: Vec::new(),
-        });
+    for (reason, n) in [
+        (OmittedRunReason::StoreMissing, stores_missing),
+        (OmittedRunReason::StoreUnavailable, stores_unavailable),
+    ] {
+        if n > 0 {
+            out.push(OmittedRunSummary {
+                reason,
+                runs: n,
+                run_ids: Vec::new(),
+            });
+        }
     }
     out
 }
@@ -345,6 +352,10 @@ pub fn omitted_sentence(summary: &OmittedRunSummary) -> String {
             "{n} removed project{s} {} no longer on disk and {} not counted.",
             if n == 1 { "is" } else { "are" },
             if n == 1 { "is" } else { "are" }
+        ),
+        OmittedRunReason::StoreUnavailable => format!(
+            "{n} project{s} could not be read; {} usage is not in these totals.",
+            if n == 1 { "its" } else { "their" }
         ),
     }
 }
@@ -571,7 +582,7 @@ mod tests {
             .map(|i| (OmittedRunReason::NotPriced, RunId(format!("run_{i}"))))
             .chain([(OmittedRunReason::Running, RunId("run_x".into()))])
             .collect();
-        let shown = omitted_summaries(&ids, 2);
+        let shown = omitted_summaries(&ids, (2, 1));
         let summary: Vec<_> = shown
             .iter()
             .map(|s| (s.reason, s.runs, s.run_ids.len()))
@@ -581,12 +592,17 @@ mod tests {
             [
                 (OmittedRunReason::Running, 1, 1),
                 (OmittedRunReason::NotPriced, 60, 50),
-                (OmittedRunReason::StoreMissing, 2, 0)
+                (OmittedRunReason::StoreMissing, 2, 0),
+                (OmittedRunReason::StoreUnavailable, 1, 0)
             ]
         );
+        let sentences: Vec<String> = shown.iter().skip(2).map(omitted_sentence).collect();
         assert_eq!(
-            shown.last().map(omitted_sentence).as_deref(),
-            Some("2 removed projects are no longer on disk and are not counted.")
+            sentences,
+            [
+                "2 removed projects are no longer on disk and are not counted.",
+                "1 project could not be read; its usage is not in these totals."
+            ]
         );
         let row = DashboardRow {
             key: "ses_1".into(),

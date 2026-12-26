@@ -269,13 +269,19 @@ async fn build(
     if entries.is_empty() && p.level != DashboardLevel::All {
         return Err(Spec002ApiError::not_found("That project is not known"));
     }
-    let (mut stores, mut missing) = (Vec::new(), 0_u32);
+    // A store that cannot be read is counted, never dropped quietly: a removed project's as
+    // gone from disk, a live one's as unreadable.
+    let (mut stores, mut missing, mut unavailable) = (Vec::new(), 0_u32, 0_u32);
     for e in entries {
         match state.workspaces.lookup(&e.root_path).await {
             Ok(WorkspaceLookup::Open(store)) => stores.push((e, store)),
             Ok(WorkspaceLookup::Uninitialized(_)) => {}
             Ok(WorkspaceLookup::Outdated(_) | WorkspaceLookup::Unavailable(_)) | Err(_) => {
-                missing += u32::from(removed_ids.contains(&e.id));
+                if removed_ids.contains(&e.id) {
+                    missing += 1;
+                } else {
+                    unavailable += 1;
+                }
             }
         }
     }
@@ -456,7 +462,7 @@ async fn build(
         .iter()
         .map(|id| (OmittedRunReason::Running, RunId(id.clone())))
         .collect();
-    let mut omitted = omitted_summaries(&running, missing);
+    let mut omitted = omitted_summaries(&running, (missing, unavailable));
     let at = usize::from(!running.is_empty());
     let left = |reason, runs: u32, ids: Vec<String>| {
         (runs > 0).then(|| OmittedRunSummary {
