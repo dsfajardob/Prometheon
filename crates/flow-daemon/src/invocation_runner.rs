@@ -30,6 +30,7 @@ use flow_contracts::{
 };
 use flow_engine::{
     SubRunChange,
+    asset_collection::asset_problem_findings,
     fallback::{
         FallbackAction, FallbackChoice, FallbackContext, FallbackHarnessFacts, FallbackNeeds,
         FallbackSignal, LimitWhy, decide_fallback_action, limit_why_for,
@@ -56,6 +57,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentToolService, HarnessDetectionCache, ToolContext, WorkspaceStore,
+    asset_collector::{self, AssetLook, AssetScope},
     coordinator_tools::{CoordinatorChatRef, CoordinatorScope},
     env_policy::{EnvFor, StartupEnvironment, workspace_process_env},
     event_store::WorkspaceEventStore,
@@ -177,6 +179,8 @@ struct Trace {
     live: Box<LiveProgress>,
     /// The sub-agents of the invocation across attempts (FTR-INSIDE).
     inside: Box<InsideTracker>,
+    /// What the last look under an asset worker's output paths found, kept once it passed.
+    asset_look: Option<AssetLook>,
     /// Which counts (input, output) the CLI's session record gave when its interim usage was
     /// kept: those were reported, even when its stream gave none.
     record_reported: (bool, bool),
@@ -630,7 +634,10 @@ async fn consume(
                         if stored.invocation_id.as_deref() == Some(watch.plan.2.as_str())
                             && matches!(
                                 stored.payload,
-                                EventPayload::Session(SessionEvent::QuestionAsked { .. })
+                                EventPayload::Session(
+                                    SessionEvent::QuestionAsked { .. }
+                                        | SessionEvent::PictureRequested { .. }
+                                )
                             )
                         {
                             asked_stop = Some(Instant::now() + ASK_STOP_GRACE);
@@ -870,6 +877,8 @@ impl InvocationRunner {
         let mut tried_at = started_at;
         let started = node_state(events, &req, NodeRunStatus::Running, None).await;
         let contract = output_contract(&req.plan);
+        // An asset worker's files are looked at after each attempt: read before its CLI starts.
+        let scope = asset_collector::scope_of(store, &req.plan).await;
         let (mut trace, mut output) = (Trace::default(), None);
         let mut execution = started.map_err(|msg| (Class::InternalError, msg));
         if execution.is_ok()
@@ -908,7 +917,7 @@ impl InvocationRunner {
         let mut hinted = false;
         loop {
             if execution.is_ok() {
-                let (c, out) = (contract.as_ref(), &mut output);
+                let (c, out) = ((contract.as_ref(), scope.as_ref()), &mut output);
                 tried_at = now_utc_ms();
                 execution = self.attempts(store, &req, c, &mut trace, out, clock).await;
             }
@@ -989,7 +998,9 @@ impl InvocationRunner {
         }
         let plan = &req.plan;
         let class = execution.as_ref().map_err(|(class, _)| *class).copied();
-        let outcome = classify_invocation_outcome(class, plan.expected_output, &trace.records);
+        // An asset worker is held to its look even where nothing else is expected of it.
+        let expected = (plan.expected_output).or(scope.as_ref().map(|_| OutputKind::Asset));
+        let outcome = classify_invocation_outcome(class, expected, &trace.records);
         let error_message = match &execution {
             Err((_, message)) => Some(message.clone()),
             Ok(()) => outcome.error_class().map(|_| {
@@ -1097,7 +1108,11 @@ impl InvocationRunner {
             ),
             processes_more: trace.inside.processes_more(),
         };
-        let traced = (trace.raw.as_slice(), trace.env_audit.as_ref());
+        let traced = (
+            trace.raw.as_slice(),
+            trace.env_audit.as_ref(),
+            trace.asset_look.as_ref(),
+        );
         let mut stored = persist(
             store,
             events,
@@ -1132,13 +1147,13 @@ impl InvocationRunner {
         result
     }
 
-    /// The attempts on the current target: the first and, when its output fails the check, one
-    /// same-session repair.
+    /// The attempts on the current target: the first and, when its output (or an asset
+    /// worker's look) fails the check, one same-session repair.
     async fn attempts(
         &self,
         store: &WorkspaceStore,
         req: &InvocationRequest,
-        contract: Option<&OutputContract>,
+        (contract, scope): (Option<&OutputContract>, Option<&AssetScope>),
         trace: &mut Trace,
         output: &mut Option<SubmitOutputPayload>,
         clock: Instant,
@@ -1172,9 +1187,12 @@ impl InvocationRunner {
                 }
             };
             *output = submitted.clone().or(output.take());
-            let Some(contract) = contract else { break };
+            if contract.is_none() && scope.is_none() {
+                break;
+            }
             let checked = (submitted.as_ref(), check_env.as_slice());
-            let record = final_check(req, contract, checked, attempt).await;
+            let (record, look) = final_check(req, (contract, scope), checked, attempt).await;
+            trace.asset_look = look;
             let decision = decide_repair(&record);
             trace.records.push(record);
             match decision {
@@ -1401,6 +1419,25 @@ impl InvocationRunner {
             );
             return Err((Class::ProviderNotSupported, msg));
         };
+        // An asset worker hands its files in as for an asset contract: checked when it ends.
+        let own = &plan.agent_snapshot.output_contract;
+        let worker = plan.kind == InvocationKind::Work
+            && plan.agent_snapshot.asset_worker.is_some()
+            && own.kind() == OutputKind::Asset;
+        let catalog = match &self.data_dir {
+            Some(dir) => crate::catalog_routes::read_catalog(dir).await.ok(),
+            None => None,
+        };
+        let eff_model = invocation
+            .model
+            .as_deref()
+            .unwrap_or(&plan.agent_snapshot.model);
+        let supports_vision = crate::run_media::resolve_model_supports_vision(
+            catalog.as_ref(),
+            self.harnesses.as_ref(),
+            provider,
+            eff_model,
+        );
         let ctx = ToolContext {
             invocation_id: plan.invocation_id.clone(),
             run_id: plan.run_id.clone(),
@@ -1410,8 +1447,23 @@ impl InvocationRunner {
             turn_id: plan.turn_id.clone(),
             card_id: plan.card_id.clone(),
             workspace_root: store.paths().workspace_root.clone(),
+            working_dir: invocation.working_dir.clone(),
+            asset_worker: (plan.agent_snapshot.asset_worker.clone()).map(|config| {
+                let (agent_id, makes_pictures) = (
+                    plan.agent_id.clone(),
+                    b.harness_capabilities().asset_generation,
+                );
+                crate::asset_tools::AssetWorkerTools {
+                    agent_id,
+                    config,
+                    makes_pictures,
+                    supports_vision,
+                }
+            }),
             grants: grants.clone(),
-            output_contract: contract.cloned().unwrap_or(OutputContract::Any),
+            output_contract: (contract.cloned())
+                .or_else(|| worker.then(|| own.clone()))
+                .unwrap_or(OutputContract::Any),
         };
         let ttl = remaining.saturating_add(TICKET_GRACE);
         // A chat reply declaring commands gets the coordinator's tool server and ticket; when
@@ -1837,15 +1889,54 @@ async fn cut_back(store: &WorkspaceStore, plan: &InvocationPlan) -> Option<Strin
 }
 
 /// The real check at the end of an attempt, with the folder's files, Git and check command
-/// (which inherits only `check_env` of the user's variables).
+/// (which inherits only `check_env` of the user's variables). An asset worker's files are looked
+/// at first; without a contract its look alone is the check.
 async fn final_check(
     req: &InvocationRequest,
-    contract: &OutputContract,
+    (contract, scope): (Option<&OutputContract>, Option<&AssetScope>),
     (submitted, check_env): (Option<&SubmitOutputPayload>, &[String]),
     attempt: NonZeroU32,
-) -> OutputValidationRecord {
+) -> (OutputValidationRecord, Option<AssetLook>) {
     let plan = &req.plan;
     use OutputContract as C;
+    let output = submitted.map(|p| &p.output);
+    let record = |errors: Vec<OutputFinding>| OutputValidationRecord {
+        expected_kind: contract.map_or(OutputKind::Asset, C::kind),
+        delivered_kind: output.map(SubmittedOutput::kind),
+        passed: errors.is_empty(),
+        errors,
+        attempt,
+    };
+    let failed = |err: ContractError| {
+        record(vec![OutputFinding {
+            severity: FindingSeverity::Error,
+            message: format!("The output could not be checked: {err}"),
+            path: None,
+        }])
+    };
+    let mut look = None;
+    if let Some(scope) = scope {
+        let (paths, lines) = match output {
+            Some(SubmittedOutput::Asset {
+                paths,
+                descriptions,
+            }) => (paths.as_slice(), descriptions.clone().unwrap_or_default()),
+            Some(_) | None => (&[][..], BTreeMap::new()),
+        };
+        let dir = &plan.invocation.working_dir;
+        look = match asset_collector::look(dir, scope, paths).await {
+            Ok(evidence) => Some(AssetLook {
+                scope: scope.clone(),
+                evidence,
+                descriptions: lines,
+            }),
+            Err(err) => return (failed(err), None),
+        };
+    }
+    let Some(contract) = contract else {
+        let errors = (look.as_ref()).map_or_else(Vec::new, |l| asset_problem_findings(&l.evidence));
+        return (record(errors), look);
+    };
     let expected_files: &[String] = match contract {
         C::Text { expected_files } => expected_files,
         C::Any | C::Code { .. } | C::Data { .. } | C::Verdict | C::Asset { .. } => &[],
@@ -1860,24 +1951,14 @@ async fn final_check(
         check_command: req.check_command.as_deref(),
         check_env,
         check_timeout: CHECK_TIMEOUT,
+        asset_output: look.as_ref().map(|l| l.evidence.clone()),
     };
-    let output = submitted.map(|p| &p.output);
     let checked = OutputProbeAdapter::check(contract, output, &probe, attempt).await;
-    checked.unwrap_or_else(|err| OutputValidationRecord {
-        expected_kind: contract.kind(),
-        delivered_kind: output.map(|o| o.kind()),
-        passed: false,
-        errors: vec![OutputFinding {
-            severity: FindingSeverity::Error,
-            message: format!("The output could not be checked: {err}"),
-            path: None,
-        }],
-        attempt,
-    })
+    (checked.unwrap_or_else(failed), look)
 }
 
 /// Keeps the raw log (CAS), the row (with the environment audit) and usage, a passed text
-/// output's files as artifacts, events.
+/// output's files as artifacts, a passed asset worker's files in the catalog, events.
 /// The raw log and the sealed log event only when the runner publishes the node's events for
 /// work: a flow node's log is the coordinator's, and a consult runs under the peer's node id,
 /// whose own sealed log it must not replace. A lost event is returned as the error.
@@ -1887,7 +1968,7 @@ async fn persist(
     req: &InvocationRequest,
     contract: Option<&OutputContract>,
     result: &InvocationResult,
-    (raw_log, env_audit): (&[u8], Option<&EnvAuditSummary>),
+    (raw_log, env_audit, look): (&[u8], Option<&EnvAuditSummary>, Option<&AssetLook>),
     inside_columns: &InvocationInsideColumns,
 ) -> Result<(), String> {
     let plan = &req.plan;
@@ -1944,6 +2025,10 @@ async fn persist(
         .event_store()
         .finish_invocation_stream(&plan.invocation_id, a_store)
         .await;
+    // An asset worker's files are kept once its check passed (never for a trial run).
+    if let (true, None, Some(look)) = (work, result.error_class, look) {
+        asset_collector::keep(store, plan, look).await?;
+    }
     let Some(session_id) = session else {
         return Ok(());
     };
@@ -2050,10 +2135,13 @@ fn scoped_inv_ev(sid: &SessionId, p: &InvocationPlan, ev: SessionEvent) -> NewEv
         .with_invocation(&p.invocation_id)
 }
 
-/// Whether `invocation_id` recorded at least one `user_questions` row via `ask_user`.
+/// Whether `invocation_id` asked the person: at least one `user_questions` row via `ask_user`,
+/// or one picture request it stored via `ask_for_picture` (a request it was only answered with
+/// was asked by an earlier run). Such a run ends without a repair and its unit waits.
 pub(crate) async fn invocation_asked(db: &crate::WorkspaceDb, invocation_id: &str) -> bool {
     sqlx::query_scalar::<_, i64>(
-        "SELECT EXISTS(SELECT 1 FROM user_questions WHERE invocation_id = ?1 LIMIT 1)",
+        "SELECT EXISTS(SELECT 1 FROM user_questions WHERE invocation_id = ?1)
+             OR EXISTS(SELECT 1 FROM picture_requests WHERE invocation_id = ?1)",
     )
     .bind(invocation_id)
     .fetch_one(db.pool())

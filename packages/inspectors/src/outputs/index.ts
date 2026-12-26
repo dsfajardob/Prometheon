@@ -22,6 +22,9 @@ export const dataOutputRendererPlugin: OutputRendererPlugin = lazyRenderer('Data
 export const verdictOutputRendererPlugin: OutputRendererPlugin = lazyRenderer('Verdict', () =>
   import('./VerdictOutputRenderer'),
 );
+export const assetOutputRendererPlugin: OutputRendererPlugin = lazyRenderer('Asset', () =>
+  import('./AssetOutputRenderer'),
+);
 export const defaultOutputRendererPlugin: OutputRendererPlugin = lazyRenderer('Any', () =>
   import('./PlainOutputRenderer'),
 );
@@ -30,4 +33,5 @@ export const STARTER_OUTPUT_RENDERER_PLUGINS: readonly OutputRendererPlugin[] = 
   textOutputRendererPlugin,
   dataOutputRendererPlugin,
   verdictOutputRendererPlugin,
+  assetOutputRendererPlugin,
 ];

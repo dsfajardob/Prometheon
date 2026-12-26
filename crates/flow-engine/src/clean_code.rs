@@ -151,7 +151,7 @@ fn norm(path: &str) -> &str {
 }
 
 /// `true` when `path` (a file, or a folder when it ends with `/`) matches `pattern`.
-fn path_matches(pattern: &str, path: &str) -> bool {
+pub(crate) fn path_matches(pattern: &str, path: &str) -> bool {
     let pattern = norm(pattern).to_lowercase();
     let folders_only = pattern.ends_with('/');
     let pattern = pattern.trim_matches('/');

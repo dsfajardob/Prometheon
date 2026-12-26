@@ -51,7 +51,8 @@ function markClass(mark: TimelineMark): string {
   switch (mark.kind) {
     case 'Delivery': return mark.succeeded === false ? 'bg-status-error' : 'bg-status-success';
     case 'Limit': return 'bg-status-warning';
-    case 'Round': return 'bg-border-strong';
+    case 'Round':
+    case 'Asset': return 'bg-border-strong';
     default: return mark.kind satisfies never;
   }
 }
@@ -76,6 +77,8 @@ export interface TimelineActivityEntry {
   readonly timestamp_utc_ms: number;
   readonly turnTitle: string | null;
   readonly isProcessCleanup: boolean;
+  /** A picture asked for or handed in, or a node's kept files: a quiet row. */
+  readonly isAsset?: boolean | undefined;
 }
 
 export function formatOrphanProcessTerminatedActivity(
@@ -88,8 +91,12 @@ export function formatOrphanProcessTerminatedActivity(
   return `Process cleanup: terminated leftover ${proc} — ${event.reason}`;
 }
 
-export function collectTimelineActivityEntries(session: Session): readonly TimelineActivityEntry[] {
+export function collectTimelineActivityEntries(session: Session, marks: readonly TimelineMark[] = []): readonly TimelineActivityEntry[] {
   const entries: TimelineActivityEntry[] = [];
+  marks.forEach((mark, i) => {
+    if (mark.kind !== 'Asset') return;
+    entries.push({ id: `asset_${String(i)}`, text: mark.label, timestamp_utc_ms: mark.at_utc_ms, turnTitle: null, isProcessCleanup: false, isAsset: true });
+  });
   for (const turn of session.turns) {
     for (const item of turn.activity) {
       entries.push({
@@ -434,8 +441,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
   const isAutoApproved = (span: DisplaySpan): boolean =>
     span.kind === 'GateWait' && span.card_code !== null && span.card_code !== undefined && autoApprovedCodes.has(span.card_code);
   const activityEntries = useMemo(
-    () => collectTimelineActivityEntries(session),
-    [session],
+    () => collectTimelineActivityEntries(session, serverTimeline?.marks),
+    [session, serverTimeline],
   );
 
   // A run that recorded sub-agents (or has some at work) unfolds into one lane per sub-agent.
@@ -676,7 +683,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             {[...unfolded].map((id) => <InsideWatch key={id} sessionId={session.id} invocationId={id} />)}
             {/* Questions between lanes and the moments work was delivered, over the bars. */}
             <div className="pointer-events-none absolute inset-y-0 right-1 left-[calc(0.25rem+(100%-0.5rem)*2/12)]">
-              {(serverTimeline?.marks ?? []).map((mark, i) => (
+              {(serverTimeline?.marks ?? []).map((mark, i) => mark.kind === 'Asset' ? null : (
                 <span
                   key={`mark-${String(i)}`}
                   role="img"
@@ -767,7 +774,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
               <li
                 key={entry.id}
                 data-testid={`timeline-activity-${entry.id}`}
-                data-activity-kind={entry.isProcessCleanup ? 'process_cleanup' : 'turn_activity'}
+                data-activity-kind={entry.isProcessCleanup ? 'process_cleanup' : entry.isAsset === true ? 'asset' : 'turn_activity'}
                 className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0"
               >
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -776,7 +783,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                   ) : entry.turnTitle !== null ? (
                     <Badge tone="neutral" variant="outline" testId={`timeline-activity-turn-badge-${entry.id}`}>{entry.turnTitle}</Badge>
                   ) : null}
-                  <span className="text-foreground">{entry.text}</span>
+                  <span className={entry.isAsset === true ? 'text-muted-foreground' : 'text-foreground'}>{entry.text}</span>
                 </div>
                 <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatDateTimeStamp(entry.timestamp_utc_ms)}</span>
               </li>

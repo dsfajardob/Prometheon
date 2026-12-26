@@ -324,8 +324,9 @@ export function DialogContent(props: DialogContentProps): ReactElement {
 
   return (
     // The backdrop takes the keys too, so a click on it does not let Tab reach the page behind.
+    // `m-0`: a dialog rendered inside a `space-y-*` list would take its margin and stop short of the edge.
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 outline-none backdrop-blur-xs"
+      className="fixed inset-0 z-50 m-0 flex items-center justify-center bg-scrim p-4 outline-none backdrop-blur-xs"
       tabIndex={-1}
       onKeyDown={keepFocusInside}
       onClick={(event): void => {

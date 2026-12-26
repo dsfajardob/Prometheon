@@ -209,6 +209,7 @@ async fn agent(d: &RunningDaemon, name: &str, prompt: &str) -> TestResult<Value>
                 web: false,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract: flow_contracts::OutputContract::Any,
         budgets: flow_contracts::InvocationBudgets {

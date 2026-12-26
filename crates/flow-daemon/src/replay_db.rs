@@ -325,9 +325,11 @@ mod tests {
             given: None,
             node_kinds: BTreeMap::new(),
             key_scope,
+            handed_in: BTreeMap::new(),
             round_report: None,
             session_flow: None,
             folder_bases: Default::default(),
+            art_direction: None,
         }
     }
 

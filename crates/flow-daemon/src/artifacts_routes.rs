@@ -11,7 +11,7 @@
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, Query, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -133,6 +133,12 @@ async fn artifact_content(
                 (
                     header::X_CONTENT_TYPE_OPTIONS,
                     HeaderValue::from_static("nosniff"),
+                ),
+                // As the asset content routes: the desktop app's dev page loads it from the
+                // daemon's port, and no other site may.
+                (
+                    HeaderName::from_static("cross-origin-resource-policy"),
+                    HeaderValue::from_static("same-site"),
                 ),
                 (header::CONTENT_DISPOSITION, disposition),
             ],

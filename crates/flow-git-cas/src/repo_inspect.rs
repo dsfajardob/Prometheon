@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeSet, HashSet, VecDeque},
+    ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
     sync::atomic::{AtomicU64, Ordering},
@@ -9,9 +10,12 @@ use std::{
 use flow_contracts::{ContractError, ContractResult, GitInitPreview};
 use tokio::process::Command;
 
-use crate::worktree::{
-    ISOLATED_GIT_ENV_KEYS, ensure_workspace_git_exclude, run_git_bytes, run_git_probe,
-    run_git_stdout_trimmed,
+use crate::{
+    delivery::git_bytes_capped,
+    worktree::{
+        ISOLATED_GIT_ENV_KEYS, ensure_workspace_git_exclude, run_git_bytes, run_git_probe,
+        run_git_stdout_trimmed,
+    },
 };
 
 static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -135,6 +139,61 @@ pub(crate) async fn repo_uses_lfs(top: &Path, common_dir: &Path) -> bool {
         )
         .await
         .is_some()
+}
+
+/// How many paths one `git check-attr` call is asked about.
+const CHECK_ATTR_PATHS_PER_CALL: usize = 256;
+
+/// The paths among `paths` (relative to `worktree`) whose `filter` attribute is `lfs`, as the
+/// folder's attribute files say: one `git check-attr -z filter` call per 256 paths, every path
+/// after `--`, so none is read as an option. No `git lfs` program is run. A folder that is no
+/// Git checkout answers an empty set.
+///
+/// # Errors
+/// `Git` when `git check-attr` fails, `InvalidInput` when it answers more than its paths need.
+pub async fn lfs_tracked_paths<S: AsRef<str>>(
+    worktree: &Path,
+    paths: &[S],
+) -> ContractResult<BTreeSet<String>> {
+    let mut tracked = BTreeSet::new();
+    let checkout = run_git_probe(worktree, &["rev-parse", "--is-inside-work-tree"]).await;
+    if paths.is_empty() || checkout.as_deref() != Some("true") {
+        return Ok(tracked);
+    }
+    let envs = [("GIT_NO_LAZY_FETCH", Some(OsStr::new("1")))];
+    for chunk in paths.chunks(CHECK_ATTR_PATHS_PER_CALL) {
+        let mut args = vec![
+            "-c",
+            "core.fsmonitor=false",
+            "check-attr",
+            "-z",
+            "filter",
+            "--",
+        ];
+        args.extend(chunk.iter().map(AsRef::as_ref));
+        let cap = chunk.iter().map(|p| p.as_ref().len() + 256).sum();
+        let out = git_bytes_capped(worktree, &args, &envs, cap)
+            .await?
+            .ok_or_else(|| {
+                ContractError::InvalidInput("git check-attr answered more than asked".to_owned())
+            })?;
+        if out.code != Some(0) {
+            return Err(ContractError::Git(format!(
+                "git check-attr in '{}' failed (status {:?}): {}",
+                worktree.display(),
+                out.code,
+                out.stderr.trim()
+            )));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let fields: Vec<&str> = text.split('\0').collect();
+        for triple in fields.as_chunks::<3>().0 {
+            if let [path, _, "lfs"] = triple {
+                tracked.insert((*path).to_owned());
+            }
+        }
+    }
+    Ok(tracked)
 }
 
 pub(crate) async fn list_active_hooks(repo: &Path) -> Vec<String> {
@@ -610,4 +669,48 @@ async fn init_and_commit(
     ];
     init_step(path, "commit", &commit).await?;
     init_step(path, "rev-parse", &["rev-parse", "HEAD"]).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn lfs_tracked_paths_reads_the_filter_attribute_of_every_path() -> TestResult {
+        let repo = tempfile::TempDir::new()?;
+        let init = Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["init", "-q"])
+            .stdin(Stdio::null())
+            .output()
+            .await?;
+        assert!(init.status.success(), "git init failed");
+        let attributes = "*.psd filter=lfs diff=lfs merge=lfs -text\n*.txt filter=other\n";
+        tokio::fs::write(repo.path().join(".gitattributes"), attributes).await?;
+
+        // 300 paths take two calls; the dashed ones would be options before `--`.
+        let mut paths: Vec<String> = (0..296).map(|i| format!("notes/n{i}.txt")).collect();
+        paths.splice(0..0, ["-rf.psd".to_owned(), "--stdin.psd".to_owned()]);
+        paths.extend(["art/hero.psd".to_owned(), "art/hero.png".to_owned()]);
+        assert_eq!(paths.len(), 300);
+        let tracked = lfs_tracked_paths(repo.path(), &paths).await?;
+        let expected = ["--stdin.psd", "-rf.psd", "art/hero.psd"];
+        assert_eq!(tracked, expected.map(str::to_owned).into());
+
+        // A folder that is no Git checkout (or is not there) answers an empty set.
+        let plain = tempfile::TempDir::new()?;
+        tokio::fs::write(plain.path().join(".gitattributes"), attributes).await?;
+        for folder in [plain.path().to_path_buf(), plain.path().join("missing")] {
+            assert!(lfs_tracked_paths(&folder, &paths).await?.is_empty());
+        }
+        assert!(
+            lfs_tracked_paths::<&str>(repo.path(), &[])
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    }
 }

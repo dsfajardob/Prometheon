@@ -39,6 +39,7 @@ const ORIGIN_STYLE: Readonly<Record<PromptPartOrigin, readonly [string, BadgeTon
   PluginContext: ['Plugin context', 'accent'], MainTemplate: ['Main template', 'info'],
   HandoffBrief: ['Handoff brief', 'success'], CardContext: ['Card context', 'neutral'],
   PeerQuestion: ['Peer question', 'accent'], RuntimeFooter: ['Runtime footer', 'neutral'],
+  ArtDirection: ['Art direction', 'info'],
 };
 
 type EnvAudit = NonNullable<InvocationDetailResponse['env_audit']>;

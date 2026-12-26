@@ -198,6 +198,7 @@ const DATA_FIELD_TYPE_LABELS: Readonly<Record<DataFieldType, string>> = {
   list: 'List',
   object: 'Object',
   date_time: 'Date & time',
+  assets: 'Assets',
 };
 
 function resolveNodeDisplayName(

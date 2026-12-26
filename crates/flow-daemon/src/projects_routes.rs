@@ -22,7 +22,7 @@ use flow_contracts::{
     Actor, AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
     CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, EventStore, FieldValidationError,
-    FlowConfigFile, FlowSettings, FlowTemplate, FlowTemplateId, FolderAccessMode,
+    FlowConfigFile, FlowSettings, FlowTemplate, FlowTemplateId, FolderAccessMode, FolderAssetRules,
     FolderPreflightReport, ImportProjectSpecRequest, LinkedFolder, LinkedFolderInput, NewEvent,
     Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSpecDetail,
     ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, RunProjectFlowRequest, SessionEvent,
@@ -31,10 +31,10 @@ use flow_contracts::{
     UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
-    DEFAULT_SPEC_DOC_PATH, compute_spec_progress, compute_spec_version_diff, evaluate_flow_binding,
-    evaluate_folder_preflight, flow_template_from_config, validate_agent_profile_fields,
-    validate_asset_output_subdir, validate_ignored_files_to_copy, validate_project_settings,
-    validate_spec_documents,
+    DEFAULT_SPEC_DOC_PATH, asset_paths::validate_folder_asset_rules, compute_spec_progress,
+    compute_spec_version_diff, evaluate_flow_binding, evaluate_folder_preflight,
+    flow_template_from_config, validate_agent_profile_fields, validate_asset_output_subdir,
+    validate_ignored_files_to_copy, validate_project_settings, validate_spec_documents,
 };
 use serde::Deserialize;
 
@@ -164,6 +164,7 @@ fn default_root_folder(project_id: &ProjectId, root_path: &Path) -> LinkedFolder
         ignored_files_to_copy: None,
         is_git_repo: None,
         link_status: None,
+        asset_rules: None,
     }
 }
 
@@ -268,6 +269,7 @@ pub(crate) fn normalize_runtime_config(runtime: AgentRuntimeConfig) -> AgentRunt
             system_prompt,
             main_prompt,
             tools,
+            asset_worker,
         } => AgentRuntimeConfig::CliHarness {
             provider,
             model: model.trim().to_owned(),
@@ -275,6 +277,7 @@ pub(crate) fn normalize_runtime_config(runtime: AgentRuntimeConfig) -> AgentRunt
             system_prompt,
             main_prompt,
             tools,
+            asset_worker,
         },
         AgentRuntimeConfig::CustomProgram {
             source_path,
@@ -503,6 +506,7 @@ async fn create_project(
                     ignored_files_to_copy: None,
                     is_git_repo: None,
                     link_status: None,
+                    asset_rules: None,
                 }],
                 settings: None,
                 updated_at_utc_ms: now,
@@ -680,12 +684,13 @@ async fn update_project(
 
         for (idx, input) in folder_inputs.into_iter().enumerate() {
             let prefix = format!("linked_folders.{idx}");
+            let folder_id = input
+                .id
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(generate_linked_folder_id);
             if let Some(folder) = validate_folder_input(
-                input
-                    .id
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(generate_linked_folder_id),
+                folder_id,
                 input,
                 &[],
                 &project.linked_folders,
@@ -896,6 +901,14 @@ async fn get_workspace_entry(
         .ok_or_else(|| Spec002ApiError::not_found(format!("Project '{pid}' not found")))
 }
 
+/// The asset rules stored for the folder `folder_id`: what a save that leaves them out keeps.
+fn stored_asset_rules(stored: &[LinkedFolder], folder_id: &str) -> Option<FolderAssetRules> {
+    let folder = stored.iter().find(|f| f.id == folder_id)?;
+    folder.asset_rules.clone()
+}
+
+/// `prev_folders`: the folders stored before this save; the folder's stored asset rules are
+/// kept when `input` leaves them out.
 async fn validate_folder_input(
     folder_id: String,
     input: LinkedFolderInput,
@@ -907,6 +920,21 @@ async fn validate_folder_input(
     if let Err(e) = ensure_no_secret(&input) {
         errors.push(f_err(prefix, &e.field, &e.code, e.message));
     }
+    if let Some(rules) = &input.asset_rules {
+        // The engine names the fields `linked_folders[0].asset_rules.…`; here they sit under
+        // this route's own prefix, as every other field of the folder does.
+        errors.extend(validate_folder_asset_rules(0, rules).into_iter().map(|e| {
+            let field = e
+                .field
+                .strip_prefix("linked_folders[0].")
+                .unwrap_or(&e.field);
+            f_err(prefix, field, &e.code, e.message)
+        }));
+    }
+    let asset_rules = input
+        .asset_rules
+        .clone()
+        .or_else(|| stored_asset_rules(prev_folders, &folder_id));
     let label = input.label.trim().to_owned();
     if label.is_empty() {
         errors.push(f_err(
@@ -1084,6 +1112,7 @@ async fn validate_folder_input(
             inspected.is_writable_on_disk,
             is_git,
         )),
+        asset_rules,
     })
 }
 
@@ -2083,6 +2112,19 @@ pub(crate) fn agent_validation_error(errors: Vec<FieldValidationError>) -> Spec0
     Spec002ApiError::unprocessable(detail, errors)
 }
 
+/// The runtime a save over the `stored` agent writes (an update, an import over its id, a
+/// restore): a missing `asset_worker` block is kept, and another kind is refused with 422
+/// `runtime.runtime_kind` / `agent_kind_fixed`.
+pub(crate) fn locked_agent_runtime(
+    stored: &AgentRuntimeConfig,
+    asked: AgentRuntimeConfig,
+) -> Result<AgentRuntimeConfig, Spec002ApiError> {
+    let runtime = flow_engine::asset_worker::keep_asset_worker(stored, asked);
+    flow_engine::asset_worker::immutable_agent_kind(stored, &runtime)
+        .map_err(|err| agent_validation_error(vec![err]))?;
+    Ok(runtime)
+}
+
 /// An agent as its history keeps it: its config file, or the profile when it has none.
 fn agent_history_value(
     agent: &AgentProfile,
@@ -2324,6 +2366,7 @@ async fn update_agent(
     }
     crate::library_routes::check_agent_lib_ids(&state, existing.project_id.as_ref(), &req.runtime)
         .await?;
+    let runtime = locked_agent_runtime(&existing.runtime, req.runtime)?;
 
     let existing_avatar_file = existing
         .ui_meta
@@ -2354,7 +2397,7 @@ async fn update_agent(
         name: req.name,
         role: req.role,
         avatar_cas_hash: req.avatar_cas_hash,
-        runtime: req.runtime,
+        runtime,
         output_contract: req.output_contract,
         budgets: req.budgets,
         ui_meta,

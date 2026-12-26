@@ -1,16 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import type { CompareTurnSide, ComparedTurn, Session, SessionCompareResponse, SessionId } from '@prometheon/contracts';
-import type { Spec003ApiClient } from '@prometheon/domain';
+import type { Blake3Hash, CompareTurnSide, ComparedTurn, Session, SessionCompareResponse, SessionId } from '@prometheon/contracts';
+import type { AssetCatalogApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { NativeSelect, SectionHeading } from '@prometheon/ui';
+import { AssetComparisonStrip } from '../session/AssetComparisonStrip';
 
-export type SessionCompareClient = Pick<Spec003ApiClient, 'compareSessions'>;
+export type SessionCompareClient = Pick<Spec003ApiClient, 'compareSessions' | 'getInvocationDetail'>;
 
 export interface SessionComparePageProps {
   readonly client: SessionCompareClient;
   /** The sessions to pick from; only those that ran a flow can be compared. */
   readonly sessions: readonly Session[];
   readonly onOpenSession?: ((sessionId: SessionId) => void) | undefined;
+  /** With it, the assets both sessions kept are compared below the turns. */
+  readonly assetCatalogClient?: AssetCatalogApiClient | undefined;
+  /** Where a kept blob is served (the preview of a file that cannot be shown itself). */
+  readonly blobUrl?: ((hash: Blake3Hash) => string) | undefined;
 }
 
 function seconds(ms: number): string {
@@ -127,7 +132,7 @@ export function SessionComparePage(props: SessionComparePageProps): ReactElement
                 <tr data-testid="compare-totals" className="border-t border-border tabular-nums">
                   <th scope="row" className="px-2 py-1.5 text-left font-normal text-muted-foreground">In all</th>
                   {[result.left, result.right].map((s) => (
-                    <td key={s.session_id} className="px-2 py-1.5">{seconds(s.duration_ms)} · {compact(s.tokens)} tokens · {String(s.turns)} turns · {String(s.cards_done)} cards done</td>
+                    <td key={s.session_id} className="px-2 py-1.5">{seconds(s.duration_ms)} · {compact(s.tokens)} tokens · {`${String(s.turns)} ${s.turns === 1 ? 'turn' : 'turns'}`} · {String(s.cards_done)} cards done</td>
                   ))}
                 </tr>
                 {result.turns.map((t: ComparedTurn, i) => (
@@ -148,6 +153,18 @@ export function SessionComparePage(props: SessionComparePageProps): ReactElement
               </tbody>
             </table>
           </section>
+          {props.assetCatalogClient !== undefined && props.blobUrl !== undefined ? (
+            <section data-testid="compare-assets" className="space-y-2">
+              <SectionHeading title="Assets" />
+              <AssetComparisonStrip
+                left={{ id: result.left.session_id, title: result.left.title }}
+                right={{ id: result.right.session_id, title: result.right.title }}
+                client={props.assetCatalogClient}
+                loadInvocation={props.client.getInvocationDetail}
+                blobUrl={props.blobUrl}
+              />
+            </section>
+          ) : null}
         </>
       ) : null}
     </div>

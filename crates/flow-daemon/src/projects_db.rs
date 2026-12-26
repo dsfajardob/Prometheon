@@ -12,9 +12,9 @@ use std::{
 
 use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference,
-    FlowTemplateId, FolderAccessMode, InvocationBudgets, LinkedFolder, OutputContract,
-    ProjectFlowBinding, ProjectId, ProjectSettings, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, ProjectSpecVersion, Session, SpecDocument, SpecId,
+    FlowTemplateId, FolderAccessMode, FolderAssetRules, InvocationBudgets, LinkedFolder,
+    OutputContract, ProjectFlowBinding, ProjectId, ProjectSettings, ProjectSpecDetail,
+    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, Session, SpecDocument, SpecId,
     generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{DEFAULT_SPEC_DOC_PATH, map_spec_documents_for_session};
@@ -165,7 +165,7 @@ fn row_to_workspace_entry(row: &SqliteRow) -> Result<WorkspaceListEntry, Project
 const LINKED_FOLDER_COLS: &str = "id, path, label, is_primary_output, access, git_branch, description, \
      default_target_branch, check_command, junit_report_path, preview_command, preview_path, \
      proposed_preview_command, preview_command_read_at_utc_ms, preview_first_start_warned_at_utc_ms, \
-     hooks_enabled, allow_submodule_commits, ignored_files_to_copy_json";
+     hooks_enabled, allow_submodule_commits, ignored_files_to_copy_json, asset_rules_json";
 
 fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError> {
     let id: String = row.try_get("id")?;
@@ -183,6 +183,10 @@ fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError
     let ignored_files_raw: Option<String> = row.try_get("ignored_files_to_copy_json")?;
     let ignored_files_to_copy = ignored_files_raw
         .map(|raw| serde_json::from_str::<Vec<String>>(&raw))
+        .transpose()?;
+    let asset_rules_raw: Option<String> = row.try_get("asset_rules_json")?;
+    let asset_rules = asset_rules_raw
+        .map(|raw| serde_json::from_str::<FolderAssetRules>(&raw))
         .transpose()?;
 
     let access = folder_access_mode_from_str(&access_raw)?;
@@ -209,6 +213,7 @@ fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError
         ignored_files_to_copy,
         is_git_repo: None,
         link_status: None,
+        asset_rules,
     })
 }
 
@@ -222,13 +227,19 @@ async fn upsert_linked_folder_exec<'e, E: sqlx::Executor<'e, Database = sqlx::Sq
         .as_ref()
         .map(serde_json::to_string)
         .transpose()?;
+    let asset_rules_json = folder
+        .asset_rules
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
     sqlx::query(
         "INSERT INTO project_linked_folders (
             id, path, label, is_primary_output, access, git_branch, description,
             default_target_branch, check_command, hooks_enabled, allow_submodule_commits,
             ignored_files_to_copy_json, junit_report_path, preview_command, preview_path,
-            proposed_preview_command, preview_command_read_at_utc_ms, preview_first_start_warned_at_utc_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+            proposed_preview_command, preview_command_read_at_utc_ms, preview_first_start_warned_at_utc_ms,
+            asset_rules_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
          ON CONFLICT(id) DO UPDATE SET
             path = excluded.path,
             label = excluded.label,
@@ -245,7 +256,8 @@ async fn upsert_linked_folder_exec<'e, E: sqlx::Executor<'e, Database = sqlx::Sq
             preview_command = excluded.preview_command, preview_path = excluded.preview_path,
             proposed_preview_command = excluded.proposed_preview_command,
             preview_command_read_at_utc_ms = excluded.preview_command_read_at_utc_ms,
-            preview_first_start_warned_at_utc_ms = excluded.preview_first_start_warned_at_utc_ms",
+            preview_first_start_warned_at_utc_ms = excluded.preview_first_start_warned_at_utc_ms,
+            asset_rules_json = excluded.asset_rules_json",
     )
     .bind(&folder.id)
     .bind(&folder_path)
@@ -265,6 +277,7 @@ async fn upsert_linked_folder_exec<'e, E: sqlx::Executor<'e, Database = sqlx::Sq
     .bind(folder.proposed_preview_command.as_deref())
     .bind(folder.preview_command_read_at_utc_ms)
     .bind(folder.preview_first_start_warned_at_utc_ms)
+    .bind(asset_rules_json.as_deref())
     .execute(exec)
     .await?;
     Ok(())
@@ -1486,6 +1499,7 @@ mod tests {
                     web: false,
                     library_item_ids: vec!["skill_rust".to_owned()],
                 },
+                asset_worker: None,
             },
             output_contract: OutputContract::Code {
                 check_command: Some("cargo test".to_owned()),
@@ -1573,6 +1587,7 @@ mod tests {
                 ignored_files_to_copy: None,
                 is_git_repo: None,
                 link_status: None,
+                asset_rules: None,
             }],
             settings: Some(ProjectSettings {
                 rag_strategy: Some("fts".to_owned()),

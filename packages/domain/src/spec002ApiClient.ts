@@ -20,6 +20,7 @@ import type {
   AgentProfile,
   AgentRuntimeConfig,
   AgentUiMetadata,
+  AssetWorkerConfig,
   CommitAuthorMode,
   ContextMode,
   CoordinatorCommandKind,
@@ -40,6 +41,7 @@ import type {
   FlowTemplate,
   FlowTemplateId,
   FolderAccessMode,
+  FolderAssetRules,
   FolderLinkStatus,
   FolderPreflightCategory,
   FolderPreflightCheck,
@@ -87,6 +89,7 @@ import type {
   Value,
   YoloConfig,
 } from '@prometheon/contracts';
+import { ASSET_WAYS } from '@prometheon/contracts';
 import { ALL_DATA_FIELD_TYPES } from './agentFormRules';
 import { parseFallbackEntry, parseGateKind, parsePluginOverrides } from './apiClient';
 import {
@@ -346,6 +349,16 @@ export function parseLinkedFolder(value: unknown, field: string): LinkedFolder {
     ...(rec['ignored_files_to_copy'] !== undefined ? { ignored_files_to_copy: parseOpt(rec['ignored_files_to_copy'], (v) => expectStringArray(v, `${field}.ignored_files_to_copy`)) } : {}),
     ...(rec['is_git_repo'] !== undefined ? { is_git_repo: parseOpt(rec['is_git_repo'], (v) => expectBoolean(v, `${field}.is_git_repo`)) } : {}),
     ...(rec['link_status'] !== undefined ? { link_status: parseOpt(rec['link_status'], (v) => parseFolderLinkStatus(v, `${field}.link_status`)) } : {}),
+    ...(rec['asset_rules'] !== undefined ? { asset_rules: parseOpt(rec['asset_rules'], (v) => parseFolderAssetRules(v, `${field}.asset_rules`)) } : {}),
+  };
+}
+
+/** A folder's asset rules; a part left out stays out, and an empty list of paths stays empty (no check). */
+function parseFolderAssetRules(value: unknown, field: string): FolderAssetRules {
+  const rec = expectRecord(value, field);
+  return {
+    ...(rec['asset_paths'] !== undefined ? { asset_paths: parseOpt(rec['asset_paths'], (v) => expectStringArray(v, `${field}.asset_paths`)) } : {}),
+    ...(rec['max_file_bytes'] !== undefined ? { max_file_bytes: expectNullableNumber(rec['max_file_bytes'], `${field}.max_file_bytes`) } : {}),
   };
 }
 
@@ -799,6 +812,27 @@ export function parseToolPermissions(value: unknown, field: string): ToolPermiss
   };
 }
 
+/** Reads a block as Rust does: an unknown way is refused, each way is kept once in the enum's order. */
+export function parseAssetWorkerConfig(value: unknown, field: string): AssetWorkerConfig {
+  const rec = expectRecord(value, field);
+  const ways = expectArray(rec['ways'], `${field}.ways`).map((item, idx) => {
+    const way = ASSET_WAYS.find((known) => known === item);
+    if (way === undefined) throw new Error(`Invalid AssetWay for ${field}.ways[${String(idx)}]`);
+    return way;
+  });
+  return {
+    ways: ASSET_WAYS.filter((way) => ways.includes(way)),
+    output_path: expectString(rec['output_path'], `${field}.output_path`),
+    ...(rec['max_tries'] !== undefined ? { max_tries: expectNumber(rec['max_tries'], `${field}.max_tries`) } : {}),
+    ...(rec['candidate_count'] !== undefined
+      ? { candidate_count: expectNumber(rec['candidate_count'], `${field}.candidate_count`) }
+      : {}),
+    ...(rec['watch_folder'] !== undefined
+      ? { watch_folder: expectNullableString(rec['watch_folder'], `${field}.watch_folder`) }
+      : {}),
+  };
+}
+
 function parseAgentRuntimeConfig(
   value: unknown,
   field: string,
@@ -821,6 +855,9 @@ function parseAgentRuntimeConfig(
         ),
         main_prompt: expectString(rec['main_prompt'], `${field}.main_prompt`),
         tools: parseToolPermissions(rec['tools'], `${field}.tools`),
+        ...(rec['asset_worker'] !== undefined && rec['asset_worker'] !== null
+          ? { asset_worker: parseAssetWorkerConfig(rec['asset_worker'], `${field}.asset_worker`) }
+          : {}),
       };
     case 'custom_program':
       return {

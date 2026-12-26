@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
+import { isPassiveAudioMime, isPassiveRasterImageMime, isPassiveVideoMime } from '@prometheon/contracts';
 import type {
   AssetHandle,
   AssetKind,
@@ -148,6 +149,14 @@ function getAssetKindTone(kind: AssetKind): BadgeTone {
       return 'neutral';
     case 'Binary':
       return 'neutral';
+    case 'Audio':
+      return 'warning';
+    case 'Font':
+      return 'accent';
+    case 'Scene':
+      return 'accent';
+    case 'Data':
+      return 'info';
     default:
       return kind satisfies never;
   }
@@ -158,11 +167,15 @@ function isTextPreviewableAsset(kind: AssetKind, mime: string): boolean {
     case 'Text':
     case 'Code':
     case 'Log':
+    case 'Data':
       return true;
     case 'Image':
     case 'Video':
     case 'Model3d':
     case 'Binary':
+    case 'Audio':
+    case 'Font':
+    case 'Scene':
       return (
         mime.startsWith('text/') ||
         mime === 'application/json' ||
@@ -492,6 +505,11 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
         </div>
 
         <div className="flex items-center gap-1.5">
+          {handle.kind === 'Scene' ? (
+            <a href={assetUrl} target="_blank" rel="noopener noreferrer" data-testid={`asset-scene-open-${handle.hash}`} className="inline-flex h-7 items-center justify-center rounded-md bg-primary-solid px-2.5 text-xs font-medium text-primary-solid-foreground transition-opacity hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
+              Open in new tab
+            </a>
+          ) : null}
           {canPreviewText ? (
             <Button
               variant="secondary"
@@ -512,6 +530,14 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
           </a>
         </div>
       </div>
+
+      {isPassiveRasterImageMime(handle.mime) ? (
+        <img src={assetUrl} alt={handle.filename} loading="lazy" data-testid={`asset-image-${handle.hash}`} className="mt-2 max-h-48 max-w-full rounded-md bg-muted object-contain" />
+      ) : isPassiveAudioMime(handle.mime) ? (
+        <audio controls preload="metadata" src={assetUrl} aria-label={handle.filename} data-testid={`asset-audio-${handle.hash}`} className="mt-2 w-full" />
+      ) : isPassiveVideoMime(handle.mime) ? (
+        <video controls preload="metadata" src={assetUrl} aria-label={handle.filename} data-testid={`asset-video-${handle.hash}`} className="mt-2 max-h-56 w-full rounded-md bg-muted" />
+      ) : null}
 
       {renderInlinePreview()}
     </div>

@@ -158,6 +158,7 @@ fn sample_agent_req(
                 web: false,
                 library_item_ids,
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Any,
         budgets: InvocationBudgets {
@@ -558,6 +559,7 @@ async fn local_folder_and_git_repo_lifecycle_with_template_update_and_409_delete
         system_prompt,
         main_prompt,
         mut tools,
+        asset_worker,
     } = bound_agent.runtime
     else {
         return Err("expected CliHarness".into());
@@ -574,6 +576,7 @@ async fn local_folder_and_git_repo_lifecycle_with_template_update_and_409_delete
             system_prompt,
             main_prompt,
             tools,
+            asset_worker,
         },
         output_contract: bound_agent.output_contract,
         budgets: bound_agent.budgets,
@@ -656,6 +659,7 @@ async fn agent_validation_rejects_unknown_library_item_ids_and_local_mcp_rejects
         system_prompt,
         main_prompt,
         mut tools,
+        asset_worker,
     } = ok_agent.runtime
     else {
         return Err("expected CliHarness".into());
@@ -677,6 +681,7 @@ async fn agent_validation_rejects_unknown_library_item_ids_and_local_mcp_rejects
                 system_prompt,
                 main_prompt,
                 tools,
+                asset_worker,
             },
             output_contract: ok_agent.output_contract,
             budgets: ok_agent.budgets,

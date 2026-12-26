@@ -750,7 +750,7 @@ pub(crate) async fn store_trial_check(
         {
             let (kind, mime) = classify_file(&full);
             let put = match kind {
-                AssetKind::Text | AssetKind::Code | AssetKind::Log => {
+                AssetKind::Text | AssetKind::Code | AssetKind::Log | AssetKind::Data => {
                     match tokio::fs::read_to_string(&full).await {
                         Ok(text) => {
                             let masked = mask_secrets(&text);
@@ -761,9 +761,13 @@ pub(crate) async fn store_trial_check(
                         Err(_) => asset_store.put_file(&full, kind, mime, &nid).await,
                     }
                 }
-                AssetKind::Image | AssetKind::Video | AssetKind::Model3d | AssetKind::Binary => {
-                    asset_store.put_file(&full, kind, mime, &nid).await
-                }
+                AssetKind::Image
+                | AssetKind::Video
+                | AssetKind::Model3d
+                | AssetKind::Binary
+                | AssetKind::Audio
+                | AssetKind::Font
+                | AssetKind::Scene => asset_store.put_file(&full, kind, mime, &nid).await,
             };
             if let Ok(mut h) = put {
                 h.filename = mask_secrets(rel).into_owned();
@@ -784,6 +788,7 @@ pub(crate) async fn store_trial_check(
             git,
             owned_paths: None,
             owner_routes: None,
+            asset_output: None,
         },
     });
     let _ = db.update_trial_output_check(run_id, &res).await;

@@ -1,7 +1,11 @@
 import type {
   AgentAttribution,
   AgentDecisionRecord,
+  AssetInProject,
   AssetKind,
+  AssetMeasures,
+  AssetSource,
+  AssetWay,
   BoardColumn,
   HarnessOverview,
   FlowRepeat,
@@ -456,8 +460,80 @@ export function formatAssetKindLabel(kind: AssetKind): string {
       return 'Log';
     case 'Binary':
       return 'Binary';
+    case 'Audio':
+      return 'Sound';
+    case 'Font':
+      return 'Font';
+    case 'Scene':
+      return 'Scene';
+    case 'Data':
+      return 'Data';
     default: {
       const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
+/** What the app read from a kept file: "1024 × 512", "0:12", "12 files"; null when nothing is known. */
+export function formatAssetMeasures(measures: AssetMeasures | null | undefined): string | null {
+  const parts: string[] = [];
+  const { width_px: width, height_px: height, duration_ms: ms, file_count: files } = measures ?? {};
+  if (typeof width === 'number' && typeof height === 'number') parts.push(`${String(width)} × ${String(height)}`);
+  if (typeof ms === 'number' && ms > 0) parts.push(formatLiveElapsed(Math.max(1_000, ms)));
+  if (typeof files === 'number') parts.push(files === 1 ? '1 file' : `${String(files)} files`);
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** A way of making a file, in the words the asset detail uses. */
+export function formatAssetWay(way: AssetWay): string {
+  switch (way) {
+    case 'template':
+      return 'Template';
+    case 'picture':
+      return "Its CLI's picture maker";
+    case 'by_hand':
+      return 'By hand';
+    case 'code':
+      return 'Code';
+    case 'tool':
+      return 'A tool from the Library';
+    default:
+      return way satisfies never;
+  }
+}
+
+/** How a kept file was made: its way, and what it was made from when that says more. */
+export function formatAssetSource(source: AssetSource): { readonly way: string; readonly from: string | null } {
+  const way = formatAssetWay(source.from);
+  switch (source.from) {
+    case 'template':
+      return { way, from: source.template_id };
+    case 'picture':
+      return { way, from: source.prompt };
+    case 'by_hand':
+    case 'code':
+    case 'tool':
+      return { way, from: null };
+    default: {
+      const unreachable: never = source;
+      return unreachable;
+    }
+  }
+}
+
+/** Whether the folder still holds what was kept, in words; null when there is nothing to say. */
+export function formatAssetInProject(state: AssetInProject): string | null {
+  switch (state) {
+    case 'changed':
+      return 'Changed in the folder since';
+    case 'not_there':
+      return 'Not in the folder now';
+    case 'same':
+    case 'not_checked':
+      return null;
+    default: {
+      const unreachable: never = state;
       return unreachable;
     }
   }

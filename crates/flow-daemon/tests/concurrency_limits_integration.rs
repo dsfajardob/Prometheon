@@ -6,13 +6,14 @@
 )]
 
 //! FTR-QUEUE: the daemon-wide pool under a cap of 2, behind a run's gated harness, and its
-//! live settings route.
+//! live settings route; runs whose agents share a one-at-a-time Library tool take turns.
 
 mod support;
 
 use std::{
     collections::BTreeMap,
     num::NonZeroU32,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -23,16 +24,23 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    CliProviderDetector, ContractResult, EventPayload, EventStore, HarnessAdapter,
-    HarnessDetection, HarnessId, HarnessOutcome, HarnessRequest, NodeId, RawLogChunk, RunId,
-    SessionId,
+    AgentProfile, CliProviderDetector, ContractResult, EventFilter, EventPayload, EventStore,
+    FlowConfigFile, FlowEngineBackend, HarnessAdapter, HarnessDetection, HarnessId, HarnessOutcome,
+    HarnessRequest, LibraryItemId, LocalMcpServerConfig, LoginState, NodeId, RawLogChunk, RunId,
+    Session, SessionId, TimelineSpanKind, TurnStatus,
     session_runtime::{ConcurrencySettings, ExecutionLane, PermitBypassReason, SessionEvent},
     traits::{ExecutionPermit, ExecutionPermitPool, ExecutionPermitRequest},
 };
 use flow_daemon::{
-    DaemonConfig, WorkspaceDb, concurrency_pool::GlobalConcurrencyPool, start_daemon_with_detector,
+    DaemonConfig, RunningDaemon, WorkspaceDb, WorkspaceLookup,
+    agent_configs::persist_global_agent_profile_file_first,
+    concurrency_pool::GlobalConcurrencyPool, library_db::LibraryConfigStore,
+    start_daemon_with_detector,
 };
-use flow_engine::coordinator::{NodePermitFacts, PermitGatedHarness};
+use flow_engine::{
+    TurnRoundFlowEngine,
+    coordinator::{NodePermitFacts, PermitGatedHarness},
+};
 use serde_json::{Value, json};
 use tokio::{sync::mpsc, time::sleep};
 use tokio_util::sync::CancellationToken;
@@ -58,6 +66,7 @@ fn ask(session: &str, node: &str, lane: ExecutionLane) -> ExecutionPermitRequest
         local_model: false,
         lane,
         bypass: None,
+        exclusive_items: Vec::new(),
     }
 }
 
@@ -360,5 +369,222 @@ async fn the_general_settings_route_applies_new_caps_at_once_and_writes_never_lo
     );
     assert_eq!(*pool.branch_cap().borrow(), 3);
     daemon.shutdown().await;
+    Ok(())
+}
+
+/// Detects Hermes at the given fake CLI.
+struct HermesAt(PathBuf);
+
+#[async_trait]
+impl CliProviderDetector for HermesAt {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: HarnessId::new("Hermes"),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.0.clone()),
+            login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        }]
+    }
+}
+
+/// A one-step session flow on the agent `agt_tool`, its node changed by `overrides`.
+fn tool_flow(id: &str, overrides: Value) -> Result<Value, Box<dyn std::error::Error>> {
+    let config: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": id, "name": id, "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "s1", "order_index": 1, "title": "s1", "description": "", "output_kind": "Any"}],
+        "inputs": [], "loops": [],
+        "agents": [{"node_id": "n_s1", "label": "n_s1", "agent_id": "agt_tool", "turn_id": "s1",
+            "position": {"x": 1, "y": 0}, "overrides": overrides}],
+        "connections": [{"id": "e_s1", "from_node": "start", "from_port": "out", "to_node": "n_s1",
+            "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}],
+    }))?;
+    Ok(serde_json::to_value(
+        TurnRoundFlowEngine.compile_config_to_graph(&config)?,
+    )?)
+}
+
+/// Whether session `id` was placed in line, and the waits of its admissions.
+async fn queue_of(
+    d: &RunningDaemon,
+    ws: &Path,
+    id: &SessionId,
+) -> Result<(bool, Vec<u64>), Box<dyn std::error::Error>> {
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Ok((false, Vec::new()));
+    };
+    let filter = EventFilter {
+        session_id: Some(id.clone()),
+        run_id: None,
+    };
+    let (mut placed, mut waits) = (false, Vec::new());
+    for e in store.db().event_store().replay(&filter, 0, 1000).await? {
+        match e.payload {
+            EventPayload::Session(SessionEvent::NodeQueueUpdated { .. }) => placed = true,
+            EventPayload::Session(SessionEvent::NodeQueueAdmitted { waited_ms, .. }) => {
+                waits.push(waited_ms);
+            }
+            EventPayload::Session(_) | EventPayload::Run(_) => {}
+        }
+    }
+    Ok((placed, waits))
+}
+
+fn log_of(dir: &Path) -> Vec<String> {
+    let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+    log.lines().map(str::to_owned).collect()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runs_sharing_a_one_at_a_time_tool_take_turns_unless_it_is_off_or_taken_away() -> TestResult
+{
+    use std::os::unix::fs::PermissionsExt;
+    let (data, gate) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let wss = [tempfile::tempdir()?, tempfile::tempdir()?];
+    // The agent's work logs its start, waits for the test's release (20 s at most), logs its end.
+    let cli = gate.path().join("hermes");
+    let script = format!(
+        "#!/bin/sh\nD='{}'\ncase \"$*\" in *SCENE_WORK*) echo start >> \"$D/log\"; i=0; while [ ! -e \"$D/release\" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; echo end >> \"$D/log\" ;; esac\necho done\n",
+        gate.path().display()
+    );
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let library = LibraryConfigStore::new(data.path());
+    let tool = |on| LocalMcpServerConfig {
+        id: LibraryItemId::new("mcp_scene"),
+        name: "Scene".to_owned(),
+        command: "scene-mcp".to_owned(),
+        args: Vec::new(),
+        env_names: Vec::new(),
+        enabled: true,
+        one_at_a_time: Some(on),
+    };
+    library.upsert_local_mcp(tool(true))?;
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(HermesAt(cli))).await?;
+    let agent: AgentProfile = serde_json::from_value(json!({
+        "id": "agt_tool", "project_id": null, "name": "agt_tool", "role": "worker", "avatar_cas_hash": null,
+        "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
+            "system_prompt": "", "main_prompt": "SCENE_WORK", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": ["mcp_scene"]}},
+        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+        "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+    }))?;
+    let registry = d.state().harness_registry.as_ref();
+    persist_global_agent_profile_file_first(
+        &d.state().db,
+        data.path(),
+        &agent,
+        registry,
+        false,
+        None,
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    let bare = json!({"tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}});
+    for flow in [
+        tool_flow("flw_tool", Value::Null)?,
+        tool_flow("flw_bare", bare)?,
+    ] {
+        let (status, body) = send_to(&d, "/api/flows", Method::POST, Some(flow)).await?;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let mut projects = Vec::new();
+    for ws in &wss {
+        let body = json!({"name": "P", "description": "", "root_path": ws.path()});
+        let (status, project) = send_to(&d, "/api/projects", Method::POST, Some(body)).await?;
+        assert_eq!(status, StatusCode::CREATED, "{project}");
+        projects.push(project["id"].clone());
+    }
+
+    // (one at a time on, the second session's flow, they take turns)
+    for (on, second, turns) in [
+        (true, "flw_tool", true),
+        (false, "flw_tool", false),
+        (true, "flw_bare", false),
+    ] {
+        library.upsert_local_mcp(tool(on))?;
+        for file in ["log", "release"] {
+            std::fs::remove_file(gate.path().join(file)).ok();
+        }
+        let mut sessions = Vec::new();
+        for (project, flow) in projects.iter().zip(["flw_tool", second]) {
+            let req = json!({"project_id": project, "flow_id": flow, "title": flow, "brief": "Goal", "yolo_enabled": false, "turns": []});
+            let (status, body) = send_to(&d, "/api/sessions", Method::POST, Some(req)).await?;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            sessions.push(serde_json::from_value::<Session>(body)?);
+        }
+        let case = format!("one at a time {on}, second flow {second}");
+        // Waits on state: one process running and the other node in line, or both running.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let started = log_of(gate.path()).len();
+            let mut placed = false;
+            for (ws, s) in wss.iter().zip(&sessions) {
+                placed |= queue_of(&d, ws.path(), &s.id).await?.0;
+            }
+            if (turns && started == 1 && placed) || (!turns && started == 2) {
+                break;
+            }
+            let now = tokio::time::Instant::now();
+            assert!(
+                now < deadline && !(turns && started > 1),
+                "{case}: {started} started, in line {placed}"
+            );
+            sleep(Duration::from_millis(50)).await;
+        }
+        std::fs::write(gate.path().join("release"), "")?;
+        let mut waited_spans = Vec::new();
+        for (ws, s) in wss.iter().zip(&sessions) {
+            let uri = format!("/api/sessions/{}", s.id);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            let done: Session = loop {
+                let (_, body) = send_to(&d, &uri, Method::GET, None).await?;
+                let session: Session = serde_json::from_value(body)?;
+                if session.turns.iter().all(|t| t.status == TurnStatus::Done) {
+                    break session;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "{case}: {:?}",
+                    session.turns
+                );
+                sleep(Duration::from_millis(50)).await;
+            };
+            let (placed, waits) = queue_of(&d, ws.path(), &s.id).await?;
+            let spans: Vec<u64> = (done.timeline.iter())
+                .filter(|t| t.kind == TimelineSpanKind::QueueWait)
+                .filter_map(|t| u64::try_from(t.end_utc_ms - t.start_utc_ms).ok())
+                .collect();
+            if placed {
+                // Its wait is a queue span, left out of its working time.
+                assert_eq!(spans.len(), 1, "{case}: {waits:?}");
+                assert!(
+                    waits.iter().any(|w| *w > 0 && spans.contains(w)),
+                    "{case}: {waits:?}"
+                );
+            }
+            assert_eq!(placed, !spans.is_empty(), "{case}: {spans:?}");
+            waited_spans.extend(spans);
+        }
+        let expected = if turns {
+            ["start", "end", "start", "end"]
+        } else {
+            ["start", "start", "end", "end"]
+        };
+        assert_eq!(log_of(gate.path()), expected, "{case}");
+        assert_eq!(waited_spans.len(), usize::from(turns), "{case}");
+    }
+    d.shutdown().await;
     Ok(())
 }

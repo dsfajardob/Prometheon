@@ -184,6 +184,8 @@ pub struct ChildReturns {
     pub values: BTreeMap<String, Value>,
     pub declared: Vec<DataFieldDef>,
     pub card_drafts: Vec<StructuredCardDraft>,
+    /// The child's last step makes assets: its files are work in the folder (G6).
+    pub makes_assets: bool,
 }
 
 /// What a child returned: declared returns, a card flow's `card_fields`, or else what the last
@@ -210,6 +212,7 @@ pub fn resolve_child_returns(
         }
     }
     let last = (steps.iter().enumerate()).max_by_key(|(at, s)| (s.order_index, *at));
+    let makes_assets = last.is_some_and(|(_, s)| s.output_kind == Some(OutputKind::Asset));
     let last = last.filter(|_| declared.is_empty() && !cards);
     let last_nodes = last.map(|(_, s)| step_last_nodes(graph, &s.id, disabled));
     let mut texts = Vec::new();
@@ -257,11 +260,14 @@ pub fn resolve_child_returns(
         values,
         declared,
         card_drafts,
+        makes_assets,
     }
 }
 
 /// The parent's check of what a completed child returned, as of any output of `output_kind`
 /// (`evidence` from the daemon). A stopped child passes unless the step plans cards and none came.
+/// A child that makes assets fills a place for code (G6) with a commit on its branch or, without
+/// one, with the files it kept or staged: those are then checked as assets.
 #[must_use]
 pub fn check_child_handover_output(
     output_kind: OutputKind,
@@ -269,6 +275,13 @@ pub fn check_child_handover_output(
     returns: &ChildReturns,
     mut evidence: OutputEvidence,
 ) -> OutputCheckResult {
+    let committed = (evidence.git.as_ref()).is_some_and(|g| g.commits_after_start > 0);
+    let kept = returns.makes_assets && !committed && !evidence.assets.is_empty();
+    let output_kind = if output_kind == OutputKind::Code && kept {
+        OutputKind::Asset
+    } else {
+        output_kind
+    };
     let no_cards = output_kind == OutputKind::Cards && returns.card_drafts.is_empty();
     if status == ChildHandoverStatus::Stopped {
         let message = "The flow stopped before it returned cards to plan.".to_owned();
@@ -723,6 +736,49 @@ mod tests {
             OutputEvidence::default(),
         );
         assert!(!result.passed());
+        Ok(())
+    }
+
+    /// G6 at run time: an Asset child fills a Code place with a commit on its branch or, without
+    /// one, with the files it kept; a child that makes no assets still needs its commit.
+    #[test]
+    fn an_asset_child_fills_a_code_place_with_a_commit_or_its_kept_files() -> TestResult {
+        let made = json!([{ "id": "t1", "order_index": 1, "title": "Make", "description": "",
+            "output_kind": "Asset" }]);
+        let made = graph(made, json!([agent("maker", "t1")]), Value::Null)?;
+        let ran = snapshot(json!({ "maker": { "kind": "text", "text": "Made badge.svg" } }))?;
+        let assets = resolve_child_returns(&made, &ran, &BTreeMap::new(), &on);
+        assert!(assets.makes_assets);
+        let text = ChildReturns {
+            makes_assets: false,
+            ..assets.clone()
+        };
+        let file: flow_contracts::AssetHandle = serde_json::from_value(json!({
+            "hash": "a".repeat(64), "size_bytes": 3, "mime": "image/svg+xml", "kind": "Image",
+            "filename": "badge.svg", "producer_node": "maker" }))?;
+        let evidence = |commits: u32, files: Vec<flow_contracts::AssetHandle>| OutputEvidence {
+            assets: files,
+            git: Some(flow_contracts::GitEvidence {
+                commits_after_start: commits,
+                tree_clean: true,
+            }),
+            ..OutputEvidence::default()
+        };
+        let completed = ChildHandoverStatus::Completed;
+        for (returns, commits, files, passed) in [
+            (&assets, 0, vec![file.clone()], true),
+            (&assets, 1, Vec::new(), true),
+            (&assets, 0, Vec::new(), false),
+            (&text, 0, vec![file], false),
+        ] {
+            let found = check_child_handover_output(
+                OutputKind::Code,
+                completed,
+                returns,
+                evidence(commits, files),
+            );
+            assert_eq!(found.passed(), passed, "{commits} {found:?}");
+        }
         Ok(())
     }
 

@@ -19,8 +19,8 @@ import type {
   GitIdentitySource,
   AfterRestartPolicy,
   AppetiteChoice,
-  AssetKind,
   AttemptEnd,
+  AutoDisabledNode,
   AttentionItem,
   AttentionKind,
   BoardColumn,
@@ -129,6 +129,7 @@ import type {
   SessionLaunchSnapshot,
   SessionNodeOverride,
   SessionPreflightCheck,
+  StartNodeDisableReason,
   SessionPreflightResponse,
   SessionRepeatState,
   SessionRoundRecord,
@@ -188,12 +189,14 @@ import type {
   ViewedFile,
   Weekday,
 } from '@prometheon/contracts';
+import { readAssetKind } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
 import { parseAttentionSnapshot } from './attentionApiClient';
 import type { AttentionLists, AttentionRow } from './attentionApiClient';
 import { parseSessionEstimate } from './estimateApiClient';
 import { parseEnvAuditSummary } from './environmentApiClient';
 import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
+import { parseReviewCommentMediaFields } from './mediaReviewApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseFlowRepeat, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
@@ -706,6 +709,7 @@ export function parseReviewComment(value: unknown, field: string): ReviewComment
     anchor_status,
     created_at_ms: expectNumber(rec['created_at_ms'], `${field}.created_at_ms`),
     updated_at_ms: expectNumber(rec['updated_at_ms'], `${field}.updated_at_ms`),
+    ...parseReviewCommentMediaFields(rec, field),
   };
 }
 
@@ -1047,21 +1051,6 @@ function parseTimelineSpanKind(
   }
 }
 
-function parseAssetKind(value: unknown, field: string): AssetKind {
-  switch (value) {
-    case 'Text':
-    case 'Code':
-    case 'Image':
-    case 'Video':
-    case 'Model3d':
-    case 'Log':
-    case 'Binary':
-      return value;
-    default:
-      throw new Error(`Invalid AssetKind for ${field}`);
-  }
-}
-
 /** An item's kind, or null for a word this build does not know (a newer daemon): the item is kept. */
 function parseAttentionKind(value: unknown): AttentionKind | null {
   switch (value) {
@@ -1080,6 +1069,7 @@ function parseAttentionKind(value: unknown): AttentionKind | null {
     case 'QuotaExhausted':
     case 'UnreadProgram':
     case 'UnreadCodeNode':
+    case 'PictureWanted':
       return value;
     default:
       return null;
@@ -1322,6 +1312,8 @@ function parseSessionTurn(value: unknown, field: string): SessionTurn {
     ...(Array.isArray(rec['spec_checks']) ? { spec_checks: rec['spec_checks'].map((c, i) => parseSpecCheckAttempt(c, `${field}.spec_checks[${String(i)}]`)) } : {}),
     ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
     ...(rec['card_progress'] != null ? { card_progress: parseTurnCardProgress(rec['card_progress'], `${field}.card_progress`) } : {}),
+    // The flow step this turn runs: the Graph's handover chips find their step by it.
+    ...(typeof rec['step_id'] === 'string' ? { step_id: rec['step_id'] } : {}),
   };
 }
 
@@ -1537,7 +1529,7 @@ function parseSessionAssetRecord(
   return {
     id: expectString(rec['id'], `${field}.id`),
     filename: expectString(rec['filename'], `${field}.filename`),
-    kind: parseAssetKind(rec['kind'], `${field}.kind`),
+    kind: readAssetKind(rec['kind']),
     mime: expectString(rec['mime'], `${field}.mime`),
     size_bytes: expectNumber(rec['size_bytes'], `${field}.size_bytes`),
     turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
@@ -1685,6 +1677,34 @@ function parseNamedInputs(value: unknown, field: string): { [key in string]: str
   return Object.fromEntries(Object.entries(rec).map(([k, v]) => [k, expectString(v, `${field}.${k}`)]));
 }
 
+/** The values a start gives what the flow takes (`given.<name>`); `null` as sent. */
+function parseGivenValues(value: unknown, field: string): { [key in string]: string } | null {
+  return value === null ? null : parseNamedInputs(value, field);
+}
+
+function parseStartNodeDisableReason(value: unknown, field: string): StartNodeDisableReason {
+  switch (value) {
+    case 'no_picture_maker':
+    case 'no_library_tool':
+    case 'cli_not_installed':
+      return value;
+    default:
+      throw new Error(`Invalid StartNodeDisableReason for ${field}`);
+  }
+}
+
+/** A node the start turns off because it cannot work on this computer. */
+function parseAutoDisabledNode(value: unknown, field: string): AutoDisabledNode {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    ...(rec['step_id'] === undefined ? {} : { step_id: expectNullableString(rec['step_id'], `${field}.step_id`) }),
+    reasons: expectArray(rec['reasons'], `${field}.reasons`).map((r, i) => parseStartNodeDisableReason(r, `${field}.reasons[${String(i)}]`)),
+    summary: expectString(rec['summary'], `${field}.summary`),
+    ...(rec['remediation'] === undefined ? {} : { remediation: expectNullableString(rec['remediation'], `${field}.remediation`) }),
+  };
+}
+
 function parseCreateSessionTurnInput(value: unknown, field: string): CreateSessionTurnInput {
   const rec = expectRecord(value, field);
   return {
@@ -1703,7 +1723,7 @@ function parseSessionAttachment(value: unknown, field: string): SessionAttachmen
   return {
     name: expectString(rec['name'], `${field}.name`),
     path: expectString(rec['path'], `${field}.path`),
-    kind: parseAssetKind(rec['kind'], `${field}.kind`),
+    kind: readAssetKind(rec['kind']),
     ...(rec['hash'] !== undefined ? { hash: expectNullableString(rec['hash'], `${field}.hash`) } : {}),
   };
 }
@@ -1751,6 +1771,7 @@ function parseCreateSessionRequest(value: unknown, field: string): CreateSession
       : {}),
     ...(disabled !== undefined ? { disabled_node_ids: disabled === null ? null : expectStringArray(disabled, `${field}.disabled_node_ids`) } : {}),
     ...(has('appetite') ? { appetite: parseAppetite(rec['appetite'], `${field}.appetite`) } : {}),
+    ...(has('given_values') ? { given_values: parseGivenValues(rec['given_values'], `${field}.given_values`) } : {}),
   };
 }
 
@@ -1774,6 +1795,9 @@ export function parseSessionPreflightResponse(value: unknown, field: string = 'S
       can_launch: expectBoolean(report['can_launch'], `${field}.report.can_launch`),
       skipped_step_ids: expectStringArray(report['skipped_step_ids'], `${field}.report.skipped_step_ids`),
       checks: expectArray(report['checks'], `${field}.report.checks`).map((c, i) => parseSessionPreflightCheck(c, `${field}.report.checks[${String(i)}]`)),
+      ...(report['auto_disabled_nodes'] === undefined
+        ? {}
+        : { auto_disabled_nodes: report['auto_disabled_nodes'] === null ? null : expectArray(report['auto_disabled_nodes'], `${field}.report.auto_disabled_nodes`).map((n, i) => parseAutoDisabledNode(n, `${field}.report.auto_disabled_nodes[${String(i)}]`)) }),
     },
     defaults: parseCreateSessionRequest(rec['defaults'], `${field}.defaults`),
     inputs: expectArray(rec['inputs'], `${field}.inputs`).map((d, i) => parseFlowInputBindingDef(d, `${field}.inputs[${String(i)}]`)),
@@ -1853,6 +1877,7 @@ function parseChildSessionLink(value: unknown, field: string): ChildSessionLink 
     start_commits: parseNamedInputs(rec['start_commits'], `${field}.start_commits`),
     ...(rec['card_code'] === undefined ? {} : { card_code: expectNullableString(rec['card_code'], `${field}.card_code`) }),
     ...(rec['paused_with_parent'] === undefined ? {} : { paused_with_parent: parseNullableBoolean(rec['paused_with_parent'], `${field}.paused_with_parent`) }),
+    ...(rec['given_values'] === undefined ? {} : { given_values: parseGivenValues(rec['given_values'], `${field}.given_values`) }),
   };
 }
 
@@ -1996,6 +2021,7 @@ function parseLaunchSnapshot(value: unknown, field: string): { launch_snapshot?:
         ...(rec['chosen_disabled_node_ids'] === undefined ? {} : { chosen_disabled_node_ids: rec['chosen_disabled_node_ids'] === null ? null : expectStringArray(rec['chosen_disabled_node_ids'], `${field}.chosen_disabled_node_ids`) }),
         ...(rec['attachments'] === undefined ? {} : { attachments: rec['attachments'] === null ? null : list(parseSessionAttachment)(rec['attachments'], `${field}.attachments`) }),
         ...(rec['tree_flows'] === undefined ? {} : { tree_flows: rec['tree_flows'] === null ? null : list(parseFrozenTreeFlow)(rec['tree_flows'], `${field}.tree_flows`) }),
+        ...(rec['given_values'] === undefined ? {} : { given_values: parseGivenValues(rec['given_values'], `${field}.given_values`) }),
         launched_at_utc_ms: expectNumber(rec['launched_at_utc_ms'], `${field}.launched_at_utc_ms`),
       },
     };
@@ -2444,7 +2470,7 @@ function oneOf<T extends string>(options: readonly T[], value: unknown, field: s
 
 const NODE_RUN_STATUSES: readonly NodeRunStatus[] = ['Pending', 'Running', 'Succeeded', 'Skipped', 'Failed', 'Cancelled', 'RolledBack'];
 const REPLAY_FRAME_KINDS: readonly ReplayFrameKind[] = ['NodeState', 'CardMoved', 'ValueEmitted', 'TurnStarted', 'TurnFinished', 'RoundLine'];
-const TIMELINE_MARK_KINDS: readonly TimelineMarkKind[] = ['Delivery', 'Limit', 'Round'];
+const TIMELINE_MARK_KINDS: readonly TimelineMarkKind[] = ['Delivery', 'Limit', 'Round', 'Asset'];
 
 function parseTimelineLaneSpan(value: unknown, field: string): TimelineLaneSpan {
   const rec = expectRecord(value, field);
@@ -3615,6 +3641,7 @@ export function createSpec003ApiClient(
 const PROMPT_PART_ORIGINS: readonly PromptPartOrigin[] = [
   'AgentSystem', 'ProjectInstruction', 'ProjectFolders', 'SkillsAndRules', 'LibrarySkills',
   'PinnedContext', 'PluginContext', 'MainTemplate', 'HandoffBrief', 'CardContext', 'PeerQuestion', 'RuntimeFooter',
+  'ArtDirection',
 ];
 function parsePromptPartOrigin(v: unknown, f: string): PromptPartOrigin {
   const origin = PROMPT_PART_ORIGINS.find((o) => o === v);

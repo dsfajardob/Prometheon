@@ -80,6 +80,7 @@ import {
   parseAgentBackingKind,
   parseAgentCategory,
   parseAgentProfile,
+  parseAssetWorkerConfig,
   parseContextMode,
   parseCoordinatorCommands,
   parseDataFieldDef,
@@ -560,6 +561,7 @@ export function parseAgentConfigFile(
       ? { declared_outputs: orNull(rec['declared_outputs'], `${field}.declared_outputs`, listOf(parseContractOutput)) }
       : {}),
     ...(rec['loop_guard'] !== undefined ? { loop_guard: orNull(rec['loop_guard'], `${field}.loop_guard`, parseLoopGuard) } : {}),
+    ...(rec['asset_worker'] !== undefined ? { asset_worker: orNull(rec['asset_worker'], `${field}.asset_worker`, parseAssetWorkerConfig) } : {}),
     ...(rec['plugins'] !== undefined ? { plugins: parsePluginOverrides(rec['plugins'], `${field}.plugins`) } : {}),
     ...(rec['coordinator_commands'] !== undefined ? { coordinator_commands: parseCoordinatorCommands(rec['coordinator_commands'], `${field}.coordinator_commands`) } : {}),
   };

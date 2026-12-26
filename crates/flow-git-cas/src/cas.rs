@@ -92,6 +92,66 @@ impl FsAssetStore {
             .join(format!("stage-{pid}-{nanos}-{seq}.tmp"))
     }
 
+    /// Copies `source` into a staging file while hashing it and installs it as a blob; with a
+    /// `limit`, the copy stops with an error once more than `limit` bytes were read.
+    async fn store_stream(
+        &self,
+        mut source: tokio::fs::File,
+        limit: Option<u64>,
+    ) -> ContractResult<(Blake3Hash, u64)> {
+        tokio::fs::create_dir_all(self.tmp_dir()).await?;
+
+        let staging_path = self.next_staging_path();
+        let mut staging = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging_path)
+            .await?;
+
+        let mut hasher = blake3::Hasher::new();
+        let mut buf = vec![0_u8; STREAM_BUFFER_BYTES];
+        let mut size_bytes: u64 = 0;
+
+        let stream_result: ContractResult<()> = async {
+            loop {
+                let bytes_read = source.read(&mut buf).await?;
+                if bytes_read == 0 {
+                    break;
+                }
+                let chunk = buf
+                    .get(..bytes_read)
+                    .ok_or_else(|| ContractError::Cas("read length exceeded buffer".to_owned()))?;
+                let delta = u64::try_from(bytes_read)
+                    .map_err(|e| ContractError::Cas(format!("size conversion overflow: {e}")))?;
+                size_bytes = size_bytes.saturating_add(delta);
+                if let Some(max) = limit
+                    && size_bytes > max
+                {
+                    return Err(ContractError::InvalidInput(format!(
+                        "the file grew past the limit of {max} bytes while it was read"
+                    )));
+                }
+                hasher.update(chunk);
+                staging.write_all(chunk).await?;
+            }
+            staging.flush().await?;
+            staging.sync_all().await?;
+            Ok(())
+        }
+        .await;
+
+        drop(staging);
+
+        if let Err(err) = stream_result {
+            cleanup_file_force(&staging_path).await;
+            return Err(err);
+        }
+
+        let hash = Blake3Hash::new(hasher.finalize().to_hex().to_string());
+        self.install_staging_blob(&staging_path, &hash).await?;
+        Ok((hash, size_bytes))
+    }
+
     async fn install_staging_blob(
         &self,
         staging_path: &Path,
@@ -133,6 +193,19 @@ impl FsAssetStore {
             }
         }
     }
+}
+
+/// The file opened is a plain file of the size seen, and on Unix the very file seen (same device
+/// and inode), so a link put in its place between the look and the open is never read.
+fn is_same_plain_file(seen: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    let same = {
+        use std::os::unix::fs::MetadataExt;
+        seen.dev() == opened.dev() && seen.ino() == opened.ino()
+    };
+    #[cfg(not(unix))]
+    let same = true;
+    same && opened.is_file() && opened.len() == seen.len()
 }
 
 #[cfg(unix)]
@@ -185,57 +258,56 @@ impl AssetStore for FsAssetStore {
         mime: &str,
         producer: &NodeId,
     ) -> ContractResult<AssetHandle> {
-        let mut source = tokio::fs::File::open(path).await?;
-        tokio::fs::create_dir_all(self.tmp_dir()).await?;
-
-        let staging_path = self.next_staging_path();
-        let mut staging = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staging_path)
-            .await?;
-
-        let mut hasher = blake3::Hasher::new();
-        let mut buf = vec![0_u8; STREAM_BUFFER_BYTES];
-        let mut size_bytes: u64 = 0;
-
-        let stream_result: ContractResult<()> = async {
-            loop {
-                let bytes_read = source.read(&mut buf).await?;
-                if bytes_read == 0 {
-                    break;
-                }
-                let chunk = buf
-                    .get(..bytes_read)
-                    .ok_or_else(|| ContractError::Cas("read length exceeded buffer".to_owned()))?;
-                hasher.update(chunk);
-                staging.write_all(chunk).await?;
-                let delta = u64::try_from(bytes_read)
-                    .map_err(|e| ContractError::Cas(format!("size conversion overflow: {e}")))?;
-                size_bytes = size_bytes.saturating_add(delta);
-            }
-            staging.flush().await?;
-            staging.sync_all().await?;
-            Ok(())
-        }
-        .await;
-
-        drop(staging);
-
-        if let Err(err) = stream_result {
-            cleanup_file_force(&staging_path).await;
-            return Err(err);
-        }
-
-        let hash = Blake3Hash::new(hasher.finalize().to_hex().to_string());
-        self.install_staging_blob(&staging_path, &hash).await?;
-
+        let source = tokio::fs::File::open(path).await?;
+        let (hash, size_bytes) = self.store_stream(source, None).await?;
         Ok(AssetHandle {
             hash,
             kind,
             mime: mime.to_owned(),
             size_bytes,
             filename: extract_filename(path),
+            producer_node: producer.clone(),
+        })
+    }
+
+    /// Looks at `source_path` once without following a link, opens it once, keeps the open
+    /// file only when it is that same plain file, and stops the copy past `max_bytes`.
+    async fn put_file_bounded(
+        &self,
+        source_path: &Path,
+        max_bytes: u64,
+        kind: AssetKind,
+        mime: &str,
+        producer: &NodeId,
+    ) -> ContractResult<AssetHandle> {
+        let seen = tokio::fs::symlink_metadata(source_path).await?;
+        if !seen.file_type().is_file() {
+            return Err(ContractError::InvalidInput(format!(
+                "'{}' is not a plain file",
+                source_path.display()
+            )));
+        }
+        if seen.len() > max_bytes {
+            return Err(ContractError::InvalidInput(format!(
+                "'{}' has {} bytes, more than the limit of {max_bytes}",
+                source_path.display(),
+                seen.len()
+            )));
+        }
+        let source = tokio::fs::File::open(source_path).await?;
+        if !is_same_plain_file(&seen, &source.metadata().await?) {
+            return Err(ContractError::InvalidInput(format!(
+                "'{}' changed while it was opened",
+                source_path.display()
+            )));
+        }
+        let (hash, size_bytes) = self.store_stream(source, Some(max_bytes)).await?;
+        Ok(AssetHandle {
+            hash,
+            kind,
+            mime: mime.to_owned(),
+            size_bytes,
+            filename: extract_filename(source_path),
             producer_node: producer.clone(),
         })
     }
@@ -353,6 +425,115 @@ impl AssetStore for FsAssetStore {
             .map_err(|err| ContractError::Cas(format!("materialize join error: {err}")))??;
 
         set_file_writable(dest_path).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    async fn blob_count(store: &FsAssetStore) -> usize {
+        let mut count = 0;
+        let mut dirs = vec![store.blobs_dir(), store.tmp_dir()];
+        while let Some(dir) = dirs.pop() {
+            let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+                continue;
+            };
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                match entry.file_type().await {
+                    Ok(kind) if kind.is_dir() => dirs.push(entry.path()),
+                    Ok(_) => count += 1,
+                    Err(_) => {}
+                }
+            }
+        }
+        count
+    }
+
+    #[tokio::test]
+    async fn put_file_bounded_keeps_only_a_plain_file_within_the_limit() -> TestResult {
+        let dir = tempfile::TempDir::new()?;
+        let store = FsAssetStore::new(dir.path().join("assets"));
+        let file = dir.path().join("hero.png");
+        let bytes = b"ten bytes!";
+        tokio::fs::write(&file, bytes).await?;
+        tokio::fs::create_dir(dir.path().join("folder")).await?;
+        let mut cases = vec![
+            (file.clone(), 10, true),
+            (file.clone(), 9, false),
+            (dir.path().join("folder"), 10, false),
+            (dir.path().join("missing.png"), 10, false),
+        ];
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.png");
+            std::os::unix::fs::symlink(&file, &link)?;
+            cases.push((link, 10, false));
+        }
+        let node = NodeId::from("artist");
+        for (path, max_bytes, kept) in &cases {
+            let put = store
+                .put_file_bounded(path, *max_bytes, AssetKind::Image, "image/png", &node)
+                .await;
+            assert_eq!(put.is_ok(), *kept, "{} at {max_bytes}", path.display());
+            if let Ok(handle) = put {
+                assert_eq!(handle.hash.as_str(), blake3::hash(bytes).to_hex().as_str());
+                assert_eq!(
+                    (handle.size_bytes, handle.filename.as_str()),
+                    (10, "hero.png")
+                );
+                assert_eq!(
+                    tokio::fs::read(store.blob_path(&handle.hash)?).await?,
+                    bytes
+                );
+            }
+        }
+        assert_eq!(blob_count(&store).await, 1, "a refused file leaves nothing");
+
+        // `put_file` behaves as before: the same blob, and it still reads through a link.
+        let plain = store
+            .put_file(&file, AssetKind::Image, "image/png", &node)
+            .await?;
+        assert_eq!(plain.hash.as_str(), blake3::hash(bytes).to_hex().as_str());
+        #[cfg(unix)]
+        {
+            let linked = store
+                .put_file(
+                    &dir.path().join("link.png"),
+                    AssetKind::Image,
+                    "image/png",
+                    &node,
+                )
+                .await?;
+            assert_eq!(
+                (linked.hash, linked.filename.as_str()),
+                (plain.hash, "link.png")
+            );
+        }
+        assert_eq!(blob_count(&store).await, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_copy_stops_with_an_error_once_it_passes_the_limit() -> TestResult {
+        let dir = tempfile::TempDir::new()?;
+        let store = FsAssetStore::new(dir.path().join("assets"));
+        let file = dir.path().join("grown.bin");
+        tokio::fs::write(&file, vec![7_u8; STREAM_BUFFER_BYTES + 5]).await?;
+        let limit = u64::try_from(STREAM_BUFFER_BYTES)?;
+        for (limit, kept) in [(Some(limit), false), (Some(limit + 5), true), (None, true)] {
+            let source = tokio::fs::File::open(&file).await?;
+            let stored = store.store_stream(source, limit).await;
+            assert_eq!(stored.is_ok(), kept, "limit {limit:?}");
+        }
+        assert_eq!(
+            blob_count(&store).await,
+            1,
+            "the stopped copy left no staging file"
+        );
         Ok(())
     }
 }

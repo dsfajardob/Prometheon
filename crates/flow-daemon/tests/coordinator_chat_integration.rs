@@ -215,6 +215,7 @@ async fn fixture() -> TestResult<Fixture> {
                 web: true,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Any,
         budgets: InvocationBudgets {
@@ -334,6 +335,7 @@ async fn agent(
                 web: false,
                 library_item_ids: Vec::new(),
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Any,
         budgets: InvocationBudgets {

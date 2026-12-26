@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseFlowValue } from './apiClient';
 import { createEstimateApiClient } from './estimateApiClient';
 import { computeContinueSessions } from './sessionRules';
 import { createSpec002ApiClient } from './spec002ApiClient';
 import {
   createSpec003ApiClient,
+  parseInvocationDetailResponse,
   parseReviewComment,
   parseSession,
   parseSessionPreflightResponse,
@@ -54,6 +56,24 @@ describe('spec003ApiClient round team', () => {
     for (const role of ['checker', 'Owner', null, undefined]) {
       expect(() => parseSession(withRole(role))).toThrow('Invalid RoundTeamRole for Session.round_team.members[0].role');
     }
+  });
+});
+
+describe('asset kinds in both API clients', () => {
+  it.each([['Audio', 'Audio'], ['Data', 'Data'], ['Hologram', 'Binary']])('reads %s as %s and never throws', (raw, kind) => {
+    const asset = { id: 'a1', filename: 'f', kind: raw, mime: 'x/y', size_bytes: 1, producer_agent: 'p', created_at_utc_ms: 1 };
+    expect(parseSession({ ...makeSession({ id: 'ses_kind' }), assets: [asset] }).assets[0]?.kind).toBe(kind);
+    const handle = { hash: 'h', kind: raw, mime: 'x/y', size_bytes: 1, filename: 'f', producer_node: 'n' };
+    expect(parseFlowValue({ Asset: handle }, 'value')).toEqual({ Asset: { ...handle, kind } });
+  });
+});
+
+describe('prompt part origins in the invocation reader', () => {
+  it('reads the art direction part of the prompt and of the kept parts', () => {
+    const base = { id: 'inv_1', run_id: 'run_1', node_id: 'n1', agent_id: 'a1', iteration: 1, is_demo: false, succeeded: true, started_at_utc_ms: 1, duration_ms: 2, input_tokens: 0, output_tokens: 0, incomplete_metrics: false };
+    const part = { origin: 'ArtDirection', source: null, content: 'Flat shading.' };
+    const read = parseInvocationDetailResponse({ ...base, prompt: { system_parts: [], main_parts: [part] }, prompt_parts: [{ section: 'main', ...part }] });
+    expect([read.prompt?.main_parts[0]?.origin, read.prompt_parts?.[0]?.origin]).toEqual(['ArtDirection', 'ArtDirection']);
   });
 });
 

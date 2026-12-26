@@ -1,0 +1,345 @@
+{
+  "flow_id": "tpl_game_dev",
+  "step_ids": [
+    "turn_1_plan",
+    "turn_2_build"
+  ],
+  "nodes": [
+    {
+      "id": "agent-game-dev",
+      "kind": "Agent",
+      "agent_id": "agt_starter_frontend",
+      "required_output": "Code",
+      "step_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-pm",
+      "kind": "Agent",
+      "agent_id": "agt_starter_pm",
+      "required_output": "Cards",
+      "step_id": "turn_1_plan",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-qa",
+      "kind": "Agent",
+      "agent_id": "agt_starter_qa",
+      "required_output": "Verdict",
+      "step_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "loop_member_ids": []
+    },
+    {
+      "id": "build-router",
+      "kind": "Router",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_build",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "dev-loop",
+      "kind": "LoopController",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_build",
+      "parent_loop_id": null,
+      "loop_member_ids": [
+        "agent-game-dev",
+        "agent-qa"
+      ]
+    },
+    {
+      "id": "flow-art-code",
+      "kind": "SubFlow",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "loop_member_ids": []
+    },
+    {
+      "id": "flow-art-picture",
+      "kind": "SubFlow",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "loop_member_ids": []
+    },
+    {
+      "id": "flow-art-template",
+      "kind": "SubFlow",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "loop_member_ids": []
+    },
+    {
+      "id": "flow-art-tool",
+      "kind": "SubFlow",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "agent-game-dev",
+      "source_port": "text",
+      "target_node": "agent-qa",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-game-dev",
+      "source_port": "workspace",
+      "target_node": "agent-qa",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "result",
+      "target_node": "build-router",
+      "target_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "result",
+      "target_node": "dev-loop",
+      "target_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "workspace",
+      "target_node": "agent-game-dev",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "workspace",
+      "target_node": "flow-art-code",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "workspace",
+      "target_node": "flow-art-picture",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "workspace",
+      "target_node": "flow-art-template",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "workspace",
+      "target_node": "flow-art-tool",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-qa",
+      "source_port": "text",
+      "target_node": "dev-loop",
+      "target_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "build-router",
+      "source_port": "code",
+      "target_node": "flow-art-code",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "build-router",
+      "source_port": "game",
+      "target_node": "agent-game-dev",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "build-router",
+      "source_port": "picture",
+      "target_node": "flow-art-picture",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "build-router",
+      "source_port": "template",
+      "target_node": "flow-art-template",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "build-router",
+      "source_port": "tool",
+      "target_node": "flow-art-tool",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "dev-loop",
+      "source_port": "continue",
+      "target_node": "agent-game-dev",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "dev-loop",
+      "source_port": "continue",
+      "target_node": "flow-art-code",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "dev-loop",
+      "source_port": "continue",
+      "target_node": "flow-art-picture",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "dev-loop",
+      "source_port": "continue",
+      "target_node": "flow-art-template",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "dev-loop",
+      "source_port": "continue",
+      "target_node": "flow-art-tool",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "flow-art-code",
+      "source_port": "text",
+      "target_node": "agent-qa",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "flow-art-code",
+      "source_port": "workspace",
+      "target_node": "agent-qa",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "flow-art-picture",
+      "source_port": "text",
+      "target_node": "agent-qa",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "flow-art-picture",
+      "source_port": "workspace",
+      "target_node": "agent-qa",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "flow-art-template",
+      "source_port": "text",
+      "target_node": "agent-qa",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "flow-art-template",
+      "source_port": "workspace",
+      "target_node": "agent-qa",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "flow-art-tool",
+      "source_port": "text",
+      "target_node": "agent-qa",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "flow-art-tool",
+      "source_port": "workspace",
+      "target_node": "agent-qa",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-pm",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

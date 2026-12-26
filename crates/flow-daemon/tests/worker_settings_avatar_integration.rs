@@ -148,6 +148,7 @@ fn sample_agent_req(
                 web: false,
                 library_item_ids: vec![],
             },
+            asset_worker: None,
         },
         output_contract: OutputContract::Any,
         budgets: InvocationBudgets {

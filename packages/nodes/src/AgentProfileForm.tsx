@@ -25,6 +25,7 @@ import { Badge, Button, ErrorBanner, FieldErrorText, NativeSelect } from '@prome
 import { RotateCcw } from 'lucide-react';
 import { formatOverrideLayerLabel } from './ModelControl';
 import {
+  findHarnessOverview,
   getAvailableEffortsForProvider,
   getCatalogModelsForProvider,
   getSupportedEffortsForModel,
@@ -35,6 +36,7 @@ import { joinClassNames } from './classNames';
 import {
   COMMAND_PREVIEW_DEBOUNCE_MS,
   INITIAL_COMMAND_PREVIEW_STATE,
+  assetWorkerProblems,
   buildSubmissionPayload,
   classifyCommandPreviewError,
   createInitialFormValues,
@@ -52,6 +54,8 @@ import { PageHeaderSection } from './agentForm/PageHeaderSection';
 import { IdentitySection } from './agentForm/IdentitySection';
 import { ModelSection } from './agentForm/ModelSection';
 import { CustomSourceSection } from './agentForm/CustomSourceSection';
+import { AssetWorkerFormSection } from './AssetWorkerFormSection';
+import type { AssetFolderHost } from './AssetWorkerFormSection';
 import { CustomAgentPanel } from './CustomAgentPanel';
 import { RunSection } from './agentForm/RunSection';
 import { PromptsSection } from './agentForm/PromptsSection';
@@ -283,6 +287,8 @@ export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
   readonly knowledgeEnabled?: boolean | undefined;
   /** Called when the user toggles or resets 'Project knowledge'. */
   readonly onKnowledgeEnabledChange?: ((enabled: boolean) => void) | undefined;
+  /** The project the agent is opened in, for an asset worker's folders. */
+  readonly assetFolderHost?: AssetFolderHost | undefined;
   readonly className?: string | undefined;
 }
 
@@ -322,6 +328,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     onPrepareCustomAgent,
     helperDownloadUrl,
     onCustomAgentUpdated,
+    assetFolderHost,
     className,
   } = props;
 
@@ -588,9 +595,12 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const timeoutError = getFieldError('budgets.timeout_secs');
   const maxTurnsError = getFieldError('budgets.max_turns');
   const maxConsultsError = getFieldError('budgets.max_consults');
+  // An asset worker's block is checked as it is edited; Save stays off while it has a problem.
+  const liveAssetProblems = assetWorkerProblems(values, harnesses);
+  const saveDisabled = Object.keys(liveAssetProblems).length > 0;
 
   const activeProvider: HarnessId | null =
-    values.agentKind === 'cli_harness' && values.provider !== ''
+    values.agentKind !== 'custom_program' && values.provider !== ''
       ? values.provider
       : null;
 
@@ -731,6 +741,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           templateAgents={templateAgents}
           values={values}
           submitting={submitting}
+          saveDisabled={saveDisabled}
           isPromptLabOpen={isPromptLabOpen}
           isBuilderOpen={isBuilderOpen}
           setValues={setValues}
@@ -787,6 +798,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         avatarError={getFieldError('avatar')}
         nameError={nameError}
         roleError={roleError}
+        kindFixed={isEditing}
+        projectAssetSubdir={assetFolderHost?.assetSubdir}
         onUploadAvatarFile={(file): void => {
           void handleUploadAvatarFile(file);
         }}
@@ -835,7 +848,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
             CLI harness, model, prompts, and tool permissions are disabled: Managed by Python AGENT declaration.
           </div>
         </>
-      ) : values.agentKind === 'cli_harness' ? (
+      ) : values.agentKind !== 'custom_program' ? (
         <ModelSection
           harnesses={harnesses}
           values={values}
@@ -892,6 +905,20 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         />
       )}
 
+      {values.agentKind === 'asset_worker' && values.assetWorker !== undefined ? (
+        <AssetWorkerFormSection
+          block={values.assetWorker}
+          capabilities={findHarnessOverview(harnesses, values.provider)?.descriptor.capabilities ?? {}}
+          libraryToolsOn={values.tools.library_item_ids}
+          problemOf={(field): string | undefined => liveAssetProblems[field] ?? getFieldError(field)}
+          folderHost={assetFolderHost}
+          submitting={submitting}
+          onChange={(next): void => {
+            setValues((prev) => ({ ...prev, assetWorker: next }));
+          }}
+        />
+      ) : null}
+
       {values.agentKind === 'custom_program' && (localChatModels.length > 0 || localModelHint !== '') ? (
         <NativeSelect
           id="agent-local-model" label="Local model" testId="agent-local-model"
@@ -912,7 +939,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         getFieldError={getFieldError}
         setValues={setValues}
         clearLocalErrors={clearLocalErrors}
-        resumeSupported={values.agentKind !== 'cli_harness' || controls.resume}
+        resumeSupported={values.agentKind === 'custom_program' || controls.resume}
       />
 
       {/* Prompts & Skills/Tools (CLI-only; disabled for Python custom agents) */}
@@ -934,7 +961,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           submitting={submitting || isEditingCustomProgram}
           librarySkills={librarySkills}
           mcpServers={mcpServers}
-          mcpSupported={values.agentKind !== 'cli_harness' || controls.mcp}
+          mcpSupported={values.agentKind === 'custom_program' || controls.mcp}
           setValues={setValues}
         />
       </fieldset>
@@ -1004,6 +1031,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         <DrawerFooterActions
           isEditing={isEditing}
           submitting={submitting}
+          saveDisabled={saveDisabled}
           onCancel={onCancel}
         />
       ) : null}

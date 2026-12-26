@@ -1,9 +1,10 @@
 import type {
-  AgentId, AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect,
+  AgentId, ContextMode, DisabledImpactSeverity, DisabledNodeEffect,
   FieldProvenance, FlowId, NodeId, OverrideLayer, PredictDisabledEffectsRequest,
   ProjectAgentOverrideRow, ProjectAgentOverridesResponse, ProjectId,
   ResolvedAgentSettings, UpsertProjectAgentOverridesRequest,
 } from '@prometheon/contracts';
+import { parseAgentOverride } from './apiClient';
 import {
   Spec002ApiError, parseContextMode, parseHarnessId,
   parseInvocationBudgets, parseNullableEffortId, parseToolPermissions,
@@ -74,14 +75,6 @@ function parseDisabledImpactSeverity(value: unknown, field: string): DisabledImp
   throw new Error(`Invalid DisabledImpactSeverity for ${field}`);
 }
 
-function parseNullable<T>(value: unknown, parse: (v: unknown) => T): T | null {
-  return value === undefined || value === null ? null : parse(value);
-}
-
-function parseNullableBoolean(value: unknown, field: string): boolean | null {
-  return parseNullable(value, (v) => expectBoolean(v, field));
-}
-
 function parseFieldProvenance(value: unknown, field: string): FieldProvenance {
   const r = expectRecord(value, field);
   return {
@@ -93,35 +86,12 @@ function parseFieldProvenance(value: unknown, field: string): FieldProvenance {
   };
 }
 
-function parseFullAgentOverride(value: unknown, field: string): AgentOverride {
-  const r = expectRecord(value, field);
-  const out: AgentOverride = {};
-  if (r['provider'] !== undefined) out.provider = parseNullable(r['provider'], (v) => parseHarnessId(v, `${field}.provider`));
-  if (r['model'] !== undefined) out.model = expectNullableString(r['model'], `${field}.model`);
-  if (r['effort'] !== undefined) out.effort = parseNullableEffortId(r['effort'], `${field}.effort`);
-  if (r['temperature'] !== undefined) out.temperature = expectNullableNumber(r['temperature'], `${field}.temperature`);
-  if (r['system_prompt'] !== undefined) out.system_prompt = expectNullableString(r['system_prompt'], `${field}.system_prompt`);
-  if (r['main_prompt'] !== undefined) out.main_prompt = expectNullableString(r['main_prompt'], `${field}.main_prompt`);
-  if (r['tools'] !== undefined) out.tools = parseNullable(r['tools'], (v) => parseToolPermissions(v, `${field}.tools`));
-  if (r['sub_agents'] !== undefined) out.sub_agents = parseNullableBoolean(r['sub_agents'], `${field}.sub_agents`);
-  if (r['items_added'] !== undefined) out.items_added = parseNullable(r['items_added'], (v) => expectStringArray(v, `${field}.items_added`));
-  if (r['items_removed'] !== undefined) out.items_removed = parseNullable(r['items_removed'], (v) => expectStringArray(v, `${field}.items_removed`));
-  if (r['knowledge_enabled'] !== undefined) out.knowledge_enabled = parseNullableBoolean(r['knowledge_enabled'], `${field}.knowledge_enabled`);
-  if (r['brain_write'] !== undefined) out.brain_write = parseNullableBoolean(r['brain_write'], `${field}.brain_write`);
-  if (r['budgets'] !== undefined) out.budgets = parseNullable(r['budgets'], (v) => parseInvocationBudgets(v, `${field}.budgets`));
-  if (r['fallback_models'] !== undefined) out.fallback_models = parseNullable(r['fallback_models'], (v) => expectStringArray(v, `${field}.fallback_models`));
-  if (r['context_mode'] !== undefined) out.context_mode = parseContextMode(r['context_mode'], `${field}.context_mode`);
-  if (r['env_names'] !== undefined) out.env_names = parseNullable(r['env_names'], (v) => expectStringArray(v, `${field}.env_names`));
-  if (r['enabled'] !== undefined) out.enabled = parseNullableBoolean(r['enabled'], `${field}.enabled`);
-  return out;
-}
-
 function parseProjectAgentOverrideRow(value: unknown, field: string): ProjectAgentOverrideRow {
   const r = expectRecord(value, field);
   return {
     scope_key: expectString(r['scope_key'], `${field}.scope_key`),
     ...(r['agent_id'] !== undefined ? { agent_id: expectNullableString(r['agent_id'], `${field}.agent_id`) } : {}),
-    override_patch: parseFullAgentOverride(r['override_patch'], `${field}.override_patch`),
+    override_patch: parseAgentOverride(r['override_patch'], `${field}.override_patch`),
     revision: expectNumber(r['revision'], `${field}.revision`),
     updated_at_utc_ms: expectNumber(r['updated_at_utc_ms'], `${field}.updated_at_utc_ms`),
   };
@@ -158,6 +128,9 @@ function parseResolvedAgentSettings(value: unknown, field = 'ResolvedAgentSettin
     context_mode: parseRequiredContextMode(r['context_mode'], `${field}.context_mode`),
     env_names: expectStringArray(r['env_names'], `${field}.env_names`),
     enabled: expectBoolean(r['enabled'], `${field}.enabled`),
+    ...(r['asset_output_path'] !== undefined
+      ? { asset_output_path: expectNullableString(r['asset_output_path'], `${field}.asset_output_path`) }
+      : {}),
     runnable: expectBoolean(r['runnable'], `${field}.runnable`),
     ...(r['not_runnable_reason'] !== undefined
       ? { not_runnable_reason: expectNullableString(r['not_runnable_reason'], `${field}.not_runnable_reason`) }

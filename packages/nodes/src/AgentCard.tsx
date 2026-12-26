@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
-import { getOutputContractKind } from '@prometheon/contracts';
+import { ASSET_WAYS, agentKindOf, getOutputContractKind } from '@prometheon/contracts';
 import type {
   AgentLevelTier,
   AgentPerformanceCardPayload,
   AgentProfile,
   AgentRuntimeConfig,
+  AssetWay,
   DefinitionUpdate,
   EffortId,
   FieldProvenance,
@@ -93,6 +94,56 @@ const QUIET_PILL_CLASS =
   'inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap';
 
 const MAX_CAPABILITY_PILLS = 3;
+
+/** A short word on the badge and the way's full name (as the form says it) on hover. */
+const ASSET_WAY_LABELS: Readonly<Record<AssetWay, { readonly short: string; readonly long: string }>> = {
+  template: { short: 'Template', long: 'Templates' },
+  code: { short: 'Code', long: 'Code' },
+  picture: { short: 'Picture', long: "Its CLI's picture maker" },
+  tool: { short: 'Library tool', long: 'A tool from the Library' },
+  by_hand: { short: 'By hand', long: 'By hand' },
+};
+
+export interface AssetWayBadgesProps {
+  readonly runtime: AgentRuntimeConfig;
+  readonly testId: string;
+  readonly className?: string | undefined;
+}
+
+/** One small badge per way an asset worker may use, in the order of `ASSET_WAYS`; nothing for any other agent. */
+export function AssetWayBadges(props: AssetWayBadgesProps): ReactElement | null {
+  const { runtime, testId, className } = props;
+  const chosen = runtime.runtime_kind === 'cli_harness' ? (runtime.asset_worker?.ways ?? []) : [];
+  const ways = ASSET_WAYS.filter((way) => chosen.includes(way));
+  if (ways.length === 0) {
+    return null;
+  }
+  return (
+    <ul
+      aria-label="Ways it makes assets"
+      data-testid={testId}
+      className={joinClassNames('flex min-w-0 flex-wrap items-center gap-1', className)}
+    >
+      {ways.map((way) => (
+        <li
+          key={way}
+          data-testid={`${testId}-${way}`}
+          title={ASSET_WAY_LABELS[way].long}
+          className={joinClassNames(QUIET_PILL_CLASS, 'bg-status-warning/12 text-status-warning')}
+        >
+          {ASSET_WAY_LABELS[way].short}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** An asset worker's card wears the Asset colour on its frame; every other card keeps the plain one. */
+function cardFrame(isAssetWorker: boolean): { readonly border: string; readonly hover: string } {
+  return isAssetWorker
+    ? { border: 'border-status-warning/40', hover: 'hover:border-status-warning/65' }
+    : { border: 'border-border', hover: 'hover:border-border-strong' };
+}
 
 function formatRuntimePill(
   runtime: AgentRuntimeConfig,
@@ -187,13 +238,8 @@ function resolveFigureKind(
   agent: AgentProfile,
   card: AgentPerformanceCardPayload,
 ): 'cli_harness' | 'custom_program' | 'asset_worker' {
-  if (card.category === 'Artist') {
-    return 'asset_worker';
-  }
-  if (agent.runtime.runtime_kind === 'custom_program') {
-    return 'custom_program';
-  }
-  return 'cli_harness';
+  const kind = agentKindOf(agent.runtime);
+  return kind === 'cli_harness' && card.category === 'Artist' ? 'asset_worker' : kind;
 }
 
 function formatCardPlanHealth(card: AgentPerformanceCardPayload): string {
@@ -283,6 +329,9 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   const isArchived = uiMeta?.archived ?? false;
   const quotaWindows = !compact ? (uiMeta?.quota_windows ?? []) : [];
 
+  const isAssetWorker = agentKindOf(agent.runtime) === 'asset_worker';
+  // While a Library item is dragged over, the drop highlight takes the frame.
+  const frame = cardFrame(isAssetWorker && !isLibraryDragOver);
   const isDirectClass = uiMeta?.backing_kind === 'CliHarnessClass';
   const harnessOverview =
     agent.runtime.runtime_kind === 'cli_harness'
@@ -510,7 +559,8 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       ) : null}
     </span>,
   );
-  if (canGenerateAssets) {
+  // An asset worker's way badges already say how it makes assets.
+  if (canGenerateAssets && !isAssetWorker) {
     capabilityPills.push(
       <span
         key="asset-generation"
@@ -699,6 +749,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       data-view-mode={viewMode}
       data-flipped={showPerformanceCard && isFlipped ? 'true' : 'false'}
       data-testid={testId ?? `agent-card-${agent.id}`}
+      {...(isAssetWorker ? { 'data-agent-kind': 'asset_worker' } : {})}
       onDragOver={canDropLibraryItem ? handleLibraryDragOver : undefined}
       onDragLeave={canDropLibraryItem ? handleLibraryDragLeave : undefined}
       onDrop={canDropLibraryItem ? handleLibraryDrop : undefined}
@@ -707,8 +758,9 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         compact
           ? 'flex-col gap-2 rounded-md bg-muted/50 p-2.5'
           : isListLayout
-            ? 'flex-col gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card transition-[border-color,box-shadow] hover:border-border-strong lg:flex-row lg:items-center lg:gap-5'
-            : 'flex-col gap-3.5 rounded-lg border border-border bg-card p-4 shadow-card transition-[border-color,box-shadow] hover:border-border-strong hover:shadow-raised',
+            ? `flex-col gap-3 rounded-lg border ${frame.border} bg-card px-4 py-3 shadow-card transition-[border-color,box-shadow] ${frame.hover} lg:flex-row lg:items-center lg:gap-5`
+            : `flex-col gap-3.5 rounded-lg border ${frame.border} bg-card p-4 shadow-card transition-[border-color,box-shadow] ${frame.hover} hover:shadow-raised`,
+        compact && isAssetWorker ? 'ring-1 ring-inset ring-status-warning/35' : '',
         isLibraryDragOver ? 'border-primary ring-2 ring-primary/25' : '',
         isArchived ? 'opacity-65' : '',
         className,
@@ -803,6 +855,12 @@ export function AgentCard(props: AgentCardProps): ReactElement {
               ) : null}
             </span>
           </div>
+
+          <AssetWayBadges
+            runtime={agent.runtime}
+            testId={`agent-asset-ways-${agent.id}`}
+            className="mt-1.5"
+          />
         </div>
 
         {!isListLayout ? actionsElement : null}

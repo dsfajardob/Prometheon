@@ -5,7 +5,6 @@ import type {
   AgentToolName,
   ApiErrorResponse,
   AssetHandle,
-  AssetKind,
   Blake3Hash,
   BreakReason,
   CancelRunResponse,
@@ -88,6 +87,7 @@ import type {
   TokenUsage, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity, Value,
   YoloConfig,
 } from '@prometheon/contracts';
+import { readAssetKind } from '@prometheon/contracts';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import { createEventStreamClient } from './eventStreamClient';
 import type { EventStreamClient, EventStreamListener, SessionStreamHandle } from './eventStreamClient';
@@ -298,21 +298,6 @@ function parseJsonValue(value: unknown, field: string): Value {
   throw new Error(`Expected JSON value for ${field}`);
 }
 
-function parseAssetKind(value: unknown, field: string): AssetKind {
-  switch (value) {
-    case 'Text':
-    case 'Code':
-    case 'Image':
-    case 'Video':
-    case 'Model3d':
-    case 'Log':
-    case 'Binary':
-      return value;
-    default:
-      throw new Error(`Invalid AssetKind for ${field}`);
-  }
-}
-
 export function parseEdgeKind(value: unknown, field: string): EdgeKind {
   switch (value) {
     case 'Forward':
@@ -460,11 +445,11 @@ function parseBreakReason(value: unknown, field: string): BreakReason {
   throw new Error(`Invalid BreakReason for ${field}`);
 }
 
-function parseAssetHandle(value: unknown, field: string): AssetHandle {
+export function parseAssetHandle(value: unknown, field: string): AssetHandle {
   const rec = expectRecord(value, field);
   return {
     hash: expectString(rec.hash, `${field}.hash`),
-    kind: parseAssetKind(rec.kind, `${field}.kind`),
+    kind: readAssetKind(rec.kind),
     mime: expectString(rec.mime, `${field}.mime`),
     size_bytes: expectNumber(rec.size_bytes, `${field}.size_bytes`),
     filename: expectString(rec.filename, `${field}.filename`),
@@ -498,6 +483,7 @@ const PROMPT_PART_ORIGINS: Readonly<Record<PromptPartOrigin, true>> = {
   CardContext: true,
   PeerQuestion: true,
   RuntimeFooter: true,
+  ArtDirection: true,
 };
 
 function isPromptPartOrigin(value: unknown): value is PromptPartOrigin {
@@ -702,6 +688,7 @@ export function parseAgentOverride(value: unknown, field: string): AgentOverride
   if (rec.context_mode !== undefined) out.context_mode = parseNullableContextMode(rec.context_mode, `${field}.context_mode`);
   if (rec.env_names !== undefined) out.env_names = rec.env_names === null ? null : expectStringArray(rec.env_names, `${field}.env_names`);
   if (rec.enabled !== undefined) out.enabled = expectNullableBoolean(rec.enabled, `${field}.enabled`);
+  if (rec.asset_output_path !== undefined) out.asset_output_path = expectNullableString(rec.asset_output_path, `${field}.asset_output_path`);
   return out;
 }
 
@@ -1339,6 +1326,7 @@ export function parseQuestionAskingPolicy(value: unknown, field: string): Questi
 const AGENT_TOOL_NAMES: { readonly [K in AgentToolName]: true } = {
   ask_agent: true, ask_user: true, submit_output: true, save_artifact: true, get_artifact: true,
   state_get: true, state_set: true, open_context: true, report_kpi: true, host_module_tool: true, plugin_tool: true,
+  list_templates: true, fill_template: true, make_picture: true, ask_for_picture: true, save_asset: true,
   coordinator_command: true,
 };
 

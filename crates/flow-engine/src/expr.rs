@@ -19,6 +19,8 @@ pub enum ExprRoot {
     Context,
     Verdict,
     Approved,
+    /// A value the session was given at its start (`given.<name>`).
+    Given,
 }
 
 impl ExprRoot {
@@ -32,6 +34,7 @@ impl ExprRoot {
             "context" => Some(Self::Context),
             "verdict" => Some(Self::Verdict),
             "approved" => Some(Self::Approved),
+            flow_contracts::GIVEN_ROOT => Some(Self::Given),
             _ => None,
         }
     }
@@ -46,6 +49,7 @@ impl ExprRoot {
             Self::Context => "context",
             Self::Verdict => "verdict",
             Self::Approved => "approved",
+            Self::Given => flow_contracts::GIVEN_ROOT,
         }
     }
 }
@@ -429,7 +433,7 @@ impl Parser<'_> {
             Token::Ident(name) => {
                 let Some(root) = ExprRoot::from_ident(&name) else {
                     return Err(format!(
-                        "unknown identifier '{name}'; allowed roots are output, card, tag, iteration, context, verdict, approved"
+                        "unknown identifier '{name}'; allowed roots are output, card, tag, iteration, context, verdict, approved, given"
                     ));
                 };
                 let mut fields = Vec::new();
@@ -1078,6 +1082,24 @@ mod tests {
                 "{whens:?}"
             );
         }
+        Ok(())
+    }
+
+    /// Of two edges on the way a session was given, the one its `given.way` names is taken: the
+    /// values sit beside the output's roots under `given`.
+    #[test]
+    fn an_edge_condition_on_a_given_value_picks_its_branch() -> Result<(), String> {
+        let mut ctx = build_eval_context(&FlowValue::Text("done".to_owned()), None, None, 1, None);
+        ctx[flow_contracts::GIVEN_ROOT] = json!({ "way": "picture" });
+        let whens = [
+            "given.way == 'template'",
+            "given.way == 'picture' and output == 'done'",
+        ];
+        let taken: Vec<bool> = (whens.iter())
+            .map(|w| eval_when(w, &ctx))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(taken, [false, true]);
+        assert!(!eval_when("given.size == 'large'", &ctx)?);
         Ok(())
     }
 

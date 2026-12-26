@@ -348,6 +348,7 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
             repeat: None,
             interface: None,
             archived_at_utc_ms: None,
+            given: None,
         }),
     }
 }

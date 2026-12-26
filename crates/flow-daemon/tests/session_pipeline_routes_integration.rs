@@ -288,8 +288,10 @@ async fn session_state_on_a_parent_lists_the_sessions_inside_it_and_their_handov
             turn_id: None,
             card_id: None,
             workspace_root: t.ws.clone(),
+            working_dir: t.ws.clone(),
             grants: ToolGrantSet::default(),
             output_contract: OutputContract::Any,
+            asset_worker: None,
         };
         let scope = CoordinatorScope::new(sid, None, vec![Kind::SessionState], 0);
         let ticket =

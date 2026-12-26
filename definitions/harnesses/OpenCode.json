@@ -51,6 +51,7 @@
       "id": "qwen3.5-4b-agentic-coder-v4-mlx",
       "label": "qwen3.5-4b-agentic-coder-v4-mlx",
       "efforts": [],
+      "supports_vision": false,
       "local": true
     },
     {
