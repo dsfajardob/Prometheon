@@ -183,7 +183,8 @@ async fn usage_totals_keep_not_reported_apart_from_zero_and_skip_demos() -> Test
     )
     .fetch_one(pool)
     .await?;
-    assert_eq!(indexes, 9);
+    // Step 56's and 57's nine, and step 63's three for the dashboard.
+    assert_eq!(indexes, 12);
     Ok(())
 }
 
@@ -397,8 +398,8 @@ async fn a_populated_store_at_56_upgrades_to_57_with_its_rows_kept() -> TestResu
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(pool)
         .await?;
-    // Step 57, then EPC-015's 58 to 61, then METER's 62.
-    assert_eq!(version, 62, "the store goes on to the latest step");
+    // Step 57, then EPC-015's 58 to 61, then METER's 62 and CONSUMPTION's 63.
+    assert_eq!(version, 63, "the store goes on to the latest step");
     type Kept = (
         String,
         Option<i64>,

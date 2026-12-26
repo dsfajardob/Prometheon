@@ -22,6 +22,7 @@ import { GitInitConfirmModal } from './GitInitConfirmModal';
 import { ShellFolderWarning } from '../trust/ExecutionDisclaimerPanel';
 import { DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from './TargetBranchPicker';
 import type { AssetRulesDraft } from './shared';
+import { FolderUsageLine, useFolderUsage } from '../dashboard/dashboardLinks';
 import {
   assetRulesToDraft, buildInputClassName, checkAssetRulesDraft, extractSubmissionError, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
   linkedFolderToInput, mergeFieldErrors, normalizeIgnoredCopyPath, parseFolderAccessMode, resolveOutputSinkPreview, validateIgnoredCopyPath,
@@ -127,6 +128,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     agents = NO_AGENTS,
   } = props;
   const identity = useProjectIdentity(identityClient, project.id);
+  const folderUsage = useFolderUsage(project.id);
 
   const subdirSourceKey = `${project.id}\u0000${project.asset_output_subdir}`;
   const [subdirOverride, setSubdirOverride] = useState<{
@@ -930,6 +932,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                       >
                         {folder.path}
                       </p>
+                      {folderUsage === null ? null : <FolderUsageLine projectId={project.id} folderId={folder.id} row={folderUsage.get(folder.id)} />}
 
                       {checkCmd !== null && checkCmd.trim().length > 0 ? (
                         <p data-testid={`linked-folder-check-cmd-${folder.id}`} className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">

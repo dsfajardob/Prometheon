@@ -16,6 +16,7 @@ pub mod change_sets;
 pub mod chat;
 pub mod child_sessions;
 pub mod coordinator;
+pub mod dashboard;
 pub mod delivery;
 pub mod disclaimer;
 pub mod environment;
@@ -54,6 +55,12 @@ pub mod tools;
 pub mod traits;
 pub mod trials;
 pub mod triggers;
+pub use dashboard::{
+    BigNumberDelta, DashboardBucketPoint, DashboardChartMetric, DashboardCut, DashboardKpi,
+    DashboardLevel, DashboardQueryParams, DashboardResponse, DashboardRow, DashboardRowKind,
+    DashboardSeriesValue, DashboardTimePreset, KpiValue, OmittedRunReason, OmittedRunSummary,
+    RecentConsumptionSummary,
+};
 pub use plans::{
     PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
     PlanWindowSample, PlanWindowState, PlansOverviewResponse, ProviderLimitEvent,

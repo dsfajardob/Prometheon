@@ -44,10 +44,14 @@ use axum::{
     extract::{Path as AxumPath, State},
     routing::get,
 };
-use flow_contracts::{HarnessId, InvocationInsideResponse, SubRunDetailResponse, SubRunId};
+use flow_contracts::{
+    HarnessId, InvocationInsideResponse, InvocationSubAgentUsage, SubRunDetailResponse, SubRunId,
+    SubRunRecord,
+};
 use flow_engine::{reconcile_sub_agent_usage, started_while_off};
 use sqlx::{Connection, Row, SqliteConnection, SqliteExecutor, sqlite::SqliteConnectOptions};
 
+use crate::inside_db::InvocationInsideColumns;
 use crate::{WorkspaceDb, error::DaemonError, routes::AppState, workspace_stores::WorkspaceLookup};
 
 pub fn inside_router() -> Router<AppState> {
@@ -86,6 +90,23 @@ async fn invocation_harness<'e>(
         .or_else(|| field("agent_snapshot_json", "provider"))
         .filter(|h| !h.is_empty());
     Ok(Some(harness.map(HarnessId::new)))
+}
+
+/// What an ended invocation's sub-agents used, from what its end stored: the reconciler sums
+/// what the records report; the standing stays the stored one (never worked out again: the
+/// definition file may have changed) and nothing is added to the run. `None`: none seen.
+pub(crate) fn stored_sub_agent_usage(
+    columns: &InvocationInsideColumns,
+    sub_runs: &[SubRunRecord],
+) -> Option<InvocationSubAgentUsage> {
+    let kept = u32::try_from(sub_runs.len()).unwrap_or(u32::MAX);
+    let seen = columns.sub_agent_count.unwrap_or(0).max(kept);
+    (seen > 0).then(|| {
+        let standing = columns.accounting.unwrap_or_default();
+        let mut usage = reconcile_sub_agent_usage(standing, sub_runs, seen - kept, "").usage;
+        usage.accounting = standing;
+        usage
+    })
 }
 
 /// The inside of `id` in one current store; `None` when the store knows nothing of it.
@@ -129,16 +150,7 @@ async fn read_inside(
         || columns.sub_agent_count.is_some()
         || !sub_runs.is_empty()
         || !processes.is_empty();
-    let kept = u32::try_from(sub_runs.len()).unwrap_or(u32::MAX);
-    let seen = columns.sub_agent_count.unwrap_or(0).max(kept);
-    // The reconciler sums what the records report; the standing stays the stored one (never
-    // worked out again: the definition file may have changed) and nothing is added to the run.
-    let usage = (seen > 0).then(|| {
-        let standing = columns.accounting.unwrap_or_default();
-        let mut usage = reconcile_sub_agent_usage(standing, &sub_runs, seen - kept, "").usage;
-        usage.accounting = standing;
-        usage
-    });
+    let usage = stored_sub_agent_usage(&columns, &sub_runs);
     Ok(Some(InvocationInsideResponse {
         invocation_id: id.to_owned(),
         recorded,

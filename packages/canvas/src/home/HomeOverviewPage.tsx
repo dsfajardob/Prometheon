@@ -76,6 +76,7 @@ import {
 } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { RecentMoneyTile, useRecentUsageTotals } from '../session/RecentMoneyTile';
+import { HomeRecentConsumption, OpenDashboardButton } from '../dashboard/dashboardLinks';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
 import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
@@ -1061,9 +1062,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         >
           <SectionHeading
             title="The last 30 days"
+            actions={<OpenDashboardButton params={{ level: 'all' }} testId="home-open-dashboard" />}
           />
 
           {dashboardClient?.getHomeStrip !== undefined ? <HomeStrip client={dashboardClient} /> : null}
+          <HomeRecentConsumption changedAt={sessions.length} />
           {overview.totalSessions === 0 ? (
             <p
               data-testid="home-last-30-days-empty"
