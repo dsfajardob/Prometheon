@@ -11,7 +11,10 @@
 
 mod support;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use axum::{
@@ -148,7 +151,7 @@ fn part(origin: PromptPartOrigin, source: Option<&str>, content: &str) -> Compos
 }
 
 fn plan(
-    ws: &PathBuf,
+    ws: &Path,
     (id, node, model): (&str, &str, &str),
     session: Option<&SessionId>,
 ) -> TestResult<InvocationPlan> {
@@ -213,14 +216,14 @@ fn plan(
             prompt: "Do the task now please".to_owned(),
             conversation: ConversationMode::Fresh,
             permissions: agent.tools.clone(),
-            working_dir: ws.clone(),
+            working_dir: ws.to_path_buf(),
             extra_dirs: Vec::new(),
             mcp_servers: Vec::new(),
             scratch_dir: ws.join(".scratch"),
             resume_session_id: None,
             fork_session: None,
             stdin_prompt: None,
-            workspace_root: Some(ws.clone()),
+            workspace_root: Some(ws.to_path_buf()),
             sub_agents: None,
         },
         agent_snapshot: agent,
