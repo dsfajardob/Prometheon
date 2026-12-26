@@ -885,6 +885,13 @@ pub fn collect_types() -> Types {
         .register::<crate::ArtDirectionResponse>()
         .register::<crate::SaveArtDirectionRequest>()
         .register::<crate::UseAsReferenceRequest>()
+        // MEDIA-01: media review anchors, compares, candidate swaps, usage links and reports.
+        .register::<crate::MediaCommentAnchor>()
+        .register::<crate::AssetDiffPair>()
+        .register::<crate::SelectCandidateRequest>()
+        .register::<crate::SelectCandidateResponse>()
+        .register::<crate::AssetUsedBy>()
+        .register::<crate::SessionReportAssetManifest>()
         // COACH-01: improvement proposal contracts
         .register::<crate::lab_proposals::LabReviewId>()
         .register::<crate::lab_proposals::CoachTrigger>()

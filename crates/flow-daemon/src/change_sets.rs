@@ -31,8 +31,8 @@ use flow_contracts::{
     CHANGE_SET_MAX_DIFF_BYTES, CHANGE_SET_MAX_DIFF_LINES, CHANGE_SET_MAX_FILE_PATCH_BYTES,
     CHANGE_SET_MAX_FILES, CHANGE_SET_TEXT_MAX_CHARS, CardDiffFile, CardDiffResponse, CardId,
     ChangeSetCommit, ChangeSetDiffState, ChangeSetId, ChangeSetRecord, ContractError, DiffSummary,
-    NodeId, ReviewComment, ReviewCommentSide, RunId, SessionId, TurnId, WorkspacePaths,
-    generate_prefixed_ulid, now_utc_ms,
+    NodeId, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentSide, RunId, SessionId, TurnId,
+    WorkspacePaths, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{
     mask_secrets, reanchor_comments,
@@ -43,6 +43,7 @@ use flow_engine::{
 use flow_git_cas::{
     GitDeliveryDriver,
     diff::{DiffFrom, DiffLimits, card_diff_within, file_raw},
+    git_raw_below,
 };
 use tokio::io::AsyncWriteExt;
 
@@ -195,10 +196,43 @@ pub(crate) async fn record_change_set(
     Ok(Some(record))
 }
 
+/// Whether `path` is a blob at `commit`, from Git's tree only (no file bytes are read).
+async fn blob_exists_at_commit(repo: &Path, commit: &str, path: &str) -> bool {
+    if !is_safe_relative_path(path)
+        || !(matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return false;
+    }
+    let args = [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "protocol.allow=never",
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        commit,
+        "--",
+        path,
+    ];
+    let Ok(out) = git_raw_below(repo, args, None).await else {
+        return false;
+    };
+    if out.code != Some(0) {
+        return false;
+    }
+    let record = out.stdout.split('\0').next().unwrap_or_default();
+    let Some((meta, entry_path)) = record.split_once('\t') else {
+        return false;
+    };
+    entry_path == path && meta.split_whitespace().nth(1) == Some("blob")
+}
+
 /// Moves each New-side comment of `subject` (a step in a round, or a card) in `folder_id` to
 /// where its quoted lines now stand at `head`, or marks it line changed, and stores those that
 /// changed. A file Git cannot read (other than one gone, not a file or too large there) changes
-/// nothing.
+/// nothing. A comment on a place in a medium has no lines: it stays anchored while its file is
+/// still at `head` and is marked line changed once the file is gone (MEDIA-03).
 pub(crate) async fn reanchor_and_store(
     db: &WorkspaceDb,
     session_id: &SessionId,
@@ -211,7 +245,17 @@ pub(crate) async fn reanchor_and_store(
     let ours: Vec<ReviewComment> = (comments.into_iter())
         .filter(|c| c.folder_id == folder_id && c.side == ReviewCommentSide::New)
         .collect();
-    let paths: BTreeSet<&str> = ours.iter().map(|c| c.path.as_str()).collect();
+    let (media, text): (Vec<&ReviewComment>, Vec<&ReviewComment>) =
+        ours.iter().partition(|c| c.media_anchor.is_some());
+    let mut present = BTreeMap::new();
+    for path in media
+        .iter()
+        .map(|c| c.path.as_str())
+        .collect::<BTreeSet<_>>()
+    {
+        present.insert(path, blob_exists_at_commit(repo, head, path).await);
+    }
+    let paths: BTreeSet<&str> = text.iter().map(|c| c.path.as_str()).collect();
     let mut files = BTreeMap::new();
     for path in paths {
         match file_raw(repo, head, path).await {
@@ -224,8 +268,16 @@ pub(crate) async fn reanchor_and_store(
             Err(err) => return Err(err.into()),
         }
     }
-    let now = reanchor_comments(&ours, &files);
-    let moved: Vec<ReviewComment> = (now.into_iter().zip(&ours))
+    let now = (reanchor_comments(&ours, &files).into_iter()).map(|mut now| {
+        if now.media_anchor.is_some() {
+            now.anchor_status = match present.get(now.path.as_str()) {
+                Some(true) => ReviewCommentAnchorStatus::Anchored,
+                Some(false) | None => ReviewCommentAnchorStatus::LineChanged,
+            };
+        }
+        now
+    });
+    let moved: Vec<ReviewComment> = (now.zip(&ours))
         .filter_map(|(now, was)| (now != *was).then_some(now))
         .collect();
     if moved.is_empty() {

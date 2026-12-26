@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Copy } from 'lucide-react';
 import type {
+  AssetCatalogRecord,
   Blake3Hash,
   CardDiffFile,
   CardDiffResponse,
@@ -18,6 +19,8 @@ import type {
 import { Button, Input, ToggleGroup, ToggleGroupItem, isEditableElementFocused } from '@prometheon/ui';
 import { DIFF_LINE_CLASS, DiffLineRow } from '../outputs/UnifiedDiffViewer';
 import { getHighlightTokenClassName, tokenizeCodeLine } from '../codeHighlight';
+import { CardMediaDiffBlock, isMediaDiffFile, matchCatalogAsset } from './CardMediaDiffBlock';
+import type { CardDiffMediaSupport } from './CardMediaDiffBlock';
 import { InlineCommentComposer, InlineCommentThread, formatLineRange } from './InlineCommentThread';
 
 export type DiffSide = 'base' | 'head';
@@ -50,6 +53,8 @@ export interface CardDiffViewerProps {
   readonly onCreateComment?: ((comment: NewReviewComment) => Promise<void>) | undefined;
   readonly onUpdateComment?: ((commentId: ReviewCommentId, patch: ReviewCommentPatch) => Promise<void>) | undefined;
   readonly onDeleteComment?: ((commentId: ReviewCommentId) => Promise<void>) | undefined;
+  /** Optional catalog/diff-pair lookups and candidate-swap callback for media files in this diff. */
+  readonly media?: CardDiffMediaSupport | undefined;
 }
 
 const CHUNK_ROWS = 200;
@@ -240,7 +245,7 @@ function Chunk({ chunkKey, register, children }: ChunkProps): ReactElement {
 
 /** The card review screen's diff: a file tree, unified or split hunks, viewed marks, more lines. */
 export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
-  const { diff, onLoadLines, onLoadFileDiff, rawUrl, onViewedChange, storageKey, comments, onCreateComment, onUpdateComment, onDeleteComment } = props;
+  const { diff, onLoadLines, onLoadFileDiff, rawUrl, onViewedChange, storageKey, comments, onCreateComment, onUpdateComment, onDeleteComment, media } = props;
   const files = useMemo(
     () => [...diff.files].sort((a, b) => dirOf(a.path).localeCompare(dirOf(b.path)) || a.path.localeCompare(b.path)),
     [diff.files],
@@ -579,21 +584,25 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     file: CardDiffFile,
     extra: ReadonlyMap<number, string>,
     merged: readonly ShownHunk[] | null,
-    buckets: FileCommentBuckets,
+    buckets: FileCommentBuckets | null,
+    matchedAsset: AssetCatalogRecord | undefined,
+    isMedia: boolean,
+    fileComments: readonly ReviewComment[],
   ): ReactNode => {
     const error = state.errors[key];
-    if (file.is_image && rawUrl !== undefined) {
-      const side = (which: DiffSide, label: string, path: string): ReactElement => (
-        <figure className="space-y-1">
-          <figcaption className="text-[11px] text-muted-foreground">{label}</figcaption>
-          <img src={rawUrl(path, which)} alt={`${label}: ${path}`} loading="lazy" className="h-48 w-64 object-contain" />
-        </figure>
-      );
+    if (isMedia && rawUrl !== undefined) {
       return (
-        <div className="flex flex-wrap gap-4 p-3">
-          {file.status !== 'added' ? side('base', 'Before', file.old_path ?? file.path) : null}
-          {file.status !== 'deleted' ? side('head', 'After', file.path) : null}
-        </div>
+        <CardMediaDiffBlock
+          file={file}
+          headSha={diff.head_sha}
+          rawUrl={rawUrl}
+          asset={matchedAsset}
+          media={media}
+          comments={fileComments}
+          onCreateComment={onCreateComment}
+          onUpdateComment={onUpdateComment}
+          onDeleteComment={onDeleteComment}
+        />
       );
     }
     if (file.is_binary || file.is_image) {
@@ -608,7 +617,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
         </div>
       );
     }
-    if (merged === null || merged.length === 0) return <p className="p-3 text-xs text-muted-foreground">No changes</p>;
+    if (merged === null || merged.length === 0 || buckets === null) return <p className="p-3 text-xs text-muted-foreground">No changes</p>;
     const last = merged[merged.length - 1]?.hunk;
     const canBelow = onLoadLines !== undefined && last !== undefined && file.status !== 'added' && file.status !== 'deleted' && !state.ended.has(key);
     const bottom = last === undefined ? 0 : Math.max(lastNew(last), ...[...extra.keys()].filter((n) => n > lastNew(last)));
@@ -692,11 +701,14 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
             const fileComments = commentsByPath.get(listed.path) ?? [];
             const key = keyOf(listed);
             const loadedFile = state.loaded[key] ?? listed;
+            const matchedAsset = matchCatalogAsset(loadedFile, media?.assets);
+            // A stored diff without `rawUrl` shows no media: its files read as binary or as text.
+            const isMedia = rawUrl !== undefined && isMediaDiffFile(loadedFile, matchedAsset);
             const extra = state.extra[key] ?? new Map<number, string>();
-            const merged = open && !loadedFile.is_image && !loadedFile.is_binary && loadedFile.hunks != null && loadedFile.hunks.length > 0
+            const merged = open && !isMedia && !loadedFile.is_binary && loadedFile.hunks != null && loadedFile.hunks.length > 0
               ? mergeHunks(loadedFile.hunks, extra)
               : null;
-            const buckets = open ? partitionFileComments(fileComments, merged) : null;
+            const buckets = open && !isMedia ? partitionFileComments(fileComments, merged) : null;
             return (
               <section key={listed.path} aria-label={listed.path} data-path={listed.path}>
                 <header className="sticky top-0 z-10 flex items-center gap-2 bg-background py-1.5">
@@ -734,7 +746,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
                     ))}
                   </div>
                 ) : null}
-                {open && buckets !== null ? renderBody(listed, key, loadedFile, extra, merged, buckets) : null}
+                {open ? renderBody(listed, key, loadedFile, extra, merged, buckets, matchedAsset, isMedia, fileComments) : null}
               </section>
             );
           })}

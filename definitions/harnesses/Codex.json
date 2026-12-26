@@ -50,22 +50,26 @@
     {
       "id": "gpt-6.2-sol",
       "label": "GPT-6.2-Sol",
-      "efforts": ["low", "medium", "high", "max"]
+      "efforts": ["low", "medium", "high", "max"],
+      "supports_vision": true
     },
     {
       "id": "gpt-5.4",
       "label": "GPT-5.4",
-      "efforts": ["low", "medium", "high", "max"]
+      "efforts": ["low", "medium", "high", "max"],
+      "supports_vision": true
     },
     {
       "id": "gpt-5.3-codex",
       "label": "GPT-5.3 Codex",
-      "efforts": ["low", "medium", "high"]
+      "efforts": ["low", "medium", "high"],
+      "supports_vision": true
     },
     {
       "id": "gpt-5.3-codex-mini",
       "label": "GPT-5.3 Codex Mini",
-      "efforts": []
+      "efforts": [],
+      "supports_vision": true
     }
   ]
 }

@@ -829,6 +829,8 @@ mod tests {
             notice: Some("n".to_owned()),
             at_utc_ms: 5,
             description: None,
+            source_path: None,
+            preview_file: None,
         };
         assert_eq!(
             retake_candidate(&taken, 2),

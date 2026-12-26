@@ -131,6 +131,12 @@ pub struct AssetCatalogRecord {
     pub in_lfs: Option<bool>,
     #[specta(type = specta_typescript::Number)]
     pub collected_at_utc_ms: i64,
+    /// The file the asset was exported from, relative to the same folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    /// A kept picture that shows the asset where its own file cannot be shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_file: Option<AssetHandle>,
 }
 
 /// A folder's own rules for asset files. A part left out means the default.
@@ -260,6 +266,9 @@ pub struct AssetDetailResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<SceneManifest>,
     pub in_project: AssetInProject,
+    /// Where the asset is used. None: not looked up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_by: Option<Vec<crate::AssetUsedBy>>,
 }
 
 #[cfg(test)]

@@ -20,10 +20,11 @@ use axum::{
     routing::{get, patch},
 };
 use flow_contracts::{
-    CardId, NewReviewComment, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
-    ReviewCommentPatch, ReviewCommentState, Session, SessionCard, SessionId, now_utc_ms,
+    AssetCatalogId, CardId, MediaCommentAnchor, NewReviewComment, ReviewComment,
+    ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentPatch, ReviewCommentState, Session,
+    SessionCard, SessionId, now_utc_ms,
 };
-use flow_engine::session_engine::lifecycle::is_ended;
+use flow_engine::{media_review::validate_media_anchor, session_engine::lifecycle::is_ended};
 
 use crate::{
     definitions::ensure_no_secret,
@@ -156,7 +157,49 @@ fn validate_path(path: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// The checks of a new comment's body, path, commit and lines, for a card's and a step's.
+fn validate_asset_id(asset_id: &AssetCatalogId) -> ApiResult<()> {
+    let raw = asset_id.as_str();
+    if raw.trim().is_empty() {
+        return Err(bad(
+            "asset_id",
+            "empty_asset_id",
+            "Asset ID must not be empty.",
+        ));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(bad(
+            "asset_id",
+            "asset_id_control_char",
+            "Asset ID must not contain control characters.",
+        ));
+    }
+    if let Err(mut err) = ensure_no_secret(&raw) {
+        err.field = "asset_id".to_owned();
+        return Err(Spec002ApiError::from(err));
+    }
+    Ok(())
+}
+
+fn validate_media_comment_anchor(anchor: &MediaCommentAnchor) -> ApiResult<()> {
+    if let Err(field_err) = validate_media_anchor(anchor) {
+        return Err(Spec002ApiError::unprocessable(
+            field_err.message.clone(),
+            vec![field_err],
+        ));
+    }
+    if let Err(mut err) = ensure_no_secret(anchor) {
+        if err.field.is_empty() {
+            err.field = "media_anchor".to_owned();
+        } else if !err.field.starts_with("media_anchor") {
+            err.field = format!("media_anchor.{}", err.field);
+        }
+        return Err(Spec002ApiError::from(err));
+    }
+    Ok(())
+}
+
+/// The checks of a new comment's body, path, commit, asset and lines (or its place in a picture,
+/// a sound or a video), for a card's and a step's.
 pub(crate) fn check_new_comment(req: &NewReviewComment) -> ApiResult<()> {
     validate_body(&req.body)?;
     validate_path(&req.path)?;
@@ -166,6 +209,17 @@ pub(crate) fn check_new_comment(req: &NewReviewComment) -> ApiResult<()> {
             "empty_commit_sha",
             "Commit SHA must not be empty.",
         ));
+    }
+    if let Err(mut err) = ensure_no_secret(&req.commit_sha) {
+        err.field = "commit_sha".to_owned();
+        return Err(Spec002ApiError::from(err));
+    }
+    if let Some(asset_id) = &req.asset_id {
+        validate_asset_id(asset_id)?;
+    }
+    // A comment on a place in a medium has no lines: its anchor stands for them.
+    if let Some(anchor) = &req.media_anchor {
+        return validate_media_comment_anchor(anchor);
     }
     if req.start_line == 0 {
         return Err(bad(
@@ -256,6 +310,10 @@ pub(crate) fn draft_comment(
     folder_id: String,
 ) -> ReviewComment {
     let now = now_utc_ms();
+    let (start_line, end_line, line_text) = match req.media_anchor {
+        Some(_) => (0, 0, String::new()),
+        None => (req.start_line, req.end_line, req.line_text),
+    };
     ReviewComment {
         id: ReviewCommentId::generate(),
         session_id,
@@ -266,15 +324,17 @@ pub(crate) fn draft_comment(
         commit_sha: req.commit_sha,
         path: req.path,
         side: req.side,
-        start_line: req.start_line,
-        end_line: req.end_line,
-        line_text: req.line_text,
+        start_line,
+        end_line,
+        line_text,
         body: req.body,
         state: ReviewCommentState::Draft,
         developer_answer: None,
         anchor_status: ReviewCommentAnchorStatus::Anchored,
         created_at_ms: now,
         updated_at_ms: now,
+        asset_id: req.asset_id,
+        media_anchor: req.media_anchor,
     }
 }
 

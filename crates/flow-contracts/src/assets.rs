@@ -522,6 +522,13 @@ pub struct AssetTaken {
     /// The agent's one line about the file, as it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The file the asset was exported from (a `.blend`, an `.aseprite`), relative to the
+    /// agent's working folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    /// A picture that shows the asset where its own file cannot be shown, as it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_file: Option<AssetHandle>,
 }
 
 /// One try at one asset. Open while `taken` is none. Kept in the workspace store.
@@ -786,6 +793,8 @@ mod tests {
                 way: Some(AssetWay::Code),
                 folder: None,
                 description: None,
+                source_path: None,
+                preview_file: None,
             })?,
         ];
         let fields: Vec<Vec<&str>> = (values.iter())

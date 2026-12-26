@@ -38,6 +38,7 @@ use flow_engine::{
         AssetRefusal, TryDecision, check_asset_file, choose_candidate, evaluate_try,
         safe_asset_name,
     },
+    mask_json_value,
     session_engine::lifecycle::is_ended,
 };
 use serde::de::DeserializeOwned;
@@ -470,6 +471,8 @@ async fn fill(
         notice: None,
         at_utc_ms: now_utc_ms(),
         description,
+        source_path: None,
+        preview_file: None,
     };
     let made = db.finish_asset_try(&opened.id, taken).await.map_err(fail)?;
     Ok(AgentToolResult::AssetSaved {
@@ -498,10 +501,13 @@ async fn picture(
         return Err(AssetRefusal::PictureNotSupported.to_string());
     }
     let config = &worker.config;
-    let args: MakePictureToolArgs = parse(args)?;
+    // The raw words are read only to refuse a key-shaped one, so the agent hears why; what the
+    // try keeps and what the run is told come from the masked arguments.
+    let asked: MakePictureToolArgs = parse(args.clone())?;
+    let texts = (asked.prompt.as_str(), asked.seed.as_deref());
+    check_picture(texts, asked.size, asked.references.len())?;
+    let args: MakePictureToolArgs = parse(mask_json_value(args))?;
     let name = safe_asset_name(&args.name).map_err(|e| e.to_string())?;
-    let texts = (args.prompt.as_str(), args.seed.as_deref());
-    check_picture(texts, args.size, args.references.len())?;
     // The files come with save_asset; a name no system can hold is refused before a try is spent.
     target_path(
         config,
@@ -609,9 +615,11 @@ async fn ask(
     };
     let worker = worker_for(ctx, AssetWay::ByHand)?;
     let config = &worker.config;
-    let args: AskForPictureToolArgs = parse(args)?;
+    // As in `make_picture`: the raw words only to refuse a key-shaped one, the masked ones kept.
+    let asked: AskForPictureToolArgs = parse(args.clone())?;
+    check_picture((&asked.prompt, None), asked.size, asked.references.len())?;
+    let args: AskForPictureToolArgs = parse(mask_json_value(args))?;
     let name = safe_asset_name(&args.name).map_err(|e| e.to_string())?;
-    check_picture((&args.prompt, None), args.size, args.references.len())?;
     // The ending comes with the picture handed in; the checks of the name do not depend on it.
     let path = target_path(config, AssetWay::ByHand, args.folder.as_ref(), &name, "png")?;
     let target_stem = path.strip_suffix(".png").unwrap_or(&path).to_owned();
@@ -717,6 +725,8 @@ pub(crate) async fn put_handed_in_pictures(
                 notice: None,
                 at_utc_ms: now_utc_ms(),
                 description: None,
+                source_path: None,
+                preview_file: None,
             };
             db.finish_asset_try(&request.try_id, taken)
                 .await
@@ -857,6 +867,8 @@ async fn save(
         notice: note.clone(),
         at_utc_ms: now_utc_ms(),
         description,
+        source_path: None,
+        preview_file: None,
     };
     let made = store
         .db()

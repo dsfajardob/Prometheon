@@ -27,7 +27,7 @@ use std::{
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, Query, State, rejection::QueryRejection},
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
@@ -38,7 +38,8 @@ use flow_contracts::{
     card_branch_name, is_safe_relative_path, session_branch_name,
 };
 use flow_engine::{
-    mask_secrets,
+    asset_probe::{probe_file_type, type_named_by},
+    mask_secrets, passive_mime,
     session_engine::change_sets::{
         change_summary, fit_change_files, mask_change_files, mask_lines,
     },
@@ -255,7 +256,8 @@ fn kept_file(card: &CardInFolder, since: bool) -> Option<PathBuf> {
         .session_change_file(&card.session_id, &id)
 }
 
-/// Where a picture of the card's stored diff is kept: by its folder, commit and path.
+/// Where a picture (or another media file) of the card's stored diff is kept: by its folder,
+/// commit and path.
 fn picture_file(card: &CardInFolder, commit: &str, path: &str) -> Option<PathBuf> {
     let key = format!("{}\0{commit}\0{path}", card.folder_id);
     let name = format!("picture-{}.bin", blake3::hash(key.as_bytes()).to_hex());
@@ -290,7 +292,13 @@ async fn make_card_diff(card: &CardInFolder, since: bool) -> ApiResult<CardDiffR
         CHANGE_SET_FILE_MAX_BYTES.saturating_sub(u64::try_from(frame.len()).unwrap_or(u64::MAX));
     kept.files = fit_change_files(files, CHANGE_SET_MAX_FILES, room).files;
     let (paths, sid) = (card.store.paths(), &card.session_id);
-    for file in kept.files.iter().filter(|f| f.is_image) {
+    // Pictures are kept, and so is every file whose ending names a type the probe knows (a
+    // sound, a video, a model, an SVG): the card's media review shows them from `diff/raw`.
+    let media = |path: &str| {
+        let ext = (Path::new(path).extension()).and_then(OsStr::to_str);
+        ext.is_some_and(|e| type_named_by(&e.to_ascii_lowercase()).is_some())
+    };
+    for file in (kept.files.iter()).filter(|f| f.is_image || media(&f.path)) {
         let base = (file.old_path.as_ref()).unwrap_or(&file.path);
         let base =
             (!matches!(file.status, DiffFileStatus::Added)).then_some((&kept.base_sha, base));
@@ -689,9 +697,31 @@ async fn post_lines(
     Ok(Json(lines))
 }
 
-/// `GET …/diff/raw`: a picture of the card's stored diff, as stored with it: `commit` is one of
-/// the two commits of a stored diff of the card (else 409 `diff_changed`) and `path` a file of
-/// that diff (else 404).
+/// The file name a download of `path` is offered under: its last part, with any character other
+/// than an ASCII letter, a digit, `.`, `-` or `_` replaced.
+fn raw_download_name(path: &str) -> String {
+    let base = Path::new(path)
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("file");
+    let safe: String = base
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_' => c,
+            _ => '_',
+        })
+        .collect();
+    if safe.trim_matches('.').is_empty() {
+        "file".to_owned()
+    } else {
+        safe
+    }
+}
+
+/// `GET …/diff/raw`: a picture (or another media file) of the card's stored diff, as stored with
+/// it: `commit` is one of the two commits of a stored diff of the card (else 409 `diff_changed`)
+/// and `path` a file of that diff (else 404). Its type comes from its bytes, never its name; a
+/// type that is not passive is served as a download.
 async fn get_raw(
     State(state): State<AppState>,
     AxumPath(ids): AxumPath<(String, String)>,
@@ -728,25 +758,25 @@ async fn get_raw(
             "'{path}' is not a picture kept with the card's diff."
         )));
     };
-    let extension = std::path::Path::new(path)
-        .extension()
-        .and_then(OsStr::to_str);
-    let content_type = match extension.map(str::to_ascii_lowercase).as_deref() {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("ico") => "image/x-icon",
-        Some("bmp") => "image/bmp",
-        Some("avif") => "image/avif",
-        Some(_) | None => "application/octet-stream",
-    };
-    let headers = [
-        (header::CONTENT_TYPE, content_type),
-        (header::CONTENT_SECURITY_POLICY, "sandbox"),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-    ];
-    Ok((headers, bytes).into_response())
+    let content_type = probe_file_type(&bytes).map_or("application/octet-stream", |p| p.mime);
+    let mut response = bytes.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if passive_mime(content_type).is_none() {
+        let name = raw_download_name(path);
+        let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{name}\""))
+            .unwrap_or(HeaderValue::from_static("attachment"));
+        headers.insert(header::CONTENT_DISPOSITION, disposition);
+    }
+    Ok(response)
 }
 
 /// Sets and clears viewed marks in one transaction; each file must be a file of a current diff

@@ -204,6 +204,12 @@ impl WorkspacePaths {
         Some(self.run_dir(run_id)?.join("logs"))
     }
 
+    /// `runs/<run_id>/media`: a run's read-only copies of the pictures it reviews.
+    #[must_use]
+    pub fn run_media_dir(&self, run_id: &RunId) -> Option<PathBuf> {
+        Some(self.run_dir(run_id)?.join("media"))
+    }
+
     /// `worktrees/runs/<run_id>/<node_id>`: the checkout one node of a flow run works in.
     #[must_use]
     pub fn run_worktree(&self, run_id: &RunId, node_id: &NodeId) -> Option<PathBuf> {
@@ -397,9 +403,14 @@ mod tests {
             paths.run_art_dir(&RunId::new("run_1")),
             Some(PathBuf::from("/work/shop/.prometheon/runs/run_1/art"))
         );
+        assert_eq!(
+            paths.run_media_dir(&RunId::new("run_1")),
+            Some(PathBuf::from("/work/shop/.prometheon/runs/run_1/media"))
+        );
         for bad in ["", "..", "../x", "a/b", "/abs", "."] {
             assert_eq!(paths.run_dir(&RunId::new(bad)), None, "{bad:?}");
             assert_eq!(paths.run_art_dir(&RunId::new(bad)), None, "{bad:?}");
+            assert_eq!(paths.run_media_dir(&RunId::new(bad)), None, "{bad:?}");
             assert_eq!(
                 paths.library_source_dir(&LibrarySourceId::new(bad)),
                 None,

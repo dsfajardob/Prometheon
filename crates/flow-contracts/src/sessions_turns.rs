@@ -1913,8 +1913,9 @@ pub enum ReviewCommentAnchorStatus {
 
 /// A line-anchored comment left during review on a card's diff, or on the change a step made
 /// in a round, stored per workspace in `review_comments`. It has exactly one subject: a card
-/// (`card_id`), or a step in a round (`turn_id` and `round`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+/// (`card_id`), or a step in a round (`turn_id` and `round`). A comment on a picture, a sound
+/// or a video also names the asset (`asset_id`) and the place in it (`media_anchor`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct ReviewComment {
     pub id: ReviewCommentId,
     pub session_id: SessionId,
@@ -1942,10 +1943,17 @@ pub struct ReviewComment {
     pub created_at_ms: i64,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_ms: i64,
+    /// The kept asset a media comment is pinned on. None: a comment on lines of text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<crate::AssetCatalogId>,
+    /// Where on the asset the comment is pinned; then the lines are `0`/`0` and `line_text` is
+    /// empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_anchor: Option<crate::MediaCommentAnchor>,
 }
 
 /// Request body to add a new draft inline review comment on a card's diff.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct NewReviewComment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<String>,
@@ -1956,6 +1964,13 @@ pub struct NewReviewComment {
     pub end_line: u32,
     pub line_text: String,
     pub body: String,
+    /// The kept asset to pin the comment on. None: a comment on lines of text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<crate::AssetCatalogId>,
+    /// Where on the asset the comment is pinned; then the lines are `0`/`0` and `line_text` is
+    /// empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_anchor: Option<crate::MediaCommentAnchor>,
 }
 
 /// Request body to edit an existing inline review comment's text or state.
@@ -2670,6 +2685,8 @@ mod tests {
             anchor_status: ReviewCommentAnchorStatus::Anchored,
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
+            asset_id: None,
+            media_anchor: None,
         };
         let wire = serde_json::to_string(&comment)?;
         assert!(!wire.contains("developer_answer"));
@@ -2705,6 +2722,8 @@ mod tests {
             end_line: 4,
             line_text: "old()".to_owned(),
             body: "Why removed?".to_owned(),
+            asset_id: None,
+            media_anchor: None,
         };
         let new_json = serde_json::to_string(&new_req)?;
         assert!(!new_json.contains("folder_id"));

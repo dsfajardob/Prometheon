@@ -10,6 +10,8 @@
 //! removes a row. A path's versions form one line per place (the linked folder, else the session,
 //! else the run) and per path in lower case.
 
+use std::collections::BTreeSet;
+
 use flow_contracts::{
     ASSET_CATALOG_ID_PREFIX, ASSET_DESCRIPTION_MAX_CHARS, ASSET_VERSIONS_SHOWN_MAX, AgentId,
     AssetCatalogId, AssetCatalogRecord, AssetHandle, AssetKind, AssetMadeBy, AssetMeasures,
@@ -134,6 +136,8 @@ fn row_to_record(row: &SqliteRow) -> Result<AssetCatalogRecord, DaemonError> {
         version: u32::try_from(int("version")?).unwrap_or(0),
         in_lfs: (int("in_lfs")? != 0).then_some(true),
         collected_at_utc_ms: int("collected_at_utc_ms")?,
+        source_path: None,
+        preview_file: None,
     })
 }
 
@@ -257,22 +261,63 @@ impl WorkspaceDb {
         Ok(kept)
     }
 
-    /// One page of the session's kept files, newest first: at most [`SESSION_ASSETS_PAGE_MAX`],
-    /// the rows after `before` when it is given. `next_before` names the row to pass on.
+    /// One page of the session's kept files (or its child-session tree when `include_tree`),
+    /// newest first, at most [`SESSION_ASSETS_PAGE_MAX`].
     pub async fn list_session_assets(
         &self,
         session_id: &SessionId,
         before: Option<&AssetCatalogId>,
         limit: u32,
     ) -> Result<SessionAssetsResponse, DaemonError> {
+        self.list_session_assets_scoped(session_id, before, limit, false)
+            .await
+    }
+
+    pub async fn list_session_assets_scoped(
+        &self,
+        session_id: &SessionId,
+        before: Option<&AssetCatalogId>,
+        limit: u32,
+        include_tree: bool,
+    ) -> Result<SessionAssetsResponse, DaemonError> {
         let limit = limit.clamp(1, SESSION_ASSETS_PAGE_MAX);
+        let ids = if include_tree {
+            self.session_tree_ids(session_id).await?
+        } else {
+            vec![session_id.clone()]
+        };
+        let (assets, more) = self.list_assets_for_sessions(&ids, before, limit).await?;
+        let next_before = assets.last().filter(|_| more).map(|last| last.id.clone());
+        Ok(SessionAssetsResponse {
+            assets,
+            next_before,
+        })
+    }
+
+    /// Up to `limit` newest kept files of `session_id` for a shared report, plus `has_more`.
+    pub async fn list_session_assets_for_report(
+        &self,
+        session_id: &SessionId,
+        limit: u32,
+    ) -> Result<(Vec<AssetCatalogRecord>, bool), DaemonError> {
+        self.list_assets_for_sessions(std::slice::from_ref(session_id), None, limit.max(1))
+            .await
+    }
+
+    async fn list_assets_for_sessions(
+        &self,
+        session_ids: &[SessionId],
+        before: Option<&AssetCatalogId>,
+        limit: u32,
+    ) -> Result<(Vec<AssetCatalogRecord>, bool), DaemonError> {
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {COLS} FROM asset_catalog WHERE session_id = ?1
+            "SELECT {COLS} FROM asset_catalog
+             WHERE session_id IN (SELECT value FROM json_each(?1))
                AND (?2 IS NULL OR (collected_at_utc_ms, rowid) <
                    (SELECT collected_at_utc_ms, rowid FROM asset_catalog WHERE id = ?2))
              ORDER BY collected_at_utc_ms DESC, rowid DESC LIMIT ?3"
         )))
-        .bind(session_id.as_str())
+        .bind(serde_json::to_string(session_ids)?)
         .bind(before.map(AssetCatalogId::as_str))
         .bind(i64::from(limit) + 1)
         .fetch_all(self.pool())
@@ -284,11 +329,83 @@ impl WorkspaceDb {
         let page = usize::try_from(limit).unwrap_or(usize::MAX);
         let more = assets.len() > page;
         assets.truncate(page);
-        let next_before = assets.last().filter(|_| more).map(|last| last.id.clone());
-        Ok(SessionAssetsResponse {
-            assets,
-            next_before,
-        })
+        Ok((assets, more))
+    }
+
+    /// `root` and every child/descendant session in `events` or `sessions.session_json`.
+    pub async fn session_tree_ids(&self, root: &SessionId) -> Result<Vec<SessionId>, DaemonError> {
+        let mut seen: BTreeSet<String> = BTreeSet::from([root.as_str().to_owned()]);
+        let by_top: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT session_id FROM events WHERE top_session_id = ?1 AND session_id IS NOT NULL",
+        )
+        .bind(root.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        seen.extend(by_top);
+        let paths: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT session_path_json FROM events
+             WHERE session_path_json IS NOT NULL
+               AND EXISTS (SELECT 1 FROM json_each(session_path_json) WHERE value = ?1)",
+        )
+        .bind(root.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        for raw in paths {
+            if let Ok(chain) = serde_json::from_str::<Vec<String>>(&raw)
+                && let Some(pos) = chain.iter().position(|id| id == root.as_str())
+            {
+                seen.extend(chain.into_iter().skip(pos + 1).filter(|s| !s.is_empty()));
+            }
+        }
+        let links: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, json_extract(session_json, '$.parent_session_id') FROM sessions
+             WHERE json_valid(session_json) AND json_extract(session_json, '$.parent_session_id') IS NOT NULL",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        while links
+            .iter()
+            .any(|(child, parent)| seen.contains(parent.as_str()) && seen.insert(child.clone()))
+        {
+        }
+        Ok(seen.into_iter().map(SessionId::new).collect())
+    }
+
+    /// Highest version of one path at one place strictly before `before_version`.
+    pub async fn previous_asset_version(
+        &self,
+        place_key: &str,
+        relative_path: &str,
+        before_version: u32,
+    ) -> Result<Option<AssetCatalogRecord>, DaemonError> {
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {COLS} FROM asset_catalog
+             WHERE place_key = ?1 AND path_key = ?2 AND version < ?3
+             ORDER BY version DESC LIMIT 1"
+        )))
+        .bind(place_key)
+        .bind(path_key(relative_path))
+        .bind(i64::from(before_version))
+        .fetch_optional(self.pool())
+        .await?;
+        row.as_ref().map(row_to_record).transpose()
+    }
+
+    /// Distinct cards that hold a review comment pinned to `asset_id` in `session_id`.
+    pub async fn comment_card_ids_for_asset(
+        &self,
+        session_id: &SessionId,
+        asset_id: &AssetCatalogId,
+    ) -> Result<Vec<CardId>, DaemonError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT card_id FROM review_comments
+             WHERE session_id = ?1 AND asset_id = ?2 AND card_id <> '' ORDER BY card_id",
+        )
+        .bind(session_id.as_str())
+        .bind(asset_id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().map(CardId::new).collect())
     }
 
     /// The rows one node of a run wrote, in the order they were kept.

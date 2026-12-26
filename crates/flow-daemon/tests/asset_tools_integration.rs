@@ -674,6 +674,19 @@ async fn handed_in_files_are_checked_kept_and_counted() -> TestResult {
             .await;
     assert_eq!(said(&out), "Each side of a picture is 16 to 4096 pixels.");
     assert!(db.list_session_asset_tries(&sid).await?.is_empty());
+    // (8b) A reference whose name is key-shaped: the tool reads its arguments raw, but keeps only
+    // the masked ones, so no try and no file of the store holds the key.
+    let keyed = "ghp_123456789012345678901234567890123456.png";
+    write(keyed, PNG, "keyed")?;
+    let _ = picture(json!({ "name": "sun", "prompt": "A sun", "references": [keyed] })).await;
+    assert!(db.list_session_asset_tries(&sid).await?.is_empty());
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM asset_tries WHERE source_json LIKE '%ghp_%')
+              + (SELECT COUNT(*) FROM assets WHERE filename LIKE '%ghp_%')",
+    )
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!(kept, 0);
     // (6) The flag on: try 1, no file made, the prompt, size, seed and reference kept.
     write("ref.png", PNG, "ref")?;
     let args = json!({ "name": "sun", "prompt": "A sun", "size": { "width": 64, "height": 64 }, "seed": "7", "references": ["ref.png"] });

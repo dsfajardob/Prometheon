@@ -1,16 +1,31 @@
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { AgentDecisionRecord, Session, SessionCard, SessionSummaryReport, SessionSummaryResponse, SessionViewProps, SummaryImage, TestRunReport, UserQuestion } from '@prometheon/contracts';
+import { REPORT_INLINE_ASSET_MAX_BYTES, isPassiveRasterImageMime } from '@prometheon/contracts';
+import type {
+  AgentDecisionRecord,
+  ReportAssetEntry,
+  Session,
+  SessionCard,
+  SessionReportAssetManifest,
+  SessionSummaryReport,
+  SessionSummaryResponse,
+  SessionViewProps,
+  SummaryImage,
+  TestRunReport,
+  UserQuestion,
+} from '@prometheon/contracts';
 import {
   Spec002ApiError,
   cardDeletable,
+  createAssetCatalogApiClient,
+  createMediaReviewApiClient,
   selectQuestionSession,
   selectSessionQuestions,
   useAgentRosterStore,
   useQuestionStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { QuestionApiClient } from '@prometheon/domain';
+import type { AssetCatalogApiClient, MediaReviewApiClient, QuestionApiClient } from '@prometheon/domain';
 import { PROCESS_KIND_WORDS, SUB_RUN_STATE_WORDS } from '@prometheon/domain';
 import type { SummaryRunInside } from '@prometheon/contracts';
 import { TestResultsPanel } from '@prometheon/inspectors';
@@ -31,6 +46,9 @@ import { AnswerContext } from './AnswerGatePanel';
 import {
   buildSessionSummaryMarkdown,
   buildSessionSummaryText,
+  formatAssetKindLabel,
+  formatAssetMeasures,
+  formatByteSize,
   formatCardDeleteRefusal,
   formatDateTimeStamp,
   formatDecidedByLabel,
@@ -43,6 +61,7 @@ import {
   sessionRepeat,
 } from './sessionFormatters';
 import type { SessionSummaryExtra } from './sessionFormatters';
+import { resolveApiBaseUrl } from '../origin';
 import { OverrideBadges } from './TimelineView';
 import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActuals } from './EstimateRanges';
 import { RoundDashboardView } from './RoundDashboardView';
@@ -213,8 +232,47 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
   );
 }
 
+const EMPTY_PROMPTS: Readonly<Record<string, string>> = {};
+interface SummaryMediaThumb { readonly id: string; readonly src: string; readonly path: string; readonly facts: string; readonly caption: string | null }
+
+const canInlineReportImage = (entry: ReportAssetEntry): boolean =>
+  !entry.omitted_large_binary && entry.inline_base64 != null && entry.inline_base64.length > 0 && isPassiveRasterImageMime(entry.mime) && entry.size_bytes <= REPORT_INLINE_ASSET_MAX_BYTES;
+const formatManifestFacts = (entry: ReportAssetEntry): string =>
+  [formatAssetKindLabel(entry.kind), formatByteSize(entry.size_bytes), formatAssetMeasures(entry.measures)].filter((p): p is string => p !== null).join(' · ');
+const joinAssetCaption = (prompt: string | null | undefined, description: string | null | undefined): string | null => {
+  const [p, d] = [prompt?.trim() ?? '', description?.trim() ?? ''];
+  return p.length > 0 && d.length > 0 && d !== p ? `${p} — ${d}` : p || d || null;
+};
+
+export function appendReportManifestMarkdown(markdown: string, manifest: SessionReportAssetManifest | null): string {
+  if (manifest === null || manifest.entries.length === 0) return markdown;
+  const lines: string[] = [markdown, '', '## Assets', ''];
+  for (const e of manifest.entries) {
+    const desc = e.description?.trim() ?? '';
+    const inline = canInlineReportImage(e);
+    lines.push(`- \`${e.relative_path}\` (${formatManifestFacts(e)})${desc ? ` — ${desc}` : ''}${inline ? '' : ' (omitted from inline report)'}`);
+    if (inline && e.inline_base64 != null) lines.push(`  ![${e.relative_path}](data:${(e.mime.split(';')[0] ?? e.mime).trim().toLowerCase()};base64,${e.inline_base64})`);
+  }
+  if (manifest.truncated) lines.push('', '_Additional session assets were omitted beyond the report limit._');
+  return lines.join('\n');
+}
+
+export function appendReportManifestText(text: string, manifest: SessionReportAssetManifest | null): string {
+  if (manifest === null || manifest.entries.length === 0) return text;
+  const lines: string[] = [text, '', 'Assets:'];
+  for (const e of manifest.entries) {
+    const desc = e.description?.trim() ?? '';
+    lines.push(`* ${e.relative_path} (${formatManifestFacts(e)}; ${canInlineReportImage(e) ? 'inlined <=200 KB' : 'omitted'})${desc ? ` — ${desc}` : ''}`);
+  }
+  if (manifest.truncated) lines.push('* Additional session assets were omitted beyond the report limit.');
+  return lines.join('\n');
+}
+
 export interface SummaryViewProps extends SessionViewProps {
   readonly questionClient?: QuestionApiClient | undefined;
+  readonly mediaReviewClient?: MediaReviewApiClient | undefined;
+  readonly assetCatalogClient?: AssetCatalogApiClient | undefined;
+  readonly apiBaseUrl?: string | undefined;
 }
 
 
@@ -312,10 +370,24 @@ function ServerFacts(props: { readonly report: SessionSummaryReport; readonly co
 }
 
 export function SummaryView(props: SummaryViewProps): ReactElement {
-  const { session, questionClient } = props;
+  const {
+    session,
+    questionClient,
+    mediaReviewClient: mediaReviewClientProp,
+    assetCatalogClient: assetCatalogClientProp,
+    apiBaseUrl,
+  } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
   const [showPlainText, setShowPlainText] = useState<boolean>(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [loadedManifest, setLoadedManifest] = useState<{
+    readonly sessionId: string;
+    readonly manifest: SessionReportAssetManifest;
+  } | null>(null);
+  const [assetPrompts, setAssetPrompts] = useState<{
+    readonly sessionId: string;
+    readonly map: Readonly<Record<string, string>>;
+  } | null>(null);
   const [loadedDecisions, setLoadedDecisions] = useState<{
     readonly sessionId: string;
     readonly updatedAt: number;
@@ -346,7 +418,43 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
   const storeQuestionSession = useQuestionStore(selectQuestionSession(session.id));
   const storeQuestions = useQuestionStore(selectSessionQuestions(session.id));
   const harnesses = useAgentRosterStore((state) => state.harnesses);
+  const sessionClient = useSessionStore((state) => state.client);
   const updatedAt = session.updated_at_utc_ms;
+
+  const baseUrl = useMemo<string>(
+    () => (apiBaseUrl?.trim() ? apiBaseUrl : resolveApiBaseUrl()).replace(/\/+$/, ''),
+    [apiBaseUrl],
+  );
+  const mediaClient = useMemo<MediaReviewApiClient | null>(
+    () => mediaReviewClientProp ?? (sessionClient !== null ? createMediaReviewApiClient(baseUrl) : null),
+    [mediaReviewClientProp, sessionClient, baseUrl],
+  );
+  const catalogClient = useMemo<AssetCatalogApiClient | null>(
+    () => assetCatalogClientProp ?? (sessionClient !== null ? createAssetCatalogApiClient(baseUrl) : null),
+    [assetCatalogClientProp, sessionClient, baseUrl],
+  );
+
+  useEffect(() => {
+    if (mediaClient === null) return undefined;
+    let cancelled = false;
+    const sid = session.id;
+    void mediaClient.getSessionReportAssetManifest(sid).then((manifest) => {
+      if (cancelled) return;
+      setLoadedManifest({ sessionId: sid, manifest });
+      if (catalogClient === null) return;
+      const rasterIds = manifest.entries.filter((e) => isPassiveRasterImageMime(e.mime)).slice(0, 8).map((e) => e.asset_id);
+      if (rasterIds.length === 0) return;
+      void Promise.all(rasterIds.map(async (assetId): Promise<readonly [string, string] | null> => {
+        try {
+          const detail = await catalogClient.getSessionAsset(sid, assetId);
+          return detail.made?.source.from === 'picture' && detail.made.source.prompt.trim().length > 0 ? [assetId, detail.made.source.prompt.trim()] as const : null;
+        } catch { return null; }
+      })).then((pairs) => {
+        if (!cancelled) setAssetPrompts({ sessionId: sid, map: Object.fromEntries(pairs.filter((p): p is readonly [string, string] => p !== null)) });
+      });
+    }, () => undefined);
+    return (): void => { cancelled = true; };
+  }, [mediaClient, catalogClient, session.id]);
 
   const activeQuestionClient =
     questionClient ?? (storeQuestionSession !== undefined ? (answerContext?.client ?? null) : null);
@@ -399,6 +507,39 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     decisions,
     harnesses,
   };
+  const reportManifest: SessionReportAssetManifest | null =
+    loadedManifest?.sessionId === session.id ? loadedManifest.manifest : null;
+  const promptMap: Readonly<Record<string, string>> =
+    assetPrompts?.sessionId === session.id ? assetPrompts.map : EMPTY_PROMPTS;
+
+  const mediaThumbs = useMemo<readonly SummaryMediaThumb[]>(() => {
+    const contentUrlFor = (assetId: string): string =>
+      catalogClient?.assetContentUrl(session.id, assetId) ??
+      `${baseUrl}/api/sessions/${encodeURIComponent(session.id)}/assets/${encodeURIComponent(assetId)}/content`;
+    if (reportManifest !== null) {
+      return reportManifest.entries
+        .filter((entry) => isPassiveRasterImageMime(entry.mime))
+        .map((entry) => ({
+          id: entry.asset_id,
+          src: contentUrlFor(entry.asset_id),
+          path: entry.relative_path,
+          facts: formatManifestFacts(entry),
+          caption: joinAssetCaption(promptMap[entry.asset_id], entry.description),
+        }));
+    }
+    return session.assets
+      .filter((a) => isPassiveRasterImageMime(a.mime) && a.blake3_hash != null && a.blake3_hash.length > 0)
+      .map((a) => ({
+        id: a.id,
+        src: `${baseUrl}/api/assets/${encodeURIComponent(a.blake3_hash ?? '')}`,
+        path: a.filename,
+        facts: `${formatAssetKindLabel(a.kind)} · ${formatByteSize(a.size_bytes)}`,
+        caption: a.preview_url_or_path?.trim() || null,
+      }));
+  }, [reportManifest, promptMap, session.assets, session.id, catalogClient, baseUrl]);
+
+  const buildExportText = (): string =>
+    appendReportManifestText(buildSessionSummaryText(session, summaryExtra), reportManifest);
 
   const ended = isSessionEnded(session.status);
   const milestone = formatFirstVersionMilestone(session);
@@ -425,7 +566,11 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
   // The daemon's Markdown is sanitized; the local one is only for a view with no daemon. The
   // sessions inside are folded in under their parents.
   const foldInside = useNestedSummaryFold(session);
-  const summaryMarkdown = (): string => foldInside(server?.markdown ?? buildSessionSummaryMarkdown(session, summaryExtra));
+  // The session's assets follow as path lines (images under the inline cap inlined).
+  const summaryMarkdown = (): string => appendReportManifestMarkdown(
+    foldInside(server?.markdown ?? buildSessionSummaryMarkdown(session, summaryExtra)),
+    reportManifest,
+  );
 
   const handleSaveAsFile = (): void => {
     const markdown = summaryMarkdown();
@@ -599,7 +744,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
           data-testid="summary-plain-text"
           className="whitespace-pre-wrap rounded-md bg-muted/50 p-4 font-mono text-xs text-foreground"
         >
-          {buildSessionSummaryText(session, summaryExtra)}
+          {buildExportText()}
         </pre>
       ) : null}
 
@@ -682,6 +827,23 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
       <ChildFlowsPanel session={session} />
       {server !== null ? <ServerFacts report={server.report} contentUrl={contentUrl} /> : null}
       <FactList title="Sub-agents and processes" testId="summary-inside" lines={insideLines(server?.inside ?? [])} />
+      {mediaThumbs.length > 0 ? (
+        <section data-testid="summary-media-thumbnails" className="space-y-2">
+          <SectionHeading title="Media assets" count={mediaThumbs.length} />
+          <ul className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {mediaThumbs.map((item) => (
+              <li key={item.id} data-testid={`summary-asset-thumb-${item.id}`} className="flex items-start gap-2.5 rounded-md border border-border bg-card p-2.5 text-xs">
+                <img src={item.src} alt={item.path} loading="lazy" className="h-14 w-14 shrink-0 rounded-sm bg-muted object-cover" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="truncate font-mono font-medium text-card-foreground" title={item.path}>{item.path}</p>
+                  <p className="text-[11px] tabular-nums text-muted-foreground">{item.facts}</p>
+                  {item.caption !== null ? <p data-testid={`summary-asset-caption-${item.id}`} className="line-clamp-2 text-[11px] text-muted-foreground" title={item.caption}>{item.caption}</p> : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       {decidedQuestions.length > 0 ? (
         <section data-testid="summary-decided-for-you" className="space-y-1">

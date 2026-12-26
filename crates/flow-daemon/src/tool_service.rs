@@ -438,7 +438,8 @@ fn logged_json(value: &Value, body_key: &str) -> (Option<String>, String) {
 fn mask_builtin_tool_args(tool: AgentToolName, mut args: Value) -> Value {
     match tool {
         // Each refuses a key-shaped value whole, so the agent hears why; the log is masked (a
-        // picture's prompt is logged as its size and hash).
+        // picture's prompt is logged as its size and hash), and the picture tools keep and
+        // answer only their masked arguments: only the tool reads the raw ones.
         AgentToolName::ReportKpi
         | AgentToolName::AskUser
         | AgentToolName::MakePicture

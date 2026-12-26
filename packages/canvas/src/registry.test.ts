@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FlowNode, OutputKind } from '@prometheon/contracts';
 import {
+  assetOutputRendererPlugin,
   codeNodeInspectorPlugin,
   dataOutputRendererPlugin,
   defaultOutputRendererPlugin,
@@ -20,7 +21,7 @@ import {
 } from './registry';
 
 describe('createDefaultPluginRegistry output renderers', () => {
-  it('returns dedicated renderers for Text, Data, and Verdict and plain fallback for other kinds', () => {
+  it('returns dedicated renderers for Text, Data, Verdict, and Asset and plain fallback for other kinds', () => {
     const registry = createDefaultPluginRegistry();
 
     expect(registry.getOutputRenderer('Text')).toBe(textOutputRendererPlugin);
@@ -28,13 +29,9 @@ describe('createDefaultPluginRegistry output renderers', () => {
     expect(registry.getOutputRenderer('Verdict')).toBe(
       verdictOutputRendererPlugin,
     );
+    expect(registry.getOutputRenderer('Asset')).toBe(assetOutputRendererPlugin);
 
-    const fallbackKinds: readonly OutputKind[] = [
-      'Any',
-      'Code',
-      'Asset',
-      'Cards',
-    ];
+    const fallbackKinds: readonly OutputKind[] = ['Any', 'Code', 'Cards'];
     for (const kind of fallbackKinds) {
       expect(registry.getOutputRenderer(kind)).toBe(
         defaultOutputRendererPlugin,

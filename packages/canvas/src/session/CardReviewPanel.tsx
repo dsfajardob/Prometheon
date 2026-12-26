@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import { gateCanSendBack } from '@prometheon/contracts';
-import type { Actor, CardAdvice, CardReviewEntry, GateDecision, IdentityOverview, LinkedFolder, ReviewComment, Session, SessionCard, TestRunReport } from '@prometheon/contracts';
-import { useSessionStore } from '@prometheon/domain';
-import type { PreviewApiClient, Spec003ApiClient } from '@prometheon/domain';
+import { gateCanSendBack, isPassiveRasterImageMime } from '@prometheon/contracts';
+import type { Actor, AssetCatalogRecord, CardAdvice, CardReviewEntry, GateDecision, IdentityOverview, LinkedFolder, ReviewComment, Session, SessionCard, TestRunReport } from '@prometheon/contracts';
+import { createAssetCatalogApiClient, useSessionStore } from '@prometheon/domain';
+import type { AssetCatalogApiClient, PreviewApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
 import {
   AlertDialog,
@@ -20,6 +20,7 @@ import { CardDiffPage } from './CardDiffPage';
 import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { AnswerGatePanel } from './AnswerGatePanel';
 import { formatDateTimeStamp } from './sessionFormatters';
+import { resolveApiBaseUrl } from '../origin';
 
 export interface CardReviewPanelProps {
   readonly session: Session;
@@ -28,6 +29,39 @@ export interface CardReviewPanelProps {
   readonly client: Spec003ApiClient | null;
   readonly previewClient?: PreviewApiClient | null | undefined;
   readonly expanded: boolean;
+  readonly apiBaseUrl?: string | undefined;
+  readonly assetCatalogClient?: AssetCatalogApiClient | undefined;
+}
+
+interface HistoryThumbnail { readonly id: string; readonly src: string; readonly path: string; readonly version: number; readonly iteration: number; readonly caption: string | null }
+
+function resolveCardBaseUrl(client: Spec003ApiClient | null, sessionId: Session['id'], cardId: SessionCard['id'], override?: string): string {
+  if (override !== undefined && override.trim().length > 0) return override.replace(/\/+$/, '');
+  const probe = client?.cardDiffRawUrl?.(sessionId, cardId, { folder: null, path: '', commit: '' }) ?? '';
+  const idx = probe.indexOf('/api/sessions/');
+  return idx > 0 ? probe.slice(0, idx) : resolveApiBaseUrl().replace(/\/+$/, '');
+}
+
+function joinCaption(prompt: string | null | undefined, description: string | null | undefined): string | null {
+  const [p, d] = [prompt?.trim() ?? '', description?.trim() ?? ''];
+  return p.length > 0 && d.length > 0 && d !== p ? `${p} — ${d}` : p || d || null;
+}
+
+function HistoryThumbStrip(props: { readonly items: readonly HistoryThumbnail[]; readonly testId?: string | undefined }): ReactElement | null {
+  if (props.items.length === 0) return null;
+  return (
+    <div data-testid={props.testId} className="mt-1 flex flex-wrap gap-2">
+      {props.items.map((item) => (
+        <div key={item.id} data-testid={`card-review-thumb-${item.id}`} className="flex max-w-xs items-start gap-2 rounded-md border border-border bg-muted/40 p-1.5">
+          <img src={item.src} alt={item.path} loading="lazy" className="h-10 w-10 shrink-0 rounded-sm bg-muted object-cover" />
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="truncate font-mono text-[11px] text-foreground" title={item.path}>{item.path} <span className="tabular-nums text-muted-foreground">v{String(item.version)}</span></p>
+            {item.caption !== null ? <p data-testid={`card-review-thumb-caption-${item.id}`} className="line-clamp-2 text-[11px] text-muted-foreground" title={item.caption}>{item.caption}</p> : null}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function resolveFolderIdentityName(overview: IdentityOverview, folderId: string | null): string | null {
@@ -82,7 +116,7 @@ function formatMergeDialogDescription(dialog: MergeCommentsDialog): string {
 
 /** Review mode of the card diff drawer and full page: Merge/Send back at an open ApproveCard gate, quiet notices, waiting sentence, and history above CardDiffPage. */
 export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
-  const { session, card, folders, client } = props;
+  const { session, card, folders, client, apiBaseUrl, assetCatalogClient: assetCatalogClientProp } = props;
   const openGate = useSessionStore((s) =>
     s.gates?.find((g) => g.session_id === session.id && g.kind === 'approve_card' && g.card_id === card.id && (g.closed_note ?? null) === null) ?? null,
   );
@@ -90,6 +124,8 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
 
   const [identity, setIdentity] = useState<{ readonly key: string; readonly name: string | null } | null>(null);
   const [reviews, setReviews] = useState<readonly CardReviewEntry[]>([]);
+  const [cardAssets, setCardAssets] = useState<readonly AssetCatalogRecord[]>([]);
+  const [assetPrompts, setAssetPrompts] = useState<Readonly<Record<string, string>>>({});
   const [adviceState, setAdviceState] = useState<{ readonly key: string; readonly items: readonly CardAdvice[] }>({ key: '', items: [] });
   const [testRunsState, setTestRunsState] = useState<{ readonly key: string; readonly runs: readonly TestRunReport[] }>({ key: '', runs: [] });
   const [comments, setComments] = useState<readonly ReviewComment[]>([]);
@@ -139,6 +175,15 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
     }).catch(() => undefined);
   }, [client, session.id, card.id]);
 
+  const baseUrl = useMemo<string>(
+    () => resolveCardBaseUrl(client, session.id, card.id, apiBaseUrl),
+    [client, session.id, card.id, apiBaseUrl],
+  );
+  const catalogClient = useMemo<AssetCatalogApiClient | null>(
+    () => assetCatalogClientProp ?? (client !== null ? createAssetCatalogApiClient(baseUrl) : null),
+    [assetCatalogClientProp, client, baseUrl],
+  );
+
   useEffect(() => {
     fetchReviews();
     fetchAdvice();
@@ -157,6 +202,29 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
     }).catch(() => undefined);
     return (): void => { cancelled = true; };
   }, [client, session.id, card.id, adviceKey]);
+
+  useEffect(() => {
+    if (reviews.length === 0 || catalogClient === null) return undefined;
+    let cancelled = false;
+    void catalogClient.listSessionAssets(session.id).then((page) => {
+      if (cancelled) return;
+      const scoped = page.assets.filter((a) =>
+        a.card_id === card.id && (isPassiveRasterImageMime(a.file.mime) || (a.preview_file != null && isPassiveRasterImageMime(a.preview_file.mime))),
+      );
+      setCardAssets(scoped);
+      const tryAssets = scoped.filter((a) => a.made_by.by === 'try').slice(0, 8);
+      if (tryAssets.length === 0) return;
+      void Promise.all(tryAssets.map(async (asset): Promise<readonly [string, string] | null> => {
+        try {
+          const detail = await catalogClient.getSessionAsset(session.id, asset.id);
+          return detail.made?.source.from === 'picture' && detail.made.source.prompt.trim().length > 0 ? [asset.id, detail.made.source.prompt.trim()] as const : null;
+        } catch { return null; }
+      })).then((pairs) => {
+        if (!cancelled) setAssetPrompts(Object.fromEntries(pairs.filter((p): p is readonly [string, string] => p !== null)));
+      });
+    }).catch(() => undefined);
+    return (): void => { cancelled = true; };
+  }, [reviews.length, catalogClient, session.id, card.id]);
 
   useEffect(() => {
     const getIdentity = client?.getGitIdentity;
@@ -225,6 +293,23 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
     setNote((prev) => (prev.trim().length > 0 ? `${prev.trim()}\n\n${body}` : body));
     if (openGate !== null && gateCanSendBack(openGate)) setSendBackOpen(true);
   }, [openGate]);
+
+  const historyThumbnails = useMemo<readonly HistoryThumbnail[]>(() => (
+    catalogClient === null ? [] : cardAssets.flatMap((asset): HistoryThumbnail[] => {
+      const src = isPassiveRasterImageMime(asset.file.mime)
+        ? catalogClient.assetContentUrl(session.id, asset.id)
+        : asset.preview_file != null && isPassiveRasterImageMime(asset.preview_file.mime) ? `${baseUrl}/api/assets/${encodeURIComponent(asset.preview_file.hash)}` : null;
+      return src === null ? [] : [{ id: asset.id, src, path: asset.relative_path, version: asset.version, iteration: asset.iteration, caption: joinCaption(assetPrompts[asset.id], asset.description) }];
+    })
+  ), [cardAssets, assetPrompts, catalogClient, session.id, baseUrl]);
+
+  const matchedThumbIds = new Set<string>();
+  const thumbsByReviewIndex = reviews.map((entry) => {
+    const matched = historyThumbnails.filter((t) => t.version === entry.round || t.iteration === entry.round);
+    for (const t of matched) matchedThumbIds.add(t.id);
+    return matched;
+  });
+  const unmatchedHistoryThumbs = historyThumbnails.filter((t) => !matchedThumbIds.has(t.id));
 
   const hasBar = openGate !== null || waitingSentence !== null || notices.length > 0 || refusal !== null || advice.length > 0 || testRuns.length > 0 || reviews.length > 0 || showPreview;
   const showHistory = historyExpanded ?? reviews.length <= 3;
@@ -305,19 +390,25 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
             <ChevronDown className={`size-3.5 transition-transform ${showHistory ? 'rotate-180' : ''}`} aria-hidden="true" />
           </button>
           {showHistory ? (
-            <ol className="mt-1.5 space-y-1">
-              {reviews.map((entry, idx) => (
-                <li key={`${entry.gate_id}-${String(entry.decided_at_utc_ms)}-${String(idx)}`} data-testid="card-review-history-entry" className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-muted-foreground">
-                  <span className="font-mono text-[11px] tabular-nums">R{String(entry.round)}</span>
-                  <span className="text-foreground">{formatReviewDecision(entry.decision)}</span>
-                  <span>{formatActor(entry.by)}</span>
-                  {entry.merge_commit != null && entry.merge_commit.length > 0 ? (
-                    <span className="font-mono text-[11px] tabular-nums">{entry.merge_commit.slice(0, 7)}</span>
-                  ) : null}
-                  <span className="ml-auto text-[11px] tabular-nums">{formatDateTimeStamp(entry.decided_at_utc_ms)}</span>
-                </li>
-              ))}
-            </ol>
+            <>
+              <ol className="mt-1.5 space-y-1.5">
+                {reviews.map((entry, idx) => (
+                  <li key={`${entry.gate_id}-${String(entry.decided_at_utc_ms)}-${String(idx)}`} data-testid="card-review-history-entry" className="space-y-1 text-muted-foreground">
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <span className="font-mono text-[11px] tabular-nums">R{String(entry.round)}</span>
+                      <span className="text-foreground">{formatReviewDecision(entry.decision)}</span>
+                      <span>{formatActor(entry.by)}</span>
+                      {entry.merge_commit != null && entry.merge_commit.length > 0 ? (
+                        <span className="font-mono text-[11px] tabular-nums">{entry.merge_commit.slice(0, 7)}</span>
+                      ) : null}
+                      <span className="ml-auto text-[11px] tabular-nums">{formatDateTimeStamp(entry.decided_at_utc_ms)}</span>
+                    </div>
+                    <HistoryThumbStrip items={thumbsByReviewIndex[idx] ?? []} />
+                  </li>
+                ))}
+              </ol>
+              <HistoryThumbStrip items={unmatchedHistoryThumbs} testId="card-review-history-thumbnails" />
+            </>
           ) : null}
         </div>
       ) : null}

@@ -133,10 +133,11 @@ const MIGRATION_EPC015_ASSET_WORK: &str = include_str!("../migrations/epc015_ass
 const MIGRATION_EPC015_ASSET_COLLECTION: &str =
     include_str!("../migrations/epc015_asset_collection.sql");
 const MIGRATION_EPC015_ART_DIRECTION: &str = include_str!("../migrations/epc015_art_direction.sql");
+const MIGRATION_EPC015_MEDIA_REVIEW: &str = include_str!("../migrations/epc015_media_review.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 59;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 61;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1513,6 +1514,11 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // step 60; written as 50 on its feature branch, after ASSETPATH's 49). It reads no table of
     // another step.
     apply_additive_migration(pool, MIGRATION_EPC015_ART_DIRECTION).await?;
+    // Media review: a review comment's asset and its place in it, and the candidate swaps a
+    // send-back applies (EPC-015 FTR-MEDIA, step 61; written as 50 on its feature branch). It
+    // adds columns to `review_comments` (steps 37 and 50), and its rows name assets of the
+    // catalog (59) and tries (58); who uses an asset also reads the art direction (60).
+    apply_additive_migration(pool, MIGRATION_EPC015_MEDIA_REVIEW).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2987,7 +2993,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (59, 59));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -3005,6 +3011,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "idx_review_comments_asset_id",
                 "idx_review_comments_session_card_state",
                 "idx_review_comments_step",
                 "review_comments",
@@ -3035,6 +3042,8 @@ mod tests {
             ("updated_at_ms", 0),
             ("turn_id", 0),
             ("round", 0),
+            ("asset_id", 0),
+            ("media_anchor_json", 0),
         ]
         .map(|(name, pk)| (name.to_owned(), pk));
         assert_eq!(columns, expected);
@@ -3060,7 +3069,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (59, 59));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -3107,7 +3116,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (59, 59));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',
@@ -3146,7 +3155,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (59, 59));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%'",
         )
@@ -3211,7 +3220,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (59, 59));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
 
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'project_linked_folders'",
@@ -3604,7 +3613,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (59, 59));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
         let nullable: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('sessions') WHERE \"notnull\" = 0 \
              AND cid >= (SELECT cid FROM pragma_table_info('sessions') \
@@ -3681,7 +3690,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (59, 59));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
         let key: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('handovers') WHERE pk > 0 ORDER BY pk",
         )
@@ -3831,7 +3840,8 @@ mod tests {
         let ws_db = WorkspaceDb::connect(&store_path).await?;
         // The store as `dev` leaves it at step 49 (RESULTS 47, PREVIEW 48, PROJECTDASH 49): no
         // change sets (50), no child sessions (51), no handovers (52), no tree on the kept
-        // numbers (53); with rows of its own.
+        // numbers (53), and none of epic 015's columns on the review comments (61); with rows of
+        // its own.
         sqlx::raw_sql(
             "DROP TABLE handovers;
              ALTER TABLE session_measures DROP COLUMN top_session_id;
@@ -3845,6 +3855,9 @@ mod tests {
              DROP TABLE change_sets; DROP INDEX idx_review_comments_step;
              ALTER TABLE review_comments DROP COLUMN turn_id;
              ALTER TABLE review_comments DROP COLUMN round;
+             DROP INDEX idx_review_comments_asset_id;
+             ALTER TABLE review_comments DROP COLUMN asset_id;
+             ALTER TABLE review_comments DROP COLUMN media_anchor_json;
              INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms)
                  VALUES ('ses_dev', 'Completed', '{}', 1, 2);
              INSERT INTO session_measures (session_id, name, from_pin, value_kind, unit, flow_id,
@@ -3870,7 +3883,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (59, 59));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
         // The same shape as a new store, and a second pass changes nothing.
         assert_eq!(store_shape(pool).await?, want);
         run_workspace_migrations(pool).await?;
@@ -3908,16 +3921,19 @@ mod tests {
                  FROM context_files
              UNION ALL SELECT 'usage ' || invocation_id || ' ' || COALESCE(input_tokens, 'null')
                  || ' ' || COALESCE(output_tokens, 'null') FROM usage_records
+             UNION ALL SELECT 'comment ' || id || ' ' || card_id || ' ' || COALESCE(turn_id, '-')
+                 || ' ' || body FROM review_comments
              ORDER BY 1",
         )
         .fetch_all(pool)
         .await?)
     }
 
-    /// EPC-015's steps (58 asset work, 59 asset collection; provisional until PRICING takes 57
-    /// on `dev`) on a store `dev` left at its last step, 56, with rows of its own (a usage count
-    /// nobody reported stays NULL): the store takes the new tables and column, keeps every row,
-    /// and a second pass changes nothing.
+    /// EPC-015's steps (58 asset work, 59 asset collection, 60 art direction, 61 media review;
+    /// provisional until PRICING takes 57 on `dev`) on a store `dev` left at its last step, 56,
+    /// with rows of its own (a usage count nobody reported stays NULL, a step's comment keeps its
+    /// round): the store takes the new tables and columns, keeps every row, ends in the shape of
+    /// a new store, and a second pass changes nothing.
     #[tokio::test]
     async fn a_store_at_the_last_dev_step_takes_the_epic_015_steps_and_keeps_its_rows()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -3929,6 +3945,10 @@ mod tests {
         sqlx::raw_sql(
             "DROP TABLE asset_tries; DROP TABLE picture_requests; DROP TABLE asset_catalog;
              ALTER TABLE project_linked_folders DROP COLUMN asset_rules_json;
+             DROP TABLE art_direction; DROP TABLE pending_candidate_swaps;
+             DROP INDEX idx_review_comments_asset_id;
+             ALTER TABLE review_comments DROP COLUMN media_anchor_json;
+             ALTER TABLE review_comments DROP COLUMN asset_id;
              INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms)
                  VALUES ('ses_top', 'Completed', '{}', 1, 2);
              INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms,
@@ -3950,6 +3970,11 @@ mod tests {
                  VALUES ('ctx_1', 'brief.md', 'markdown', '{}', 'h', 5, 5, 1, 2, 'Brief');
              INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, input_tokens,
                  started_at_utc_ms) VALUES ('inv_1', 'run_1', 'n', 'agt_x', 12, 1);
+             INSERT INTO review_comments (id, session_id, card_id, turn_id, round, folder_id,
+                 commit_sha, path, side, start_line, end_line, line_text, body, state,
+                 anchor_status, created_at_ms, updated_at_ms)
+                 VALUES ('cmt_step', 'ses_top', '', 'trn_1', 2, 'fld_app', 'abc', 'a.rs', 'New',
+                 1, 1, 'fn a() {}', 'Name it', 'Open', 'Anchored', 1, 2);
              PRAGMA user_version = 56",
         )
         .execute(ws_db.pool())
@@ -3960,6 +3985,9 @@ mod tests {
             "picture_requests",
             "asset_catalog",
             "asset_rules_json",
+            "art_direction",
+            "pending_candidate_swaps",
+            "idx_review_comments_asset_id",
         ];
         assert!(
             at_56
@@ -3967,8 +3995,19 @@ mod tests {
                 .all(|t| epic_015.iter().all(|n| !t.contains(n))),
             "{at_56:?}"
         );
+        let comments = (at_56.iter())
+            .find(|t| t.starts_with("table review_comments "))
+            .ok_or("no review_comments at 56")?;
+        assert!(
+            !comments.contains("asset_id") && !comments.contains("media_anchor_json"),
+            "{comments}"
+        );
         let rows = rows_of_dev(ws_db.pool()).await?;
-        assert_eq!(rows.len(), 7);
+        assert_eq!(rows.len(), 8);
+        assert!(
+            rows.contains(&"comment cmt_step  trn_1 Name it".to_owned()),
+            "{rows:?}"
+        );
         assert!(rows.contains(&"usage inv_1 12 null".to_owned()), "{rows:?}");
         ws_db.pool().close().await;
         drop(ws_db);
@@ -3978,7 +4017,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (59, 59));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
         assert_eq!(store_shape(pool).await?, want);
         assert_eq!(rows_of_dev(pool).await?, rows);
         let (asset_rows, rules): (i64, Option<String>) = sqlx::query_as(
@@ -3989,10 +4028,97 @@ mod tests {
         .fetch_one(pool)
         .await?;
         assert_eq!((asset_rows, rules), (0, None));
+        let (art_rows, swaps, comment_media): (i64, i64, Option<String>) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM art_direction),
+                    (SELECT COUNT(*) FROM pending_candidate_swaps),
+                    (SELECT COALESCE(asset_id, media_anchor_json) FROM review_comments
+                         WHERE id = 'cmt_step')",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!((art_rows, swaps, comment_media), (0, 0, None));
         // A second pass over the upgraded store changes nothing.
         run_workspace_migrations(pool).await?;
         assert_eq!(store_shape(pool).await?, want);
         assert_eq!(rows_of_dev(pool).await?, rows);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_60_upgrades_with_media_review() -> Result<(), Box<dyn std::error::Error>> {
+        assert!(
+            MIGRATION_EPC015_MEDIA_REVIEW
+                .lines()
+                .filter(|l| l.trim_start().starts_with("--"))
+                .all(|l| !l.contains(';'))
+        );
+
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "DROP TABLE pending_candidate_swaps;
+             DROP INDEX idx_review_comments_asset_id;
+             ALTER TABLE review_comments DROP COLUMN media_anchor_json;
+             ALTER TABLE review_comments DROP COLUMN asset_id;
+             INSERT INTO review_comments (
+                 id, session_id, card_id, folder_id, commit_sha, path, side,
+                 start_line, end_line, line_text, body, state, anchor_status,
+                 created_at_ms, updated_at_ms
+             ) VALUES (
+                 'cmt_old', 'ses_1', 'crd_1', 'fld_1', 'abc', 'src/lib.rs', 'New',
+                 1, 1, 'fn f() {}', 'Old line comment', 'Draft', 'Anchored', 10, 10
+             );
+             PRAGMA user_version = 60",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        // Idempotent: a second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
+
+        let old: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT asset_id, media_anchor_json FROM review_comments WHERE id = 'cmt_old'",
+        )
+        .fetch_one(upgraded.pool())
+        .await?;
+        assert_eq!(old, (None, None));
+
+        let swap_cols: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT name, pk FROM pragma_table_info('pending_candidate_swaps') ORDER BY cid",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        let expected_swap_cols = [
+            ("comment_id", 1),
+            ("session_id", 0),
+            ("card_id", 0),
+            ("asset_id", 0),
+            ("try_id", 0),
+            ("candidate_index", 0),
+            ("created_at_ms", 0),
+            ("applied_at_ms", 0),
+        ]
+        .map(|(name, pk)| (name.to_owned(), pk));
+        assert_eq!(swap_cols, expected_swap_cols);
+
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%pending_candidate_swaps%'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: pending_candidate_swaps belong only in WorkspaceDb"
+        );
         Ok(())
     }
 }

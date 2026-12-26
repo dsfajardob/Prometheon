@@ -1475,8 +1475,23 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/sessions/{id}/assets",
+            format!("/api/sessions/{}/assets?tree=true", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets/report-manifest",
+            format!("/api/sessions/{}/assets/report-manifest", session.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/assets/{asset_id}",
             format!("/api/sessions/{}/assets/{catalog_id}", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/assets/{asset_id}/diff-pair",
+            format!("/api/sessions/{}/assets/{catalog_id}/diff-pair", session.id),
             StatusCode::OK,
         ),
         (

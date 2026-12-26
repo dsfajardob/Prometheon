@@ -362,6 +362,7 @@ mod tests {
                     efforts: vec![EffortId::new("low"), EffortId::new("xhigh")],
                     default_effort: Some(EffortId::new("xhigh")),
                     price_per_mtok: None,
+                    supports_vision: None,
                 }],
                 default_model: Some("gpt-5.4".to_owned()),
                 sort_index: Some(1),

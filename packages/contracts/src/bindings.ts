@@ -963,6 +963,10 @@ export type AssetCatalogRecord = {
 	version: number,
 	in_lfs?: boolean | null,
 	collected_at_utc_ms: number,
+	/**  The file the asset was exported from, relative to the same folder. */
+	source_path?: string | null,
+	/**  A kept picture that shows the asset where its own file cannot be shown. */
+	preview_file?: AssetHandle | null,
 };
 
 /**  `GET /api/sessions/{id}/assets/{asset_id}`. */
@@ -972,6 +976,34 @@ export type AssetDetailResponse = {
 	made?: AssetTry | null,
 	scene?: SceneManifest | null,
 	in_project: AssetInProject,
+	/**  Where the asset is used. None: not looked up. */
+	used_by?: AssetUsedBy[] | null,
+};
+
+/**
+ *  `GET /api/sessions/{id}/assets/{asset_id}/diff-pair`: the asset before and after, against
+ *  its previous kept version or the commit the card started from.
+ */
+export type AssetDiffPair = { change: "added"; after: AssetDiffSide } | { change: "modified"; before: AssetDiffSide; after: AssetDiffSide } | { change: "removed"; before: AssetDiffSide };
+
+/**  One side of an asset compare. */
+export type AssetDiffSide = {
+	/**
+	 *  The kept row this side shows, served by `…/assets/{asset_id}/content`. None: the file of
+	 *  `commit_sha`, which was never kept, served by the card's `diff/raw`.
+	 */
+	asset_id?: AssetCatalogId | null,
+	commit_sha?: string | null,
+	/**  The linked folder of the file. None: the workspace folder itself. */
+	folder_id?: string | null,
+	relative_path: string,
+	kind: AssetKind,
+	mime: string,
+	size_bytes: number,
+	version?: number | null,
+	measures?: AssetMeasures | null,
+	/**  An SVG only: its text, at most [`SVG_DIFF_TEXT_MAX_BYTES`], compared as plain lines. */
+	svg_text?: string | null,
 };
 
 /**  Why a file is not accepted. `asset_problem_sentence` in `flow-engine` makes the words. */
@@ -1039,6 +1071,13 @@ export type AssetTaken = {
 	at_utc_ms: number,
 	/**  The agent's one line about the file, as it was kept. */
 	description?: string | null,
+	/**
+	 *  The file the asset was exported from (a `.blend`, an `.aseprite`), relative to the
+	 *  agent's working folder.
+	 */
+	source_path?: string | null,
+	/**  A picture that shows the asset where its own file cannot be shown, as it was kept. */
+	preview_file?: AssetHandle | null,
 };
 
 /**
@@ -1100,6 +1139,15 @@ export type AssetTry = {
 };
 
 export type AssetTryId = string;
+
+/**  Where a kept asset is used, for the links of its detail. */
+export type AssetUsedBy = 
+/**  A card that was given the asset or holds a comment on it. */
+{ by: "card"; card_id: CardId } | 
+/**  A turn whose output holds the asset. */
+{ by: "turn"; turn_id: TurnId } | 
+/**  The project's art direction holds the asset's bytes as a reference picture. */
+{ by: "art_direction_reference"; project_id: ProjectId };
 
 /**
  *  How an asset worker may make a file. On screen: Templates, Code, Its CLI's picture maker,
@@ -1600,6 +1648,24 @@ export type CancelRunResponse = {
  *  number is refused when it is read.
  */
 export type CandidateCount = number;
+
+/**
+ *  A candidate the reviewer chose in place of the one the agent took. Kept in the workspace
+ *  store until the card's next run writes it onto the card's branch; when nothing else was asked,
+ *  that run starts no CLI.
+ */
+export type CandidateSwap = {
+	/**  The `CandidateChoice` comment that records the choice: one swap per comment. */
+	comment_id: ReviewCommentId,
+	session_id: SessionId,
+	card_id: CardId,
+	asset_id: AssetCatalogId,
+	try_id: AssetTryId,
+	candidate_index: number,
+	created_at_ms: number,
+	/**  When the run wrote the candidate. None: still waiting. */
+	applied_at_ms?: number | null,
+};
 
 /**  What a card's runs took so far, from this workspace's recorded spans of active work. */
 export type CardActual = {
@@ -5031,6 +5097,11 @@ export type HarnessModelDef = {
 	efforts: EffortId[],
 	default_effort?: EffortId | null,
 	price_per_mtok?: ModelPrice | null,
+	/**
+	 *  Whether the model reads pictures, as its definition file says. None: not known, which
+	 *  warns of nothing.
+	 */
+	supports_vision?: boolean | null,
 };
 
 /**  One harness's descriptor paired with its detected state on this computer. */
@@ -6391,6 +6462,16 @@ export type McpServerSpec = {
 	env_names: string[],
 };
 
+/**
+ *  Where a comment on a kept asset is pinned. A place on a picture is a fraction of its width
+ *  and height from the top-left corner, `0.0` to `1.0`, so it holds at any display size.
+ */
+export type MediaCommentAnchor = { kind: "image_point"; x_norm: number; y_norm: number } | { kind: "image_box"; x_norm: number; y_norm: number; width_norm: number; height_norm: number } | 
+/**  A moment of a sound or a video, or a stretch of it when `end_ms` is set. */
+{ kind: "media_timestamp"; start_ms: number; end_ms?: number | null } | 
+/**  The reviewer takes another candidate of the try that made the asset, from 0. */
+{ kind: "candidate_choice"; try_id: AssetTryId; candidate_index: number };
+
 export type MergeCardRequest = {
 	repo: string,
 	session_branch: string,
@@ -6474,6 +6555,13 @@ export type NewReviewComment = {
 	end_line: number,
 	line_text: string,
 	body: string,
+	/**  The kept asset to pin the comment on. None: a comment on lines of text. */
+	asset_id?: AssetCatalogId | null,
+	/**
+	 *  Where on the asset the comment is pinned; then the lines are `0`/`0` and `line_text` is
+	 *  empty.
+	 */
+	media_anchor?: MediaCommentAnchor | null,
 };
 
 /**  How a cut run's node continues its work ([`CutRunRecord`]). */
@@ -8253,6 +8341,25 @@ export type ReplayFrameKind = "NodeState" | "CardMoved" | "ValueEmitted" | "Turn
 /**  The one line left of a round whose details were removed. */
 "RoundLine";
 
+/**  One asset of a shared session report. */
+export type ReportAssetEntry = {
+	asset_id: AssetCatalogId,
+	relative_path: string,
+	kind: AssetKind,
+	mime: string,
+	size_bytes: number,
+	measures?: AssetMeasures | null,
+	description?: string | null,
+	/**
+	 *  The bytes in RFC 4648 base64: only a PNG, JPEG, GIF or WebP picture of at most
+	 *  [`REPORT_INLINE_ASSET_MAX_BYTES`] while the report stays within
+	 *  [`REPORT_INLINE_TOTAL_MAX_BYTES`].
+	 */
+	inline_base64?: string | null,
+	/**  Listed only: too large, over the report's total, or not a picture. */
+	omitted_large_binary: boolean,
+};
+
 /**  One labelled value of a command report (`Version` / `2.1.0`). */
 export type ReportFact = {
 	label: string,
@@ -8415,7 +8522,8 @@ export type ReturnCardRequest = {
 /**
  *  A line-anchored comment left during review on a card's diff, or on the change a step made
  *  in a round, stored per workspace in `review_comments`. It has exactly one subject: a card
- *  (`card_id`), or a step in a round (`turn_id` and `round`).
+ *  (`card_id`), or a step in a round (`turn_id` and `round`). A comment on a picture, a sound
+ *  or a video also names the asset (`asset_id`) and the place in it (`media_anchor`).
  */
 export type ReviewComment = {
 	id: ReviewCommentId,
@@ -8438,6 +8546,13 @@ export type ReviewComment = {
 	anchor_status: ReviewCommentAnchorStatus,
 	created_at_ms: number,
 	updated_at_ms: number,
+	/**  The kept asset a media comment is pinned on. None: a comment on lines of text. */
+	asset_id?: AssetCatalogId | null,
+	/**
+	 *  Where on the asset the comment is pinned; then the lines are `0`/`0` and `line_text` is
+	 *  empty.
+	 */
+	media_anchor?: MediaCommentAnchor | null,
 };
 
 /**
@@ -8828,6 +8943,10 @@ export type SaveAssetToolArgs = {
 	folder?: AssetFolder | null,
 	/**  One line about the file, at most 300 characters. */
 	description?: string | null,
+	/**  The file in the working folder the asset was exported from (a `.blend`, an `.aseprite`). */
+	source_path?: string | null,
+	/**  A picture in the working folder that shows the asset where its own file cannot be shown. */
+	preview_file?: string | null,
 };
 
 /**  One file of a scene as it was collected. `path` is inside the scene, `/` between parts. */
@@ -8926,6 +9045,21 @@ export type SearchTarget = {
 	chat_id?: ChatId | null,
 	/**  The Settings section a setting hit opens. */
 	setting_section?: string | null,
+};
+
+/**  `POST /api/sessions/{id}/cards/{card_id}/select-candidate`. */
+export type SelectCandidateRequest = {
+	asset_id: AssetCatalogId,
+	/**  Which candidate of the asset's try, from 0. */
+	candidate_index: number,
+	/**  The reviewer's words with the choice. Left out: none. */
+	note?: string | null,
+};
+
+/**  What `select-candidate` recorded. */
+export type SelectCandidateResponse = {
+	comment: ReviewComment,
+	swap: CandidateSwap,
 };
 
 /**  The cards chosen at a select-cards gate (`POST /api/sessions/{id}/gates/{gate_id}/select-cards`). */
@@ -9992,6 +10126,18 @@ export type SessionRepeatState = {
 /**  The answer to `GET /api/sessions/{id}/replay`: it reads stored events and starts nothing. */
 export type SessionReplayResponse = {
 	frames: ReplayFrame[],
+};
+
+/**
+ *  `GET /api/sessions/{id}/assets/report-manifest`: the session's newest assets, at most
+ *  [`REPORT_ASSETS_MAX`].
+ */
+export type SessionReportAssetManifest = {
+	entries: ReportAssetEntry[],
+	/**  The bytes put inline, before base64. */
+	inlined_bytes: number,
+	/**  The session holds more assets than the manifest lists. */
+	truncated: boolean,
 };
 
 /**  One round of a session, as the workspace store keeps it (`session_rounds`). */
