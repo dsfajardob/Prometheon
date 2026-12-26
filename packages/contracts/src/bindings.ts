@@ -751,6 +751,10 @@ export type AppSettings = {
 	 *  `POST /api/disclaimer/accept`; no settings write, import or export changes it.
 	 */
 	disclaimer_acceptance?: DisclaimerAcceptance | null,
+	/**  What the user pays each month for each CLI's plan, from a day on (FTR-PRICING). */
+	plan_prices?: PlanPriceEntry[] | null,
+	/**  The ceilings on what sessions spend and their artifacts take (FTR-PRICING). */
+	cost_limits?: CostCeilingSettings | null,
 };
 
 export type AppearancePreferences = {
@@ -5355,6 +5359,8 @@ export type InvocationResult = {
 	 *  holds the sums; a count no report held is `None` here.
 	 */
 	reported?: ReportedUsage | null,
+	/**  What it cost and how it was paid, frozen on its usage record (FTR-PRICING). */
+	cost?: RunCostSnapshot | null,
 };
 
 /**
@@ -5886,7 +5892,9 @@ export type LimitHoldSummary = {
 
 export type LimitKind = "rounds" | "wall_clock" | "token_budget" | "quota" | 
 /**  A talk line's conversation has no messages left. */
-"conversation";
+"conversation" | 
+/**  The session's billed runs reached its cost limit (FTR-PRICING). */
+"billed_cost";
 
 export type LimitWaitingInvocation = {
 	invocation_id: string,
@@ -6507,7 +6515,7 @@ export type PinDashboardMetricRequest = {
 	unit?: string | null,
 };
 
-/**  What the user pays for one CLI's plan each month, from a day on (`plan_prices`). */
+/**  What the user pays for one CLI's plan each month, from a day on (`AppSettings.plan_prices`). */
 export type PlanPriceEntry = {
 	harness_id: HarnessId,
 	/**  The plan's name as the user wrote it ("Max", "Pro"). */
@@ -9004,6 +9012,14 @@ export type SessionCompareResponse = {
 };
 
 /**
+ *  The billed cost limit a person sets for one session (`PUT /api/sessions/{id}/cost-limit`),
+ *  over the app's `max_session_billed_usd`.
+ */
+export type SessionCostLimit = {
+	max_billed_usd: number,
+};
+
+/**
  *  One active pin displayed on a session's Round Dashboard (from the flow's `default_pins`
  *  or pinned interactively by the user).
  */
@@ -11488,6 +11504,15 @@ export type UsageTotals = {
 	checked_outputs: number,
 	valid_outputs: number,
 	limit_hits: number,
+	/**  What the records cost, billed apart from the plan's API-equivalent (FTR-PRICING). */
+	money?: MoneyBreakdown,
+	/**
+	 *  Records whose billing is not known: counted in the API-equivalent ("billing not
+	 *  confirmed").
+	 */
+	unknown_billing?: number,
+	/**  Records that used a tool from the user's library. */
+	library_tool_runs?: number,
 };
 
 /**  Why an estimate has no USD range. */

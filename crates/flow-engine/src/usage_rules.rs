@@ -108,6 +108,11 @@ pub fn add_totals(into: &mut UsageTotals, other: &UsageTotals) {
     into.checked_outputs = into.checked_outputs.saturating_add(other.checked_outputs);
     into.valid_outputs = into.valid_outputs.saturating_add(other.valid_outputs);
     into.limit_hits = into.limit_hits.saturating_add(other.limit_hits);
+    into.money.billed_usd += other.money.billed_usd;
+    into.money.plan_api_equivalent_usd += other.money.plan_api_equivalent_usd;
+    into.money.unpriced_runs = (into.money.unpriced_runs).saturating_add(other.money.unpriced_runs);
+    into.unknown_billing = into.unknown_billing.saturating_add(other.unknown_billing);
+    into.library_tool_runs = (into.library_tool_runs).saturating_add(other.library_tool_runs);
 }
 
 /// The tokens of a group, for ordering: the counts reported (a count not reported adds none).

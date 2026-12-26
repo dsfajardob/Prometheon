@@ -24,6 +24,7 @@ const LIMIT_TEXT: Readonly<Record<LimitKind, string>> = {
   token_budget: 'it used up its token budget',
   quota: 'a CLI reached its usage quota',
   conversation: 'a conversation ran out of messages',
+  billed_cost: 'its billed runs reached the session cost limit',
 };
 
 /** The one sentence the UI shows for a session held back by the disclaimer. */

@@ -187,10 +187,9 @@ async fn usage_totals_keep_not_reported_apart_from_zero_and_skip_demos() -> Test
     Ok(())
 }
 
-/// PRICING-01: a usage record's cost is set once and then frozen; the user's plan prices are
-/// one per CLI and day.
+/// PRICING-01: a usage record's cost is set once and then frozen.
 #[tokio::test]
-async fn a_run_cost_is_frozen_once_set_and_plan_prices_are_one_per_day() -> TestResult {
+async fn a_run_cost_is_frozen_once_set() -> TestResult {
     let ws = TempDir::new()?;
     let paths = WorkspacePaths::of(ws.path());
     std::fs::create_dir_all(&paths.root)?;
@@ -241,36 +240,7 @@ async fn a_run_cost_is_frozen_once_set_and_plan_prices_are_one_per_day() -> Test
     )
     .execute(pool)
     .await;
-    assert!(unknown.is_err(), "a billing class is plan or billed");
-
-    let plan = "INSERT INTO plan_prices (harness_id, plan_name, monthly_usd, effective_from,
-        created_at_utc_ms) VALUES ('ClaudeCode', 'Max', ?1, ?2, 0)";
-    sqlx::query(plan)
-        .bind(100.0)
-        .bind("2026-12-01")
-        .execute(pool)
-        .await?;
-    sqlx::query(plan)
-        .bind(200.0)
-        .bind("2027-01-01")
-        .execute(pool)
-        .await?;
-    assert!(
-        sqlx::query(plan)
-            .bind(90.0)
-            .bind("2026-12-01")
-            .execute(pool)
-            .await
-            .is_err()
-    );
-    assert!(
-        sqlx::query(plan)
-            .bind(-1.0)
-            .bind("2027-02-01")
-            .execute(pool)
-            .await
-            .is_err()
-    );
+    assert!(unknown.is_err(), "a billing class is one of the four");
     Ok(())
 }
 
@@ -409,7 +379,6 @@ async fn a_populated_store_at_56_upgrades_to_57_with_its_rows_kept() -> TestResu
          INSERT INTO invocations (id, run_id, node_id, agent_id, started_at_utc_ms, input_tokens,
             output_tokens) VALUES ('inv_late', 'run_1', 'dev', 'agt_a', 3, 5, 5);
          DROP TRIGGER usage_records_cost_frozen;
-         DROP TABLE plan_prices;
          ALTER TABLE usage_records DROP COLUMN cost_usd;
          ALTER TABLE usage_records DROP COLUMN cost_source;
          ALTER TABLE usage_records DROP COLUMN price_date;
@@ -466,10 +435,6 @@ async fn a_populated_store_at_56_upgrades_to_57_with_its_rows_kept() -> TestResu
             ),
         ]
     );
-    let prices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plan_prices")
-        .fetch_one(pool)
-        .await?;
-    assert_eq!(prices, 0);
     // The cost is set once, then frozen.
     sqlx::query("UPDATE usage_records SET cost_usd = 0.5, cost_source = 'catalog' WHERE invocation_id = 'inv_a'")
         .execute(pool)

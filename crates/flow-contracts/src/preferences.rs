@@ -218,7 +218,7 @@ pub enum SettingSource {
 }
 
 /// The preferences in force for the user, or for one project.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct EffectivePreferences {
     /// Every preference filled, the app default where no layer sets it.
     pub settings: AppSettings,
@@ -257,7 +257,7 @@ pub struct DefaultCliResolution {
 }
 
 /// The file `Export settings` writes and `Import settings` reads.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct SettingsExportFile {
     pub schema_version: u32,
     pub kind: String,

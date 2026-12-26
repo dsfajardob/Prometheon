@@ -9,8 +9,8 @@ use std::{
 
 use flow_contracts::{
     BoardColumn, CardId, CardKind, FindingSeverity, FlowGraph, FlowTurnDef, FlowValue, GateKind,
-    HarnessId, OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus, RoundEnding, StepId,
-    StepMode, StepSegment, TurnId,
+    OutputFinding, OutputKind, OutputValidationRecord, RoundEnding, StepId, StepMode, StepSegment,
+    TurnId,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
@@ -150,12 +150,6 @@ pub struct SessionState {
     pub stop_after: Option<u32>,
     /// Rounds in a row that ended `Failed`.
     pub failed_in_a_row: u32,
-    /// The latest plan status of each CLI the session's runs use, when it is not healthy.
-    pub quotas: BTreeMap<HarnessId, QuotaStatus>,
-    /// What the session's billed runs cost so far (FTR-PRICING); plan runs are not in it.
-    pub billed_usd: f64,
-    /// The billed dollars after which the session starts no more work (`max_session_billed_usd`).
-    pub max_billed_usd: Option<f64>,
 }
 
 /// The round a reopened session was given and the turn whose selection gate opens it.
@@ -170,15 +164,6 @@ pub struct Reopened {
 pub enum EngineEvent {
     CardAdded {
         card: EngineCard,
-    },
-    /// A CLI's plan status changed (its runs said so, or a plan window did).
-    QuotaChanged {
-        harness_id: HarnessId,
-        status: QuotaStatus,
-    },
-    /// A billed run of the session finished with this cost (frozen on its usage record).
-    BilledCost {
-        usd: f64,
     },
     /// A person accepted a chat draft card on the Board so it may now join the session's work.
     CardAccepted {
@@ -316,17 +301,7 @@ impl SessionState {
             ended_round: None,
             stop_after: None,
             failed_in_a_row: 0,
-            quotas: BTreeMap::new(),
-            billed_usd: 0.0,
-            max_billed_usd: None,
         }
-    }
-
-    /// Whether the billed runs reached the session's cost ceiling.
-    #[must_use]
-    pub fn over_cost_ceiling(&self) -> bool {
-        self.max_billed_usd
-            .is_some_and(|max| self.billed_usd >= max)
     }
 
     /// The plan of a session that repeats its rounds. A flow with a per-card step does not
@@ -1107,18 +1082,6 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             fold_round_end(ended, failed, *round, *ending);
         }
         EngineEvent::StopAsked { round } => state.stop_after = Some(*round),
-        EngineEvent::QuotaChanged { harness_id, status } => {
-            if *status == QuotaStatus::Healthy {
-                state.quotas.remove(harness_id);
-            } else {
-                state.quotas.insert(harness_id.clone(), status.clone());
-            }
-        }
-        EngineEvent::BilledCost { usd } => {
-            if usd.is_finite() && *usd > 0.0 {
-                state.billed_usd += usd;
-            }
-        }
     }
     Ok(state)
 }

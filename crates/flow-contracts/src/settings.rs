@@ -18,7 +18,7 @@ use crate::{
     session_runtime::{AfterRestartPolicy, ConcurrencySettings},
 };
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct AppSettings {
     /// The harness that plans and coordinates when a flow does not name one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +97,12 @@ pub struct AppSettings {
     /// `POST /api/disclaimer/accept`; no settings write, import or export changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disclaimer_acceptance: Option<crate::DisclaimerAcceptance>,
+    /// What the user pays each month for each CLI's plan, from a day on (FTR-PRICING).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_prices: Option<Vec<crate::PlanPriceEntry>>,
+    /// The ceilings on what sessions spend and their artifacts take (FTR-PRICING).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_limits: Option<crate::CostCeilingSettings>,
 }
 
 /// How many cards a per-card turn runs at once when neither its step nor the settings say.

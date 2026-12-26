@@ -764,7 +764,8 @@ impl WorkspaceStores {
         db: WorkspaceDb,
         dir_lock: Option<DirectoryLock>,
     ) -> Arc<WorkspaceStore> {
-        let asset_store = Arc::new(PersistingAssetStore::new(&workspace.assets, db.clone()));
+        let asset_store = PersistingAssetStore::new(&workspace.assets, db.clone());
+        let asset_store = Arc::new(asset_store.with_limit_from(self.data_dir.clone()));
         let worktree_driver: Arc<dyn WorktreeDriver> = Arc::new(
             GitWorktreeDriver::with_repo_locks(
                 db.pool().clone(),

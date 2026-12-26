@@ -763,6 +763,8 @@ pub enum LimitKind {
     Quota,
     /// A talk line's conversation has no messages left.
     Conversation,
+    /// The session's billed runs reached its cost limit (FTR-PRICING).
+    BilledCost,
 }
 
 /// Limits that pause a session before it runs away. A missing field means no limit of
@@ -2338,6 +2340,9 @@ pub struct InvocationResult {
     /// holds the sums; a count no report held is `None` here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<crate::ReportedUsage>,
+    /// What it cost and how it was paid, frozen on its usage record (FTR-PRICING).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<crate::RunCostSnapshot>,
 }
 
 /// What made the guard step in: the same tool calls repeated without progress, or silence.
