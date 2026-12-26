@@ -176,7 +176,9 @@ fn row_to_record(row: &SqliteRow) -> Result<AssetCatalogRecord, DaemonError> {
 }
 
 /// Writes `file` as the next version of its place and path, or nothing when the newest row there
-/// holds the same bytes (and, for a scene, the same files).
+/// is the same session's (or, outside a session, also none's) and holds the same bytes (and, for
+/// a scene, the same files). Another session that makes the same bytes gets its own row: the
+/// store of files keeps the bytes once.
 async fn insert_next_version(
     conn: &mut SqliteConnection,
     run: &CollectedNodeRun,
@@ -185,21 +187,23 @@ async fn insert_next_version(
 ) -> Result<Option<AssetCatalogRecord>, DaemonError> {
     let key = path_key(&file.relative_path);
     let scene_json = file.scene.as_ref().map(serde_json::to_string).transpose()?;
-    let newest: Option<(i64, String, Option<String>)> = sqlx::query_as(
-        "SELECT version, blake3_hash, scene_json FROM asset_catalog
+    let newest: Option<(i64, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT version, blake3_hash, scene_json, session_id FROM asset_catalog
          WHERE place_key = ?1 AND path_key = ?2 ORDER BY version DESC LIMIT 1",
     )
     .bind(place)
     .bind(&key)
     .fetch_optional(&mut *conn)
     .await?;
-    if let Some((_, hash, scene)) = &newest
+    let session = run.session_id.as_ref().map(SessionId::as_str);
+    if let Some((_, hash, scene, made_in)) = &newest
         && hash == file.file.hash.as_str()
         && *scene == scene_json
+        && made_in.as_deref() == session
     {
         return Ok(None);
     }
-    let version = newest.map_or(1, |(version, _, _)| version + 1);
+    let version = newest.map_or(1, |(version, ..)| version + 1);
     let try_id = match &file.made_by {
         AssetMadeBy::Try { try_id } => Some(try_id.as_str()),
         AssetMadeBy::NotReported => None,
@@ -261,9 +265,10 @@ async fn insert_next_version(
 
 impl WorkspaceDb {
     /// Keeps the files of one node run, in one transaction: each file becomes the next version of
-    /// its place and path unless the newest row there holds the same bytes; then, inside a
-    /// session and when a row was written, one `AssetsCollected` event. The event is broadcast
-    /// only after the commit. A failure on the way writes nothing. Answers the rows written.
+    /// its place and path unless the newest row there is this session's with the same bytes;
+    /// then, inside a session and when a row was written, one `AssetsCollected` event. The event
+    /// is broadcast only after the commit. A failure on the way writes nothing. Answers the rows
+    /// written.
     pub async fn keep_collected_assets(
         &self,
         run: &CollectedNodeRun,

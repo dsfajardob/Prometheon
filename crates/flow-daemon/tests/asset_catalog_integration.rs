@@ -306,6 +306,31 @@ async fn everything_is_read_back_after_a_restart_and_a_key_is_never_kept() -> Te
     Ok(())
 }
 
+/// Each session that makes a file gets its row and its event, even with the bytes of the newest
+/// version another session made in the same folder; the same session again gets neither.
+#[tokio::test]
+async fn another_session_with_the_same_bytes_gets_its_own_row_and_event() -> TestResult {
+    let ws = TempDir::new()?;
+    let db = store(ws.path()).await?;
+    let one = node_run(Some("ses_1"), Some("fld_a"));
+    let two = node_run(Some("ses_2"), Some("fld_a"));
+    let logo = || vec![file("assets/logo.png", "aa")];
+    let versions = |rows: &[flow_contracts::AssetCatalogRecord]| -> Vec<u32> {
+        rows.iter().map(|r| r.version).collect()
+    };
+    assert_eq!(
+        versions(&db.keep_collected_assets(&one, logo()).await?),
+        [1]
+    );
+    let second = db.keep_collected_assets(&two, logo()).await?;
+    assert_eq!(versions(&second), [2]);
+    assert!(db.keep_collected_assets(&two, logo()).await?.is_empty());
+    assert_eq!(count(db.pool(), COLLECTED).await?, 2);
+    let listed = db.list_session_assets(&SessionId::new("ses_2"), None, 50).await?;
+    assert_eq!(listed.assets, second);
+    Ok(())
+}
+
 /// Deleting a session deletes the files it collected, its tries and its picture requests in
 /// its one transaction; another session's stay.
 #[tokio::test]
