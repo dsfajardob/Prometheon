@@ -1189,7 +1189,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       {/* Active View Panel; from 1280px the chat sits beside it, below it overlays the right edge. */}
       <div className="flex min-h-0 flex-1">
       <AnswerContext value={answerContext}>
-      <div className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
+      <div data-testid="session-view-region" className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
         {activeView === undefined || diffExpanded ? null : (
           <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}><CardDetailContext value={openCardDetail}>
             <ErrorBoundary key={activeView.id} onHome={onBackToHome} testId="session-tab-error-boundary">
