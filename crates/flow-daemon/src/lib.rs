@@ -47,6 +47,8 @@ pub mod code_executor;
 pub mod code_routes;
 pub mod concurrency_pool;
 pub mod consultations;
+pub mod consumption_db;
+pub mod consumption_routes;
 pub mod context_files;
 pub mod conversations_db;
 pub mod conversations_routes;
