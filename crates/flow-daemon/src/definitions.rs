@@ -842,7 +842,13 @@ pub async fn write_model_price(
             Err(e) => return Err(e.to_string()),
         };
     file.insert("harness_id".to_owned(), harness.as_str().into());
-    let priced = serde_json::to_value(price).map_err(|e| e.to_string())?;
+    let mut priced = serde_json::to_value(price).map_err(|e| e.to_string())?;
+    // A cleared cached rate is written as `null`: left out, the shipped one would show through.
+    if let serde_json::Value::Object(fields) = &mut priced {
+        fields
+            .entry("cached_input")
+            .or_insert(serde_json::Value::Null);
+    }
     let models = file
         .entry("models")
         .or_insert_with(|| serde_json::Value::Array(Vec::new()));

@@ -1002,6 +1002,10 @@ pub trait HarnessRegistry: Send + Sync {
             .collect()
     }
 
+    /// The user saved `price` for `model` in this harness's file: every descriptor read from
+    /// now on carries it. The default does nothing (a registry that is never written to).
+    fn set_model_price(&self, _id: &HarnessId, _model: &str, _price: crate::ModelPrice) {}
+
     /// `estimate_defaults` of this harness's definition file: where estimates start before the
     /// workspace has history. `None` when the file has none. Not part of the descriptor: only
     /// the daemon's estimator reads it.

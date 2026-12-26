@@ -189,8 +189,12 @@ fn parse_opt<T: DeserializeOwned>(
     )
 }
 
-/// FTR-PRICING: a plan price is a sum of dollars (one per CLI and day, named); each limit is a
-/// positive amount. FTR-METER: a window warns before it turns critical, both within 1..=100.
+/// The most a plan price may say it costs a month: a typo of zeros is refused, not summed.
+pub(crate) const MAX_PLAN_MONTHLY_USD: f64 = 100_000.0;
+
+/// FTR-PRICING: a plan price is a sum of dollars up to [`MAX_PLAN_MONTHLY_USD`] (one per CLI
+/// and day, named); each limit is a positive amount. FTR-METER: a window warns before it turns
+/// critical, both within 1..=100.
 fn money_errors(settings: &AppSettings) -> Vec<FieldValidationError> {
     let refuse = |field: &str, message: &str| FieldValidationError {
         field: field.to_owned(),
@@ -201,10 +205,12 @@ fn money_errors(settings: &AppSettings) -> Vec<FieldValidationError> {
     let prices = settings.plan_prices.as_deref().unwrap_or_default();
     let mut days = std::collections::BTreeSet::new();
     for p in prices {
-        if !(p.monthly_usd.is_finite() && p.monthly_usd >= 0.0) || p.plan_name.trim().is_empty() {
+        let usd_ok =
+            p.monthly_usd.is_finite() && (0.0..=MAX_PLAN_MONTHLY_USD).contains(&p.monthly_usd);
+        if !usd_ok || p.plan_name.trim().is_empty() {
             errors.push(refuse(
                 "plan_prices",
-                "A plan price is a name and 0 or more dollars.",
+                "A plan price is a name and 0 to 100,000 dollars a month.",
             ));
         }
         if !days.insert((p.harness_id.clone(), p.effective_from)) {
@@ -212,9 +218,8 @@ fn money_errors(settings: &AppSettings) -> Vec<FieldValidationError> {
         }
     }
     if let Some(limits) = &settings.cost_limits {
-        let usd = [limits.max_session_billed_usd, limits.max_run_billed_usd];
-        let bad_usd = usd.iter().flatten().any(|v| !(v.is_finite() && *v > 0.0));
-        if bad_usd || limits.max_session_tokens == Some(0) || limits.artifact_limit_bytes == 0 {
+        let bad_usd = (limits.max_session_billed_usd).is_some_and(|v| !(v.is_finite() && v > 0.0));
+        if bad_usd || limits.artifact_limit_bytes == 0 {
             errors.push(refuse("cost_limits", "Each limit is more than 0."));
         }
     }
@@ -798,6 +803,16 @@ async fn validate_settings(
     let before = before.builder_billing_opt_in.unwrap_or_default();
     let declared = all_billing_names(&harness_facts(state.harness_registry.as_ref()));
     errors.extend(builder_tick_errors(&mut settings, &before, &declared));
+    // A plan price names a CLI this app knows.
+    let unknown_cli = (settings.plan_prices.iter().flatten())
+        .any(|p| state.harness_registry.get(&p.harness_id).is_none());
+    if unknown_cli && changed.is_none_or(|patch| patch.contains_key("plan_prices")) {
+        errors.push(FieldValidationError {
+            field: "plan_prices".to_owned(),
+            code: "unknown_harness".to_owned(),
+            message: "A plan price names a CLI this app does not know.".to_owned(),
+        });
+    }
     if let Some(first) = errors.first() {
         return Err(Spec002ApiError::unprocessable(
             first.message.clone(),

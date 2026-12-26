@@ -1029,6 +1029,13 @@ function validateHarnesses(harnessEntries, errors) {
           if (!isNonNullObject(p) || !validNum(p.input) || !validNum(p.output) || (p.cached_input !== undefined && p.cached_input !== null && !validNum(p.cached_input))) {
             errors.push(`${fileName}: model '${String(m.id)}' has invalid price_per_mtok`);
           }
+          // A shipped price is the provider's list, dated: a real calendar day (YYYY-MM-DD).
+          const day = isNonNullObject(p) && typeof p.effective_date === 'string' ? p.effective_date : '';
+          const parsed = /^\d{4}-\d{2}-\d{2}$/.test(day) ? new Date(`${day}T00:00:00Z`) : null;
+          const realDay = parsed !== null && !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
+          if (isNonNullObject(p) && (p.source !== 'provider_list' || !realDay)) {
+            errors.push(`${fileName}: model '${String(m.id)}' price_per_mtok needs source "provider_list" and a real effective_date`);
+          }
         }
         if (isNonNullObject(m) && m.local !== undefined && m.local !== null && typeof m.local !== 'boolean') {
           errors.push(`${fileName}: model '${String(m.id)}' local must be true or false`);

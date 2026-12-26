@@ -933,6 +933,8 @@ pub fn collect_types() -> Types {
         .register::<crate::plans::ProviderLimitEvent>()
         .register::<crate::plans::PlanMeterThresholds>()
         .register::<crate::plans::PlansOverviewResponse>()
+        .register::<crate::pricing::PlanWorthResponse>()
+        .register::<crate::pricing::SessionCostLimitView>()
         .register::<crate::pricing::SessionCostLimit>()
         .register::<crate::pricing::MoneyBreakdown>()
         .register::<crate::pricing::CostCeilingSettings>()

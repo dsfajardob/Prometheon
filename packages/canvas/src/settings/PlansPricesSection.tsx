@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
-  CostCeilingSettings, HarnessOverview, ModelPrice, PlanPriceEntry, PlanWorthRow, SettingsSectionProps,
+  CostCeilingSettings, HarnessOverview, ModelPrice, PlanPriceEntry, PlanWorthResponse, SettingsSectionProps,
 } from '@prometheon/contracts';
 import {
   PLAN_WORTH_OMITTED_TEXT, Spec002ApiError, createPlansApiClient, formatDollars, pastWholeMonths, useAgentRosterStore,
@@ -127,13 +127,16 @@ export function PlanWorthView(props: { readonly client: Pick<PlansApiClient, 'pl
   const months = useMemo(() => pastWholeMonths(nowUtcMs, 3), [nowUtcMs]);
   const [monthIndex, setMonthIndex] = useState<number>(0);
   const month = months[monthIndex] ?? months[0];
-  const [rows, setRows] = useState<readonly PlanWorthRow[] | null>(null);
+  const [worth, setWorth] = useState<PlanWorthResponse | null>(null);
   useEffect((): (() => void) | undefined => {
     if (month === undefined) return undefined;
     let live = true;
-    client.planWorth(month.fromUtcMs, month.toUtcMs).then((found) => { if (live) setRows(found); }, (): void => { if (live) setRows([]); });
+    const none: PlanWorthResponse = { rows: [], workspaces_left_out: 0 };
+    client.planWorth(month.fromUtcMs, month.toUtcMs).then((found) => { if (live) setWorth(found); }, (): void => { if (live) setWorth(none); });
     return (): void => { live = false; };
   }, [client, month]);
+  const rows = worth?.rows ?? null;
+  const leftOut = worth?.workspaces_left_out ?? 0;
   const name = (id: string): string => harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? id;
   return (
     <div className="flex flex-col gap-3" data-testid="plan-worth-view">
@@ -153,7 +156,7 @@ export function PlanWorthView(props: { readonly client: Pick<PlansApiClient, 'pl
               {row.summary != null ? (
                 <>
                   <span className="tabular-nums text-foreground">{`${row.summary.plan_usd == null ? 'no plan price' : formatDollars(row.summary.plan_usd)} paid`}</span>
-                  <span className="tabular-nums text-foreground">{`${formatDollars(row.summary.api_equivalent_usd)} on the API`}</span>
+                  <span className="tabular-nums text-foreground">{`${row.summary.unpriced_runs > 0 ? 'at least ' : ''}${formatDollars(row.summary.api_equivalent_usd)} on the API`}</span>
                   {row.summary.multiplier != null ? <Badge tone="accent"><span className="tabular-nums">{`${row.summary.multiplier.toFixed(1)}×`}</span></Badge> : null}
                   {row.summary.unpriced_runs > 0 ? <span className="tabular-nums text-muted-foreground">{`${String(row.summary.unpriced_runs)} runs not priced`}</span> : null}
                 </>
@@ -164,6 +167,11 @@ export function PlanWorthView(props: { readonly client: Pick<PlansApiClient, 'pl
           ))}
         </ul>
       )}
+      {leftOut > 0 ? (
+        <p data-testid="plan-worth-left-out" className="text-xs tabular-nums text-muted-foreground">
+          {`${String(leftOut)} ${leftOut === 1 ? 'project' : 'projects'} could not be read: their runs are left out.`}
+        </p>
+      ) : null}
     </div>
   );
 }

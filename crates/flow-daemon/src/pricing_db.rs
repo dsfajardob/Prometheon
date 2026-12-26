@@ -12,13 +12,14 @@
 use std::path::PathBuf;
 
 use flow_contracts::{
-    BillingClass, EnvAuditSummary, RunCostSnapshot, SessionId, now_utc_ms,
+    BillingClass, EnvAuditSummary, ReportedTokens, RunCostSnapshot, SessionCostLimitView,
+    SessionId, now_utc_ms,
     session_runtime::{InvocationModelUsage, InvocationPlan, InvocationResult},
 };
-use flow_engine::pricing::{BillingFacts, classify_billing, compute_run_cost};
+use flow_engine::pricing::{BillingFacts, classify_billing, compute_run_cost, price_moved_run};
 use sqlx::SqlitePool;
 
-use crate::definitions::harness_pricing;
+use crate::{definitions::harness_pricing, error::DaemonError};
 
 /// A finished run's cost. How it was paid comes from names and statements only (HC2): the
 /// user's `billing_mode`, what the CLI said, whether a billing variable was passed on. Plan
@@ -30,6 +31,73 @@ pub(crate) async fn run_cost(
     cli_says: Option<BillingClass>,
     env: Option<&EnvAuditSummary>,
 ) -> RunCostSnapshot {
+    let (pricing, billing) = run_billing(data_dir, plan, cli_says, env).await;
+    let tokens = result.reported.map(|r| r.tokens).unwrap_or_default();
+    compute_run_cost(
+        reported_cost(&result.usage),
+        tokens,
+        pricing.price.as_ref(),
+        billing,
+    )
+}
+
+/// One attempt of a run: the CLI and model it ran on, what that CLI said about billing, and
+/// the usage it reported.
+#[derive(Clone, Debug)]
+pub(crate) struct AttemptUsage {
+    pub harness: flow_contracts::HarnessId,
+    pub model: String,
+    pub cli_says: Option<BillingClass>,
+    /// A ticked billing variable was passed to this attempt's CLI.
+    pub billing_variable: bool,
+    pub usage: Vec<InvocationModelUsage>,
+}
+
+/// The figure of a run whose attempts ran on more than one CLI or model: each attempt classed
+/// by its own CLI (with the billing variables passed to it) and priced at
+/// its own model, or by the cost its CLI reported ([`price_moved_run`]).
+pub(crate) async fn run_cost_by_attempt(
+    data_dir: Option<PathBuf>,
+    attempts: &[AttemptUsage],
+) -> RunCostSnapshot {
+    let mut priced = Vec::with_capacity(attempts.len());
+    for attempt in attempts {
+        let model = Some(attempt.model.clone()).filter(|m| !m.is_empty());
+        let pricing = harness_pricing(data_dir.clone(), attempt.harness.clone(), model).await;
+        let class = classify_billing(&BillingFacts {
+            mode: pricing.mode,
+            local: pricing.local,
+            cli_says: attempt.cli_says,
+            billing_variable_passed: attempt.billing_variable,
+            last_plan_window_utc_ms: None,
+            now_utc_ms: now_utc_ms(),
+        });
+        if attempt.usage.is_empty() {
+            priced.push((class, None));
+            continue;
+        }
+        let sum = |f: fn(&InvocationModelUsage) -> u64| {
+            Some(attempt.usage.iter().map(f).fold(0_u64, u64::saturating_add))
+        };
+        let tokens = ReportedTokens {
+            input_tokens: sum(|u| u.usage.input_tokens),
+            output_tokens: sum(|u| u.usage.output_tokens),
+            cached_tokens: sum(|u| u.cached_input_tokens),
+        };
+        let reported = reported_cost(&attempt.usage);
+        let cost = compute_run_cost(reported, tokens, pricing.price.as_ref(), class);
+        priced.push((class, Some(cost)));
+    }
+    price_moved_run(&priced)
+}
+
+/// The price and mode of the run's (last) CLI and model, and how the run was paid.
+async fn run_billing(
+    data_dir: Option<PathBuf>,
+    plan: &InvocationPlan,
+    cli_says: Option<BillingClass>,
+    env: Option<&EnvAuditSummary>,
+) -> (crate::definitions::HarnessPricing, BillingClass) {
     let snapshot = &plan.agent_snapshot;
     let model = Some(snapshot.model.clone()).filter(|m| !m.is_empty());
     let pricing = harness_pricing(data_dir, snapshot.provider.clone(), model).await;
@@ -41,14 +109,8 @@ pub(crate) async fn run_cost(
         last_plan_window_utc_ms: None,
         now_utc_ms: now_utc_ms(),
     };
-    let tokens = result.reported.map(|r| r.tokens).unwrap_or_default();
     let billing = classify_billing(&facts);
-    compute_run_cost(
-        reported_cost(&result.usage),
-        tokens,
-        pricing.price.as_ref(),
-        billing,
-    )
+    (pricing, billing)
 }
 
 /// The cost the CLI reported, when it reported one for every model it used.
@@ -58,16 +120,21 @@ fn reported_cost(usage: &[InvocationModelUsage]) -> Option<f64> {
         .flatten()
 }
 
-/// What the session's billed runs cost so far, from their frozen records.
-async fn session_billed_usd(pool: &SqlitePool, sid: &SessionId) -> Result<f64, sqlx::Error> {
-    let sum: Option<f64> = sqlx::query_scalar(
-        "SELECT SUM(cost_usd) FROM usage_records WHERE session_id = ?1
-            AND billing_class = 'billed' AND is_demo = 0",
+/// What the session's billed runs cost so far, from their frozen records (a floor counts), and
+/// how many of them have no whole figure.
+async fn session_billed(pool: &SqlitePool, sid: &SessionId) -> Result<(f64, u32), sqlx::Error> {
+    let (sum, unpriced): (Option<f64>, i64) = sqlx::query_as(
+        "SELECT SUM(cost_usd), COALESCE(SUM(cost_usd IS NULL OR cost_partial = 1), 0)
+            FROM usage_records
+            WHERE session_id = ?1 AND billing_class = 'billed' AND is_demo = 0",
     )
     .bind(sid.0.as_str())
     .fetch_one(pool)
     .await?;
-    Ok(sum.unwrap_or(0.0))
+    Ok((
+        sum.unwrap_or(0.0),
+        u32::try_from(unpriced).unwrap_or(u32::MAX),
+    ))
 }
 
 /// The billed cost limit a person set for the session, over the app's.
@@ -100,25 +167,101 @@ pub(crate) async fn set_session_cost_limit(
     Ok(())
 }
 
-/// Whether the session's billed runs reached its limit: the one a person set for it, else the
-/// app's `cost_limits.max_session_billed_usd` in the settings of `data_dir`.
+/// The limit the session's billed runs are held to (the one a person set for it, else the
+/// app's `cost_limits.max_session_billed_usd` in the settings of `data_dir`) and what they cost.
+/// Settings that cannot be read are an error: a broken file never lifts the limit.
+pub(crate) async fn cost_limit_view(
+    pool: &SqlitePool,
+    data_dir: Option<&std::path::Path>,
+    sid: &SessionId,
+) -> Result<SessionCostLimitView, DaemonError> {
+    let own = session_cost_limit(pool, sid).await?;
+    let max = match (own, data_dir) {
+        (Some(max), _) => Some(max),
+        (None, Some(dir)) => (crate::settings::read_user_settings(dir).await)
+            .map_err(|e| {
+                DaemonError::Unprocessable(format!(
+                    "The settings could not be read: {}",
+                    e.0.detail
+                ))
+            })?
+            .cost_limits
+            .and_then(|l| l.max_session_billed_usd),
+        (None, None) => None,
+    };
+    let (billed_usd, billed_unpriced_runs) = session_billed(pool, sid).await?;
+    Ok(SessionCostLimitView {
+        max_billed_usd: max,
+        own: own.is_some(),
+        billed_usd,
+        billed_unpriced_runs,
+    })
+}
+
+/// Whether the session's billed runs reached the limit of [`cost_limit_view`].
 pub(crate) async fn over_cost_limit(
     pool: &SqlitePool,
     data_dir: Option<&std::path::Path>,
     sid: &SessionId,
-) -> Result<bool, sqlx::Error> {
-    let max = match session_cost_limit(pool, sid).await? {
-        Some(max) => Some(max),
-        None => match data_dir {
-            Some(dir) => (crate::settings::read_user_settings(dir).await.ok())
-                .and_then(|s| s.cost_limits)
-                .and_then(|l| l.max_session_billed_usd),
-            None => None,
-        },
+) -> Result<bool, DaemonError> {
+    let view = cost_limit_view(pool, data_dir, sid).await?;
+    Ok(flow_engine::pricing::over_cost_limit(
+        view.billed_usd,
+        view.max_billed_usd,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use flow_contracts::{
+        BillingClass, CostSource, HarnessId, TokenUsage, session_runtime::InvocationModelUsage,
     };
-    if max.is_none() {
-        return Ok(false);
+
+    use super::{AttemptUsage, run_cost_by_attempt};
+
+    fn attempt(harness: &str, model: &str, says: Option<BillingClass>, var: bool) -> AttemptUsage {
+        let usage = InvocationModelUsage {
+            model: model.to_owned(),
+            usage: TokenUsage {
+                input_tokens: 1_000_000,
+                output_tokens: 0,
+            },
+            cached_input_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_usd: None,
+        };
+        AttemptUsage {
+            harness: HarnessId::new(harness),
+            model: model.to_owned(),
+            cli_says: says,
+            billing_variable: var,
+            usage: vec![usage],
+        }
     }
-    let billed = session_billed_usd(pool, sid).await?;
-    Ok(flow_engine::pricing::over_cost_limit(billed, max))
+
+    /// Each attempt is classed with the billing variables passed to it: Claude Code billed by
+    /// its ticked variable ($5 for a million Opus input tokens), cut, then Codex saying billed
+    /// ($1.75 for a million): billed $6.75.
+    #[tokio::test]
+    async fn each_attempt_is_classed_with_its_own_billing_variable() {
+        let attempts = [
+            attempt("ClaudeCode", "claude-opus-4-6", None, true),
+            attempt("Codex", "gpt-5.3-codex", Some(BillingClass::Billed), false),
+        ];
+        let cost = run_cost_by_attempt(None, &attempts).await;
+        assert_eq!(
+            (cost.billing_class, cost.source, cost.partial),
+            (BillingClass::Billed, CostSource::Catalog, None)
+        );
+        assert!(
+            cost.cost_usd.is_some_and(|usd| (usd - 6.75).abs() < 1e-9),
+            "{cost:?}"
+        );
+        // Without the variable the Claude attempt is not known: only Codex's $1.75, a floor.
+        let first = attempt("ClaudeCode", "claude-opus-4-6", None, false);
+        let attempts = [first, attempts[1].clone()];
+        let cost = run_cost_by_attempt(None, &attempts).await;
+        assert_eq!((cost.cost_usd, cost.partial), (Some(1.75), Some(true)));
+    }
 }

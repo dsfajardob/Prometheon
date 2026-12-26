@@ -384,6 +384,7 @@ async fn a_populated_store_at_56_upgrades_to_57_with_its_rows_kept() -> TestResu
          ALTER TABLE usage_records DROP COLUMN price_date;
          ALTER TABLE usage_records DROP COLUMN billing_class;
          ALTER TABLE usage_records DROP COLUMN used_library_tool;
+         ALTER TABLE usage_records DROP COLUMN cost_partial;
          PRAGMA user_version = 56",
     )
     .execute(db.pool())

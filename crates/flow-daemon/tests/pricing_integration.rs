@@ -114,6 +114,7 @@ fn cost(usd: f64, billing: BillingClass) -> RunCostSnapshot {
         source: CostSource::Catalog,
         price_date,
         billing_class: billing,
+        partial: None,
     }
 }
 
@@ -186,22 +187,33 @@ async fn prices_are_written_to_the_users_files_and_limits_are_checked() -> TestR
     assert_eq!((status, &saved), (StatusCode::OK, &prices));
     let (_, read) = send(&d, Method::GET, "/api/plans/prices", Value::Null).await?;
     assert_eq!(read, prices);
-    // November 2026 is over: its plan worth is shown; a range into a month not over is not.
+    // November 2026 is over, but no plan run of it has a figure: no worth is made up. A
+    // range past what a date can say is refused before any store is read.
     let worth = "/api/plans/worth?from_utc_ms=1793491200000&to_utc_ms=1796083200000";
-    let (status, rows) = send(&d, Method::GET, worth, Value::Null).await?;
-    assert_eq!(status, StatusCode::OK, "{rows}");
-    assert_eq!(rows[0]["summary"]["plan_usd"], 100.0, "{rows}");
-    let open_month = format!(
-        "/api/plans/worth?from_utc_ms=1793491200000&to_utc_ms={}",
-        i64::MAX / 2
-    );
-    let (_, rows) = send(&d, Method::GET, &open_month, Value::Null).await?;
-    assert_eq!(rows[0]["omitted"], "not_whole_months", "{rows}");
-    let twice = json!([prices[0], prices[0]]);
-    assert_eq!(
-        send(&d, Method::PUT, "/api/plans/prices", twice).await?.0,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
+    let (status, body) = send(&d, Method::GET, worth, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["rows"][0]["omitted"], "not_priced", "{body}");
+    assert_eq!(body["workspaces_left_out"], 0, "{body}");
+    for far in [i64::MAX / 2, i64::MAX] {
+        let uri = format!("/api/plans/worth?from_utc_ms=1793491200000&to_utc_ms={far}");
+        let (_, body) = send(&d, Method::GET, &uri, Value::Null).await?;
+        assert_eq!(body["rows"][0]["omitted"], "not_whole_months", "{body}");
+    }
+    // Twice the same day, a CLI the app does not know, or a typo of zeros: refused.
+    let mut unknown = prices[0].clone();
+    unknown["harness_id"] = json!("NoSuchCli");
+    let mut zeros = prices[0].clone();
+    zeros["monthly_usd"] = json!(10_000_000.0);
+    for bad in [
+        json!([prices[0], prices[0]]),
+        json!([unknown]),
+        json!([zeros]),
+    ] {
+        assert_eq!(
+            send(&d, Method::PUT, "/api/plans/prices", bad).await?.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
 
     // A model price lands in the user's harness file; its other keys stay.
     let file = data.path().join("harnesses").join("ClaudeCode.json");
@@ -220,6 +232,29 @@ async fn prices_are_written_to_the_users_files_and_limits_are_checked() -> TestR
     let written: Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
     assert_eq!(written["x_note"], "mine");
     assert_eq!(written["models"][0]["price_per_mtok"]["input"], 3.0);
+    // The CLI list serves the saved price at once, and a cleared cached rate stays cleared
+    // (the shipped one does not show through).
+    let (_, clis) = send(&d, Method::GET, "/api/harnesses", Value::Null).await?;
+    let served = |clis: &Value| {
+        (clis.as_array().into_iter().flatten())
+            .find(|h| h["descriptor"]["harness_id"] == "ClaudeCode")
+            .and_then(|h| h["descriptor"]["models"].as_array())
+            .and_then(|ms| ms.iter().find(|m| m["id"] == json!(model)))
+            .map(|m| m["price_per_mtok"].clone())
+    };
+    let now = served(&clis).ok_or("ClaudeCode model not served")?;
+    assert_eq!(
+        (now["input"].as_f64(), now["cached_input"].as_f64()),
+        (Some(3.0), None),
+        "{now}"
+    );
+    let reread = flow_daemon::definitions::harness_pricing(
+        Some(data.path().to_path_buf()),
+        HarnessId::new("ClaudeCode"),
+        Some(model.clone()),
+    )
+    .await;
+    assert_eq!(reread.price.and_then(|p| p.cached_input), None);
     let unknown = send(
         &d,
         Method::PUT,
