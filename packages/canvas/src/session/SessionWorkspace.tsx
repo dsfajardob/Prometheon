@@ -65,7 +65,6 @@ import {
   useSessionStore,
   withYoloFlips,
   createPlansApiClient,
-  createUsageApiClient,
 } from '@prometheon/domain';
 import type {
   ChatApiClient,
@@ -476,7 +475,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [chatDrafts] = useState<ChatDrafts>(() => new Map());
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
   const costLimitControls = useMemo((): CostLimitControls => ({
-    usageClient: createUsageApiClient(resolvedApiBaseUrl),
     plansClient: createPlansApiClient(resolvedApiBaseUrl),
     onStop: () => { setConfirmControl('cancel'); },
   }), [resolvedApiBaseUrl]);

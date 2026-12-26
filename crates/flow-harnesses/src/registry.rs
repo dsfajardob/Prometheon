@@ -1,8 +1,11 @@
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::{Arc, RwLock},
+};
 
 use flow_contracts::{
     CliHarnessBackend, HarnessCommandDef, HarnessCommandSpec, HarnessDefinitionFile,
-    HarnessDescriptor, HarnessEnvFacts, HarnessId, HarnessRegistry,
+    HarnessDescriptor, HarnessEnvFacts, HarnessId, HarnessRegistry, ModelPrice,
 };
 
 use crate::classes::{
@@ -81,6 +84,8 @@ impl RegisteredHarness {
 /// [`CliHarnessBackend`] classes and their loaded [`HarnessDefinitionFile`] entries.
 pub struct DefaultHarnessRegistry {
     entries: Vec<RegisteredHarness>,
+    /// Model prices the user saved since start (FTR-PRICING): they are served at once.
+    saved_prices: RwLock<Vec<(HarnessId, String, ModelPrice)>>,
 }
 
 impl fmt::Debug for DefaultHarnessRegistry {
@@ -223,7 +228,10 @@ impl DefaultHarnessRegistry {
 
         staged.sort_by_key(|(sort_index, _)| sort_index.unwrap_or(u32::MAX));
         let entries = staged.into_iter().map(|(_, entry)| entry).collect();
-        Self { entries }
+        Self {
+            entries,
+            saved_prices: RwLock::new(Vec::new()),
+        }
     }
 }
 
@@ -243,10 +251,24 @@ impl HarnessRegistry for DefaultHarnessRegistry {
     }
 
     fn descriptor(&self, id: &HarnessId) -> Option<HarnessDescriptor> {
-        self.entries
-            .iter()
+        let mut descriptor = (self.entries.iter())
             .find(|entry| entry.descriptor.harness_id == *id)
-            .map(|entry| entry.descriptor.clone())
+            .map(|entry| entry.descriptor.clone())?;
+        if let Ok(saved) = self.saved_prices.read() {
+            for (_, model, price) in saved.iter().filter(|(h, _, _)| h == id) {
+                if let Some(m) = descriptor.models.iter_mut().find(|m| &m.id == model) {
+                    m.price_per_mtok = Some(*price);
+                }
+            }
+        }
+        Some(descriptor)
+    }
+
+    fn set_model_price(&self, id: &HarnessId, model: &str, price: ModelPrice) {
+        if let Ok(mut saved) = self.saved_prices.write() {
+            saved.retain(|(h, m, _)| !(h == id && m == model));
+            saved.push((id.clone(), model.to_owned(), price));
+        }
     }
 
     fn estimate_defaults(

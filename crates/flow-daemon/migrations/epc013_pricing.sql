@@ -7,6 +7,9 @@ ALTER TABLE usage_records ADD COLUMN cost_source TEXT CHECK (cost_source IN ('cl
 ALTER TABLE usage_records ADD COLUMN price_date TEXT;
 ALTER TABLE usage_records ADD COLUMN billing_class TEXT CHECK (billing_class IN ('plan', 'billed', 'local', 'unknown'));
 ALTER TABLE usage_records ADD COLUMN used_library_tool INTEGER NOT NULL DEFAULT 0;
+-- 1: cost_usd is a floor (an attempt of a run that moved had no figure), summed and counted
+-- as not priced.
+ALTER TABLE usage_records ADD COLUMN cost_partial INTEGER NOT NULL DEFAULT 0;
 
 -- The billed cost limit a person set for one session, over the app's own (cost_limits).
 CREATE TABLE IF NOT EXISTS session_cost_limits (

@@ -2447,11 +2447,7 @@ export type CopySpecToProjectResponse = {
 export type CostCeilingSettings = {
 	/**  Billed dollars one session may spend. */
 	max_session_billed_usd?: number | null,
-	/**  Billed dollars one run may spend. */
-	max_run_billed_usd?: number | null,
-	/**  Tokens one session may use, however they are paid. */
-	max_session_tokens?: number | null,
-	/**  Bytes one session's artifacts may take. */
+	/**  Bytes one file a run keeps may take (an artifact over it is refused). */
 	artifact_limit_bytes?: number,
 };
 
@@ -6175,6 +6171,12 @@ export type MoneyBreakdown = {
 	plan_api_equivalent_usd: number,
 	/**  Runs without a figure (no price, or tokens not reported): the sums leave them out. */
 	unpriced_runs: number,
+	/**  Billed runs with a figure, and without one (in `unpriced_runs` too). */
+	billed_priced_runs?: number,
+	billed_unpriced_runs?: number,
+	/**  Plan runs and runs not known to be billed, with a figure and without one. */
+	plan_priced_runs?: number,
+	plan_unpriced_runs?: number,
 };
 
 /**
@@ -6551,7 +6553,18 @@ export type PlanWorthOmitted =
 /**  The view is filtered by more than one CLI: a plan is one CLI's. */
 "filtered" | 
 /**  The user gave no plan price for this CLI in the period. */
-"no_plan_price";
+"no_plan_price" | 
+/**  None of the CLI's plan runs in the period has a figure. */
+"not_priced";
+
+/**
+ *  `GET /api/plans/worth`: each CLI's row, and how many known workspaces could not be read
+ *  (outdated, unavailable or not made yet), whose runs the rows leave out.
+ */
+export type PlanWorthResponse = {
+	rows: PlanWorthRow[],
+	workspaces_left_out: number,
+};
 
 /**
  *  One CLI's plan worth over a period (`GET /api/plans/worth`): the summary, or why it is not
@@ -8327,6 +8340,11 @@ export type RunCostSnapshot = {
 	/**  The `effective_date` of the price used, when it came from the catalog. */
 	price_date?: string | null,
 	billing_class: BillingClass,
+	/**
+	 *  `cost_usd` is a floor: the run moved to another CLI or model and one of its attempts has
+	 *  no figure. Summed as it is, and counted as not priced in its class.
+	 */
+	partial?: boolean | null,
 };
 
 export type RunDetailsResponse = {
@@ -9029,6 +9047,21 @@ export type SessionCompareResponse = {
  */
 export type SessionCostLimit = {
 	max_billed_usd: number,
+};
+
+/**
+ *  `GET /api/sessions/{id}/cost-limit`: the limit a session's billed runs are held to, and what
+ *  they cost so far. `billed_usd` holds the floors of runs priced in part; `billed_unpriced_runs`
+ *  counts those and the billed runs with no figure, which the limit can see only in part or not
+ *  at all, and the screen says so.
+ */
+export type SessionCostLimitView = {
+	/**  The limit in force: the session's own when a person set one, else the app's. */
+	max_billed_usd?: number | null,
+	/**  The limit is the session's own (a person raised it), not the app's. */
+	own: boolean,
+	billed_usd: number,
+	billed_unpriced_runs: number,
 };
 
 /**
