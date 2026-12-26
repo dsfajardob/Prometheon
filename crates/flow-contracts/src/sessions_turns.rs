@@ -553,6 +553,9 @@ pub struct SessionCheckpoint {
     /// so a rebuilt driver can still put the run's work on it. Nothing else of the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_sha: Option<String>,
+    /// The same for each other writable Git folder of the run (folder id → commit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_bases: Option<BTreeMap<String, String>>,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
 }
@@ -2389,6 +2392,7 @@ mod tests {
         let per_card = SessionCheckpoint {
             card_id: Some(CardId::new("crd_1")),
             base_sha: Some("a".repeat(40)),
+            folder_bases: None,
             attempt: NonZeroU32::MIN.saturating_add(1),
             state: CardExecutionState::Failed,
             run_id: Some(RunId::from("run_1")),

@@ -183,7 +183,7 @@ async fn usage_totals_keep_not_reported_apart_from_zero_and_skip_demos() -> Test
     )
     .fetch_one(pool)
     .await?;
-    assert_eq!(indexes, 8);
+    assert_eq!(indexes, 9);
     Ok(())
 }
 
@@ -302,7 +302,7 @@ async fn a_store_at_55_with_invocations_upgrades_with_their_usage_kept() -> Test
             ('inv_3', 'run_t', 'dev', 'agt_a', 1, 0, 1, 3000, 100, 5, 5, 0, 'work', NULL, NULL,
                 '{snapshot}', '[]', NULL);
          INSERT INTO invocation_usage (invocation_id, model, input_tokens, output_tokens,
-            cached_input_tokens) VALUES ('inv_1', 'm1', 100, 40, 7);
+            cached_input_tokens) VALUES ('inv_1', 'm1', 100, 40, 7), ('inv_3', 'm1', 5, 5, 0);
          DROP TABLE usage_records;
          PRAGMA user_version = 55"
     )))
@@ -357,6 +357,7 @@ async fn a_store_at_55_with_invocations_upgrades_with_their_usage_kept() -> Test
                 Some("qa".to_owned()),
                 None
             ),
+            // Its old cached count of 0 is how a row without one read: not reported.
             (
                 "inv_3:trial:ClaudeCode:m1:flw_t:-:0".to_owned(),
                 Some(5),

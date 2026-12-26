@@ -133,7 +133,8 @@ pub use consultations::{
 };
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
-    RunExecutionReport, compute_result_branches, loop_body_nodes_map,
+    RunExecutionReport, compute_folder_result_branches, compute_result_branches,
+    loop_body_nodes_map,
 };
 pub use custom_program::{
     CustomProgramUsage, ParsedCustomProgramOutput, ParsedPythonAgentDeclaration,
@@ -159,7 +160,7 @@ pub use documents_sync::{
 pub use executors::{
     AgentExecutor, DefaultNodeExecutorRegistry, FlowGateRequest, GateExecutor, GateHook,
     InputExecutor, LeaseTrackingWorktreeDriver, LoopControllerExecutor, NodeKindKey,
-    RouterExecutor, RunGates, StartExecutor, UnregisteredNodeKindError,
+    RouterExecutor, RunFolder, RunGates, StartExecutor, UnregisteredNodeKindError,
     format_unregistered_executor_errors, validate_registered_executors, wait_for_me_steps,
 };
 pub use expr::{Expr, eval_expr, eval_when, parse_expr};

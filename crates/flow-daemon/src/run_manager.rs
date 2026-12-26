@@ -30,7 +30,7 @@ use flow_contracts::{
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, InstalledPluginInput,
     LOCAL_MODEL_PREFIX, LibraryInjectionItem, PluginLayerInputs, PluginOverrides, PluginRunContext,
-    ProjectAgentChanges, RunAgentChanges, ValidationContext, assemble_library_injection,
+    ProjectAgentChanges, RunAgentChanges, RunFolder, ValidationContext, assemble_library_injection,
     bind_flow_config, bind_flow_graph,
     branch_gate::QueueWaits,
     compose_system_prompt_with_runtime_parts,
@@ -55,7 +55,7 @@ use flow_harnesses::{
     LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR, tool_transport::plan_tool_run,
 };
 use tokio::{
-    sync::{Mutex, RwLock, broadcast, watch},
+    sync::{Mutex, RwLock, Semaphore, broadcast, watch},
     time::{Instant, MissedTickBehavior},
 };
 use tokio_util::sync::CancellationToken;
@@ -1037,7 +1037,9 @@ pub struct RunManager {
 /// not cut), and the time it waited does not count toward its loop's timeout.
 struct Serial<T: ?Sized> {
     inner: Arc<T>,
-    lane: Arc<tokio::sync::Semaphore>,
+    /// One line per shared folder, taken in one order by every run, so none waits on another
+    /// holding a line it waits for.
+    lanes: Vec<Arc<Semaphore>>,
     waits: Arc<QueueWaits>,
 }
 
@@ -1046,21 +1048,24 @@ impl<T: ?Sized> Serial<T> {
         &self,
         node: &NodeId,
         cancel: &CancellationToken,
-    ) -> ContractResult<tokio::sync::SemaphorePermit<'_>> {
+    ) -> ContractResult<Vec<tokio::sync::SemaphorePermit<'_>>> {
         let asked = std::time::Instant::now();
-        let turn = tokio::select! {
-            biased;
-            () = cancel.cancelled() => None,
-            () = self.waits.drained() => None,
-            turn = self.lane.acquire() => Some(turn),
-        };
-        let Some(turn) = turn else {
-            self.waits.leave_line(node);
-            return Err(ContractError::Cancelled);
-        };
-        let turn = turn.map_err(|e| ContractError::Other(e.to_string()))?;
+        let mut turns = Vec::with_capacity(self.lanes.len());
+        for lane in &self.lanes {
+            let turn = tokio::select! {
+                biased;
+                () = cancel.cancelled() => None,
+                () = self.waits.drained() => None,
+                turn = lane.acquire() => Some(turn),
+            };
+            let Some(turn) = turn else {
+                self.waits.leave_line(node);
+                return Err(ContractError::Cancelled);
+            };
+            turns.push(turn.map_err(|e| ContractError::Other(e.to_string()))?);
+        }
         self.waits.record(node, asked, std::time::Instant::now());
-        Ok(turn)
+        Ok(turns)
     }
 }
 
@@ -2130,6 +2135,16 @@ impl RunManager {
             }
         }
 
+        // The project's other writable Git folders: each node works on them in run worktrees,
+        // or inside its own worktree for a folder its own branch holds.
+        let (run_folders, inside_folders) = match project_ctx.as_ref().filter(|_| !is_trial) {
+            Some((project, _)) => {
+                let bases = session.as_ref().map(|c| &c.folder_bases);
+                run_folders(project, &workspace.workspace_root, bases).await
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+
         validate_flow(&flow).map_err(DaemonError::Validation)?;
 
         let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
@@ -2216,6 +2231,7 @@ impl RunManager {
                     session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
                     changes,
                     is_git_workspace,
+                    folders: (&run_folders, &inside_folders),
                 },
             ))
             .await
@@ -2269,8 +2285,13 @@ impl RunManager {
                 let context =
                     crate::subflow_driver::round_context(&db, &ctx.session_id, round).await;
                 let root = workspace.workspace_root.clone();
-                let runner =
-                    crate::subflow_driver::RunSubFlows(driver, root, workspace_git_head.clone());
+                let bases = (run_folders.iter()).map(|f| (f.id.clone(), f.base.clone()));
+                let runner = crate::subflow_driver::RunSubFlows(
+                    driver,
+                    root,
+                    workspace_git_head.clone(),
+                    bases.collect(),
+                );
                 let report = ctx.round_report.as_ref().map(|part| part.content.clone());
                 Some((Arc::new(runner), context, report))
             }
@@ -2521,7 +2542,7 @@ impl RunManager {
                 .with_talk(talk)
                 .with_answer_only_peers(answer_only_peers)
                 .with_read_only(read_only_dirs)
-                .with_submit_commits(is_git_workspace)
+                .with_submit_commits(is_git_workspace, run_folders.clone())
                 .with_plugin_servers(plugin_servers)
                 .with_event_sink(Arc::clone(&sink)),
         );
@@ -2537,19 +2558,36 @@ impl RunManager {
             nodes: permit_facts,
             waits: Arc::clone(&queue_waits),
         });
-        // A folder that is not a Git repository is shared by its runs: one works at a time.
-        let lane = (!is_git_workspace && !is_trial).then(|| {
+        // A folder that is not a Git repository is shared by its runs: one works at a time, in
+        // the workspace and in each writable folder of the project without Git.
+        let mut shared = BTreeSet::new();
+        if !is_trial {
+            let plain = (project.iter().flat_map(|p| &p.linked_folders))
+                .filter(|f| {
+                    f.access == flow_contracts::FolderAccessMode::ReadWrite
+                        && f.is_git_repo == Some(false)
+                })
+                .map(|f| f.path.clone());
+            let own = (!is_git_workspace).then(|| workspace.workspace_root.clone());
+            for dir in own.into_iter().chain(plain) {
+                shared.insert(tokio::fs::canonicalize(&dir).await.unwrap_or(dir));
+            }
+        }
+        let lanes: Vec<_> = {
             let mut lanes = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
-            let lane = lanes.entry(workspace.workspace_root.clone());
-            Arc::clone(lane.or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1))))
-        });
-        let gated: Arc<dyn HarnessAdapter> = match &lane {
-            Some(lane) => Arc::new(Serial {
+            let new = || Arc::new(Semaphore::new(1));
+            (shared.into_iter())
+                .map(|dir| Arc::clone(lanes.entry(dir).or_insert_with(new)))
+                .collect()
+        };
+        let gated: Arc<dyn HarnessAdapter> = if lanes.is_empty() {
+            gated
+        } else {
+            Arc::new(Serial {
                 inner: gated,
-                lane: Arc::clone(lane),
+                lanes: lanes.clone(),
                 waits: Arc::clone(&queue_waits),
-            }),
-            None => gated,
+            })
         };
         let code_waits = Arc::clone(&queue_waits);
         // A flow step takes no place in a folder's one-at-a-time line: its child's nodes do.
@@ -2571,7 +2609,9 @@ impl RunManager {
             is_git_workspace,
             workspace_git_head.clone(),
             node_output_subdirs.clone(),
+            run_folders.clone(),
         );
+        let code_folders = run_folders.clone();
         // A Code node reaches the plugins on for it through the helper and a ticket of its own.
         let code_tools = crate::code_executor::CodePluginTools {
             service: self.invocation_runner.tools.clone(),
@@ -2587,6 +2627,7 @@ impl RunManager {
                 workspace_is_git: is_git_workspace,
                 workspace_git_head: workspace_git_head.clone(),
                 node_output_subdirs,
+                folders: run_folders,
             },
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktree_driver),
@@ -2614,17 +2655,19 @@ impl RunManager {
                     )
                     .with_identity_env(code_identity)
                     .with_plugin_tools(code_tools)
-                    .with_environment(code_env.0, code_env.1),
+                    .with_environment(code_env.0, code_env.1)
+                    .with_folders(code_folders),
                 );
                 // Inside its place in line: a node taken out of the line before it ran is not keyed.
                 let code = RunKeying::wrap(keying.as_ref(), code);
-                let code = match lane {
-                    Some(lane) => Arc::new(Serial {
+                let code = if lanes.is_empty() {
+                    code
+                } else {
+                    Arc::new(Serial {
                         inner: code,
-                        lane,
+                        lanes,
                         waits: code_waits,
-                    }),
-                    None => code,
+                    })
                 };
                 registry.register(NodeKindKey::Code, code);
                 if let Some(subflow) = subflow {
@@ -3622,6 +3665,109 @@ struct PluginRunScope<'a> {
     /// The project's and the session's changes laid over each node's own.
     changes: RunAgentChanges<'a>,
     is_git_workspace: bool,
+    /// The run's other writable Git folders, named in each node's prompt by its worktree of
+    /// each; and those reached inside the node's own worktree (folder id, path in the repository).
+    folders: (&'a [RunFolder], &'a [(String, PathBuf)]),
+}
+
+/// `project` as one node of a run sees it: each other writable Git folder of the run at the
+/// node's run worktree of it ([`WorkspacePaths::run_folder_worktree`]), or inside the node's own
+/// worktree ([`WorkspacePaths::run_worktree`]) for one its own branch holds; never the user's.
+fn on_run_worktrees(
+    project: &Project,
+    (folders, inside): (&[RunFolder], &[(String, PathBuf)]),
+    workspace: &WorkspacePaths,
+    run_id: &RunId,
+    node_id: &NodeId,
+) -> Project {
+    let join = |tree: PathBuf, rel: &Path| {
+        if rel.as_os_str().is_empty() {
+            tree
+        } else {
+            tree.join(rel)
+        }
+    };
+    let mut seen = project.clone();
+    for linked in &mut seen.linked_folders {
+        let own = (folders.iter()).find(|f| f.id == linked.id).and_then(|f| {
+            let tree = workspace.run_folder_worktree(run_id, node_id, &f.slug)?;
+            Some(join(tree, &f.prefix))
+        });
+        let within = (inside.iter())
+            .find(|(id, _)| *id == linked.id)
+            .and_then(|(_, rel)| Some(join(workspace.run_worktree(run_id, node_id)?, rel)));
+        if let Some(path) = own.or(within) {
+            linked.path = path;
+        }
+    }
+    seen
+}
+
+/// The project's other writable Git folders, each with the commit a run's nodes start from
+/// there: the session unit's branch head (`bases`, which also names the folders a session's run
+/// works on), else the folder's `HEAD`. A plain folder of the workspace's own checkout, and in a
+/// session any folder of its repository (they share the session's branches), is reached inside
+/// the node's own worktree instead (folder id, its path in the repository).
+async fn run_folders(
+    project: &Project,
+    root: &Path,
+    bases: Option<&BTreeMap<String, String>>,
+) -> (Vec<RunFolder>, Vec<(String, PathBuf)>) {
+    let own = probe_git_workspace(root).await;
+    let root = tokio::fs::canonicalize(root)
+        .await
+        .unwrap_or_else(|_| root.to_path_buf());
+    let (mut folders, mut inside): (Vec<RunFolder>, _) = (Vec::new(), Vec::new());
+    let writable = (project.linked_folders.iter())
+        .filter(|f| f.access == flow_contracts::FolderAccessMode::ReadWrite);
+    for folder in writable {
+        let Some(info) = probe_git_workspace(&folder.path).await else {
+            continue;
+        };
+        let repo =
+            (tokio::fs::canonicalize(&folder.path).await).unwrap_or_else(|_| folder.path.clone());
+        let shared = own.as_ref().filter(|o| o.common_dir == info.common_dir);
+        if repo == root {
+            continue;
+        }
+        if let Some(own) = shared
+            && (own.toplevel == info.toplevel || bases.is_some())
+        {
+            inside.push((folder.id.clone(), info.prefix));
+            continue;
+        }
+        let base = match bases {
+            Some(bases) => match bases.get(&folder.id) {
+                Some(base) => base.clone(),
+                None => continue,
+            },
+            None => info.head_commit,
+        };
+        let slug: String = (folder.label.trim().chars())
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let slug = slug.trim_matches('-');
+        let taken = slug.is_empty() || folders.iter().any(|f| f.slug == slug);
+        folders.push(RunFolder {
+            id: folder.id.clone(),
+            slug: if taken {
+                folder.id.clone()
+            } else {
+                slug.to_owned()
+            },
+            repo,
+            prefix: info.prefix,
+            base,
+            in_workspace_repo: shared.is_some(),
+        });
+    }
+    (folders, inside)
 }
 
 /// Library and plugin injection for every agent node. Plugins come only from the enablement
@@ -3992,7 +4138,7 @@ async fn apply_workspace_library_injection(
         );
     }
 
-    let run_project = project.map(|proj| {
+    let with_root_placeholder = |proj: &Project| {
         let mut rp = proj.clone();
         let ph = PathBuf::from("{{project.root_path}}");
         rp.linked_folders
@@ -4001,7 +4147,7 @@ async fn apply_workspace_library_injection(
             .for_each(|f| f.path.clone_from(&ph));
         rp.root_path = ph;
         rp
-    });
+    };
 
     let (mut composed_prompts_out, mut consult_prompts_out) = (BTreeMap::new(), BTreeMap::new());
     let (mut plugin_servers, mut node_servers) = (BTreeMap::new(), BTreeMap::new());
@@ -4027,6 +4173,13 @@ async fn apply_workspace_library_injection(
             continue;
         };
         let resolved = res_agent(profile, &node.id);
+        // Each other writable Git folder is named by this node's worktree of it.
+        let node_project =
+            project.map(|p| on_run_worktrees(p, scope.folders, workspace, run_id, &node.id));
+        let (project, run_project) = (
+            node_project.as_ref(),
+            node_project.as_ref().map(with_root_placeholder),
+        );
         let plugins = run_plugins.get(&node.id).map_or(&[][..], Vec::as_slice);
         let effective = |e: &LibraryInjectionItem| {
             let m = e.item.plugin_manifest.as_ref();
@@ -4491,6 +4644,7 @@ mod tests {
                 session: None,
                 changes: RunAgentChanges::default(),
                 is_git_workspace: false,
+                folders: (&[], &[]),
             },
         )
         .await;

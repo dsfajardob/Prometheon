@@ -88,6 +88,7 @@ async fn init_temp_git_repo(repo_dir: &Path) -> TestResult<GitSnapshot> {
         commit_sha: head_sha,
         hidden_ref: String::new(),
         diff_asset: None,
+        folder_heads: None,
     })
 }
 
@@ -442,6 +443,7 @@ async fn checkpoint_and_rollback_restores_exact_iteration_state() -> TestResult 
         commit_sha: String::new(),
         hidden_ref: String::new(),
         diff_asset: None,
+        folder_heads: None,
     };
     let dest = ws_paths
         .run_worktree(&run_id, &node_id)
@@ -545,6 +547,7 @@ async fn lease_persistence_release_and_prune_expired_leases() -> TestResult {
         commit_sha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".to_owned(),
         hidden_ref: String::new(),
         diff_asset: None,
+        folder_heads: None,
     };
     let bad_node = NodeId::from("bad_node");
     let bad_dest = dest_for(&bad_node)?;
@@ -1798,6 +1801,7 @@ async fn submit_commits_only_run_worktrees_through_their_checkpoint() -> TestRes
         commit_sha: head.clone(),
         hidden_ref: String::new(),
         diff_asset: None,
+        folder_heads: None,
     };
     let pool = create_wal_sqlite_pool(&data_dir.path().join("submit.db")).await?;
     let ws = WorkspacePaths::of(&repo);

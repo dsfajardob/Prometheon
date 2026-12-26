@@ -322,6 +322,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             commit_sha: String::new(),
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         }),
     };
     let (inputs, outputs) = default_ports_for_kind(&input_kind);

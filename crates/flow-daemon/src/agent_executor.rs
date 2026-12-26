@@ -29,7 +29,7 @@ use flow_engine::{
     compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     effective_question_policy,
-    executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
+    executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver, RunFolder},
     invocation_rules::may_consult,
     is_ask_user_enabled,
     overrides::RunAgentChanges,
@@ -545,6 +545,9 @@ pub struct SessionRunContext {
     /// What the round (or, at the session's end, the session) finished and delivered, told
     /// only to the agents of an after step; `None` for every other run.
     pub round_report: Option<ComposedPromptPart>,
+    /// The commit each other writable Git folder of the unit starts at (folder id → its card's
+    /// or session's branch head there): the folders its run works on in run worktrees.
+    pub folder_bases: BTreeMap<String, String>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for
@@ -821,6 +824,8 @@ pub struct InvocationBridge {
     plugin_servers: BTreeMap<NodeId, WiredPluginServer>,
     /// The run's event sink, so a cancelled asking run still records its token telemetry on the run.
     event_sink: Option<Arc<crate::run_manager::DaemonEventSink>>,
+    /// The run's other writable Git folders, committed with the node's own worktree when it asks.
+    folders: Vec<RunFolder>,
 }
 
 impl InvocationBridge {
@@ -841,6 +846,7 @@ impl InvocationBridge {
             submit_commits: false,
             plugin_servers: BTreeMap::new(),
             event_sink: None,
+            folders: Vec::new(),
         }
     }
 
@@ -854,8 +860,9 @@ impl InvocationBridge {
     /// With `on` (a run in a Git workspace), commits the run worktree changes of each code
     /// agent that cannot run a shell (so cannot commit) once its CLI succeeded.
     #[must_use]
-    pub fn with_submit_commits(mut self, on: bool) -> Self {
+    pub fn with_submit_commits(mut self, on: bool, folders: Vec<RunFolder>) -> Self {
         self.submit_commits = on;
+        self.folders = folders;
         self
     }
 
@@ -1149,18 +1156,29 @@ impl HarnessAdapter for InvocationBridge {
                             .await;
                     }
                     if self.submit_commits {
-                        let runs = self.store.paths().worktrees.join("runs");
+                        let paths = self.store.paths();
+                        let runs = paths.worktrees.join("runs");
                         let hidden = format!("refs/flows/{run_id}/{node_id}/ask_{iteration}");
+                        // Each other folder under its own ref (`<node>@<folder id>`).
+                        let folders = (self.folders.iter()).filter_map(|f| {
+                            let tree = paths.run_folder_worktree(&run_id, &node_id, &f.slug)?;
+                            let node = folder_worktree_node(&node_id, &f.id);
+                            Some((tree, format!("refs/flows/{run_id}/{node}/ask_{iteration}")))
+                        });
                         let driver = self.store.worktree_driver().as_ref();
-                        if let Err(err) =
-                            flow_git_cas::commit_on_submit(driver, &runs, &workdir, &hidden).await
+                        for (tree, hidden) in
+                            std::iter::once((workdir.clone(), hidden)).chain(folders)
                         {
-                            tracing::warn!(
-                                %run_id,
-                                %node_id,
-                                error = %err,
-                                "pre-ask worktree snapshot not saved"
-                            );
+                            let saved =
+                                flow_git_cas::commit_on_submit(driver, &runs, &tree, &hidden).await;
+                            if let Err(err) = saved {
+                                tracing::warn!(
+                                    %run_id,
+                                    %node_id,
+                                    error = %err,
+                                    "pre-ask worktree snapshot not saved"
+                                );
+                            }
                         }
                     }
                 }
@@ -1268,11 +1286,17 @@ impl AgentExecutor {
         worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
         asset_store: Arc<dyn AssetStore>,
         event_sink: Arc<dyn RunEventSink>,
-        workspace: (bool, Option<String>, BTreeMap<NodeId, String>),
+        workspace: (
+            bool,
+            Option<String>,
+            BTreeMap<NodeId, String>,
+            Vec<RunFolder>,
+        ),
     ) -> Self {
-        let (is_git, git_head, output_subdirs) = workspace;
+        let (is_git, git_head, output_subdirs, folders) = workspace;
         let inner = EngineAgentExecutor::new(worktree_driver, asset_store, adapter, event_sink)
-            .with_workspace_config(is_git, git_head, output_subdirs);
+            .with_workspace_config(is_git, git_head, output_subdirs)
+            .with_folders(folders);
         Self { inner }
     }
 }

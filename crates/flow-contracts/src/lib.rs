@@ -280,7 +280,8 @@ pub use versions::{
     VersionedEntityKind,
 };
 pub use workspace::{
-    WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, is_safe_relative_path,
+    WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, folder_worktree_node,
+    is_safe_relative_path,
 };
 
 macro_rules! impl_branded_id {
@@ -471,6 +472,11 @@ pub struct GitSnapshot {
     pub commit_sha: String,
     pub hidden_ref: String,
     pub diff_asset: Option<AssetHandle>,
+    /// The head of each other writable Git folder of the run (folder id → commit in that
+    /// folder's repository), worked on in its own run worktree; `commit_sha` stays the
+    /// primary folder's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_heads: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1225,6 +1231,10 @@ pub struct CodeNodeStdinPayload {
     pub inputs: BTreeMap<PortId, FlowValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// A node that writes code: each other writable Git folder of the run, by its name in the
+    /// run (the slug of its label), in the node's worktree of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<BTreeMap<String, PathBuf>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1875,6 +1885,9 @@ pub struct RunResultBranch {
     pub node_id: NodeId,
     pub branch: String,
     pub commit: String,
+    /// The linked folder whose repository holds the branch; `None` for the primary folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

@@ -1974,6 +1974,11 @@ export type CodeNodeStdinPayload = {
 	workspace_root: string,
 	inputs: { [key in PortId]: FlowValue },
 	prompt?: string | null,
+	/**
+	 *  A node that writes code: each other writable Git folder of the run, by its name in the
+	 *  run (the slug of its label), in the node's worktree of it.
+	 */
+	folders?: { [key in string]: string } | null,
 };
 
 export type CodeNodeTestRunRequest = {
@@ -4320,6 +4325,12 @@ export type GitSnapshot = {
 	commit_sha: string,
 	hidden_ref: string,
 	diff_asset?: AssetHandle | null,
+	/**
+	 *  The head of each other writable Git folder of the run (folder id → commit in that
+	 *  folder's repository), worked on in its own run worktree; `commit_sha` stays the
+	 *  primary folder's.
+	 */
+	folder_heads?: { [key in string]: string } | null,
 };
 
 /**
@@ -8403,6 +8414,8 @@ export type RunResultBranch = {
 	node_id: NodeId,
 	branch: string,
 	commit: string,
+	/**  The linked folder whose repository holds the branch; `None` for the primary folder. */
+	folder_id?: string | null,
 };
 
 export type RunStatus = "Queued" | "Running" | "Succeeded" | "Failed" | "Cancelled" | "Interrupted";
@@ -8823,6 +8836,8 @@ export type SessionCheckpoint = {
 	 *  so a rebuilt driver can still put the run's work on it. Nothing else of the run.
 	 */
 	base_sha?: string | null,
+	/**  The same for each other writable Git folder of the run (folder id → commit). */
+	folder_bases?: { [key in string]: string } | null,
 	updated_at_utc_ms: number,
 };
 
@@ -9755,6 +9770,11 @@ export type SessionTreeRow = {
 	waiting_count: number,
 	cards_count: number,
 	tokens: TokenUsage,
+	/**
+	 *  Its agents counted no tokens and a CLI left a count out: "not reported", never 0
+	 *  (FTR-USAGE).
+	 */
+	tokens_not_reported?: boolean,
 	active_ms: number,
 };
 

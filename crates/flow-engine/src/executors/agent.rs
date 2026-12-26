@@ -15,7 +15,7 @@ use flow_contracts::{
 };
 use tokio::sync::mpsc;
 
-use super::LeaseTrackingWorktreeDriver;
+use super::{LeaseTrackingWorktreeDriver, RunFolder, acquire_folders, checkpoint_folders};
 use crate::{
     project_rules::{node_prompt_variables, render_agent_main_prompt, render_node_prompt},
     replay_keys::{hand_long_texts_as_files, input_folder, inputs_dir},
@@ -30,6 +30,7 @@ pub struct AgentExecutor {
     workspace_is_git: bool,
     workspace_git_head: Option<String>,
     node_output_subdirs: BTreeMap<NodeId, String>,
+    folders: Vec<RunFolder>,
 }
 
 impl AgentExecutor {
@@ -48,7 +49,15 @@ impl AgentExecutor {
             workspace_is_git: true,
             workspace_git_head: None,
             node_output_subdirs: BTreeMap::new(),
+            folders: Vec::new(),
         }
+    }
+
+    /// The run's other writable Git folders, each worked on in a worktree of its own.
+    #[must_use]
+    pub fn with_folders(mut self, folders: Vec<RunFolder>) -> Self {
+        self.folders = folders;
+        self
     }
 
     #[must_use]
@@ -215,6 +224,7 @@ impl NodeExecutor for AgentExecutor {
                         commit_sha: self.workspace_git_head.clone().unwrap_or_default(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     },
                     &[][..],
                 ),
@@ -284,6 +294,25 @@ impl NodeExecutor for AgentExecutor {
             path
         } else {
             req.workspace.workspace_root.clone()
+        };
+
+        let driver = self.worktree_driver.as_ref();
+        let folder_trees = match acquire_folders(driver, &req, &self.folders, &ws_inputs).await {
+            Ok(trees) => trees,
+            Err(failure) => {
+                let (usage, healthy) = (TokenUsage::default(), QuotaStatus::Healthy);
+                let failed = self.failed_result(
+                    &req,
+                    worktree_path,
+                    None,
+                    usage,
+                    healthy,
+                    None,
+                    false,
+                    failure,
+                );
+                return Ok(failed.await);
+            }
         };
 
         let workdir = if let Some(sub) = output_subdir {
@@ -448,6 +477,33 @@ impl NodeExecutor for AgentExecutor {
         let mut checkpoint_ref = None;
         let mut rolled_back_to_ref = None;
 
+        // Each other folder is checkpointed under its own hidden ref, unless the node rolls back
+        // (its folders roll back with its worktree).
+        let hidden_ref = format!("refs/flows/{}/{}/iter_{}", req.run_id, node_id, iteration);
+        let rolls_back =
+            quota_exhausted && req.prev_clean_snapshot.is_some() && worktree_path.is_some();
+        let trees = if rolls_back {
+            &[][..]
+        } else {
+            &folder_trees[..]
+        };
+        let folder_heads = match checkpoint_folders(driver, &req, trees).await {
+            Ok(heads) => heads,
+            Err(err) => {
+                let failed = self.failed_result(
+                    &req,
+                    worktree_path,
+                    log_asset,
+                    outcome.token_usage,
+                    outcome.quota_status,
+                    None,
+                    false,
+                    NodeExecutionFailure::Contract(err),
+                );
+                return Ok(failed.await);
+            }
+        };
+
         if let Some(wt_path) = worktree_path.as_deref() {
             if quota_exhausted && let Some(prev_snap) = req.prev_clean_snapshot.clone() {
                 if let Err(err) = self
@@ -474,8 +530,6 @@ impl NodeExecutor for AgentExecutor {
                     FlowValue::Workspace(prev_snap),
                 );
             } else {
-                let hidden_ref =
-                    format!("refs/flows/{}/{}/iter_{}", req.run_id, node_id, iteration);
                 let mut snap = match self.worktree_driver.checkpoint(wt_path, &hidden_ref).await {
                     Ok(snap) => snap,
                     Err(err) => {
@@ -494,6 +548,7 @@ impl NodeExecutor for AgentExecutor {
                     }
                 };
                 snap.repo_root = req.workspace.workspace_root.clone();
+                snap.folder_heads = folder_heads;
                 checkpoint_ref = Some(hidden_ref);
                 outputs.insert(
                     PortId::from(ports::HARNESS_OUT_WORKSPACE),
@@ -508,6 +563,7 @@ impl NodeExecutor for AgentExecutor {
                     commit_sha: String::new(),
                     hidden_ref: String::new(),
                     diff_asset: None,
+                    folder_heads,
                 }),
             );
         }

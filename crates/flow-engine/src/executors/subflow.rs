@@ -313,6 +313,7 @@ mod tests {
             commit_sha,
             hidden_ref,
             diff_asset,
+            folder_heads: None,
         }
     }
 

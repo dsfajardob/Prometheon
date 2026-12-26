@@ -371,6 +371,7 @@ async fn test_run_code_node(
         workspace_root: payload_ws_root,
         inputs: resolved.inputs,
         prompt,
+        folders: None,
     })?;
     stdin_bytes.push(b'\n');
 

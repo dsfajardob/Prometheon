@@ -648,6 +648,8 @@ struct Driver {
     /// The app branch each unit's run started from in the workspace's own repository (`None`
     /// when it started on no branch); a re-awaited run has no record.
     branches: BTreeMap<UnitKey, Option<UnitBranch>>,
+    /// The app branch each unit's run started from in each other writable Git folder.
+    folder_branches: BTreeMap<UnitKey, Vec<UnitBranch>>,
     /// A card of the commands being carried out could not go Done because its merge waits for
     /// the user: the round, and the session, stay open.
     merge_held: bool,
@@ -733,6 +735,8 @@ struct UnitBranch {
     base: String,
     worktree: Option<PathBuf>,
     folder_id: String,
+    /// Another folder than the workspace's own: the run's work there is its `folder_heads`.
+    extra: bool,
 }
 
 /// What [`move_unit_branch`] did: its note for the turn, and the commit it put on the branch with
@@ -1351,6 +1355,7 @@ impl Driver {
             ended_by: None,
             round: Some(unit.round),
             base_sha: None,
+            folder_bases: None,
             updated_at_utc_ms: now_utc_ms(),
         };
         self.store.db().save_checkpoint(&cp).await?;
@@ -2270,8 +2275,8 @@ impl Driver {
                             card_id: cp.card_id.clone(),
                             attempt: cp.attempt,
                         };
-                        let (records, base) = (cp.output_validation.clone(), cp.base_sha.clone());
-                        reawait.push((key, run_id, records, base));
+                        let base = (cp.base_sha.clone(), cp.folder_bases.clone());
+                        reawait.push((key, run_id, cp.output_validation.clone(), base));
                     }
                     Some(_) | None => {
                         cp.state = Cp::Failed;
@@ -2311,6 +2316,7 @@ impl Driver {
                     ended_by: None,
                     round: cp.round,
                     base_sha: None,
+                    folder_bases: None,
                     updated_at_utc_ms: now_utc_ms(),
                 })
                 .await?;
@@ -2361,6 +2367,7 @@ impl Driver {
             gone: BTreeSet::new(),
             held: Arc::clone(held),
             branches: BTreeMap::new(),
+            folder_branches: BTreeMap::new(),
             merge_held: false,
             replan: false,
             merge_repairs,
@@ -2394,9 +2401,11 @@ impl Driver {
                 stored_round(&log, &session.cards, &id, &run_id)
             });
             driver.records.insert(key.clone(), records);
-            if let Some(branch) = Box::pin(driver.restored_branch(&session, &key, base)).await {
+            let (branch, others) = Box::pin(driver.restored_branch(&session, &key, base)).await;
+            if let Some(branch) = branch {
                 driver.branches.insert(key.clone(), branch);
             }
+            driver.folder_branches.insert(key.clone(), others);
             driver.await_run_from(key, run_id, at);
         }
         // Cards put back from Done on the Backlog in this round wait for the next round
@@ -3810,6 +3819,7 @@ impl Driver {
         self.sync_node_gates().await?;
         self.repairing.remove(key);
         self.branches.remove(key);
+        self.folder_branches.remove(key);
         Ok(true)
     }
 
@@ -4968,15 +4978,22 @@ impl Driver {
             key_scope: Some(RunKeyScope::of_attempt(&attempt, &checkpoints)),
             round_report,
             session_flow: None,
+            folder_bases: BTreeMap::new(),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
-        let branch = match session.as_ref() {
-            Some(s) => {
-                self.branch_base(&key.turn_id, s, context.card.as_ref())
-                    .await
-            }
-            None => Ok(None),
+        let (branch, others) = match session.as_ref() {
+            Some(s) => match self
+                .branch_base(&key.turn_id, s, context.card.as_ref())
+                .await
+            {
+                Ok((branch, others)) => (Ok(branch), others),
+                Err(reason) => (Err(reason), Vec::new()),
+            },
+            None => (Ok(None), Vec::new()),
         };
+        context.folder_bases = (others.iter())
+            .map(|b| (b.folder_id.clone(), b.base.clone()))
+            .collect();
         // A card step whose owners are checked ([`checks_owners`]) runs on its card only that
         // card's owners, chosen by its own owner tag, and the agents that check them; the
         // others hand nothing on ([`card_run_graph`]); any other card step runs whole. The
@@ -5177,6 +5194,7 @@ impl Driver {
                 let started = (Box::pin(start).await).map_err(|e| DaemonError::from(e).to_string());
                 if started.is_ok() {
                     self.branches.insert(key.clone(), branch);
+                    self.folder_branches.insert(key.clone(), others);
                 }
                 started
             }
@@ -5528,22 +5546,27 @@ impl Driver {
     /// Puts the unit on its app branches in every writable Git folder of the session: the
     /// session branch, made from the folder's target branch, and for a card its own branch,
     /// checked out at `WorkspacePaths::card_worktree` (an existing checkout is reused). Returns
-    /// the branch the run starts from when the workspace itself is one of those folders; says
-    /// once in the session that a writable folder without Git runs in the folder itself.
+    /// the branch the run starts from when the workspace itself is one of those folders, and
+    /// those of the other folders; says once in the session that a writable folder without Git
+    /// runs in the folder itself.
     async fn branch_base(
         &self,
         turn_id: &TurnId,
         session: &Session,
         card: Option<&SessionCard>,
-    ) -> Result<Option<UnitBranch>, String> {
+    ) -> Result<(Option<UnitBranch>, Vec<UnitBranch>), String> {
         let store = self.store.as_ref();
         let folders = load_probed_project_folders(store, session.project_id.as_ref(), 0)
             .await
             .map_err(|e| e.0.detail)?;
         let bindings = session.folder_bindings.clone().unwrap_or_default();
         let root = tokio::fs::canonicalize(&store.paths().workspace_root).await;
+        let probe = flow_git_cas::worktree::probe_git_workspace;
+        let own = probe(&store.paths().workspace_root)
+            .await
+            .map(|i| i.common_dir);
         let delivery = self.runs.delivery_driver();
-        let mut base = None;
+        let (mut base, mut others) = (None, Vec::new());
         for folder in folders
             .iter()
             .filter(|f| f.access == FolderAccessMode::ReadWrite)
@@ -5634,6 +5657,7 @@ impl Driver {
                         name,
                         worktree: Some(wt.path),
                         folder_id: folder.id.clone(),
+                        extra: false,
                     }
                 }
                 None => UnitBranch {
@@ -5642,34 +5666,54 @@ impl Driver {
                     base: session_branch.head_commit,
                     worktree: None,
                     folder_id: folder.id.clone(),
+                    extra: false,
                 },
             };
             let here = tokio::fs::canonicalize(repo).await;
             if matches!((&here, &root), (Ok(a), Ok(b)) if a == b) {
                 base = Some(unit);
+            } else if own.is_none() || probe(repo).await.map(|i| i.common_dir) != own {
+                // A folder of the workspace's own repository shares its branches.
+                others.push(UnitBranch {
+                    extra: true,
+                    ..unit
+                });
             }
         }
-        Ok(base)
+        Ok((base, others))
     }
 
     /// The branch a run still going when the driver was rebuilt started from: found again as
     /// [`Self::branch_base`] finds it, standing at the commit its checkpoint kept (`base`).
     /// `None` leaves it unknown, so the run's success is refused: Git could not be read, or a
-    /// checkpoint written before the commit was kept has none.
+    /// checkpoint written before the commit was kept has none. The other folders' branches stand
+    /// at the commits it kept for them (`kept`), else at their heads now.
     async fn restored_branch(
         &self,
         session: &Session,
         key: &UnitKey,
-        base: Option<String>,
-    ) -> Option<Option<UnitBranch>> {
+        (base, kept): (Option<String>, Option<BTreeMap<String, String>>),
+    ) -> (Option<Option<UnitBranch>>, Vec<UnitBranch>) {
         let card_id = self.unit_card_id(key);
         let card = (session.cards.iter()).find(|c| Some(&c.id) == card_id.as_ref());
-        match self.branch_base(&key.turn_id, session, card).await {
-            Ok(Some(branch)) => base.map(|base| Some(UnitBranch { base, ..branch })),
-            Ok(None) => Some(None),
+        let found = self.branch_base(&key.turn_id, session, card).await;
+        // Each other folder's branch stood where the checkpoint kept it, when it kept it.
+        let found = found.map(|(branch, mut others)| {
+            for unit in &mut others {
+                if let Some(at) = kept.as_ref().and_then(|k| k.get(&unit.folder_id)) {
+                    unit.base.clone_from(at);
+                }
+            }
+            (branch, others)
+        });
+        match found {
+            Ok((Some(branch), others)) => {
+                (base.map(|base| Some(UnitBranch { base, ..branch })), others)
+            }
+            Ok((None, others)) => (Some(None), others),
             Err(err) => {
                 tracing::warn!(session = %self.sid, error = %err, "a run's branch not found again");
-                None
+                (None, Vec::new())
             }
         }
     }
@@ -5942,7 +5986,11 @@ impl Driver {
         let card_worktree = unit_branch.and_then(|b| b.worktree.clone());
         // Only a run that committed something put work of its own on the branch.
         let committed = (result.as_ref().ok()).is_some_and(|d| {
-            let snaps = d.result_branches.iter().flatten();
+            let snaps = d
+                .result_branches
+                .iter()
+                .flatten()
+                .filter(|s| s.folder_id.is_none());
             unit_branch.is_some_and(|b| snaps.clone().any(|s| s.commit != b.base))
         });
         let ran = result.as_ref().ok().map(|d| d.summary.status);
@@ -6006,10 +6054,8 @@ impl Driver {
             }
             (Ok(details), None)
                 if succeeded(&details)
-                    && details
-                        .result_branches
-                        .as_ref()
-                        .is_some_and(|b| !b.is_empty()) =>
+                    && (details.result_branches.iter().flatten())
+                        .any(|b| b.folder_id.is_none()) =>
             {
                 Err(
                     "The commit this run started from was not kept across a restart of the \
@@ -6019,6 +6065,53 @@ impl Driver {
             }
             (result, _) => result,
         };
+        // Its work in each other folder goes on that folder's branch the same way.
+        let others = self.folder_branches.remove(&key).unwrap_or_default();
+        let mut failed = None;
+        if let Some(details) = result.as_ref().ok().filter(|d| succeeded(d)) {
+            let last = pick_step_output_snapshot(&self.graph, &step, &contracts, details)
+                .map(|n| n.node_id.clone());
+            let delivery = self.runs.delivery_driver();
+            for unit in &others {
+                let moved = move_unit_branch(&delivery, unit, details, last.as_ref(), &self.graph);
+                let moved = moved.await;
+                let ev = match &moved {
+                    Ok(_) if kind == OutputKind::Code => {
+                        Some(unit_git(&delivery, unit, details, in_step).await)
+                    }
+                    Ok(_) | Err(_) => None,
+                };
+                let mut moved = match (moved, ev) {
+                    (Err(reason), _) | (Ok(_), Some(Err(reason))) => {
+                        failed = Some(reason);
+                        break;
+                    }
+                    (Ok(moved), ev) => {
+                        if let Some(Ok(ev)) = ev {
+                            git = Some(match git.take() {
+                                Some(g) => flow_contracts::GitEvidence {
+                                    commits_after_start: (g.commits_after_start)
+                                        .saturating_add(ev.commits_after_start),
+                                    tree_clean: g.tree_clean && ev.tree_clean,
+                                },
+                                None => ev,
+                            });
+                        }
+                        moved
+                    }
+                };
+                if let Some(text) = moved.note.take() {
+                    self.edit_turn(&key.turn_id, |t, now| {
+                        t.activity.push(make_turn_activity_item(text.clone(), now))
+                    })
+                    .await?;
+                }
+                let card = unit_card_id.as_ref();
+                let changed = self.record_changes(&key, card, unit, details, moved, last.clone());
+                Box::pin(changed).await;
+            }
+        }
+        let result = failed.map_or(result, Err);
         let ok = result
             .as_ref()
             .ok()
@@ -6400,6 +6493,7 @@ impl Driver {
         } else {
             BTreeMap::new()
         };
+        let others = self.folder_branches.remove(&key).unwrap_or_default();
         if let Ok(details) = &result {
             let (run_id, status) = (details.summary.run_id.clone(), details.summary.status);
             let event = SessionEvent::StepRunFinished {
@@ -6415,8 +6509,15 @@ impl Driver {
             }
             self.scoped((Some(run_id.clone()), None, unit_card_id.as_ref()), event)
                 .await?;
-            if let Some(Some(branch)) = branch.as_ref() {
-                let snaps = asking_run_snapshots(&branch.repo, &run_id, &self.graph).await;
+            // In each other folder too, from that folder's own refs.
+            for branch in branch
+                .as_ref()
+                .and_then(Option::as_ref)
+                .into_iter()
+                .chain(&others)
+            {
+                let folder = branch.extra.then_some(branch.folder_id.as_str());
+                let snaps = asking_run_snapshots(&branch.repo, &run_id, &self.graph, folder).await;
                 if !snaps.is_empty() {
                     let mut ask_details = details.clone();
                     ask_details.result_branches = Some(snaps);
@@ -6480,6 +6581,7 @@ impl Driver {
                 ended_by: None,
                 round,
                 base_sha: None,
+                folder_bases: None,
                 updated_at_utc_ms: now_utc_ms(),
             })
             .await?;
@@ -8394,6 +8496,13 @@ impl Driver {
             .map(|u| u.round),
             // Kept while the run goes, so a rebuilt driver still puts its work on its branch.
             base_sha: (self.branches.get(key).and_then(Option::as_ref)).map(|b| b.base.clone()),
+            folder_bases: (self.folder_branches.get(key))
+                .map(|o| {
+                    o.iter()
+                        .map(|b| (b.folder_id.clone(), b.base.clone()))
+                        .collect()
+                })
+                .filter(|bases: &BTreeMap<_, _>| !bases.is_empty()),
             updated_at_utc_ms: now_utc_ms(),
         }
     }
@@ -8638,7 +8747,7 @@ impl Driver {
         }
         // It reads what the writers committed: the session branch's head, never the checkout.
         // Its run moves no branch of the session.
-        let base = self.branch_base(turn_id, &session, None).await?;
+        let (base, others) = self.branch_base(turn_id, &session, None).await?;
         let context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: turn_id.clone(),
@@ -8663,6 +8772,9 @@ impl Driver {
             key_scope: None,
             round_report: None,
             session_flow: None,
+            folder_bases: (others.into_iter())
+                .map(|b| (b.folder_id, b.base))
+                .collect(),
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,
@@ -11221,11 +11333,13 @@ async fn run_pending_question_nodes(
 
 /// Collects the latest hidden-ref commit (`refs/flows/<run_id>/<node_id>/{ask,iter,submit}_<n>`)
 /// of each graph node produced during an asking run so [`move_unit_branch`] can preserve pre-ask
-/// files on the unit's branch and card worktree.
+/// files on the unit's branch and card worktree; in another folder (`folder`, its id) the refs of
+/// its nodes there, `<node_id>@<folder id>`.
 async fn asking_run_snapshots(
     repo: &Path,
     run_id: &RunId,
     graph: &FlowGraph,
+    folder: Option<&str>,
 ) -> Vec<RunResultBranch> {
     let prefix = format!("refs/flows/{run_id}/");
     let Ok(raw) = git_text(
@@ -11250,6 +11364,13 @@ async fn asking_run_snapshots(
         };
         let Some((node_raw, tag)) = rest.rsplit_once('/') else {
             continue;
+        };
+        let node_raw = match folder {
+            Some(id) => match node_raw.strip_suffix(id).and_then(|n| n.strip_suffix('@')) {
+                Some(node) => node,
+                None => continue,
+            },
+            None => node_raw,
         };
         let rank = if let Some(n) = tag.strip_prefix("ask_").and_then(|s| s.parse::<u32>().ok()) {
             Some((n, 3u8))
@@ -11282,6 +11403,7 @@ async fn asking_run_snapshots(
             node_id,
             branch: String::new(),
             commit,
+            folder_id: folder.map(str::to_owned),
         })
         .collect()
 }
@@ -11305,7 +11427,10 @@ async fn move_unit_branch(
 ) -> Result<Moved, String> {
     let (repo, name, base) = (&unit.repo, &unit.name, unit.base.as_str());
     let _repo = (delivery.lock_repo(repo).await).map_err(|e| e.to_string())?;
-    let mut snaps: Vec<&RunResultBranch> = details.result_branches.iter().flatten().collect();
+    let folder = unit.extra.then_some(unit.folder_id.as_str());
+    let mut snaps: Vec<&RunResultBranch> = (details.result_branches.iter().flatten())
+        .filter(|b| b.folder_id.as_deref() == folder)
+        .collect();
     snaps.sort_by_key(|b| Some(&b.node_id) != last);
     let mut parents: Vec<&RunResultBranch> = Vec::new();
     for snap in snaps {
@@ -11475,10 +11600,18 @@ async fn unit_git(
     let mut tree_clean = true;
     let workspace = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
     for node in details.nodes.iter().filter(|n| in_step(&n.node_id)) {
-        if let Some(FlowValue::Workspace(snap)) = node.outputs.get(&workspace)
-            && !snap.commit_sha.is_empty()
-        {
-            let left = delivery.left_uncommitted(repo, &snap.commit_sha).await;
+        let Some(FlowValue::Workspace(snap)) = node.outputs.get(&workspace) else {
+            continue;
+        };
+        // In another folder, the node's head there; one it left as it was is no checkpoint.
+        let heads = snap.folder_heads.as_ref();
+        let head = if unit.extra {
+            (heads.and_then(|h| h.get(&unit.folder_id))).filter(|h| **h != unit.base)
+        } else {
+            Some(&snap.commit_sha)
+        };
+        if let Some(head) = head.filter(|h| !h.is_empty()) {
+            let left = delivery.left_uncommitted(repo, head).await;
             tree_clean &= !left.map_err(|e| e.to_string())?;
         }
     }
@@ -12902,6 +13035,7 @@ mod merge_tests {
                 base,
                 worktree: Some(wt.clone()),
                 folder_id: "fld".to_owned(),
+                extra: false,
             };
             let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
             let note = (move_unit_branch(&driver, &unit, &details, None, &graph).await?).note;
@@ -13110,6 +13244,7 @@ mod kept_attempts_tests {
             ended_by: None,
             round: Some(attempt),
             base_sha: None,
+            folder_bases: None,
             updated_at_utc_ms: 0,
         };
         let (ok, failed) = (Cp::Succeeded, Cp::Failed);

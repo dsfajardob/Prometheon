@@ -128,8 +128,14 @@ impl Drop for Waiting<'_> {
     }
 }
 
-/// The flow steps of one run, which works in the folder `.1` from the commit `.2`.
-pub(crate) struct RunSubFlows(pub Arc<SubFlowDriver>, pub PathBuf, pub Option<String>);
+/// The flow steps of one run, which works in the folder `.1` from the commit `.2`, and in each
+/// other writable Git folder from its commit in `.3` (folder id → commit).
+pub(crate) struct RunSubFlows(
+    pub Arc<SubFlowDriver>,
+    pub PathBuf,
+    pub Option<String>,
+    pub BTreeMap<String, String>,
+);
 
 fn said(err: impl Display) -> ContractError {
     ContractError::Other(err.to_string())
@@ -142,7 +148,7 @@ impl SubFlowRunner for RunSubFlows {
         req: SubFlowRunRequest,
         cancel: CancellationToken,
     ) -> ContractResult<SubFlowRunOutcome> {
-        let Self(driver, root, base) = self;
+        let Self(driver, root, base, bases) = self;
         let store = driver.state.workspaces.open(root).await.map_err(said)?;
         let db = store.db().clone();
         let parent_id = req.run_key.scope.session_id.clone();
@@ -154,7 +160,8 @@ impl SubFlowRunner for RunSubFlows {
         let child = match found {
             Some(child) => child,
             None => {
-                let start = driver.start_child(&store, root, base.as_deref(), &req, &key, started);
+                let at = (root.as_path(), base.as_deref(), bases);
+                let start = driver.start_child(&store, at, &req, &key, started);
                 Box::pin(start).await?
             }
         };
@@ -508,8 +515,7 @@ impl SubFlowDriver {
     async fn start_child(
         &self,
         store: &Arc<WorkspaceStore>,
-        root: &Path,
-        base: Option<&str>,
+        (root, base, bases): (&Path, Option<&str>, &BTreeMap<String, String>),
         req: &SubFlowRunRequest,
         key: &str,
         started: u32,
@@ -567,7 +573,10 @@ impl SubFlowDriver {
             }
             // A folder it may only read keeps its head, which its end is checked against.
             let at = match given.access {
-                FolderAccessMode::ReadWrite => start_commit(folder, &parent, root, base, req).await,
+                FolderAccessMode::ReadWrite => {
+                    let bases = (base, bases.get(&folder.id).map(String::as_str));
+                    start_commit(folder, &parent, root, bases, req).await
+                }
                 FolderAccessMode::ReadOnly => head_of(&folder.path, "HEAD").await,
             };
             if let Some(at) = at {
@@ -710,13 +719,14 @@ async fn launch_child(
     Ok(child)
 }
 
-/// The commit the child starts from in `folder`: the work the step was handed there, else the
-/// run's base in the run's own folder, else the head of the parent's branch (or checkout) there.
+/// The commit the child starts from in `folder`: the work the step was handed there (in another
+/// folder than the run's own, its snapshot's `folder_heads`), else the run's base there (`.0` in
+/// the run's own folder, else `.1`), else the head of the parent's branch (or checkout) there.
 async fn start_commit(
     folder: &LinkedFolder,
     parent: &Session,
     root: &Path,
-    base: Option<&str>,
+    (base, folder_base): (Option<&str>, Option<&str>),
     req: &SubFlowRunRequest,
 ) -> Option<String> {
     let path = canonical(&folder.path).await;
@@ -724,9 +734,13 @@ async fn start_commit(
     if let Some((_, snap)) = handed {
         return Some(snap.commit_sha.clone());
     }
-    if path == canonical(root).await
-        && let Some(base) = base
-    {
+    let own = path == canonical(root).await;
+    let in_folder =
+        (req.workspace_inputs.iter()).find_map(|(_, s)| s.folder_heads.as_ref()?.get(&folder.id));
+    if let Some(head) = in_folder.filter(|_| !own) {
+        return Some(head.clone());
+    }
+    if let Some(base) = if own { base } else { folder_base } {
         return Some(base.to_owned());
     }
     let binding = (parent.folder_bindings.iter().flatten()).find(|b| b.folder_id == folder.id);
@@ -793,6 +807,7 @@ async fn deliveries(
 ) -> (Vec<HandoverBranchDelivery>, Vec<GitSnapshot>, u32) {
     let starts = child.child_of.as_ref().map(|l| &l.start_commits);
     let (mut delivered, mut heads, mut commits) = (Vec::new(), Vec::new(), 0_u32);
+    let mut changed = BTreeMap::new();
     for binding in child.folder_bindings.iter().flatten() {
         let folder = folders.iter().find(|f| f.id == binding.folder_id);
         let (Some(folder), Some(name)) = (folder, binding.session_branch.as_deref()) else {
@@ -808,6 +823,9 @@ async fn deliveries(
         let count = git_text(&folder.path, &["rev-list", "--count", &range]).await;
         commits =
             commits.saturating_add(count.ok().and_then(|c| c.trim().parse().ok()).unwrap_or(0));
+        if start.as_deref() != Some(head.as_str()) {
+            changed.insert(folder.id.clone(), head.clone());
+        }
         delivered.push(HandoverBranchDelivery {
             folder_id: folder.id.clone(),
             branch: name.to_owned(),
@@ -819,8 +837,14 @@ async fn deliveries(
             commit_sha: head,
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         });
     }
+    // Each head names the head of every folder the child changed: the step hands them on.
+    let changed = (!changed.is_empty()).then_some(changed);
+    heads
+        .iter_mut()
+        .for_each(|h| h.folder_heads.clone_from(&changed));
     (delivered, heads, commits)
 }
 
