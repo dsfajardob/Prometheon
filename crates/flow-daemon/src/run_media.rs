@@ -63,29 +63,55 @@ pub struct RunMedia {
 
 impl Drop for RunMedia {
     fn drop(&mut self) {
-        remove_media_dir_sync(&self.root, &self.dir);
+        remove_media_dir_soon(self.root.clone(), self.dir.clone());
     }
 }
 
 /// Ensures `.prometheon/runs/<run_id>/media/` is removed when a run finishes or its task drops.
+/// A run's end path calls [`Self::finish`]; the drop is the last resort (a task that panicked
+/// or was dropped), and it never blocks a runtime thread.
 #[derive(Debug)]
 pub(crate) struct RunMediaCleanupGuard {
     paths: WorkspacePaths,
-    run_id: RunId,
+    run_id: Option<RunId>,
 }
 
 impl RunMediaCleanupGuard {
     #[must_use]
     pub(crate) fn new(paths: WorkspacePaths, run_id: RunId) -> Self {
-        Self { paths, run_id }
+        Self {
+            paths,
+            run_id: Some(run_id),
+        }
+    }
+
+    /// Removes the run's media folder off the runtime's threads and waits for it.
+    pub(crate) async fn finish(mut self) {
+        if let Some(run) = self.run_id.take() {
+            remove_run_media(&self.paths, &run).await;
+        }
     }
 }
 
 impl Drop for RunMediaCleanupGuard {
     fn drop(&mut self) {
-        if let Some(dir) = self.paths.run_media_dir(&self.run_id) {
-            remove_media_dir_sync(&self.paths.workspace_root, &dir);
+        if let Some(dir) = self
+            .run_id
+            .take()
+            .and_then(|r| self.paths.run_media_dir(&r))
+        {
+            remove_media_dir_soon(self.paths.workspace_root.clone(), dir);
         }
+    }
+}
+
+/// From a `Drop`: the removal runs on the blocking pool when a runtime is there, so no runtime
+/// thread waits on the disk; without one it runs here. What a runtime shutting down never ran
+/// is swept when the workspace store next opens for writing.
+fn remove_media_dir_soon(root: PathBuf, dir: PathBuf) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => drop(handle.spawn_blocking(move || remove_media_dir_sync(&root, &dir))),
+        Err(_) => remove_media_dir_sync(&root, &dir),
     }
 }
 
@@ -536,6 +562,49 @@ mod tests {
                 .ok_or("expected symlink refusal")?;
             assert!(err.contains("symbolic link"), "{err}");
         }
+        Ok(())
+    }
+
+    /// Read-only files inside read-only folders, two deep: what a run's media folder may hold.
+    #[cfg(unix)]
+    fn read_only_tree(dir: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let deep = dir.join("sub/deeper");
+        std::fs::create_dir_all(&deep)?;
+        for folder in [deep.as_path(), &dir.join("sub"), dir] {
+            let file = folder.join("copy.png");
+            std::fs::write(&file, b"png")?;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444))?;
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_end_of_a_run_and_a_dropped_guard_remove_nested_read_only_folders() -> TestResult {
+        let tmp = tempfile::TempDir::new()?;
+        let paths = WorkspacePaths::of(&std::fs::canonicalize(tmp.path())?);
+
+        let ended = RunId::new("run_media_end");
+        let dir = paths.run_media_dir(&ended).ok_or("media dir")?;
+        read_only_tree(&dir)?;
+        RunMediaCleanupGuard::new(paths.clone(), ended)
+            .finish()
+            .await;
+        assert!(!dir.exists(), "the run's end removes the whole folder");
+
+        // A dropped guard hands the removal to the blocking pool: it is done soon, not here.
+        let dropped = RunId::new("run_media_drop");
+        let dir = paths.run_media_dir(&dropped).ok_or("media dir")?;
+        read_only_tree(&dir)?;
+        drop(RunMediaCleanupGuard::new(paths.clone(), dropped));
+        let gone = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while dir.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        });
+        assert!(gone.await.is_ok(), "a dropped guard removes the folder");
         Ok(())
     }
 }

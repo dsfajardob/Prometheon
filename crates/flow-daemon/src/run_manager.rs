@@ -3022,7 +3022,7 @@ impl RunManager {
             };
 
             drop(run_art);
-            drop(run_media_cleanup);
+            run_media_cleanup.finish().await;
             flusher_stop.cancel();
             let _ = flusher_handle.await;
             sink.flush_logs().await;
