@@ -86,9 +86,15 @@ pub fn progress_of(turn: &SessionTurn, reported: Option<TurnProgressFigure>) -> 
 #[must_use]
 pub fn turn_facts(turn: &SessionTurn) -> Vec<String> {
     let mut facts = Vec::new();
-    let cards = (turn.outputs.iter())
-        .filter(|o| o.kind == OutputKind::Cards || o.card_code.is_some())
+    // One card counts once, however many attempts returned an output for it (a candidate swap
+    // is one more); an output of cards with no code is one each.
+    let coded: BTreeSet<&str> = (turn.outputs.iter())
+        .filter_map(|o| o.card_code.as_deref())
+        .collect();
+    let uncoded = (turn.outputs.iter())
+        .filter(|o| o.kind == OutputKind::Cards && o.card_code.is_none())
         .count();
+    let cards = coded.len() + uncoded;
     if turn.output_spec.expected_kind == Some(OutputKind::Cards) || cards > 0 {
         facts.push(plural(cards, "card", "cards"));
     } else if !turn.outputs.is_empty() {
@@ -993,6 +999,16 @@ mod tests {
             "the driver's count wins"
         );
         assert_eq!(turn_facts(&cards), ["1 card", "2 of 3 moved on"]);
+        // A card whose attempt came back again (a swapped candidate) is still one card.
+        let again = turn(
+            json!({ "output_spec": { "requirement": "Required", "expected_kind": "Asset", "description": "" },
+            "outputs": [
+                { "id": "o1", "label": "", "kind": "Asset", "summary": "", "card_code": "C-1", "branch_or_path": null,
+                    "status_badge": null, "asset_hash": null, "created_at_utc_ms": 1 },
+                { "id": "o2", "label": "", "kind": "Asset", "summary": "", "card_code": "C-1", "branch_or_path": null,
+                    "status_badge": null, "asset_hash": null, "created_at_utc_ms": 2 }] }),
+        )?;
+        assert_eq!(turn_facts(&again), ["1 card"]);
         let agents = turn(json!({ "agents": [agent("Done"), agent("Failed"), agent("Running")] }))?;
         assert_eq!(
             progress_of(&agents, None),
