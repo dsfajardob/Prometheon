@@ -1355,6 +1355,7 @@ impl Driver {
             ended_by: None,
             round: Some(unit.round),
             base_sha: None,
+            folder_bases: None,
             updated_at_utc_ms: now_utc_ms(),
         };
         self.store.db().save_checkpoint(&cp).await?;
@@ -2274,8 +2275,8 @@ impl Driver {
                             card_id: cp.card_id.clone(),
                             attempt: cp.attempt,
                         };
-                        let (records, base) = (cp.output_validation.clone(), cp.base_sha.clone());
-                        reawait.push((key, run_id, records, base));
+                        let base = (cp.base_sha.clone(), cp.folder_bases.clone());
+                        reawait.push((key, run_id, cp.output_validation.clone(), base));
                     }
                     Some(_) | None => {
                         cp.state = Cp::Failed;
@@ -2315,6 +2316,7 @@ impl Driver {
                     ended_by: None,
                     round: cp.round,
                     base_sha: None,
+                    folder_bases: None,
                     updated_at_utc_ms: now_utc_ms(),
                 })
                 .await?;
@@ -5684,17 +5686,27 @@ impl Driver {
     /// The branch a run still going when the driver was rebuilt started from: found again as
     /// [`Self::branch_base`] finds it, standing at the commit its checkpoint kept (`base`).
     /// `None` leaves it unknown, so the run's success is refused: Git could not be read, or a
-    /// checkpoint written before the commit was kept has none. The other folders' branches are
-    /// found at their heads now.
+    /// checkpoint written before the commit was kept has none. The other folders' branches stand
+    /// at the commits it kept for them (`kept`), else at their heads now.
     async fn restored_branch(
         &self,
         session: &Session,
         key: &UnitKey,
-        base: Option<String>,
+        (base, kept): (Option<String>, Option<BTreeMap<String, String>>),
     ) -> (Option<Option<UnitBranch>>, Vec<UnitBranch>) {
         let card_id = self.unit_card_id(key);
         let card = (session.cards.iter()).find(|c| Some(&c.id) == card_id.as_ref());
-        match self.branch_base(&key.turn_id, session, card).await {
+        let found = self.branch_base(&key.turn_id, session, card).await;
+        // Each other folder's branch stood where the checkpoint kept it, when it kept it.
+        let found = found.map(|(branch, mut others)| {
+            for unit in &mut others {
+                if let Some(at) = kept.as_ref().and_then(|k| k.get(&unit.folder_id)) {
+                    unit.base.clone_from(at);
+                }
+            }
+            (branch, others)
+        });
+        match found {
             Ok((Some(branch), others)) => {
                 (base.map(|base| Some(UnitBranch { base, ..branch })), others)
             }
@@ -6569,6 +6581,7 @@ impl Driver {
                 ended_by: None,
                 round,
                 base_sha: None,
+                folder_bases: None,
                 updated_at_utc_ms: now_utc_ms(),
             })
             .await?;
@@ -8468,6 +8481,13 @@ impl Driver {
             .map(|u| u.round),
             // Kept while the run goes, so a rebuilt driver still puts its work on its branch.
             base_sha: (self.branches.get(key).and_then(Option::as_ref)).map(|b| b.base.clone()),
+            folder_bases: (self.folder_branches.get(key))
+                .map(|o| {
+                    o.iter()
+                        .map(|b| (b.folder_id.clone(), b.base.clone()))
+                        .collect()
+                })
+                .filter(|bases: &BTreeMap<_, _>| !bases.is_empty()),
             updated_at_utc_ms: now_utc_ms(),
         }
     }
@@ -13209,6 +13229,7 @@ mod kept_attempts_tests {
             ended_by: None,
             round: Some(attempt),
             base_sha: None,
+            folder_bases: None,
             updated_at_utc_ms: 0,
         };
         let (ok, failed) = (Cp::Succeeded, Cp::Failed);

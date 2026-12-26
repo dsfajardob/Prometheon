@@ -755,3 +755,53 @@ async fn a_run_that_asks_keeps_its_work_in_every_folder_on_their_session_branche
     d.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_rebuilt_driver_knows_where_each_folders_branch_stood_when_the_run_started() -> TestResult
+{
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (game, site) = (root.join("game"), root.join("site"));
+    repo(&game)?;
+    repo(&site)?;
+    std::fs::write(root.join("hold"), "")?;
+    let (d, project) = setup(&root, &[("site", "ReadWrite")]).await?;
+    let sid = start_session(&d, &project, "flw_one").await?;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&game).await? else {
+        return Err("workspace not open".into());
+    };
+    wait_for("the run", async || {
+        let started = store.db().list_checkpoints(&sid).await?;
+        Ok(!folder_worktrees(&game).is_empty() && started.iter().any(|c| c.run_id.is_some()))
+    })
+    .await?;
+
+    // The person commits on site's session branch while the run works; the driver is rebuilt.
+    let branch = session_branch_name(&sid);
+    let tree = git(&site, &["rev-parse", &format!("{branch}^{{tree}}")])?;
+    let theirs = git(&site, &["commit-tree", &tree, "-p", &branch, "-m", "mine"])?;
+    git(
+        &site,
+        &["update-ref", &format!("refs/heads/{branch}"), &theirs],
+    )?;
+    let runs = Arc::clone(&d.state().run_manager);
+    let drivers = &d.state().session_drivers;
+    drivers.rebuild(Arc::clone(&store), runs, sid.clone()).await;
+    std::fs::remove_file(root.join("hold"))?;
+
+    // The run's work is refused there as for a branch that moved; the person's commit stays.
+    let mut error = String::new();
+    wait_for("the attempt to fail", async || {
+        let ended = store.db().list_checkpoints(&sid).await?;
+        error = ended
+            .iter()
+            .find_map(|c| c.error.clone())
+            .unwrap_or_default();
+        Ok(!error.is_empty())
+    })
+    .await?;
+    assert!(error.contains("moved while the run worked"), "{error}");
+    assert_eq!(git(&site, &["rev-parse", &branch])?, theirs);
+    d.shutdown().await;
+    Ok(())
+}

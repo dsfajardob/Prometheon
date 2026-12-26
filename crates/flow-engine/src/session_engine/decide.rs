@@ -1724,6 +1724,7 @@ pub(super) mod tests {
             ended_by: None,
             round: Some(2),
             base_sha: None,
+            folder_bases: None,
             updated_at_utc_ms: 0,
         };
         // What the store keeps: the round, the completions, the board and the checkpoints.

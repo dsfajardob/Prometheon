@@ -138,6 +138,7 @@ mod tests {
             ended_by: None,
             round,
             base_sha: None,
+            folder_bases: None,
             updated_at_utc_ms: 0,
         };
         let turns = vec![
@@ -219,6 +220,7 @@ mod tests {
                 ended_by: None,
                 round: Some(1),
                 base_sha: None,
+                folder_bases: None,
                 updated_at_utc_ms: 0,
             };
             let mut restored = fresh();

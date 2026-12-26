@@ -8663,6 +8663,8 @@ export type SessionCheckpoint = {
 	 *  so a rebuilt driver can still put the run's work on it. Nothing else of the run.
 	 */
 	base_sha?: string | null,
+	/**  The same for each other writable Git folder of the run (folder id → commit). */
+	folder_bases?: { [key in string]: string } | null,
 	updated_at_utc_ms: number,
 };
 
