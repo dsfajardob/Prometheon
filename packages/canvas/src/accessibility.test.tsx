@@ -39,6 +39,7 @@ const SCREENS: readonly (readonly [string, () => Promise<void>])[] = [
   ['Library', go('library')],
   ['Search', go('search')],
   ['Plans', go('plans')],
+  ['Glossary', go('glossary')],
   ['Settings', go('settings')],
 ];
 

@@ -79,7 +79,11 @@ import type {
   WorkerApiClient,
 } from '@prometheon/domain';
 import { LimitHoldsProvider } from '@prometheon/nodes';
-import { ErrorBoundary, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster, TooltipProvider, useAnnounceTransition } from '@prometheon/ui';
+import {
+  ErrorBoundary, GLOSSARY_TERMS, GlossaryNavigationProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
+  TooltipProvider, useAnnounceTransition,
+} from '@prometheon/ui';
+import type { GlossaryTermId } from '@prometheon/ui';
 import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
@@ -195,6 +199,11 @@ export function ShellAnnouncements(): null {
   const caughtUpAt = useConnectionStore((state) => state.caughtUpAtUtcMs);
   useAnnounceTransition(String(caughtUpAt), 'Back online. Caught up on what happened while the daemon was away.');
   return null;
+}
+
+/** A term's Learn more and its palette row: the Glossary page at that term. */
+function openGlossaryTerm(term: GlossaryTermId): void {
+  useNavigationStore.getState().openGlossary(term);
 }
 
 export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
@@ -1347,6 +1356,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       keywords: [descriptor.display_name, descriptor.harness_id, descriptor.binary_name, 'harness'], hint: 'Open screen',
       onSelect: (): void => { useNavigationStore.getState().openHarness(descriptor.harness_id); },
     })),
+    // Each glossary term opens where its hint's Learn more goes.
+    ...Object.values(GLOSSARY_TERMS).map((term): PaletteEntry => ({
+      id: `glossary-${term.id}`, group: 'Glossary', label: `Glossary: ${term.label}`, keywords: [term.label, 'glossary'], hint: 'Explain',
+      onSelect: (): void => { openGlossaryTerm(term.id); },
+    })),
   ], [flowTemplates, rosterHarnesses, handleUseFlowTemplate, setActivePage]);
 
   const effectiveRenderSessionWorkspace =
@@ -1355,6 +1369,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   return (
     <ThemeProvider>
       <TooltipProvider>
+        <GlossaryNavigationProvider onOpenTerm={openGlossaryTerm}>
         <LimitHoldsProvider holds={limitHolds} loadInvocation={invocationsClient?.getInvocation ?? null}>
         <PlanWindowsContext.Provider value={planWindows}>
         <div
@@ -1537,6 +1552,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         </div>
         </PlanWindowsContext.Provider>
         </LimitHoldsProvider>
+        </GlossaryNavigationProvider>
       </TooltipProvider>
     </ThemeProvider>
   );

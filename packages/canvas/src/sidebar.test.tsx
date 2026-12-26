@@ -143,11 +143,13 @@ describe('AppSidebar project tree (1440x900)', () => {
     expect(within(footer).getByTestId('theme-toggle')).toBeTruthy();
     expect(footer.textContent).not.toMatch(/academy/i);
     expect(screen.queryByText(/academy/i)).toBeNull();
-    for (const [testId, page] of [['nav-item-plans', 'plans'], ['nav-item-glossary', 'glossary'], ['nav-item-settings', 'settings']] as const) {
+    for (const [testId, page] of [['nav-item-plans', 'plans'], ['nav-item-settings', 'settings']] as const) {
       fireEvent.click(within(footer).getByTestId(testId));
       expect(useNavigationStore.getState().activePage).toBe(page);
     }
-    expect(within(footer).getByRole('button', { name: 'Help' }).getAttribute('data-testid')).toBe('nav-item-glossary');
+    // Help is a menu: the Glossary, the execution disclaimer and the keyboard shortcuts (HELP-02).
+    fireEvent.click(within(footer).getByRole('button', { name: 'Help' }));
+    expect(within(footer).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Glossary', 'Execution disclaimer', 'Keyboard shortcuts']);
     useConnectionStore.setState({ reach: 'online' });
   });
 });
