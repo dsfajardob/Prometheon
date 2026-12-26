@@ -93,10 +93,10 @@ async fn a_hundred_thousand_runs_answer_in_a_second_and_reconcile_with_sql_and_c
     .execute(&pool)
     .await?;
     sqlx::query(
-        "INSERT INTO usage_kept (local_day, entity_kind, entity_id, entity_label, deleted_at_utc_ms,
+        "INSERT INTO usage_kept (local_day, entity_kind, entity_id,
             harness_id, model, agent_id, flow_id, runs, input_tokens, output_tokens,
             billed_usd, billed_priced_runs)
-         VALUES (date(?1 / 1000 - 3 * 86400, 'unixepoch'), 'session', 'ses_gone', 'Gone', ?1,
+         VALUES (date(?1 / 1000 - 3 * 86400, 'unixepoch'), 'session', 'ses_gone',
             'Codex', 'gpt-x', 'agt_0', 'flw_1', 7, 1000, 100, 0.5, 7)",
     )
     .bind(now)
@@ -192,8 +192,9 @@ async fn a_hundred_thousand_runs_answer_in_a_second_and_reconcile_with_sql_and_c
         (Some("project"), Some(want_runs.to_string().as_str()))
     );
 
-    // Project level: its folders, Shared work, test runs and deleted sessions add up to the
-    // whole, the sessions are listed beside them, and pins and custom numbers appear.
+    // Project level: its folders, Shared work (with its deleted session's kept totals) and the
+    // runs of no session add up to the whole, the sessions are listed beside them (never a
+    // deleted one), and pins and custom numbers appear.
     let project = json(&d, &format!("/api/dashboard?level=project&project_id={pid}&preset=last30_days&sort=runs&ascending=true")).await?;
     let rows = project["rows"].as_array().ok_or("rows")?;
     let scope: Vec<&Value> = rows.iter().filter(|r| r["kind"] != "session").collect();
@@ -205,10 +206,11 @@ async fn a_hundred_thousand_runs_answer_in_a_second_and_reconcile_with_sql_and_c
     let kinds: Vec<&str> = scope.iter().filter_map(|r| r["kind"].as_str()).collect();
     assert!(
         kinds.contains(&"shared_work")
-            && kinds.contains(&"deleted")
+            && kinds.contains(&"outside_sessions")
             && kinds.iter().filter(|k| **k == "folder").count() == 2,
         "{kinds:?}"
     );
+    assert!(rows.iter().all(|r| r["key"] != "ses_gone"));
     let ordered: Vec<f64> = rows
         .iter()
         .take_while(|r| r["kind"] != "session")

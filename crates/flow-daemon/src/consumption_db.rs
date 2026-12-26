@@ -4,6 +4,7 @@
 //! come from a fixed list, never from the request.
 
 use flow_contracts::{DashboardCut, DashboardLevel, DashboardQueryParams, MoneyBreakdown};
+use flow_engine::consumption::ROWS_SHOWN;
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 
 use crate::usage_db::{MONEY_SUMS, count, money_of, tokens};
@@ -12,8 +13,9 @@ use crate::usage_db::{MONEY_SUMS, count, money_of, tokens};
 pub const SHARED_WORK: &str = "shared";
 /// The key of the deleted sessions' kept totals.
 pub const DELETED: &str = "deleted";
-/// The Session level lists at most this many runs.
-pub const SESSION_RUNS_SHOWN: usize = 500;
+/// The key prefix of runs of no session at Project level, before their `source` (`run`: a flow
+/// run from the canvas; `trial`: an agent's test run).
+pub const SOURCE: &str = "source:";
 
 /// Which records one store's query reads and how it groups them.
 pub struct StoreQuery<'a> {
@@ -26,10 +28,11 @@ pub struct StoreQuery<'a> {
 }
 
 /// One group of records: a row key (a folder scope, a cut value or the whole store), a session
-/// and a bar.
+/// and a bar. `kept`: a deleted session's kept day totals, never listed as a session's row.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Group {
     pub key: String,
+    pub kept: bool,
     pub session_id: Option<String>,
     pub bar: i64,
     pub runs: u32,
@@ -56,8 +59,11 @@ const fn cut_column(cut: DashboardCut) -> &'static str {
 fn key_expr(p: &DashboardQueryParams) -> String {
     match (p.cut, p.level) {
         (Some(cut), _) => format!("COALESCE(NULLIF({}, ''), '')", cut_column(cut)),
-        // The folder; which row it makes is `consumption::attribute_run_scope`'s rule.
-        (None, DashboardLevel::Project) => "COALESCE(folder_id, '')".to_owned(),
+        // The folder, or where a run of no session started; which row it makes is
+        // `consumption::attribute_run_scope`'s rule.
+        (None, DashboardLevel::Project) => format!(
+            "CASE WHEN session_id IS NULL THEN '{SOURCE}' || source ELSE COALESCE(folder_id, '') END"
+        ),
         (None, DashboardLevel::All | DashboardLevel::Folder | DashboardLevel::Session) => {
             "''".to_owned()
         }
@@ -155,18 +161,23 @@ pub async fn record_groups(
                 runs_valid: count(row, "valid")?,
                 money: money_of(row)?,
                 last_run_at_utc_ms: row.try_get("last_at")?,
+                ..Group::default()
             })
         })
         .collect()
 }
 
 /// The kept day totals of deleted sessions in the period, grouped like the records (their
-/// session is the deleted one, their bar from their local day).
+/// session is the deleted one, their bar from their local day). At Project level they are in
+/// their folder's row ('' is Shared work), the same as one level down; below it, one row.
 pub async fn kept_groups(pool: &SqlitePool, q: &StoreQuery<'_>) -> Result<Vec<Group>, sqlx::Error> {
     let (where_more, mut binds) = filters(q.params, true);
-    let key = match q.params.cut {
-        Some(cut) => cut_column(cut).to_owned(),
-        None => format!("'{DELETED}'"),
+    let key = match (q.params.cut, q.params.level) {
+        (Some(cut), _) => cut_column(cut).to_owned(),
+        (None, DashboardLevel::Project) => "folder_id".to_owned(),
+        (None, DashboardLevel::All | DashboardLevel::Folder | DashboardLevel::Session) => {
+            format!("'{DELETED}'")
+        }
     };
     let sql = format!(
         "SELECT {key} AS k, entity_id, local_day, SUM(runs) AS runs, SUM(input_tokens) AS input_tokens,
@@ -188,6 +199,7 @@ pub async fn kept_groups(pool: &SqlitePool, q: &StoreQuery<'_>) -> Result<Vec<Gr
             let day = flow_engine::activity_calendar::parse_day_iso(&day).unwrap_or(from_day);
             Ok(Group {
                 key: row.try_get("k")?,
+                kept: true,
                 session_id: row.try_get("entity_id")?,
                 bar: (day - from_day) / step,
                 runs: count(row, "runs")?,
@@ -287,50 +299,104 @@ pub async fn pinned_measures(
     averaged(&fetch(pool, sql, &binds).await?)
 }
 
-/// The store's runs going now (queued or running): left out of every figure until they finish.
-pub async fn active_runs(pool: &SqlitePool) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT id FROM runs WHERE status IN ('Queued', 'Running') ORDER BY started_at_ms",
-    )
-    .fetch_all(pool)
-    .await
+/// The store's runs going now (queued or running), left out of every figure until they finish,
+/// as far as the runs table can scope them: a session's runs are those with an invocation of
+/// it, a flow filter is the run's flow. At Folder level, or with a filter the runs cannot
+/// answer (CLI, model, agent, trigger), none are counted.
+pub async fn active_runs(
+    pool: &SqlitePool,
+    p: &DashboardQueryParams,
+) -> Result<Vec<String>, sqlx::Error> {
+    let unanswerable = p.level == DashboardLevel::Folder
+        || p.harness_id.is_some()
+        || p.model.is_some()
+        || p.agent_id.is_some()
+        || p.trigger_id.is_some();
+    if unanswerable {
+        return Ok(Vec::new());
+    }
+    let mut sql = "SELECT id FROM runs WHERE status IN ('Queued', 'Running')".to_owned();
+    let mut binds = Vec::new();
+    if let (DashboardLevel::Session, Some(session)) = (p.level, &p.session_id) {
+        sql.push_str(" AND id IN (SELECT run_id FROM invocations WHERE session_id = ?)");
+        binds.push(session.0.clone());
+    }
+    if let Some(flow) = &p.flow_id {
+        sql.push_str(" AND flow_id = ?");
+        binds.push(flow.as_str().to_owned());
+    }
+    sql.push_str(" ORDER BY started_at_ms");
+    (fetch(pool, sql, &binds).await?.iter())
+        .map(|r| r.try_get("id"))
+        .collect()
 }
 
-/// Up to `limit` runs of the period left out of the dollars (no price) or of the tokens (none
-/// reported), for the disclosures.
+/// The distinct runs of the period left out of the dollars (no price) and of the tokens (none
+/// reported): how many, and up to `limit` of them, for the disclosures.
+#[derive(Debug, Default)]
+pub struct LeftOutRuns {
+    pub unpriced: (u32, Vec<String>),
+    pub unreported: (u32, Vec<String>),
+}
+
 pub async fn unpriced_and_unreported_runs(
     pool: &SqlitePool,
     q: &StoreQuery<'_>,
     limit: usize,
-) -> Result<(Vec<String>, Vec<String>), sqlx::Error> {
+) -> Result<LeftOutRuns, sqlx::Error> {
     let (where_more, binds) = filters(q.params, false);
-    let pick = |cond: &str| {
-        format!(
-            "SELECT DISTINCT run_id FROM usage_records WHERE is_demo = 0 AND {cond}
-                AND started_at_utc_ms >= {} AND started_at_utc_ms < {}{where_more} LIMIT {limit}",
-            q.range_ms.0, q.range_ms.1
+    let (start, end) = q.range_ms;
+    let pick = async |cond: &str| -> Result<(u32, Vec<String>), sqlx::Error> {
+        let from = format!(
+            "FROM usage_records WHERE is_demo = 0 AND {cond}
+                AND started_at_utc_ms >= {start} AND started_at_utc_ms < {end}{where_more}"
+        );
+        let n = match fetch(
+            pool,
+            format!("SELECT COUNT(DISTINCT run_id) AS n {from}"),
+            &binds,
         )
+        .await?
+        .first()
+        {
+            Some(row) => count(row, "n")?,
+            None => 0,
+        };
+        let ids = fetch(
+            pool,
+            format!("SELECT DISTINCT run_id {from} LIMIT {limit}"),
+            &binds,
+        )
+        .await?
+        .iter()
+        .map(|r| r.try_get("run_id"))
+        .collect::<Result<_, _>>()?;
+        Ok((n, ids))
     };
-    let ids = |rows: Vec<SqliteRow>| -> Result<Vec<String>, sqlx::Error> {
-        rows.iter().map(|r| r.try_get("run_id")).collect()
-    };
-    let unpriced = pick("(cost_usd IS NULL OR cost_partial = 1) AND billing_class IS NOT 'local'");
-    let unreported =
-        pick("input_tokens IS NULL AND output_tokens IS NULL AND cached_tokens IS NULL");
-    Ok((
-        ids(fetch(pool, unpriced, &binds).await?)?,
-        ids(fetch(pool, unreported, &binds).await?)?,
-    ))
+    Ok(LeftOutRuns {
+        unpriced: pick("(cost_usd IS NULL OR cost_partial = 1) AND billing_class IS NOT 'local'")
+            .await?,
+        unreported: pick(
+            "input_tokens IS NULL AND output_tokens IS NULL AND cached_tokens IS NULL",
+        )
+        .await?,
+    })
 }
 
-/// The day of the store's first record, for "all time".
-pub async fn first_record_at(pool: &SqlitePool) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar("SELECT MIN(started_at_utc_ms) FROM usage_records WHERE is_demo = 0")
-        .fetch_one(pool)
-        .await
+/// The store's first record (UTC ms) and its first kept day (`YYYY-MM-DD`, of a deleted
+/// session), for "all time".
+pub async fn first_record_at(
+    pool: &SqlitePool,
+) -> Result<(Option<i64>, Option<String>), sqlx::Error> {
+    sqlx::query_as(
+        "SELECT (SELECT MIN(started_at_utc_ms) FROM usage_records WHERE is_demo = 0),
+                (SELECT MIN(local_day) FROM usage_kept)",
+    )
+    .fetch_one(pool)
+    .await
 }
 
-/// The Session level's runs (at most [`SESSION_RUNS_SHOWN`], newest first) and whether more exist.
+/// The Session level's runs (at most [`ROWS_SHOWN`], newest first) and whether more exist.
 pub async fn session_runs(
     pool: &SqlitePool,
     q: &StoreQuery<'_>,
@@ -346,13 +412,13 @@ pub async fn session_runs(
          GROUP BY invocation_id ORDER BY started_at_utc_ms DESC LIMIT {}",
         q.range_ms.0,
         q.range_ms.1,
-        SESSION_RUNS_SHOWN + 1
+        ROWS_SHOWN + 1
     );
     let rows = fetch(pool, sql, &binds).await?;
-    let more = rows.len() > SESSION_RUNS_SHOWN;
+    let more = rows.len() > ROWS_SHOWN;
     let mut groups = Vec::new();
     let mut labels = Vec::new();
-    for row in rows.iter().take(SESSION_RUNS_SHOWN) {
+    for row in rows.iter().take(ROWS_SHOWN) {
         labels.push(row.try_get("label")?);
         groups.push(Group {
             key: row.try_get("k")?,
@@ -370,7 +436,7 @@ pub async fn session_runs(
     Ok((groups, labels, more))
 }
 
-/// Labels of the store's folders and sessions among `keys`.
+/// Labels of the store's folders and sessions.
 pub async fn labels(
     pool: &SqlitePool,
 ) -> Result<(Vec<(String, String)>, Vec<(String, String)>), sqlx::Error> {

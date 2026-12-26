@@ -1,6 +1,6 @@
 //! The consumption dashboard's rules (EPC-013 FTR-CONSUMPTION), pure: the period a preset
 //! names on the local clock and the period before it, the bars it is cut into, which row a run
-//! belongs to, the rates said only over enough runs, the sentences under the big numbers and
+//! belongs to, the rates said only over enough runs, the disclosures under the big numbers and
 //! the CSV. The caller passes the time, the local UTC offset and what the stores hold.
 
 use flow_contracts::{
@@ -17,6 +17,11 @@ pub const KPI_MIN_ITEMS: u32 = 5;
 pub const DAILY_BARS_UP_TO_DAYS: i64 = 90;
 /// A disclosure lists at most this many runs to open.
 pub const OMITTED_RUN_IDS_SHOWN: usize = 50;
+/// The table shows at most this many rows (the Session level: its newest runs).
+pub const ROWS_SHOWN: usize = 500;
+/// The chart stacks at most this many series, the largest of the period; the rest are one
+/// "Other".
+pub const CHART_SERIES_SHOWN: usize = 8;
 
 /// A period of whole local days, `from_day..=to_day` (days since 1970-01-01).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,8 +163,8 @@ pub fn resolve_time_window(
 /// What a usage record says about where its run worked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunPlace<'a> {
-    /// The workspace's project; `None` for a workspace no project names.
-    pub project_id: Option<&'a str>,
+    /// The workspace's project.
+    pub project_id: &'a str,
     pub in_session: bool,
     /// The linked folder a worktree run worked in; `None` for the project folder itself (and
     /// for records from before the column).
@@ -176,34 +181,20 @@ pub enum RunScope<'a> {
     },
     /// A session's run in the project folder itself: one row, never split across folders.
     SharedWork { project_id: &'a str },
-    /// A run of no session (an agent's test run), in its project.
-    Project { project_id: &'a str },
-    /// A run of no project.
-    OutsideProjects,
-}
-
-impl RunScope<'_> {
-    #[must_use]
-    pub const fn row_kind(self) -> DashboardRowKind {
-        match self {
-            Self::Folder { .. } => DashboardRowKind::Folder,
-            Self::SharedWork { .. } => DashboardRowKind::SharedWork,
-            Self::Project { .. } => DashboardRowKind::Project,
-            Self::OutsideProjects => DashboardRowKind::OutsideProjects,
-        }
-    }
+    /// A run of no session (a flow run from the canvas or an agent's test run), in its project.
+    OutsideSessions { project_id: &'a str },
 }
 
 #[must_use]
 pub const fn attribute_run_scope(place: RunPlace<'_>) -> RunScope<'_> {
-    match (place.project_id, place.folder_id, place.in_session) {
-        (None, _, _) => RunScope::OutsideProjects,
-        (Some(project_id), Some(folder_id), _) => RunScope::Folder {
+    let project_id = place.project_id;
+    match (place.folder_id, place.in_session) {
+        (Some(folder_id), _) => RunScope::Folder {
             project_id,
             folder_id,
         },
-        (Some(project_id), None, true) => RunScope::SharedWork { project_id },
-        (Some(project_id), None, false) => RunScope::Project { project_id },
+        (None, true) => RunScope::SharedWork { project_id },
+        (None, false) => RunScope::OutsideSessions { project_id },
     }
 }
 
@@ -285,8 +276,7 @@ pub fn compute_kpis(facts: &KpiFacts) -> Vec<DashboardKpi> {
 /// One disclosure per reason that leaves runs out, in a fixed order, each listing at most
 /// [`OMITTED_RUN_IDS_SHOWN`] runs. For [`OmittedRunReason::StoreMissing`] and
 /// [`OmittedRunReason::StoreUnavailable`] the caller counts projects (`stores`: removed ones
-/// gone from disk, live ones that could not be read), which have no run ids.
-/// /// projects, which have no run ids.
+/// gone from disk, stores that could not be read), which have no run ids.
 #[must_use]
 pub fn omitted_summaries(
     left_out: &[(OmittedRunReason, RunId)],
@@ -331,35 +321,6 @@ pub fn omitted_summaries(
     out
 }
 
-/// The sentence a disclosure reads under the big numbers.
-#[must_use]
-pub fn omitted_sentence(summary: &OmittedRunSummary) -> String {
-    let n = summary.runs;
-    let s = if n == 1 { "" } else { "s" };
-    match summary.reason {
-        OmittedRunReason::Running => format!(
-            "{n} run{s} still going: counted once {} finish.",
-            if n == 1 { "it" } else { "they" }
-        ),
-        OmittedRunReason::NotPriced => format!(
-            "{n} run{s} with no price for {}: in the tokens, not in the dollars.",
-            if n == 1 { "its model" } else { "their model" }
-        ),
-        OmittedRunReason::TokensNotReported => {
-            format!("{n} run{s} whose CLI reported no tokens: in the run count only.")
-        }
-        OmittedRunReason::StoreMissing => format!(
-            "{n} removed project{s} {} no longer on disk and {} not counted.",
-            if n == 1 { "is" } else { "are" },
-            if n == 1 { "is" } else { "are" }
-        ),
-        OmittedRunReason::StoreUnavailable => format!(
-            "{n} project{s} could not be read; {} usage is not in these totals.",
-            if n == 1 { "its" } else { "their" }
-        ),
-    }
-}
-
 /// One CSV field (RFC 4180): quoted when it holds a comma, a quote or a line break, its quotes
 /// doubled. A text that a spreadsheet would read as a formula starts with `'`.
 #[must_use]
@@ -376,11 +337,12 @@ pub fn csv_field(text: &str) -> String {
     }
 }
 
-const CSV_HEADER: &str = "kind,key,label,runs,sessions,input_tokens,output_tokens,cached_tokens,billed_usd,api_equivalent_usd,unpriced_runs,last_run_at_utc";
+const CSV_HEADER: &str = "kind,key,label,runs,sessions,input_tokens,output_tokens,cached_tokens,tokens_not_reported_runs,billed_usd,api_equivalent_usd,unpriced_runs,last_run_at_utc";
 
-/// Dollars with four decimals; empty when every run of that kind has no figure (never a $0).
-fn csv_money(usd: f64, priced: u32, unpriced: u32) -> String {
-    if priced == 0 && unpriced > 0 {
+/// Dollars with four decimals; empty when every run of that kind has no figure, or no run of
+/// the row has one at all (never a $0).
+fn csv_money(usd: f64, priced: u32, unpriced: u32, none_priced: bool) -> String {
+    if none_priced || (priced == 0 && unpriced > 0) {
         String::new()
     } else {
         format!("{usd:.4}")
@@ -403,7 +365,7 @@ const fn kind_word(kind: DashboardRowKind) -> &'static str {
         DashboardRowKind::Project => "project",
         DashboardRowKind::Folder => "folder",
         DashboardRowKind::SharedWork => "shared_work",
-        DashboardRowKind::OutsideProjects => "outside_projects",
+        DashboardRowKind::OutsideSessions => "outside_sessions",
         DashboardRowKind::Session => "session",
         DashboardRowKind::Run => "run",
         DashboardRowKind::Deleted => "deleted",
@@ -417,20 +379,40 @@ pub fn dashboard_csv(rows: &[DashboardRow]) -> String {
     let mut out = format!("{CSV_HEADER}\r\n");
     for r in rows {
         let m = &r.money;
+        // No run of the row gave a count, or a figure: an empty cell, never 0.
+        let not_reported = r.tokens_not_reported.unwrap_or(0);
+        let count = |n: u64| {
+            if r.runs > 0 && not_reported >= r.runs {
+                String::new()
+            } else {
+                n.to_string()
+            }
+        };
+        let none_priced = r.runs > 0
+            && m.unpriced_runs >= r.runs
+            && m.billed_usd <= 0.0
+            && m.plan_api_equivalent_usd <= 0.0;
         let fields = [
             kind_word(r.kind).to_owned(),
             csv_field(&r.key),
             csv_field(&r.label),
             r.runs.to_string(),
             r.sessions.to_string(),
-            r.input_tokens.to_string(),
-            r.output_tokens.to_string(),
-            r.cached_tokens.to_string(),
-            csv_money(m.billed_usd, m.billed_priced_runs, m.billed_unpriced_runs),
+            count(r.input_tokens),
+            count(r.output_tokens),
+            count(r.cached_tokens),
+            not_reported.to_string(),
+            csv_money(
+                m.billed_usd,
+                m.billed_priced_runs,
+                m.billed_unpriced_runs,
+                none_priced,
+            ),
             csv_money(
                 m.plan_api_equivalent_usd,
                 m.plan_priced_runs,
                 m.plan_unpriced_runs,
+                none_priced,
             ),
             m.unpriced_runs.to_string(),
             r.last_run_at_utc_ms.map(csv_time).unwrap_or_default(),
@@ -528,30 +510,31 @@ mod tests {
 
     #[test]
     fn worktree_runs_go_to_their_folder_and_project_folder_runs_to_shared_work() {
-        let place = |project_id, in_session, folder_id| RunPlace {
-            project_id,
+        let place = |in_session, folder_id| RunPlace {
+            project_id: "prj",
             in_session,
             folder_id,
         };
         let cases = [
             (
-                place(Some("prj"), true, Some("fld_app")),
-                DashboardRowKind::Folder,
+                place(true, Some("fld_app")),
+                RunScope::Folder {
+                    project_id: "prj",
+                    folder_id: "fld_app",
+                },
             ),
-            (place(Some("prj"), true, None), DashboardRowKind::SharedWork),
-            (place(Some("prj"), false, None), DashboardRowKind::Project),
             (
-                place(None, true, Some("fld_app")),
-                DashboardRowKind::OutsideProjects,
+                place(true, None),
+                RunScope::SharedWork { project_id: "prj" },
+            ),
+            (
+                place(false, None),
+                RunScope::OutsideSessions { project_id: "prj" },
             ),
         ];
-        for (p, kind) in cases {
-            assert_eq!(attribute_run_scope(p).row_kind(), kind, "{p:?}");
+        for (p, scope) in cases {
+            assert_eq!(attribute_run_scope(p), scope, "{p:?}");
         }
-        assert_eq!(
-            attribute_run_scope(place(Some("prj"), true, None)),
-            RunScope::SharedWork { project_id: "prj" }
-        );
     }
 
     #[test]
@@ -596,14 +579,6 @@ mod tests {
                 (OmittedRunReason::StoreUnavailable, 1, 0)
             ]
         );
-        let sentences: Vec<String> = shown.iter().skip(2).map(omitted_sentence).collect();
-        assert_eq!(
-            sentences,
-            [
-                "2 removed projects are no longer on disk and are not counted.",
-                "1 project could not be read; its usage is not in these totals."
-            ]
-        );
         let row = DashboardRow {
             key: "ses_1".into(),
             label: "Fix \"login\", then ship\n=SUM(A1)".into(),
@@ -614,6 +589,7 @@ mod tests {
             input_tokens: 10,
             output_tokens: 2,
             cached_tokens: 0,
+            tokens_not_reported: Some(0),
             money: MoneyBreakdown {
                 billed_usd: 0.0,
                 plan_api_equivalent_usd: 1.5,
@@ -625,12 +601,32 @@ mod tests {
             last_run_at_utc_ms: Some(NOW),
             removed: false,
         };
-        let csv = dashboard_csv(&[row]);
+        // A row whose runs reported no tokens and had no price: empty cells, never 0.
+        let silent = DashboardRow {
+            key: "ses_2".into(),
+            runs: 2,
+            input_tokens: 0,
+            output_tokens: 0,
+            tokens_not_reported: Some(2),
+            money: MoneyBreakdown {
+                unpriced_runs: 2,
+                plan_unpriced_runs: 2,
+                ..MoneyBreakdown::default()
+            },
+            last_run_at_utc_ms: None,
+            ..row.clone()
+        };
+        let csv = dashboard_csv(&[row, silent]);
+        let lines: Vec<&str> = csv.split("\r\n").skip(1).take(2).collect();
         assert_eq!(
-            csv.split("\r\n").nth(1),
+            lines.first().copied(),
             Some(
-                "session,ses_1,\"Fix \"\"login\"\", then ship\n=SUM(A1)\",3,1,10,2,0,,1.5000,1,2026-12-26T12:00:00Z"
+                "session,ses_1,\"Fix \"\"login\"\", then ship\n=SUM(A1)\",3,1,10,2,0,0,,1.5000,1,2026-12-26T12:00:00Z"
             )
+        );
+        assert!(
+            lines.get(1).is_some_and(|l| l.ends_with(",2,1,,,,2,,,2,")),
+            "{lines:?}"
         );
         assert_eq!(csv_field("=cmd"), "'=cmd");
         assert!(csv.ends_with("\r\n"));

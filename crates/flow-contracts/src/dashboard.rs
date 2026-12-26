@@ -152,13 +152,14 @@ pub enum OmittedRunReason {
     TokensNotReported,
     /// A removed project whose folder or store is no longer on disk.
     StoreMissing,
-    /// A live project whose store could not be read (unreadable, locked past the read timeout,
-    /// or of a version this daemon cannot read): never left out without saying so.
+    /// A project whose store could not be read (unreadable, locked past the read timeout, a
+    /// failing query, or of a version this daemon cannot read): never left out without saying so.
     StoreUnavailable,
 }
 
-/// A disclosure under the big numbers: how many runs a figure leaves out, and why. `run_ids`
-/// holds at most the first 50, to open them.
+/// A disclosure under the big numbers: how many runs a figure leaves out, and why. `runs`
+/// counts distinct runs (and, for deleted sessions, their kept run counts); `run_ids` holds at
+/// most the first 50, to open them. For the store reasons `runs` counts projects.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct OmittedRunSummary {
     pub reason: OmittedRunReason,
@@ -192,8 +193,9 @@ pub enum DashboardRowKind {
     Folder,
     /// Session runs in the project folder itself (no worktree): never split across folders.
     SharedWork,
-    /// Runs of no project.
-    OutsideProjects,
+    /// Runs of no session, by where they started (`key` `source:run`: flow runs from the
+    /// canvas; `source:trial`: agent test runs).
+    OutsideSessions,
     Session,
     Run,
     /// Deleted sessions' kept day totals (per workspace).
@@ -219,6 +221,9 @@ pub struct DashboardRow {
     pub output_tokens: u64,
     #[specta(type = specta_typescript::Number)]
     pub cached_tokens: u64,
+    /// Runs (of `runs`) whose CLI reported no tokens: the token sums leave them out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_not_reported: Option<u32>,
     pub money: MoneyBreakdown,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
@@ -246,11 +251,21 @@ pub struct DashboardResponse {
     pub chart: Vec<DashboardBucketPoint>,
     pub rows: Vec<DashboardRow>,
     pub omitted: Vec<OmittedRunSummary>,
-    /// Runs going now, left out of every figure (the Watch link).
+    /// Runs going now, left out of every figure (the Watch link). Counted at All, Project and
+    /// Session level (with a flow filter, that flow's); 0 at Folder level and with a filter the
+    /// runs cannot answer (CLI, model, agent or trigger).
     pub active_run_count: u32,
-    /// The Session level lists at most 500 runs.
+    /// `rows` holds at most 500 rows (the Session level: its newest 500 runs).
     #[serde(default)]
     pub truncated: bool,
+    /// The period's money as summed (to say "at least" or "not priced" under the tiles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub money: Option<MoneyBreakdown>,
+    /// The period's runs, and those whose CLI reported no tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_not_reported: Option<u32>,
 }
 
 /// `GET /api/dashboard/recent`: the last days' totals for Home, a project or a folder.
@@ -262,6 +277,9 @@ pub struct RecentConsumptionSummary {
     pub money: MoneyBreakdown,
     pub sessions: u32,
     pub runs: u32,
+    /// Runs (of `runs`) whose CLI reported no tokens: `tokens` leaves them out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_not_reported: Option<u32>,
 }
 
 #[cfg(test)]

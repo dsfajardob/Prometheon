@@ -1,6 +1,7 @@
 //! What deleting leaves of usage (EPC-013 CONSUMPTION-04): a deleted session's tree is kept as
 //! day totals and its run rows go, a removed project stays summed until it is forgotten for
-//! good, and the month's total never moves or counts a run twice on the way.
+//! good, and the month's total (and all time's) never moves or counts a run twice on the way.
+//! A store that cannot be read is counted apart, never answered with an error.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -78,13 +79,14 @@ async fn deleting_a_session_then_its_project_keeps_the_month_total_and_counts_no
         .await?;
     }
     // Two runs of the top session on one day and CLI, one of the session inside it, one of
-    // another session, and a demo run of the top session (removed, never kept).
-    for (inv, session, input, demo) in [
-        ("inv_1", "ses_top", 100, 0),
-        ("inv_2", "ses_top", 200, 0),
-        ("inv_3", "ses_kid", 400, 0),
-        ("inv_4", "ses_other", 800, 0),
-        ("inv_demo", "ses_top", 9_000_000, 1),
+    // another session (later than the others), and a demo run of the top session (removed,
+    // never kept).
+    for (inv, session, input, demo, days_ago) in [
+        ("inv_1", "ses_top", 100, 0, 20),
+        ("inv_2", "ses_top", 200, 0, 20),
+        ("inv_3", "ses_kid", 400, 0, 20),
+        ("inv_4", "ses_other", 800, 0, 2),
+        ("inv_demo", "ses_top", 9_000_000, 1, 20),
     ] {
         sqlx::query(
             "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, harness_id, model,
@@ -96,7 +98,7 @@ async fn deleting_a_session_then_its_project_keeps_the_month_total_and_counts_no
         .bind(inv)
         .bind(session)
         .bind(input)
-        .bind(now - 2 * 86_400_000)
+        .bind(now - days_ago * 86_400_000)
         .bind(demo)
         .execute(&pool)
         .await?;
@@ -106,27 +108,16 @@ async fn deleting_a_session_then_its_project_keeps_the_month_total_and_counts_no
     assert!(
         store
             .db()
-            .delete_session(&SessionId::new("ses_top"), (0, now))
+            .delete_session(&SessionId::new("ses_top"), 0)
             .await?
     );
-    let kept: Vec<(String, String, i64, i64, i64, f64, i64)> = sqlx::query_as(
-        "SELECT entity_id, entity_label, runs, input_tokens, output_tokens, billed_usd,
+    let kept: Vec<(String, i64, i64, i64, f64, i64)> = sqlx::query_as(
+        "SELECT entity_id, runs, input_tokens, output_tokens, billed_usd,
             billed_priced_runs FROM usage_kept",
     )
     .fetch_all(&pool)
     .await?;
-    assert_eq!(
-        kept,
-        [(
-            "ses_top".into(),
-            "ses_top title".into(),
-            3,
-            700,
-            30,
-            0.75,
-            3
-        )]
-    );
+    assert_eq!(kept, [("ses_top".into(), 3, 700, 30, 0.75, 3)]);
     let left: Vec<String> = sqlx::query_scalar("SELECT invocation_id FROM usage_records")
         .fetch_all(&pool)
         .await?;
@@ -150,12 +141,26 @@ async fn deleting_a_session_then_its_project_keeps_the_month_total_and_counts_no
     let pid = created["id"].as_str().ok_or("no project id")?.to_owned();
     let all = month(&d, ALL).await?;
     assert_eq!(tokens(&all), want);
+    // All time starts at the kept day, before the first record left.
+    let ever = month(&d, "/api/dashboard?level=all&preset=all_time").await?;
+    assert_eq!(tokens(&ever), want);
+    // One level down the deleted session is in its folder's row (Shared work), never a
+    // session's; at that folder it is its own row.
     let at_project = month(
         &d,
         &format!("/api/dashboard?level=project&project_id={pid}"),
     )
     .await?;
-    let deleted = (at_project["rows"].as_array().ok_or("rows")?.iter())
+    let rows = at_project["rows"].as_array().ok_or("rows")?;
+    let shared = (rows.iter().find(|r| r["kind"] == "shared_work")).ok_or("a shared work row")?;
+    assert_eq!(shared["runs"].as_f64(), Some(4.0));
+    assert!(rows.iter().all(|r| r["key"] != "ses_top"), "{rows:?}");
+    let at_folder = month(
+        &d,
+        &format!("/api/dashboard?level=folder&project_id={pid}&folder_id=shared"),
+    )
+    .await?;
+    let deleted = (at_folder["rows"].as_array().ok_or("rows")?.iter())
         .find(|r| r["kind"] == "deleted")
         .ok_or("a deleted sessions row")?;
     assert_eq!(
@@ -232,14 +237,45 @@ async fn a_live_project_whose_store_cannot_be_read_is_counted_apart_and_the_othe
         dot.join("store.db"),
         b"this is not a SQLite database, not at all",
     )?;
+    // A live project whose store opens and then fails a query (a table no step repairs).
+    let damaged = TempDir::new()?;
+    let store = WorkspaceStores::new().open(damaged.path()).await?;
+    sqlx::raw_sql("DROP TABLE usage_kept; CREATE TABLE usage_kept (damaged INTEGER)")
+        .execute(store.db().pool())
+        .await?;
+    drop(store);
+    // A removed project whose store is one step behind (upgraded at start, then summed), and
+    // one whose folder has no store any more (gone).
+    let (behind, emptied) = (TempDir::new()?, TempDir::new()?);
+    let store = WorkspaceStores::new().open(behind.path()).await?;
+    sqlx::query(
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, harness_id,
+            input_tokens, output_tokens, started_at_utc_ms, finished_at_utc_ms)
+         VALUES ('inv_b', 'run_b', 'n', 'agt_0', 'Codex', 20, 5, ?1, ?1 + 1000)",
+    )
+    .bind(now - 86_400_000)
+    .execute(store.db().pool())
+    .await?;
+    sqlx::query("PRAGMA user_version = 62")
+        .execute(store.db().pool())
+        .await?;
+    store.db().pool().close().await;
+    drop(store);
     let db = DaemonDb::connect(data.path()).await?;
-    for (id, root) in [("prj_good", good.path()), ("prj_broken", broken.path())] {
+    for (id, root, removed) in [
+        ("prj_good", good.path(), None),
+        ("prj_broken", broken.path(), None),
+        ("prj_damaged", damaged.path(), None),
+        ("prj_behind", behind.path(), Some(5)),
+        ("prj_emptied", emptied.path(), Some(5)),
+    ] {
         sqlx::query(
-            "INSERT INTO workspaces (id, name, root_path, created_at_utc_ms, updated_at_utc_ms)
-             VALUES (?1, ?1, ?2, 1, 1)",
+            "INSERT INTO workspaces (id, name, root_path, created_at_utc_ms, updated_at_utc_ms,
+                removed_at_utc_ms) VALUES (?1, ?1, ?2, 1, 1, ?3)",
         )
         .bind(id)
         .bind(std::fs::canonicalize(root)?.to_string_lossy().into_owned())
+        .bind(removed)
         .execute(db.pool())
         .await?;
     }
@@ -251,8 +287,9 @@ async fn a_live_project_whose_store_cannot_be_read_is_counted_apart_and_the_othe
         ..DaemonConfig::default()
     };
     let d = start_daemon(support::accepted(config)).await?;
+    d.boot_upgrades_done().await;
     let all = month(&d, ALL).await?;
-    assert_eq!(tokens(&all), 75.0);
+    assert_eq!(tokens(&all), 75.0 + 25.0);
     let omitted: Vec<(String, f64)> = (all["omitted"].as_array().ok_or("omitted")?.iter())
         .map(|o| {
             (
@@ -262,9 +299,18 @@ async fn a_live_project_whose_store_cannot_be_read_is_counted_apart_and_the_othe
         })
         .collect();
     assert!(
-        omitted.contains(&("store_unavailable".to_owned(), 1.0)),
-        "the unreadable project is counted apart: {omitted:?}"
+        omitted.contains(&("store_unavailable".to_owned(), 2.0))
+            && omitted.contains(&("store_missing".to_owned(), 1.0)),
+        "the unreadable projects are counted apart, the emptied one as gone: {omitted:?}"
     );
+    for uri in [
+        "/api/dashboard/recent",
+        "/api/dashboard.csv",
+        "/api/dashboard?preset=all_time",
+    ] {
+        let (status, _) = call(&d, Method::GET, uri, None).await?;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+    }
     Ok(())
 }
 
@@ -297,5 +343,16 @@ async fn a_state_db_at_1_takes_the_removed_mark_and_keeps_its_projects() -> Test
     assert!(db.mark_workspace_removed(&id, 5).await?);
     assert!(db.list_workspaces().await?.is_empty());
     assert_eq!(db.list_removed_workspaces().await?.len(), 1);
+    // A run started in the removed project's folder uses it again: the same entry, unmarked.
+    db.ensure_workspace_registered(std::path::Path::new("/somewhere/old"))
+        .await?;
+    let listed = db.list_workspaces().await?;
+    assert_eq!(
+        (
+            listed.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            db.list_removed_workspaces().await?.len()
+        ),
+        (vec!["prj_old"], 0)
+    );
     Ok(())
 }

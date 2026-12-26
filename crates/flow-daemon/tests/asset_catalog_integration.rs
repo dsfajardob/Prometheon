@@ -376,7 +376,7 @@ async fn deleting_a_session_deletes_its_files_tries_and_picture_requests() -> Te
         .execute(db.pool())
         .await?;
     }
-    assert!(db.delete_session(&SessionId::new("ses_1"), (0, 0)).await?);
+    assert!(db.delete_session(&SessionId::new("ses_1"), 0).await?);
     for sql in [
         "SELECT session_id FROM asset_catalog",
         "SELECT session_id FROM asset_tries",
