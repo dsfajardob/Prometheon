@@ -2298,9 +2298,7 @@ function NestedHandoverDrawer(props: {
     setWriting(true);
     void handovers.client.writeHandoverText(childId).then((s) => { handovers.put(s); }, (e: unknown) => { toast.error(e instanceof Error ? e.message : 'The note could not be written as text.'); }).finally(() => { setWriting(false); });
   };
-  const probe = catalogClient?.assetContentUrl(session.id, 'probe') ?? '';
-  const idx = probe.indexOf('/api/sessions/');
-  const apiBaseUrl = (idx > 0 ? probe.slice(0, idx) : resolveApiBaseUrl()).replace(/\/+$/, '');
+  const apiBaseUrl = resolveApiBaseUrl();
   const assetContentUrl = catalogClient !== null ? (id: AssetCatalogId): string => catalogClient.assetContentUrl(session.id, id) : undefined;
   return (
     <div className="fixed inset-y-0 right-0 z-40 flex">

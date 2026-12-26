@@ -12,6 +12,7 @@ import { makeSession, makeTurn } from '@prometheon/domain/testing';
 import { loadHandoverDrawer } from '@prometheon/inspectors';
 import { SubFlowFrameNode } from '@prometheon/nodes';
 import { SessionGraphView } from './SessionGraphView';
+import { resolveApiBaseUrl } from '../origin';
 
 const DESIGN_FORBIDDEN = /#[0-9a-f]{3,8}\b|\b(?:bg|text|border|ring|from|to|via)-(?:zinc|slate|gray|neutral|black|white)(?:-\d+)?\b|\bdark:|transition-all/i;
 const SOURCES = Object.values(import.meta.glob<string>(
@@ -118,7 +119,8 @@ describe('MEDIA-05C nested factory asset-count header pill and handover drawer t
         asset: hero, versions: [], in_project: 'same',
         made: aid === 'asc_hero' ? { id: 'try_hero', run_id: 'run_1', node_id: 'painter', invocation_id: 'inv_1', agent_id: 'a', name: 'hero', try_number: 1, source: { from: 'picture', prompt: 'Warm sunset skyline' }, started_at_utc_ms: 1 } : null,
       })),
-      assetContentUrl: (sid, aid) => `http://daemon/api/sessions/${sid}/assets/${aid}/content`,
+      // Another host than the app's: the drawer's own links must not be derived from it.
+      assetContentUrl: (sid, aid) => `http://catalog/api/sessions/${sid}/assets/${aid}/content`,
     };
     useSessionStore.setState({ sessions: [SESSION], client: { ...createSpec003ApiClient('http://daemon'), getSessionPipeline: vi.fn(async () => pipeline), getSession: vi.fn(async () => SESSION), connectSessionEvents: () => () => {} } });
 
@@ -132,7 +134,8 @@ describe('MEDIA-05C nested factory asset-count header pill and handover drawer t
     fireEvent.click(screen.getByTestId('subflow-frame-header-factory'));
     fireEvent.click(screen.getByTestId('nested-session-handover'));
     const drawer = await screen.findByTestId('handover-drawer');
-    expect(within(drawer).getByTestId('handover-value-asset-thumb-asc_hero').getAttribute('src')).toBe('http://daemon/api/sessions/ses_top/assets/asc_hero/content');
+    expect(within(drawer).getByTestId('handover-value-asset-thumb-asc_hero').getAttribute('src')).toBe('http://catalog/api/sessions/ses_top/assets/asc_hero/content');
+    expect(within(drawer).getByTestId(`handover-asset-download-${hero.file.hash}`).getAttribute('href')).toBe(`${resolveApiBaseUrl()}/api/assets/${hero.file.hash}`);
     expect([within(drawer).getByTestId('handover-value-asset-measures-asc_hero').textContent, within(drawer).getByTestId('handover-value-asset-measures-asc_clip').textContent]).toEqual(['1024 × 512 · 4.0 KB', '0:12 · 1.0 MB']);
     await waitFor(() => { expect(within(drawer).getByTestId('handover-value-asset-caption-asc_hero').textContent).toBe('Warm sunset skyline — Hero banner v1'); });
     expect([within(drawer).queryByTestId('handover-value-asset-thumb-asc_svg'), within(drawer).queryByTestId('handover-value-asset-thumb-asc_clip')]).toEqual([null, null]);
