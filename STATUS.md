@@ -1,24 +1,17 @@
 # STATUS
 
-Updated 2026-12-24. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
+Updated 2026-12-26. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
 `docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` first. Board of both lines: `docs/plan/PROGRESS.md`.
 History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this file under 6 KB.
 
-## RESUME HERE (active Line A session, 2026-12-24, Opus only)
-Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus does all Line A work.
-- **H4 DELIVERED:** EPC-011 on `dev` (`51a698eb`, **workspace schema 41**). Epic gate: full gate green, Opus review
-  FIX (R1, R2 fixed), browser check 16 PNGs / 0 console errors (`_orchestration/captures/QUESTIONS/REPORT.md`).
-- **EPC-014 DONE:** on `dev` (`4e3b4228`, **schema 42**). Epic gate: full gate green x2, review R1-R2 and browser
-  check R1-R2 fixed (`_orchestration/captures/EPC-014/REPORT.md`). QUESTIONS-09 reviewed there: sound.
-- **H6 DELIVERED:** EPC-012 INSIDE on `dev` (`e95da540`, **schema 43**). Epic gate: full gate green, review R1-R3
-  and browser check R1 fixed (`_orchestration/captures/EPC-012/REPORT.md`).
-- **H8 DELIVERED:** EPC-006 KEYS, CUSTOM, CONTEXT, ROUND on `dev` (`181a8533`, **schema 45**). Epic gate: full gate
-  green, review R1-R2 and browser check R1-R7 fixed (`_orchestration/captures/EPC-006/REPORT.md`). Epic fast-forwarded to dev.
-- **MASKING DELIVERED:** EPC-018 on `dev` (`1392eb4c`, **schema 46**). Epic gate: full gate green, review R1-R4 and
-  browser check R1-R3 fixed (`_orchestration/captures/EPC-018/REPORT.md`); older stores upgrade at daemon start.
-- **Building:** dev -> feature/EPC-006-CHANGES (step 47), then CHANGES-04; ASSET-08B; ASSET into ASSETPATH (sync);
-  ASSETPATH-05B; MIXED-05 (last MIXED row, then the MIXED epic checks).
-- **Then:** dev into ASSET/ASSETPATH/MIXED; ASSETPATH-03/03B/04..; NESTED-01, HANDOVER, TREE; ASSET-07B (one real run).
+## RESUME HERE (active Line A session, 2026-12-26, Opus builds, Fable reviews)
+- **On dev:** epic 015 (`474d0a95`, steps 58-61), PRICING (step 57), METER (`ec116921`, step 62, version 62).
+  Every Line A plan row is done. Line B: CONSUMPTION (step 63) building.
+- **Re-split (2026-12-26):** Line A takes RETENTION (018, 7 rows) and 016 SHELL, HOME, ACCESS, HELP (14 rows);
+  Line B keeps CONSUMPTION, SEEN, LANGUAGE, INSTALL/QUALITY, PLATFORM, BREAKER.
+- **Building:** RETENTION-01 (feature/EPC-018-RETENTION), SHELL-02 (feature/EPC-016-SHELL), ACCESS-01
+  (feature/EPC-016-ACCESS); epic/EPC-016-workspace-navigation from dev. RETENTION-04+ only after CONSUMPTION is on dev.
+- **Then:** SHELL-01, HELP-01, RETENTION-02/03; HOME after RETENTION; epic gates for 016 and 018.
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
