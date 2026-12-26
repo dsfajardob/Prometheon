@@ -759,7 +759,7 @@ async fn from_asset_delete_and_content_serving_enforce_safety_and_isolation() ->
             Some("image/png"),
             Some("nosniff"),
             Some("sandbox"),
-            Some("same-origin")
+            Some("same-site")
         )
     );
 

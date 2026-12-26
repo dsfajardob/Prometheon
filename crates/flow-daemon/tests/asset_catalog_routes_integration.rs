@@ -448,7 +448,7 @@ async fn the_content_is_the_kept_bytes_with_its_type_and_a_download_unless_passi
         assert_eq!(value("content-type"), mime);
         assert_eq!(value("x-content-type-options"), "nosniff");
         assert_eq!(value("content-security-policy"), "sandbox");
-        assert_eq!(value("cross-origin-resource-policy"), "same-origin");
+        assert_eq!(value("cross-origin-resource-policy"), "same-site");
         let disposition = value("content-disposition");
         assert_eq!(
             disposition.starts_with("attachment"),

@@ -641,9 +641,10 @@ async fn reference_content(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("sandbox"),
     );
+    // `same-site`: the desktop app's dev page (`127.0.0.1:5173`) loads it from the daemon's port.
     headers.insert(
         HeaderName::from_static("cross-origin-resource-policy"),
-        HeaderValue::from_static("same-origin"),
+        HeaderValue::from_static("same-site"),
     );
     if status == StatusCode::OK || status == StatusCode::PARTIAL_CONTENT {
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(probed.mime));
