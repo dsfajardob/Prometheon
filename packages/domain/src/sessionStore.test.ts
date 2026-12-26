@@ -215,7 +215,6 @@ describe('sessionRules pure analytics & turn helpers', () => {
       cardsTotal: 0,
       totalInputTokens: 0,
       totalOutputTokens: 0,
-      billedUsd: 0,
       apiEquivalentUsd: 0,
       recentActivity: [],
     });
@@ -330,7 +329,6 @@ describe('sessionRules pure analytics & turn helpers', () => {
     expect(overview.needsYouCount).toBe(1);
     expect(overview.cardsDone).toBe(2);
     expect(overview.cardsTotal).toBe(3);
-    expect(overview.billedUsd).toBe(0);
     // No harness file prices the model: no cost is shown.
     expect(overview.apiEquivalentUsd).toBeNull();
     const priceOf = (run: { readonly model_label: string }) =>
@@ -353,7 +351,6 @@ describe('sessionRules pure analytics & turn helpers', () => {
     expect(usage.passedOnRetry).toBe(1);
     expect(usage.notPassed).toBe(1);
     expect(usage.cardsSentBack).toBe(2);
-    expect(usage.billedUsd).toBe(0);
     expect(usage.apiEquivalentUsd).toBeNull();
     // 12k input and 3.5k output tokens at $3 and $15 per million.
     expect(computeSessionUsage(active, priceOf).apiEquivalentUsd).toBe(0.0885);

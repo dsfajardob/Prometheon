@@ -2,19 +2,19 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { BoardColumn, InvocationRecord, Session, SessionUsageReport, UsageTotals } from '@prometheon/contracts';
 import {
-  type AgentUsageRow,
   type UsageApiClient,
   buildRunPriceLookup,
   computeSessionUsage,
   createUsageApiClient,
   NOT_REPORTED,
   formatReported,
+  moneyShown,
   reportedTotal,
   useAgentRosterStore,
   useNavigationStore,
   useSessionStore,
 } from '@prometheon/domain';
-import { Button, SectionHeading, StatTile } from '@prometheon/ui';
+import { Badge, Button, SectionHeading, StatTile } from '@prometheon/ui';
 import {
   formatDurationCompact,
   formatSessionStatusDotClass,
@@ -79,13 +79,13 @@ interface TotalsTableProps {
   readonly testId: string;
   readonly rows: readonly UsageTotals[];
   readonly label: (key: string | null | undefined) => string;
-  /** The client's priced row of a group, by its label (agents only). */
-  readonly priced?: ((label: string) => AgentUsageRow | undefined) | undefined;
+  /** Shows each group's billed and API-equivalent money, as the daemon priced its records. */
+  readonly money?: boolean | undefined;
 }
 
 /** One SQL breakdown: a count not reported reads so; a valid-output share is never made up. */
 function TotalsTable(props: TotalsTableProps): ReactElement | null {
-  const { rows, label, priced } = props;
+  const { rows, label, money } = props;
   if (rows.length === 0) return null;
   return (
     <section className="space-y-1" data-testid={props.testId}>
@@ -102,13 +102,13 @@ function TotalsTable(props: TotalsTableProps): ReactElement | null {
               <th className={head}>Time</th>
               <th className={head}>Valid outputs</th>
               <th className={head}>Limit hits</th>
-              {priced === undefined ? null : <><th className={head}>Billed</th><th className={head}>API-equ</th></>}
+              {money === true ? <><th className={head}>Billed</th><th className={head}>API-equ</th></> : null}
             </tr>
           </thead>
           <tbody className="tabular-nums text-foreground">
             {rows.map((row) => {
               const name = label(row.key);
-              const price = priced?.(name);
+              const shown = moneyShown(row);
               return (
                 <tr key={row.key ?? ''} className="border-t border-border transition-colors hover:bg-accent/50">
                   <td className="px-3 py-2 font-medium">{name}</td>
@@ -119,12 +119,12 @@ function TotalsTable(props: TotalsTableProps): ReactElement | null {
                   <td className={cell}>{formatDurationCompact(row.duration_ms)}</td>
                   <td className={cell}>{row.checked_outputs === 0 ? '—' : `${String(row.valid_outputs)} of ${String(row.checked_outputs)}`}</td>
                   <td className={`${cell} text-muted-foreground`}>{row.limit_hits > 0 ? String(row.limit_hits) : '-'}</td>
-                  {priced === undefined ? null : (
+                  {money === true ? (
                     <>
-                      <td className={cell}>{price === undefined ? '—' : formatUsd(price.billedUsd)}</td>
-                      <td className={cell}>{price === undefined ? '—' : price.apiEquivalentUsd === null ? 'No price' : formatUsd(price.apiEquivalentUsd)}</td>
+                      <td className={cell}>{shown.billed}</td>
+                      <td className={cell}>{shown.apiEquivalent}</td>
                     </>
-                  )}
+                  ) : null}
                 </tr>
               );
             })}
@@ -220,6 +220,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
     const card = session.cards.find((c) => c.id === id);
     return card === undefined ? (id ?? 'No card') : `${card.code} ${card.title}`;
   };
+  const money = moneyShown(report?.totals);
   const incompleteNames = [...new Set([...usage.incompleteAgentNames, ...(report?.incomplete_agents ?? []).map(agentName)])];
 
   return (
@@ -272,17 +273,20 @@ export function UsageView(props: UsageViewProps): ReactElement {
             label="Cards sent back"
             value={String(usage.cardsSentBack)}
           />
-          <StatTile label="Billed" value={formatUsd(usage.billedUsd)} />
+          <StatTile label="Billed" value={money.billed} hint="What runs paid by the token cost" valueTestId="usage-billed" />
           <StatTile
             label="API-equivalent"
-            value={
-              usage.apiEquivalentUsd === null
-                ? 'No price'
-                : formatUsd(usage.apiEquivalentUsd)
-            }
-            hint="What the same tokens would cost on the API"
+            value={money.apiEquivalent}
+            hint="What your plan's runs would cost on the API"
+            valueTestId="usage-api-equivalent"
           />
         </div>
+        {money.pricedAsOf !== null || money.notes.length > 0 ? (
+          <div data-testid="usage-money-notes" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {money.pricedAsOf !== null ? <Badge tone="neutral"><span className="tabular-nums">{money.pricedAsOf}</span></Badge> : null}
+            {money.notes.map((note) => <span key={note} className="tabular-nums">{note}</span>)}
+          </div>
+        ) : null}
       </section>
 
       {incompleteNames.length > 0 ? (
@@ -349,8 +353,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
             </p>
           ) : null}
           <TotalsTable
-            title="Agents" testId="usage-by-agent" rows={report.by_agent} label={agentName}
-            priced={(name) => usage.agents.find((a) => a.agentName === name)}
+            title="Agents" testId="usage-by-agent" rows={report.by_agent} label={agentName} money
           />
           <TotalsTable title="CLIs" testId="usage-by-cli" rows={report.by_harness} label={harnessName} />
           <TotalsTable title="Turns" testId="usage-by-turn" rows={report.by_turn} label={turnName} />
@@ -397,7 +400,6 @@ export function UsageView(props: UsageViewProps): ReactElement {
                 <th className="px-2.5 py-2.5 text-right font-medium">
                   Limit hits
                 </th>
-                <th className="px-2.5 py-2.5 text-right font-medium">Billed</th>
                 <th className="px-3 py-2.5 text-right font-medium">API-equ</th>
               </tr>
             </thead>
@@ -405,7 +407,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
               {usage.agents.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={14}
+                    colSpan={13}
                     className="border-t border-border px-3 py-4 text-[13px] text-muted-foreground"
                   >
                     Nothing has run in this session yet.
@@ -461,9 +463,6 @@ export function UsageView(props: UsageViewProps): ReactElement {
                     </td>
                     <td className="px-2.5 py-2.5 text-right text-muted-foreground">
                       {row.limitHits > 0 ? String(row.limitHits) : '-'}
-                    </td>
-                    <td className="px-2.5 py-2.5 text-right text-foreground">
-                      {formatUsd(row.billedUsd)}
                     </td>
                     <td className="px-3 py-2.5 text-right text-foreground">
                       {row.apiEquivalentUsd === null

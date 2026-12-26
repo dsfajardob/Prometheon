@@ -49,8 +49,8 @@ pub mod trials;
 pub mod triggers;
 pub use pricing::{
     BillingClass, BillingMode, CostCeilingSettings, CostSource, DEFAULT_ARTIFACT_LIMIT_BYTES,
-    MoneyBreakdown, PlanPriceEntry, PlanWorthOmitted, PlanWorthSummary, PriceDate, PriceSource,
-    RunCostSnapshot, SessionCostLimit,
+    MoneyBreakdown, PlanPriceEntry, PlanWorthOmitted, PlanWorthRow, PlanWorthSummary, PriceDate,
+    PriceSource, RunCostSnapshot, SessionCostLimit,
 };
 pub mod usage;
 pub mod versions;

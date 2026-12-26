@@ -1253,6 +1253,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/plans/prices".to_owned(),
             StatusCode::OK,
         ),
+        (
+            "/api/plans/worth",
+            "/api/plans/worth?from_utc_ms=0&to_utc_ms=2678400000".to_owned(),
+            StatusCode::OK,
+        ),
         ("/api/plugins", "/api/plugins".to_owned(), StatusCode::OK),
         (
             "/api/plugins/{id}/data/{*path}",

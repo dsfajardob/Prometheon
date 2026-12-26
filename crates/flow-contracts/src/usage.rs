@@ -201,6 +201,9 @@ pub struct UsageTotals {
     /// Records that used a tool from the user's library.
     #[serde(default)]
     pub library_tool_runs: u32,
+    /// The latest price day (`YYYY-MM-DD`) a counted record was priced at from the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priced_as_of: Option<String>,
 }
 
 /// `GET /api/usage`: the totals of the usage records that match, over the known workspaces,
