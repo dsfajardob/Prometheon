@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import { isCardWorkStep, stepAfterCadence, stepSegment, stepWaitsForMe } from '@prometheon/contracts';
-import type { FlowTurnDef, GateKind, Session, SessionTurn, TurnId, TurnLineEntry, TurnLineResponse, YoloConfig } from '@prometheon/contracts';
+import type { AgentId, FlowTurnDef, GateKind, Session, SessionTurn, TurnId, TurnLineEntry, TurnLineResponse, YoloConfig } from '@prometheon/contracts';
 import { isAutoGate, isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import { Badge, Button } from '@prometheon/ui';
 import { Diamond, Zap } from 'lucide-react';
 import { formatDurationCompact, formatTokensCompact, sessionRepeat } from './sessionFormatters';
+import { AgentAvatarStack } from '../home/RunningNowSection';
 
 export interface SessionTurnLineProps {
   readonly session: Session;
@@ -287,6 +288,16 @@ function groupTurnsForDisplay(turns: readonly SessionTurn[], repeatingRound: num
   return groups.map((group) => ({ ...group, label: group.roundGroup === null ? null : `Round ${String(group.roundGroup)}` }));
 }
 
+/** The agents of a turn whose run goes on now, each once. */
+function runningAgentIds(turn: SessionTurn): readonly AgentId[] {
+  const ids: AgentId[] = [];
+  for (const agent of turn.agents) {
+    const id = agent.agent_id;
+    if (agent.status === 'Running' && id !== null && id !== undefined && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
 export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   const { session, selectedTurnId, onSelectTurn, onOpenGate } = props;
   const repeating = sessionRepeat(session) !== null;
@@ -323,6 +334,8 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
     const isSelected = turn.id === selectedTurnId;
     const entry = entries.get(turn.id);
     const progress = entry?.progress;
+    // A running turn's circle shows who works in it now.
+    const workingAgentIds = turn.status === 'Running' ? runningAgentIds(turn) : [];
 
     return (
       <button
@@ -347,7 +360,9 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
           <span
             className={`flex size-6 items-center justify-center rounded-full text-[11px] font-semibold tracking-tight tabular-nums ${getCircleClasses(turn)}`}
           >
-            {deriveTurnCircleBadge(turn, index)}
+            {workingAgentIds.length > 0 ? (
+              <AgentAvatarStack agentIds={workingAgentIds} size={workingAgentIds.length > 1 ? 12 : 18} max={2} testId={`turn-line-agents-${turn.id}`} />
+            ) : deriveTurnCircleBadge(turn, index)}
           </span>
         </span>
         <span className="mt-1 line-clamp-1 text-xs font-medium text-foreground">
