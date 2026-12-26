@@ -124,6 +124,7 @@ const MIGRATION_EPC011_SEARCH_INDEX: &str = include_str!("../migrations/search_i
 const MIGRATION_EPC010_CONTEXT_FILES: &str = include_str!("../migrations/epc010_context_files.sql");
 const MIGRATION_EPC013_USAGE_RECORDS: &str = include_str!("../migrations/epc013_usage_records.sql");
 const MIGRATION_EPC013_PRICING: &str = include_str!("../migrations/epc013_pricing.sql");
+const MIGRATION_EPC013_PLAN_WINDOWS: &str = include_str!("../migrations/epc013_plan_windows.sql");
 /// A run's cost is frozen once set (FTR-PRICING): its own statement, as a trigger body holds `;`.
 const USAGE_COST_FROZEN_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS usage_records_cost_frozen
     BEFORE UPDATE OF cost_usd, cost_source, price_date, billing_class ON usage_records
@@ -140,7 +141,7 @@ const MIGRATION_EPC006_SESSION_MEASURES_TREE: &str =
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 57;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 58;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1520,9 +1521,13 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     if before < 56 {
         crate::usage_db::backfill_from_invocations(pool).await?;
     }
-    // Each usage record's frozen cost and the user's plan prices (EPC-013 FTR-PRICING, step 57).
+    // Each usage record's frozen cost and the sessions' own cost limits (EPC-013 FTR-PRICING,
+    // step 57).
     apply_additive_migration(pool, MIGRATION_EPC013_PRICING).await?;
     sqlx::query(USAGE_COST_FROZEN_TRIGGER).execute(pool).await?;
+    // The plan windows the CLIs of this workspace's runs printed, 60 days of readings and the
+    // limits they hit (EPC-013 FTR-METER, step 58).
+    apply_additive_migration(pool, MIGRATION_EPC013_PLAN_WINDOWS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2387,6 +2392,45 @@ mod tests {
             )
             .await?;
         assert_eq!(events.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn plan_window_tables_are_workspace_records_and_refuse_a_share_over_100()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let db = DaemonDb::connect(data_tmp.path()).await?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws_tmp.path()).store_db).await?;
+        let tables = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
+            AND name IN ('plan_windows', 'plan_readings', 'provider_limit_events')";
+        let in_store: i64 = sqlx::query_scalar(tables).fetch_one(ws_db.pool()).await?;
+        let in_app: i64 = sqlx::query_scalar(tables).fetch_one(db.pool()).await?;
+        assert_eq!(
+            (in_store, in_app),
+            (3, 0),
+            "HC8: plan windows are workspace records"
+        );
+        let reading = "INSERT INTO plan_readings \
+            (harness_id, window_key, label, used_percent, read_at_utc_ms, source) \
+            VALUES ('ClaudeCode', '5h', '5-hour', ?, 1, 'stream')";
+        sqlx::query(reading)
+            .bind(42.5)
+            .execute(ws_db.pool())
+            .await?;
+        assert!(
+            sqlx::query(reading)
+                .bind(120.0)
+                .execute(ws_db.pool())
+                .await
+                .is_err()
+        );
+        let pruned_by_time: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM pragma_index_info('idx_plan_readings_read_at') WHERE name = 'read_at_utc_ms'",
+        )
+        .fetch_optional(ws_db.pool())
+        .await?;
+        assert_eq!(pruned_by_time, Some(1));
         Ok(())
     }
 

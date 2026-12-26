@@ -246,6 +246,7 @@ pub(crate) fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
         | E::LogLine { .. }
         | E::Usage { .. }
         | E::Quota { .. }
+        | E::PlanWindow { .. }
         | E::LimitHit { .. }
         | E::Conversation { .. }
         | E::SessionStarted { .. }

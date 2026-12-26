@@ -103,6 +103,9 @@ pub struct AppSettings {
     /// The ceilings on what sessions spend and their artifacts take (FTR-PRICING).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_limits: Option<crate::CostCeilingSettings>,
+    /// The shares at which a plan window warns and turns critical (FTR-METER; 80 and 95).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_meter: Option<crate::PlanMeterThresholds>,
 }
 
 /// How many cards a per-card turn runs at once when neither its step nor the settings say.

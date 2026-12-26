@@ -29,7 +29,7 @@ use crate::{
     stored_files::{SETTINGS_NESTED_GROUPS, merge_over_stored, refuse_newer_file},
 };
 
-pub(crate) const KNOWN_KEYS: [&str; 24] = [
+pub(crate) const KNOWN_KEYS: [&str; 25] = [
     "default_orchestrator_harness",
     "workspace_root",
     "default_max_parallel_cards",
@@ -54,6 +54,7 @@ pub(crate) const KNOWN_KEYS: [&str; 24] = [
     "kept_rounds",
     "plan_prices",
     "cost_limits",
+    "plan_meter",
 ];
 
 /// Upper bound on `ProcessWatchSettings::max_per_run` so one settings file cannot hold unbounded
@@ -189,7 +190,7 @@ fn parse_opt<T: DeserializeOwned>(
 }
 
 /// FTR-PRICING: a plan price is a sum of dollars (one per CLI and day, named); each limit is a
-/// positive amount.
+/// positive amount. FTR-METER: a window warns before it turns critical, both within 1..=100.
 fn money_errors(settings: &AppSettings) -> Vec<FieldValidationError> {
     let refuse = |field: &str, message: &str| FieldValidationError {
         field: field.to_owned(),
@@ -216,6 +217,14 @@ fn money_errors(settings: &AppSettings) -> Vec<FieldValidationError> {
         if bad_usd || limits.max_session_tokens == Some(0) || limits.artifact_limit_bytes == 0 {
             errors.push(refuse("cost_limits", "Each limit is more than 0."));
         }
+    }
+    if let Some(t) = settings.plan_meter
+        && !(0 < t.warn_percent && t.warn_percent < t.critical_percent && t.critical_percent <= 100)
+    {
+        errors.push(refuse(
+            "plan_meter",
+            "The warning comes before critical, both from 1 to 100 percent.",
+        ));
     }
     errors
 }
@@ -270,6 +279,7 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
         disclaimer_acceptance: None,
         plan_prices: parse_opt(obj, "plan_prices", &mut errors),
         cost_limits: parse_opt(obj, "cost_limits", &mut errors),
+        plan_meter: parse_opt(obj, "plan_meter", &mut errors),
     };
     errors.extend(money_errors(&settings));
     if let Some(raw_url) = settings.local_model_server_url.take() {
@@ -948,6 +958,7 @@ mod tests {
             disclaimer_acceptance: None,
             plan_prices: Some(Vec::new()),
             cost_limits: Some(flow_contracts::CostCeilingSettings::default()),
+            plan_meter: Some(flow_contracts::PlanMeterThresholds::default()),
         };
         let value = serde_json::to_value(&full)?;
         let obj = value
@@ -972,12 +983,32 @@ mod tests {
             "default_orchestrator_harness",
             "builder_billing_opt_in",
             "process_watch",
-            // None: no plan price and no cost limit until the user sets one.
+            // None: no plan price, no cost limit and the meter's own 80 and 95 until set.
             "plan_prices",
             "cost_limits",
+            "plan_meter",
         ]);
         assert_eq!(covered, known_keys);
         Ok(())
+    }
+
+    #[test]
+    fn plan_meter_warns_before_it_turns_critical() {
+        let with = |warn_percent, critical_percent| AppSettings {
+            plan_meter: Some(flow_contracts::PlanMeterThresholds {
+                warn_percent,
+                critical_percent,
+            }),
+            ..AppSettings::default()
+        };
+        assert!(money_errors(&with(80, 95)).is_empty());
+        for (warn, critical) in [(95, 80), (0, 95), (80, 101), (90, 90)] {
+            let errors = money_errors(&with(warn, critical));
+            assert!(
+                errors.iter().any(|e| e.field == "plan_meter"),
+                "{warn}/{critical}"
+            );
+        }
     }
 
     #[test]
