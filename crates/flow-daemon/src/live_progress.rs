@@ -19,7 +19,7 @@ use flow_contracts::{
     LiveToolCall, LiveWorkerState,
     LiveWorkerState::{CheckingOutput, Starting, Stuck},
     LogStream, RawLogChunk, SubAgentStreamEvent, TaskProgressToolArgs, TelemetryReportingState,
-    TokenUsage, UsageScope, live_line,
+    TokenUsage, UnreportedTokens, UsageScope, live_line,
     projects_agents::InvocationBudgets,
     session_runtime::InvocationModelUsage,
 };
@@ -113,6 +113,9 @@ pub struct LiveProgress {
     stream_usage: bool,
     /// This attempt's usage read from its adapter's notes: interim, never added to the stream's.
     interim: Option<TokenUsage>,
+    /// Which counts of the interim usage the notes reported (input, output): a count a note
+    /// left out is "not reported" also when it is kept (FTR-USAGE).
+    interim_reported: (bool, bool),
     /// An attempt's interim count was kept as its usage.
     interim_kept: bool,
     /// The running totals the agent gave through `task_progress`.
@@ -136,6 +139,7 @@ impl LiveProgress {
         (self.state, self.fixed) = (Some(Starting), false);
         (self.before_ask, self.asks_open) = (None, 0);
         (self.stream_usage, self.interim) = (false, None);
+        self.interim_reported = (false, false);
         if !self.usage_seen {
             self.telemetry = Some(reporting);
         }
@@ -192,13 +196,25 @@ impl LiveProgress {
     /// A telemetry note of the attempt's adapter (see [`telemetry_note`]).
     pub fn observe_note(&mut self, note: &HarnessTelemetryNote) {
         for event in &note.events {
-            if let HarnessStreamEvent::Usage { usage, scope, .. } = event {
-                let base = if matches!(scope, UsageScope::Delta) {
-                    self.interim.unwrap_or_default()
+            if let HarnessStreamEvent::Usage {
+                usage,
+                scope,
+                not_reported,
+                ..
+            } = event
+            {
+                let delta = matches!(scope, UsageScope::Delta);
+                let (base, (input, output)) = if delta {
+                    (self.interim.unwrap_or_default(), self.interim_reported)
                 } else {
-                    TokenUsage::default()
+                    (TokenUsage::default(), (false, false))
                 };
+                let left_out = |f: fn(UnreportedTokens) -> bool| not_reported.is_some_and(f);
                 self.interim = Some(base.saturating_add(usage));
+                self.interim_reported = (
+                    input || !left_out(UnreportedTokens::input),
+                    output || !left_out(UnreportedTokens::output),
+                );
                 self.on_usage();
             } else if let Some(state) = LiveWorkerState::after(event) {
                 self.set_state(state);
@@ -271,18 +287,22 @@ impl LiveProgress {
     }
 
     /// The interim usage of an attempt whose stream reported none, as its usage entry for
-    /// `model`: the count the attempt showed is kept when it ends, also when it was cut.
-    pub fn take_interim(&mut self, model: &str) -> Option<InvocationModelUsage> {
+    /// `model`, with which of its counts (input, output) the notes reported: the count the
+    /// attempt showed is kept when it ends, also when it was cut. Its cached count is never
+    /// reported by a note, so it stays 0 here and "not reported" in the usage record.
+    pub fn take_interim(&mut self, model: &str) -> Option<(InvocationModelUsage, (bool, bool))> {
         let usage = self.interim.take().filter(|_| !self.stream_usage)?;
         self.interim_kept = true;
-        Some(InvocationModelUsage {
+        let reported = std::mem::take(&mut self.interim_reported);
+        let entry = InvocationModelUsage {
             model: model.to_owned(),
             usage,
             cached_input_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
             cost_usd: None,
-        })
+        };
+        Some((entry, reported))
     }
 
     /// Whether the usage of an attempt holds an interim count, which may fall short.
@@ -505,9 +525,17 @@ mod tests {
         );
         assert_eq!(frame.reported_tokens, Some(tokens(45, 5)));
         assert!(!live.interim_kept());
-        let kept = live.take_interim("m").ok_or("interim not kept")?;
+        let (kept, reported) = live.take_interim("m").ok_or("interim not kept")?;
         assert_eq!((kept.model.as_str(), kept.usage), ("m", tokens(40, 4)));
+        assert_eq!(reported, (true, true));
         assert!(live.interim_kept());
+
+        // A count a note left out stays not reported when the interim count is kept.
+        live.begin(3_600, TelemetryReportingState::Unreported);
+        let no_output = r#"[harness] telemetry {"events":[{"type":"usage","usage":{"input_tokens":9,"output_tokens":0},"scope":"total","not_reported":"output"}]}"#;
+        live.observe_note(&HarnessTelemetryNote::from_log_line(no_output).ok_or("no note")?);
+        let (_, reported) = live.take_interim("m").ok_or("interim not kept")?;
+        assert_eq!(reported, (true, false));
 
         // After a long wait for the plan, the time ring shows what the budget used, not the
         // time since the start.

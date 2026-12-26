@@ -4,6 +4,7 @@ import type {
 import {
   expectArray, expectBoolean, expectNumber, expectRecord, expectString, fetchJson, normalizeBaseUrl,
 } from './wireHelpers';
+import { parseReportedTokens } from './usageApiClient';
 
 /** Reads what an invocation did through the tool service, and where a full tool result lives. */
 export interface InvocationsApiClient {
@@ -122,7 +123,7 @@ export function parseInvocationRecord(value: unknown, field = 'invocation'): Inv
   const str = (key: string): string => expectString(rec[key], `${field}.${key}`);
   const num = (key: string): number => expectNumber(rec[key], `${field}.${key}`);
   const flag = (key: string): boolean => expectBoolean(rec[key], `${field}.${key}`);
-  const { cost_usd: cost, error_class: errorClass, error_message: message, stuck, moved, kind, session_id: sessionId, turn_id: turnId, card_id: cardId, sub_agent_count: subAgents } = rec;
+  const { cost_usd: cost, error_class: errorClass, error_message: message, stuck, moved, kind, session_id: sessionId, turn_id: turnId, card_id: cardId, sub_agent_count: subAgents, reported_tokens: reported } = rec;
   const parsedKind = kind === 'work' || kind === 'consult' ? kind : null;
   return {
     id: str('id'), run_id: str('run_id'), node_id: str('node_id'), agent_id: str('agent_id'),
@@ -130,6 +131,7 @@ export function parseInvocationRecord(value: unknown, field = 'invocation'): Inv
     started_at_utc_ms: num('started_at_utc_ms'), duration_ms: num('duration_ms'),
     input_tokens: num('input_tokens'), output_tokens: num('output_tokens'),
     incomplete_metrics: flag('incomplete_metrics'),
+    ...(reported != null ? { reported_tokens: parseReportedTokens(reported, `${field}.reported_tokens`) } : {}),
     ...(cost != null ? { cost_usd: expectNumber(cost, `${field}.cost_usd`) } : {}),
     ...withErrorClass(parseErrorClass(errorClass)),
     ...(message != null ? { error_message: expectString(message, `${field}.error_message`) } : {}),

@@ -1,0 +1,413 @@
+//! Usage records of a workspace (FTR-USAGE): one row per finished invocation, written in the
+//! same transaction as its `invocations` row, and the SQL totals the usage routes read. A count
+//! the CLI did not report is NULL ("not reported"), never 0; demo records are never summed.
+
+use flow_contracts::{
+    AgentId, ConsultCell, InvocationRecord, NodeId, ReportedTokens, RunId, SessionId, UsageGroupBy,
+    UsageTotals,
+    harness::AdapterErrorClass,
+    session_runtime::{InvocationKind, InvocationPlan, InvocationResult},
+};
+use flow_engine::mask_secrets;
+use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
+
+fn int(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn count(row: &SqliteRow, col: &str) -> Result<u32, sqlx::Error> {
+    let n: Option<i64> = row.try_get(col)?;
+    Ok(u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX))
+}
+
+fn tokens(row: &SqliteRow, col: &str) -> Result<Option<u64>, sqlx::Error> {
+    let n: Option<i64> = row.try_get(col)?;
+    Ok(n.map(|n| u64::try_from(n).unwrap_or(0)))
+}
+
+/// The round of a record's turn, as its session holds it now (`?s` session, `?t` turn).
+const ROUND_OF: &str = "(SELECT json_extract(t.value, '$.round') FROM sessions AS s,
+    json_each(s.session_json, '$.turns') AS t
+    WHERE s.id = {s} AND json_valid(s.session_json) AND json_extract(t.value, '$.id') = {t})";
+
+/// Stores the usage record of a finished invocation, replacing an earlier one of the same id.
+/// Its flow comes from its run, its round from its turn as the session holds it now.
+pub(crate) async fn insert_record(
+    conn: &mut SqliteConnection,
+    plan: &InvocationPlan,
+    result: &InvocationResult,
+) -> Result<(), sqlx::Error> {
+    let reported = result.reported.unwrap_or_default();
+    let finished = result
+        .started_at_utc_ms
+        .saturating_add(int(result.duration_ms));
+    let consult_target = (plan.kind == InvocationKind::Consult).then_some(plan.node_id.as_str());
+    let valid = (result.output_validation.last()).map(|check| i64::from(check.passed));
+    let limit_hit = result.error_class == Some(AdapterErrorClass::RateLimit);
+    let snapshot = &plan.agent_snapshot;
+    let model = Some(mask_secrets(&snapshot.model)).filter(|m| !m.is_empty());
+    let round = ROUND_OF.replace("{s}", "?8").replace("{t}", "?9");
+    let sql = format!(
+        "INSERT OR REPLACE INTO usage_records (invocation_id, run_id, node_id, agent_id,
+            harness_id, model, effort, flow_id, session_id, turn_id, card_id, round, iteration,
+            parent_invocation_id, consult_target, input_tokens, output_tokens, cached_tokens,
+            started_at_utc_ms, first_output_at_utc_ms, finished_at_utc_ms, agent_turns,
+            tool_calls, valid_output, limit_hit, is_demo, source)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT flow_id FROM runs WHERE id = ?2), ?8, ?9,
+            ?10, {round}, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, 0,
+            CASE WHEN EXISTS (SELECT 1 FROM trial_runs WHERE run_id = ?2) THEN 'trial'
+                ELSE 'run' END)"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(&plan.invocation_id)
+        .bind(plan.run_id.as_str())
+        .bind(plan.node_id.as_str())
+        .bind(plan.agent_id.as_str())
+        .bind(snapshot.provider.as_str())
+        .bind(model.as_deref())
+        .bind(snapshot.effort.as_ref().map(|e| e.as_str()))
+        .bind(plan.session_id.as_ref().map(|s| s.0.as_str()))
+        .bind(plan.turn_id.as_ref().map(|t| t.0.as_str()))
+        .bind(plan.card_id.as_ref().map(|c| c.0.as_str()))
+        .bind(i64::from(plan.iteration))
+        .bind(plan.parent_invocation_id.as_deref())
+        .bind(consult_target)
+        .bind(reported.tokens.input_tokens.map(int))
+        .bind(reported.tokens.output_tokens.map(int))
+        .bind(reported.tokens.cached_tokens.map(int))
+        .bind(result.started_at_utc_ms)
+        .bind(result.first_output_at_utc_ms)
+        .bind(finished)
+        .bind(reported.agent_turns.map(i64::from))
+        .bind(reported.tool_calls.map(i64::from))
+        .bind(valid)
+        .bind(i64::from(limit_hit))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Stores the usage record of a custom program's test run (FTR-USAGE: test runs spend real
+/// tokens), in the transaction of its invocation row. A count the program did not report is
+/// NULL.
+pub(crate) async fn insert_trial_record(
+    conn: &mut SqliteConnection,
+    inv: &InvocationRecord,
+    kpis_json: &str,
+) -> Result<(), sqlx::Error> {
+    let reported = inv.reported_tokens.unwrap_or_default();
+    sqlx::query(
+        "INSERT OR REPLACE INTO usage_records (invocation_id, run_id, node_id, agent_id, flow_id,
+            iteration, input_tokens, output_tokens, started_at_utc_ms, finished_at_utc_ms,
+            custom_kpis_json, is_demo, source)
+         VALUES (?1, ?2, ?3, ?4, (SELECT flow_id FROM runs WHERE id = ?2), ?5, ?6, ?7, ?8, ?9,
+            ?10, ?11, 'trial')",
+    )
+    .bind(&inv.id)
+    .bind(inv.run_id.as_str())
+    .bind(inv.node_id.as_str())
+    .bind(inv.agent_id.as_str())
+    .bind(i64::from(inv.iteration))
+    .bind(reported.input_tokens.map(int))
+    .bind(reported.output_tokens.map(int))
+    .bind(inv.started_at_utc_ms)
+    .bind(inv.started_at_utc_ms.saturating_add(int(inv.duration_ms)))
+    .bind(kpis_json)
+    .bind(i64::from(inv.is_demo))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Fills the usage records once from the invocations a store held before it had them (step
+/// 56). An old row's counts are reported only where it counted some: a row that counted none
+/// keeps both NULL ("not reported"), never 0. An old cached count of 0 is how a row without one
+/// read, so it is NULL too. A record already there is left as it is.
+pub(crate) async fn backfill_from_invocations(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
+    let round = ROUND_OF
+        .replace("{s}", "i.session_id")
+        .replace("{t}", "i.turn_id");
+    let snapshot = |path: &str| {
+        format!(
+            "CASE WHEN json_valid(i.agent_snapshot_json) THEN NULLIF(json_extract(i.agent_snapshot_json, '$.{path}'), '') END"
+        )
+    };
+    let counted = "i.input_tokens + i.output_tokens > 0";
+    let sql = format!(
+        "INSERT OR IGNORE INTO usage_records (invocation_id, run_id, node_id, agent_id,
+            harness_id, model, effort, flow_id, session_id, turn_id, card_id, round, iteration,
+            parent_invocation_id, consult_target, input_tokens, output_tokens, cached_tokens,
+            started_at_utc_ms, first_output_at_utc_ms, finished_at_utc_ms, valid_output,
+            limit_hit, is_demo, custom_kpis_json, source)
+         SELECT i.id, i.run_id, i.node_id, i.agent_id, {harness}, {model}, {effort},
+            (SELECT r.flow_id FROM runs AS r WHERE r.id = i.run_id), i.session_id, i.turn_id,
+            i.card_id, {round}, i.iteration, i.parent_invocation_id,
+            CASE WHEN i.kind = 'consult' THEN i.node_id END,
+            CASE WHEN {counted} THEN i.input_tokens END,
+            CASE WHEN {counted} THEN i.output_tokens END,
+            CASE WHEN {counted} THEN (SELECT NULLIF(SUM(u.cached_input_tokens), 0)
+                FROM invocation_usage AS u WHERE u.invocation_id = i.id) END,
+            i.started_at_utc_ms, i.first_output_at_utc_ms, i.started_at_utc_ms + i.duration_ms,
+            CASE WHEN json_valid(i.output_validation_json)
+                AND json_array_length(i.output_validation_json) > 0
+                THEN json_extract(i.output_validation_json, '$[#-1].passed') END,
+            COALESCE(i.error_class = 'rate_limit', 0), i.is_demo,
+            COALESCE(i.custom_kpis_json, '[]'),
+            CASE WHEN EXISTS (SELECT 1 FROM trial_runs AS tr WHERE tr.run_id = i.run_id)
+                THEN 'trial' ELSE 'run' END
+         FROM invocations AS i",
+        harness = snapshot("provider"),
+        model = snapshot("model"),
+        effort = snapshot("effort"),
+    );
+    let done = sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
+    Ok(done.rows_affected())
+}
+
+/// The totals columns of a group.
+const TOTALS: &str = "COUNT(*) AS invocations,
+    SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+    SUM(cached_tokens) AS cached_tokens,
+    SUM(input_tokens IS NULL) AS input_not_reported, SUM(output_tokens IS NULL) AS output_not_reported,
+    SUM(cached_tokens IS NULL) AS cached_not_reported,
+    COALESCE(SUM(finished_at_utc_ms - started_at_utc_ms), 0) AS duration_ms,
+    SUM(tool_calls) AS tool_calls, SUM(valid_output IS NOT NULL) AS checked_outputs,
+    COALESCE(SUM(valid_output = 1), 0) AS valid_outputs, COALESCE(SUM(limit_hit), 0) AS limit_hits";
+
+/// The same columns summed over group rows (the rest of the groups past a limit).
+const TOTALS_OF_GROUPS: &str = "SUM(invocations) AS invocations,
+    SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+    SUM(cached_tokens) AS cached_tokens, SUM(input_not_reported) AS input_not_reported,
+    SUM(output_not_reported) AS output_not_reported, SUM(cached_not_reported) AS cached_not_reported,
+    SUM(duration_ms) AS duration_ms, SUM(tool_calls) AS tool_calls,
+    SUM(checked_outputs) AS checked_outputs, SUM(valid_outputs) AS valid_outputs,
+    SUM(limit_hits) AS limit_hits";
+
+/// Which records a read counts (never demos): those of one session and/or one flow, started
+/// in `[since, until)`. Only the filters that are set reach the SQL, so each read uses its index.
+#[derive(Clone, Debug, Default)]
+pub struct UsageFilter {
+    pub session_id: Option<SessionId>,
+    pub flow_id: Option<String>,
+    pub since_utc_ms: Option<i64>,
+    pub until_utc_ms: Option<i64>,
+}
+
+/// A value bound to a filter's SQL.
+enum Arg<'a> {
+    Text(&'a str),
+    Int(i64),
+}
+
+impl UsageFilter {
+    /// The `WHERE` text and its values, numbered from `?1`.
+    fn sql(&self) -> (String, Vec<Arg<'_>>) {
+        let set = [
+            (
+                "session_id =",
+                self.session_id.as_ref().map(|s| Arg::Text(s.as_str())),
+            ),
+            ("flow_id =", self.flow_id.as_deref().map(Arg::Text)),
+            ("started_at_utc_ms >=", self.since_utc_ms.map(Arg::Int)),
+            ("started_at_utc_ms <", self.until_utc_ms.map(Arg::Int)),
+        ];
+        let mut parts = vec!["is_demo = 0".to_owned()];
+        let mut args = Vec::new();
+        for (cond, arg) in set {
+            if let Some(arg) = arg {
+                args.push(arg);
+                parts.push(format!("{cond} ?{}", args.len()));
+            }
+        }
+        (parts.join(" AND "), args)
+    }
+}
+
+fn bind_all<'q>(
+    mut query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
+    args: Vec<Arg<'q>>,
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+    for arg in args {
+        query = match arg {
+            Arg::Text(text) => query.bind(text),
+            Arg::Int(n) => query.bind(n),
+        };
+    }
+    query
+}
+
+const fn key_of(group: UsageGroupBy) -> &'static str {
+    match group {
+        UsageGroupBy::Agent => "agent_id",
+        UsageGroupBy::Harness => "harness_id",
+        UsageGroupBy::Card => "card_id",
+        UsageGroupBy::Turn => "turn_id",
+        UsageGroupBy::Round => "session_id || ':' || round",
+        UsageGroupBy::Session => "session_id",
+        UsageGroupBy::Flow => "flow_id",
+        UsageGroupBy::Source => "source",
+    }
+}
+
+fn totals_of(row: &SqliteRow) -> Result<UsageTotals, sqlx::Error> {
+    let duration: Option<i64> = row.try_get("duration_ms")?;
+    let calls: Option<i64> = row.try_get("tool_calls")?;
+    Ok(UsageTotals {
+        key: row.try_get("key")?,
+        invocations: count(row, "invocations")?,
+        tokens: ReportedTokens {
+            input_tokens: tokens(row, "input_tokens")?,
+            output_tokens: tokens(row, "output_tokens")?,
+            cached_tokens: tokens(row, "cached_tokens")?,
+        },
+        input_not_reported: count(row, "input_not_reported")?,
+        output_not_reported: count(row, "output_not_reported")?,
+        cached_not_reported: count(row, "cached_not_reported")?,
+        duration_ms: u64::try_from(duration.unwrap_or(0)).unwrap_or(0),
+        tool_calls: calls.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+        checked_outputs: count(row, "checked_outputs")?,
+        valid_outputs: count(row, "valid_outputs")?,
+        limit_hits: count(row, "limit_hits")?,
+    })
+}
+
+/// The totals of the records `filter` matches.
+pub async fn totals(pool: &SqlitePool, filter: &UsageFilter) -> Result<UsageTotals, sqlx::Error> {
+    let (cond, args) = filter.sql();
+    let sql = format!("SELECT NULL AS key, {TOTALS} FROM usage_records WHERE {cond}");
+    let row = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql)), args)
+        .fetch_one(pool)
+        .await?;
+    totals_of(&row)
+}
+
+/// The groups a read keeps, most tokens first, and the rest of them summed as one row.
+#[derive(Clone, Debug, Default)]
+pub struct Groups {
+    pub kept: Vec<UsageTotals>,
+    /// The groups past the limit, summed; `None` when none were left out.
+    pub rest: Option<UsageTotals>,
+}
+
+/// The groups of the records `filter` matches, most tokens first: `limit` of them (all when
+/// `None`), the rest summed as one row. `keyed` leaves out the records without a key.
+pub async fn groups(
+    pool: &SqlitePool,
+    filter: &UsageFilter,
+    group: UsageGroupBy,
+    limit: Option<u32>,
+    keyed: bool,
+) -> Result<Groups, sqlx::Error> {
+    let key = key_of(group);
+    let (cond, args) = filter.sql();
+    let keyed = if keyed {
+        format!(" AND {key} IS NOT NULL")
+    } else {
+        String::new()
+    };
+    let limit = limit.map_or(i64::MAX, i64::from);
+    let sql = format!(
+        "WITH g AS (SELECT {key} AS key, {TOTALS} FROM usage_records WHERE {cond}{keyed}
+                GROUP BY {key}),
+            r AS (SELECT *, ROW_NUMBER() OVER (ORDER BY COALESCE(input_tokens, 0)
+                + COALESCE(output_tokens, 0) DESC, key) AS rn FROM g)
+         SELECT * FROM (SELECT key, invocations, input_tokens, output_tokens, cached_tokens,
+                input_not_reported, output_not_reported, cached_not_reported, duration_ms,
+                tool_calls, checked_outputs, valid_outputs, limit_hits, rn FROM r WHERE rn <= {limit}
+            UNION ALL
+            SELECT NULL AS key, {TOTALS_OF_GROUPS}, {rest} AS rn FROM r WHERE rn > {limit})
+         ORDER BY rn",
+        rest = i64::MAX,
+    );
+    let rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql)), args)
+        .fetch_all(pool)
+        .await?;
+    let mut out = Groups::default();
+    for row in &rows {
+        let rn: i64 = row.try_get("rn")?;
+        let totals = totals_of(row)?;
+        if rn == i64::MAX {
+            out.rest = Some(totals).filter(|t| t.invocations > 0);
+        } else {
+            out.kept.push(totals);
+        }
+    }
+    Ok(out)
+}
+
+/// The agents of a session with a record whose input or output count was not reported, or
+/// that never finished.
+pub(crate) async fn incomplete_agents(
+    pool: &SqlitePool,
+    session: &SessionId,
+) -> Result<Vec<AgentId>, sqlx::Error> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT agent_id FROM usage_records
+         WHERE is_demo = 0 AND session_id = ?1
+            AND (input_tokens IS NULL OR output_tokens IS NULL OR finished_at_utc_ms IS NULL)
+         ORDER BY agent_id",
+    )
+    .bind(session.0.as_str())
+    .fetch_all(pool)
+    .await?;
+    Ok(ids.into_iter().map(AgentId::new).collect())
+}
+
+/// A session's consult matrix: who asked whom, how often, with the consults' tokens.
+pub(crate) async fn consults(
+    pool: &SqlitePool,
+    session: &SessionId,
+) -> Result<Vec<ConsultCell>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT asker.agent_id AS asker, c.agent_id AS target, COUNT(*) AS n,
+            SUM(c.input_tokens) AS input_tokens, SUM(c.output_tokens) AS output_tokens,
+            SUM(c.cached_tokens) AS cached_tokens
+         FROM usage_records AS c JOIN usage_records AS asker
+            ON asker.invocation_id = c.parent_invocation_id
+         WHERE c.is_demo = 0 AND c.session_id = ?1 AND c.consult_target IS NOT NULL
+         GROUP BY asker.agent_id, c.agent_id ORDER BY asker.agent_id, c.agent_id",
+    )
+    .bind(session.0.as_str())
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ConsultCell {
+                asker_agent_id: AgentId::new(row.try_get::<String, _>("asker")?),
+                target_agent_id: AgentId::new(row.try_get::<String, _>("target")?),
+                consults: count(row, "n")?,
+                tokens: ReportedTokens {
+                    input_tokens: tokens(row, "input_tokens")?,
+                    output_tokens: tokens(row, "output_tokens")?,
+                    cached_tokens: tokens(row, "cached_tokens")?,
+                },
+            })
+        })
+        .collect()
+}
+
+/// The reported counts of one run per node, to put on the session's turn.
+pub(crate) async fn reported_by_node(
+    pool: &SqlitePool,
+    run_id: &RunId,
+) -> Result<Vec<(NodeId, ReportedTokens)>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT node_id, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+            SUM(cached_tokens) AS cached_tokens
+         FROM usage_records WHERE run_id = ?1 AND is_demo = 0
+         GROUP BY node_id ORDER BY node_id",
+    )
+    .bind(run_id.as_str())
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let tokens = ReportedTokens {
+                input_tokens: tokens(row, "input_tokens")?,
+                output_tokens: tokens(row, "output_tokens")?,
+                cached_tokens: tokens(row, "cached_tokens")?,
+            };
+            Ok((NodeId::new(row.try_get::<String, _>("node_id")?), tokens))
+        })
+        .collect()
+}

@@ -716,6 +716,38 @@ impl WorkspaceEventStore {
         });
         session.collect()
     }
+
+    /// What a session's usage report reads of its log (FTR-USAGE): its card moves and gates,
+    /// with their times, oldest first. Only those kinds are read, never its log chunks.
+    ///
+    /// # Errors
+    /// A database error or a stored payload that does not parse.
+    pub async fn board_and_gate_events(
+        &self,
+        sid: &SessionId,
+    ) -> ContractResult<Vec<(i64, SessionEvent)>> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {SELECT_EVENT_COLS} FROM events
+             WHERE session_id = ?1
+             AND kind IN ('session.card_moved', 'session.gate_opened', 'session.gate_resolved')
+             ORDER BY seq ASC"
+        )))
+        .bind(sid.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|err| ContractError::Database(err.to_string()))?;
+        let events = rows.iter().map(row_to_stored_event);
+        let session = events.filter_map(|stored| match stored {
+            Ok(StoredEvent {
+                ts_utc_ms,
+                payload: EventPayload::Session(event),
+                ..
+            }) => Some(Ok((ts_utc_ms, event))),
+            Ok(_) => None,
+            Err(err) => Some(Err(err)),
+        });
+        session.collect()
+    }
 }
 
 pub(crate) fn preview_240(s: &str) -> String {

@@ -414,6 +414,24 @@ pub struct HarnessTelemetryNote {
     /// consumer that folded the same events itself must not add it to its totals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<TokenUsage>,
+    /// When the adapter took the run, started the CLI, read its first output and saw it exit
+    /// (FTR-USAGE). Set in the note the adapter writes once the CLI has exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<HarnessRunTimes>,
+}
+
+/// The times of one CLI run as its adapter saw them, in UTC milliseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessRunTimes {
+    /// The adapter took the run (before its scratch files and the CLI's start).
+    pub queued_at_utc_ms: i64,
+    /// The CLI's process started; `None` when it never did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_utc_ms: Option<i64>,
+    /// The CLI's first output on stdout or stderr.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_output_at_utc_ms: Option<i64>,
+    pub finished_at_utc_ms: i64,
 }
 
 impl HarnessTelemetryNote {
