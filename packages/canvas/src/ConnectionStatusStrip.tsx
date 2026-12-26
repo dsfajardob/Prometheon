@@ -20,7 +20,8 @@ const STRIP_CLASS = 'flex shrink-0 items-center gap-2 border-b border-border bg-
 
 /**
  * One line above the page: offline (when last seen, when it tries again) or a daemon of another
- * version (Reload). A reconnect that caught up says so once in a toast, which is read out.
+ * version (Reload). The offline line is no live region: the app's announcer says "Offline" once,
+ * and coming back is said once, by the toast (which is read out).
  */
 export function ConnectionStatusStrip(): ReactElement | null {
   const reach = useConnectionStore((s) => s.reach);
@@ -29,21 +30,22 @@ export function ConnectionStatusStrip(): ReactElement | null {
   const seconds = useConnectionStore(selectRetrySeconds);
   const mismatch = useConnectionStore(selectVersionMismatch);
   const daemonVersion = useConnectionStore((s) => s.daemonVersion);
+  const backOnlineAt = useConnectionStore((s) => s.backOnlineAtUtcMs);
   const caughtUpAt = useConnectionStore((s) => s.caughtUpAtUtcMs);
-  const toasted = useRef(caughtUpAt);
+  const toasted = useRef(backOnlineAt);
   useEffect(() => {
-    if (caughtUpAt === null || caughtUpAt === toasted.current) return;
-    toasted.current = caughtUpAt;
-    toast.success('Back online', { description: 'Caught up on what happened while the daemon was away.' });
-  }, [caughtUpAt]);
+    if (backOnlineAt === null || backOnlineAt === toasted.current) return;
+    toasted.current = backOnlineAt;
+    toast.success('Back online', caughtUpAt === backOnlineAt ? { description: 'Caught up on what happened while the daemon was away.' } : {});
+  }, [backOnlineAt, caughtUpAt]);
 
   if (reach === 'offline') {
     const retry = seconds === null || seconds === 0 ? 'Trying again now' : `Trying again in ${String(seconds)}s`;
     return (
-      <div role="status" data-testid="connection-offline-strip" className={STRIP_CLASS}>
+      <div data-testid="connection-offline-strip" className={STRIP_CLASS}>
         <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-warning" />
         <span className="font-medium">Offline: live views are paused.</span>
-        <span className="text-muted-foreground tabular-nums">
+        <span aria-hidden="true" className="text-muted-foreground tabular-nums">
           {lastSeen === null ? 'Not reached yet' : `Last seen ${formatRelativeTime(lastSeen, now)}`} · {retry}
         </span>
       </div>

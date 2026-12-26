@@ -23,7 +23,9 @@ export interface ConnectionStoreState {
   readonly retryAtUtcMs: number | null;
   /** Moves once a second while offline only: the app's one countdown clock. */
   readonly nowUtcMs: number;
-  /** Set each time a reconnect has asked for what it missed. */
+  /** Set each time the socket came back after the app had said "Offline". */
+  readonly backOnlineAtUtcMs: number | null;
+  /** Set (to `backOnlineAtUtcMs`) when that reconnect also asked for what it missed (`since_seq`). */
   readonly caughtUpAtUtcMs: number | null;
   readonly daemonVersion: string | null;
   readonly clientVersion: string | null;
@@ -44,8 +46,11 @@ export const selectVersionMismatch = (state: ConnectionStoreState): boolean =>
 export const selectRetrySeconds = (state: ConnectionStoreState): number | null =>
   state.retryAtUtcMs === null ? null : Math.max(0, Math.ceil((state.retryAtUtcMs - state.nowUtcMs) / 1_000));
 
+/** A loss shorter than this is a blip: the app says nothing about it. */
+export const OFFLINE_GRACE_MS = 2_000;
+
 const INITIAL = {
-  reach: 'connecting', lastSeenUtcMs: null, retryAtUtcMs: null, caughtUpAtUtcMs: null, daemonVersion: null,
+  reach: 'connecting', lastSeenUtcMs: null, retryAtUtcMs: null, backOnlineAtUtcMs: null, caughtUpAtUtcMs: null, daemonVersion: null,
 } as const satisfies Partial<ConnectionStoreState>;
 
 export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStoreState>> = create<ConnectionStoreState>()((set, get) => ({
@@ -54,29 +59,44 @@ export const useConnectionStore: UseBoundStore<StoreApi<ConnectionStoreState>> =
   clientVersion: null,
   watch({ stream, readHealth, clientVersion }: ConnectionWatchOptions): () => void {
     set({ clientVersion });
-    let stopped = false, away = false;
+    let stopped = false, lost = false, replayed = false;
     let tick: ReturnType<typeof setInterval> | null = null;
-    const stopTick = (): void => { if (tick !== null) { clearInterval(tick); tick = null; } };
+    let grace: ReturnType<typeof setTimeout> | null = null;
+    const stopTick = (): void => {
+      if (tick !== null) { clearInterval(tick); tick = null; }
+      if (grace !== null) { clearTimeout(grace); grace = null; }
+    };
     const readVersion = (): void => {
       readHealth().then((health) => { if (!stopped) set({ daemonVersion: health.version ?? null }); }, () => undefined);
     };
     readVersion();
     // No second socket and no second retry loop: the global socket's own are followed.
     const unsubscribe = stream?.subscribeGlobal({
-      onRetryScheduled: (delayMs) => {
-        const now = Date.now(), { reach, lastSeenUtcMs } = get();
-        away = true;
-        set({ reach: 'offline', retryAtUtcMs: now + delayMs, nowUtcMs: now, lastSeenUtcMs: reach === 'online' ? now : lastSeenUtcMs });
-        tick ??= setInterval((): void => { set({ nowUtcMs: Date.now() }); }, 1_000);
+      onRetryScheduled: (delayMs, cause) => {
+        const now = Date.now();
+        set({ retryAtUtcMs: now + delayMs, nowUtcMs: now });
+        // A lagged close reopens at the tail at once: the daemon is there, nothing is said.
+        if (cause === 'lagged' || lost) return;
+        lost = true;
+        if (get().reach === 'online') set({ lastSeenUtcMs: now });
+        grace = setTimeout((): void => {
+          grace = null;
+          set({ reach: 'offline', nowUtcMs: Date.now() });
+          tick ??= setInterval((): void => { set({ nowUtcMs: Date.now() }); }, 1_000);
+        }, OFFLINE_GRACE_MS);
       },
+      onOpened: (didReplay) => { replayed = didReplay; },
       onStateChange: (state) => {
         if (state !== 'connected') return;
         stopTick();
-        const now = Date.now();
-        // The socket reopened with `since_seq`: what was missed replays on it.
-        set({ reach: 'online', lastSeenUtcMs: now, retryAtUtcMs: null, nowUtcMs: now, ...(away ? { caughtUpAtUtcMs: now } : {}) });
-        if (away) readVersion();
-        away = false;
+        const now = Date.now(), wasOffline = get().reach === 'offline';
+        set({
+          reach: 'online', lastSeenUtcMs: now, retryAtUtcMs: null, nowUtcMs: now,
+          ...(wasOffline ? { backOnlineAtUtcMs: now, caughtUpAtUtcMs: replayed ? now : get().caughtUpAtUtcMs } : {}),
+        });
+        if (lost) readVersion();
+        lost = false;
+        replayed = false;
       },
     });
     return (): void => {

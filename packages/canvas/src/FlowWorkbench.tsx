@@ -195,9 +195,8 @@ export function ShellAnnouncements(): null {
   });
   useAnnounceTransition(turn === null ? '' : `${turn.id}:${turn.status}`, turn === null ? '' : `Turn “${turn.title}” ${TURN_WORDS[turn.status]}.`);
   const offline = useConnectionStore((state) => state.reach === 'offline');
+  // "Back online" is said by its toast, which is read out: said once, never twice.
   useAnnounceTransition(offline ? 'offline' : 'reachable', offline ? 'Offline: live views are paused.' : '');
-  const caughtUpAt = useConnectionStore((state) => state.caughtUpAtUtcMs);
-  useAnnounceTransition(String(caughtUpAt), 'Back online. Caught up on what happened while the daemon was away.');
   return null;
 }
 
