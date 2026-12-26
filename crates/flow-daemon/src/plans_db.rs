@@ -125,16 +125,17 @@ pub async fn record_limit(pool: &SqlitePool, hit: &ProviderLimitEvent) -> Result
 /// The latest windows of a workspace: CLI, reading, read time.
 pub type LatestWindows = Vec<(HarnessId, PlanWindowSample, i64)>;
 
-/// One workspace's latest windows and its limit hits of the 60 days before `now_utc_ms`, oldest
-/// first (a read never prunes, so older ones are left out here). Reads only.
+/// One workspace's latest windows read and its limit hits of the 60 days before `now_utc_ms`,
+/// hits oldest first (a read never prunes, so older ones are left out here). Reads only.
 pub async fn read_plans(
     pool: &SqlitePool,
     now_utc_ms: i64,
 ) -> Result<(LatestWindows, Vec<ProviderLimitEvent>), sqlx::Error> {
     let rows = sqlx::query(
         "SELECT harness_id, window_key, label, used_percent, resets_at_utc_ms, read_at_utc_ms
-         FROM plan_windows",
+         FROM plan_windows WHERE read_at_utc_ms >= ?",
     )
+    .bind(now_utc_ms.saturating_sub(KEEP_MS))
     .fetch_all(pool)
     .await?;
     let windows = (rows.iter())
@@ -173,24 +174,41 @@ pub async fn read_plans(
     Ok((windows, hits))
 }
 
-/// The tokens (input and output, as reported) of `harness`'s runs that started in
-/// `[from, until)` in this workspace; demo runs are never counted.
-pub async fn tokens_between(
+/// The tokens (input and output, as reported) of each span's CLI's runs that started in
+/// `[from, until)` in this workspace, in one grouped query; demo runs are never counted.
+pub async fn tokens_in_spans(
     pool: &SqlitePool,
-    harness: &HarnessId,
-    from_utc_ms: i64,
-    until_utc_ms: Option<i64>,
-) -> Result<u64, sqlx::Error> {
-    let sum: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)), 0)
-         FROM usage_records WHERE harness_id = ? AND is_demo = 0 AND started_at_utc_ms >= ?
-         AND (? IS NULL OR started_at_utc_ms < ?)",
-    )
-    .bind(harness.as_str())
-    .bind(from_utc_ms)
-    .bind(until_utc_ms)
-    .bind(until_utc_ms)
-    .fetch_one(pool)
-    .await?;
-    Ok(u64::try_from(sum).unwrap_or(0))
+    spans: &[(HarnessId, i64, Option<i64>)],
+) -> Result<Vec<u64>, sqlx::Error> {
+    if spans.is_empty() {
+        return Ok(Vec::new());
+    }
+    let values = vec!["(?, ?, ?, ?)"; spans.len()].join(", ");
+    let sql = format!(
+        "WITH spans(i, harness_id, from_ms, until_ms) AS (VALUES {values})
+         SELECT spans.i AS i,
+                COALESCE(SUM(COALESCE(u.input_tokens, 0) + COALESCE(u.output_tokens, 0)), 0) AS total
+         FROM spans LEFT JOIN usage_records u
+           ON u.harness_id = spans.harness_id AND u.is_demo = 0
+          AND u.started_at_utc_ms >= spans.from_ms
+          AND (spans.until_ms IS NULL OR u.started_at_utc_ms < spans.until_ms)
+         GROUP BY spans.i"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for (i, (harness, from, until)) in spans.iter().enumerate() {
+        let i = i64::try_from(i).unwrap_or(i64::MAX);
+        query = query
+            .bind(i)
+            .bind(harness.as_str())
+            .bind(*from)
+            .bind(*until);
+    }
+    let mut sums = vec![0_u64; spans.len()];
+    for row in query.fetch_all(pool).await? {
+        let (i, total): (i64, i64) = (row.get("i"), row.get("total"));
+        if let Some(slot) = usize::try_from(i).ok().and_then(|i| sums.get_mut(i)) {
+            *slot = u64::try_from(total).unwrap_or(0);
+        }
+    }
+    Ok(sums)
 }

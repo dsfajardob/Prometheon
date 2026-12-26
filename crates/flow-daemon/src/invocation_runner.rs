@@ -292,6 +292,8 @@ struct Watch {
     budgets: (InvocationBudgets, Instant),
     checks: bool,
     live: mpsc::Receiver<LiveInput>,
+    /// Told after plan readings are saved; `None` without a hold scheduler (some tests).
+    plans: Option<LimitHoldScheduler>,
 }
 
 impl Watch {
@@ -412,8 +414,12 @@ impl Watch {
             r.invocation_id = Some(self.plan.2.clone());
         }
         let saved = crate::plans_db::save_readings(self.db.pool(), &readings, now_utc_ms()).await;
-        if let Err(err) = saved {
-            tracing::warn!(error = %err, "plan windows not kept");
+        match saved {
+            Ok(()) => self
+                .plans
+                .iter()
+                .for_each(LimitHoldScheduler::plans_changed),
+            Err(err) => tracing::warn!(error = %err, "plan windows not kept"),
         }
     }
 
@@ -988,21 +994,30 @@ impl InvocationRunner {
             } else {
                 let (cut_on, agent) =
                     (req.plan.agent_snapshot.provider.clone(), &req.plan.agent_id);
-                let why = limit_why_for(class).filter(|_| req.publish_node_events);
-                if let (Some(why), false) = (why, moves.starting) {
-                    // The hit as the CLI reported it, for the Plans page (FTR-METER).
+                let found = limit_why_for(class);
+                let why = found.filter(|_| req.publish_node_events);
+                // The hit as the CLI reported it, for the Plans page (FTR-METER): a quota limit
+                // of an attempt that ran, whoever started it. A server that did not answer is
+                // no limit.
+                if let (Some(LimitWhy::Quota), false) = (found, moves.starting) {
                     let hit = ProviderLimitEvent {
                         harness_id: cut_on.clone(),
                         window_key: trace.limit_window.take(),
-                        message: Some(format!("{why:?}").to_lowercase()),
+                        message: Some("quota".to_owned()),
                         resets_at_utc_ms: trace.reset_at,
                         hit_at_utc_ms: now_utc_ms(),
                         invocation_id: Some(req.plan.invocation_id.to_string()),
                         session_id: req.plan.session_id.clone(),
                         tokens_before: None,
                     };
-                    if let Err(err) = crate::plans_db::record_limit(store.db().pool(), &hit).await {
-                        tracing::warn!(error = %err, "limit hit not kept for the Plans page");
+                    match crate::plans_db::record_limit(store.db().pool(), &hit).await {
+                        Ok(()) => self
+                            .holds
+                            .iter()
+                            .for_each(LimitHoldScheduler::plans_changed),
+                        Err(err) => {
+                            tracing::warn!(error = %err, "limit hit not kept for the Plans page")
+                        }
                     }
                 }
                 if let (Some(holds), Some(why), false) = (&self.holds, why, moves.starting) {
@@ -1729,6 +1744,7 @@ impl InvocationRunner {
             budgets: (plan.budgets.clone(), clock),
             checks: plan.expected_output.is_some(),
             live,
+            plans: self.holds.clone(),
         }
     }
 }

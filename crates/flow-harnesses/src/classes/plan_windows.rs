@@ -10,10 +10,13 @@ fn percent(value: Option<&Value>, scale: f64) -> Option<f64> {
     v.is_finite().then(|| v.clamp(0.0, 100.0))
 }
 
-/// A reset time in seconds since 1970, as milliseconds; 0 or less is no time.
+/// A reset time since 1970, as milliseconds: in seconds (a decimal too), or already in
+/// milliseconds from 1e11 up; 0 or less is no time.
 fn reset_ms(value: Option<&Value>) -> Option<i64> {
-    let secs = value?.as_i64().filter(|s| *s > 0)?;
-    secs.checked_mul(1000)
+    let at = value?.as_f64().filter(|v| v.is_finite() && *v > 0.0)?;
+    let ms = if at >= 1e11 { at } else { at * 1000.0 };
+    // A real time fits easily: anything past i64 is no time.
+    (ms < 9.0e18).then(|| ms.round() as i64)
 }
 
 fn event(
@@ -139,6 +142,27 @@ mod tests {
                 sample("opus", "opus", Some(100.0), None),
                 sample("seven_day", "7 days", Some(100.0), None),
             ]
+        );
+        // A reset time in milliseconds is taken as it is, a decimal one in seconds is read.
+        let ms = r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.5,"resetsAt":1797916375000}}}}"#;
+        assert_eq!(
+            parse(ms),
+            [sample(
+                "five_hour",
+                "5 hours",
+                Some(50.0),
+                Some(1_797_916_375_000)
+            )]
+        );
+        let decimal = r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.5,"resetsAt":1797916375.5}}}}"#;
+        assert_eq!(
+            parse(decimal),
+            [sample(
+                "five_hour",
+                "5 hours",
+                Some(50.0),
+                Some(1_797_916_375_500)
+            )]
         );
         // A run paid per token: limit information without unified windows gives none.
         let per_token = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour"}}"#;

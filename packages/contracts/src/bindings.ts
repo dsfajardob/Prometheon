@@ -6534,6 +6534,8 @@ export type PlanCliFacts = {
 	last_limit_at_utc_ms?: number | null,
 	/**  The tokens its runs reported that started since its last kept hit; `None` without one. */
 	tokens_since_last_limit?: number | null,
+	/**  Until when a hit that named no window holds: the CLI itself is at its limit before it. */
+	at_limit_until_utc_ms?: number | null,
 };
 
 /**
@@ -6623,6 +6625,11 @@ export type PlanWindowState = {
 	stale?: boolean,
 	/**  The window's reset time has passed since it was read: its share is no longer known. */
 	reset_since?: boolean,
+	/**
+	 *  Until when a limit hit on this window holds (exhausted before it); `None` without one.
+	 *  The screen weighs it against its own clock.
+	 */
+	exhausted_until_utc_ms?: number | null,
 };
 
 /**  Why a plan's worth is not shown for a period, in words the screen can say. */
@@ -6684,6 +6691,11 @@ export type PlansOverviewResponse = {
 	limit_events: ProviderLimitEvent[],
 	thresholds: PlanMeterThresholds,
 	clis?: PlanCliFacts[],
+	/**
+	 *  Known workspaces whose store could not be read (outdated, unavailable or failing): their
+	 *  readings, hits and tokens are not in these figures.
+	 */
+	stores_left_out?: number,
 };
 
 /**  A tool the user runs from a surface by an explicit click. */
