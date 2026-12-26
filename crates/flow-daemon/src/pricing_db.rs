@@ -32,10 +32,10 @@ pub(crate) async fn run_cost(
 ) -> RunCostSnapshot {
     let snapshot = &plan.agent_snapshot;
     let model = Some(snapshot.model.clone()).filter(|m| !m.is_empty());
-    let (price, mode) = harness_pricing(data_dir, snapshot.provider.clone(), model).await;
+    let pricing = harness_pricing(data_dir, snapshot.provider.clone(), model).await;
     let facts = BillingFacts {
-        mode,
-        local: false,
+        mode: pricing.mode,
+        local: pricing.local,
         cli_says,
         billing_variable_passed: env.is_some_and(|e| !e.billing_passed.is_empty()),
         last_plan_window_utc_ms: None,
@@ -46,7 +46,7 @@ pub(crate) async fn run_cost(
     compute_run_cost(
         reported_cost(&result.usage),
         tokens,
-        price.as_ref(),
+        pricing.price.as_ref(),
         billing,
     )
 }

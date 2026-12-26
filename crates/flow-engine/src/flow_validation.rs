@@ -1076,6 +1076,7 @@ mod tests {
                 efforts: efforts.iter().map(|e| EffortId::from(*e)).collect(),
                 default_effort: efforts.first().map(|e| EffortId::from(*e)),
                 price_per_mtok: None,
+                local: None,
             }],
             default_model: Some(model.to_owned()),
             install_hint: None,

@@ -55,12 +55,14 @@
     {
       "id": "gemini-4-carbon",
       "label": "Gemini 4 Carbon (High)",
-      "efforts": ["low", "medium", "high", "max"]
+      "efforts": ["low", "medium", "high", "max"],
+      "price_per_mtok": { "input": 4, "output": 20, "cached_input": 0.2, "effective_date": "2026-12-25", "source": "provider_list" }
     },
     {
       "id": "gemini-4-neon",
       "label": "Gemini 4 Neon (Medium)",
-      "efforts": ["low", "medium", "high"]
+      "efforts": ["low", "medium", "high"],
+      "price_per_mtok": { "input": 3, "output": 15, "cached_input": 0.15, "effective_date": "2026-12-25", "source": "provider_list" }
     },
     {
       "id": "gemini-3.1-pro",

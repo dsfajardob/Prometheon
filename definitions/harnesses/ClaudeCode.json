@@ -63,12 +63,14 @@
     {
       "id": "claude-opus-4-6",
       "label": "Claude Opus 4.6",
-      "efforts": ["low", "medium", "high", "max"]
+      "efforts": ["low", "medium", "high", "max"],
+      "price_per_mtok": { "input": 5, "output": 25, "cached_input": 0.5, "effective_date": "2026-12-25", "source": "provider_list" }
     },
     {
       "id": "claude-sonnet-4-6",
       "label": "Claude Sonnet 4.6",
-      "efforts": ["low", "medium", "high"]
+      "efforts": ["low", "medium", "high"],
+      "price_per_mtok": { "input": 3, "output": 15, "cached_input": 0.3, "effective_date": "2026-12-25", "source": "provider_list" }
     },
     {
       "id": "claude-haiku-5-5",
@@ -78,7 +80,8 @@
     {
       "id": "claude-haiku-4-5",
       "label": "Claude Haiku 4.5",
-      "efforts": []
+      "efforts": [],
+      "price_per_mtok": { "input": 1, "output": 5, "cached_input": 0.1, "effective_date": "2026-12-25", "source": "provider_list" }
     }
   ]
 }

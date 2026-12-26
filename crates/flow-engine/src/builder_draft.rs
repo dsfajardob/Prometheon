@@ -841,6 +841,7 @@ mod tests {
                     efforts: vec![EffortId::new("medium"), EffortId::new("high")],
                     default_effort: Some(EffortId::new("medium")),
                     price_per_mtok: None,
+                    local: None,
                 }],
                 default_model: Some("claude-sonnet-4-6".to_owned()),
                 install_hint: None,
