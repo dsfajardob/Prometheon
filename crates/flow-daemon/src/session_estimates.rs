@@ -734,6 +734,8 @@ mod tests {
             input: 1.0,
             output: 3.0,
             cached_input: None,
+            source: None,
+            effective_date: None,
         };
         let actuals = card_actuals(&rows, |h, m| {
             (h.is_some() && m != Some("model-run_5")).then_some(price)

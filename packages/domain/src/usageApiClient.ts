@@ -5,10 +5,13 @@ import {
   expectArray, expectBoolean, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString,
   expectStringArray, fetchJson, normalizeBaseUrl,
 } from './wireHelpers';
+import { parseMoney } from './plansStore';
 
 /** `GET /api/sessions/{id}/usage`: a session's usage, summed in SQL by the daemon. */
 export interface UsageApiClient {
   readonly sessionUsage: (sessionId: string) => Promise<SessionUsageReport>;
+  /** `GET /api/usage`: the totals of every known project since a time. */
+  readonly usageTotals?: ((sinceUtcMs: number) => Promise<UsageTotals>) | undefined;
 }
 
 /** How a count no CLI reported reads: never as 0. */
@@ -74,6 +77,19 @@ function parseTotals(value: unknown, field: string): UsageTotals {
     checked_outputs: n('checked_outputs'),
     valid_outputs: n('valid_outputs'),
     limit_hits: n('limit_hits'),
+    ...moneyOf(rec, field),
+  };
+}
+
+/** The money fields of a totals row; an older daemon sends none, and none are set then. */
+function moneyOf(rec: Readonly<Record<string, unknown>>, field: string): Pick<UsageTotals, 'money' | 'unknown_billing' | 'library_tool_runs' | 'priced_as_of'> {
+  const money = parseMoney(rec['money'], `${field}.money`);
+  if (money === undefined) return {};
+  return {
+    money,
+    unknown_billing: expectNullableNumber(rec['unknown_billing'], `${field}.unknown_billing`) ?? 0,
+    library_tool_runs: expectNullableNumber(rec['library_tool_runs'], `${field}.library_tool_runs`) ?? 0,
+    priced_as_of: expectNullableString(rec['priced_as_of'], `${field}.priced_as_of`),
   };
 }
 
@@ -131,6 +147,10 @@ export function createUsageApiClient(baseUrl: string): UsageApiClient {
   return {
     sessionUsage: (sessionId) => fetchJson(
       `${root}/sessions/${encodeURIComponent(sessionId)}/usage`, { method: 'GET' }, (raw) => parseSessionUsageReport(raw),
+    ),
+    usageTotals: (sinceUtcMs) => fetchJson(
+      `${root}/usage?since_utc_ms=${String(sinceUtcMs)}`, { method: 'GET' },
+      (raw) => parseTotals(expectRecord(raw, 'usage')['totals'], 'usage.totals'),
     ),
   };
 }

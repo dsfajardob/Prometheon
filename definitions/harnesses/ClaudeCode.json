@@ -21,6 +21,7 @@
   "billing_env_vars": [
     { "name": "ANTHROPIC_API_KEY", "effect": "Claude Code then uses this Anthropic API key and bills that account per use instead of the plan you signed in with." }
   ],
+  "billing_signal": { "field": "apiKeySource of the stream's init line", "checked_versions": "" },
   "isolation_limits": [
     "Settings your organization manages for Claude Code still apply: a clean run turns off your user, project and local settings files, not those.",
     "Whether CLAUDE.md files in the working folder and the folders above it are read is not confirmed: Claude Code's help names only --bare and --safe-mode for that, and --bare does not use your plan sign-in.",
@@ -63,13 +64,15 @@
       "id": "claude-opus-4-6",
       "label": "Claude Opus 4.6",
       "efforts": ["low", "medium", "high", "max"],
-      "supports_vision": true
+      "supports_vision": true,
+      "price_per_mtok": { "input": 5, "output": 25, "cached_input": 0.5, "effective_date": "2026-12-25", "source": "provider_list" }
     },
     {
       "id": "claude-sonnet-4-6",
       "label": "Claude Sonnet 4.6",
       "efforts": ["low", "medium", "high"],
-      "supports_vision": true
+      "supports_vision": true,
+      "price_per_mtok": { "input": 3, "output": 15, "cached_input": 0.3, "effective_date": "2026-12-25", "source": "provider_list" }
     },
     {
       "id": "claude-haiku-5-5",
@@ -81,7 +84,8 @@
       "id": "claude-haiku-4-5",
       "label": "Claude Haiku 4.5",
       "efforts": [],
-      "supports_vision": true
+      "supports_vision": true,
+      "price_per_mtok": { "input": 1, "output": 5, "cached_input": 0.1, "effective_date": "2026-12-25", "source": "provider_list" }
     }
   ]
 }

@@ -67,6 +67,7 @@ import {
   useRunTelemetryStore,
   useSessionStore,
   withYoloFlips,
+  createPlansApiClient,
 } from '@prometheon/domain';
 import type {
   ChatApiClient,
@@ -103,7 +104,7 @@ import { createDefaultPluginRegistry } from '../registry';
 import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
-import type { ConfirmedSessionControl } from './SessionPauseBanner';
+import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseBanner';
 import { SessionRoundsBar } from './SessionRoundsBar';
 import { sessionRepeat } from './sessionFormatters';
 import { SessionTurnLine } from './SessionTurnLine';
@@ -499,6 +500,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [openPictureId, setOpenPictureId] = useState<PictureRequestId | null>(null);
   const openPicture = pictureRequests?.find((r) => r.id === openPictureId && r.state.state === 'pending');
   const pictureAssetUrl = useCallback((hash: string): string => `${resolvedApiBaseUrl.replace(/\/+$/, '')}/api/assets/${encodeURIComponent(hash)}`, [resolvedApiBaseUrl]);
+  const costLimitControls = useMemo((): CostLimitControls => ({
+    plansClient: createPlansApiClient(resolvedApiBaseUrl),
+    onStop: () => { setConfirmControl('cancel'); },
+  }), [resolvedApiBaseUrl]);
   const [inspectedInvocation, setInspectedInvocation] = useState<{ readonly sessionId: SessionId; readonly invocationId: string } | null>(null);
   const inspectedInvocationId = inspectedInvocation?.sessionId === session.id ? inspectedInvocation.invocationId : null;
   // The card whose detail drawer is open, kept per session so another session never shows it.
@@ -1075,6 +1080,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         onResume={() => {
           runControl('resume');
         }}
+        costLimit={costLimitControls}
       />
       {pendingQuestions > 0 ? (
         <div role="status" data-testid="session-questions-banner" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-foreground">

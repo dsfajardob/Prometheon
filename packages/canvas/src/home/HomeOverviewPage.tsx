@@ -75,6 +75,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
+import { RecentMoneyTile, useRecentUsageTotals } from '../session/RecentMoneyTile';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
 import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
@@ -385,6 +386,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   }, [continueSessions, resumableSessions]);
 
   const harnesses = useAgentRosterStore((state) => state.harnesses);
+  const recentTotals = useRecentUsageTotals(sessions.length);
   const overview = useMemo(
     () =>
       computeLast30DaysOverview(
@@ -1092,22 +1094,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                   )}
                   hint={`${formatCompactTokens(overview.totalInputTokens)} in · ${formatCompactTokens(overview.totalOutputTokens)} out`}
                 />
-                <StatTile
-                  label="Cost"
-                  value={
-                    <>
-                      {`$${overview.billedUsd.toFixed(2)}`}{' '}
-                      <span className="text-xs font-normal tracking-normal text-muted-foreground">
-                        CLI
-                      </span>
-                    </>
-                  }
-                  hint={
-                    overview.apiEquivalentUsd === null
-                      ? 'No model price for API-eq'
-                      : `$${overview.apiEquivalentUsd.toFixed(2)} API-eq`
-                  }
-                />
+                <RecentMoneyTile totals={recentTotals} />
               </div>
 
               <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">

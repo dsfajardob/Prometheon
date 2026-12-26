@@ -69,6 +69,7 @@ pub mod plugin_enablement;
 pub mod plugin_manifest;
 pub mod preferences;
 pub mod preview_policy;
+pub mod pricing;
 pub mod project_dashboard;
 pub mod project_rules;
 pub mod prompt_composer;

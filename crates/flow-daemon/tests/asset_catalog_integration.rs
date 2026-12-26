@@ -326,7 +326,9 @@ async fn another_session_with_the_same_bytes_gets_its_own_row_and_event() -> Tes
     assert_eq!(versions(&second), [2]);
     assert!(db.keep_collected_assets(&two, logo()).await?.is_empty());
     assert_eq!(count(db.pool(), COLLECTED).await?, 2);
-    let listed = db.list_session_assets(&SessionId::new("ses_2"), None, 50).await?;
+    let listed = db
+        .list_session_assets(&SessionId::new("ses_2"), None, 50)
+        .await?;
     assert_eq!(listed.assets, second);
     Ok(())
 }

@@ -779,6 +779,10 @@ export type AppSettings = {
 	 *  `POST /api/disclaimer/accept`; no settings write, import or export changes it.
 	 */
 	disclaimer_acceptance?: DisclaimerAcceptance | null,
+	/**  What the user pays each month for each CLI's plan, from a day on (FTR-PRICING). */
+	plan_prices?: PlanPriceEntry[] | null,
+	/**  The ceilings on what sessions spend and their artifacts take (FTR-PRICING). */
+	cost_limits?: CostCeilingSettings | null,
 };
 
 export type AppearancePreferences = {
@@ -1410,6 +1414,21 @@ export type BackupContentCounts = {
 	assets: number,
 };
 
+/**  How one run was paid. */
+export type BillingClass = 
+/**  On the user's plan: its dollar figure is what the same tokens would cost on the API. */
+"plan" | 
+/**  Billed per token to the account a billing variable named. */
+"billed" | 
+/**  On a model server on the user's own machine: free. */
+"local" | 
+/**
+ *  Nothing says how it was paid (no plan window seen in the last 7 days, no billing
+ *  variable, no statement of the CLI it recognises): its dollar figure counts with the
+ *  plan's API-equivalent, and the screen says "billing not confirmed".
+ */
+"unknown";
+
 /**
  *  One environment variable that changes who pays for a CLI's work, as its harness definition
  *  file names it.
@@ -1418,6 +1437,27 @@ export type BillingEnvVar = {
 	name: string,
 	/**  One sentence saying what passing it on does, shown beside its tick box. */
 	effect: string,
+};
+
+/**
+ *  How the user says a CLI's runs are paid, in their harness file (`billing_mode`). `Auto`
+ *  (the default) reads it from each run: billed when a billing variable was passed to it.
+ */
+export type BillingMode = "auto" | 
+/**  Always on the user's plan (a subscription): no run is billed per token. */
+"plan" | 
+/**  Always billed per token. */
+"billed";
+
+/**
+ *  What a CLI's own stream says about how a run is paid, as its harness class reads it
+ *  (FTR-PRICING): only the class it derives is kept, never the value the CLI printed.
+ */
+export type BillingSignalDef = {
+	/**  Where in the stream it is, in words (`apiKeySource` of the init line). */
+	field: string,
+	/**  CLI versions the reading was checked with; empty: not confirmed. */
+	checked_versions?: string,
 };
 
 export type Blake3Hash = string;
@@ -2756,6 +2796,30 @@ export type CopySpecToProjectResponse = {
 	version: number,
 	bytes_written: number,
 };
+
+/**
+ *  The ceilings that pause a session before it spends more (a person resumes it). Each `None`
+ *  is no ceiling.
+ */
+export type CostCeilingSettings = {
+	/**  Billed dollars one session may spend. */
+	max_session_billed_usd?: number | null,
+	/**  Bytes one file a run keeps may take (an artifact over it is refused). */
+	artifact_limit_bytes?: number,
+};
+
+/**  Where a run's dollar figure came from. */
+export type CostSource = 
+/**  The CLI reported the cost of the run itself. */
+"cli_reported" | 
+/**  The run's tokens at the model's price in the harness file. */
+"catalog" | 
+/**  The model has no price: no figure. */
+"no_price" | 
+/**  The CLI did not report the tokens to price: no figure. */
+"not_reported" | 
+/**  A local model ran it: it cost nothing. */
+"local";
 
 export type CreateAgentProfileRequest = {
 	project_id?: ProjectId | null,
@@ -4997,6 +5061,13 @@ export type HarnessDefinitionFile = {
 	 */
 	billing_env_vars?: BillingEnvVar[] | null,
 	/**
+	 *  How the user says this CLI's runs are paid (FTR-PRICING). Left out, it is `Auto`: read
+	 *  from each run's billing variables. A word, never a key.
+	 */
+	billing_mode?: BillingMode | null,
+	/**  What the CLI's stream says about how a run is paid, when its class reads it. */
+	billing_signal?: BillingSignalDef | null,
+	/**
 	 *  What this CLI cannot be told to leave out of a run (its own memory, instruction files
 	 *  above the working folder), one plain sentence each. Shown to the user; the flags and
 	 *  variables that do hold something stay in the harness class.
@@ -5102,6 +5173,8 @@ export type HarnessModelDef = {
 	 *  warns of nothing.
 	 */
 	supports_vision?: boolean | null,
+	/**  The model runs on this computer: its runs are billed as local and cost nothing. */
+	local?: boolean | null,
 };
 
 /**  One harness's descriptor paired with its detected state on this computer. */
@@ -5122,22 +5195,22 @@ export type HarnessReportSection = { kind: "facts"; title: string; items: Report
  */
 export type HarnessStreamEvent = 
 /**  Text the agent wrote for the reader. */
-({ type: "text"; text: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "text"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  Incremental text delta streamed by the agent. */
-({ type: "text_delta"; text: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "text_delta"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  The agent's reasoning, when the harness streams it. */
-({ type: "reasoning"; text: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "reasoning"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  Incremental reasoning delta streamed by the agent. */
-({ type: "reasoning_delta"; text: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "reasoning_delta"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**
  *  The agent started using a tool. `call_id` pairs it with its result when the CLI runs
  *  tools in parallel.
  */
-({ type: "tool_call"; name: string; summary: string; call_id?: string | null }) & { conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; text?: never } | 
+({ type: "tool_call"; name: string; summary: string; call_id?: string | null }) & { billing?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; text?: never } | 
 /**  A tool finished. */
-({ type: "tool_result"; name: string; ok: boolean; summary: string; call_id?: string | null }) & { conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; text?: never } | 
+({ type: "tool_result"; name: string; ok: boolean; summary: string; call_id?: string | null }) & { billing?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; text?: never } | 
 /**  A diagnostic or progress log line emitted by the harness subprocess. */
-({ type: "log_line"; line: string; source?: StreamSource | null }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; status?: never; summary?: never; text?: never } | 
+({ type: "log_line"; line: string; source?: StreamSource | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; status?: never; summary?: never; text?: never } | 
 /**
  *  Tokens spent. `usage.input_tokens` counts fresh input, including what the provider wrote
  *  to its cache; input served FROM the cache is reported separately in `cached_input_tokens`.
@@ -5161,21 +5234,26 @@ export type HarnessStreamEvent =
 	cache_read_tokens?: number | null,
 }) | 
 /**  The agent produced a file worth keeping (a picture, a document). */
-({ type: "asset"; path: string; kind?: AssetKind | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | ({ type: "quota"; status: QuotaStatus }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; summary?: never; text?: never } | 
+({ type: "asset"; path: string; kind?: AssetKind | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | ({ type: "quota"; status: QuotaStatus }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; summary?: never; text?: never } | 
 /**  A rate-limit, quota, or budget limit was reached during the invocation. */
-({ type: "limit_hit"; kind: string; message?: string | null; reset_unix_ms?: number | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "limit_hit"; kind: string; message?: string | null; reset_unix_ms?: number | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  The id to pass back in `ConversationMode::Resume` or `Fork`. */
-({ type: "conversation"; conversation_id: string }) & { call_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "conversation"; conversation_id: string }) & { billing?: never; call_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  A CLI session started and reported its session identifier. */
-({ type: "session_started"; session_id: string; model?: string | null }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "session_started"; session_id: string; model?: string | null; 
+/**
+ *  How the CLI says this run is paid (FTR-PRICING), derived by its class: `Unknown` for
+ *  a value it does not recognise. Absent when the CLI says nothing.
+ */
+billing?: BillingClass | null }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  The final answer of the invocation. */
-({ type: "result"; text: string; json?: Value | null }) & { call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+({ type: "result"; text: string; json?: Value | null }) & { billing?: never; call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  Explicit final completion event of the stream. */
-({ type: "final"; text: string; json?: Value | null }) & { call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | ({ type: "error"; message: string }) & { call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "final"; text: string; json?: Value | null }) & { billing?: never; call_id?: never; conversation_id?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never } | ({ type: "error"; message: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  A structured line of a kind this harness class does not map. */
-({ type: "unknown"; kind: string }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
+({ type: "unknown"; kind: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  An unrecognized stream event preserved with its optional raw payload. */
-({ type: "unknown_event"; kind: string; raw?: string | null }) & { call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
+({ type: "unknown_event"; kind: string; raw?: string | null }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; reset_unix_ms?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never };
 
 /**
  *  A node held at a breakpoint now (`GET /api/sessions/{id}/breakpoints/held`), with the id
@@ -5716,6 +5794,8 @@ export type InvocationResult = {
 	 *  holds the sums; a count no report held is `None` here.
 	 */
 	reported?: ReportedUsage | null,
+	/**  What it cost and how it was paid, frozen on its usage record (FTR-PRICING). */
+	cost?: RunCostSnapshot | null,
 };
 
 /**
@@ -6247,7 +6327,9 @@ export type LimitHoldSummary = {
 
 export type LimitKind = "rounds" | "wall_clock" | "token_budget" | "quota" | 
 /**  A talk line's conversation has no messages left. */
-"conversation";
+"conversation" | 
+/**  The session's billed runs reached its cost limit (FTR-PRICING). */
+"billed_cost";
 
 export type LimitWaitingInvocation = {
 	invocation_id: string,
@@ -6537,6 +6619,26 @@ export type ModelPrice = {
 	output: number,
 	/**  Price of input tokens served from the provider's cache, when it differs. */
 	cached_input?: number | null,
+	/**  The day this price was read (`YYYY-MM-DD`), frozen with each run priced by it. */
+	effective_date?: string | null,
+	/**  Where the price was read. */
+	source?: PriceSource | null,
+};
+
+/**  Money over a set of runs, kept apart by how they were paid. */
+export type MoneyBreakdown = {
+	/**  What the billed runs cost. */
+	billed_usd: number,
+	/**  What the plan runs would have cost on the API. */
+	plan_api_equivalent_usd: number,
+	/**  Runs without a figure (no price, or tokens not reported): the sums leave them out. */
+	unpriced_runs: number,
+	/**  Billed runs with a figure, and without one (in `unpriced_runs` too). */
+	billed_priced_runs?: number,
+	billed_unpriced_runs?: number,
+	/**  Plan runs and runs not known to be billed, with a figure and without one. */
+	plan_priced_runs?: number,
+	plan_unpriced_runs?: number,
 };
 
 /**
@@ -6952,6 +7054,16 @@ export type PinDashboardMetricRequest = {
 	unit?: string | null,
 };
 
+/**  What the user pays for one CLI's plan each month, from a day on (`AppSettings.plan_prices`). */
+export type PlanPriceEntry = {
+	harness_id: HarnessId,
+	/**  The plan's name as the user wrote it ("Max", "Pro"). */
+	plan_name: string,
+	monthly_usd: number,
+	/**  The first day this price holds; the next entry's day ends it. */
+	effective_from: string,
+};
+
 export type PlanQuotaWindow = {
 	label: string,
 	used_percent: number,
@@ -6965,6 +7077,59 @@ export type PlanQuotaWindow = {
 export type PlanWave = {
 	number: number,
 	card_codes: string[],
+};
+
+/**  Why a plan's worth is not shown for a period, in words the screen can say. */
+export type PlanWorthOmitted = 
+/**  The period is not whole calendar months (UTC). */
+"not_whole_months" | 
+/**  The period reaches into the month that is not over yet. */
+"month_not_over" | 
+/**  The view is filtered by more than one CLI: a plan is one CLI's. */
+"filtered" | 
+/**  The user gave no plan price for this CLI in the period. */
+"no_plan_price" | 
+/**  None of the CLI's plan runs in the period has a figure. */
+"not_priced";
+
+/**
+ *  `GET /api/plans/worth`: each CLI's row, and how many known workspaces could not be read
+ *  (outdated, unavailable or not made yet), whose runs the rows leave out.
+ */
+export type PlanWorthResponse = {
+	rows: PlanWorthRow[],
+	workspaces_left_out: number,
+};
+
+/**
+ *  One CLI's plan worth over a period (`GET /api/plans/worth`): the summary, or why it is not
+ *  shown.
+ */
+export type PlanWorthRow = {
+	harness_id: HarnessId,
+	summary?: PlanWorthSummary | null,
+	omitted?: PlanWorthOmitted | null,
+};
+
+/**
+ *  What one CLI's plan was worth over a period: the API price of the tokens its plan runs used,
+ *  beside what the plan cost.
+ */
+export type PlanWorthSummary = {
+	harness_id: HarnessId,
+	/**  What the plan cost over the period; `None` when the user gave no plan price. */
+	plan_usd?: number | null,
+	/**  The API price of the plan runs that have one. */
+	api_equivalent_usd: number,
+	/**  Plan runs left out of `api_equivalent_usd`: no price, or tokens not reported. */
+	unpriced_runs: number,
+	period_from_utc_ms: number,
+	period_to_utc_ms: number,
+	/**
+	 *  How many times the plan's price its API-equivalent was: only over whole past months with
+	 *  a plan price.
+	 */
+	multiplier?: number | null,
 };
 
 /**  A tool the user runs from a surface by an explicit click. */
@@ -7556,6 +7721,13 @@ export type PreviewMode = "command" | "static_files";
 
 /**  Lifecycle state of a running or recently ended preview instance. */
 export type PreviewStatus = "starting" | "running" | "stopped" | "failed";
+
+/**  Where a model's price was read. */
+export type PriceSource = 
+/**  The provider's published price list, as shipped in the harness file. */
+"provider_list" | 
+/**  The user set it. */
+"user";
 
 /**
  *  The body of `POST /api/invocations/{id}/processes/command`: one kept process of that run,
@@ -8726,6 +8898,24 @@ export type RouterBranchRule = {
 /**  What a break rule ends when its condition holds. A rule never starts or adds a round. */
 export type RuleEnds = "round" | "session";
 
+/**
+ *  A run's cost as it was when the run finished, never computed again (a later price change
+ *  leaves it as it was).
+ */
+export type RunCostSnapshot = {
+	/**  `None` when `source` is `NoPrice` or `NotReported`: never a made-up 0. */
+	cost_usd?: number | null,
+	source: CostSource,
+	/**  The `effective_date` of the price used, when it came from the catalog. */
+	price_date?: string | null,
+	billing_class: BillingClass,
+	/**
+	 *  `cost_usd` is a floor: the run moved to another CLI or model and one of its attempts has
+	 *  no figure. Summed as it is, and counted as not priced in its class.
+	 */
+	partial?: boolean | null,
+};
+
 export type RunDetailsResponse = {
 	summary: RunSummary,
 	nodes: NodeExecutionSnapshot[],
@@ -9490,6 +9680,29 @@ export type SessionCompareResponse = {
 	 *  settings cannot be told apart.
 	 */
 	settings_unknown?: boolean,
+};
+
+/**
+ *  The billed cost limit a person sets for one session (`PUT /api/sessions/{id}/cost-limit`),
+ *  over the app's `max_session_billed_usd`.
+ */
+export type SessionCostLimit = {
+	max_billed_usd: number,
+};
+
+/**
+ *  `GET /api/sessions/{id}/cost-limit`: the limit a session's billed runs are held to, and what
+ *  they cost so far. `billed_usd` holds the floors of runs priced in part; `billed_unpriced_runs`
+ *  counts those and the billed runs with no figure, which the limit can see only in part or not
+ *  at all, and the screen says so.
+ */
+export type SessionCostLimitView = {
+	/**  The limit in force: the session's own when a person set one, else the app's. */
+	max_billed_usd?: number | null,
+	/**  The limit is the session's own (a person raised it), not the app's. */
+	own: boolean,
+	billed_usd: number,
+	billed_unpriced_runs: number,
 };
 
 /**
@@ -11969,6 +12182,10 @@ export type UsageRecord = {
 	/**  The CLI harness that ran it; `None` for a custom program. */
 	harness_id?: HarnessId | null,
 	source?: UsageSource,
+	/**  What it cost, frozen when it finished (FTR-PRICING); `None` before a cost was set. */
+	cost?: RunCostSnapshot | null,
+	/**  It used a tool from the user's library (a library skill or agent). */
+	used_library_tool?: boolean,
 	model?: string | null,
 	effort?: EffortId | null,
 	flow_id?: FlowId | null,
@@ -12052,6 +12269,17 @@ export type UsageTotals = {
 	checked_outputs: number,
 	valid_outputs: number,
 	limit_hits: number,
+	/**  What the records cost, billed apart from the plan's API-equivalent (FTR-PRICING). */
+	money?: MoneyBreakdown,
+	/**
+	 *  Records whose billing is not known: counted in the API-equivalent ("billing not
+	 *  confirmed").
+	 */
+	unknown_billing?: number,
+	/**  Records that used a tool from the user's library. */
+	library_tool_runs?: number,
+	/**  The latest price day (`YYYY-MM-DD`) a counted record was priced at from the catalog. */
+	priced_as_of?: string | null,
 };
 
 /**  Why an estimate has no USD range. */

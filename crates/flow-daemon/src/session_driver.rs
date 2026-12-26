@@ -7872,7 +7872,10 @@ impl Driver {
         let guard = Arc::clone(&self.control).lock_owned().await;
         let session = self.store.db().get_session(&self.sid, None).await?;
         let halt = session.and_then(|s| self.halt(&s));
-        if halt.is_some() || self.paused_for_disclaimer().await? {
+        if halt.is_some()
+            || self.paused_for_disclaimer().await?
+            || self.paused_at_cost_limit().await?
+        {
             return Ok(None);
         }
         Ok(Some(guard))
@@ -7885,7 +7888,23 @@ impl Driver {
         if crate::disclaimer::is_accepted(self.runs.data_dir()).await {
             return Ok(false);
         }
-        let reason = PauseReason::DisclaimerRequired;
+        self.pause_for(PauseReason::DisclaimerRequired).await
+    }
+
+    /// Pauses the session with [`LimitKind::BilledCost`] once its billed runs reached its limit
+    /// (FTR-PRICING): the one a person set for it, else the app's. Running work finishes; a
+    /// resume goes on only once the limit was raised. True when nothing may start.
+    async fn paused_at_cost_limit(&mut self) -> Result<bool, DaemonError> {
+        let (pool, dir) = (self.store.db().pool(), self.runs.data_dir());
+        if !crate::pricing_db::over_cost_limit(pool, dir, &self.sid).await? {
+            return Ok(false);
+        }
+        let kind = LimitKind::BilledCost;
+        self.pause_for(PauseReason::Limit { kind }).await
+    }
+
+    /// Pauses the session for `reason`, the turn left as it is. True: nothing may start.
+    async fn pause_for(&mut self, reason: PauseReason) -> Result<bool, DaemonError> {
         let finishing_runs = u32::try_from(self.running.len()).unwrap_or(u32::MAX);
         let mut moved = None;
         self.try_edit(|s| {

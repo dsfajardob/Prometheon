@@ -784,6 +784,7 @@ mod tests {
         assert!(start.contains(&HarnessStreamEvent::SessionStarted {
             session_id: "ses_oc_1".to_owned(),
             model: Some("qwen3.5".to_owned()),
+            billing: None,
         }));
 
         let finish = OpenCodeHarness.parse_stream_line(

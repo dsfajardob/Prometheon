@@ -364,10 +364,10 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     );
     expect(onOpenSession).toHaveBeenCalledWith('ses_fixture_active');
 
-    // Last 30 days displays CLI + API-eq cost and sparkline
+    // Last 30 days shows the daemon's billed money (none read here: not priced, never $0) and the sparkline
     const last30 = screen.getByTestId('home-section-last-30-days');
-    expect(last30.textContent).toContain('$0.00 CLI');
-    expect(last30.textContent).toContain('API-eq');
+    expect(screen.getByTestId('recent-billed').textContent).toBe('not priced');
+    expect(last30.textContent).toContain('API-equivalent');
     expect(screen.getByLabelText('30-day daily activity sparkline')).toBeTruthy();
   });
 

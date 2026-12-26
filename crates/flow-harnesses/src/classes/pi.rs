@@ -341,6 +341,7 @@ fn parse_pi_json(
                 HarnessStreamEvent::SessionStarted {
                     session_id: id.to_owned(),
                     model: None,
+                    billing: None,
                 },
                 HarnessStreamEvent::Conversation { conversation_id },
             ]

@@ -1,6 +1,8 @@
+import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { LimitKind, PauseReason, Session } from '@prometheon/contracts';
-import { useDisclaimerStore } from '@prometheon/domain';
+import type { LimitKind, PauseReason, Session, SessionCostLimitView } from '@prometheon/contracts';
+import { Spec002ApiError, formatDollars, useDisclaimerStore } from '@prometheon/domain';
+import type { PlansApiClient } from '@prometheon/domain';
 import {
   Alert,
   AlertDescription,
@@ -11,6 +13,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Button,
+  Input,
 } from '@prometheon/ui';
 import { Pause, Play } from 'lucide-react';
 import { formatDateTimeStamp } from './sessionFormatters';
@@ -24,6 +27,7 @@ const LIMIT_TEXT: Readonly<Record<LimitKind, string>> = {
   token_budget: 'it used up its token budget',
   quota: 'a CLI reached its usage quota',
   conversation: 'a conversation ran out of messages',
+  billed_cost: 'its billed runs reached the session cost limit',
 };
 
 /** The one sentence the UI shows for a session held back by the disclaimer. */
@@ -50,16 +54,85 @@ function describePauseReason(reason: Exclude<PauseReason, { reason: 'disclaimer_
   }
 }
 
+/** What a session paused at its cost limit offers: its billed money and limit, a higher limit, or Stop. */
+export interface CostLimitControls {
+  readonly plansClient: Pick<PlansApiClient, 'saveSessionCostLimit' | 'sessionCostLimit'> | null;
+  /** Ends the session (asks first). */
+  readonly onStop: () => void;
+}
+
 export interface SessionPauseBannerProps {
   readonly session: Session;
   readonly busy: boolean;
   readonly onStopNow: () => void;
   readonly onResume: () => void;
+  readonly costLimit?: CostLimitControls | undefined;
+}
+
+export function isPausedAtCostLimit(session: Session): boolean {
+  const reason = session.pause_reason;
+  return session.status === 'Paused' && reason?.reason === 'limit' && reason.kind === 'billed_cost';
+}
+
+/** The billed money so far and a higher limit for this session only, then Resume; or Stop. */
+function RaiseCostLimit(props: { readonly session: Session; readonly busy: boolean; readonly controls: CostLimitControls; readonly onResume: () => void }): ReactElement {
+  const { session, busy, controls, onResume } = props;
+  const [view, setView] = useState<SessionCostLimitView | null>(null);
+  const [draft, setDraft] = useState<string>('');
+  const [saving, setSaving] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect((): (() => void) | undefined => {
+    const client = controls.plansClient;
+    if (client === null) return undefined;
+    let live = true;
+    client.sessionCostLimit(session.id).then((found) => { if (live) setView(found); }, (): void => undefined);
+    return (): void => { live = false; };
+  }, [controls.plansClient, session.id]);
+  const raise = async (): Promise<void> => {
+    const max = Number(draft.trim());
+    const client = controls.plansClient;
+    if (!Number.isFinite(max) || max <= 0) { setError('Enter an amount in dollars above 0.'); return; }
+    if (view !== null && max <= view.billed_usd) { setError(`Enter more than the ${formatDollars(view.billed_usd)} billed so far.`); return; }
+    if (client === null) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await client.saveSessionCostLimit(session.id, max);
+      onResume();
+    } catch (err: unknown) {
+      setError(err instanceof Spec002ApiError ? (err.fields[0]?.message ?? err.detail) : 'The limit could not be saved.');
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <span className="flex flex-wrap items-center gap-1.5">
+      {view !== null ? (
+        <span data-testid="session-cost-limit-billed" className="text-xs text-muted-foreground">
+          Billed so far <span className="tabular-nums text-foreground">{formatDollars(view.billed_usd)}</span>
+          {view.max_billed_usd == null ? null : <>{' of a '}<span className="tabular-nums text-foreground">{formatDollars(view.max_billed_usd)}</span>{' limit'}</>}
+          {view.billed_unpriced_runs > 0 ? <span className="tabular-nums">{` · ${String(view.billed_unpriced_runs)} billed ${view.billed_unpriced_runs === 1 ? 'run is' : 'runs are'} not fully priced: the limit counts only what is known`}</span> : null}
+        </span>
+      ) : null}
+      <Input
+        type="number" min={0} step={0.5} value={draft} ariaLabel="New cost limit in dollars" ariaInvalid={error !== null}
+        testId="session-cost-limit-input" className="h-7 w-24 text-xs tabular-nums" placeholder="New limit $"
+        onChange={(event): void => { setDraft(event.target.value); setError(null); }}
+      />
+      <Button variant="primary" size="sm" testId="session-cost-limit-raise" disabled={busy || saving || draft.trim() === '' || controls.plansClient === null} onClick={(): void => { void raise(); }}>
+        Raise the limit for this session
+      </Button>
+      <Button variant="ghost" size="sm" testId="session-cost-limit-stop" disabled={busy} onClick={controls.onStop}>
+        Stop
+      </Button>
+      {error !== null ? <span role="alert" className="text-xs text-status-error">{error}</span> : null}
+    </span>
+  );
 }
 
 /** Session-wide notice above every view while the session is pausing or paused. */
 export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement | null {
-  const { session, busy, onStopNow, onResume } = props;
+  const { session, busy, onStopNow, onResume, costLimit } = props;
   const reason = session.pause_reason;
   // A Paused status with no reason is only a session waiting between turns: nothing paused it.
   if (session.status !== 'Pausing' && (session.status !== 'Paused' || reason == null)) return null;
@@ -89,6 +162,8 @@ export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement
           <Button variant="ghost" size="sm" testId="session-pause-stop-now" disabled={busy} onClick={onStopNow}>
             Stop now
           </Button>
+        ) : costLimit !== undefined && isPausedAtCostLimit(session) ? (
+          <RaiseCostLimit session={session} busy={busy} controls={costLimit} onResume={onResume} />
         ) : (
           <span className="flex items-center gap-1.5">
             {forDisclaimer ? (

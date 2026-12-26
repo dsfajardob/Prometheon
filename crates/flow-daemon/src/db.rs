@@ -123,6 +123,14 @@ const MIGRATION_EPC012_PROJECT_DASHBOARD: &str =
 const MIGRATION_EPC011_SEARCH_INDEX: &str = include_str!("../migrations/search_index.sql");
 const MIGRATION_EPC010_CONTEXT_FILES: &str = include_str!("../migrations/epc010_context_files.sql");
 const MIGRATION_EPC013_USAGE_RECORDS: &str = include_str!("../migrations/epc013_usage_records.sql");
+const MIGRATION_EPC013_PRICING: &str = include_str!("../migrations/epc013_pricing.sql");
+/// A run's cost is frozen once set (FTR-PRICING): its own statement, as a trigger body holds `;`.
+const USAGE_COST_FROZEN_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS usage_records_cost_frozen
+    BEFORE UPDATE OF cost_usd, cost_source, price_date, billing_class, cost_partial ON usage_records
+    WHEN OLD.cost_source IS NOT NULL AND (NEW.cost_usd IS NOT OLD.cost_usd
+        OR NEW.cost_source IS NOT OLD.cost_source OR NEW.price_date IS NOT OLD.price_date
+        OR NEW.billing_class IS NOT OLD.billing_class OR NEW.cost_partial IS NOT OLD.cost_partial)
+    BEGIN SELECT RAISE(ABORT, 'a run''s cost does not change once it is set'); END";
 const MIGRATION_EPC006_CHANGE_SETS: &str = include_str!("../migrations/epc006_change_sets.sql");
 const MIGRATION_EPC006_CHILD_SESSIONS: &str =
     include_str!("../migrations/epc006_child_sessions.sql");
@@ -1499,12 +1507,14 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     if before < 56 {
         crate::usage_db::backfill_from_invocations(pool).await?;
     }
-    // Step 57 is kept free for Line B's PRICING (EPC-013); EPC-015's four steps below are 58 to
-    // 61. Either line may reach `dev` first, and a store this line stamps 61 has no step 57.
-    // Whichever line lands second numbers its steps above the other's highest and raises
-    // `WORKSPACE_SCHEMA_VERSION` with them, so every store of the first line still runs them;
-    // nothing may be gated on `before < 57`. All steps are additive and run on every store below
-    // the app's number, so a store that already has them is unchanged.
+    // Each usage record's frozen cost and the user's plan prices (EPC-013 FTR-PRICING, step 57).
+    apply_additive_migration(pool, MIGRATION_EPC013_PRICING).await?;
+    // Replaced, not kept: a store an earlier build took to this step holds an older text.
+    (sqlx::query("DROP TRIGGER IF EXISTS usage_records_cost_frozen").execute(pool)).await?;
+    sqlx::query(USAGE_COST_FROZEN_TRIGGER).execute(pool).await?;
+    // EPC-015's four steps, 58 to 61, follow PRICING's 57. All four are additive and run on every
+    // store below the app's number, so a store that already has them is unchanged. METER on
+    // Line B takes 62.
     // Asset tries and picture requests (EPC-015 FTR-ASSET, step 58; written as 38 on its feature
     // branch, then 48, 54 and 56 at the `dev` syncs).
     apply_additive_migration(pool, MIGRATION_EPC015_ASSET_WORK).await?;
@@ -1800,6 +1810,9 @@ pub struct PersistingAssetStore {
     inner: FsAssetStore,
     db: WorkspaceDb,
     on_saved: Option<AssetSavedCallback>,
+    /// The app data folder whose settings hold `cost_limits.artifact_limit_bytes`, read at each
+    /// artifact saved; `None`: the 200 MB default.
+    limit_from: Option<PathBuf>,
 }
 
 impl fmt::Debug for PersistingAssetStore {
@@ -1818,6 +1831,7 @@ impl PersistingAssetStore {
             inner: FsAssetStore::new(assets_dir),
             db,
             on_saved: None,
+            limit_from: None,
         }
     }
 
@@ -1827,7 +1841,39 @@ impl PersistingAssetStore {
             inner: self.inner.clone(),
             db: self.db.clone(),
             on_saved: None,
+            limit_from: self.limit_from.clone(),
         }
+    }
+
+    /// Reads the artifact size limit from the app settings in `data_dir` (FTR-PRICING).
+    #[must_use]
+    pub fn with_limit_from(mut self, data_dir: Option<PathBuf>) -> Self {
+        self.limit_from = data_dir;
+        self
+    }
+
+    /// Refuses an artifact over the limit (raw logs are records, not artifacts).
+    async fn check_size(&self, size: u64, name: &str, kind: AssetKind) -> ContractResult<()> {
+        if kind == AssetKind::Log {
+            return Ok(());
+        }
+        let max = match &self.limit_from {
+            Some(dir) => (crate::settings::read_user_settings(dir).await.ok())
+                .and_then(|s| s.cost_limits)
+                .map_or(flow_contracts::DEFAULT_ARTIFACT_LIMIT_BYTES, |l| {
+                    l.artifact_limit_bytes
+                }),
+            None => flow_contracts::DEFAULT_ARTIFACT_LIMIT_BYTES,
+        };
+        if size <= max {
+            return Ok(());
+        }
+        let mb = |bytes: u64| bytes.div_ceil(1024 * 1024);
+        Err(ContractError::InvalidInput(format!(
+            "'{name}' is {} MB, over the {} MB artifact limit in Settings.",
+            mb(size),
+            mb(max)
+        )))
     }
 
     #[must_use]
@@ -1913,6 +1959,11 @@ impl AssetStore for PersistingAssetStore {
         mime: &str,
         producer: &NodeId,
     ) -> ContractResult<AssetHandle> {
+        let size = tokio::fs::metadata(path).await?.len();
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        self.check_size(size, &name, kind).await?;
         self.persist_saved(self.inner.put_file(path, kind, mime, producer).await?)
             .await
     }
@@ -1941,6 +1992,8 @@ impl AssetStore for PersistingAssetStore {
         mime: &str,
         producer: &NodeId,
     ) -> ContractResult<AssetHandle> {
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        self.check_size(size, filename, kind).await?;
         self.persist_saved(
             self.inner
                 .put_bytes(bytes, filename, kind, mime, producer)
@@ -3908,7 +3961,7 @@ mod tests {
         Ok(())
     }
 
-    /// The rows a store at `dev`'s step 56 holds in its own tables, one line each.
+    /// The rows a store at step 56 holds in its own tables, one line each.
     async fn rows_of_dev(pool: &SqlitePool) -> Result<Vec<String>, DaemonError> {
         Ok(sqlx::query_scalar(
             "SELECT 'session ' || id || ' ' || COALESCE(top_session_id, '-') FROM sessions
@@ -3930,13 +3983,13 @@ mod tests {
         .await?)
     }
 
-    /// EPC-015's steps (58 asset work, 59 asset collection, 60 art direction, 61 media review;
-    /// provisional until PRICING takes 57 on `dev`) on a store `dev` left at its last step, 56,
-    /// with rows of its own (a usage count nobody reported stays NULL, a step's comment keeps its
-    /// round): the store takes the new tables and columns, keeps every row, ends in the shape of
-    /// a new store, and a second pass changes nothing.
+    /// PRICING's step 57 (frozen costs, a session's cost limit), then EPC-015's steps (58 asset
+    /// work, 59 asset collection, 60 art direction, 61 media review) on a store at 56, the step
+    /// before them, with rows of its own (a usage count nobody reported stays NULL, a step's
+    /// comment keeps its round): the store takes the new tables, columns and trigger, keeps every
+    /// row, ends in the shape of a new store, and a second pass changes nothing.
     #[tokio::test]
-    async fn a_store_at_the_last_dev_step_takes_the_epic_015_steps_and_keeps_its_rows()
+    async fn a_store_at_56_takes_the_pricing_and_epic_015_steps_and_keeps_its_rows()
     -> Result<(), Box<dyn std::error::Error>> {
         let (fresh_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
         let fresh = WorkspaceDb::connect(&WorkspacePaths::of(fresh_tmp.path()).store_db).await?;
@@ -3944,7 +3997,14 @@ mod tests {
         let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
         let ws_db = WorkspaceDb::connect(&store_path).await?;
         sqlx::raw_sql(
-            "DROP TABLE asset_tries; DROP TABLE picture_requests; DROP TABLE asset_catalog;
+            "DROP TRIGGER usage_records_cost_frozen; DROP TABLE session_cost_limits;
+             ALTER TABLE usage_records DROP COLUMN cost_usd;
+             ALTER TABLE usage_records DROP COLUMN cost_source;
+             ALTER TABLE usage_records DROP COLUMN price_date;
+             ALTER TABLE usage_records DROP COLUMN billing_class;
+             ALTER TABLE usage_records DROP COLUMN used_library_tool;
+             ALTER TABLE usage_records DROP COLUMN cost_partial;
+             DROP TABLE asset_tries; DROP TABLE picture_requests; DROP TABLE asset_catalog;
              ALTER TABLE project_linked_folders DROP COLUMN asset_rules_json;
              DROP TABLE art_direction; DROP TABLE pending_candidate_swaps;
              DROP INDEX idx_review_comments_asset_id;
@@ -3981,7 +4041,15 @@ mod tests {
         .execute(ws_db.pool())
         .await?;
         let at_56 = store_shape(ws_db.pool()).await?;
-        let epic_015 = [
+        let steps_57_to_61 = [
+            "usage_records_cost_frozen",
+            "session_cost_limits",
+            "cost_usd",
+            "cost_source",
+            "price_date",
+            "billing_class",
+            "used_library_tool",
+            "cost_partial",
             "asset_tries",
             "picture_requests",
             "asset_catalog",
@@ -3993,7 +4061,7 @@ mod tests {
         assert!(
             at_56
                 .iter()
-                .all(|t| epic_015.iter().all(|n| !t.contains(n))),
+                .all(|t| steps_57_to_61.iter().all(|n| !t.contains(n))),
             "{at_56:?}"
         );
         let comments = (at_56.iter())
@@ -4021,6 +4089,15 @@ mod tests {
         assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
         assert_eq!(store_shape(pool).await?, want);
         assert_eq!(rows_of_dev(pool).await?, rows);
+        // Step 57: the usage row has no cost yet, and no session has a cost limit.
+        let priced: (Option<f64>, Option<String>, i64, i64, i64) = sqlx::query_as(
+            "SELECT cost_usd, cost_source, used_library_tool, cost_partial,
+                    (SELECT COUNT(*) FROM session_cost_limits)
+             FROM usage_records WHERE invocation_id = 'inv_1'",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(priced, (None, None, 0, 0, 0));
         let (asset_rows, rules): (i64, Option<String>) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM asset_tries) + (SELECT COUNT(*) FROM picture_requests)
                     + (SELECT COUNT(*) FROM asset_catalog),
