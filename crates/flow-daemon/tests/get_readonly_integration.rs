@@ -1427,6 +1427,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::NOT_FOUND,
         ),
         (
+            "/api/invocations/{id}/prompt-parts",
+            "/api/invocations/inv_missing/prompt-parts".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/runs/{id}/prompt-parts",
+            "/api/runs/run_missing/prompt-parts?node_id=dev".to_owned(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/prompt-parts/summary",
+            "/api/prompt-parts/summary?days=7".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/sub-runs/{id}",
             "/api/sub-runs/sub_missing".to_owned(),
             StatusCode::NOT_FOUND,
