@@ -3643,7 +3643,7 @@ const PROMPT_PART_ORIGINS: readonly PromptPartOrigin[] = [
   'PinnedContext', 'PluginContext', 'PluginSkill', 'MainTemplate', 'HandoffBrief', 'CardContext', 'PeerQuestion', 'RuntimeFooter',
   'ArtDirection',
 ];
-function parsePromptPartOrigin(v: unknown, f: string): PromptPartOrigin {
+export function parsePromptPartOrigin(v: unknown, f: string): PromptPartOrigin {
   const origin = PROMPT_PART_ORIGINS.find((o) => o === v);
   if (origin === undefined) throw new Error(`Invalid PromptPartOrigin for ${f}`);
   return origin;

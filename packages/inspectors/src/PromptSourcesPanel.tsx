@@ -1,8 +1,12 @@
+import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   ComposedPromptBundle,
   ComposedPromptPart,
+  InvocationPromptPartsResponse,
   PromptPartOrigin,
+  PromptPartSourceCategory,
+  PromptSourceShare,
 } from '@prometheon/contracts';
 import { Badge, Panel } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
@@ -107,4 +111,91 @@ export function PromptSourcesPanel({ bundle, mainRecorded = true }: PromptSource
       </div>
     </Panel>
   );
+}
+
+/** What each source of prompt tokens is called on screen. */
+export const PROMPT_SOURCE_LABEL: Readonly<Record<PromptPartSourceCategory, string>> = {
+  flow: 'Flow step', agent: 'Agent', project: 'Project', pinned_file: 'Pinned file', library_skill: 'Library skill',
+  plugin_skill: 'Plugin skill', plugin_context: 'Plugin context', handoff: 'Handoff', card: 'Card',
+  runtime_context: 'Runtime context',
+};
+
+const CountBadge = (props: { readonly estimated: boolean; readonly testId: string }): ReactElement => (
+  <Badge tone={props.estimated ? 'warning' : 'success'} testId={props.testId}>{props.estimated ? 'Estimated' : 'Counted'}</Badge>
+);
+
+const tokens = (n: number): string => `${n.toLocaleString()} tokens`;
+
+/** Each source's share of the prompt tokens, largest first, as the daemon sorted them. */
+export function PromptSourceShares(props: { readonly shares: readonly PromptSourceShare[]; readonly testId: string }): ReactElement {
+  return (
+    <ul className="space-y-1" data-testid={props.testId}>
+      {props.shares.map((share, i) => {
+        const id = `${props.testId}-${String(i)}`;
+        return (
+          <li key={id} data-testid={id} className="flex flex-wrap items-center gap-1.5 text-xs">
+            <Badge tone="neutral" testId={`${id}-category`}>{PROMPT_SOURCE_LABEL[share.category]}</Badge>
+            {share.item != null && share.item.length > 0 ? <span className="truncate font-mono text-foreground">{share.item}</span> : null}
+            <span className="ml-auto tabular-nums text-muted-foreground" data-testid={`${id}-tokens`}>
+              {`${tokens(share.tokens)} · ${String(Math.round(share.percent ?? 0))}%`}
+            </span>
+            {share.estimated ? <CountBadge estimated testId={`${id}-method`} /> : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** One invocation's prompt by source and tokens: the shares, then every part with how it was counted. */
+export function PromptPartsBreakdown(props: { readonly response: InvocationPromptPartsResponse | null }): ReactElement {
+  const r = props.response;
+  const recorded = r !== null && r.recorded && r.parts.length > 0;
+  return (
+    <Panel title="Prompt by source" testId="prompt-parts-breakdown">
+      {!recorded ? (
+        <p className="text-xs text-muted-foreground" data-testid="prompt-parts-empty">No prompt parts are recorded for this run yet.</p>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-xs tabular-nums text-muted-foreground" data-testid="prompt-parts-total">
+            {`${tokens(r.total_tokens)}${r.tokenizer != null ? `, counted by ${r.tokenizer}` : ', estimated'}`}
+          </p>
+          <PromptSourceShares shares={r.shares} testId="prompt-parts-shares" />
+          <ol className="space-y-1 border-t border-border pt-2" data-testid="prompt-parts-list">
+            {r.parts.map((part, i) => {
+              const id = `prompt-part-${String(i)}`;
+              return (
+                <li key={id} data-testid={id} className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="w-14 text-muted-foreground">{part.section === 'system' ? 'System' : 'Main'}</span>
+                  <Badge tone="neutral" testId={`${id}-category`}>{PROMPT_SOURCE_LABEL[part.category]}</Badge>
+                  {part.item != null && part.item.length > 0 ? <span className="truncate font-mono text-foreground" data-testid={`${id}-item`}>{part.item}</span> : null}
+                  <span className="ml-auto tabular-nums text-muted-foreground" data-testid={`${id}-tokens`}>{tokens(part.tokens)}</span>
+                  <CountBadge estimated={part.method === 'estimated'} testId={`${id}-method`} />
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+/**
+ * Reads an invocation's prompt parts through `load`, again when `refresh` changes (a run that
+ * ends has its parts); null until they are read, or when nothing can be.
+ */
+export function usePromptParts(
+  load: ((invocationId: string) => Promise<InvocationPromptPartsResponse>) | null | undefined,
+  invocationId: string | null,
+  refresh?: unknown,
+): InvocationPromptPartsResponse | null {
+  const [read, setRead] = useState<{ readonly refresh: unknown; readonly parts: InvocationPromptPartsResponse } | null>(null);
+  useEffect(() => {
+    if (load == null || invocationId === null) return undefined;
+    let live = true;
+    load(invocationId).then((parts) => { if (live) setRead({ refresh, parts }); }, () => { if (live) setRead(null); });
+    return (): void => { live = false; };
+  }, [load, invocationId, refresh]);
+  return read !== null && read.parts.invocation_id === invocationId ? read.parts : null;
 }
