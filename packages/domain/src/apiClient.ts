@@ -478,6 +478,7 @@ const PROMPT_PART_ORIGINS: Readonly<Record<PromptPartOrigin, true>> = {
   LibrarySkills: true,
   PinnedContext: true,
   PluginContext: true,
+  PluginSkill: true,
   MainTemplate: true,
   HandoffBrief: true,
   CardContext: true,

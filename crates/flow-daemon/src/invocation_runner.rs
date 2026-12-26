@@ -2080,7 +2080,7 @@ async fn record_prompt_parts(
         .as_deref()
         .and_then(|id| harnesses.prompt_tokenizer(id));
     let registered: Vec<&dyn PromptTokenizer> = tokenizer.iter().map(AsRef::as_ref).collect();
-    let parts = measure_prompt_bundle(&plan.prompt, &[], hint.as_deref(), &registered);
+    let parts = measure_prompt_bundle(&plan.prompt, hint.as_deref(), &registered);
     let counted = tokenizer.as_ref().map(|t| t.id().to_owned());
     let write = PromptPartsWrite {
         plan,

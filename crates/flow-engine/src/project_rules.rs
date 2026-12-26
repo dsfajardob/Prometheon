@@ -321,6 +321,7 @@ pub fn compose_origin_labeled_prompts(
             | PromptPartOrigin::LibrarySkills
             | PromptPartOrigin::PinnedContext
             | PromptPartOrigin::PluginContext
+            | PromptPartOrigin::PluginSkill
             | PromptPartOrigin::CardContext
             | PromptPartOrigin::PeerQuestion
             | PromptPartOrigin::RuntimeFooter

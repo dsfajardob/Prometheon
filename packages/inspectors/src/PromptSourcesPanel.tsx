@@ -15,6 +15,7 @@ const ORIGIN_PRESENTATION: Readonly<Record<PromptPartOrigin, { readonly label: s
   LibrarySkills: { label: 'Library skills', tone: 'accent' },
   PinnedContext: { label: 'Pinned context', tone: 'neutral' },
   PluginContext: { label: 'Plugin context', tone: 'accent' },
+  PluginSkill: { label: 'Plugin skill', tone: 'accent' },
   MainTemplate: { label: 'Main template', tone: 'info' },
   HandoffBrief: { label: 'Handoff brief', tone: 'success' },
   CardContext: { label: 'Card context', tone: 'neutral' },
