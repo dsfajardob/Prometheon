@@ -49,8 +49,8 @@ pub mod traits;
 pub mod trials;
 pub mod triggers;
 pub use plans::{
-    PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading, PlanWindowSample,
-    PlanWindowState, PlansOverviewResponse, ProviderLimitEvent,
+    PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
+    PlanWindowSample, PlanWindowState, PlansOverviewResponse, ProviderLimitEvent,
 };
 pub use pricing::{
     BillingClass, BillingMode, CostCeilingSettings, CostSource, DEFAULT_ARTIFACT_LIMIT_BYTES,

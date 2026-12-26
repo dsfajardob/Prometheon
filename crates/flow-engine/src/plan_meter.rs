@@ -126,6 +126,8 @@ mod tests {
             sample: sample(used, None),
             read_at_utc_ms: 0,
             level,
+            stale: false,
+            reset_since: false,
         }
     }
 
