@@ -592,15 +592,16 @@ async fn a_run_that_moved_cli_is_classed_and_priced_by_attempt() -> TestResult {
         "{b:?}"
     );
     // Each attempt at its own price: a million input tokens on Opus is $5; the Codex attempt
-    // said nothing (not known), so its $1.75 API-equivalent stays out of the billed cost.
+    // said nothing (not known), so its $1.75 API-equivalent stays out of the billed cost, which
+    // is then a floor (note 2).
     let steps = [
         Step::Spend("spend 1000000 billed", true),
         Step::Spend("spend 1000000", false),
     ];
     let own = moved_run(&steps, ("Codex", "gpt-5.3-codex")).await?;
     assert_eq!(
-        (own.billing_class, own.source),
-        (BillingClass::Billed, CostSource::Catalog)
+        (own.billing_class, own.source, own.partial),
+        (BillingClass::Billed, CostSource::Catalog, Some(true))
     );
     assert!(
         own.cost_usd.is_some_and(|usd| (usd - 5.0).abs() < 1e-9),

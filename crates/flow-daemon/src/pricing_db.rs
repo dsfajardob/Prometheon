@@ -48,27 +48,27 @@ pub(crate) struct AttemptUsage {
     pub harness: flow_contracts::HarnessId,
     pub model: String,
     pub cli_says: Option<BillingClass>,
+    /// A ticked billing variable was passed to this attempt's CLI.
+    pub billing_variable: bool,
     pub usage: Vec<InvocationModelUsage>,
 }
 
 /// The figure of a run whose attempts ran on more than one CLI or model: each attempt classed
-/// by its own CLI (the billing variables passed are known for the last one only) and priced at
+/// by its own CLI (with the billing variables passed to it) and priced at
 /// its own model, or by the cost its CLI reported ([`price_moved_run`]).
 pub(crate) async fn run_cost_by_attempt(
     data_dir: Option<PathBuf>,
     attempts: &[AttemptUsage],
-    env: Option<&EnvAuditSummary>,
 ) -> RunCostSnapshot {
     let mut priced = Vec::with_capacity(attempts.len());
-    for (i, attempt) in attempts.iter().enumerate() {
+    for attempt in attempts {
         let model = Some(attempt.model.clone()).filter(|m| !m.is_empty());
         let pricing = harness_pricing(data_dir.clone(), attempt.harness.clone(), model).await;
-        let last = i + 1 == attempts.len();
         let class = classify_billing(&BillingFacts {
             mode: pricing.mode,
             local: pricing.local,
             cli_says: attempt.cli_says,
-            billing_variable_passed: last && env.is_some_and(|e| !e.billing_passed.is_empty()),
+            billing_variable_passed: attempt.billing_variable,
             last_plan_window_utc_ms: None,
             now_utc_ms: now_utc_ms(),
         });
@@ -209,4 +209,59 @@ pub(crate) async fn over_cost_limit(
         view.billed_usd,
         view.max_billed_usd,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use flow_contracts::{
+        BillingClass, CostSource, HarnessId, TokenUsage, session_runtime::InvocationModelUsage,
+    };
+
+    use super::{AttemptUsage, run_cost_by_attempt};
+
+    fn attempt(harness: &str, model: &str, says: Option<BillingClass>, var: bool) -> AttemptUsage {
+        let usage = InvocationModelUsage {
+            model: model.to_owned(),
+            usage: TokenUsage {
+                input_tokens: 1_000_000,
+                output_tokens: 0,
+            },
+            cached_input_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_usd: None,
+        };
+        AttemptUsage {
+            harness: HarnessId::new(harness),
+            model: model.to_owned(),
+            cli_says: says,
+            billing_variable: var,
+            usage: vec![usage],
+        }
+    }
+
+    /// Each attempt is classed with the billing variables passed to it: Claude Code billed by
+    /// its ticked variable ($5 for a million Opus input tokens), cut, then Codex saying billed
+    /// ($1.75 for a million): billed $6.75.
+    #[tokio::test]
+    async fn each_attempt_is_classed_with_its_own_billing_variable() {
+        let attempts = [
+            attempt("ClaudeCode", "claude-opus-4-6", None, true),
+            attempt("Codex", "gpt-5.3-codex", Some(BillingClass::Billed), false),
+        ];
+        let cost = run_cost_by_attempt(None, &attempts).await;
+        assert_eq!(
+            (cost.billing_class, cost.source, cost.partial),
+            (BillingClass::Billed, CostSource::Catalog, None)
+        );
+        assert!(
+            cost.cost_usd.is_some_and(|usd| (usd - 6.75).abs() < 1e-9),
+            "{cost:?}"
+        );
+        // Without the variable the Claude attempt is not known: only Codex's $1.75, a floor.
+        let first = attempt("ClaudeCode", "claude-opus-4-6", None, false);
+        let attempts = [first, attempts[1].clone()];
+        let cost = run_cost_by_attempt(None, &attempts).await;
+        assert_eq!((cost.cost_usd, cost.partial), (Some(1.75), Some(true)));
+    }
 }

@@ -187,9 +187,10 @@ pub fn price_moved_run(attempts: &[(BillingClass, Option<RunCostSnapshot>)]) -> 
     }
     let billed = (used.iter()).filter(|(class, _)| *class == BillingClass::Billed);
     let mut out = combine_attempt_costs(billed.map(|(_, c)| (*c).clone()), run_class);
-    let maybe_billed_unpriced =
-        (used.iter()).any(|(class, c)| *class == BillingClass::Unknown && c.cost_usd.is_none());
-    if out.cost_usd.is_some() && maybe_billed_unpriced {
+    // An attempt that may have been billed stays out of the sum, with a figure or without:
+    // what is shown is then at least the billed cost (Line A ruling, note 2).
+    let maybe_billed = (used.iter()).any(|(class, _)| *class == BillingClass::Unknown);
+    if out.cost_usd.is_some() && maybe_billed {
         out.partial = Some(true);
     }
     out
@@ -551,6 +552,13 @@ mod tests {
             (c.billing_class, c.cost_usd, c.partial),
             (billed, Some(4.0), Some(true))
         );
+        // Note 2: an attempt not known with a figure stays out of the sum, and still makes it
+        // a floor.
+        let known = price_moved_run(&[
+            of(billed, Some(4.0), CostSource::CliReported),
+            of(unknown, Some(1.75), CostSource::Catalog),
+        ]);
+        assert_eq!((known.cost_usd, known.partial), (Some(4.0), Some(true)));
         // Never a plan attempt's API-equivalent in a billed cost.
         let plan = of(BillingClass::Plan, Some(9.0), CostSource::Catalog);
         let p = price_moved_run(&[of(billed, Some(4.0), CostSource::CliReported), plan]);
