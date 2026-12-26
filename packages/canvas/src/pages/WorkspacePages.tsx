@@ -1297,6 +1297,9 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
       );
     case 'compare':
       return <ComparePageRoute spec003Client={spec003Client} />;
+    case 'glossary':
+      // The Glossary page comes with HELP; until then the route shows an empty page.
+      return <div data-testid="page-glossary" className="flex h-full min-h-0 flex-1 bg-canvas" />;
     case 'plans':
       return <PlansPage client={workerClient === undefined ? null : planMeterClient} workerClient={workerClient} />;
     default:

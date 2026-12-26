@@ -26,6 +26,7 @@ import {
 import type { AppPage, PlanMeterClient, PluginsApiClient, RecoveryClient, Spec002ApiClient } from '@prometheon/domain';
 import { Button, Dialog, DialogContent, FolderPickerModal, ThemeToggle, Tooltip, TooltipContent, TooltipTrigger } from '@prometheon/ui';
 import {
+  BookA,
   BookOpen,
   Bot,
   ChevronDown,
@@ -151,6 +152,12 @@ function getNavPageMeta(page: AppPage): NavPageMeta {
         label: 'Settings',
         testId: 'nav-item-settings',
         icon: <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
+    case 'glossary':
+      return {
+        label: 'Glossary',
+        testId: 'nav-item-glossary',
+        icon: <BookA className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'plans':
       return {

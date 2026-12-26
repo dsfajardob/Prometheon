@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
-import type { HarnessId, SessionViewTab } from '@prometheon/contracts';
+import type { FlowId, HarnessId, ProjectId, SessionViewTab } from '@prometheon/contracts';
+import { clampSidebarWidth, readSidebarPrefs, toggleId, writeSidebarPrefs } from './sidebarPrefs';
+import type { SidebarPrefs } from './sidebarPrefs';
 
 export type AppPage =
   | 'home'
@@ -12,6 +14,8 @@ export type AppPage =
   | 'flows'
   | 'builder'
   | 'settings'
+  /** The words the app uses, explained; term hints link here. */
+  | 'glossary'
   /** Two sessions of one flow side by side; opened from Home's and Dashboard's menus. */
   | 'compare'
   /** Each CLI's plan windows and limits; opened from the sidebar's meter strip. */
@@ -38,6 +42,11 @@ export interface NavigationStoreState {
   /** The Settings section open last; kept when Settings is opened again without one. */
   readonly settingsSectionId: string | null;
   readonly sidebarCollapsed: boolean;
+  readonly sidebarWidthPx: number;
+  readonly pinnedProjectIds: readonly ProjectId[];
+  readonly pinnedFlowIds: readonly FlowId[];
+  readonly expandedProjectIds: readonly ProjectId[];
+  readonly showArchived: boolean;
   readonly beforeLeaveGuard: ((proceed: () => void) => boolean) | null;
   readonly setActivePage: (page: AppPage) => void;
   readonly setBeforeLeaveGuard: (
@@ -53,6 +62,11 @@ export interface NavigationStoreState {
   readonly openSettings: (sectionId: string) => void;
   readonly toggleSidebar: () => void;
   readonly setSidebarCollapsed: (collapsed: boolean) => void;
+  readonly setSidebarWidth: (px: number) => void;
+  readonly togglePinnedProject: (projectId: ProjectId) => void;
+  readonly togglePinnedFlow: (flowId: FlowId) => void;
+  readonly toggleExpandedProject: (projectId: ProjectId) => void;
+  readonly setShowArchived: (showArchived: boolean) => void;
   readonly resetNavigation: () => void;
 }
 
@@ -95,6 +109,31 @@ function writeTurnQuery(turnId: string | null): void {
   }
 }
 
+function sidebarFields(prefs: SidebarPrefs): Pick<
+  NavigationStoreState,
+  'sidebarCollapsed' | 'sidebarWidthPx' | 'pinnedProjectIds' | 'pinnedFlowIds' | 'expandedProjectIds' | 'showArchived'
+> {
+  return {
+    sidebarCollapsed: prefs.collapsed,
+    sidebarWidthPx: prefs.sidebarWidthPx,
+    pinnedProjectIds: prefs.pinnedProjectIds,
+    pinnedFlowIds: prefs.pinnedFlowIds,
+    expandedProjectIds: prefs.expandedProjectIds,
+    showArchived: prefs.showArchived,
+  };
+}
+
+function saveSidebar(state: NavigationStoreState): void {
+  writeSidebarPrefs(getLocalStorage(), {
+    collapsed: state.sidebarCollapsed,
+    sidebarWidthPx: state.sidebarWidthPx,
+    pinnedProjectIds: state.pinnedProjectIds,
+    pinnedFlowIds: state.pinnedFlowIds,
+    expandedProjectIds: state.expandedProjectIds,
+    showArchived: state.showArchived,
+  });
+}
+
 export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
   create<NavigationStoreState>((set, get) => ({
     activePage: 'home',
@@ -103,7 +142,7 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     activeHarnessId: null,
     activeTurnId: readTurnQuery(),
     settingsSectionId: null,
-    sidebarCollapsed: false,
+    ...sidebarFields(readSidebarPrefs(getLocalStorage())),
     beforeLeaveGuard: null,
 
     setBeforeLeaveGuard(guard: ((proceed: () => void) => boolean) | null): void {
@@ -181,10 +220,37 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
 
     toggleSidebar(): void {
       set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed }));
+      saveSidebar(get());
     },
 
     setSidebarCollapsed(collapsed: boolean): void {
       set({ sidebarCollapsed: collapsed });
+      saveSidebar(get());
+    },
+
+    setSidebarWidth(px: number): void {
+      set({ sidebarWidthPx: clampSidebarWidth(px) });
+      saveSidebar(get());
+    },
+
+    togglePinnedProject(projectId: ProjectId): void {
+      set((state) => ({ pinnedProjectIds: toggleId(state.pinnedProjectIds, projectId) }));
+      saveSidebar(get());
+    },
+
+    togglePinnedFlow(flowId: FlowId): void {
+      set((state) => ({ pinnedFlowIds: toggleId(state.pinnedFlowIds, flowId) }));
+      saveSidebar(get());
+    },
+
+    toggleExpandedProject(projectId: ProjectId): void {
+      set((state) => ({ expandedProjectIds: toggleId(state.expandedProjectIds, projectId) }));
+      saveSidebar(get());
+    },
+
+    setShowArchived(showArchived: boolean): void {
+      set({ showArchived });
+      saveSidebar(get());
     },
 
     resetNavigation(): void {
@@ -195,7 +261,8 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
         activeHarnessId: null,
         activeTurnId: null,
         settingsSectionId: null,
-        sidebarCollapsed: false,
+        // The sidebar's preferences are the browser's: a reset reads them back, it never clears them.
+        ...sidebarFields(readSidebarPrefs(getLocalStorage())),
         beforeLeaveGuard: null,
       });
       writeTurnQuery(null);

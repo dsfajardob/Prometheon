@@ -4,6 +4,9 @@ import {
   useNavigationStore,
 } from './navigationStore';
 import type { AppPage } from './navigationStore';
+import { computeRunningNowStrips } from './sessionRules';
+import { SIDEBAR_PREFS_STORAGE_KEY, parseSidebarPrefs, sortPinnedFirst } from './sidebarPrefs';
+import { makeExec, makeSession, makeTurn } from './testing/sessionFixtures';
 
 describe('useNavigationStore', () => {
   beforeEach(() => {
@@ -137,5 +140,110 @@ describe('useNavigationStore', () => {
     useNavigationStore.getState().setBeforeLeaveGuard(null);
     useNavigationStore.getState().setActivePage('flows');
     expect(useNavigationStore.getState().activePage).toBe('flows');
+  });
+
+  it('opens the Glossary as a page of its own', () => {
+    useNavigationStore.getState().setActivePage('glossary');
+    expect(useNavigationStore.getState().activePage).toBe('glossary');
+  });
+
+  it('stores sidebar preferences per browser and reads them back', () => {
+    const nav = useNavigationStore.getState();
+    nav.setSidebarCollapsed(true);
+    nav.setSidebarWidth(300);
+    nav.togglePinnedProject('prj_a');
+    nav.togglePinnedFlow('flow_a');
+    nav.toggleExpandedProject('prj_b');
+    nav.setShowArchived(true);
+    const stored = window.localStorage.getItem(SIDEBAR_PREFS_STORAGE_KEY);
+    expect(parseSidebarPrefs(stored)).toEqual({
+      collapsed: true,
+      sidebarWidthPx: 300,
+      pinnedProjectIds: ['prj_a'],
+      pinnedFlowIds: ['flow_a'],
+      expandedProjectIds: ['prj_b'],
+      showArchived: true,
+    });
+
+    // A reset reads the browser's preferences back instead of clearing them.
+    useNavigationStore.getState().resetNavigation();
+    expect(useNavigationStore.getState()).toMatchObject({ sidebarCollapsed: true, sidebarWidthPx: 300, pinnedFlowIds: ['flow_a'] });
+
+    // Pinning again unpins.
+    useNavigationStore.getState().togglePinnedProject('prj_a');
+    expect(useNavigationStore.getState().pinnedProjectIds).toEqual([]);
+  });
+
+  it('recovers from corrupt or partial stored preferences field by field', () => {
+    const defaults = parseSidebarPrefs(null);
+    expect(defaults).toEqual({
+      collapsed: false, sidebarWidthPx: 240, pinnedProjectIds: [], pinnedFlowIds: [], expandedProjectIds: [], showArchived: false,
+    });
+    for (const raw of ['{not json', '[1,2]', 'null', '42']) expect(parseSidebarPrefs(raw)).toEqual(defaults);
+    window.localStorage.setItem(
+      SIDEBAR_PREFS_STORAGE_KEY,
+      JSON.stringify({ collapsed: 'yes', sidebarWidthPx: 'wide', pinnedProjectIds: ['prj_a', 7, 'prj_a'], showArchived: true }),
+    );
+    useNavigationStore.getState().resetNavigation();
+    expect(useNavigationStore.getState()).toMatchObject({
+      sidebarCollapsed: false, sidebarWidthPx: 240, pinnedProjectIds: ['prj_a'], pinnedFlowIds: [], showArchived: true,
+    });
+  });
+
+  it('clamps the sidebar width to 200-360 px', () => {
+    const cases: readonly (readonly [number, number])[] = [[120, 200], [199.6, 200], [280, 280], [360.4, 360], [900, 360], [Number.NaN, 240]];
+    for (const [asked, kept] of cases) {
+      useNavigationStore.getState().setSidebarWidth(asked);
+      expect(useNavigationStore.getState().sidebarWidthPx).toBe(kept);
+      expect(parseSidebarPrefs(JSON.stringify({ sidebarWidthPx: asked })).sidebarWidthPx).toBe(kept);
+    }
+  });
+
+  it('orders pinned items first and keeps each group in its order', () => {
+    const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
+    expect(sortPinnedFirst(items, ['d', 'b'], (item) => item.id).map((item) => item.id)).toEqual(['b', 'd', 'a', 'c']);
+    expect(sortPinnedFirst(items, [], (item) => item.id)).toEqual(items);
+  });
+
+  it('projects running sessions into running-now strips', () => {
+    const now = 1_000_000;
+    const running = makeSession({
+      id: 'ses_run',
+      status: 'Running',
+      created_at_utc_ms: now - 90_000,
+      turns: [
+        makeTurn({ id: 'trn_2', order_index: 2, status: 'Pending', started_at_utc_ms: null }),
+        makeTurn({ id: 'trn_0', order_index: 0, status: 'Done', started_at_utc_ms: now - 60_000 }),
+        makeTurn({
+          id: 'trn_1',
+          order_index: 1,
+          status: 'Running',
+          started_at_utc_ms: now - 20_000,
+          agents: [
+            makeExec({ agent_id: 'dev', status: 'Running' }),
+            makeExec({ agent_id: 'dev', status: 'Running' }),
+            makeExec({ agent_id: 'qa', status: 'Done' }),
+            makeExec({ agent_id: null, status: 'Running' }),
+          ],
+        }),
+        makeTurn({ id: 'trn_3', order_index: 3, status: 'Skipped', started_at_utc_ms: null }),
+      ],
+    });
+    const strips = computeRunningNowStrips(
+      [makeSession({ id: 'ses_paused', status: 'Paused' }), running, makeSession({ id: 'ses_empty', status: 'Running', created_at_utc_ms: now + 5, turns: [] })],
+      now,
+    );
+    expect(strips.map((strip) => strip.session.id)).toEqual(['ses_run', 'ses_empty']);
+    const [strip, empty] = strips;
+    expect(strip?.turnDots).toEqual([
+      { turnId: 'trn_0', status: 'Done' },
+      { turnId: 'trn_1', status: 'Running' },
+      { turnId: 'trn_2', status: 'Pending' },
+      { turnId: 'trn_3', status: 'Skipped' },
+    ]);
+    expect(strip?.workingAgentIds).toEqual(['dev']);
+    expect(strip?.elapsedMs).toBe(90_000);
+    expect(strip?.progressRatio).toBe(0.5);
+    expect(empty).toMatchObject({ turnDots: [], workingAgentIds: [], elapsedMs: 0, progressRatio: 0 });
   });
 });
