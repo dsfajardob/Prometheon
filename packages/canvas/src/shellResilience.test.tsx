@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonHealth } from '@prometheon/contracts';
+import type { DaemonHealth, Session } from '@prometheon/contracts';
 import {
   OFFLINE_REASON,
   SIDEBAR_PREFS_STORAGE_KEY,
@@ -35,7 +35,7 @@ class FakeSocket implements EventWebSocketLike {
   }
 }
 
-function renderShell(health: DaemonHealth, clientVersion: string | null, extra: { readonly renderSessionWorkspace?: () => ReactElement; readonly reconnectBaseDelayMs?: number } = {}): {
+function renderShell(health: DaemonHealth, clientVersion: string | null, extra: { readonly renderSessionWorkspace?: (session: Session) => ReactElement; readonly reconnectBaseDelayMs?: number } = {}): {
   readonly sockets: FakeSocket[];
   readonly getHealth: ReturnType<typeof vi.fn>;
 } {
@@ -160,11 +160,16 @@ describe('shell resilience at 1440x900', () => {
   it('keeps a crashing page inside its boundary while the sidebar still works', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const Boom = (): ReactElement => { throw new Error('panel broke'); };
-    useSessionStore.getState().setSessions([makeSession({ id: 'ses_boom' })]);
-    renderShell({ status: 'ok' }, null, { renderSessionWorkspace: () => <Boom /> });
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_boom' }), makeSession({ id: 'ses_fine' })]);
+    renderShell({ status: 'ok' }, null, { renderSessionWorkspace: (session) => (session.id === 'ses_boom' ? <Boom /> : <p data-testid="session-fine">fine</p>) });
     await flush();
     act(() => { useNavigationStore.getState().openSession('ses_boom'); });
     expect(screen.getByTestId('page-error-boundary').textContent).toContain('Something went wrong on this screen.');
+    // Another session opened on the same page: its own content, not the old crash.
+    act(() => { useNavigationStore.getState().openSession('ses_fine'); });
+    expect(screen.queryByTestId('page-error-boundary')).toBeNull();
+    expect(screen.getByTestId('session-fine')).toBeTruthy();
+    act(() => { useNavigationStore.getState().openSession('ses_boom'); });
     fireEvent.click(screen.getByTestId('nav-item-library'));
     expect(screen.getByTestId('page-library')).toBeTruthy();
     expect(screen.queryByTestId('page-error-boundary')).toBeNull();

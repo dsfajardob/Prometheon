@@ -1398,7 +1398,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             <ExecutionDisclaimerDialog />
             <LimitHoldStrip client={limitsClient} harnesses={rosterHarnesses} agents={rosterAgents} catalog={savedCatalog} />
             {activePage === 'flows' ? (
-              <ErrorBoundary key={`flows-${flowsSubView}`} onHome={(): void => { setActivePage('home'); }} testId="page-error-boundary">
+              <ErrorBoundary key={`flows-${flowsSubView}`} resetKey={flowId} page onHome={(): void => { setActivePage('home'); }} testId="page-error-boundary">
               {flowsSubView === 'directory' ? (
                 <FlowsOverviewPage
                   savedFlows={savedFlows}

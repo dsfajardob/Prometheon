@@ -648,7 +648,12 @@ function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | u
   const catalogClient = useMemo(() => createAssetCatalogApiClient(apiBaseUrl), [apiBaseUrl]);
   const client = props.spec003Client;
   if (client === undefined) {
-    return <p data-testid="page-compare" className="p-6 text-xs text-muted-foreground">Comparing needs the daemon.</p>;
+    return (
+      <div data-testid="page-compare" className="flex flex-col gap-4 p-6">
+        <PageHeader title="Compare sessions" />
+        <p className="text-xs text-muted-foreground">Comparing needs the daemon.</p>
+      </div>
+    );
   }
   return (
     <SessionComparePage
@@ -1175,13 +1180,16 @@ function AgentsPage(props: {
 export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
   const { workerClient } = props;
   const probe = useLocalModelsStore((s) => s.probe);
+  // The page and what is open on it: another session, project or harness lets a crash go.
+  const openItem = useNavigationStore((s) => `${s.activeSessionId ?? ''}:${s.activeHarnessId ?? ''}`);
+  const openProject = useProjectStore((s) => s.activeProjectId ?? '');
   useEffect((): void => {
     if (workerClient !== undefined && useLocalModelsStore.getState().probe === null) void useLocalModelsStore.getState().check(workerClient);
   }, [workerClient]);
   return (
     <LocalChatModelsProvider models={localChatModels(probe)}>
       {/* Each page in its own boundary: a crash leaves the sidebar and the strips working. */}
-      <ErrorBoundary key={props.activePage} onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="page-error-boundary">
+      <ErrorBoundary key={props.activePage} resetKey={`${openItem}:${openProject}`} page onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="page-error-boundary">
         <WorkspacePageSwitch {...props} />
       </ErrorBoundary>
     </LocalChatModelsProvider>
