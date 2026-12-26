@@ -151,6 +151,15 @@ describe('useNavigationStore', () => {
     expect(useNavigationStore.getState().activePage).toBe('glossary');
   });
 
+  it('opens the Glossary at a term, kept out of the address; a plain visit starts at the top (HELP-02)', () => {
+    const before = window.location.href;
+    useNavigationStore.getState().openGlossary('round');
+    expect([useNavigationStore.getState().activePage, useNavigationStore.getState().glossaryTermId]).toEqual(['glossary', 'round']);
+    expect(window.location.href).toBe(before);
+    useNavigationStore.getState().setActivePage('glossary');
+    expect(useNavigationStore.getState().glossaryTermId).toBeNull();
+  });
+
   it('stores sidebar preferences per browser and reads them back', () => {
     const nav = useNavigationStore.getState();
     nav.setSidebarCollapsed(true);

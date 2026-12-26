@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import { useConnectionStore, useNavigationStore } from '@prometheon/domain';
-import type { AppPage, ConnectionReach } from '@prometheon/domain';
-import { StatusIndicator, ThemeToggle } from '@prometheon/ui';
+import { useConnectionStore, useDisclaimerStore, useNavigationStore } from '@prometheon/domain';
+import type { ConnectionReach } from '@prometheon/domain';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, StatusIndicator, ThemeToggle } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
 import { CircleQuestionMark, Gauge, Settings } from 'lucide-react';
+import { KeyboardShortcutsModal } from './search/KeyboardShortcutsModal';
 
 const REACH: Readonly<Record<ConnectionReach, { readonly shape: StatusShape; readonly label: string }>> = {
   online: { shape: 'done', label: 'Local server: connected' },
@@ -11,11 +13,7 @@ const REACH: Readonly<Record<ConnectionReach, { readonly shape: StatusShape; rea
   offline: { shape: 'failed', label: 'Local server: not reachable' },
 };
 
-const LINKS: readonly { readonly page: AppPage; readonly label: string; readonly testId: string; readonly icon: ReactElement }[] = [
-  { page: 'plans', label: 'Plans', testId: 'nav-item-plans', icon: <Gauge className="h-4 w-4" aria-hidden="true" /> },
-  // Help is the Glossary page: the words the app uses, explained.
-  { page: 'glossary', label: 'Help', testId: 'nav-item-glossary', icon: <CircleQuestionMark className="h-4 w-4" aria-hidden="true" /> },
-];
+const PLANS_LINK = { page: 'plans', label: 'Plans', testId: 'nav-item-plans', icon: <Gauge className="h-4 w-4" aria-hidden="true" /> } as const;
 
 const SETTINGS_LINK = { page: 'settings', label: 'Settings', testId: 'nav-item-settings', icon: <Settings className="h-4 w-4" aria-hidden="true" /> } as const;
 
@@ -25,12 +23,13 @@ export interface SidebarFooterProps {
   readonly children?: ReactNode;
 }
 
-/** The sidebar's last row: the local server's state, Plans, Help, the theme and Settings. Reads nothing of its own. */
+/** The sidebar's last row: the local server's state, Plans, the Help menu, the theme and Settings. */
 export function SidebarFooter(props: SidebarFooterProps): ReactElement {
   const { compact, children } = props;
   const activePage = useNavigationStore((state) => state.activePage);
   const reach = useConnectionStore((state) => state.reach);
-  const link = (item: (typeof LINKS)[number] | typeof SETTINGS_LINK): ReactElement => (
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const link = (item: typeof PLANS_LINK | typeof SETTINGS_LINK): ReactElement => (
     <button
       key={item.page} type="button" data-testid={item.testId} aria-label={item.label} title={item.label}
       {...(activePage === item.page ? { 'aria-current': 'page' as const } : {})}
@@ -55,7 +54,24 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
         <StatusIndicator shape={REACH[reach].shape} />
       </span>
       {compact ? null : <span className="flex-1" />}
-      {LINKS.map(link)}
+      {link(PLANS_LINK)}
+      {/* Help: the Glossary, the execution disclaimer and the keyboard shortcuts. */}
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          variant="ghost" ariaLabel="Help" testId="nav-help-menu"
+          className={`size-8! justify-center px-0! ${activePage === 'glossary' ? 'bg-primary/14 text-primary' : 'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'}`}
+        >
+          <CircleQuestionMark className="h-4 w-4" aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent testId="nav-help-menu-content" className="top-auto! bottom-full mt-0! mb-1.5">
+          <div role="menu" aria-label="Help" className="flex flex-col gap-0.5">
+            <DropdownMenuItem testId="help-menu-glossary" onSelect={(): void => { useNavigationStore.getState().openGlossary(null); }}>Glossary</DropdownMenuItem>
+            <DropdownMenuItem testId="help-menu-disclaimer" onSelect={(): void => { useDisclaimerStore.getState().openPrompt(); }}>Execution disclaimer</DropdownMenuItem>
+            <DropdownMenuItem testId="help-menu-shortcuts" onSelect={(): void => { setShortcutsOpen(true); }}>Keyboard shortcuts</DropdownMenuItem>
+          </div>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       <ThemeToggle compact />
       {link(SETTINGS_LINK)}
     </div>
