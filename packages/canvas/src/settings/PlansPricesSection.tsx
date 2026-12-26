@@ -325,7 +325,7 @@ export function CostLimitsEditor(props: { readonly workerClient: Pick<WorkerApiC
   );
 }
 
-/** Settings > Plans and prices (moves to the Plans page with METER-04). */
+/** Plans and prices, shown on the Plans page (Settings links to it). */
 export default function PlansPricesSection(props: SettingsSectionProps): ReactElement {
   const { onDirtyChange } = props;
   const { harnesses, workerClient, plansClient } = useContext(SettingsClientsContext);

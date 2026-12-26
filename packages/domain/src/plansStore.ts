@@ -1,6 +1,9 @@
+import { create } from 'zustand';
+import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
-  ModelPrice, MoneyBreakdown, PlanPriceEntry, PlanWorthOmitted, PlanWorthResponse, PlanWorthRow, PlanWorthSummary,
-  PriceSource, SessionCostLimit, SessionCostLimitView, UsageTotals,
+  LoginState, ModelPrice, MoneyBreakdown, PlanCliFacts, PlanMeterThresholds, PlanPriceEntry, PlanWindowLevel,
+  PlanWindowSample, PlanWindowState, PlanWorthOmitted, PlanWorthResponse, PlanWorthRow, PlanWorthSummary,
+  PlansOverviewResponse, PriceSource, ProviderLimitEvent, SessionCostLimit, SessionCostLimitView, UsageTotals,
 } from '@prometheon/contracts';
 import {
   expectArray, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString, fetchJson,
@@ -213,3 +216,176 @@ export function pastWholeMonths(nowUtcMs: number, count: number): readonly { rea
     return { label, fromUtcMs: from, toUtcMs: to };
   });
 }
+
+// ── Plan windows (FTR-METER): only what the CLIs printed, as the daemon keeps it ──
+
+/** The daemon's plan-window routes: the overview over the known workspaces and the thresholds. */
+export interface PlanMeterClient {
+  readonly plans: () => Promise<PlansOverviewResponse>;
+  /** The daemon refuses anything but 0 < warning < critical <= 100. */
+  readonly savePlanThresholds: (thresholds: PlanMeterThresholds) => Promise<PlanMeterThresholds>;
+}
+
+const LEVELS: readonly PlanWindowLevel[] = ['ok', 'warning', 'critical', 'exhausted', 'unknown'];
+const LOGINS: readonly LoginState[] = ['signed_in', 'signed_out', 'unknown'];
+
+function parseThresholds(value: unknown, field: string): PlanMeterThresholds {
+  const rec = expectRecord(value, field);
+  return {
+    warn_percent: expectNumber(rec['warn_percent'], `${field}.warn_percent`),
+    critical_percent: expectNumber(rec['critical_percent'], `${field}.critical_percent`),
+  };
+}
+
+function parseSample(value: unknown, field: string): PlanWindowSample {
+  const rec = expectRecord(value, field);
+  return {
+    window_key: expectString(rec['window_key'], `${field}.window_key`),
+    label: expectString(rec['label'], `${field}.label`),
+    used_percent: expectNullableNumber(rec['used_percent'], `${field}.used_percent`),
+    resets_at_utc_ms: expectNullableNumber(rec['resets_at_utc_ms'], `${field}.resets_at_utc_ms`),
+  };
+}
+
+function parseWindow(value: unknown, field: string): PlanWindowState {
+  const rec = expectRecord(value, field);
+  return {
+    harness_id: expectString(rec['harness_id'], `${field}.harness_id`),
+    sample: parseSample(rec['sample'], `${field}.sample`),
+    read_at_utc_ms: expectNumber(rec['read_at_utc_ms'], `${field}.read_at_utc_ms`),
+    level: LEVELS.find((l) => l === rec['level']) ?? 'unknown',
+    stale: rec['stale'] === true,
+    reset_since: rec['reset_since'] === true,
+  };
+}
+
+function parseHit(value: unknown, field: string): ProviderLimitEvent {
+  const rec = expectRecord(value, field);
+  return {
+    harness_id: expectString(rec['harness_id'], `${field}.harness_id`),
+    window_key: expectNullableString(rec['window_key'], `${field}.window_key`),
+    message: expectNullableString(rec['message'], `${field}.message`),
+    resets_at_utc_ms: expectNullableNumber(rec['resets_at_utc_ms'], `${field}.resets_at_utc_ms`),
+    hit_at_utc_ms: expectNumber(rec['hit_at_utc_ms'], `${field}.hit_at_utc_ms`),
+    session_id: expectNullableString(rec['session_id'], `${field}.session_id`),
+    tokens_before: expectNullableNumber(rec['tokens_before'], `${field}.tokens_before`),
+  };
+}
+
+function parseCli(value: unknown, field: string): PlanCliFacts {
+  const rec = expectRecord(value, field);
+  const ids = (key: string): string[] => list(rec[key] ?? [], `${field}.${key}`, expectString);
+  return {
+    harness_id: expectString(rec['harness_id'], `${field}.harness_id`),
+    login: LOGINS.find((l) => l === rec['login']) ?? 'unknown',
+    active_sessions: ids('active_sessions'),
+    active_agents: ids('active_agents'),
+    last_limit_at_utc_ms: expectNullableNumber(rec['last_limit_at_utc_ms'], `${field}.last_limit_at_utc_ms`),
+    tokens_since_last_limit: expectNullableNumber(rec['tokens_since_last_limit'], `${field}.tokens_since_last_limit`),
+  };
+}
+
+export function parsePlansOverview(value: unknown): PlansOverviewResponse {
+  const rec = expectRecord(value, 'plans');
+  return {
+    windows: list(rec['windows'], 'plans.windows', parseWindow),
+    limit_events: list(rec['limit_events'], 'plans.limit_events', parseHit),
+    thresholds: parseThresholds(rec['thresholds'], 'plans.thresholds'),
+    clis: list(rec['clis'] ?? [], 'plans.clis', parseCli),
+  };
+}
+
+export function createPlanMeterClient(baseUrl: string): PlanMeterClient {
+  const root = `${normalizeBaseUrl(baseUrl)}/api/plans`;
+  return {
+    plans: () => fetchJson(root, { method: 'GET' }, parsePlansOverview),
+    savePlanThresholds: (thresholds) => fetchJson(`${root}/thresholds`, json('PUT', thresholds), (raw) => parseThresholds(raw, 'thresholds')),
+  };
+}
+
+/** How a window or CLI reads at a glance: no colour when nothing is known. */
+export type MeterTone = 'calm' | 'amber' | 'red' | 'none';
+
+export function levelTone(level: PlanWindowLevel): MeterTone {
+  switch (level) {
+    case 'ok': return 'calm';
+    case 'warning': return 'amber';
+    case 'critical':
+    case 'exhausted': return 'red';
+    case 'unknown': return 'none';
+    default: return level satisfies never;
+  }
+}
+
+/** A share the CLI did not print, or one no longer true after its reset: never a guess. */
+export const WINDOW_NOT_REPORTED = 'not reported';
+
+/** `2d 4h`, `3h 05m`, `12m`, `under a minute`. */
+export function formatSpan(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  if (minutes < 1) return 'under a minute';
+  const [d, h, m] = [Math.floor(minutes / 1440), Math.floor((minutes % 1440) / 60), minutes % 60];
+  if (d > 0) return `${String(d)}d ${String(h)}h`;
+  if (h > 0) return `${String(h)}h ${String(m).padStart(2, '0')}m`;
+  return `${String(m)}m`;
+}
+
+/** The share shown for a window: none once it reset or when the CLI printed none. */
+export function windowShare(w: PlanWindowState): number | null {
+  if (w.reset_since === true || (w.sample.used_percent == null && w.level !== 'exhausted')) return null;
+  if (w.level === 'exhausted') return 100;
+  return w.sample.used_percent ?? null;
+}
+
+/** The words under a window's bar: its reset, how old the reading is, or that it reset since. */
+export function windowNotes(w: PlanWindowState, nowUtcMs: number): readonly string[] {
+  const notes: string[] = [];
+  const resets = w.sample.resets_at_utc_ms;
+  if (w.reset_since === true && resets != null) notes.push(`reset ${formatSpan(nowUtcMs - resets)} ago: not known until the CLI runs again`);
+  else if (resets != null) notes.push(`resets in ${formatSpan(resets - nowUtcMs)}`);
+  if (w.stale === true) notes.push(`read ${formatSpan(nowUtcMs - w.read_at_utc_ms)} ago`);
+  return notes;
+}
+
+/** The tightest window of one CLI that has a share, for its sidebar bar; `null` without one. */
+export function tightestWindow(windows: readonly PlanWindowState[], harnessId: string): PlanWindowState | null {
+  let best: PlanWindowState | null = null;
+  for (const w of windows) {
+    const share = w.harness_id === harnessId ? windowShare(w) : null;
+    if (share === null) continue;
+    if (best === null || share > (windowShare(best) ?? -1)) best = w;
+  }
+  return best;
+}
+
+/** Why the thresholds cannot be saved, or `null`. */
+export function thresholdsError(t: PlanMeterThresholds): string | null {
+  const whole = Number.isInteger(t.warn_percent) && Number.isInteger(t.critical_percent);
+  return whole && t.warn_percent > 0 && t.warn_percent < t.critical_percent && t.critical_percent <= 100
+    ? null
+    : 'The warning comes before critical, both whole percents from 1 to 100.';
+}
+
+export interface PlanMeterStoreState {
+  readonly overview: PlansOverviewResponse | null;
+  readonly error: string | null;
+  /** Reads the overview again; the sidebar calls it when it mounts and when a run ends. */
+  readonly load: (client: PlanMeterClient) => Promise<void>;
+  readonly setThresholds: (thresholds: PlanMeterThresholds) => void;
+}
+
+export const usePlanMeterStore: UseBoundStore<StoreApi<PlanMeterStoreState>> = create<PlanMeterStoreState>()((set, get) => ({
+  overview: null,
+  error: null,
+  async load(client: PlanMeterClient): Promise<void> {
+    try {
+      set({ overview: await client.plans(), error: null });
+    } catch (err: unknown) {
+      set({ error: err instanceof Error ? err.message : 'The plan windows could not be read.' });
+    }
+  },
+  setThresholds(thresholds: PlanMeterThresholds): void {
+    const { overview } = get();
+    if (overview !== null) set({ overview: { ...overview, thresholds } });
+  },
+}));
