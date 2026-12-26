@@ -52,6 +52,28 @@ fn token_count(input: u64, cached: u64, output: u64) -> String {
         .to_string()
 }
 
+/// A Codex count line that also carries the plan's 5-hour window at `used` percent.
+fn windows_line(used: f64, input: u64, output: u64) -> String {
+    let total = json!({"input_tokens": input, "cached_input_tokens": 0, "output_tokens": output});
+    let primary = json!({"used_percent": used, "window_minutes": 300, "resets_at": 1_797_916_375});
+    let payload = json!({"type": "token_count", "info": {"total_token_usage": total}, "rate_limits": {"primary": primary}});
+    json!({"timestamp": "2026-12-21T10:00:05Z", "type": "event_msg", "payload": payload})
+        .to_string()
+}
+
+/// The plan window shares a note carries.
+fn shares(note: &HarnessTelemetryNote) -> Vec<f64> {
+    (note.events.iter())
+        .filter_map(|e| {
+            if let HarnessStreamEvent::PlanWindow { sample } = e {
+                sample.used_percent
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn tokens(input_tokens: u64, output_tokens: u64) -> TokenUsage {
     TokenUsage {
         input_tokens,
@@ -465,6 +487,42 @@ async fn the_codex_record_is_followed_and_never_counted_twice() -> TestResult {
     );
     assert!(seen.ends_with_note);
     assert!(seen.notes.iter().all(|note| note.partial.is_none()));
+
+    // 3. A resumed conversation: its record was made before the run. Its counts are the whole
+    //    session's and never shown; its plan windows are read from where it ended, so the
+    //    earlier run's 10% is not, and 88% then 97% are, live.
+    let (resumed, go_more) = (record("thr_old"), tmp.path().join("go-more"));
+    std::fs::create_dir_all(resumed.parent().ok_or("no folder")?)?;
+    std::fs::write(&resumed, format!("{}\n", windows_line(10.0, 9_000, 900)))?;
+    let hold = act(json!({ "sleep_ms": 1_100 }));
+    let script = [
+        r#"{"type":"thread.started","thread_id":"thr_old"}"#.to_owned(),
+        // A model turn takes a moment before its count line: the record is found by then.
+        act(json!({ "sleep_ms": 600 })),
+        act(json!({ "append_file": resumed, "line": windows_line(88.0, 9_500, 950) })),
+        act(json!({ "wait_for_file": go_more, "timeout_ms": 15_000 })),
+        act(json!({ "append_file": resumed, "line": windows_line(97.0, 9_900, 990) })),
+        hold,
+        r#"{"type":"turn.completed","usage":{"input_tokens":400,"cached_input_tokens":0,"output_tokens":40}}"#.to_owned(),
+    ];
+    let (run, mut rx) = start(
+        request(&tmp.path().join("resumed"), "Codex", &script, &env)?,
+        &CancellationToken::new(),
+    );
+    let mut seen = Seen::default();
+    seen.until(&mut rx, Some(&first_note)).await?;
+    std::fs::write(&go_more, "")?;
+    let second_note = |seen: &Seen| seen.notes.len() > 1;
+    seen.until(&mut rx, Some(&second_note)).await?;
+    let outcome = tokio::time::timeout(DEADLINE, run).await???;
+    seen.until(&mut rx, None).await?;
+    let live: Vec<Vec<f64>> = seen.notes.iter().take(2).map(shares).collect();
+    assert_eq!(live, [vec![88.0], vec![97.0]]);
+    assert!(
+        seen.notes.iter().all(|note| record_usage(note).is_none()),
+        "a session count was shown"
+    );
+    assert_eq!(outcome.token_usage, tokens(400, 40));
     Ok(())
 }
 

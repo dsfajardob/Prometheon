@@ -306,6 +306,9 @@ pub struct LimitHoldScheduler {
     emergency_stop: Option<Arc<EmergencyStopCoordinator>>,
     /// Woken when a hold is recorded, cleared, or its waiting runs change.
     attention: Option<Arc<AttentionWatch>>,
+    /// Counts the saves of plan readings and limit hits (FTR-METER): every global stream sends
+    /// one `plans_changed` frame when it moves, and the app reads `GET /api/plans` again.
+    plans: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl LimitHoldScheduler {
@@ -321,7 +324,19 @@ impl LimitHoldScheduler {
             cleared,
             emergency_stop: None,
             attention: None,
+            plans: Arc::new(tokio::sync::watch::Sender::new(0)),
         }
+    }
+
+    /// Tells the open tabs that plan readings or a limit hit were saved (after the commit).
+    pub fn plans_changed(&self) {
+        self.plans.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Moves on each [`Self::plans_changed`].
+    #[must_use]
+    pub fn watch_plans(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.plans.subscribe()
     }
 
     /// Holds the automatic probes back while `stop` holds triggers back.

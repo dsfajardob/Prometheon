@@ -6,8 +6,8 @@ import {
   describeNodeAgent,
   flowNodeHarnessId,
   getNodeKindTag,
-  levelTone,
   windowShare,
+  windowTone,
 } from '@prometheon/contracts';
 import type {
   AgentPerformanceCardPayload,
@@ -430,20 +430,17 @@ function StuckDetailsNotice(props: { readonly stuck: StuckDetails }): ReactEleme
 const PLAN_FILL = { calm: 'bg-status-success', amber: 'bg-status-warning', red: 'bg-status-error', none: 'bg-muted-foreground/30' } as const;
 
 /** The plan windows of the node's CLI as it printed them, beside the run's other limits; "not
- *  reported" for a share never printed (or no longer true after a reset), nothing before the
- *  windows are read. */
+ *  reported" for a share never printed (or no longer true after a reset); nothing for a CLI that
+ *  never printed one, or before the windows are read. */
 function PlanWindowBars(props: { readonly harnessId: string | null }): ReactElement | null {
-  const windows = useContext(PlanWindowsContext);
-  if (windows === null || props.harnessId === null) return null;
-  const own = windows.filter((w) => w.harness_id === props.harnessId);
-  if (own.length === 0) {
-    return <p data-testid="inspector-plan-windows" className="text-xs text-muted-foreground">{`Plan windows: ${WINDOW_NOT_REPORTED}`}</p>;
-  }
+  const view = useContext(PlanWindowsContext);
+  const own = (view?.windows ?? []).filter((w) => w.harness_id === props.harnessId);
+  if (own.length === 0) return null;
   return (
     <ul data-testid="inspector-plan-windows" aria-label="Plan windows" className="space-y-1.5">
       {own.map((w) => {
         const share = windowShare(w);
-        const tone = share === null ? 'none' : levelTone(w.level);
+        const tone = windowTone(w);
         const shown = share === null ? WINDOW_NOT_REPORTED : `${String(Math.round(share))}% used`;
         return (
           <li key={w.sample.window_key} className="space-y-1">

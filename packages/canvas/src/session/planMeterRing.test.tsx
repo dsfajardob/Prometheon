@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FlowGraph, PlanWindowLevel, PlanWindowState, Project } from '@prometheon/contracts';
+import type { FlowGraph, PlanMeterView, PlanWindowLevel, PlanWindowState, Project } from '@prometheon/contracts';
 import { PlanWindowsContext } from '@prometheon/contracts';
 import { createSpec003ApiClient } from '@prometheon/domain';
 import { PlanMeterRing } from '@prometheon/nodes';
@@ -16,8 +16,11 @@ function win(harness: string, percent: number, level: PlanWindowLevel): PlanWind
   };
 }
 
-function ring(windows: readonly PlanWindowState[] | null, harness: string | null): void {
-  render(<PlanWindowsContext.Provider value={windows}><PlanMeterRing harnessId={harness} testId="ring" /></PlanWindowsContext.Provider>);
+const view = (windows: readonly PlanWindowState[], atLimit: readonly string[] = []): PlanMeterView => ({ windows, atLimit, nowUtcMs: NOW });
+
+function ring(windows: readonly PlanWindowState[] | null, harness: string | null, atLimit: readonly string[] = []): void {
+  const value = windows === null ? null : view(windows, atLimit);
+  render(<PlanWindowsContext.Provider value={value}><PlanMeterRing harnessId={harness} testId="ring" /></PlanWindowsContext.Provider>);
 }
 
 describe('plan meter on flow nodes and in the start dialog (1440x900, METER-05)', () => {
@@ -50,12 +53,23 @@ describe('plan meter on flow nodes and in the start dialog (1440x900, METER-05)'
     expect(screen.queryByTestId('ring')).toBeNull();
     ring(null, 'ClaudeCode');
     expect(screen.queryByTestId('ring')).toBeNull();
+    // A stale reading that gave no reset: drawn without colour, its age in the title.
+    ring([{ ...win('ClaudeCode', 97, 'critical'), stale: true, read_at_utc_ms: NOW - 2 * 3_600_000, sample: { ...win('ClaudeCode', 97, 'critical').sample, resets_at_utc_ms: null } }], 'ClaudeCode');
+    const old = screen.getByTestId('ring');
+    expect(old.getAttribute('data-tone')).toBe('none');
+    expect(old.textContent).toBe('');
+    expect(old.getAttribute('title')).toContain('read 2h 00m ago');
+    cleanup();
+    // A hit that named no window: the CLI itself is at its limit, red without a made-up share.
+    ring([], 'Codex', ['Codex']);
+    expect(screen.getByTestId('ring').getAttribute('data-tone')).toBe('red');
+    expect(screen.getByTestId('ring').textContent).toBe('');
   });
 
   it("the inspector shows the node's CLI windows beside its other limits", () => {
     const node: FlowGraph['nodes'][number] = { id: 'a', label: 'Dev', position: { x: 0, y: 0 }, kind: { Agent: { agent_id: 'agt_a', output_globs: [], overrides: { provider: 'ClaudeCode' } } }, inputs: [], outputs: [] };
     render(
-      <PlanWindowsContext.Provider value={[win('ClaudeCode', 96, 'critical')]}>
+      <PlanWindowsContext.Provider value={view([win('ClaudeCode', 96, 'critical')])}>
         <NodeInspectorDrawer node={node} runtime={undefined} logs={[]} apiBaseUrl="http://127.0.0.1:0" onClose={vi.fn()} />
       </PlanWindowsContext.Provider>,
     );
@@ -74,7 +88,7 @@ describe('plan meter on flow nodes and in the start dialog (1440x900, METER-05)'
     const project: Project = { id: 'prj', name: 'prj', description: '', root_path: '/p/prj', asset_output_subdir: 'out', linked_folders: [], core_instruction: '', created_at_utc_ms: 0, updated_at_utc_ms: 0 };
     vi.stubGlobal('fetch', (): Promise<Response> => Promise.resolve(new Response('[]')));
     render(
-      <PlanWindowsContext.Provider value={[win('ClaudeCode', 82, 'warning')]}>
+      <PlanWindowsContext.Provider value={view([win('ClaudeCode', 82, 'warning'), { ...win('Codex', 0, 'unknown'), sample: { window_key: 'w', label: 'week', used_percent: null, resets_at_utc_ms: null } }])}>
         <NewSessionModal isOpen projects={[project]} defaultProjectId="prj" agents={[]} flows={[flow]}
           spec003Client={createSpec003ApiClient('http://127.0.0.1:4999')} onClose={vi.fn()} onCreated={vi.fn()} />
       </PlanWindowsContext.Provider>,

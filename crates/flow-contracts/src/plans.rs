@@ -74,6 +74,11 @@ pub struct PlanWindowState {
     /// The window's reset time has passed since it was read: its share is no longer known.
     #[serde(default)]
     pub reset_since: bool,
+    /// Until when a limit hit on this window holds (exhausted before it); `None` without one.
+    /// The screen weighs it against its own clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub exhausted_until_utc_ms: Option<i64>,
 }
 
 /// A limit a CLI reported hitting during a run.
@@ -117,6 +122,10 @@ pub struct PlanCliFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub tokens_since_last_limit: Option<u64>,
+    /// Until when a hit that named no window holds: the CLI itself is at its limit before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub at_limit_until_utc_ms: Option<i64>,
 }
 
 /// The shares (in percent) at which a window warns and turns critical; the user's settings
@@ -144,6 +153,10 @@ pub struct PlansOverviewResponse {
     pub thresholds: PlanMeterThresholds,
     #[serde(default)]
     pub clis: Vec<PlanCliFacts>,
+    /// Known workspaces whose store could not be read (outdated, unavailable or failing): their
+    /// readings, hits and tokens are not in these figures.
+    #[serde(default)]
+    pub stores_left_out: u32,
 }
 
 #[cfg(test)]

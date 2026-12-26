@@ -9,6 +9,7 @@ import {
   expectArray, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString, fetchJson,
   normalizeBaseUrl,
 } from './wireHelpers';
+import type { EventStreamClient } from './eventStreamClient';
 
 /** The daemon's money routes: plan prices, plan worth, a model's price and a session's cost limit. */
 export interface PlansApiClient {
@@ -256,6 +257,7 @@ function parseWindow(value: unknown, field: string): PlanWindowState {
     level: LEVELS.find((l) => l === rec['level']) ?? 'unknown',
     stale: rec['stale'] === true,
     reset_since: rec['reset_since'] === true,
+    exhausted_until_utc_ms: expectNullableNumber(rec['exhausted_until_utc_ms'], `${field}.exhausted_until_utc_ms`),
   };
 }
 
@@ -282,6 +284,7 @@ function parseCli(value: unknown, field: string): PlanCliFacts {
     active_agents: ids('active_agents'),
     last_limit_at_utc_ms: expectNullableNumber(rec['last_limit_at_utc_ms'], `${field}.last_limit_at_utc_ms`),
     tokens_since_last_limit: expectNullableNumber(rec['tokens_since_last_limit'], `${field}.tokens_since_last_limit`),
+    at_limit_until_utc_ms: expectNullableNumber(rec['at_limit_until_utc_ms'], `${field}.at_limit_until_utc_ms`),
   };
 }
 
@@ -292,6 +295,7 @@ export function parsePlansOverview(value: unknown): PlansOverviewResponse {
     limit_events: list(rec['limit_events'], 'plans.limit_events', parseHit),
     thresholds: parseThresholds(rec['thresholds'], 'plans.thresholds'),
     clis: list(rec['clis'] ?? [], 'plans.clis', parseCli),
+    stores_left_out: typeof rec['stores_left_out'] === 'number' ? rec['stores_left_out'] : 0,
   };
 }
 
@@ -311,11 +315,19 @@ export function thresholdsError(t: PlanMeterThresholds): string | null {
     : 'The warning comes before critical, both whole percents from 1 to 100.';
 }
 
+/** Saves that come together (a stream's windows, then its hit) are read once, this long after the first. */
+export const PLANS_READ_JOIN_MS = 750;
+
 export interface PlanMeterStoreState {
   readonly overview: PlansOverviewResponse | null;
   readonly error: string | null;
-  /** Reads the overview again; the sidebar calls it when it mounts and when a run ends. */
+  /** Reads the overview again. */
   readonly load: (client: PlanMeterClient) => Promise<void>;
+  /**
+   * Reads it now, again whenever the daemon says readings or a hit were saved (bursts joined
+   * into one read) and when the global socket comes back. Returns the stop.
+   */
+  readonly watch: (client: PlanMeterClient, stream: Pick<EventStreamClient, 'subscribeGlobal'> | null) => () => void;
   readonly setThresholds: (thresholds: PlanMeterThresholds) => void;
 }
 
@@ -328,6 +340,29 @@ export const usePlanMeterStore: UseBoundStore<StoreApi<PlanMeterStoreState>> = c
     } catch (err: unknown) {
       set({ error: err instanceof Error ? err.message : 'The plan windows could not be read.' });
     }
+  },
+  watch(client: PlanMeterClient, stream: Pick<EventStreamClient, 'subscribeGlobal'> | null): () => void {
+    void get().load(client);
+    if (stream === null) return (): void => {};
+    let joined: ReturnType<typeof setTimeout> | null = null;
+    const readSoon = (): void => {
+      if (joined !== null) return;
+      joined = setTimeout((): void => { joined = null; void get().load(client); }, PLANS_READ_JOIN_MS);
+    };
+    // The first connect is covered by the read above; a reconnect may have missed saves.
+    let connected = false;
+    const stop = stream.subscribeGlobal({
+      onPlansChanged: readSoon,
+      onStateChange: (state) => {
+        if (state !== 'connected') return;
+        if (connected) readSoon();
+        connected = true;
+      },
+    });
+    return (): void => {
+      if (joined !== null) clearTimeout(joined);
+      stop();
+    };
   },
   setThresholds(thresholds: PlanMeterThresholds): void {
     const { overview } = get();

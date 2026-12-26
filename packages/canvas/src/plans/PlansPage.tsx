@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { LoginState, PlanCliFacts, PlanMeterThresholds, PlanWindowState, ProviderLimitEvent } from '@prometheon/contracts';
-import { WINDOW_NOT_REPORTED, levelTone, windowNotes, windowShare } from '@prometheon/contracts';
+import { PlanWindowsContext, WINDOW_NOT_REPORTED, liveWindow, windowNotes, windowShare, windowTone } from '@prometheon/contracts';
 import type { MeterTone } from '@prometheon/contracts';
 import { thresholdsError, usePlanMeterStore, useAgentRosterStore } from '@prometheon/domain';
 import type { PlanMeterClient, WorkerApiClient } from '@prometheon/domain';
@@ -35,7 +35,7 @@ const when = (ms: number): string => new Date(ms).toLocaleString(undefined, { da
 function WindowRow(props: { readonly window: PlanWindowState; readonly nowUtcMs: number }): ReactElement {
   const { window: w, nowUtcMs } = props;
   const share = windowShare(w);
-  const tone = share === null ? 'none' : levelTone(w.level);
+  const tone = windowTone(w);
   const shown = share === null ? WINDOW_NOT_REPORTED : `${String(Math.round(share))}% used`;
   const key = `${w.harness_id}-${w.sample.window_key}`;
   return (
@@ -46,7 +46,7 @@ function WindowRow(props: { readonly window: PlanWindowState; readonly nowUtcMs:
       </div>
       <div
         role="meter" aria-label={`${w.sample.label} window`} aria-valuemin={0} aria-valuemax={100}
-        aria-valuenow={share ?? 0} aria-valuetext={shown}
+        {...(share === null ? {} : { 'aria-valuenow': share })} aria-valuetext={shown}
         className="h-1.5 w-full overflow-hidden rounded-full bg-muted-foreground/15"
       >
         {share === null ? null : (
@@ -102,8 +102,8 @@ function LimitTimeline(props: { readonly hits: readonly ProviderLimitEvent[]; re
         <p className="text-xs text-muted-foreground">No CLI reported reaching a limit in the last 60 days.</p>
       ) : (
         <ol data-testid="plans-limit-timeline" className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
-          {shown.map((hit) => (
-            <li key={`${hit.harness_id}-${String(hit.hit_at_utc_ms)}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2 text-xs">
+          {shown.map((hit, i) => (
+            <li key={`${hit.harness_id}-${String(hit.hit_at_utc_ms)}-${String(i)}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2 text-xs">
               <span className="tabular-nums text-foreground">{when(hit.hit_at_utc_ms)}</span>
               <span className="text-foreground">{props.nameOf(hit.harness_id)}</span>
               {hit.window_key != null ? <span className="text-muted-foreground">{hit.window_key.replaceAll('_', ' ')}</span> : null}
@@ -175,7 +175,9 @@ export function PlansPage(props: PlansPageProps): ReactElement {
   const error = usePlanMeterStore((s) => s.error);
   const harnesses = useAgentRosterStore((s) => s.harnesses);
   const [ownNow] = useState<number>(() => Date.now());
-  const nowUtcMs = props.nowUtcMs ?? ownNow;
+  // The app's one minute clock moves the countdowns; nothing is read for it.
+  const clock = useContext(PlanWindowsContext)?.nowUtcMs;
+  const nowUtcMs = props.nowUtcMs ?? clock ?? ownNow;
   useEffect((): void => { if (client !== null) void usePlanMeterStore.getState().load(client); }, [client]);
   const nameOf = (id: string): string => harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? id;
   const clis = overview?.clis ?? [];
@@ -192,10 +194,15 @@ export function PlansPage(props: PlansPageProps): ReactElement {
               {clis.map((facts) => (
                 <CliPlan
                   key={facts.harness_id} facts={facts} name={nameOf(facts.harness_id)} nowUtcMs={nowUtcMs}
-                  windows={overview.windows.filter((w) => w.harness_id === facts.harness_id)}
+                  windows={overview.windows.filter((w) => w.harness_id === facts.harness_id).map((w) => liveWindow(w, overview.thresholds, nowUtcMs))}
                 />
               ))}
             </div>
+            {(overview.stores_left_out ?? 0) > 0 ? (
+              <p data-testid="plans-stores-left-out" className="text-xs text-muted-foreground">
+                {`${count(overview.stores_left_out ?? 0, 'project')} could not be read: their plan windows, limits and tokens are not in these figures.`}
+              </p>
+            ) : null}
             <LimitTimeline hits={overview.limit_events} nameOf={nameOf} />
             {client !== null ? (
               <ThresholdsEditor

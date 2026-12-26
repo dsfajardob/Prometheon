@@ -1,6 +1,8 @@
 import { createContext } from 'react';
 import type { Context } from 'react';
-import type { AgentProfile, FlowNode, PlanWindowLevel, PlanWindowState } from './bindings';
+import type {
+  AgentProfile, FlowNode, PlanMeterThresholds, PlanWindowLevel, PlanWindowSample, PlanWindowState, PlansOverviewResponse,
+} from './bindings';
 
 /**
  * Plan windows on screen (FTR-METER): pure rules a page, a flow node, the inspector and the start
@@ -20,6 +22,50 @@ export function levelTone(level: PlanWindowLevel): MeterTone {
     case 'unknown': return 'none';
     default: return level satisfies never;
   }
+}
+
+/** A reading older than this is stale (`flow_engine::plan_meter::STALE_AFTER_MS`). */
+export const STALE_AFTER_MS: number = 15 * 60_000;
+
+/** A window's level at `nowUtcMs`, as the daemon works it out (`plan_meter::window_level`):
+ *  exhausted before its hit's end, unknown once it reset or without a share, else by thresholds. */
+export function windowLevel(
+  sample: PlanWindowSample, exhaustedUntil: number | null | undefined, nowUtcMs: number, t: PlanMeterThresholds,
+): PlanWindowLevel {
+  if (exhaustedUntil != null && nowUtcMs < exhaustedUntil) return 'exhausted';
+  if (sample.resets_at_utc_ms != null && sample.resets_at_utc_ms <= nowUtcMs) return 'unknown';
+  const used = sample.used_percent;
+  if (used == null) return 'unknown';
+  if (used >= t.critical_percent) return 'critical';
+  return used >= t.warn_percent ? 'warning' : 'ok';
+}
+
+/** `w` as it stands at `nowUtcMs`: its level, staleness and reset worked out again on the
+ *  screen's own clock, without reading anything. */
+export function liveWindow(w: PlanWindowState, t: PlanMeterThresholds, nowUtcMs: number): PlanWindowState {
+  const resets = w.sample.resets_at_utc_ms;
+  return {
+    ...w,
+    level: windowLevel(w.sample, w.exhausted_until_utc_ms, nowUtcMs, t),
+    stale: nowUtcMs - w.read_at_utc_ms > STALE_AFTER_MS,
+    reset_since: resets != null && resets <= nowUtcMs,
+  };
+}
+
+/** What the app hands its flow nodes, inspector and start dialog: the windows at `nowUtcMs` and
+ *  the CLIs at a limit that named no window. */
+export interface PlanMeterView {
+  readonly windows: readonly PlanWindowState[];
+  readonly atLimit: readonly string[];
+  readonly nowUtcMs: number;
+}
+
+export function planMeterView(overview: PlansOverviewResponse, nowUtcMs: number): PlanMeterView {
+  return {
+    windows: overview.windows.map((w) => liveWindow(w, overview.thresholds, nowUtcMs)),
+    atLimit: (overview.clis ?? []).filter((c) => c.at_limit_until_utc_ms != null && nowUtcMs < c.at_limit_until_utc_ms).map((c) => c.harness_id),
+    nowUtcMs,
+  };
 }
 
 /** A share the CLI did not print, or one no longer true after its reset: never a guess. */
@@ -52,6 +98,19 @@ export function windowNotes(w: PlanWindowState, nowUtcMs: number): readonly stri
   return notes;
 }
 
+/** How a window with a share is drawn: no colour for a stale reading that gave no reset time
+ *  (nothing says it still holds), else by its level. */
+export function windowTone(w: PlanWindowState): MeterTone {
+  if (windowShare(w) === null) return 'none';
+  if (w.stale === true && w.sample.resets_at_utc_ms == null && w.level !== 'exhausted') return 'none';
+  return levelTone(w.level);
+}
+
+/** "read N ago" for a reading drawn without colour, else `null`. */
+export function uncolouredNote(w: PlanWindowState, nowUtcMs: number): string | null {
+  return windowShare(w) !== null && windowTone(w) === 'none' ? `read ${formatSpan(nowUtcMs - w.read_at_utc_ms)} ago` : null;
+}
+
 /** The tightest window of one CLI that has a share, for its sidebar bar; `null` without one. */
 export function tightestWindow(windows: readonly PlanWindowState[], harnessId: string): PlanWindowState | null {
   let best: PlanWindowState | null = null;
@@ -63,27 +122,32 @@ export function tightestWindow(windows: readonly PlanWindowState[], harnessId: s
   return best;
 }
 
-/** The ring a flow node shows for its CLI: the tightest window with a share. */
+/** The ring a flow node shows for its CLI: its tightest window with a share, or the CLI at a limit. */
 export interface PlanRing {
-  readonly tone: Exclude<MeterTone, 'none'>;
-  readonly percent: number;
-  readonly label: string;
+  readonly tone: MeterTone;
+  /** `null`: at a limit that named no window, with no share printed. */
+  readonly percent: number | null;
+  readonly text: string;
 }
 
-/** Calm below the warning, amber with its number from it, red from critical or at a limit; `null` when
- *  the CLI reported no share. The levels are the daemon's, by the user's thresholds. */
-export function planRing(windows: readonly PlanWindowState[] | null, harnessId: string | null): PlanRing | null {
-  if (windows === null || harnessId === null) return null;
-  const w = tightestWindow(windows, harnessId);
+/** Calm below the warning, amber with its number from it, red from critical or at a limit, no
+ *  colour for a stale reading without a reset; `null` when the CLI reported nothing. */
+export function planRing(view: PlanMeterView | null, harnessId: string | null): PlanRing | null {
+  if (view === null || harnessId === null) return null;
+  const w = tightestWindow(view.windows, harnessId);
   const share = w === null ? null : windowShare(w);
-  if (w === null || share === null) return null;
-  const tone = levelTone(w.level);
-  if (tone === 'none') return null;
-  return { tone, percent: Math.round(share), label: w.sample.label };
+  const percent = share === null ? null : Math.round(share);
+  if (view.atLimit.includes(harnessId)) {
+    return { tone: 'red', percent, text: percent === null ? 'Plan limit reached' : `Plan limit reached, ${w?.sample.label ?? ''} window ${String(percent)}% used` };
+  }
+  if (w === null || percent === null) return null;
+  const note = uncolouredNote(w, view.nowUtcMs);
+  const text = `Plan, ${w.sample.label} window: ${String(percent)}% used${note === null ? '' : `, ${note}`}`;
+  return { tone: windowTone(w), percent, text };
 }
 
-/** The windows the daemon kept for every CLI, given by the app; `null` until read (or without a daemon). */
-export const PlanWindowsContext: Context<readonly PlanWindowState[] | null> = createContext<readonly PlanWindowState[] | null>(null);
+/** The plan windows the app read, at its clock; `null` until read (or without a daemon). */
+export const PlanWindowsContext: Context<PlanMeterView | null> = createContext<PlanMeterView | null>(null);
 
 /** The CLI a flow node runs on: a bound node names it; an agent node's override or its agent says it. */
 export function flowNodeHarnessId(node: FlowNode, agents: readonly AgentProfile[]): string | null {
