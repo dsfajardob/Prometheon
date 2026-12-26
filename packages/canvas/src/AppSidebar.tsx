@@ -11,6 +11,7 @@ import type {
 import { selectPluginSurfaces } from '@prometheon/contracts';
 import {
   APP_PAGES,
+  createPlanMeterClient,
   createSpec002ApiClient,
   createSpec003ApiClient,
   useAgentRosterStore,
@@ -22,7 +23,7 @@ import {
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { AppPage, PluginsApiClient, RecoveryClient, Spec002ApiClient } from '@prometheon/domain';
+import type { AppPage, PlanMeterClient, PluginsApiClient, RecoveryClient, Spec002ApiClient } from '@prometheon/domain';
 import { Button, Dialog, DialogContent, FolderPickerModal, ThemeToggle, Tooltip, TooltipContent, TooltipTrigger } from '@prometheon/ui';
 import {
   BookOpen,
@@ -50,8 +51,10 @@ import {
   Trash2,
   Workflow,
   X,
+  Gauge,
 } from 'lucide-react';
 import { resolveApiBaseUrl } from './origin';
+import { PlanMeterStrip } from './plans/PlanMeterStrip';
 import { defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { PluginSurfaceView, createPluginHostApi } from './plugins/PluginSlotHost';
 import { FolderUnavailableNote } from './workspace/FolderUnavailableNote';
@@ -70,6 +73,8 @@ export interface AppSidebarProps {
   readonly recoveryClient?: RecoveryClient | undefined;
   /** Reads which plugins are on in the open project, for the plugin pages listed. */
   readonly pluginsClient?: PluginsApiClient | undefined;
+  /** The plan windows of the meter strip; by default the daemon here when a daemon client is given. */
+  readonly planMeterClient?: PlanMeterClient | null | undefined;
   readonly onBrowseDirectory?:
     | ((
         path?: string,
@@ -147,6 +152,12 @@ function getNavPageMeta(page: AppPage): NavPageMeta {
         testId: 'nav-item-settings',
         icon: <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
+    case 'plans':
+      return {
+        label: 'Plans',
+        testId: 'nav-item-plans',
+        icon: <Gauge className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
     case 'compare':
       return {
         label: 'Compare sessions',
@@ -208,6 +219,11 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   // the open project's data, so with a project open it is listed by that project's choice.
   const installedPlugins = usePluginsStore((state) => state.installed);
   const resolvedPluginsClient = useMemo<PluginsApiClient>(() => pluginsClient ?? defaultPluginsClient(), [pluginsClient]);
+  // Without a daemon client (tests, an offline page) the strip reads nothing.
+  const planMeterClient = useMemo<PlanMeterClient | null>(
+    () => props.planMeterClient ?? (spec002Client === undefined ? null : createPlanMeterClient(resolveApiBaseUrl())),
+    [props.planMeterClient, spec002Client],
+  );
   const anyPluginPage = installedPlugins.some((e) => (e.manifest.contributes?.surfaces ?? []).some((s) => s.slot === 'app_page'));
   const pageProjectId = anyPluginPage ? activeProjectId : null;
   const { entries: projectPluginScopes } = usePluginScopes(resolvedPluginsClient, pageProjectId);
@@ -1029,6 +1045,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           </>
         )}
       </section>
+
+      <PlanMeterStrip client={planMeterClient} compact={sidebarCollapsed} />
 
       {/* Sidebar Footer: Stop everything, Theme & Settings */}
       {/* Always present, so a failed stop is announced with the sidebar collapsed too. */}
