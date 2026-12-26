@@ -11,7 +11,6 @@ import {
   moneyShown,
   reportedTotal,
   useAgentRosterStore,
-  useNavigationStore,
   useSessionStore,
 } from '@prometheon/domain';
 import { Badge, Button, SectionHeading, StatTile } from '@prometheon/ui';
@@ -25,6 +24,7 @@ import {
 import { SessionInvocationContext } from './SessionWorkspace';
 import { childSessionState, openTreeSession, rowsInside, useSessionTree } from './SessionTreeBreadcrumb';
 import { resolveApiBaseUrl } from '../origin';
+import { openDashboard } from '../dashboard/dashboardLinks';
 
 const NO_INVOCATIONS: readonly InvocationRecord[] = [];
 
@@ -190,7 +190,10 @@ export function UsageView(props: UsageViewProps): ReactElement {
     (acc, row) => ({ input: acc.input + row.tokens.input_tokens, output: acc.output + row.tokens.output_tokens, ms: acc.ms + row.active_ms, cards: acc.cards + row.cards_count }),
     { input: 0, output: 0, ms: 0, cards: 0 },
   );
-  const insideHint = inside.length === 0 ? '' : ` · ${String(inside.length)} inside`;
+  // The sub-agents its runs started, as their ends recorded them (their tokens' share: CONSUMPTION-06B).
+  const subAgents = invocations.reduce((n, inv) => n + (inv.sub_agent_count ?? 0), 0);
+  const insideHint = (inside.length === 0 ? '' : ` · ${String(inside.length)} inside`)
+    + (subAgents === 0 ? '' : ` · ${String(subAgents)} sub-agent${subAgents === 1 ? '' : 's'}`);
   const storeClient = client;
   const usageClient = useMemo(
     () => props.usageClient ?? (storeClient == null ? null : createUsageApiClient(resolveApiBaseUrl())),
@@ -235,10 +238,9 @@ export function UsageView(props: UsageViewProps): ReactElement {
             <Button
               variant="ghost"
               size="sm"
+              testId="usage-open-dashboard"
               onClick={() => {
-                const nav = useNavigationStore.getState();
-                nav.closeSession();
-                nav.setActivePage('dashboard');
+                openDashboard(session.project_id == null ? { level: 'all' } : { level: 'session', project_id: session.project_id, session_id: session.id });
               }}
             >
               Open in the dashboard

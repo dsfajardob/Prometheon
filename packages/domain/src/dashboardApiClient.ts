@@ -1,6 +1,6 @@
 import type {
   BigNumberDelta, DashboardBucketPoint, DashboardKpi, DashboardLevel, DashboardQueryParams, DashboardResponse,
-  DashboardRow, DashboardRowKind, KpiValue, MoneyBreakdown, OmittedRunReason, OmittedRunSummary,
+  DashboardRow, DashboardRowKind, KpiValue, MoneyBreakdown, OmittedRunReason, OmittedRunSummary, RecentConsumptionSummary,
 } from '@prometheon/contracts';
 import { consumptionQuery } from './dashboardUrlState';
 import {
@@ -14,6 +14,8 @@ export interface DashboardApiClient {
   readonly dashboard: (params: DashboardQueryParams) => Promise<DashboardResponse>;
   /** The same rows as a CSV file, fetched so the request carries its Origin. */
   readonly dashboardCsv: (params: DashboardQueryParams) => Promise<Blob>;
+  /** `GET /api/dashboard/recent`: the last `days` days (30) of all projects, a project or a folder. */
+  readonly recent: (scope: { readonly days?: number; readonly project_id?: string; readonly folder_id?: string }) => Promise<RecentConsumptionSummary>;
 }
 
 const LEVELS: readonly DashboardLevel[] = ['all', 'project', 'folder', 'session'];
@@ -101,6 +103,12 @@ export function parseDashboardResponse(raw: unknown): DashboardResponse {
   };
 }
 
+function parseRecent(raw: unknown): RecentConsumptionSummary {
+  const rec = expectRecord(raw, 'recent');
+  const n = (key: string): number => expectNumber(rec[key], `recent.${key}`);
+  return { days: n('days'), tokens: n('tokens'), sessions: n('sessions'), runs: n('runs'), money: parseMoney(rec['money'], 'recent.money') ?? NO_MONEY };
+}
+
 export function createDashboardApiClient(baseUrl: string): DashboardApiClient {
   const root = `${normalizeBaseUrl(baseUrl)}/api`;
   return {
@@ -109,6 +117,10 @@ export function createDashboardApiClient(baseUrl: string): DashboardApiClient {
       const res = await fetch(`${root}/dashboard.csv${consumptionQuery(params)}`, { method: 'GET' });
       if (!res.ok) throw new Spec002ApiError(res.status, `The CSV could not be made (HTTP ${String(res.status)})`, []);
       return res.blob();
+    },
+    recent: (scope) => {
+      const q = new URLSearchParams(Object.entries(scope).map(([k, v]) => [k, String(v)])).toString();
+      return fetchJson(`${root}/dashboard/recent${q === '' ? '' : `?${q}`}`, { method: 'GET' }, parseRecent);
     },
   };
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type {
   DashboardCut, DashboardQueryParams, DashboardResponse, DashboardRow, DashboardTimePreset,
 } from '@prometheon/contracts';
@@ -28,7 +28,12 @@ const DATE = 'h-8 rounded-md border border-border bg-background px-2 text-sm tab
 type Crumbs = { readonly project?: string | undefined; readonly folder?: string | undefined; readonly session?: string | undefined };
 
 export interface DashboardPageProps {
-  readonly client: DashboardApiClient;
+  /** `null` without a daemon: the page shows its children only. */
+  readonly client: DashboardApiClient | null;
+  /** Secondary actions in the header, beside the Watch link. */
+  readonly actions?: ReactNode;
+  /** Shown under the table: the sessions with their live states. */
+  readonly children?: ReactNode;
   /** Where the Dashboard starts; the page's address when left out. */
   readonly initial?: DashboardQueryParams | undefined;
   /** Opens the Watch page on the runs going now. */
@@ -50,6 +55,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
   useEffect(() => watchDashboardState(setParams), []);
   useEffect(() => {
     writeDashboardState(params);
+    if (client === null) return undefined;
     let live = true;
     client.dashboard(params).then(
       (r) => { if (live) { setResponse(r); setError(null); } },
@@ -62,7 +68,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
   const optionsRead = options !== null;
   useEffect(() => {
     let live = true;
-    if (filtersOpen && !optionsRead) {
+    if (client !== null && filtersOpen && !optionsRead) {
       const scope: DashboardQueryParams = { ...params, cut: null, harness_id: null, model: null, flow_id: null, agent_id: null };
       const read = FILTERS.map((f) => client.dashboard({ ...scope, cut: f.cut }).then((r) => [f.cut, r.rows] as const));
       Promise.all(read).then(
@@ -88,7 +94,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
   if (level === 'folder' || (level === 'session' && params.folder_id)) trail.push({ label: crumbs.folder ?? 'Folder', go: goFolder });
   if (level === 'session') trail.push({ label: crumbs.session ?? 'Session', go: () => undefined });
   const csv = (): void => {
-    client.dashboardCsv(params).then((blob) => { saveFile(blob, `consumption-${response?.from_day ?? ''}-${response?.to_day ?? ''}.csv`); },
+    client?.dashboardCsv(params).then((blob) => { saveFile(blob, `consumption-${response?.from_day ?? ''}-${response?.to_day ?? ''}.csv`); },
       (err: unknown) => { setError(err instanceof Error ? err.message : 'The CSV could not be made'); });
   };
 
@@ -108,9 +114,14 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
             ))}
           </ol></nav>
         )}
-        actions={response !== null && response.active_run_count > 0 ? (
-          <Button size="sm" variant="outline" onClick={props.onWatch} disabled={props.onWatch === undefined}>Watch {response.active_run_count.toLocaleString()} running</Button>
-        ) : undefined}
+        actions={(
+          <>
+            {response !== null && response.active_run_count > 0 ? (
+              <Button size="sm" variant="outline" onClick={props.onWatch} disabled={props.onWatch === undefined}>Watch {response.active_run_count.toLocaleString()} running</Button>
+            ) : null}
+            {props.actions}
+          </>
+        )}
       />
       <div className="space-y-4">
         <div className="flex flex-wrap items-end gap-3">
@@ -144,7 +155,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
           </div>
         ) : null}
         {error === null ? null : <p role="alert" className="text-sm text-status-error">{error}</p>}
-        {response === null ? <p className="text-sm text-muted-foreground">Reading the projects&apos; records…</p> : (
+        {response === null ? (client === null ? null : <p className="text-sm text-muted-foreground">Reading the projects&apos; records…</p>) : (
           <>
             <BigNumbers response={response} />
             <Disclosures omitted={response.omitted} onOpenRun={props.onOpenRun} />
@@ -157,6 +168,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
             />
           </>
         )}
+        {props.children}
       </div>
     </PageContainer>
   );
