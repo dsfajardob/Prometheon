@@ -28,7 +28,8 @@ import {
   ScrollText,
   Type as TypeIcon,
 } from 'lucide-react';
-import { Badge, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
+import { Badge, NativeSelect, SectionHeading } from '@prometheon/ui';
+import type { NativeSelectOption } from '@prometheon/ui';
 import {
   createArtDirectionApiClient,
   createAssetCatalogApiClient,
@@ -98,6 +99,17 @@ function groupItems<T>(items: readonly T[], keyOf: ((item: T) => string) | null)
   return Array.from(map, ([label, list]) => ({ label, items: list }));
 }
 
+const GROUP_OPTIONS: readonly NativeSelectOption[] = [
+  { value: 'flow', label: 'By flow / factory' },
+  { value: 'turn', label: 'By turn' },
+  { value: 'card', label: 'By card' },
+  { value: 'way', label: 'By way' },
+  { value: 'agent', label: 'By agent' },
+];
+const KIND_OPTIONS: readonly NativeSelectOption[] = [
+  { value: 'ALL', label: 'Every kind' },
+  ...ASSET_KINDS.map((kind) => ({ value: kind, label: formatAssetKindLabel(kind) })),
+];
 const EMPTY_REFERENCE_HASHES: ReadonlySet<Blake3Hash> = new Set();
 const EMPTY_WAYS: Readonly<Record<string, string>> = {};
 
@@ -349,55 +361,42 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
       <div className="flex flex-wrap items-center gap-2">
         {compareWith !== null ? null : (
           <>
-            <select
-              aria-label="Group assets by"
-              data-testid="assets-group-select"
+            <NativeSelect
+              id="assets-group-select"
+              label="Group assets by"
+              labelHidden
+              testId="assets-group-select"
               value={groupMode}
-              onChange={(e) => {
-                const val = e.target.value;
+              options={GROUP_OPTIONS}
+              onChange={(val) => {
                 if (val === 'flow' || val === 'turn' || val === 'card' || val === 'way' || val === 'agent') {
                   setGroupMode(val);
                 }
               }}
-              className={FIELD_CLASS}
-            >
-              <option value="flow">By flow / factory</option>
-              <option value="turn">By turn</option>
-              <option value="card">By card</option>
-              <option value="way">By way</option>
-              <option value="agent">By agent</option>
-            </select>
-
-            <select
-              aria-label="Filter assets by kind"
-              data-testid="assets-kind-select"
+            />
+            <NativeSelect
+              id="assets-kind-select"
+              label="Filter assets by kind"
+              labelHidden
+              testId="assets-kind-select"
               value={kindFilter}
-              onChange={(e) => {
-                const val = e.target.value;
-                setKindFilter(val === 'ALL' ? 'ALL' : readAssetKind(val));
-              }}
-              className={FIELD_CLASS}
-            >
-              <option value="ALL">Every kind</option>
-              {ASSET_KINDS.map((kind) => (
-                <option key={kind} value={kind}>
-                  {formatAssetKindLabel(kind)}
-                </option>
-              ))}
-            </select>
+              options={KIND_OPTIONS}
+              onChange={(val) => { setKindFilter(val === 'ALL' ? 'ALL' : readAssetKind(val)); }}
+            />
           </>
         )}
         {catalogClient !== null && sameFlowSessions.length > 0 ? (
-          <select
-            aria-label="Compare with another session"
-            data-testid="assets-compare-select"
+          <NativeSelect
+            id="assets-compare-select"
+            label="Compare with another session"
+            labelHidden
+            testId="assets-compare-select"
+            className="ml-auto"
             value={compareWith?.id ?? ''}
-            onChange={(e) => { const id = e.target.value; setCompare(id === '' ? null : { sessionId: session.id, otherId: id }); }}
-            className={`${FIELD_CLASS} ml-auto`}
-          >
-            <option value="">{compareWith === null ? 'Compare with another session' : 'Stop comparing'}</option>
-            {sameFlowSessions.map((s) => <option key={s.id} value={s.id}>{s.title.length > 0 ? s.title : s.id}</option>)}
-          </select>
+            placeholder={compareWith === null ? 'Compare with another session' : 'Stop comparing'}
+            options={sameFlowSessions.map((s) => ({ value: s.id, label: s.title.length > 0 ? s.title : s.id }))}
+            onChange={(id) => { setCompare(id === '' ? null : { sessionId: session.id, otherId: id }); }}
+          />
         ) : null}
       </div>
 

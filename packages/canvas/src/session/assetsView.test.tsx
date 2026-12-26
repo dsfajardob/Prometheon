@@ -290,6 +290,9 @@ describe('AssetsView responsive tile wall, ?tree=true, grouping & 11-kind filter
     expect(screen.getByTestId('assets-group-Art Factory')).toBeDefined();
 
     const groupSelect = screen.getByTestId('assets-group-select');
+    // The shared select of @prometheon/ui: its label is a real one, kept for screen readers.
+    expect(screen.getByLabelText('Group assets by', { selector: 'select' })).toBe(groupSelect);
+    expect(container.querySelector('label[for="assets-group-select"]')?.className).toContain('sr-only');
     const groupCases: readonly { readonly mode: string; readonly expectedGroups: readonly string[] }[] = [
       { mode: 'turn', expectedGroups: ['Art Pass', 'Audio Pass', 'Unassigned turn'] },
       { mode: 'card', expectedGroups: ['C-1 · Brand Logo', 'No card'] },
