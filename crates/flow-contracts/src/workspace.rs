@@ -18,7 +18,7 @@ use std::{
 use serde::Serialize;
 use specta::Type;
 
-use crate::{AgentId, CardId, LibrarySourceId, NodeId, RunId, SessionId};
+use crate::{AgentId, CardId, ChangeSetId, LibrarySourceId, NodeId, RunId, SessionId};
 
 /// Name of the folder Prometheon owns inside a workspace.
 pub const WORKSPACE_DIR_NAME: &str = ".prometheon";
@@ -98,6 +98,14 @@ pub fn is_safe_relative_path(raw: &str) -> bool {
     has_normal_segment
 }
 
+/// A node's name in another folder: `<node_id>@<folder>`. With the folder's slug it names the
+/// node's worktree there ([`WorkspacePaths::run_folder_worktree`]); with the folder's id, its
+/// lease and its hidden refs (`refs/flows/<run>/<node_id>@<folder id>/<tag>_<n>`).
+#[must_use]
+pub fn folder_worktree_node(node_id: &NodeId, folder: &str) -> NodeId {
+    NodeId::from(format!("{node_id}@{folder}"))
+}
+
 /// The id as a path segment, or `None` when it is not exactly one plain segment (empty, `..`,
 /// or containing a separator).
 fn segment(id: &str) -> Option<&str> {
@@ -162,12 +170,17 @@ impl WorkspacePaths {
         )
     }
 
+    /// `runs/<run_id>/scratch`: the folder of a run's [`Self::run_scratch_dir`]s.
+    #[must_use]
+    pub fn run_scratch_root(&self, run_id: &RunId) -> Option<PathBuf> {
+        Some(self.run_dir(run_id)?.join("scratch"))
+    }
+
     /// `runs/<run_id>/scratch/<node_id>`: the throwaway folder of one node of a run.
     #[must_use]
     pub fn run_scratch_dir(&self, run_id: &RunId, node_id: &NodeId) -> Option<PathBuf> {
         Some(
-            self.run_dir(run_id)?
-                .join("scratch")
+            self.run_scratch_root(run_id)?
                 .join(segment(node_id.as_str())?),
         )
     }
@@ -176,6 +189,13 @@ impl WorkspacePaths {
     #[must_use]
     pub fn run_docs_dir(&self, run_id: &RunId) -> Option<PathBuf> {
         Some(self.run_dir(run_id)?.join("docs"))
+    }
+
+    /// `runs/<run_id>/art`: a step run's read-only copies of the art direction's reference
+    /// pictures.
+    #[must_use]
+    pub fn run_art_dir(&self, run_id: &RunId) -> Option<PathBuf> {
+        Some(self.run_dir(run_id)?.join("art"))
     }
 
     /// `runs/<run_id>/logs`.
@@ -199,6 +219,19 @@ impl WorkspacePaths {
                 .join(segment(run_id.as_str())?)
                 .join(segment(node_id.as_str())?),
         )
+    }
+
+    /// `worktrees/runs/<run_id>/<node_id>@<folder_slug>`: the checkout one node of a flow run
+    /// works in for another writable Git folder of the project, beside its own.
+    #[must_use]
+    pub fn run_folder_worktree(
+        &self,
+        run_id: &RunId,
+        node_id: &NodeId,
+        folder_slug: &str,
+    ) -> Option<PathBuf> {
+        segment(folder_slug)?;
+        self.run_worktree(run_id, &folder_worktree_node(node_id, folder_slug))
     }
 
     /// `agents/<agent_id>.avatar.<ext>`: the picture of one project agent.
@@ -230,14 +263,29 @@ impl WorkspacePaths {
         )
     }
 
+    /// `documents/context`: the bytes of the project's context files (FTR-FILES).
+    #[must_use]
+    pub fn context_files_dir(&self) -> PathBuf {
+        self.documents.join("context")
+    }
+
+    /// `sessions`: one folder per session.
+    #[must_use]
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.root.join("sessions")
+    }
+
     /// `sessions/<session_id>/docs`: a session's private documents (DOCUMENTS-04).
     #[must_use]
     pub fn session_docs_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
-        let session = self
-            .root
-            .join("sessions")
-            .join(segment(session_id.as_str())?);
+        let session = self.sessions_dir().join(segment(session_id.as_str())?);
         Some(session.join("docs"))
+    }
+
+    /// `sessions/<session_id>/reports`: the shareable reports written for a session.
+    #[must_use]
+    pub fn session_reports_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(self.session_docs_dir(session_id)?.with_file_name("reports"))
     }
 
     /// `sessions/<session_id>/staging`: where a copy to the project is staged.
@@ -246,11 +294,33 @@ impl WorkspacePaths {
         Some(self.session_docs_dir(session_id)?.with_file_name("staging"))
     }
 
+    /// `sessions/<session_id>/changes`: the stored diffs of a session's change sets.
+    #[must_use]
+    pub fn session_changes_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(self.session_docs_dir(session_id)?.with_file_name("changes"))
+    }
+
+    /// `sessions/<session_id>/changes/<change_set_id>.json`: one change set's stored diff.
+    #[must_use]
+    pub fn session_change_file(
+        &self,
+        session_id: &SessionId,
+        change_set_id: &ChangeSetId,
+    ) -> Option<PathBuf> {
+        let file_name = format!("{}.json", segment(change_set_id.as_str())?);
+        Some(self.session_changes_dir(session_id)?.join(file_name))
+    }
+
+    /// `sessions/<session_id>/rounds`: the folder of a session's [`Self::session_round_dir`]s.
+    #[must_use]
+    pub fn session_rounds_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(self.session_docs_dir(session_id)?.with_file_name("rounds"))
+    }
+
     /// `sessions/<session_id>/rounds/<round>`: what a session's nodes returned in one round.
     #[must_use]
     pub fn session_round_dir(&self, session_id: &SessionId, round: NonZeroU32) -> Option<PathBuf> {
-        let rounds = self.session_docs_dir(session_id)?.with_file_name("rounds");
-        Some(rounds.join(round.to_string()))
+        Some(self.session_rounds_dir(session_id)?.join(round.to_string()))
     }
 
     /// One node's file in that folder: `<node_id>.json` for data, a verdict or cards,
@@ -266,6 +336,20 @@ impl WorkspacePaths {
         let extension = if structured { "json" } else { "md" };
         let file_name = format!("{}.{extension}", segment(node_id.as_str())?);
         Some(self.session_round_dir(session_id, round)?.join(file_name))
+    }
+
+    /// `sessions/<top_session_id>/handover/<child_session_id>`: the files a child session of
+    /// the top session's tree handed over beside its code.
+    #[must_use]
+    pub fn session_handover_assets_dir(
+        &self,
+        top_session_id: &SessionId,
+        child_session_id: &SessionId,
+    ) -> Option<PathBuf> {
+        let handover = self
+            .session_docs_dir(top_session_id)?
+            .with_file_name("handover");
+        Some(handover.join(segment(child_session_id.as_str())?))
     }
 
     #[must_use]
@@ -316,11 +400,16 @@ mod tests {
             Some(PathBuf::from("/work/shop/.prometheon/plugins/knowledge"))
         );
         assert_eq!(
+            paths.run_art_dir(&RunId::new("run_1")),
+            Some(PathBuf::from("/work/shop/.prometheon/runs/run_1/art"))
+        );
+        assert_eq!(
             paths.run_media_dir(&RunId::new("run_1")),
             Some(PathBuf::from("/work/shop/.prometheon/runs/run_1/media"))
         );
         for bad in ["", "..", "../x", "a/b", "/abs", "."] {
             assert_eq!(paths.run_dir(&RunId::new(bad)), None, "{bad:?}");
+            assert_eq!(paths.run_art_dir(&RunId::new(bad)), None, "{bad:?}");
             assert_eq!(paths.run_media_dir(&RunId::new(bad)), None, "{bad:?}");
             assert_eq!(
                 paths.library_source_dir(&LibrarySourceId::new(bad)),
@@ -385,6 +474,57 @@ mod tests {
                     "{session_id:?} {node_id:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn handover_files_stay_inside_the_top_sessions_folder() {
+        let paths = WorkspacePaths::of(Path::new("/work/shop"));
+        let (top, child) = (SessionId::new("ses_top"), SessionId::new("ses_kid"));
+        assert_eq!(
+            paths.session_handover_assets_dir(&top, &child),
+            Some(PathBuf::from(
+                "/work/shop/.prometheon/sessions/ses_top/handover/ses_kid"
+            ))
+        );
+        for bad in ["", "..", "../x", "a/b", "/abs", ".", "ses_1/../.."] {
+            let bad = SessionId::new(bad);
+            assert_eq!(
+                paths.session_handover_assets_dir(&bad, &child),
+                None,
+                "{bad}"
+            );
+            assert_eq!(paths.session_handover_assets_dir(&top, &bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn change_files_stay_inside_the_session_folder() {
+        let paths = WorkspacePaths::of(Path::new("/work/shop"));
+        let (session, change) = (SessionId::new("ses_1"), ChangeSetId::new("chs_1"));
+        let dir = "/work/shop/.prometheon/sessions/ses_1/changes";
+        assert_eq!(
+            paths.session_changes_dir(&session),
+            Some(PathBuf::from(dir))
+        );
+        assert_eq!(
+            paths.session_change_file(&session, &change),
+            Some(Path::new(dir).join("chs_1.json"))
+        );
+        for bad in ["", "..", "../x", "a/b", "/abs", "."] {
+            let bad_session = SessionId::new(bad);
+            assert_eq!(paths.session_changes_dir(&bad_session), None, "{bad:?}");
+            assert_eq!(
+                paths.session_change_file(&bad_session, &change),
+                None,
+                "{bad:?}"
+            );
+            let bad_change = ChangeSetId::new(bad);
+            assert_eq!(
+                paths.session_change_file(&session, &bad_change),
+                None,
+                "{bad:?}"
+            );
         }
     }
 

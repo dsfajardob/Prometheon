@@ -9,7 +9,9 @@
 //! workspace store (`<workspace>/.prometheon/store.db`, HC8). [`record_asking`] is the only
 //! place a question is stored and [`record_answers`] the only place one is answered; each writes
 //! its rows and their events in one transaction and broadcasts the events once it committed.
-//! Every text is refused with a secret in it before anything is stored.
+//! Every text is refused with a secret in it before anything is stored; what passes is stored
+//! masked (`mask_secrets`, which also replaces a `Bearer` token and a value assigned to a key
+//! variable name that the refusal does not look for).
 
 use std::collections::BTreeMap;
 
@@ -18,7 +20,7 @@ use flow_contracts::{
     QuestionTarget, Session, SessionEvent, SessionId, SessionStatus, StoredEvent, TurnId,
     UserQuestion, now_utc_ms,
 };
-use flow_engine::chat_rules::has_control_characters;
+use flow_engine::{chat_rules::has_control_characters, mask_secrets};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sqlx::{Row, sqlite::SqliteRow};
@@ -206,6 +208,13 @@ fn check_text(field: String, text: &str) -> Result<(), DaemonError> {
     Err(DaemonError::FieldValidation(vec![refused]))
 }
 
+/// `text` with every key-shaped value the refusal let through masked, in place.
+fn mask_in_place(text: &mut String) {
+    if let std::borrow::Cow::Owned(masked) = mask_secrets(text) {
+        *text = masked;
+    }
+}
+
 /// `event` scoped to the turn, card, node and run of `question`.
 fn scoped(session: &Session, question: &UserQuestion, event: SessionEvent) -> NewEvent {
     let event = NewEvent::session(session.id.clone(), None, event)
@@ -233,7 +242,7 @@ pub async fn record_asking(
     store: &WorkspaceStore,
     session: &Session,
     asker: &AgentId,
-    rows: Vec<UserQuestion>,
+    mut rows: Vec<UserQuestion>,
 ) -> Result<Vec<UserQuestion>, DaemonError> {
     fn asking(q: &UserQuestion) -> (&str, &TurnId, Option<&CardId>, &NodeId) {
         (&q.invocation_id, &q.turn_id, q.card_id.as_ref(), &q.node_id)
@@ -251,6 +260,12 @@ pub async fn record_asking(
         for (i, choice) in q.choices.iter().enumerate() {
             check_text(at(&format!("choices[{i}]")), choice)?;
         }
+    }
+    for q in &mut rows {
+        mask_in_place(&mut q.prompt_text);
+        mask_in_place(&mut q.rationale);
+        mask_in_place(&mut q.default_answer);
+        q.choices.iter_mut().for_each(mask_in_place);
     }
     let log = store.db().event_store();
     let _writer = log.lock_writes().await;
@@ -333,7 +348,7 @@ fn answerer(question: &UserQuestion) -> Option<Actor> {
 pub async fn record_answers(
     store: &WorkspaceStore,
     session: &Session,
-    answers: Vec<UserQuestion>,
+    mut answers: Vec<UserQuestion>,
 ) -> Result<Vec<UserQuestion>, DaemonError> {
     let mut by = Vec::with_capacity(answers.len());
     for (index, q) in answers.iter().enumerate() {
@@ -348,6 +363,10 @@ pub async fn record_answers(
             text.as_deref()
                 .map_or(Ok(()), |text| check_text(at, text))?;
         }
+    }
+    for q in &mut answers {
+        q.answer.iter_mut().for_each(mask_in_place);
+        q.answer_reason.iter_mut().for_each(mask_in_place);
     }
     let log = store.db().event_store();
     let _writer = log.lock_writes().await;

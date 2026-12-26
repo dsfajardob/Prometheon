@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
   AgentProfile,
@@ -16,6 +16,7 @@ import type {
   SessionTurn,
   SessionViewTab,
   TurnStatus,
+  HomeStripResponse,
 } from '@prometheon/contracts';
 import {
   buildRunPriceLookup,
@@ -44,6 +45,7 @@ import type {
   HarnessConfigApiClient,
   InstantiateTemplateResponse,
   PictureRequestApiClient,
+  Spec002ApiClient,
 } from '@prometheon/domain';
 import {
   ActionMenu,
@@ -55,10 +57,14 @@ import {
   PageContainer,
   PageHeader,
   SectionHeading,
+  VirtualList,
+  groupByMonth,
   StatTile,
 } from '@prometheon/ui';
 import { formatSessionStop } from '../session/sessionFormatters';
 import { PictureRequestDialog } from '../session/PictureRequestDialog';
+import { ActivityCalendarSection } from './ActivityCalendarSection';
+import type { ActivityCalendarClient } from './ActivityCalendarSection';
 import {
   Folder,
   FolderOpen,
@@ -74,6 +80,7 @@ import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import { CommitIdentityChip, ProjectIdentityNote, useIdentityOverviews } from './CommitIdentityChip';
 import { NeedsYouSection } from './NeedsYouSection';
+import { FlowStepSegments, SessionsInsideCount, isTopSession, useSessionsInside } from './SessionsInside';
 import { WhatHappenedSection } from './WhatHappenedSection';
 import {
   buildInputClassName,
@@ -84,6 +91,12 @@ import {
 } from '../workspace/shared';
 
 export interface HomeOverviewPageProps {
+  /** The daemon client of the 30-day strip; without one (tests) the strip is computed here. */
+  readonly dashboardClient?: Pick<Spec002ApiClient, 'getHomeStrip'> | undefined;
+  /** Opens the compare page; without it Home offers no comparison. */
+  readonly onOpenCompare?: (() => void) | undefined;
+  /** The daemon client of the activity calendar; without one no calendar is shown. */
+  readonly activityClient?: ActivityCalendarClient | undefined;
   readonly sessions: readonly Session[];
   readonly agents: readonly AgentProfile[];
   readonly projects: readonly Project[];
@@ -150,6 +163,29 @@ function formatCompactTokens(tokens: number): string {
   return String(tokens);
 }
 
+/** The last 30 days as the daemon kept them: the numbers of the sessions that finished. */
+export function HomeStrip(props: { readonly client: Pick<Spec002ApiClient, 'getHomeStrip'> }): ReactElement | null {
+  const load = props.client.getHomeStrip;
+  const [strip, setStrip] = useState<HomeStripResponse | null>(null);
+  useEffect(() => {
+    if (load === undefined) return undefined;
+    let live = true;
+    load().then((next) => { if (live) setStrip(next); }, () => { /* Nothing is shown rather than made up. */ });
+    return (): void => { live = false; };
+  }, [load]);
+  if (strip === null) return null;
+  const minutes = Math.round(strip.duration_ms / 60_000);
+  return (
+    <div data-testid="home-strip" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <StatTile label="Sessions succeeded" valueTestId="home-strip-sessions" value={`${String(strip.succeeded)} / ${String(strip.sessions)}`} hint={`${String(strip.failed)} did not`} />
+      <StatTile label="Cards done" valueTestId="home-strip-cards" value={String(strip.cards_done)} />
+      <StatTile label="Tokens" valueTestId="home-strip-tokens" value={formatCompactTokens(strip.tokens)} />
+      <StatTile label="Time" valueTestId="home-strip-time" value={`${String(minutes)} min`} />
+      <StatTile label="Reported cost" valueTestId="home-strip-cost" value={strip.reported_cost_usd == null ? 'not reported' : `$${strip.reported_cost_usd.toFixed(2)}`} hint="As the CLIs reported it" />
+    </div>
+  );
+}
+
 function getSessionStatusLightClass(status: SessionStatus): string {
   switch (status) {
     case 'NeedsYou':
@@ -205,9 +241,10 @@ function findLatestSessionForProject(
 ): Session | null {
   const matching = sessions.filter(
     (session) =>
-      session.project_id === project.id ||
-      session.project_name.trim().toLowerCase() ===
-        project.name.trim().toLowerCase(),
+      isTopSession(session) &&
+      (session.project_id === project.id ||
+        session.project_name.trim().toLowerCase() ===
+          project.name.trim().toLowerCase()),
   );
   if (matching.length === 0) {
     return null;
@@ -220,6 +257,9 @@ function findLatestSessionForProject(
 
 export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const {
+    dashboardClient,
+    activityClient,
+    onOpenCompare,
     sessions,
     agents,
     projects,
@@ -315,15 +355,25 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   };
 
   // A session stopped at a gate does not go on, so it is not offered under Continue.
+  // A session inside is counted under its top session, never listed on its own.
   const resumableSessions = useMemo<readonly Session[]>(
-    () => sessions.filter((session) => session.status !== 'Stopped'),
+    () => sessions.filter((session) => session.status !== 'Stopped' && isTopSession(session)),
     [sessions],
   );
+  const sessionsInside = useSessionsInside(sessions);
 
   const continueSessions = useMemo<readonly Session[]>(
     () => computeContinueSessions(resumableSessions),
     [resumableSessions],
   );
+
+  // Every session, newest change first, 50 more at a time (SEARCH-05).
+  const [historyShown, setHistoryShown] = useState(0);
+  const history = useMemo(() => {
+    const all = [...sessions].sort((a, b) => b.updated_at_utc_ms - a.updated_at_utc_ms);
+    const page = all.slice(0, historyShown);
+    return { page, total: all.length, months: groupByMonth(page.map((s) => s.updated_at_utc_ms)) };
+  }, [sessions, historyShown]);
 
   const displayedSessions = useMemo<readonly Session[]>(() => {
     if (continueSessions.length > 0) {
@@ -542,6 +592,13 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           title="Home"
           actions={
             <>
+              {onOpenCompare !== undefined ? (
+                <ActionMenu ariaLabel="More on Home" testId="home-menu">
+                  <DropdownMenuItem testId="home-open-compare" onSelect={(): void => { onOpenCompare(); }}>
+                    Compare sessions
+                  </DropdownMenuItem>
+                </ActionMenu>
+              ) : null}
               <CommitIdentityChip
                 global={identity.global}
                 anyFolderDiffers={Object.values(identity.byProject).some((o) => differingFolders(o, 1).shown.length > 0)}
@@ -918,6 +975,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       >
                         {`${session.project_name} · ${standSummary}`}
                       </span>
+                      <SessionsInsideCount inside={sessionsInside.get(session.id)} testId={`home-continue-inside-${session.id}`} />
                     </div>
 
                     {session.turns.length > 0 ? (
@@ -949,6 +1007,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         })}
                       </div>
                     ) : null}
+                    <FlowStepSegments top={session} inside={sessionsInside.get(session.id)} />
 
                     <Button
                       variant="secondary"
@@ -966,6 +1025,30 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               })}
             </ul>
           )}
+          {sessions.length > 0 ? (
+            historyShown === 0 ? (
+              <Button variant="ghost" size="sm" testId="home-history-show" onClick={(): void => { setHistoryShown(50); }}>
+                <span className="tabular-nums">{`All sessions (${String(sessions.length)})`}</span>
+              </Button>
+            ) : (
+              <VirtualList
+                items={history.page} months={history.months} rowHeight={40} ariaLabel="All sessions" testId="home-history"
+                className="h-[420px]" rowKey={(session): string => session.id}
+                hasMore={history.page.length < history.total}
+                onLoadMore={(): void => { setHistoryShown((n) => n + 50); }}
+                renderRow={(session): ReactElement => (
+                  <button
+                    type="button" data-testid={`home-history-row-${session.id}`} onClick={(): void => { onOpenSession(session.id); }}
+                    className="flex h-full w-full cursor-pointer items-center gap-3 px-4 text-left text-[13px] transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  >
+                    <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${getSessionStatusLightClass(session.status)}`} />
+                    <span className="min-w-0 truncate font-medium text-card-foreground">{session.title}</span>
+                    <span className="ml-auto min-w-0 shrink-0 truncate text-xs text-muted-foreground">{session.project_name}</span>
+                  </button>
+                )}
+              />
+            )
+          ) : null}
         </section>
 
         {/* 3. The last 30 days */}
@@ -978,6 +1061,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             title="The last 30 days"
           />
 
+          {dashboardClient?.getHomeStrip !== undefined ? <HomeStrip client={dashboardClient} /> : null}
           {overview.totalSessions === 0 ? (
             <p
               data-testid="home-last-30-days-empty"
@@ -987,7 +1071,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             </p>
           ) : (
             <>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              <div hidden={dashboardClient?.getHomeStrip !== undefined} className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                 <StatTile
                   label="Sessions completed"
                   value={`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
@@ -1106,6 +1190,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               </div>
             </>
           )}
+          {activityClient?.getActivityCalendar !== undefined ? (
+            <ActivityCalendarSection client={activityClient} onOpenSession={(id) => { onOpenSession(id); }} />
+          ) : null}
         </section>
 
         {/* 4. Projects */}

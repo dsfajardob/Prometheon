@@ -14,11 +14,11 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
   and browser check R1 fixed (`_orchestration/captures/EPC-012/REPORT.md`).
 - **H8 DELIVERED:** EPC-006 KEYS, CUSTOM, CONTEXT, ROUND on `dev` (`181a8533`, **schema 45**). Epic gate: full gate
   green, review R1-R2 and browser check R1-R7 fixed (`_orchestration/captures/EPC-006/REPORT.md`). Epic fast-forwarded to dev.
-- **MASKING complete** (7/7 on feature/EPC-018-MASKING, dev synced in; its migration 44 renumbers at EPC-018 close).
-- **Building:** dev merged into feature/EPC-006-CHANGES (change sets -> step 47) and feature/EPC-015-ASSET/-ASSETPATH
-  (-> 48/49); `MIXED-01` (contract, feature/EPC-006-MIXED).
-- **Then:** CHANGES-04 (needs MASKING-01: merge the MASKING feature or wait for EPC-018 on dev), ASSET-04C/04D,
-  NESTED-01, HANDOVER, TREE; ASSETPATH-02 (FTR-OVERRIDES, FTR-FOLDER).
+- **MASKING DELIVERED:** EPC-018 on `dev` (`1392eb4c`, **schema 46**). Epic gate: full gate green, review R1-R4 and
+  browser check R1-R3 fixed (`_orchestration/captures/EPC-018/REPORT.md`); older stores upgrade at daemon start.
+- **Building:** dev -> feature/EPC-006-CHANGES (step 47), then CHANGES-04; ASSET-08B; ASSET into ASSETPATH (sync);
+  ASSETPATH-05B; MIXED-05 (last MIXED row, then the MIXED epic checks).
+- **Then:** dev into ASSET/ASSETPATH/MIXED; ASSETPATH-03/03B/04..; NESTED-01, HANDOVER, TREE; ASSET-07B (one real run).
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
@@ -52,5 +52,5 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
 `lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `attention_integration::a_cli_limit_hold_lists…` (lock files caught mid-release), `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-618 of 844 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+775 of 844 plan rows done (91%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 014, 023, 024. In progress: 006, 008, 010, 011, 012 (Line B part), 015, 018.

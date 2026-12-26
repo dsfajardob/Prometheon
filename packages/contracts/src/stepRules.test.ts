@@ -99,9 +99,19 @@ describe('the nodes a step ends in (twin of step_last_nodes)', () => {
     expect(last(nodes, edges, ['dev', 'qa'])).toEqual([]);
   });
 
+  it('ends a step whose reviewer hands to the next round in that reviewer', () => {
+    const next = (from: string, to: string): FlowEdge => ({ ...edge(from, to), interaction: 'NextRound' });
+    expect(last([agent('dev'), agent('qa')], [edge('dev', 'qa'), next('qa', 'dev'), next('qa', 'qa')])).toEqual(['qa']);
+  });
+
   it('ends two branches after a router in both, and never in a node of another step', () => {
     const nodes = [agent('a'), router('r'), agent('b'), agent('c'), agent('x', 'other')];
     expect(last(nodes, [edge('a', 'r'), edge('r', 'b'), edge('r', 'c'), edge('c', 'x')])).toEqual(['b', 'c']);
+  });
+
+  it('ends a step in a flow step after an agent, as a node that returns a value', () => {
+    const sub = node('f', { SubFlow: { flow_id: 'child', output_kind: 'Text' } });
+    expect(last([agent('a'), sub], [edge('a', 'f')])).toEqual(['f']);
   });
 });
 

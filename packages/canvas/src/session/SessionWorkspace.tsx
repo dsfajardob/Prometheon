@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import type {
@@ -114,11 +115,13 @@ import { CopyToProjectModal } from './CopyToProjectModal';
 import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
+import { CardDetailContext, CardDetailDrawer } from './CardDetailDrawer';
 import { CardReviewPanel } from './CardReviewPanel';
 import { PictureRequestDialog } from './PictureRequestDialog';
 import { CHAT_SLOT_TEST_ID, SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
 import { AnswerContext, type AnswerContextValue, invocationAsked } from './AnswerGatePanel';
 import { LiveActivityScope } from './LiveNodeBadge';
+import { SessionTreeBreadcrumb } from './SessionTreeBreadcrumb';
 
 export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
 export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
@@ -363,6 +366,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const storeSpecs = useProjectStore((state) => state.specs);
   const [fetchedSpecs, setFetchedSpecs] = useState<readonly ProjectSpecSummary[]>([]);
   const effectiveClient = spec003Client ?? sessionClient;
+  const isChildSession = session.child_of != null;
   const effectiveProjects = projects ?? storeProjects;
 
   useEffect(() => {
@@ -430,9 +434,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const pluginsClient = useMemo(() => defaultPluginsClient(), []);
   const pluginScopes = usePluginScopes(pluginsClient, session.project_id ?? null);
   const sessionWorkspace = effectiveProjects.find((p) => p.id === session.project_id)?.root_path ?? null;
-  const [selectedTurnId, setSelectedTurnId] = useState<TurnId | null>(
-    session.active_turn_id ?? session.turns[0]?.id ?? null,
-  );
+  // The turn picked last (kept in the address as `?turn=`) when it is one of this session's.
+  const [selectedTurnId, setSelectedTurnId] = useState<TurnId | null>(() => {
+    const kept = useNavigationStore.getState().activeTurnId;
+    return session.turns.some((t) => t.id === kept) ? kept : (session.active_turn_id ?? session.turns[0]?.id ?? null);
+  });
+  const selectTurn = useCallback((turnId: TurnId): void => {
+    setSelectedTurnId(turnId);
+    useNavigationStore.getState().setActiveTurnId(turnId);
+  }, []);
   const pluginScope = useMemo<PluginSurfaceScope | null>(
     () => (sessionWorkspace === null || activeView === undefined ? null
       : {
@@ -450,6 +460,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       onChangeTab(activeView.id);
     }
   }, [activeView, activeTab, onChangeTab]);
+  // When the open session finishes, its Summary opens: once, on the change to ended.
+  const endedBefore = useRef<{ readonly id: SessionId; readonly ended: boolean }>({ id: session.id, ended: isSessionEnded(session.status) });
+  useEffect(() => {
+    const ended = isSessionEnded(session.status);
+    const before = endedBefore.current;
+    endedBefore.current = { id: session.id, ended };
+    if (before.id === session.id && !before.ended && ended && activeTab !== 'summary') onChangeTab('summary');
+  }, [session.id, session.status, activeTab, onChangeTab]);
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(session.title);
   const [addTurnOpen, setAddTurnOpen] = useState<boolean>(false);
@@ -483,6 +501,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const pictureAssetUrl = useCallback((hash: string): string => `${resolvedApiBaseUrl.replace(/\/+$/, '')}/api/assets/${encodeURIComponent(hash)}`, [resolvedApiBaseUrl]);
   const [inspectedInvocation, setInspectedInvocation] = useState<{ readonly sessionId: SessionId; readonly invocationId: string } | null>(null);
   const inspectedInvocationId = inspectedInvocation?.sessionId === session.id ? inspectedInvocation.invocationId : null;
+  // The card whose detail drawer is open, kept per session so another session never shows it.
+  const [detailCard, setDetailCard] = useState<{ readonly sessionId: SessionId; readonly cardId: string } | null>(null);
+  const openCardDetail = useCallback((cardId: string): void => { setDetailCard({ sessionId: session.id, cardId }); }, [session.id]);
   // One drawer on the right at a time: asked for over the inspector, the chat closes it and takes the focus.
   const toggleChat = useCallback((): void => {
     if (inspectedInvocationId === null) {
@@ -596,7 +617,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     if (updated !== null) {
       const added = updated.turns[updated.turns.length - 1];
       if (added !== undefined) {
-        setSelectedTurnId(added.id);
+        selectTurn(added.id);
       }
     }
   };
@@ -693,7 +714,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       return;
     }
     useSessionStore.getState().closeCardDiff();
-    setSelectedTurnId(firstQuestion.turn_id);
+    selectTurn(firstQuestion.turn_id);
     handleOpenView('turn');
   };
 
@@ -702,7 +723,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     agents,
     flows: resolvedFlows,
     selectedTurnId: resolvedSelectedTurn?.id ?? null,
-    onSelectTurn: setSelectedTurnId,
+    onSelectTurn: selectTurn,
     onOpenView: handleOpenView,
     visibleViewIds,
     onAddTurn: openAddTurnDialog,
@@ -719,6 +740,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const openDiff = useSessionStore((s) => s.cardDiff);
   const diffCard = openDiff?.sessionId === session.id ? session.cards.find((c) => c.id === openDiff.cardId) : undefined;
   const diffExpanded = diffCard !== undefined && openDiff?.expanded === true;
+  const detailCardRecord = detailCard?.sessionId === session.id ? session.cards.find((c) => c.id === detailCard.cardId) : undefined;
   // The open diff belongs to this session: leaving it, or showing another, closes it.
   useEffect(() => {
     const shown = session.id;
@@ -733,6 +755,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       data-testid="session-workspace"
       className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto text-foreground"
     >
+      <SessionTreeBreadcrumb session={session} client={effectiveClient} />
       {/* Row 1: Session header */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pt-3 pb-1">
         <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -877,6 +900,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             onToggle={(kind, on) => { void useSessionStore.getState().flipSessionYolo(session.id, kind, on); }}
           />
 
+          {/* A session inside never delivers: the flow step that runs it folds its work into the parent. */}
+          {isChildSession ? (
+            <span data-testid="session-delivered-by-parent" className="inline-flex items-center gap-1.5 px-2 text-xs text-muted-foreground">
+              <GitBranch className="size-3.5" aria-hidden="true" />
+              Delivered by its parent step
+            </span>
+          ) : (
           <Popover open={sessionMenuOpen} onOpenChange={setSessionMenuOpen}>
             <PopoverTrigger
               testId="session-delivery-trigger"
@@ -979,6 +1009,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               </div>
             </PopoverContent>
           </Popover>
+          )}
 
           {(sessionEnded || repeats) && !canMakeTrigger ? null : (
             <ActionMenu ariaLabel="Session options" testId="session-controls-trigger" contentTestId="session-controls-menu" align="end">
@@ -1033,7 +1064,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
         </div>
       </header>
-      <DeliveryStatusBar session={session} folders={projectFolders} client={spec003Client} />
+      {isChildSession ? null : <DeliveryStatusBar session={session} folders={projectFolders} client={spec003Client} />}
 
       <SessionPauseBanner
         session={session}
@@ -1106,9 +1137,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       <SessionTurnLine
         session={session}
         selectedTurnId={resolvedSelectedTurn?.id ?? null}
-        onSelectTurn={(turnId) => {
-          setSelectedTurnId(turnId);
+        onSelectTurn={selectTurn}
+        onOpenGate={(turnId) => {
+          selectTurn(turnId);
+          handleOpenView('turn');
         }}
+        client={effectiveClient}
       />
 
       {/* Row 3: Plugin-driven view tabs (NEVER includes Retrospective) */}
@@ -1146,7 +1180,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       <AnswerContext value={answerContext}>
       <main className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
         {activeView === undefined || diffExpanded ? null : (
-          <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}>
+          <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}><CardDetailContext value={openCardDetail}>
             <Suspense fallback={<SessionViewFallback />}>
               <SessionViewSlot
                 key={activeView.id}
@@ -1154,7 +1188,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 viewProps={viewProps}
               />
             </Suspense>
-          </EstimateClientContext></SessionInvocationContext>
+          </CardDetailContext></EstimateClientContext></SessionInvocationContext>
         )}
         {diffCard === undefined ? null : (
           <CardReviewPanel key={diffCard.id} session={session} card={diffCard} folders={sessionFolders} client={effectiveClient} expanded={diffExpanded} />
@@ -1208,6 +1242,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         }}
         onCreateTurn={handleCreateTurn}
       />
+
+      {detailCardRecord !== undefined ? (
+        <CardDetailDrawer
+          key={detailCardRecord.id} session={session} card={detailCardRecord} client={effectiveClient}
+          invocations={resolvedInvocations} onInspectInvocation={handleInspectInvocation}
+          onOpenChanges={() => { setDetailCard(null); useSessionStore.getState().openCardDiff(session.id, detailCardRecord.id); }}
+          onClose={() => { setDetailCard(null); }}
+        />
+      ) : null}
 
       {inspectedInvocationId !== null ? (
         <div className="fixed inset-y-0 right-0 z-40 flex">

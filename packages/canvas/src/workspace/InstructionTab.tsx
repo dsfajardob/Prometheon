@@ -23,6 +23,8 @@ import {
   RotateCcw,
   Save,
 } from 'lucide-react';
+import { ContextFilesSection } from './ContextFilesSection';
+import type { ContextFilesSectionProps } from './ContextFilesSection';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
 
 export interface InstructionPreviewSkill {
@@ -40,6 +42,9 @@ export interface InstructionTabProps {
     coreInstruction: string,
   ) => Promise<Project | null | void>;
   readonly onClearErrors?: (() => void) | undefined;
+  /** The project's context files; the section shows only with a daemon client. */
+  readonly contextFilesClient?: ContextFilesSectionProps['client'] | undefined;
+  readonly spec002Client?: ContextFilesSectionProps['spec002Client'] | undefined;
 }
 
 interface InstructionDraftOverride {
@@ -131,6 +136,8 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
     previewSkills = [],
     onSaveInstruction,
     onClearErrors,
+    contextFilesClient,
+    spec002Client = null,
   } = props;
 
   const sourceKey = `${project.id}\u0000${project.core_instruction}`;
@@ -340,6 +347,10 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
             </div>
           </form>
         </div>
+
+        {contextFilesClient !== undefined ? (
+          <ContextFilesSection project={project} client={contextFilesClient} spec002Client={spec002Client} />
+        ) : null}
 
         <Panel
           title="How each run's prompt is built"

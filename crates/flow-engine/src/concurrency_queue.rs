@@ -7,8 +7,8 @@
 //! `SessionEvent::NodeQueueUpdated`.
 //!
 //! Order of admission: a judge goes before ordinary work; within a lane the session served
-//! least recently goes first (round-robin), then the earlier arrival. A run without a session
-//! takes its turn as a session of its own. A job whose caps are full is skipped, so it never
+//! least recently goes first (round-robin), then the earlier arrival. A session tree takes its
+//! turn as one session, its top; a run without a session takes its turn as a session of its own. A job whose caps are full is skipped, so it never
 //! blocks a job behind it that can start.
 //!
 //! One at a time (ASSET-08): a job that names Library tools only one run may use starts only
@@ -120,7 +120,12 @@ impl ConcurrencyQueueState {
         }
         let ticket = QueueTicket(self.next_ticket);
         self.next_ticket = self.next_ticket.saturating_add(1);
-        let key = match &request.session_id {
+        // A child session takes its turn with its whole tree, as its top session.
+        let key = match request
+            .top_session_id
+            .as_ref()
+            .or(request.session_id.as_ref())
+        {
             Some(session_id) => FairnessKey::Session(session_id.clone()),
             None => FairnessKey::Run(request.run_id.clone()),
         };
@@ -305,6 +310,7 @@ mod tests {
             run_id: RunId(format!("run_{}", session.unwrap_or(node))),
             node_id: NodeId(node.to_string()),
             session_id: session.map(|s| SessionId(s.to_string())),
+            top_session_id: None,
             harness_id: HarnessId(harness.to_string()),
             local_model: false,
             lane: ExecutionLane::Normal,
@@ -387,6 +393,37 @@ mod tests {
         }
         assert_eq!(order, ["a2", "b2", "a3", "a4"]);
         assert!(!state.release(tickets["a1"]));
+    }
+
+    #[test]
+    fn a_session_tree_takes_one_turn_and_a_parent_waiting_on_its_child_holds_no_place() {
+        // One place. The top session's agent runs; then its flow step waits for the child, and
+        // the child's flow step for the grandchild, without asking for a place (G20).
+        let mut state = ConcurrencyQueueState::new(settings(1, 1, &[]));
+        let inside = |session: &str, node: &str| {
+            let mut r = req(Some(session), node, "h");
+            r.top_session_id = Some(SessionId("ses_top".to_string()));
+            r
+        };
+        let plan = queue(&mut state, req(Some("ses_top"), "plan", "h"));
+        assert_eq!(nodes(&state.admit_ready(0)), ["plan"]);
+        let mut tickets = BTreeMap::new();
+        tickets.insert("b1", queue(&mut state, req(Some("ses_b"), "b1", "h")));
+        tickets.insert("c1", queue(&mut state, inside("ses_child", "c1")));
+        tickets.insert("b2", queue(&mut state, req(Some("ses_b"), "b2", "h")));
+        tickets.insert("g1", queue(&mut state, inside("ses_grandchild", "g1")));
+        // The tree was served last, so the other session goes first; then they take turns.
+        let order: Vec<String> = state.positions().into_iter().map(|p| p.node_id.0).collect();
+        assert_eq!(order, ["b1", "c1", "b2", "g1"]);
+        assert!(state.release(plan));
+        let mut admitted = nodes(&state.admit_ready(1)).join(",");
+        for done in ["b1", "c1", "b2"] {
+            assert!(state.release(tickets[done]));
+            admitted = format!("{admitted},{}", nodes(&state.admit_ready(2)).join(","));
+        }
+        // The grandchild works under the one place while both sessions above it wait.
+        assert_eq!(admitted, "b1,c1,b2,g1");
+        assert!(state.positions().is_empty());
     }
 
     #[test]

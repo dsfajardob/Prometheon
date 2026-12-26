@@ -1,5 +1,7 @@
+use std::path::{Path, PathBuf};
+
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
+    AgentInvocation, AssetKind, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent,
     ReportMeter, ReportTone, StreamSource, SubAgentStart, SubAgentStreamEvent,
     TelemetryReportingState, UsageScope, live_line,
@@ -19,17 +21,20 @@ use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events
 /// checked version, so the class does not advertise read-only folders. Even with one, a shell tool
 /// could still write there.
 ///
-/// Clean runs: no switch is passed. `agy --help` (1.6.1) shows none that keeps the CLI's memory,
+/// Clean runs: no switch is passed. `agy --help` (1.6.4) shows none that keeps the CLI's memory,
 /// the user's own settings or instruction files out of a run, so they may all reach it; its
 /// `--disable-slash-commands` (skill expansion off) is not passed yet. See
 /// `docs/cli-isolation-limits.md`.
 ///
 /// An agent run asks for `--output-format stream-json`, which `agy --help` lists at the checked
-/// version (1.6.1): it prints the run's steps, its sub-agents among them, and ends with the
+/// version (1.6.4): it prints the run's steps, its sub-agents among them, and ends with the
 /// object `--output-format json` prints alone (`tests/fixtures/subagents/README.md`). The class
 /// offers no sub-agent switch (`sub_agents` stays false in [`HarnessCapabilities`]): agy starts
-/// sub-agents with its `invoke_subagent` tool and the class knows no flag of 1.6.1 that takes
-/// that tool away, so a run asks it nothing about them.
+/// sub-agents with its `invoke_subagent` tool and the class knows no flag of 1.6.4 that takes
+/// that tool away, so a run asks it nothing about them. Image generation is built into agy's
+/// tools (`image-generator` / `generate_image`) with no extra CLI flag in `agy 1.6.4 --help`;
+/// generated image paths are reported as `file:///` links in the final `result.response`
+/// (`tests/fixtures/streams/agy.jsonl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AntigravityHarness;
 
@@ -67,6 +72,7 @@ impl_cli_harness_backend! {
             HarnessCapabilities {
                 structured_stream: true,
                 plan_windows: true,
+                asset_generation: true,
                 ..HarnessCapabilities::default()
             }
         }
@@ -74,7 +80,7 @@ impl_cli_harness_backend! {
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["--output-format".to_owned(), "stream-json".to_owned()];
             push_optional_flags(&mut args, invocation, Some("--effort"), None);
-            // `agy 1.6.1 --help` lists no `--allowed-tools` flag, so `invocation.permissions` is
+            // `agy 1.6.4 --help` lists no `--allowed-tools` flag, so `invocation.permissions` is
             // not forwarded as a CLI option.
             // `agy --help` documents `--prompt` as an alias for `--print`, which takes the prompt
             // string as its flag value; `--flag=value` prevents dash-prefixed prompts from being
@@ -347,7 +353,7 @@ fn parse_antigravity_json(
     parse_antigravity_object(map, trimmed, source)
 }
 
-/// One line of `--output-format stream-json` (1.6.1). `init` names the conversation. `result`
+/// One line of `--output-format stream-json` (1.6.4). `init` names the conversation. `result`
 /// holds the object `--output-format json` prints alone, with the same keys, and is read as that
 /// object. A `step_update` gives the run nothing: the `usage` of an `agent_response` step is
 /// inside the result's total, its `text_delta` pieces make the result's `response`, and a
@@ -412,6 +418,12 @@ fn parse_antigravity_object(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
+        for path in extract_image_file_uri_paths(&text) {
+            events.push(HarnessStreamEvent::Asset {
+                path,
+                kind: Some(AssetKind::Image),
+            });
+        }
         let json = Some(Value::Object(map.clone()));
         events.push(HarnessStreamEvent::Result {
             text: text.clone(),
@@ -420,6 +432,89 @@ fn parse_antigravity_object(
         events.push(HarnessStreamEvent::Final { text, json });
     }
     events
+}
+
+fn is_image_extension(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "avif" | "bmp" | "heic" | "heif"
+    )
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes.get(idx) == Some(&b'%')
+            && let (Some(&hi), Some(&lo)) = (bytes.get(idx + 1), bytes.get(idx + 2))
+            && let (Some(h), Some(l)) = (hex_nibble(hi), hex_nibble(lo))
+        {
+            out.push((h << 4) | l);
+            idx += 3;
+            continue;
+        }
+        if let Some(&b) = bytes.get(idx) {
+            out.push(b);
+        }
+        idx += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
+}
+
+fn decode_file_uri_path(raw_uri: &str) -> Option<PathBuf> {
+    let after_scheme = raw_uri.strip_prefix("file://")?;
+    if !after_scheme.starts_with('/') {
+        return None;
+    }
+    let without_frag = after_scheme
+        .split_once('#')
+        .map_or(after_scheme, |(head, _)| head);
+    let without_query = without_frag
+        .split_once('?')
+        .map_or(without_frag, |(head, _)| head);
+    let trimmed = without_query.trim_end_matches(['.', ',', ';', ':']);
+    let decoded = percent_decode(trimmed);
+    let normalized = match decoded.as_bytes() {
+        [b'/', drive, b':', b'/', ..] if drive.is_ascii_alphabetic() => {
+            decoded.get(1..).unwrap_or(&decoded)
+        }
+        _ => decoded.as_str(),
+    };
+    let path = Path::new(normalized);
+    let ext = path.extension().and_then(|e| e.to_str())?;
+    is_image_extension(ext).then(|| path.to_path_buf())
+}
+
+/// Pure extractor for local `file:///` image links reported in `agy`'s `result.response`
+/// (`tests/fixtures/streams/agy.jsonl`), deduplicated in first-seen order.
+fn extract_image_file_uri_paths(text: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find("file:///") {
+        let candidate = rest.get(pos..).unwrap_or_default();
+        let end = candidate
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\'' | '`'))
+            .unwrap_or(candidate.len());
+        let uri = candidate.get(..end).unwrap_or_default();
+        if let Some(path) = decode_file_uri_path(uri)
+            && !paths.contains(&path)
+        {
+            paths.push(path);
+        }
+        let advance = pos.saturating_add(end.max(1));
+        rest = rest.get(advance..).unwrap_or_default();
+    }
+    paths
 }
 
 /// What one line says about a sub-agent, as 1.6.1 prints it with `--output-format stream-json`
@@ -468,8 +563,9 @@ mod tests {
     use std::path::PathBuf;
 
     use flow_contracts::{
-        AgentInvocation, CliHarnessBackend, ConversationMode, EffortId, HarnessCommandSpec,
-        HarnessStreamEvent, StreamSource, TokenUsage, ToolPermissions, UsageScope,
+        AgentInvocation, AssetKind, CliHarnessBackend, ConversationMode, EffortId,
+        HarnessCommandSpec, HarnessStreamEvent, StreamSource, TokenUsage, ToolPermissions,
+        UsageScope,
     };
 
     use super::AntigravityHarness;
@@ -576,6 +672,7 @@ mod tests {
             cached_input_tokens: Some(40),
             reasoning_tokens: Some(10),
             cost_usd: None,
+            not_reported: None,
         }));
         assert!(
             ok.iter()
@@ -608,5 +705,84 @@ mod tests {
                 raw: Some(r#"{"type":"agy_custom_ping"}"#.to_owned()),
             }]
         );
+    }
+
+    #[test]
+    fn recorded_picture_run_emits_asset_events_and_filters_non_image_links() {
+        assert!(AntigravityHarness.harness_capabilities().asset_generation);
+
+        let recorded = include_str!("../../../../tests/fixtures/streams/agy.jsonl");
+        let events: Vec<HarnessStreamEvent> = recorded
+            .lines()
+            .flat_map(|line| AntigravityHarness.parse_stream_line(line, StreamSource::Stdout))
+            .collect();
+        assert!(
+            !events.iter().any(|ev| matches!(
+                ev,
+                HarnessStreamEvent::Unknown { .. } | HarnessStreamEvent::UnknownEvent { .. }
+            )),
+            "unexpected unknown event in recorded agy fixture"
+        );
+        let assets: Vec<(&std::path::Path, Option<AssetKind>)> = events
+            .iter()
+            .filter_map(|ev| {
+                if let HarnessStreamEvent::Asset { path, kind } = ev {
+                    Some((path.as_path(), *kind))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            assets,
+            vec![
+                (
+                    std::path::Path::new(
+                        "/Users/user/.gemini/antigravity-cli/brain/ses_agy_rec_01/green_leaf_icon_64.png"
+                    ),
+                    Some(AssetKind::Image),
+                ),
+                (
+                    std::path::Path::new(
+                        "/Users/user/.gemini/antigravity-cli/brain/ses_agy_rec_01/green_leaf_icon_64_1798170054032.jpg"
+                    ),
+                    Some(AssetKind::Image),
+                ),
+            ]
+        );
+
+        let cases: &[(&str, &[&str])] = &[
+            (
+                r#"{"conversation_id":"c1","status":"SUCCESS","response":"See [code](file:///work/main.rs#L1) and [pic](file:///work/my%20leaf.PNG?v=1) and [pic](file:///work/my%20leaf.PNG)."}"#,
+                &["/work/my leaf.PNG"],
+            ),
+            (
+                r#"{"conversation_id":"c1","status":"SUCCESS","response":"[win](file:///C:/art/icon.webp) and file://remote.host/ignore.png"}"#,
+                &["C:/art/icon.webp"],
+            ),
+            (
+                r#"{"conversation_id":"c1","status":"FAILED","response":"[pic](file:///work/fail.png)"}"#,
+                &[],
+            ),
+        ];
+        for (line, expected_paths) in cases {
+            let got: Vec<PathBuf> = AntigravityHarness
+                .parse_stream_line(line, StreamSource::Stdout)
+                .into_iter()
+                .filter_map(|ev| {
+                    if let HarnessStreamEvent::Asset {
+                        path,
+                        kind: Some(AssetKind::Image),
+                    } = ev
+                    {
+                        Some(path)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let expected: Vec<PathBuf> = expected_paths.iter().map(PathBuf::from).collect();
+            assert_eq!(got, expected, "line: {line}");
+        }
     }
 }

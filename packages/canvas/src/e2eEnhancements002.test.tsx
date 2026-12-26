@@ -389,6 +389,8 @@ function createE2EClientsBundle(): E2EClientsBundle {
     }),
     listSessions: async (): Promise<Session[]> =>
       sessions.map((s) => cloneSession(s)),
+    getSessionTree: async (): Promise<never> => { throw new Error('No flow steps in this test'); },
+    restartSubFlow: async (): Promise<never> => { throw new Error('No flow steps in this test'); },
     createSession: async (req: CreateSessionRequest): Promise<Session> => {
       const sessionId: SessionId = `ses_e2e_${String(nextSessionSeq)}`;
       nextSessionSeq += 1;
@@ -1071,7 +1073,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     );
 
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
       expect(useProjectStore.getState().projects).toHaveLength(1);
     });
 
@@ -1595,7 +1597,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     );
 
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(18);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
       expect(useProjectStore.getState().projects).toHaveLength(1);
     });
 

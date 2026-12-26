@@ -5,16 +5,49 @@ use crate::{
     session_engine::advice::may_carry_stops_yolo,
 };
 use flow_contracts::{
-    EdgeKind, FlowGraph, FlowNode, NodeId, NodeKind, PortDirection, ValidationError,
-    is_safe_relative_path,
+    EdgeInteraction, EdgeKind, FlowGraph, FlowNode, NodeId, NodeKind, PortDirection,
+    ValidationError, is_safe_relative_path,
 };
 use petgraph::{
     algo::tarjan_scc,
     graph::{DiGraph, NodeIndex},
 };
 
+/// Whether `edge` hands its value on within the round, so that it may close a cycle: a forward
+/// handoff. A talk line (`Conversation`) feeds a conversation and a `NextRound` edge the next
+/// round (also from a node to itself), so neither does; a `LoopBack` edge is a loop's own.
+#[must_use]
+pub fn hands_on_within_round(edge: &flow_contracts::FlowEdge) -> bool {
+    edge.kind == EdgeKind::Forward
+        && edge.interaction.unwrap_or_default() == EdgeInteraction::OutputHandoff
+}
+
+/// Whether a plain run (no session, so no rounds and no conversations) of a flow with these
+/// forward links `(source, target, interaction)` would miss what the flow means: a `NextRound`
+/// link, or a talk line that leads back to where it starts, is an input that never comes there
+/// (the coordinator waits on neither, see [`hands_on_within_round`]).
+#[must_use]
+pub fn plain_run_waits_forever(links: &[(&NodeId, &NodeId, EdgeInteraction)]) -> bool {
+    if links
+        .iter()
+        .any(|(_, _, i)| *i == EdgeInteraction::NextRound)
+    {
+        return true;
+    }
+    let mut graph = DiGraph::<&NodeId, ()>::new();
+    let mut index = BTreeMap::new();
+    for &(from, to, _) in links {
+        let a = *index.entry(from).or_insert_with(|| graph.add_node(from));
+        let b = *index.entry(to).or_insert_with(|| graph.add_node(to));
+        graph.add_edge(a, b, ());
+    }
+    petgraph::algo::is_cyclic_directed(&graph)
+}
+
 /// Validates a `FlowGraph` for structural integrity, port type compatibility,
-/// `LoopBack` target constraints, and absence of unguarded cycles.
+/// `LoopBack` target constraints, and absence of unguarded cycles. A cycle is one of handoffs
+/// within one round: a talk line (`Conversation`) and a handoff to the next round (`NextRound`,
+/// also from a node to itself) never close one.
 ///
 /// Pure function over immutable graph data: collects all detected errors
 /// deterministically rather than halting on the first violation.
@@ -122,7 +155,8 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
 
         match edge.kind {
             EdgeKind::Forward => {
-                if let (Some(&src_idx), Some(&dst_idx)) = (
+                if let (true, Some(&src_idx), Some(&dst_idx)) = (
+                    hands_on_within_round(edge),
                     node_indices.get(&edge.source_node),
                     node_indices.get(&edge.target_node),
                 ) {
@@ -142,7 +176,8 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
                         | NodeKind::Agent { .. }
                         | NodeKind::Code { .. }
                         | NodeKind::Harness { .. }
-                        | NodeKind::Router { .. } => false,
+                        | NodeKind::Router { .. }
+                        | NodeKind::SubFlow { .. } => false,
                     };
                     let invalid_feedback_port =
                         target_port.is_some_and(|port| !port.is_loop_feedback);
@@ -234,7 +269,8 @@ pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationErr
             | NodeKind::Input { .. }
             | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => {}
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => {}
         }
     }
 
@@ -270,7 +306,8 @@ pub fn validate_conditions(graph: &FlowGraph) -> Result<(), Vec<(String, Conditi
             | NodeKind::Input { .. }
             | NodeKind::Agent { .. }
             | NodeKind::Code { .. }
-            | NodeKind::Harness { .. } => Vec::new(),
+            | NodeKind::Harness { .. }
+            | NodeKind::SubFlow { .. } => Vec::new(),
         };
         found.extend(conditions.into_iter().map(|w| (node.id.to_string(), w)));
     }
@@ -461,6 +498,7 @@ mod tests {
                     commit_sha: "abc123".to_owned(),
                     hidden_ref: "refs/heads/main".to_owned(),
                     diff_asset: None,
+                    folder_heads: None,
                 }),
             },
         );
@@ -687,6 +725,43 @@ mod tests {
                 nodes: vec![NodeId::from("solo")],
             }]
         );
+    }
+
+    /// A handoff to the next round, back to an earlier node or to the node itself, and a talk
+    /// line close no cycle; the same edges as handoffs within the round still do.
+    #[test]
+    fn next_round_and_talk_edges_close_no_cycle() {
+        use EdgeInteraction::{Conversation, NextRound, OutputHandoff};
+        let link = |(from, to, interaction): (&str, &str, Option<EdgeInteraction>)| {
+            let (out, prompt) = (ports::HARNESS_OUT_TEXT, ports::HARNESS_IN_PROMPT);
+            let mut e = edge(
+                &format!("{from}{to}"),
+                from,
+                out,
+                to,
+                prompt,
+                EdgeKind::Forward,
+            );
+            e.interaction = interaction;
+            e
+        };
+        let cycle = |ids: &[&str]| {
+            Err(vec![ValidationError::UnguardedCycle {
+                nodes: ids.iter().map(|id| NodeId::from(*id)).collect(),
+            }])
+        };
+        let cases = [
+            (("b", "a", Some(NextRound)), Ok(())),
+            (("b", "b", Some(NextRound)), Ok(())),
+            (("b", "a", Some(Conversation)), Ok(())),
+            (("b", "a", Some(OutputHandoff)), cycle(&["a", "b"])),
+            (("b", "b", None), cycle(&["b"])),
+        ];
+        for (back, expected) in cases {
+            let edges = vec![link(("a", "b", None)), link(back)];
+            let graph = make_graph(vec![make_harness_node("a"), make_harness_node("b")], edges);
+            assert_eq!(validate_flow(&graph), expected, "{back:?}");
+        }
     }
 
     #[test]

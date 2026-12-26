@@ -4,16 +4,20 @@ import type { HarnessId, SessionViewTab } from '@prometheon/contracts';
 
 export type AppPage =
   | 'home'
+  | 'search'
   | 'dashboard'
   | 'watch'
   | 'agents'
   | 'library'
   | 'flows'
   | 'builder'
-  | 'settings';
+  | 'settings'
+  /** Two sessions of one flow side by side; opened from Home's and Dashboard's menus. */
+  | 'compare';
 
 export const APP_PAGES: readonly AppPage[] = [
   'home',
+  'search',
   'dashboard',
   'watch',
   'agents',
@@ -27,6 +31,8 @@ export interface NavigationStoreState {
   readonly activeSessionId: string | null;
   readonly activeSessionTab: SessionViewTab;
   readonly activeHarnessId: HarnessId | null;
+  /** The turn picked on the open session's turn line; mirrored in the address as `?turn=`. */
+  readonly activeTurnId: string | null;
   /** The Settings section open last; kept when Settings is opened again without one. */
   readonly settingsSectionId: string | null;
   readonly sidebarCollapsed: boolean;
@@ -38,6 +44,7 @@ export interface NavigationStoreState {
   readonly openSession: (sessionId: string, tab?: SessionViewTab) => void;
   readonly closeSession: () => void;
   readonly setActiveSessionTab: (tab: SessionViewTab) => void;
+  readonly setActiveTurnId: (turnId: string | null) => void;
   readonly openHarness: (harnessId: HarnessId) => void;
   readonly closeHarness: () => void;
   /** Opens Settings at one section, so another screen can link to a setting. */
@@ -65,12 +72,34 @@ export function getLocalStorage(): Storage | null {
   }
 }
 
+const TURN_QUERY = 'turn';
+
+/** The `?turn=` of the page's address, or `null` outside a page. */
+export function readTurnQuery(): string | null {
+  if (typeof window === 'undefined') return null;
+  return new URLSearchParams(window.location.search).get(TURN_QUERY);
+}
+
+/** Writes `turnId` into the address as `?turn=` without a new history entry. */
+function writeTurnQuery(turnId: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    if (turnId === null) url.searchParams.delete(TURN_QUERY);
+    else url.searchParams.set(TURN_QUERY, turnId);
+    window.history.replaceState(window.history.state, '', url);
+  } catch {
+    // An address that cannot change keeps the turn in the store only.
+  }
+}
+
 export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
   create<NavigationStoreState>((set, get) => ({
     activePage: 'home',
     activeSessionId: null,
     activeSessionTab: 'summary',
     activeHarnessId: null,
+    activeTurnId: readTurnQuery(),
     settingsSectionId: null,
     sidebarCollapsed: false,
     beforeLeaveGuard: null,
@@ -100,10 +129,15 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
       if (beforeLeaveGuard !== null && activePage !== 'home' && !beforeLeaveGuard(() => { set({ beforeLeaveGuard: null }); get().openSession(sessionId, tab); })) {
         return;
       }
+      // Another session's turn does not carry over; the first session opened keeps `?turn=`.
+      const previous = get().activeSessionId;
+      const otherSession = previous !== null && previous !== sessionId;
+      if (otherSession) writeTurnQuery(null);
       set({
         activePage: 'home',
         activeSessionId: sessionId,
         activeSessionTab: tab ?? 'summary',
+        ...(otherSession ? { activeTurnId: null } : {}),
       });
     },
 
@@ -113,6 +147,11 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
 
     setActiveSessionTab(tab: SessionViewTab): void {
       set({ activeSessionTab: tab });
+    },
+
+    setActiveTurnId(turnId: string | null): void {
+      writeTurnQuery(turnId);
+      set({ activeTurnId: turnId });
     },
 
     openHarness(harnessId: HarnessId): void {
@@ -152,9 +191,11 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
         activeSessionId: null,
         activeSessionTab: 'summary',
         activeHarnessId: null,
+        activeTurnId: null,
         settingsSectionId: null,
         sidebarCollapsed: false,
         beforeLeaveGuard: null,
       });
+      writeTurnQuery(null);
     },
   }));

@@ -84,6 +84,8 @@ pub type EntryInputs = BTreeMap<(NodeId, PortId), FlowValue>;
 /// Compiles `step` out of `graph` without changing `graph`. Edges inside the Step are kept,
 /// edges leaving it are dropped, and each forward edge entering it is fed by the flow's own
 /// `Start`/`Input` node or by an entry `Input` node holding the upstream output from `entry`.
+/// A handoff to the next round (`NextRound`, also from a node of the Step) is always fed from
+/// `entry`, as a plain handoff, and left out while `entry` holds nothing of its source yet.
 /// Each value an `Input` node holds is what the step takes of it ([`take_input`] under the
 /// step's `inputs` entry for the node that handed it on); its port stays fed, typed as before.
 pub fn compile_turn_slice(
@@ -120,7 +122,9 @@ pub fn compile_turn_slice(
         if !member(&edge.target_node) {
             continue;
         }
-        if member(&edge.source_node) {
+        let next_round =
+            edge.kind == EdgeKind::Forward && edge.interaction == Some(EdgeInteraction::NextRound);
+        if member(&edge.source_node) && !next_round {
             edges.push(edge.clone());
             continue;
         }
@@ -143,10 +147,11 @@ pub fn compile_turn_slice(
         }
         let key = (edge.source_node.clone(), edge.source_port.clone());
         let Some(value) = entry.get(&key) else {
-            let required = by_id
-                .get(&edge.target_node)
-                .and_then(|n| n.inputs.iter().find(|p| p.id == edge.target_port))
-                .is_some_and(|p| p.required);
+            let required = !next_round
+                && by_id
+                    .get(&edge.target_node)
+                    .and_then(|n| n.inputs.iter().find(|p| p.id == edge.target_port))
+                    .is_some_and(|p| p.required);
             if required {
                 return Err(SliceError::MissingEntryInput {
                     edge_id: edge.id.clone(),
@@ -159,25 +164,22 @@ pub fn compile_turn_slice(
             let taken = narrow(takes, (&key.0, &key.1), value, &mut missing);
             nodes.push(entry_node(entry_id.clone(), source, value, taken));
         }
+        // What an earlier round handed on is, in this round's slice, a plain handoff.
+        let interaction = if next_round {
+            Some(EdgeInteraction::OutputHandoff)
+        } else {
+            edge.interaction
+        };
         edges.push(FlowEdge {
             source_node: entry_id,
             source_port: PortId::from(ports::INPUT_OUT),
+            interaction,
             when: None,
             is_default: None,
             ..edge.clone()
         });
     }
-    for ov in overrides {
-        let Some(node) = nodes.iter_mut().find(|n| n.id == ov.node_id) else {
-            continue;
-        };
-        let NodeKind::Agent { overrides, .. } = &mut node.kind else {
-            return Err(SliceError::OverrideOnNonAgent {
-                node_id: ov.node_id.clone(),
-            });
-        };
-        *overrides = Some(layer_override(overrides.as_ref(), &ov.changes));
-    }
+    apply_session_overrides(&mut nodes, overrides)?;
     let mut slice = FlowGraph {
         nodes,
         edges,
@@ -365,6 +367,26 @@ fn entry_node(id: NodeId, source: &FlowNode, value: &FlowValue, taken: FlowValue
         outputs,
         ui_meta: None,
     }
+}
+
+/// Lays the session's changes over each agent node's own `overrides`, in order: what a turn of
+/// the session runs each agent with. Also what a session's settings snapshot records.
+pub fn apply_session_overrides(
+    nodes: &mut [FlowNode],
+    overrides: &[SessionNodeOverride],
+) -> Result<(), SliceError> {
+    for ov in overrides {
+        let Some(node) = nodes.iter_mut().find(|n| n.id == ov.node_id) else {
+            continue;
+        };
+        let NodeKind::Agent { overrides, .. } = &mut node.kind else {
+            return Err(SliceError::OverrideOnNonAgent {
+                node_id: ov.node_id.clone(),
+            });
+        };
+        *overrides = Some(layer_override(overrides.as_ref(), &ov.changes));
+    }
+    Ok(())
 }
 
 /// `top` over `base`, field by field: a field `top` sets replaces the one below it.
@@ -735,6 +757,57 @@ mod tests {
 
     /// Each step's slice keeps only the lines between its own agents, scoped to no step or to
     /// it; a check run (its own step, not in the flow) keeps none.
+    /// A "Next round" edge, back to an earlier step or from a node to itself, is fed from
+    /// `entry` as a plain handoff once its source returned something, and is left out before
+    /// that, even into a port that needs a value.
+    #[test]
+    fn a_next_round_edge_is_fed_from_an_earlier_round() -> Result<(), serde_json::Error> {
+        let (text, prompt) = (ports::HARNESS_OUT_TEXT, ports::HARNESS_IN_PROMPT);
+        let next = |id: &str, from: &str, to: &str| FlowEdge {
+            interaction: Some(EdgeInteraction::NextRound),
+            ..edge(id, (from, text), (to, prompt), None)
+        };
+        let mut graph = FlowGraph {
+            nodes: vec![
+                node("start", NodeKind::Start {}, None),
+                agent("a", "s_one"),
+                agent("b", "s_two"),
+            ],
+            edges: vec![
+                edge("e0", ("start", "out"), ("a", prompt), None),
+                edge("e1", ("a", text), ("b", prompt), None),
+                next("back", "b", "a"),
+                next("own", "b", "b"),
+            ],
+            ..flow()
+        };
+        for port in graph.nodes.iter_mut().flat_map(|n| &mut n.inputs) {
+            port.required |= port.id.as_str() == prompt;
+        }
+        let at = |n: &str| (NodeId::from(n), PortId::from(text));
+        let round_1 = EntryInputs::from([(at("a"), FlowValue::Text("a".into()))]);
+        let mut round_2 = round_1.clone();
+        round_2.insert(at("b"), FlowValue::Text("b of round 1".into()));
+        let fed = |step_id: &str, entry: &EntryInputs| -> Result<_, serde_json::Error> {
+            let slice = compile_turn_slice(&graph, &step(step_id, None)?, &[], entry, None);
+            let Ok(slice) = slice else {
+                panic!("{step_id}: {slice:?}");
+            };
+            Ok(ids(&slice.graph.edges, |e| {
+                format!("{} {} {:?}", e.id, e.source_node, e.interaction)
+            }))
+        };
+        // Round 1: `b` returned nothing yet, so no edge of the next round is there.
+        assert_eq!(fed("s_one", &round_1)?, ["e0 start None"]);
+        assert_eq!(fed("s_two", &round_1)?, ["e1 entry__a__text None"]);
+        // Round 2: both hand on what `b` returned in round 1, as plain handoffs.
+        let back = "back entry__b__text Some(OutputHandoff)";
+        assert_eq!(fed("s_one", &round_2)?, ["e0 start None", back]);
+        let own = "own entry__b__text Some(OutputHandoff)";
+        assert_eq!(fed("s_two", &round_2)?, ["e1 entry__a__text None", own]);
+        Ok(())
+    }
+
     #[test]
     fn a_slice_keeps_only_the_talk_lines_it_can_use() -> Result<(), serde_json::Error> {
         let line = |id: &str, from: &str, to: &str, step: Option<&str>| -> FlowTalkLineDef {
@@ -943,6 +1016,44 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// A flow step is a node of its step like an agent: the slice keeps it, fed by the entry
+    /// input of what the earlier step handed on and by its sibling.
+    #[test]
+    fn a_slice_keeps_a_step_that_runs_another_flow() -> Result<(), serde_json::Error> {
+        let mut graph = flow();
+        let art = NodeKind::SubFlow {
+            flow_id: FlowId::from("flw_art"),
+            pinned_version: None,
+            output_kind: flow_contracts::OutputKind::Text,
+            input_template: Some("Draw {plan.text}".to_owned()),
+            given_bindings: None,
+            folder_access: None,
+            yolo: None,
+            limits: None,
+            skip_spec_if_card_is_spec: None,
+        };
+        graph.nodes[4] = node("build_b", art.clone(), Some("s_build"));
+        let entry = EntryInputs::from([(
+            (NodeId::from("plan"), PortId::from("text")),
+            FlowValue::Text("the plan".into()),
+        )]);
+        let slice = compile_turn_slice(&graph, &step("s_build", None)?, &[], &entry, None)
+            .unwrap_or_else(|e| panic!("slice: {e:?}"));
+        let kept = slice
+            .graph
+            .nodes
+            .iter()
+            .find(|n| n.id.as_str() == "build_b");
+        assert_eq!(kept.map(|n| &n.kind), Some(&art));
+        let fed: Vec<_> = (slice.graph.edges.iter())
+            .filter(|e| e.target_node.as_str() == "build_b")
+            .map(|e| (e.source_node.to_string(), e.target_port.to_string()))
+            .collect();
+        let want = [("entry__plan__text", "prompt"), ("build_a", "feedback")];
+        assert_eq!(fed, want.map(|(n, p)| (n.to_owned(), p.to_owned())));
         Ok(())
     }
 }

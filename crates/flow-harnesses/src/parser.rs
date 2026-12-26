@@ -1,4 +1,6 @@
-use flow_contracts::{HarnessStreamEvent, QuotaStatus, StreamSource, TokenUsage, UsageScope};
+use flow_contracts::{
+    HarnessStreamEvent, QuotaStatus, StreamSource, TokenUsage, UnreportedTokens, UsageScope,
+};
 use serde_json::{Map, Value};
 
 const QUOTA_EXHAUSTED_PHRASES: &[&str] = &[
@@ -138,7 +140,7 @@ pub fn parse_generic_json_events(
                     u,
                     UsageScope::Delta,
                     ("input_tokens", "output_tokens"),
-                    None,
+                    generic_cached_tokens(u),
                     None,
                     None,
                 )
@@ -205,6 +207,7 @@ pub fn map_usage_fields(
         cached_input_tokens,
         reasoning_tokens,
         cost_usd,
+        not_reported: UnreportedTokens::of(raw_input, raw_output),
     })
 }
 
@@ -220,7 +223,23 @@ fn generic_usage_from_envelope(map: &Map<String, Value>) -> Option<HarnessStream
     } else {
         ("input_tokens", "output_tokens")
     };
-    map_usage_fields(obj, scope, io_keys, None, None, None)
+    map_usage_fields(obj, scope, io_keys, generic_cached_tokens(obj), None, None)
+}
+
+/// Input served from the prompt cache, under the names CLIs use for it.
+fn generic_cached_tokens(obj: &Map<String, Value>) -> Option<u64> {
+    [
+        "cached_tokens",
+        "cache_read_input_tokens",
+        "cached_input_tokens",
+    ]
+    .iter()
+    .find_map(|key| obj.get(*key).and_then(Value::as_u64))
+    .or_else(|| {
+        (obj.get("prompt_tokens_details").and_then(Value::as_object))
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64)
+    })
 }
 
 /// Returns the first non-empty string field found in `map` among `keys`.
@@ -490,6 +509,7 @@ mod tests {
                     cached_input_tokens: None,
                     reasoning_tokens: None,
                     cost_usd: None,
+                    not_reported: None,
                 }]
             );
         }
@@ -698,6 +718,7 @@ mod tests {
                     cached_input_tokens: None,
                     reasoning_tokens: None,
                     cost_usd: None,
+                    not_reported: None,
                 },
                 HarnessStreamEvent::Result {
                     text: String::new(),

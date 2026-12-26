@@ -15,6 +15,7 @@
 //! full bytes in the workspace CAS (HC8).
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fmt::Write as _,
     num::NonZeroU32,
@@ -27,11 +28,11 @@ use flow_contracts::{
     AgentId, AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AskAgentToolArgs,
     AskUserToolInput, AssetKind, AssetStore, Blake3Hash, CardId, DashboardPointRecord,
     FlowAgentBindingDef, FlowConfigFile, FlowGraph, GetArtifactToolArgs, NodeId, NodeKind,
-    OutputContract, OutputEvidence, PluginCallReason, PluginId, PluginRunKind, PluginToolOutcome,
-    QUESTION_ID_PREFIX, QuestionAnswerMode, QuestionId, ReportKpiToolArgs, RunId, RunTicket,
-    SaveArtifactToolArgs, Session, SessionId, SessionStatus, SubAgentEnd, SubAgentStart,
-    SubAgentStreamEvent, SubmitOutputToolArgs, TaskProgressToolArgs, ToolCallRecord, ToolGrantSet,
-    TurnId, UserQuestion, WORKSPACE_DIR_NAME, WorkspacePaths, generate_prefixed_ulid,
+    OpenContextToolArgs, OutputContract, OutputEvidence, PluginCallReason, PluginId, PluginRunKind,
+    PluginToolOutcome, QUESTION_ID_PREFIX, QuestionAnswerMode, QuestionId, ReportKpiToolArgs,
+    RunId, RunTicket, SaveArtifactToolArgs, Session, SessionId, SessionStatus, SubAgentEnd,
+    SubAgentStart, SubAgentStreamEvent, SubmitOutputToolArgs, TaskProgressToolArgs, ToolCallRecord,
+    ToolGrantSet, TurnId, UserQuestion, WORKSPACE_DIR_NAME, WorkspacePaths, generate_prefixed_ulid,
     is_safe_relative_path, now_utc_ms,
     projects_agents::SubmitOutputPayload,
     session_runtime::{InspectableBlobRef, InspectedToolCall, InvocationKind},
@@ -42,6 +43,7 @@ use flow_engine::{
     chat_rules::has_control_characters,
     dashboard_pins::infer_value_kind,
     library_inject::{RunPlugin, is_safe_plugin_tool_id},
+    mask_json_text, mask_json_value, mask_secrets,
     output_checks::validate_submission,
     question_cap, validate_and_dedup_questions,
 };
@@ -220,24 +222,14 @@ pub(crate) fn coordinator_tool_name(name: &str) -> String {
     }
 }
 
-const SECRET_MARK: &str = "[withheld: it looked like a secret]";
+/// What stands for arguments withheld whole: the same mark as every masked text.
+const SECRET_MARK: &str = flow_engine::SECRET_REMOVED_MARK;
 
 fn is_hidden_char(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}')
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}')
         || matches!(c, '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}')
-}
-
-fn has_hidden_char(value: &Value) -> bool {
-    match value {
-        Value::String(s) => s.chars().any(is_hidden_char),
-        Value::Array(items) => items.iter().any(has_hidden_char),
-        Value::Object(map) => map
-            .iter()
-            .any(|(k, v)| k.chars().any(is_hidden_char) || has_hidden_char(v)),
-        Value::Null | Value::Bool(_) | Value::Number(_) => false,
-    }
 }
 
 fn strip_hidden_chars(value: &mut Value) {
@@ -248,65 +240,6 @@ fn strip_hidden_chars(value: &mut Value) {
             for (mut k, mut v) in std::mem::take(map) {
                 k.retain(|c| !is_hidden_char(c));
                 strip_hidden_chars(&mut v);
-                map.insert(k, v);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
-
-fn scrub_secret_text(s: &str) -> String {
-    if crate::secret_scan::detect_secret_pattern(s).is_none() {
-        return s.to_owned();
-    }
-    if flow_engine::has_secret_line_marker(s) {
-        return SECRET_MARK.to_owned();
-    }
-    let joined = s
-        .split('\n')
-        .map(|line| {
-            if crate::secret_scan::detect_secret_pattern(line).is_none() {
-                return line.to_owned();
-            }
-            let masked = line
-                .split(' ')
-                .map(|w| {
-                    if crate::secret_scan::detect_secret_pattern(w).is_some() {
-                        SECRET_MARK
-                    } else {
-                        w
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            if crate::secret_scan::detect_secret_pattern(&masked).is_some() {
-                SECRET_MARK.to_owned()
-            } else {
-                masked
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    if crate::secret_scan::detect_secret_pattern(&joined).is_some() {
-        SECRET_MARK.to_owned()
-    } else {
-        joined
-    }
-}
-
-fn scrub_value_in_place(value: &mut Value) {
-    match value {
-        Value::String(s) => *s = scrub_secret_text(s),
-        Value::Array(items) => items.iter_mut().for_each(scrub_value_in_place),
-        Value::Object(map) => {
-            for (mut k, mut v) in std::mem::take(map) {
-                scrub_value_in_place(&mut v);
-                if crate::secret_scan::detect_secret_pattern(&k).is_some() {
-                    k = SECRET_MARK.to_owned();
-                }
-                if crate::secret_scan::ensure_no_secret(&serde_json::json!({ &k: &v })).is_err() {
-                    v = Value::String(SECRET_MARK.to_owned());
-                }
                 map.insert(k, v);
             }
         }
@@ -325,25 +258,27 @@ fn value_has_line_marker(value: &Value) -> bool {
     }
 }
 
+/// `value` as the log keeps it, read with its hidden characters taken out: a private key's line
+/// marker anywhere withholds it whole; otherwise each key-shaped value is masked by
+/// `mask_secrets` ([`mask_json_value`]), so a key or a `Bearer` token that hidden characters
+/// split is masked too. What the scan still finds after that is withheld whole.
 fn scrub_tool_json(value: &Value) -> std::borrow::Cow<'_, Value> {
-    if !has_hidden_char(value) && crate::secret_scan::ensure_no_secret(value).is_ok() {
-        let raw = serde_json::to_string(value).unwrap_or_default();
-        if crate::secret_scan::detect_secret_pattern(&raw).is_none() {
-            return std::borrow::Cow::Borrowed(value);
-        }
-    }
+    let withheld = || std::borrow::Cow::Owned(serde_json::json!({ "withheld": SECRET_MARK }));
     let mut clean = value.clone();
     strip_hidden_chars(&mut clean);
-    let pre_raw = serde_json::to_string(&clean).unwrap_or_default();
-    if value_has_line_marker(&clean) || flow_engine::has_secret_line_marker(&pre_raw) {
-        return std::borrow::Cow::Owned(serde_json::json!({ "withheld": SECRET_MARK }));
+    let raw = serde_json::to_string(&clean).unwrap_or_default();
+    if value_has_line_marker(&clean) || flow_engine::has_secret_line_marker(&raw) {
+        return withheld();
     }
-    scrub_value_in_place(&mut clean);
+    let clean = mask_json_value(clean);
+    if clean == *value {
+        return std::borrow::Cow::Borrowed(value);
+    }
     let raw = serde_json::to_string(&clean).unwrap_or_default();
     if crate::secret_scan::ensure_no_secret(&clean).is_err()
         || crate::secret_scan::detect_secret_pattern(&raw).is_some()
     {
-        clean = serde_json::json!({ "withheld": SECRET_MARK });
+        return withheld();
     }
     std::borrow::Cow::Owned(clean)
 }
@@ -459,27 +394,80 @@ pub const LOGGED_ARGS_MAX_BYTES: usize = 4 * 1024;
 /// The largest file `get_artifact` reads.
 pub const GET_ARTIFACT_MAX_BYTES: u64 = 1024 * 1024;
 
+/// Whether [`scrub_tool_json`] withholds `value` whole: a private key's line marker anywhere,
+/// also behind hidden characters (the body of a block cut across strings has no shape).
+fn withheld_whole(value: &Value) -> bool {
+    let mut clean = value.clone();
+    strip_hidden_chars(&mut clean);
+    value_has_line_marker(&clean)
+        || flow_engine::has_secret_line_marker(&serde_json::to_string(&clean).unwrap_or_default())
+}
+
 /// What the log keeps of a JSON object: a file body under `body_key` becomes its size and hash
-/// (the file itself is in the workspace), secrets are masked, and `preview` is cut to
-/// [`LOGGED_ARGS_MAX_BYTES`] while `full` (when `body_key` is empty) preserves >64 KB payloads.
+/// (the file itself is in the workspace); a value with a key's line marker is withheld whole;
+/// otherwise every key-shaped value is masked (`mask_secrets`, the mark `[secret removed]`) and
+/// what the mask cannot see (a key split by hidden characters) is masked by [`scrub_tool_json`]
+/// once they are out; the text is masked once more and only then is `preview` cut to
+/// [`LOGGED_ARGS_MAX_BYTES`]; `full` (when `body_key` is empty) preserves >64 KB payloads.
 fn logged_json(value: &Value, body_key: &str) -> (Option<String>, String) {
+    let mut logged = value.clone();
+    if !body_key.is_empty()
+        && let Some(field) = logged.get_mut(body_key)
+        && let Value::String(body) = field
+    {
+        let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
+        *field = serde_json::json!({ "bytes": body.len(), "blake3": hash });
+    }
+    let masked = if withheld_whole(&logged) {
+        logged
+    } else {
+        mask_json_value(logged)
+    };
+    let scrubbed = scrub_tool_json(&masked);
+    let raw = serde_json::to_string(&*scrubbed).unwrap_or_default();
+    let full = mask_json_text(&raw).into_owned();
     if !body_key.is_empty() {
-        let mut logged = value.clone();
-        if let Some(field) = logged.get_mut(body_key)
-            && let Value::String(body) = field
-        {
-            let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
-            *field = serde_json::json!({ "bytes": body.len(), "blake3": hash });
-        }
-        let scrubbed = scrub_tool_json(&logged);
-        let mut text = serde_json::to_string(&*scrubbed).unwrap_or_default();
+        let mut text = full;
         text.truncate(text.floor_char_boundary(LOGGED_ARGS_MAX_BYTES));
         return (None, text);
     }
-    let scrubbed = scrub_tool_json(value);
-    let full = serde_json::to_string(&*scrubbed).unwrap_or_default();
     let preview = full[..full.floor_char_boundary(LOGGED_ARGS_MAX_BYTES)].to_owned();
     (Some(full), preview)
+}
+
+fn mask_builtin_tool_args(tool: AgentToolName, mut args: Value) -> Value {
+    match tool {
+        // Each refuses a key-shaped value whole, so the agent hears why; the log is masked (a
+        // picture's prompt is logged as its size and hash), and the picture tools keep and
+        // answer only their masked arguments: only the tool reads the raw ones.
+        AgentToolName::ReportKpi
+        | AgentToolName::AskUser
+        | AgentToolName::MakePicture
+        | AgentToolName::AskForPicture => args,
+        AgentToolName::SaveArtifact => {
+            let held_text = args
+                .as_object_mut()
+                .filter(|m| matches!(m.get("text"), Some(Value::String(_))))
+                .and_then(|m| m.remove("text"));
+            let mut masked = mask_json_value(args);
+            if let (Some(text), Some(map)) = (held_text, masked.as_object_mut()) {
+                map.insert("text".to_owned(), text);
+            }
+            masked
+        }
+        AgentToolName::AskAgent
+        | AgentToolName::SubmitOutput
+        | AgentToolName::GetArtifact
+        | AgentToolName::StateGet
+        | AgentToolName::StateSet
+        | AgentToolName::OpenContext
+        | AgentToolName::HostModuleTool
+        | AgentToolName::PluginTool
+        | AgentToolName::CoordinatorCommand
+        | AgentToolName::ListTemplates
+        | AgentToolName::FillTemplate
+        | AgentToolName::SaveAsset => mask_json_value(args),
+    }
 }
 
 /// True for `.env` and `.env.*` files, which hold credentials and are never read for an agent.
@@ -796,7 +784,10 @@ impl AgentToolService {
         } else {
             ""
         };
+        // The log reads the arguments as sent (it withholds a cut key block whole); the tool
+        // gets them masked.
         let span = self.begin_call(&store, &ctx, tool, &args, args_body).await;
+        let args = mask_builtin_tool_args(tool, args);
         let (mut consult_invocation_id, mut question) = (None, None);
         let reply = match tool {
             AgentToolName::SubmitOutput => self.submit_output(raw_ticket, &ctx, args),
@@ -851,9 +842,21 @@ impl AgentToolService {
             AgentToolName::MakePicture => make_picture(&store, &ctx, args).await,
             AgentToolName::AskForPicture => ask_for_picture(&store, &ctx, args).await,
             AgentToolName::SaveAsset => save_asset(&store, &ctx, args).await,
+            AgentToolName::OpenContext => match parse::<OpenContextToolArgs>(args) {
+                Ok(args) => match crate::context_files::open_context(&store, args).await {
+                    Ok(text) => reply(
+                        &AgentToolResult::Answer {
+                            text,
+                            conversation_id: None,
+                        },
+                        false,
+                    ),
+                    Err(err) => refused(format!("The context could not be read: {err}")),
+                },
+                Err(reply) => reply,
+            },
             AgentToolName::StateGet
             | AgentToolName::StateSet
-            | AgentToolName::OpenContext
             | AgentToolName::HostModuleTool
             | AgentToolName::PluginTool
             | AgentToolName::CoordinatorCommand => {
@@ -1120,10 +1123,11 @@ impl AgentToolService {
     }
 
     fn submit_output(&self, raw_ticket: &str, ctx: &ToolContext, args: Value) -> ToolReply {
-        let args: SubmitOutputToolArgs = match parse(args) {
+        let mut args: SubmitOutputToolArgs = match parse(args) {
             Ok(args) => args,
             Err(reply) => return reply,
         };
+        args.payload.decisions = args.payload.decisions.filter(|d| !d.is_empty());
         let mut tickets = self.lock();
         let Some(entry) = tickets.get_mut(&digest(raw_ticket)) else {
             return refused("The ticket was revoked.");
@@ -1389,7 +1393,8 @@ async fn resolve_ask_user_flow_meta(
                         | NodeKind::Input { .. }
                         | NodeKind::Code { .. }
                         | NodeKind::LoopController { .. }
-                        | NodeKind::Router { .. } => None,
+                        | NodeKind::Router { .. }
+                        | NodeKind::SubFlow { .. } => None,
                     });
             }
         }
@@ -1579,6 +1584,7 @@ async fn save_artifact(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -
     }
     let hash = Blake3Hash::new(blake3::hash(args.text.as_bytes()).to_hex().to_string());
     if let (Some(session_id), Some(turn_id)) = (&ctx.session_id, &ctx.turn_id) {
+        let artifact_type = args.artifact_type.unwrap_or(ArtifactType::Document);
         let record = ArtifactRecord {
             id: format!("art_{}", uuid::Uuid::new_v4().simple()),
             session_id: session_id.clone(),
@@ -1592,15 +1598,20 @@ async fn save_artifact(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -
                 .file_name()
                 .map_or_else(|| args.path.clone(), |n| n.to_string_lossy().into_owned()),
             relative_path: args.path.trim().to_owned(),
-            artifact_type: args.artifact_type.unwrap_or(ArtifactType::Document),
+            artifact_type,
             mime: "text/plain".to_owned(),
             blake3_hash: hash.clone(),
             size_bytes: 0,
             created_at_utc_ms: now_utc_ms(),
         };
+        let stored_text = if artifact_type == ArtifactType::CodeDiff {
+            mask_secrets(&args.text)
+        } else {
+            Cow::Borrowed(args.text.as_str())
+        };
         match store
             .db()
-            .store_text_with_64k_offload(&store.paths().assets, record, &args.text)
+            .store_text_with_64k_offload(&store.paths().assets, record, &stored_text)
             .await
         {
             Ok(s) => {
@@ -1765,10 +1776,10 @@ async fn report_kpi(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -> T
         let point = DashboardPointRecord {
             session_id: session_id.clone(),
             round,
-            pin_name: name.to_owned(),
-            value_json,
+            pin_name: mask_secrets(name).into_owned(),
+            value_json: mask_json_text(&value_json).into_owned(),
             value_kind: infer_value_kind(&args.value),
-            unit,
+            unit: unit.map(|u| mask_secrets(&u).into_owned()),
             flow_version_id,
             recorded_at_utc_ms: now_utc_ms(),
         };
@@ -1786,6 +1797,8 @@ async fn offload_tool_json(
     filename: &str,
     text: &str,
 ) -> Result<(Option<Blake3Hash>, Option<i64>), DaemonError> {
+    let masked = mask_secrets(text);
+    let text = masked.as_ref();
     if text.len() <= ARTIFACT_DB_MAX_BYTES {
         return Ok((None, None));
     }
@@ -1874,6 +1887,10 @@ impl WorkspaceDb {
             duration_ms,
             consult_invocation_id,
         } = row;
+        let masked_args = mask_json_text(args_json);
+        let args_json = masked_args.as_ref();
+        let masked_result = mask_json_text(result_text);
+        let result_text = masked_result.as_ref();
         let (args_blob_hash, args_size_bytes) =
             offload_tool_json(self, assets_dir, &ctx.node_id, "tool-args.json", args_json).await?;
         let (result_blob_hash, result_size_bytes) = offload_tool_json(
@@ -2121,6 +2138,25 @@ mod tests {
         });
         let scrubbed_keys = serde_json::to_string(&*scrub_tool_json(&c0_c1)).unwrap_or_default();
         assert!(!scrubbed_keys.contains("abcdefghijklmnopqrstuvwxyz0123456789"));
+    }
+
+    /// fix/006-tail (iii): a `Bearer` token in a plugin tool's output is masked in its log, also
+    /// one that a hidden character splits (the old scan knew no `Bearer`).
+    #[test]
+    fn a_bearer_token_in_a_plugin_tools_output_is_masked_in_its_log() {
+        let token = "abcdefghij0123456789XYZ";
+        for said in [
+            format!("Authorization: Bearer {token}"),
+            format!("Authorization: Bea\u{200b}rer {token}"),
+        ] {
+            let output = serde_json::json!({ "content": [{ "type": "text", "text": said }] });
+            let scrubbed = serde_json::to_string(&*scrub_tool_json(&output)).unwrap_or_default();
+            assert!(!scrubbed.contains(token), "{scrubbed}");
+            assert!(scrubbed.contains(SECRET_MARK), "{scrubbed}");
+            let (full, preview) = logged_json(&output, "");
+            assert!(!preview.contains(token), "{preview}");
+            assert!(full.is_some_and(|f| !f.contains(token)));
+        }
     }
 
     #[tokio::test]

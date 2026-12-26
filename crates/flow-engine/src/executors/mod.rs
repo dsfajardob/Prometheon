@@ -4,6 +4,7 @@ pub mod input;
 pub mod loop_controller;
 pub mod router;
 pub mod start;
+pub mod subflow;
 
 use std::{
     collections::BTreeMap,
@@ -14,9 +15,10 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetStore, ContractResult, FlowGraph, FlowNode, FlowValue, GitSnapshot, HarnessAdapter,
-    LoopPolicy, NodeExecutor, NodeExecutorRegistry, NodeId, NodeKind, PortId, RunEventSink, RunId,
-    WorktreeDriver, WorktreeMergeOutcome,
+    AssetStore, ContractError, ContractResult, FlowGraph, FlowNode, FlowValue, GitSnapshot,
+    HarnessAdapter, LoopPolicy, NodeExecutionRequest, NodeExecutor, NodeExecutorRegistry, NodeId,
+    NodeKind, PortId, RunEventSink, RunId, WorktreeDriver, WorktreeMergeOutcome,
+    folder_worktree_node, traits::NodeExecutionFailure,
 };
 use tokio::sync::Mutex;
 
@@ -26,6 +28,7 @@ pub use input::InputExecutor;
 pub use loop_controller::LoopControllerExecutor;
 pub use router::RouterExecutor;
 pub use start::StartExecutor;
+pub use subflow::SubFlowExecutor;
 
 /// Discriminant key identifying an executable [`NodeKind`] in [`DefaultNodeExecutorRegistry`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -36,6 +39,10 @@ pub enum NodeKindKey {
     Code,
     LoopController,
     Router,
+    /// A step that runs another flow. No default executor: the daemon registers a
+    /// [`SubFlowExecutor`] over its runner; until then a run refuses the node by
+    /// `validate_registered_executors`.
+    SubFlow,
 }
 
 impl NodeKindKey {
@@ -51,6 +58,7 @@ impl NodeKindKey {
             NodeKind::Code { .. } => Some(Self::Code),
             NodeKind::LoopController { .. } => Some(Self::LoopController),
             NodeKind::Router { .. } => Some(Self::Router),
+            NodeKind::SubFlow { .. } => Some(Self::SubFlow),
         }
     }
 }
@@ -72,7 +80,8 @@ pub const fn loop_policy(kind: &NodeKind) -> Option<&LoopPolicy> {
         | NodeKind::Agent { .. }
         | NodeKind::Code { .. }
         | NodeKind::Harness { .. }
-        | NodeKind::Router { .. } => None,
+        | NodeKind::Router { .. }
+        | NodeKind::SubFlow { .. } => None,
     }
 }
 
@@ -87,6 +96,7 @@ const fn node_kind_label(kind: &NodeKind) -> &'static str {
         NodeKind::Code { .. } => "Code",
         NodeKind::LoopController { .. } => "LoopController",
         NodeKind::Router { .. } => "Router",
+        NodeKind::SubFlow { .. } => "SubFlow",
     }
 }
 
@@ -226,6 +236,125 @@ impl NodeExecutorRegistry for DefaultNodeExecutorRegistry {
         let key = NodeKindKey::from_node_kind(kind)?;
         self.executors.get(&key).cloned()
     }
+}
+
+/// Another writable Git folder of the run's project (not the run's own folder): each agent node,
+/// and each code node that writes code, works on it in a run worktree of its own
+/// ([`flow_contracts::WorkspacePaths::run_folder_worktree`], leased as `<node>@<folder id>`),
+/// from the head an earlier node handed on in its snapshot's `folder_heads`, else from `base`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RunFolder {
+    /// The linked folder's id.
+    pub id: String,
+    /// One plain segment, unique in the run: its worktrees' and result branches' name.
+    pub slug: String,
+    /// The folder as linked.
+    pub repo: PathBuf,
+    /// Where the folder is inside its repository's checkout (empty at its top).
+    #[serde(default)]
+    pub prefix: PathBuf,
+    /// The session's (or card's) branch head there, else the folder's `HEAD`.
+    pub base: String,
+    /// A linked worktree of the workspace's own repository: its result branches sit beside the
+    /// workspace's there, as `prometheon/run-<8>-<slug>` (Git keeps no branch under another).
+    #[serde(default)]
+    pub in_workspace_repo: bool,
+}
+
+/// A node's worktree of one of the run's other folders ([`acquire_folders`]).
+pub struct FolderTree<'a> {
+    pub folder: &'a RunFolder,
+    /// The folder in that worktree.
+    pub path: PathBuf,
+    /// The commit it started at, when no other head was merged in.
+    start: Option<String>,
+}
+
+/// The node's worktree of each of `folders`: at the head the first of `handed` (workspace inputs)
+/// handed on there, else the folder's base, with the heads the others handed on there merged in.
+///
+/// # Errors
+/// A worktree that cannot be made, or heads that conflict in a folder.
+pub async fn acquire_folders<'a>(
+    driver: &LeaseTrackingWorktreeDriver,
+    req: &NodeExecutionRequest,
+    folders: &'a [RunFolder],
+    handed: &[(NodeId, GitSnapshot)],
+) -> Result<Vec<FolderTree<'a>>, NodeExecutionFailure> {
+    let (run, node) = (&req.run_id, &req.node.id);
+    let mut trees = Vec::with_capacity(folders.len());
+    for folder in folders {
+        let lease = folder_worktree_node(node, &folder.id);
+        let dest =
+            (req.workspace.run_folder_worktree(run, node, &folder.slug)).ok_or_else(|| {
+                let why = format!("invalid worktree path for folder '{}'", folder.slug);
+                NodeExecutionFailure::Contract(ContractError::InvalidInput(why))
+            })?;
+        let at = |commit: &str| GitSnapshot {
+            repo_root: folder.repo.clone(),
+            commit_sha: commit.to_owned(),
+            hidden_ref: String::new(),
+            diff_asset: None,
+            folder_heads: None,
+        };
+        let mut heads = (handed.iter())
+            .filter_map(|(src, snap)| Some((src, snap.folder_heads.as_ref()?.get(&folder.id)?)));
+        let first = heads.next();
+        let rest: Vec<_> = heads.collect();
+        let base = at(first.map_or(folder.base.as_str(), |(_, head)| head.as_str()));
+        let reuse = req.iteration > 1
+            && rest.is_empty()
+            && (driver.can_reuse_worktree(run, &lease, &base.commit_sha)).await;
+        let path = (driver.acquire(run, &lease, &base, &dest, reuse).await)
+            .map_err(NodeExecutionFailure::Contract)?;
+        for (src, head) in &rest {
+            match driver.merge_snapshot(&path, &at(head)).await {
+                Ok(WorktreeMergeOutcome::Clean) => {}
+                Ok(WorktreeMergeOutcome::Conflict) => {
+                    let first = first.map_or("", |(src, _)| src.as_str());
+                    return Err(NodeExecutionFailure::Execution(format!(
+                        "the work of {first} and {src} conflicts in {}",
+                        folder.slug
+                    )));
+                }
+                Err(err) => return Err(NodeExecutionFailure::Contract(err)),
+            }
+        }
+        let start = rest.is_empty().then_some(base.commit_sha);
+        trees.push(FolderTree {
+            folder,
+            path,
+            start,
+        });
+    }
+    Ok(trees)
+}
+
+/// Checkpoints each of `trees` under its own hidden ref, `refs/flows/<run>/<node>@<folder id>/
+/// iter_<n>`: the head of each folder (folder id → commit), the commit it started at for one the
+/// node left as it was (no file differs from it, its agent's own commits included).
+///
+/// # Errors
+/// When Git cannot commit or read a folder.
+pub async fn checkpoint_folders(
+    driver: &LeaseTrackingWorktreeDriver,
+    req: &NodeExecutionRequest,
+    trees: &[FolderTree<'_>],
+) -> ContractResult<Option<BTreeMap<String, String>>> {
+    let mut heads = BTreeMap::new();
+    for tree in trees {
+        let node = folder_worktree_node(&req.node.id, &tree.folder.id);
+        let hidden_ref = format!("refs/flows/{}/{node}/iter_{}", req.run_id, req.iteration);
+        let snap = driver.checkpoint(&tree.path, &hidden_ref).await?;
+        let mut unchanged = None;
+        if let Some(start) = &tree.start {
+            let differs = driver.head_differs_from(&tree.path, start).await?;
+            unchanged = (!differs.unwrap_or(snap.diff_asset.is_some())).then_some(start);
+        }
+        let head = unchanged.map_or(snap.commit_sha, Clone::clone);
+        heads.insert(tree.folder.id.clone(), head);
+    }
+    Ok((!heads.is_empty()).then_some(heads))
 }
 
 /// Thin [`WorktreeDriver`] decorator tracking acquired `(run_id, node_id)` worktree paths and
@@ -369,13 +498,33 @@ impl WorktreeDriver for LeaseTrackingWorktreeDriver {
         Ok(snap)
     }
 
+    /// Rolls back `worktree` and the node's worktrees of the run's other folders
+    /// ([`RunFolder`]), each checkpointed under the same hidden ref.
     async fn rollback(&self, worktree: &Path, hidden_ref: &str) -> ContractResult<()> {
         self.inner.rollback(worktree, hidden_ref).await?;
-        let mut leases = self.leases.lock().await;
-        for lease in leases.values_mut() {
-            if lease.path == worktree {
-                lease.head_commit = None;
+        // The node's folder worktrees (`<node>@<folder id>`) go back to their own refs too.
+        let folders: Vec<(PathBuf, String)> = {
+            let mut leases = self.leases.lock().await;
+            let owner = (leases.iter()).find(|(_, l)| l.path == worktree);
+            let owner = owner.map(|((run, node), _)| (run.clone(), node.clone()));
+            let mut folders = Vec::new();
+            for ((run, node), lease) in leases.iter_mut() {
+                let of_node = (owner.as_ref()).filter(|(r, n)| {
+                    let rest = node.as_str().strip_prefix(n.as_str());
+                    r == run && rest.is_some_and(|rest| rest.starts_with('@'))
+                });
+                if let Some((_, n)) = of_node {
+                    let own = hidden_ref.replacen(&format!("/{n}/"), &format!("/{node}/"), 1);
+                    folders.push((lease.path.clone(), own));
+                }
+                if of_node.is_some() || lease.path == worktree {
+                    lease.head_commit = None;
+                }
             }
+            folders
+        };
+        for (folder, own_ref) in folders {
+            self.inner.rollback(&folder, &own_ref).await?;
         }
         Ok(())
     }
@@ -398,6 +547,14 @@ impl WorktreeDriver for LeaseTrackingWorktreeDriver {
         other: &GitSnapshot,
     ) -> ContractResult<WorktreeMergeOutcome> {
         self.inner.merge_snapshot(worktree, other).await
+    }
+
+    async fn head_differs_from(
+        &self,
+        worktree: &Path,
+        commit: &str,
+    ) -> ContractResult<Option<bool>> {
+        self.inner.head_differs_from(worktree, commit).await
     }
 
     async fn publish_branch(

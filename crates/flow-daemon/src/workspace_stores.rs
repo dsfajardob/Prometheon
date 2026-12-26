@@ -913,10 +913,12 @@ impl WorkspaceStores {
             .await;
         let interrupted = match orphans {
             Ok(failed) => {
-                // The documents copy a run a stopped daemon left behind still held (DOCUMENTS-04).
+                // The documents and art reference copies a stopped daemon left behind.
                 for run in &failed {
                     crate::session_storage::remove_run_docs(&workspace, run).await;
+                    crate::run_art::remove_run_art(&workspace, run).await;
                 }
+                crate::run_art::sweep_leftover_run_art(&workspace, &live).await;
                 (store.db)
                     .fail_interrupted_checkpoints(&live, ORPHANED_RUN_REASON)
                     .await
@@ -954,6 +956,55 @@ impl WorkspaceStores {
             if let Err(err) = fail_interrupted_once(&paths).await {
                 let root = paths.workspace_root.display();
                 tracing::warn!(workspace = %root, error = %err, "workspace not recovered");
+            }
+        }
+    }
+
+    /// The daemon's start-up pass, in the background once it listens: each of `known` whose
+    /// store is older than this Prometheon, or whose cleaning of old texts is not finished, is
+    /// opened for writing once, one at a time (that upgrades it and cleans its old texts, so it
+    /// reads again before its first write), then closed so stores still open lazily. A folder
+    /// that is missing or whose lock another process holds is skipped with a log line; its next
+    /// write open upgrades it. Stops before the next workspace once `stop` is cancelled.
+    pub async fn upgrade_at_boot(&self, known: Vec<WorkspaceListEntry>, stop: &CancellationToken) {
+        for entry in known {
+            if stop.is_cancelled() {
+                return;
+            }
+            let root = entry.root_path.as_path();
+            let due = match validate_workspace_dir(root, self.data_dir.as_deref()).await {
+                Ok(workspace) if store_db_is_regular_file(&workspace).await => {
+                    match WorkspaceDb::connect_readonly(&workspace.store_db).await {
+                        Ok(None) => Ok(true),
+                        Ok(Some(db)) => {
+                            let due = db.newer_store().is_none()
+                                && crate::old_text_scrub::pending(db.pool()).await;
+                            db.pool().close().await;
+                            Ok(due)
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
+                Ok(_) => Ok(false),
+                Err(err) => Err(err),
+            };
+            let opened = match due {
+                Ok(true) => self.open(root).await.map(Some),
+                Ok(false) => Ok(None),
+                Err(err) => Err(err),
+            };
+            match opened {
+                Ok(Some(store)) => {
+                    let key = store.paths.workspace_root.clone();
+                    drop(store);
+                    self.release_unused(&key).await;
+                }
+                Ok(None) => {}
+                Err(err) => tracing::warn!(
+                    workspace = %root.display(),
+                    error = %err,
+                    "workspace store not upgraded at start; its next write upgrades it"
+                ),
             }
         }
     }

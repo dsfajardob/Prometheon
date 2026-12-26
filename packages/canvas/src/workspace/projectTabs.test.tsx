@@ -1848,11 +1848,13 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
 
     expect(PROJECT_WORKSPACE_TABS).toEqual([
       'sessions',
+      'dashboard',
       'triggers',
       'flows',
       'agents',
       'specs',
       'instruction',
+      'art-direction',
       'folders',
       'settings',
     ]);
@@ -1861,11 +1863,13 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     const tabs = within(tablist).getAllByRole('tab');
     expect(tabs.map((el) => el.textContent)).toEqual([
       'Sessions',
+      'Dashboard',
       'Triggers',
       'Flows',
       'Agents',
       'Specs',
       'Instruction',
+      'Art direction',
       'Folders',
       'Settings',
     ]);

@@ -22,7 +22,8 @@ use crate::{
         advice::is_adviser,
         rounds::{repeat_problem_text, repeat_problems},
     },
-    validator::validate_flow,
+    subflow_validation::TALK_LINE_INTO_SUBFLOW,
+    validator::{hands_on_within_round, validate_flow},
 };
 
 /// Recommended upper bound on `LoopPolicy.max_iterations`; higher values emit a warning.
@@ -63,10 +64,22 @@ pub fn validate_flow_diagnostics(
     graph: &FlowGraph,
     ctx: &ValidationContext<'_>,
 ) -> ValidateFlowResponse {
+    validate_step_diagnostics(graph, graph, ctx)
+}
+
+/// [`validate_flow_diagnostics`] of `graph`, one step of the session flow `flow` (a slice): what
+/// its flow steps hand their flows may name the nodes of `flow` that run in an earlier step.
+#[must_use]
+pub fn validate_step_diagnostics(
+    graph: &FlowGraph,
+    flow: &FlowGraph,
+    ctx: &ValidationContext<'_>,
+) -> ValidateFlowResponse {
     let turns = graph.ui_meta.as_ref().map_or(&[][..], |m| &m.turns);
     let nodes = graph.nodes.iter().map(|n| (&n.id, n)).collect();
     let mut v = V {
         graph,
+        flow,
         ctx,
         nodes,
         turns,
@@ -108,6 +121,8 @@ pub fn validate_flow_diagnostics(
 
 struct V<'a> {
     graph: &'a FlowGraph,
+    /// The whole flow `graph` is a step of; `graph` itself for a whole flow.
+    flow: &'a FlowGraph,
     ctx: &'a ValidationContext<'a>,
     nodes: BTreeMap<&'a NodeId, &'a FlowNode>,
     turns: &'a [FlowTurnDef],
@@ -201,7 +216,8 @@ impl<'a> V<'a> {
                 NodeKind::Agent { .. }
                 | NodeKind::End {}
                 | NodeKind::Input { .. }
-                | NodeKind::Harness { .. } => {}
+                | NodeKind::Harness { .. }
+                | NodeKind::SubFlow { .. } => {}
             }
         }
         if starts == 0 {
@@ -346,9 +362,17 @@ impl<'a> V<'a> {
         let named = crate::flow_context::context_problems(self.graph, self.ctx.agents, &|n| {
             self.disabled(n)
         });
+        let flow_steps = crate::subflow_validation::subflow_node_problems(
+            self.graph,
+            self.flow,
+            self.ctx.agents,
+            &|n| self.disabled(n),
+        );
         for found in crate::custom_turns::step_problems(self.graph, &|n| self.disabled(n))
             .into_iter()
+            .chain(crate::mixed_flow::mixed_step_problems(self.turns))
             .chain(named)
+            .chain(flow_steps)
         {
             match found.severity {
                 ValidationSeverity::Error => self.errors.push(found),
@@ -390,7 +414,9 @@ impl<'a> V<'a> {
         {
             return k;
         }
-        if let NodeKind::Code { output_kind, .. } = &node.kind {
+        if let NodeKind::Code { output_kind, .. } | NodeKind::SubFlow { output_kind, .. } =
+            &node.kind
+        {
             return *output_kind;
         }
         let NodeKind::Agent {
@@ -467,12 +493,23 @@ impl<'a> V<'a> {
                         .any(|t| t.output_kind == Some(target))
                     || (*output_kind == OutputKind::Any && tk == Some(target))
             }
+            NodeKind::SubFlow { output_kind, .. } => {
+                *output_kind == target || (*output_kind == OutputKind::Any && tk == Some(target))
+            }
             NodeKind::Harness { .. } => tk == Some(target),
             NodeKind::Start {} | NodeKind::End {} | NodeKind::Input { .. } => false,
         }
     }
 
     fn check_branches(&mut self) {
+        let loops: Vec<_> = (self.graph.nodes.iter())
+            .filter(|n| matches!(n.kind, NodeKind::LoopController { .. }))
+            .map(|n| loop_members(n, self.graph))
+            .collect();
+        // A condition inside a loop needs no default: what it holds back ends the round.
+        let in_loop = |e: &FlowEdge| {
+            (loops.iter()).any(|m| m.contains(&e.source_node) && m.contains(&e.target_node))
+        };
         for e in &self.graph.edges {
             let src = self.nodes.get(&e.source_node).copied();
             let dt = src
@@ -514,7 +551,9 @@ impl<'a> V<'a> {
                 .iter()
                 .filter_map(|e| non_empty_str(e.when.as_deref()))
                 .collect();
-            if !conds.is_empty()
+            let leaves =
+                (fwd.iter()).any(|e| non_empty_str(e.when.as_deref()).is_some() && !in_loop(e));
+            if leaves
                 && !fwd.iter().any(|e| e.is_default == Some(true))
                 && !is_exhaustive_verdict(&conds)
             {
@@ -585,7 +624,10 @@ impl<'a> V<'a> {
         let imap: BTreeMap<&NodeId, _> =
             self.nodes.keys().map(|&id| (id, g.add_node(id))).collect();
         let mut lb_self = BTreeSet::new();
-        for e in &self.graph.edges {
+        // The edges that may close a loop: as the validator counts them (a talk line and a
+        // handoff to the next round close none), and the loops' own.
+        let closes = |e: &&FlowEdge| e.kind == EdgeKind::LoopBack || hands_on_within_round(e);
+        for e in self.graph.edges.iter().filter(closes) {
             if let (Some(&s), Some(&t)) = (imap.get(&e.source_node), imap.get(&e.target_node)) {
                 if e.source_node == e.target_node && e.kind == EdgeKind::LoopBack {
                     lb_self.insert(&e.source_node);
@@ -714,12 +756,16 @@ impl<'a> V<'a> {
             }
             let mut ok = true;
             for ep in [from, to] {
-                if !self
-                    .nodes
-                    .get(ep)
-                    .is_some_and(|n| matches!(n.kind, NodeKind::Agent { .. }) && !self.disabled(n))
-                {
-                    ok = false;
+                let kind = (self.nodes.get(ep).copied())
+                    .filter(|n| !self.disabled(n))
+                    .map(|n| &n.kind);
+                if matches!(kind, Some(NodeKind::Agent { .. })) {
+                    continue;
+                }
+                ok = false;
+                if ep == to && matches!(kind, Some(NodeKind::SubFlow { .. })) {
+                    err!(self, "talk_line_into_subflow", TALK_LINE_INTO_SUBFLOW, edge_id: Some(id.to_owned()), node_id: Some(ep.clone()), turn_id: turn.cloned());
+                } else {
                     err!(self, "invalid_talk_line_endpoint", format!("Bad '{ep}'"), edge_id: Some(id.to_owned()), node_id: Some(ep.clone()), turn_id: turn.cloned());
                 }
             }
@@ -890,6 +936,7 @@ impl<'a> V<'a> {
             NodeKind::Agent { .. }
             | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
+            | NodeKind::SubFlow { .. }
             | NodeKind::Start {}
             | NodeKind::End {} => self.produces(src, OutputKind::Asset, &mut BTreeSet::new()),
         }
@@ -1013,7 +1060,10 @@ fn has_verdict_expr(raw: &str) -> bool {
 fn in_turn_active(n: &FlowNode, tid: &StepId, dis: bool) -> bool {
     matches!(
         n.kind,
-        NodeKind::Agent { .. } | NodeKind::Code { .. } | NodeKind::Harness { .. }
+        NodeKind::Agent { .. }
+            | NodeKind::Code { .. }
+            | NodeKind::Harness { .. }
+            | NodeKind::SubFlow { .. }
     ) && !dis
         && (turn_of(n) == Some(tid) || turn_tasks(n).iter().any(|t| &t.turn_id == tid))
 }
@@ -1141,6 +1191,8 @@ mod tests {
     ) -> FlowTurnDef {
         FlowTurnDef {
             wait_for_me: None,
+            segment: None,
+            after_cadence: None,
             inputs: None,
             allow_subflow: None,
             allow_off_round_consults: None,
@@ -1511,6 +1563,69 @@ mod tests {
         );
     }
 
+    /// Twin: `validation.test.ts`, "counts a flow step toward its step's output ...".
+    #[test]
+    fn a_flow_step_counts_for_its_step_and_a_condition_inside_its_loop_needs_no_default() {
+        let env = TestEnv::new();
+        let found = |g: &FlowGraph, code: &str| -> Vec<Option<NodeId>> {
+            let res = validate_flow_diagnostics(g, &env.ctx());
+            (res.errors.into_iter())
+                .filter(|e| e.code == code)
+                .map(|e| e.node_id)
+                .collect()
+        };
+        let flow_step = |output_kind| NodeKind::SubFlow {
+            flow_id: FlowId::from("flw_child"),
+            pinned_version: None,
+            output_kind,
+            input_template: None,
+            given_bindings: None,
+            folder_access: None,
+            yolo: None,
+            limits: None,
+            skip_spec_if_card_is_spec: None,
+        };
+        let mismatches = |step_kind: Option<OutputKind>| {
+            let mut g = base_valid_graph();
+            if let Some(ui) = g.ui_meta.as_mut() {
+                ui.turns[0].output_kind = Some(OutputKind::Asset);
+            }
+            g.nodes
+                .extend(step_kind.map(|k| mk_node("art", flow_step(k), Some("t1"))));
+            found(&g, "turn_incompatible_output").len()
+        };
+        let kinds = [None, Some(OutputKind::Code), Some(OutputKind::Asset)];
+        assert_eq!(kinds.map(mismatches), [1, 1, 0]);
+
+        let mut g = base_valid_graph();
+        for e in g.edges.iter_mut().filter(|e| e.id == "e_dev_qa") {
+            e.when = Some("output.open == true".to_owned());
+        }
+        let inside = found(&g, "non_exhaustive_conditional_branches");
+        g.nodes.push(mk_agent_node(
+            "post",
+            Some("agt_dev"),
+            Some("t3"),
+            Some(OutputKind::Code),
+        ));
+        if let Some(ui) = g.ui_meta.as_mut() {
+            ui.turns
+                .push(mk_turn("t3", 3, Some("final"), Some(OutputKind::Code)));
+        }
+        let mut out = mk_edge(
+            "e_out",
+            "dev",
+            ports::HARNESS_OUT_RESULT,
+            "post",
+            ports::HARNESS_IN_FEEDBACK,
+            EdgeKind::Forward,
+        );
+        out.when = Some("output.open == false".to_owned());
+        g.edges.push(out);
+        let leaving = found(&g, "non_exhaustive_conditional_branches");
+        assert_eq!((inside, leaving), (vec![], vec![Some(NodeId::from("dev"))]));
+    }
+
     #[test]
     fn approved_true_with_approved_false_is_an_exhaustive_pair() {
         for (whens, want) in [
@@ -1633,6 +1748,26 @@ mod tests {
         ));
         let res2 = validate_flow_diagnostics(&g2, &env.ctx());
         assert!(res2.errors.iter().any(|e| e.code == "unguarded_cycle"));
+    }
+
+    #[test]
+    fn a_next_round_edge_into_a_looped_step_puts_no_node_in_the_loop() {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let mut next = mk_edge(
+            "e_next",
+            "qa",
+            ports::HARNESS_OUT_TEXT,
+            "pm",
+            ports::HARNESS_IN_PROMPT,
+            EdgeKind::Forward,
+        );
+        next.interaction = Some(EdgeInteraction::NextRound);
+        g.edges.push(next);
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        let codes: Vec<&str> = res.errors.iter().map(|e| e.code.as_str()).collect();
+        assert!(!codes.contains(&"loop_uncontained_member"), "{codes:?}");
+        assert!(!codes.contains(&"unguarded_cycle"), "{codes:?}");
     }
 
     #[test]
@@ -2050,6 +2185,38 @@ mod tests {
         first.step_mode = Some(StepMode::PerCardLoop);
         let res = validate_flow_diagnostics(&g, &env.ctx());
         assert!(res.errors.iter().any(|e| e.code == "repeat_with_cards"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_marked_step_is_checked_beside_the_other_step_rules() -> Result<(), String> {
+        let env = TestEnv::new();
+        let mut g = base_valid_graph();
+        let meta = g.ui_meta.as_mut().ok_or("ui meta")?;
+        for step in &mut meta.turns {
+            match step.id.as_str() {
+                "t1" => step.segment = Some(flow_contracts::StepSegment::Before),
+                "t2" => step.after_cadence = Some(flow_contracts::AfterCadence::SessionEnd),
+                _ => {}
+            }
+        }
+        let res = validate_flow_diagnostics(&g, &env.ctx());
+        let mixed = |found: &[ValidationDiagnostic]| -> Vec<(String, Option<StepId>)> {
+            (found.iter())
+                .filter(|d| d.code.starts_with("segment_") || d.code.starts_with("after_cadence"))
+                .map(|d| (d.code.clone(), d.turn_id.clone()))
+                .collect()
+        };
+        assert!(!res.valid);
+        let step = |id: &str| Some(StepId::from(id));
+        assert_eq!(
+            mixed(&res.errors),
+            [("segment_without_cards".to_owned(), step("t1"))]
+        );
+        assert_eq!(
+            mixed(&res.warnings),
+            [("after_cadence_without_after".to_owned(), step("t2"))]
+        );
         Ok(())
     }
 

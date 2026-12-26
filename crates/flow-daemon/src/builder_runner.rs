@@ -10,6 +10,7 @@
 use std::{collections::*, path::PathBuf, sync::Arc};
 
 use flow_contracts::{traits::ToolAccess, *};
+use flow_engine::mask_secrets;
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, broadcast, mpsc};
 
@@ -33,7 +34,7 @@ impl BuilderStreamHub {
         if let Some(tx) = self.0.read().await.get(cid).cloned()
             && let Ok(s) = serde_json::to_string(frame)
         {
-            let _ = tx.send(s);
+            let _ = tx.send(mask_secrets(&s).into_owned());
         }
     }
     pub async fn subscribe(&self, cid: &BuilderChatId) -> broadcast::Receiver<String> {
@@ -153,7 +154,7 @@ async fn emit_log(es: &WorkspaceEventStore, rid: &RunId, stream: LogStream, text
         run_id: rid.clone(),
         node_id: nid,
         stream,
-        text,
+        text: mask_secrets(&text).into_owned(),
         timestamp_unix_ms: now_unix_ms(),
     };
     let _ = es.append(NewEvent::run(rid.clone(), None, ev)).await;
@@ -313,6 +314,17 @@ pub(crate) struct TurnMessage<'a> {
     pub stoppable: &'a LooseCli,
 }
 
+/// How a drafted flow runs another flow: the `subflow_nodes` of its file.
+fn subflow_nodes_note() -> String {
+    format!(
+        "A flow step that runs another flow goes in the flow file's `subflow_nodes`: `node_id`, \
+         `label`, `flow_id` (a flow of list_flows or of this draft), `output_kind` (what the \
+         flow it runs returns), `turn_id` and `position`; `pinned_version` runs one saved \
+         version, `given_bindings` hand it values, `enabled: false` skips it. A flow never runs \
+         itself, and flows nest at most {MAX_CHILD_DEPTH} levels deep."
+    )
+}
+
 pub(crate) async fn run_builder_turn(
     st: &AppState,
     store: &Arc<WorkspaceStore>,
@@ -369,7 +381,10 @@ pub(crate) async fn run_builder_turn(
         .as_deref()
         .filter(|_| chat.cli_conversation_harness_id.as_ref() == Some(&cli.harness_id));
     let conversation = select_conversation_mode(backend.as_ref(), prior);
-    let mut sys = vec!["You are Prometheon Builder. Use only prometheon_builder MCP tools (list_agents, get_agent, list_flows, get_flow, list_templates, list_models, list_library, read_draft, draft_agent, draft_flow, validate_draft).".to_owned()];
+    let mut sys = vec![
+        "You are Prometheon Builder. Use only prometheon_builder MCP tools (list_agents, get_agent, list_flows, get_flow, list_templates, list_models, list_library, read_draft, draft_agent, draft_flow, validate_draft).".to_owned(),
+        subflow_nodes_note(),
+    ];
     if !cli.system_prompt.trim().is_empty() {
         sys.insert(0, cli.system_prompt.trim().to_owned());
     }
@@ -492,15 +507,16 @@ pub(crate) async fn run_builder_turn(
     let out =
         exec_res.map_err(|e| Spec002ApiError::internal(format!("Builder harness failed: {e}")))?;
     if out.exit_code != 0 {
-        let msg = acc
+        let raw_msg = acc
             .err
             .unwrap_or_else(|| format!("Builder CLI exited with status {}", out.exit_code));
+        let msg = mask_secrets(&raw_msg).into_owned();
         st.builder_streams
             .publish(&chat.id, &json!({ "type": "error", "message": msg }))
             .await;
         return Err(Spec002ApiError::unprocessable(msg, Vec::new()));
     }
-    let content = if !acc.text.trim().is_empty() {
+    let raw_content = if !acc.text.trim().is_empty() {
         acc.text
     } else if !acc.res.trim().is_empty() {
         st.builder_streams
@@ -510,7 +526,12 @@ pub(crate) async fn run_builder_turn(
     } else {
         out.stdout_text
     };
+    let content = mask_secrets(&raw_content).into_owned();
     tools.append(&mut acc.tools);
+    for t in &mut tools {
+        t.tool_name = mask_secrets(&t.tool_name).into_owned();
+        t.summary = mask_secrets(&t.summary).into_owned();
+    }
     let tokens = acc.tok.or_else(|| {
         (out.token_usage.input_tokens > 0 || out.token_usage.output_tokens > 0)
             .then_some(out.token_usage)
@@ -593,6 +614,19 @@ mod tests {
             vec![HarnessStreamEvent::Conversation {
                 conversation_id: line.to_owned(),
             }]
+        }
+    }
+
+    #[test]
+    fn the_builder_is_told_how_a_flow_runs_another() {
+        let note = subflow_nodes_note();
+        for word in [
+            "`subflow_nodes`",
+            "`flow_id`",
+            "`output_kind`",
+            "nest at most 3 levels",
+        ] {
+            assert!(note.contains(word), "{word}: {note}");
         }
     }
 

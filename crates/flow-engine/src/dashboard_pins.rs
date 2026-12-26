@@ -81,7 +81,7 @@ pub const fn infer_value_kind(value: &Value) -> DashboardValueKind {
 pub const fn value_kind_for_data_field(field_type: DataFieldType) -> DashboardValueKind {
     match field_type {
         DataFieldType::Number => DashboardValueKind::Number,
-        DataFieldType::List => DashboardValueKind::List,
+        DataFieldType::List | DataFieldType::Assets => DashboardValueKind::List,
         DataFieldType::Text | DataFieldType::DateTime => DashboardValueKind::Text,
         DataFieldType::YesNo => DashboardValueKind::Boolean,
         DataFieldType::Object => DashboardValueKind::Json,

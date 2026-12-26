@@ -16,7 +16,10 @@ use flow_contracts::{
     EnvAuditSummary, HarnessId, NodeId, PromptPartRecord, PromptSection, TokenUsage,
     session_runtime::{InvocationPlan, InvocationResult},
 };
-use flow_engine::{ARTIFACT_DB_MAX_BYTES, snapshot_from_agent_config, truncate_for_db_utf8};
+use flow_engine::{
+    ARTIFACT_DB_MAX_BYTES, mask_json_text, mask_secrets, snapshot_from_agent_config,
+    truncate_for_db_utf8,
+};
 use flow_git_cas::FsAssetStore;
 use serde::Serialize;
 
@@ -31,7 +34,8 @@ pub(crate) fn wire_name(value: &impl Serialize) -> Option<String> {
 }
 
 fn json(value: &impl Serialize) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
+    let raw = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
+    mask_json_text(&raw).into_owned()
 }
 
 fn int(value: u64) -> i64 {
@@ -48,11 +52,13 @@ pub(crate) async fn offload_opt(
     mime: &str,
     text: Option<&str>,
 ) -> Result<OffloadOut, DaemonError> {
-    let Some(t) = text else {
+    let Some(raw_text) = text else {
         return Ok((None, None, None));
     };
+    let masked = mask_secrets(raw_text);
+    let t = masked.as_ref();
     if t.len() <= ARTIFACT_DB_MAX_BYTES {
-        return Ok((Some(t.to_owned()), None, None));
+        return Ok((Some(masked.into_owned()), None, None));
     }
     let hash = match assets {
         Some(dir) => {
@@ -141,11 +147,12 @@ async fn prepare_prompt(
         )
         .await?;
         let content = preview.unwrap_or_default();
-        let len = u64::try_from(part.content.len()).unwrap_or(u64::MAX);
+        let len = u64::try_from(content.len()).unwrap_or(u64::MAX);
+        let source = part.source.as_deref().map(|s| mask_secrets(s).into_owned());
         records.push(PromptPartRecord {
             section,
             origin: part.origin,
-            source: part.source.clone(),
+            source: source.clone(),
             content: content.clone(),
             truncated: oversized.is_some(),
             size_bytes: Some(oversized.unwrap_or(len)),
@@ -153,7 +160,7 @@ async fn prepare_prompt(
         });
         let stored = ComposedPromptPart {
             origin: part.origin,
-            source: part.source.clone(),
+            source,
             content,
         };
         if section == PromptSection::System {
@@ -165,7 +172,12 @@ async fn prepare_prompt(
     let bundle = ComposedPromptBundle {
         system_parts: sys,
         main_parts: main,
-        warnings: plan.prompt.warnings.clone(),
+        warnings: plan
+            .prompt
+            .warnings
+            .iter()
+            .map(|w| mask_secrets(w).into_owned())
+            .collect(),
     };
     Ok((bundle, records, blob_hash, size_bytes))
 }
@@ -229,6 +241,10 @@ impl WorkspaceDb {
         let total = usages.fold(zero, |sum, u| sum.saturating_add(&u));
         let costs = result.usage.iter().filter_map(|u| u.cost_usd);
         let cost = costs.reduce(|a, b| a + b);
+        let cli_session_id = result.cli_session_id.as_deref().map(mask_secrets);
+        let start_ref = plan.start_ref.as_deref().map(mask_secrets);
+        let error_message = result.error_message.as_deref().map(mask_secrets);
+        let meant_model = result.meant_model.as_deref().map(mask_secrets);
         let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT OR REPLACE INTO invocations (id, run_id, node_id, agent_id, iteration, is_demo,
@@ -267,13 +283,13 @@ impl WorkspaceDb {
         .bind(json(&plan.agent_snapshot))
         .bind(json(&prompt_bundle))
         .bind(result.first_output_at_utc_ms)
-        .bind(result.cli_session_id.as_deref())
-        .bind(plan.start_ref.as_deref())
+        .bind(cli_session_id.as_deref())
+        .bind(start_ref.as_deref())
         .bind(json(&result.output_validation))
         .bind(result.error_class.as_ref().and_then(wire_name))
-        .bind(result.error_message.as_deref())
+        .bind(error_message.as_deref())
         .bind(result.meant_harness_id.as_ref().map(HarnessId::as_str))
-        .bind(result.meant_model.as_deref())
+        .bind(meant_model.as_deref())
         .bind(result.moved_reason.as_ref().and_then(wire_name))
         .bind(result.cut_patch_artifact_id.as_deref())
         .bind(result.stuck.as_ref().map(json))
@@ -292,13 +308,14 @@ impl WorkspaceDb {
         .execute(&mut *tx)
         .await?;
         for u in &result.usage {
+            let model = mask_secrets(&u.model);
             sqlx::query(
                 "INSERT OR REPLACE INTO invocation_usage (invocation_id, model, input_tokens, output_tokens,
                     cached_input_tokens, cache_write_tokens, reasoning_tokens, cost_usd)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )
             .bind(&plan.invocation_id)
-            .bind(&u.model)
+            .bind(model.as_ref())
             .bind(int(u.usage.input_tokens))
             .bind(int(u.usage.output_tokens))
             .bind(int(u.cached_input_tokens))
@@ -308,6 +325,8 @@ impl WorkspaceDb {
             .execute(&mut *tx)
             .await?;
         }
+        // Its usage record, in the same transaction (FTR-USAGE).
+        crate::usage_db::insert_record(&mut tx, plan, result).await?;
         tx.commit().await?;
         Ok(())
     }

@@ -14,13 +14,17 @@ import type {
   UpdateProjectRequest,
 } from '@prometheon/contracts';
 import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
+import { ProjectDashboardTab } from './ProjectDashboardTab';
 import type {
+  ArtDirectionApiClient,
   EstimateApiClient,
   GitDeliveryApiClient,
   HarnessConfigApiClient,
   LibraryApiClient,
   OverridesApiClient,
   ProjectWorkspaceTab,
+  Spec002ApiClient,
+  ContextFilesApiClient,
   Spec003ApiClient,
 } from '@prometheon/domain';
 import { Button } from '@prometheon/ui';
@@ -32,7 +36,9 @@ import {
   FolderGit2,
   GitBranch,
   HardDrive,
+  LayoutDashboard,
   MessageSquare,
+  Palette,
   Settings,
   Sparkles,
   Timer,
@@ -40,6 +46,7 @@ import {
 } from 'lucide-react';
 import { AgentsTab } from './AgentsTab';
 import type { AgentsTabProps } from './AgentsTab';
+import { ArtDirectionTab } from './ArtDirectionTab';
 import { FlowsTab } from './FlowsTab';
 import type { FlowsTabProps } from './FlowsTab';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
@@ -106,6 +113,10 @@ export interface ProjectWorkspaceViewProps {
   readonly onOpenLibrary?: (() => void) | undefined;
   readonly apiClient?: FlowsTabProps['apiClient'];
   readonly spec003Client?: Spec003ApiClient | undefined;
+  /** The daemon client the Dashboard tab reads and writes through. */
+  readonly dashboardClient?: Spec002ApiClient | undefined;
+  /** The project's context files in the Instruction tab (FTR-FILES). */
+  readonly contextFilesClient?: ContextFilesApiClient | undefined;
   /** Reads who Git commits as in each folder; without one nothing is read. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
   /** Reads the pre-run estimate in the Sessions tab's new-session dialog. */
@@ -113,6 +124,7 @@ export interface ProjectWorkspaceViewProps {
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
   readonly overridesClient?: OverridesApiClient | undefined;
+  readonly artDirectionClient?: ArtDirectionApiClient | undefined;
 }
 
 interface WorkspaceTabMeta {
@@ -128,6 +140,11 @@ function getWorkspaceTabMeta(tab: ProjectWorkspaceTab): WorkspaceTabMeta {
         icon: (
           <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         ),
+      };
+    case 'dashboard':
+      return {
+        label: 'Dashboard',
+        icon: <LayoutDashboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'triggers':
       return {
@@ -153,6 +170,11 @@ function getWorkspaceTabMeta(tab: ProjectWorkspaceTab): WorkspaceTabMeta {
       return {
         label: 'Instruction',
         icon: <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+      };
+    case 'art-direction':
+      return {
+        label: 'Art direction',
+        icon: <Palette className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'folders':
       return {
@@ -221,11 +243,14 @@ export function ProjectWorkspaceView(
     onOpenLibrary,
     apiClient,
     spec003Client,
+    dashboardClient,
+    contextFilesClient,
     identityClient,
     estimateClient,
     harnessClient,
     libraryClient,
     overridesClient,
+    artDirectionClient,
   } = props;
 
   const [uncontrolledTab, setUncontrolledTab] =
@@ -260,6 +285,8 @@ export function ProjectWorkspaceView(
             onStartSession={onOpenNewSessionModal}
           />
         );
+      case 'dashboard':
+        return <ProjectDashboardTab project={project} client={dashboardClient ?? null} />;
       case 'triggers':
         return (
           <TriggersTab
@@ -358,6 +385,15 @@ export function ProjectWorkspaceView(
             fieldErrors={projectFieldErrors}
             onSaveInstruction={onSaveInstruction}
             onClearErrors={onClearProjectErrors}
+            contextFilesClient={contextFilesClient}
+            spec002Client={dashboardClient ?? null}
+          />
+        );
+      case 'art-direction':
+        return (
+          <ArtDirectionTab
+            project={project}
+            artDirectionClient={artDirectionClient}
           />
         );
       case 'folders':

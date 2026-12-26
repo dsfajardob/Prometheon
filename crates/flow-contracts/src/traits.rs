@@ -12,15 +12,16 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle, AssetKind,
-    Blake3Hash, CardWorktree, DeliverRequest, DeliveryOutcome, DiffSummary, EffortId,
-    EmergencyStopCounts, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode, FlowValue,
-    GitIdentityReading, GitSnapshot, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput,
-    HarnessCommandSpec, HarnessDescriptor, HarnessDetection, HarnessId, HarnessReportSection,
-    HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
-    OutputCheckContext, OutputCheckResult, OutputKind, PluginHostModuleId, PluginId, PortId,
-    QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch, SessionCommand, SessionId,
-    StoredEvent, StreamSource, TakeBackOutcome, TakeBackPreview, TakeBackRequest, TokenUsage,
-    ToolCaller, ToolEndpoint, ToolWiring, TrackedProcessRecord, WorkspacePaths,
+    Blake3Hash, CardWorktree, ContextFileType, DeliverRequest, DeliveryOutcome, DiffSummary,
+    EffortId, EmergencyStopCounts, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode,
+    FlowValue, GitIdentityReading, GitSnapshot, HarnessCapabilities, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessDetection, HarnessId,
+    HarnessReportSection, HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent,
+    NodeId, NodeKind, OutputCheckContext, OutputCheckResult, OutputKind, PluginHostModuleId,
+    PluginId, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch,
+    SessionCommand, SessionId, StoredEvent, StreamSource, TakeBackOutcome, TakeBackPreview,
+    TakeBackRequest, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, TrackedProcessRecord,
+    WorkspacePaths,
     session_runtime::{ExecutionLane, PermitBypassReason},
 };
 
@@ -122,6 +123,16 @@ pub trait WorktreeDriver: Send + Sync {
         _expected_commit_sha: &str,
     ) -> ContractResult<()> {
         Ok(())
+    }
+
+    /// Whether the files at `worktree`'s `HEAD` differ from those of `commit` (commits an agent
+    /// made itself count); `None` when this driver cannot tell.
+    async fn head_differs_from(
+        &self,
+        _worktree: &Path,
+        _commit: &str,
+    ) -> ContractResult<Option<bool>> {
+        Ok(None)
     }
 }
 
@@ -250,6 +261,8 @@ pub struct NodeExecutionRequest {
     /// The key of this node's work, when the run does a session unit's work. The node's
     /// executor hands it to the process it starts ([`crate::RUN_KEY_ENV_VAR`]).
     pub run_key: Option<crate::RunKey>,
+    /// The values the session was given (`given.<name>`); empty when it was given none.
+    pub given: BTreeMap<String, String>,
 }
 
 impl NodeExecutionRequest {
@@ -273,6 +286,7 @@ impl NodeExecutionRequest {
             cancel,
             prev_clean_snapshot,
             run_key: None,
+            given: BTreeMap::new(),
         }
     }
 
@@ -285,6 +299,12 @@ impl NodeExecutionRequest {
     #[must_use]
     pub fn with_run_key(mut self, run_key: Option<crate::RunKey>) -> Self {
         self.run_key = run_key;
+        self
+    }
+
+    #[must_use]
+    pub fn with_given(mut self, given: BTreeMap<String, String>) -> Self {
+        self.given = given;
         self
     }
 }
@@ -405,6 +425,9 @@ pub struct ExecutionPermitRequest {
     /// The session the run belongs to. Places are handed out round-robin between sessions;
     /// a run without a session takes its turn as one of its own.
     pub session_id: Option<SessionId>,
+    /// The top session of `session_id`'s tree, when it is a child session: a tree takes its
+    /// turn as one.
+    pub top_session_id: Option<SessionId>,
     /// The harness the invocation runs on; its cap in `ConcurrencySettings::per_harness_caps`
     /// applies as well as the global one.
     pub harness_id: HarnessId,
@@ -548,6 +571,23 @@ pub trait DeliveryDriver: Send + Sync {
         base_branch: &str,
         known: Option<&str>,
     ) -> ContractResult<SessionBranch>;
+
+    /// Creates the branch of a child session ([`crate::session_branch_name`]) at `base_commit`,
+    /// the full SHA of a commit in `repo`, and never from a branch of the user. `known` is the
+    /// branch its folder binding already names; an existing branch is adopted when it is that
+    /// one or its head is `base_commit`.
+    async fn ensure_session_branch_at(
+        &self,
+        repo: &Path,
+        session_id: &SessionId,
+        base_commit: &str,
+        known: Option<&str>,
+    ) -> ContractResult<SessionBranch> {
+        let _ = (repo, session_id, base_commit, known);
+        Err(ContractError::Other(
+            "this delivery driver does not make a session branch at a commit".to_owned(),
+        ))
+    }
 
     /// The isolated checkout for one card on `branch`, branched from the session branch,
     /// created at `dest`. The caller names the branch with [`crate::card_branch_name`] (and
@@ -1054,6 +1094,13 @@ pub trait FlowEngineBackend: Send + Sync {
     fn compile_config_to_graph(&self, config: &FlowConfigFile) -> ContractResult<FlowGraph>;
 }
 
+/// Reads the text of a context file from its bytes (FTR-FILES). No I/O beyond the bytes given.
+pub trait ContextTextExtractor: Send + Sync {
+    /// # Errors
+    /// [`ContractError::InvalidInput`] when the bytes hold no text of that type.
+    fn extract(&self, file_type: ContextFileType, bytes: &[u8]) -> ContractResult<String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1108,6 +1155,7 @@ mod tests {
             commit_sha: "abc123".to_owned(),
             hidden_ref: "refs/heads/main".to_owned(),
             diff_asset: None,
+            folder_heads: None,
         };
         let dest = Path::new("/tmp/wt");
         let got = driver
@@ -1287,6 +1335,7 @@ mod tests {
                     run_id: RunId::from("run_1"),
                     node_id: NodeId::from("node_1"),
                     session_id: None,
+                    top_session_id: None,
                     harness_id: HarnessId::new("any-cli"),
                     local_model: false,
                     lane,
@@ -1299,5 +1348,87 @@ mod tests {
             assert_eq!(permit.waited(), Duration::from_millis(waited_ms));
         }
         Ok(())
+    }
+
+    /// A delivery driver of the old kind: it knows nothing of child sessions.
+    struct OldDeliveryDriver;
+
+    fn not_here<T>() -> ContractResult<T> {
+        Err(ContractError::Other("not here".to_owned()))
+    }
+
+    #[async_trait]
+    impl DeliveryDriver for OldDeliveryDriver {
+        async fn identity(&self, _: &Path) -> ContractResult<Option<GitIdentityReading>> {
+            not_here()
+        }
+        async fn global_identity(&self) -> ContractResult<Option<GitIdentityReading>> {
+            not_here()
+        }
+        async fn ensure_session_branch(
+            &self,
+            _: &Path,
+            _: &SessionId,
+            _: &str,
+            _: Option<&str>,
+        ) -> ContractResult<SessionBranch> {
+            not_here()
+        }
+        async fn card_worktree(
+            &self,
+            _: &Path,
+            _: &SessionBranch,
+            _: &str,
+            _: &Path,
+            _: bool,
+        ) -> ContractResult<CardWorktree> {
+            not_here()
+        }
+        async fn remove_card_worktree(&self, _: &Path, _: &CardWorktree) -> ContractResult<()> {
+            not_here()
+        }
+        async fn diff(&self, _: &Path, _: &str, _: &str) -> ContractResult<DiffSummary> {
+            not_here()
+        }
+        async fn merge_card(&self, _: &MergeCardRequest) -> ContractResult<MergeOutcome> {
+            not_here()
+        }
+        async fn deliver(&self, _: &DeliverRequest) -> ContractResult<DeliveryOutcome> {
+            not_here()
+        }
+        async fn bring_target_in(
+            &self,
+            _: &Path,
+            _: &SessionBranch,
+            _: &str,
+        ) -> ContractResult<MergeOutcome> {
+            not_here()
+        }
+        async fn tidy_branches(
+            &self,
+            _: &Path,
+            _: &str,
+            _: &[String],
+        ) -> ContractResult<Vec<String>> {
+            not_here()
+        }
+        async fn preview_take_back(&self, _: &TakeBackRequest) -> ContractResult<TakeBackPreview> {
+            not_here()
+        }
+        async fn take_back(&self, _: &TakeBackRequest) -> ContractResult<TakeBackOutcome> {
+            not_here()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_cannot_branch_at_a_commit_says_so() {
+        let driver: &dyn DeliveryDriver = &OldDeliveryDriver;
+        let made = driver
+            .ensure_session_branch_at(Path::new("/repo"), &SessionId::from("ses_c"), "ab12", None)
+            .await;
+        assert!(
+            matches!(&made, Err(ContractError::Other(m)) if m.contains("at a commit")),
+            "{made:?}"
+        );
     }
 }

@@ -1242,7 +1242,12 @@ impl WorktreeDriver for GitWorktreeDriver {
         let repo_lock = self.repo_lock(&git_info.common_dir).await;
         let _guard = repo_lock.lock().await;
 
-        ensure_workspace_git_exclude(&workspace_path).await?;
+        // A checkout kept inside the repository's folder is kept out of its status; another
+        // linked folder's run worktree lives in the workspace's folder, never in its own.
+        let kept_inside = [&base.repo_root, &workspace_path, &git_info.toplevel];
+        if kept_inside.iter().any(|dir| dest.starts_with(dir)) {
+            ensure_workspace_git_exclude(&workspace_path).await?;
+        }
 
         let now_ms = now_unix_ms();
         let expires_at_ms = now_ms.saturating_add(self.ttl_ms_i64());
@@ -1452,6 +1457,7 @@ impl WorktreeDriver for GitWorktreeDriver {
             commit_sha,
             hidden_ref: hidden_ref.to_owned(),
             diff_asset,
+            folder_heads: None,
         })
     }
 
@@ -1658,6 +1664,21 @@ impl WorktreeDriver for GitWorktreeDriver {
         .await?;
         Ok(())
     }
+
+    async fn head_differs_from(
+        &self,
+        worktree: &Path,
+        commit: &str,
+    ) -> ContractResult<Option<bool>> {
+        if commit.trim().is_empty() || commit.starts_with('-') {
+            return Ok(None);
+        }
+        let tree = |rev: String| async move {
+            run_git_stdout_trimmed(worktree, ["rev-parse", "--verify", rev.as_str()]).await
+        };
+        let head = tree("HEAD^{tree}".to_owned()).await?;
+        Ok(Some(head != tree(format!("{commit}^{{tree}}")).await?))
+    }
 }
 
 #[cfg(test)]
@@ -1795,6 +1816,7 @@ mod tests {
             commit_sha: info_linked.head_commit,
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         };
         let dest1 = ws_paths.run_worktree(&run_id, &n1).ok_or("dest1")?;
         let wt1 = driver.acquire(&run_id, &n1, &base, &dest1, false).await?;

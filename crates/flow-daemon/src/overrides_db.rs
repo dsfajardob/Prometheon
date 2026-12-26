@@ -253,7 +253,7 @@ impl WorkspaceDb {
         ),
         UpsertOverrideError,
     > {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         for upd in updates {
             let scope_key = scope_key_for(upd.agent_id.as_ref());
             let existing_raw = sqlx::query(
@@ -428,5 +428,43 @@ mod plugin_merge_tests {
             merge_agent_override(&base, &AgentOverride::default()).plugins,
             base.plugins
         );
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use std::time::Duration;
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::db::hold_store_write_lock;
+
+    /// A save of the overrides while another writer holds the store waits for it: its first
+    /// statement is a read, and a deferred transaction that read first fails at once ("database
+    /// is locked") when it then writes.
+    #[tokio::test]
+    async fn an_override_save_waits_for_another_writer() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::new()?;
+        let store = dir.path().join("store.db");
+        let db = WorkspaceDb::connect(&store).await?;
+        let mut other = hold_store_write_lock(&store).await?;
+        let settings = dir.path().join("settings.json");
+        let save = tokio::spawn(async move {
+            let update = ProjectAgentOverrideUpdate {
+                agent_id: None,
+                override_patch: AgentOverride::default(),
+                expected_revision: None,
+                replace: false,
+            };
+            db.upsert_project_agent_overrides(&[update], 1, &settings)
+                .await
+                .map(|(all, _)| all.map(|row| row.revision))
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        sqlx::query("COMMIT").execute(&mut other).await?;
+        let saved = save.await?;
+        assert!(matches!(saved, Ok(Some(1))), "{saved:?}");
+        Ok(())
     }
 }

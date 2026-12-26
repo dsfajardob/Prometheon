@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
+import { holdsSecretMark } from '@prometheon/contracts';
 import type {
   AgentId, InspectableBlobRef, InvocationDetailResponse, PromptPartOrigin, PromptPartRecord, PromptSection,
 } from '@prometheon/contracts';
@@ -38,6 +39,7 @@ const ORIGIN_STYLE: Readonly<Record<PromptPartOrigin, readonly [string, BadgeTon
   PluginContext: ['Plugin context', 'accent'], MainTemplate: ['Main template', 'info'],
   HandoffBrief: ['Handoff brief', 'success'], CardContext: ['Card context', 'neutral'],
   PeerQuestion: ['Peer question', 'accent'], RuntimeFooter: ['Runtime footer', 'neutral'],
+  ArtDirection: ['Art direction', 'info'],
 };
 
 type EnvAudit = NonNullable<InvocationDetailResponse['env_audit']>;
@@ -55,6 +57,7 @@ function heldBackWords(reason: EnvAudit['held_back'][number]['reason']): string 
 
 const CODE_WELL = 'max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-[11px] leading-5 text-foreground';
 const DOWNLOAD_LINK = 'inline-flex h-6 items-center justify-center rounded-md bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
+const SECRET_REMOVED_NOTICE = 'A value that looked like a key was removed before this run was stored. Your files were not changed.';
 
 type DetailLoadState =
   | { readonly kind: 'idle' }
@@ -89,16 +92,70 @@ function resolvePromptParts(detail: InvocationDetailResponse): readonly PromptPa
   ];
 }
 
+function liveHoldsSecretMark(live: LiveActivityView): boolean {
+  return (
+    holdsSecretMark(live.agentName) ||
+    holdsSecretMark(live.cardCode) ||
+    holdsSecretMark(live.stateLabel) ||
+    holdsSecretMark(live.lastAction) ||
+    holdsSecretMark(live.reasoning) ||
+    holdsSecretMark(live.text) ||
+    live.toolCalls.some((call) => holdsSecretMark(call.name) || holdsSecretMark(call.summary))
+  );
+}
+
+function detailHoldsSecretMark(detail: InvocationDetailResponse, promptParts: readonly PromptPartRecord[]): boolean {
+  const snap = detail.agent_definition_snapshot ?? null;
+  const names = detail.session_agent_names;
+  const moved = detail.moved;
+  return (
+    holdsSecretMark(snap?.name ?? resolveName(detail.agent_id, names)) ||
+    holdsSecretMark(snap?.role) ||
+    holdsSecretMark(detail.id) ||
+    holdsSecretMark(detail.card_short_id) ||
+    holdsSecretMark(snap?.harness_id ?? detail.harness_id) ||
+    holdsSecretMark(snap?.model ?? detail.model) ||
+    holdsSecretMark(snap?.effort ?? detail.effort) ||
+    (moved != null && (
+      holdsSecretMark(moved.meant_model || moved.meant_harness_id) ||
+      holdsSecretMark(moved.model || moved.harness_id)
+    )) ||
+    holdsSecretMark(detail.error_message) ||
+    promptParts.some((p) => holdsSecretMark(p.content) || holdsSecretMark(formatPartSource(p.origin, p.source, names))) ||
+    (detail.tool_calls ?? []).some((c) => holdsSecretMark(c.tool) || holdsSecretMark(c.args_json) || holdsSecretMark(c.result_preview)) ||
+    (detail.consultation_messages ?? []).some((m) => holdsSecretMark(resolveName(m.sender, names)) || holdsSecretMark(resolveName(m.recipient, names)) || holdsSecretMark(m.content)) ||
+    holdsSecretMark(detail.reasoning_text) ||
+    holdsSecretMark(detail.output_text) ||
+    (detail.output_validation ?? []).some((v) => v.errors.some((f) => holdsSecretMark(f.path) || holdsSecretMark(f.message))) ||
+    (detail.artifacts ?? []).some((a) => holdsSecretMark(a.name) || holdsSecretMark(a.relative_path))
+  );
+}
+
+function SecretRemovedNotice(): ReactElement {
+  return (
+    <p role="note" data-testid="invocation-secret-removed-notice" className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+      {SECRET_REMOVED_NOTICE}
+    </p>
+  );
+}
+
 function BlobPayloadNotice(props: {
   readonly blob: InspectableBlobRef; readonly label: string; readonly apiBaseUrl: string;
   readonly onLoadBlobText?: ((blob: InspectableBlobRef) => Promise<string>) | undefined;
+  readonly onShownMarkChange?: ((testId: string, shown: boolean) => void) | undefined;
   readonly alwaysShow?: boolean | undefined; readonly testId: string;
 }): ReactElement | null {
-  const { blob, label, apiBaseUrl, onLoadBlobText, alwaysShow = false, testId } = props;
+  const { blob, label, apiBaseUrl, onLoadBlobText, onShownMarkChange, alwaysShow = false, testId } = props;
   const oversized = blob.truncated || blob.size_bytes > INLINE_TRUNCATION_THRESHOLD_BYTES;
+  const visible = oversized || alwaysShow;
   const [preview, setPreview] = useState<BlobPreviewState>({ kind: 'idle' });
   const [open, setOpen] = useState<boolean>(false);
-  if (!oversized && !alwaysShow) return null;
+  const shownHasMark = visible && open && preview.kind === 'loaded' && holdsSecretMark(preview.content);
+  useEffect(() => {
+    onShownMarkChange?.(testId, shownHasMark);
+    return (): void => { onShownMarkChange?.(testId, false); };
+  }, [onShownMarkChange, shownHasMark, testId]);
+  if (!visible) return null;
   const href = resolveBlobDownloadUrl(apiBaseUrl, blob.download_url);
   const handleToggle = (): void => {
     if (open) { setOpen(false); return; }
@@ -135,6 +192,18 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   const targetId = invocationId ?? givenDetail?.id ?? null;
   const hasMatchingProp = givenDetail != null && (invocationId == null || givenDetail.id === invocationId);
   const [loaded, setLoaded] = useState<DetailLoadState>({ kind: 'idle' });
+  const [openMarkedBlobs, setOpenMarkedBlobs] = useState<Readonly<Record<string, true>>>({});
+  const handleBlobMarkChange = useCallback((blobTestId: string, hasMark: boolean): void => {
+    setOpenMarkedBlobs((prev) => {
+      if (hasMark) return prev[blobTestId] ? prev : { ...prev, [blobTestId]: true };
+      if (!prev[blobTestId]) return prev;
+      const next: Record<string, true> = {};
+      for (const key of Object.keys(prev)) {
+        if (key !== blobTestId) next[key] = true;
+      }
+      return next;
+    });
+  }, []);
   // A run that just ended has a record now: forget the answer read while it ran and read it again.
   const [wasRunning, setWasRunning] = useState<boolean>(running);
   if (wasRunning !== running) { setWasRunning(running); if (!running) setLoaded({ kind: 'idle' }); }
@@ -166,6 +235,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   const promptParts = detail === null ? [] : resolvePromptParts(detail);
   const toolCalls = detail?.tool_calls ?? [], messages = detail?.consultation_messages ?? [];
   const validations = detail?.output_validation ?? [], artifacts = detail?.artifacts ?? [];
+  const showSecretNotice = detail !== null && (detailHoldsSecretMark(detail, promptParts) || Object.keys(openMarkedBlobs).length > 0);
 
   const renderSectionParts = (section: PromptSection, heading: string): ReactElement => {
     const items = promptParts.filter((p) => p.section === section);
@@ -184,7 +254,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                 {part.size_bytes != null ? <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">{formatBytes(part.size_bytes)}</span> : null}
               </div>
               <pre className={CODE_WELL}>{part.content}</pre>
-              {partBlob !== null ? <BlobPayloadNotice blob={partBlob} label={sourceLabel ?? originLabel} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} testId={`${partId}-truncation`} /> : null}
+              {partBlob !== null ? <BlobPayloadNotice blob={partBlob} label={sourceLabel ?? originLabel} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`${partId}-truncation`} /> : null}
             </div>
           );
         })}
@@ -222,11 +292,19 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
         </TabsContent>
       ) : null}
       <TabsContent value="run">
-      {liveActivity != null ? <LiveActivitySection live={liveActivity} />
+      {liveActivity != null ? (
+        liveHoldsSecretMark(liveActivity) ? (
+          <div className="space-y-4">
+            <SecretRemovedNotice />
+            <LiveActivitySection live={liveActivity} />
+          </div>
+        ) : <LiveActivitySection live={liveActivity} />
+      )
         : isLoading ? <p data-testid="invocation-inspector-loading" className="text-xs text-muted-foreground">Loading invocation…</p>
         : loadError !== null ? <ErrorBanner title="Failed to load invocation" messages={[loadError]} testId="invocation-inspector-error" />
           : detail === null ? <p className="text-xs text-muted-foreground">No invocation selected.</p> : (
             <div className="space-y-4">
+              {showSecretNotice ? <SecretRemovedNotice /> : null}
               <Panel title="Immutable snapshot" testId="invocation-snapshot-panel">
                 <div className="space-y-2.5 text-xs">
                   <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
@@ -249,7 +327,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                 <div className="space-y-4">
                   {renderSectionParts('system', 'System prompt')}
                   {renderSectionParts('main', 'Main prompt')}
-                  {detail.prompt_blob != null ? <BlobPayloadNotice blob={detail.prompt_blob} label="Full prompt" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} testId="invocation-prompt-blob" /> : null}
+                  {detail.prompt_blob != null ? <BlobPayloadNotice blob={detail.prompt_blob} label="Full prompt" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-prompt-blob" /> : null}
                 </div>
               </Panel>
               <Panel title={`Tool calls (${String(toolCalls.length)})`} className="tabular-nums" testId="invocation-tool-calls-panel">
@@ -267,9 +345,9 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                             <span className="ml-auto font-mono tabular-nums text-muted-foreground">{formatDuration(call.duration_ms)}</span>
                           </div>
                           <pre className={cn(CODE_WELL, 'max-h-36 break-all')}>{prettyJson(call.args_json)}</pre>
-                          {call.args_blob != null ? <BlobPayloadNotice blob={call.args_blob} label="Tool arguments" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} testId={`tool-call-args-blob-${call.id}`} /> : null}
+                          {call.args_blob != null ? <BlobPayloadNotice blob={call.args_blob} label="Tool arguments" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`tool-call-args-blob-${call.id}`} /> : null}
                           <p className={cn('whitespace-pre-wrap break-all', call.is_error ? 'text-status-error' : 'text-muted-foreground')}>{call.result_preview}</p>
-                          {resBlob !== null ? <BlobPayloadNotice blob={resBlob} label="Tool result" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} testId={`tool-call-result-blob-${call.id}`} /> : null}
+                          {resBlob !== null ? <BlobPayloadNotice blob={resBlob} label="Tool result" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`tool-call-result-blob-${call.id}`} /> : null}
                         </li>
                       );
                     })}
@@ -290,9 +368,9 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
               <Panel title="Reasoning & output" testId="invocation-output-panel">
                 <div className="space-y-3 text-xs">
                   {detail.reasoning_text != null && detail.reasoning_text.length > 0 ? <div className="space-y-1"><h4 className="font-medium text-muted-foreground">Reasoning</h4><pre data-testid="invocation-reasoning-text" className={CODE_WELL}>{detail.reasoning_text}</pre></div> : null}
-                  {detail.reasoning_blob != null ? <BlobPayloadNotice blob={detail.reasoning_blob} label="Reasoning" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} testId="invocation-reasoning-blob" /> : null}
+                  {detail.reasoning_blob != null ? <BlobPayloadNotice blob={detail.reasoning_blob} label="Reasoning" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-reasoning-blob" /> : null}
                   {detail.output_text != null && detail.output_text.length > 0 ? <div className="space-y-1"><h4 className="font-medium text-muted-foreground">Output</h4><pre data-testid="invocation-output-text" className={CODE_WELL}>{detail.output_text}</pre></div> : null}
-                  {detail.output_blob != null ? <BlobPayloadNotice blob={detail.output_blob} label="Output" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} testId="invocation-output-blob" /> : null}
+                  {detail.output_blob != null ? <BlobPayloadNotice blob={detail.output_blob} label="Output" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-output-blob" /> : null}
                   {validations.length > 0 ? (
                     <div data-testid="invocation-output-validation" className="space-y-2 border-t border-border pt-2.5">
                       <h4 className="font-medium text-muted-foreground">Output check validation</h4>
@@ -309,7 +387,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
               </Panel>
               <Panel title="Logs & artifacts" testId="invocation-artifacts-panel">
                 <div className="space-y-2.5 text-xs">
-                  {detail.log_blob != null ? <BlobPayloadNotice blob={detail.log_blob} label="Raw CAS log" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} alwaysShow testId="invocation-log-blob" /> : null}
+                  {detail.log_blob != null ? <BlobPayloadNotice blob={detail.log_blob} label="Raw CAS log" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} alwaysShow testId="invocation-log-blob" /> : null}
                   {artifacts.length > 0 ? (
                     <ul className="space-y-1.5">
                       {artifacts.map((art) => (

@@ -411,7 +411,8 @@ async fn inline_comment_lifecycle_reanchor_send_back_approval_and_errors() -> Te
             "expected open_comments_brief in developer prompt"
         );
 
-        // Developer commit prepended 2 header lines: GET re-anchors line 2 -> line 4 without writing DB.
+        // Developer commit prepended 2 header lines: once its work was put on the card's branch the
+        // comment was moved from line 2 to line 4 and stored (CHANGES-06); the GET reads that.
         let listed: Vec<ReviewComment> =
             serde_json::from_value(send(&b.d, Method::GET, &a_comments, Value::Null).await?)?;
         assert_eq!(listed.len(), 1);
@@ -424,7 +425,7 @@ async fn inline_comment_lifecycle_reanchor_send_back_approval_and_errors() -> Te
             .db()
             .list_review_comments(&SessionId::new(b.sid.clone()), &a.id)
             .await?;
-        assert_eq!((raw_rows[0].start_line, raw_rows[0].end_line), (2, 2));
+        assert_eq!((raw_rows[0].start_line, raw_rows[0].end_line), (4, 4));
 
         // Approval refused with OpenComments (409), resolve/reopen works, delete works, confirm succeeds.
         let a_decide = format!("/api/sessions/{}/gates/{}/decide", b.sid, gate_a2.gate_id);
@@ -763,7 +764,9 @@ async fn inline_comment_limits_cross_session_and_card_delete() -> TestResult {
                 .insert_review_comment(&ReviewComment {
                     id: ReviewCommentId::generate(),
                     session_id: sid1.clone(),
-                    card_id: c1.clone(),
+                    card_id: Some(c1.clone()),
+                    turn_id: None,
+                    round: None,
                     folder_id: f1.clone(),
                     commit_sha: "abc".to_owned(),
                     path: "src/a.rs".to_owned(),
@@ -946,6 +949,10 @@ async fn media_review_comments_reanchor_and_raw_media_probing() -> TestResult {
         git(&ws, &["add", "-A"])?;
         git(&ws, &["commit", "-q", "-m", "add media"])?;
         let head = git_stdout(&ws, &["rev-parse", "HEAD"])?;
+        // The card's diff is made when its work changes (here by hand): `diff/raw` serves the
+        // media files kept with it and the comments' GET reads where they were last moved.
+        let make_diff = format!("/api/sessions/{sid}/cards/{card_id}/diff");
+        send(&d, Method::POST, &make_diff, Value::Null).await?;
 
         // 1. diff/raw magic-byte probing & Content-Disposition on non-passive files.
         for (rel, expected_bytes, want_ct, want_disp) in fixtures {
@@ -1130,6 +1137,7 @@ async fn media_review_comments_reanchor_and_raw_media_probing() -> TestResult {
         // 5. Deleting assets/hero.png on the branch marks only its comments LineChanged.
         git(&ws, &["rm", "-q", "assets/hero.png"])?;
         git(&ws, &["commit", "-q", "-m", "remove hero"])?;
+        send(&d, Method::POST, &make_diff, Value::Null).await?;
         let after_rm: Vec<ReviewComment> =
             serde_json::from_value(send(&d, Method::GET, &comments_uri, Value::Null).await?)?;
         for c in &after_rm {

@@ -717,6 +717,7 @@ async fn worktree_write_control_discard_vs_attributed_commit_and_nongit_restore(
             workspace_is_git: true,
             workspace_git_head: Some(head_sha.clone()),
             node_output_subdirs: BTreeMap::new(),
+            folders: Vec::new(),
         },
         CoordinatorServices {
             worktree_driver: Arc::clone(&raw_driver),
@@ -910,6 +911,7 @@ async fn unreviewed_code_node_is_refused_before_spawning_process() -> TestResult
             workspace_is_git: false,
             workspace_git_head: None,
             node_output_subdirs: BTreeMap::new(),
+            folders: Vec::new(),
         },
         CoordinatorServices {
             worktree_driver: raw_driver,
@@ -1047,6 +1049,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
                         commit_sha: String::new(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     }),
                 },
                 inputs: vec![],
@@ -1056,6 +1059,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
                         commit_sha: String::new(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     }),
                 })
                 .1,
@@ -1079,6 +1083,8 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
+                segment: None,
+                after_cadence: None,
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,
@@ -1126,6 +1132,9 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
+            archived_at_utc_ms: None,
+            given: None,
         }),
     };
 
@@ -1310,6 +1319,8 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
         question_policy: None,
         max_questions_per_asking: None,
         repeat: None,
+        interface: None,
+        archived_at_utc_ms: None,
         definition_version: None,
         extra: Default::default(),
         schema_version: 1,
@@ -1339,6 +1350,8 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
         }],
         turns: vec![FlowTurnDef {
             wait_for_me: None,
+            segment: None,
+            after_cadence: None,
             inputs: None,
             allow_subflow: None,
             allow_off_round_consults: None,
@@ -1374,6 +1387,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
                 commit_sha: String::new(),
                 hidden_ref: String::new(),
                 diff_asset: None,
+                folder_heads: None,
             }),
             turn_id: Some(step_id.clone()),
             position: NodePosition { x: 140.0, y: 120.0 },
@@ -1398,6 +1412,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
             position: NodePosition { x: 280.0, y: 120.0 },
             enabled: Some(true),
         }]),
+        subflow_nodes: None,
         connections: vec![flow_contracts::FlowConnectionDef {
             id: "e1".to_owned(),
             from_node: NodeId::from("start"),

@@ -5,13 +5,17 @@ import type {
   AgentProfile,
   BreakpointTarget,
   ConversationRecord,
+  HandoverRecord,
   HeldBreakpoint,
   InvocationRecord,
+  LogLineEntry,
+  NodeRuntimeState,
   NodeId,
   OpenGate,
   Session,
   SessionCard,
   SessionId,
+  SessionPipelineResponse,
   SessionTurn,
   SessionViewProps,
   TurnAgentExecution,
@@ -19,12 +23,19 @@ import type {
   TurnStatus,
   YoloConfig,
 } from '@prometheon/contracts';
-import { isAutoGate, isWaitingToResume, runningInvocationOf, sessionYoloSwitches, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import { formatReported, isAutoGate, isWaitingToResume, runningInvocationOf, sessionYoloSwitches, shownCount, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import type { DurableEventFrame, EventStreamClient, QueuedNode, RunningInvocation } from '@prometheon/domain';
 import { turnGateKind, useLiveYolo } from './SessionTurnLine';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { LiveNodeBadge, LiveOverflowNote } from './LiveNodeBadge';
 import { InsideNodeMark } from './InsideNodeFrame';
+import { buildNestedLayer, composeSessionTree, useLiveNestedPipeline } from './useLiveNestedPipeline';
+import type { NestedOpenNode } from './useLiveNestedPipeline';
+import { HandoverDrawerHost, handoverChipsByTurn, useSessionHandovers } from './ChildHandoversSection';
+import type { HandoverChip } from './ChildHandoversSection';
+import { SubFlowFrameFlowNodeView } from '@prometheon/nodes';
+import type { SubFlowFrameFlowNode } from '@prometheon/nodes';
+import { resolveApiBaseUrl } from '../origin';
 import { useRunningInvocations } from './LiveActivityLine';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
@@ -36,6 +47,7 @@ import {
 import {
   ActionMenu,
   Button,
+  DrawerShell,
   DropdownMenuItem,
   Popover,
   PopoverContent,
@@ -92,6 +104,7 @@ import {
 import { motionDuration } from '../settings/applySettings';
 
 const BreakpointInspectorDrawer = lazy(() => import('./BreakpointInspectorDrawer'));
+const LazyNodeInspectorDrawer = lazy(() => import('@prometheon/inspectors/drawer').then((m) => ({ default: m.NodeInspectorDrawer })));
 const NO_HOLDS: readonly HeldBreakpoint[] = [];
 
 interface PauseRow {
@@ -288,6 +301,9 @@ export type GraphTurnNodeData = {
   readonly onJumpToConsultTarget?:
     | ((fromTurnId: TurnId, targetName: string) => void)
     | undefined;
+  /** What the flow steps of this turn handed back (the newest each); a chip opens it. */
+  readonly handovers?: readonly HandoverChip[] | undefined;
+  readonly onOpenHandover?: ((childSessionId: SessionId) => void) | undefined;
 };
 
 export type GraphTerminalFlowNode = Node<
@@ -298,7 +314,8 @@ export type GraphTurnFlowNode = Node<GraphTurnNodeData, 'graph-turn'>;
 
 export type SessionGraphFlowNode =
   | GraphTerminalFlowNode
-  | GraphTurnFlowNode;
+  | GraphTurnFlowNode
+  | SubFlowFrameFlowNode;
 
 export interface GraphTopology {
   readonly nodes: readonly SessionGraphFlowNode[];
@@ -1129,6 +1146,25 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           </div>
         )}
 
+        {data.handovers !== undefined && data.handovers.length > 0 ? (
+          <div className="mt-2 flex flex-wrap gap-1">
+            {data.handovers.map((chip) => (
+              <button
+                key={chip.childSessionId}
+                type="button"
+                data-testid={`graph-handover-chip-${chip.childSessionId}`}
+                title={`What ${chip.label} handed back`}
+                onClick={(e) => { e.stopPropagation(); data.onOpenHandover?.(chip.childSessionId); }}
+                className="nodrag inline-flex h-5 max-w-full cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 text-[10px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <span aria-hidden="true">⇢</span>
+                <span className="truncate">{`Handover · ${chip.label}`}</span>
+                {chip.status === 'stopped' ? <span className="text-status-warning">stopped</span> : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
         <Handle
           type="source"
           position={Position.Right}
@@ -1202,6 +1238,7 @@ function liveInvocationsOf(turn: SessionTurn, aliases: ReadonlyMap<string, Reado
 const GRAPH_NODE_TYPES: NodeTypes = {
   'graph-terminal': GraphTerminalNode,
   'graph-turn': GraphTurnNode,
+  'prometheon-subflow-frame': SubFlowFrameFlowNodeView,
 };
 
 function findTurnForConsultTarget(
@@ -1851,6 +1888,7 @@ function SessionGraphCanvasInner(props: {
   readonly onHeatModeChange: (mode: HeatMode) => void;
   readonly showTalkLines: boolean;
   readonly onToggleTalkLines: () => void;
+  readonly onEdgeClick?: ((edgeId: string) => void) | undefined;
 }): ReactElement {
   const {
     topology,
@@ -1862,6 +1900,7 @@ function SessionGraphCanvasInner(props: {
     onHeatModeChange,
     showTalkLines,
     onToggleTalkLines,
+    onEdgeClick,
   } = props;
   const { resolvedTheme } = useTheme();
   const reactFlow = useReactFlow<SessionGraphFlowNode>();
@@ -2146,6 +2185,8 @@ function SessionGraphCanvasInner(props: {
           nodeTypes={GRAPH_NODE_TYPES}
           onNodesChange={handleNodesChange}
           onMove={handleViewportMove}
+          onEdgeClick={(_event, edge) => { onEdgeClick?.(edge.id); }}
+          zoomOnDoubleClick={false}
           nodesDraggable
           nodesConnectable={false}
           elementsSelectable
@@ -2166,6 +2207,71 @@ function SessionGraphCanvasInner(props: {
       </div>
     </div>
   );
+}
+
+type NestedOpen =
+  | { readonly kind: 'session'; readonly sessionId: SessionId }
+  | { readonly kind: 'handover'; readonly handover: HandoverRecord }
+  | ({ readonly kind: 'node' } & NestedOpenNode);
+
+/** Where a session inside the tree stands and what it counts; a frame's header opens it in place. */
+function NestedSessionOverview(props: { readonly pipeline: SessionPipelineResponse; readonly sessionId: SessionId; readonly onOpen: (open: NestedOpen) => void; readonly onClose: () => void }): ReactElement | null {
+  const p = props.pipeline.nodes.find((n) => n.session.session_id === props.sessionId);
+  if (p === undefined) return null;
+  const row = p.session;
+  const facts: readonly (readonly [string, string])[] = [
+    ...(p.card_code == null ? [] : [['Card', p.card_code] as const]),
+    ['Waiting for you', String(row.waiting_count)], ['Cards', String(row.cards_count)],
+    ['Tokens', formatTokensCompact(row.tokens.input_tokens + row.tokens.output_tokens)], ['Active', formatDurationCompact(row.active_ms)],
+  ];
+  return (
+    <DrawerShell title={row.title} subtitle={p.summary} onClose={props.onClose} testId="nested-session-overview">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+        {facts.map(([term, value]) => [<dt key={`t-${term}`} className="text-muted-foreground">{term}</dt>, <dd key={`d-${term}`} className="tabular-nums text-foreground">{value}</dd>])}
+      </dl>
+      {p.handover != null ? <Button variant="secondary" size="sm" className="mt-3" testId="nested-session-handover" onClick={() => { if (p.handover != null) props.onOpen({ kind: 'handover', handover: p.handover }); }}>See what it handed back</Button> : null}
+    </DrawerShell>
+  );
+}
+
+/** A node inside a frame: its newest run in that session, its log and its sub-agents. */
+function NestedNodeDrawer(props: { readonly open: NestedOpenNode; readonly onInspectInvocation: ((invocationId: string) => void) | undefined; readonly onClose: () => void }): ReactElement {
+  const { open } = props;
+  const list = useSessionStore((state) => state.client?.listSessionInvocations);
+  const [run, setRun] = useState<InvocationRecord | null>(null);
+  useEffect(() => {
+    if (list === undefined) return undefined;
+    let live = true;
+    list(open.sessionId).then((records) => {
+      if (live) setRun(records.filter((r) => r.node_id === open.node.id).toSorted((a, b) => a.started_at_utc_ms - b.started_at_utc_ms).at(-1) ?? null);
+    }, () => undefined);
+    return (): void => { live = false; };
+  }, [list, open.sessionId, open.node.id]);
+  const runtime: NodeRuntimeState = {
+    nodeId: open.node.id, status: open.light === 'running' ? 'Running' : run === null ? 'Pending' : run.succeeded ? 'Succeeded' : 'Failed', iteration: run?.iteration ?? 0,
+    tokenUsage: { input_tokens: run?.input_tokens ?? 0, output_tokens: run?.output_tokens ?? 0 }, quotaStatus: 'Healthy', breakReason: null, outputs: {}, logAsset: null,
+    error: run?.error_message ?? null, invocationId: run?.id ?? null,
+  };
+  const at = run?.started_at_utc_ms ?? 0;
+  const logs: LogLineEntry[] = [
+    ...(run?.reasoning_text ?? '').split('\n').filter((text) => text.length > 0).map((text): LogLineEntry => ({ stream: 'Stdout', text, timestampUnixMs: at })),
+    ...(run?.error_message == null ? [] : [{ stream: 'Stderr', text: run.error_message, timestampUnixMs: at } satisfies LogLineEntry]),
+  ];
+  return (
+    <Suspense fallback={null}>
+      <LazyNodeInspectorDrawer node={open.node} runtime={runtime} logs={logs} apiBaseUrl={resolveApiBaseUrl()} invocation={run} treePath={open.treePath} onInspectInvocation={props.onInspectInvocation} onClose={props.onClose} />
+    </Suspense>
+  );
+}
+
+/** The step arrow leaving each turn whose flow step handed back, with the child it opens (the turn's newest). */
+export function handoverExitEdges(topology: GraphTopology, chips: ReadonlyMap<TurnId, readonly HandoverChip[]>): ReadonlyMap<string, SessionId> {
+  const out = new Map<string, SessionId>();
+  for (const edge of topology.edges) {
+    const last = edge.sourceHandle === 'out' && edge.source.startsWith('graph-turn-') ? chips.get(edge.source.slice('graph-turn-'.length))?.at(-1) : undefined;
+    if (last !== undefined) out.set(edge.id, last.childSessionId);
+  }
+  return out;
 }
 
 export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
@@ -2362,6 +2468,45 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     ],
   );
 
+  const pipeline = useLiveNestedPipeline(session);
+  const cardFocus = useSessionStore((state) => state.boardCardFocus);
+  const [openFrames, setOpenFrames] = useState<Readonly<Record<string, boolean>>>({});
+  const [nestedOpen, setNestedOpen] = useState<NestedOpen | null>(null);
+  const topFlow = session.launch_snapshot?.flow;
+  const tree = useMemo(() => composeSessionTree(topFlow, pipeline, openFrames), [topFlow, pipeline, openFrames]);
+  const nested = useMemo(() => (tree === null || pipeline === null ? null : buildNestedLayer({
+    composed: tree, session, pipeline, turnNodes: topology.nodes, bandGap: GRAPH_ROW_SPACING, originX: GRAPH_ORIGIN_X, cardFocus,
+    onToggleFrame: (id, open) => { setOpenFrames((prev) => ({ ...prev, [id]: open })); },
+    onOpenSession: (sessionId) => { setNestedOpen({ kind: 'session', sessionId }); },
+    onOpenNode: (open) => { setNestedOpen({ kind: 'node', ...open }); },
+    onSelectCard: (owner, code) => { useSessionStore.getState().focusBoardCard(owner, code); },
+  })), [tree, session, pipeline, topology.nodes, cardFocus]);
+  const handovers = useSessionHandovers(session, false);
+  const handoverByChild = handovers.byChild;
+  const openChildHandover = useCallback((childId: SessionId): void => {
+    const handover = handoverByChild.get(childId);
+    if (handover !== undefined) setNestedOpen({ kind: 'handover', handover });
+  }, [handoverByChild]);
+  const handoverChips = useMemo(() => handoverChipsByTurn(session, handoverByChild), [session, handoverByChild]);
+  const exitEdges = useMemo(() => handoverExitEdges(topology, handoverChips), [topology, handoverChips]);
+  const shownTopology = useMemo<GraphTopology>(() => {
+    const base: GraphTopology = handoverChips.size === 0 ? topology : {
+      nodes: topology.nodes.map((n) => {
+        const chips = n.type === 'graph-turn' ? handoverChips.get(n.data.turn.id) : undefined;
+        return n.type === 'graph-turn' && chips !== undefined ? { ...n, data: { ...n.data, handovers: chips, onOpenHandover: openChildHandover } } : n;
+      }),
+      edges: topology.edges.map((e) => (exitEdges.has(e.id) ? { ...e, className: 'cursor-pointer', interactionWidth: 18, ariaLabel: 'Open the handover' } : e)),
+    };
+    return nested === null ? base : { nodes: [...base.nodes, ...nested.nodes], edges: [...base.edges, ...nested.edges] };
+  }, [topology, handoverChips, exitEdges, openChildHandover, nested]);
+  /** Every handover arrow opens the one drawer: one leaving a frame, or a turn's step arrow. */
+  const handleEdgeClick = (edgeId: string): void => {
+    const frameHandover = nested?.exits.get(edgeId);
+    if (frameHandover !== undefined) { setNestedOpen({ kind: 'handover', handover: frameHandover }); return; }
+    const childId = exitEdges.get(edgeId);
+    if (childId !== undefined) openChildHandover(childId);
+  };
+
   const selectedTurnNode = inspectedTurn === null ? null : topology.nodes.find((n): n is GraphTurnFlowNode => n.type === 'graph-turn' && n.data.turn.id === inspectedTurn.id) ?? null;
   const selectedAgentInfo = resolvedSelectedAgent === null ? undefined : selectedTurnNode?.data.agentConsults?.[resolveTurnAgentKey(resolvedSelectedAgent)];
 
@@ -2500,7 +2645,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       {viewMode === 'graph' ? (
         <ReactFlowProvider>
           <SessionGraphCanvasInner
-            topology={topology}
+            topology={shownTopology}
+            onEdgeClick={handleEdgeClick}
             turns={session.turns}
             followActive={followActive}
             focusTarget={focusTarget}
@@ -2710,12 +2856,14 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                       : '—'}
                   </span>
                   <span className="tabular-nums text-foreground">
-                    {formatTokensInteger(
-                      resolvedSelectedAgent.tokens.input_tokens,
+                    {formatReported(
+                      shownCount(resolvedSelectedAgent.tokens.input_tokens, resolvedSelectedAgent.reported_tokens?.input_tokens),
+                      formatTokensInteger,
                     )}{' '}
                     in /{' '}
-                    {formatTokensInteger(
-                      resolvedSelectedAgent.tokens.output_tokens,
+                    {formatReported(
+                      shownCount(resolvedSelectedAgent.tokens.output_tokens, resolvedSelectedAgent.reported_tokens?.output_tokens),
+                      formatTokensInteger,
                     )}{' '}
                     out
                   </span>
@@ -2830,6 +2978,15 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
           ) : null}
         </div>
       ) : null}
+
+      {nestedOpen?.kind === 'handover' ? (
+        <HandoverDrawerHost session={session} handovers={handovers} childId={nestedOpen.handover.child_session_id} record={nestedOpen.handover} onClose={() => { setNestedOpen(null); }} />
+      ) : nestedOpen === null || pipeline === null ? null : (
+        <div className="fixed inset-y-0 right-0 z-40 flex">
+          {nestedOpen.kind === 'session' ? <NestedSessionOverview pipeline={pipeline} sessionId={nestedOpen.sessionId} onOpen={setNestedOpen} onClose={() => { setNestedOpen(null); }} /> : null}
+          {nestedOpen.kind === 'node' ? <NestedNodeDrawer key={`${nestedOpen.sessionId}/${nestedOpen.node.id}`} open={nestedOpen} onInspectInvocation={effectiveOnInspectInvocation} onClose={() => { setNestedOpen(null); }} /> : null}
+        </div>
+      )}
     </div>
   );
 }

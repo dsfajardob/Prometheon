@@ -137,7 +137,8 @@ impl BreakpointPlan {
             | NodeKind::Agent { .. }
             | NodeKind::Code { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. } => String::new(),
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. } => String::new(),
         };
         let contract = self.output_contracts.get(&node.id);
         let expected_output_kind = match (contract, &node.kind) {
@@ -343,7 +344,8 @@ fn static_vars(node: &FlowNode) -> Option<&BTreeMap<String, String>> {
         | NodeKind::Agent { .. }
         | NodeKind::Code { .. }
         | NodeKind::LoopController { .. }
-        | NodeKind::Router { .. } => None,
+        | NodeKind::Router { .. }
+        | NodeKind::SubFlow { .. } => None,
     }
 }
 
@@ -600,6 +602,7 @@ mod tests {
                     commit_sha: "c".to_owned(),
                     hidden_ref: "r".to_owned(),
                     diff_asset: None,
+                    folder_heads: None,
                 }),
                 false,
                 false,
@@ -647,6 +650,7 @@ mod tests {
             commit_sha: "c".to_owned(),
             hidden_ref: "r".to_owned(),
             diff_asset: None,
+            folder_heads: None,
         };
         let port = |id: &str| PortId::from(id);
         let outputs = manual_outputs(&node, &FlowValue::Text("t".to_owned()), Some(&snap));

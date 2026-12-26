@@ -23,7 +23,8 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, ApiErrorEnvelope, AssetFolder, AssetHandle, AssetKind, AssetMadeBy, AssetStore,
+    ART_REFERENCE_PRODUCER, AgentProfile, ApiErrorEnvelope, ArtDirection, ArtReference,
+    ArtReferenceId, AssetFolder, AssetHandle, AssetKind, AssetMadeBy, AssetStore,
     CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, DEFAULT_CHAT_ID_PREFIX,
     FlowGraph, FlowId, FlowNode, FlowTemplateId, FlowValue, GitSnapshot, HarnessDefinitionFile,
     HarnessDetection, HarnessOverview, LoginState, NodeId, NodeKind, NodePosition, Project,
@@ -327,6 +328,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             commit_sha: String::new(),
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         }),
     };
     let (inputs, outputs) = default_ports_for_kind(&input_kind);
@@ -610,6 +612,70 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         .await?;
     let catalog_id = catalog.first().ok_or("no catalog row")?.id.clone();
     let scene_id = catalog.get(1).ok_or("no scene row")?.id.clone();
+    // A child's handover, so the handover GETs read a row (HANDOVER-03C).
+    let handover = flow_contracts::HandoverRecord {
+        child_session_id: flow_contracts::SessionId::new("ses_audit_child"),
+        parent_session_id: session.id.clone(),
+        top_session_id: session.id.clone(),
+        parent_node_id: NodeId::from("sub"),
+        parent_round: 1,
+        parent_iteration: 1,
+        attempt: std::num::NonZeroU32::MIN,
+        flow_id: FlowId::from("flw_get_audit"),
+        status: flow_contracts::ChildHandoverStatus::Completed,
+        reason: None,
+        values: BTreeMap::new(),
+        deliveries: Vec::new(),
+        assets: Vec::new(),
+        deterministic_note: "Done.".to_owned(),
+        open_items: Vec::new(),
+        note_text: None,
+        note_attribution: None,
+        created_at_utc_ms: 1,
+    };
+    assert!(seed_db.insert_handover_with_event(&handover, None).await?);
+    // That child as a session inside the top one, so /tree and /pipeline walk a tree (TREE-01E).
+    let mut child = session.clone();
+    child.id = handover.child_session_id.clone();
+    child.child_of = Some(flow_contracts::ChildSessionLink {
+        parent_session_id: session.id.clone(),
+        top_session_id: session.id.clone(),
+        parent_node_id: NodeId::from("sub"),
+        parent_run_key: "key-audit".to_owned(),
+        attempt: std::num::NonZeroU32::MIN,
+        depth: std::num::NonZeroU32::MIN,
+        session_path: vec![session.id.clone()],
+        start_commits: BTreeMap::new(),
+        card_code: None,
+        paused_with_parent: None,
+        given_values: None,
+    });
+    seed_db.create_session(&child).await?;
+    // One art direction reference picture so GET .../references/{reference_id}/content streams real bytes.
+    let art_ref_blob = PersistingAssetStore::new(&project_paths.assets, seed_db.clone())
+        .put_bytes(
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR",
+            "ref.png",
+            AssetKind::Image,
+            "image/png",
+            &NodeId::from(ART_REFERENCE_PRODUCER),
+        )
+        .await?;
+    let art_ref_id = ArtReferenceId::new("arf_audit");
+    seed_db
+        .save_art_direction(
+            &ArtDirection {
+                references: vec![ArtReference {
+                    id: art_ref_id.clone(),
+                    file: art_ref_blob,
+                    note: None,
+                    added_at_utc_ms: 1,
+                }],
+                ..ArtDirection::default()
+            },
+            Some(0),
+        )
+        .await?;
     seed_db.pool().close().await;
     drop(seed_db);
 
@@ -644,8 +710,23 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/flows/{id}/used-by",
+            "/api/flows/flw_get_audit/used-by".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/flows/{id}/export",
             "/api/flows/flw_get_audit/export".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/flows/{id}/export",
+            "/api/flows/flw_get_audit/export?bundle=true".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/flows/use-counts",
+            "/api/flows/use-counts".to_owned(),
             StatusCode::OK,
         ),
         (
@@ -739,6 +820,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/projects/{id}/dashboard",
+            format!("/api/projects/{}/dashboard", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/dashboard/csv",
+            format!("/api/projects/{}/dashboard/csv", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/dashboard/tiles",
+            format!("/api/projects/{}/dashboard/tiles", project.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/projects/{id}/folders",
             format!("/api/projects/{}/folders", project.id),
             StatusCode::OK,
@@ -804,6 +900,19 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/projects/{id}/agent-overrides",
             format!("/api/projects/{}/agent-overrides", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/art-direction",
+            format!("/api/projects/{}/art-direction", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/art-direction/references/{reference_id}/content",
+            format!(
+                "/api/projects/{}/art-direction/references/{}/content",
+                project.id, art_ref_id
+            ),
             StatusCode::OK,
         ),
         (
@@ -946,8 +1055,38 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         ),
         ("/api/sessions", "/api/sessions".to_owned(), StatusCode::OK),
         (
+            "/api/sessions",
+            "/api/sessions?top=true".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}",
             format!("/api/sessions/{}", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/tree",
+            format!("/api/sessions/{}/tree", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/pipeline",
+            format!("/api/sessions/{}/pipeline", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/pipeline",
+            "/api/sessions/ses_audit_child/pipeline".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/handovers",
+            format!("/api/sessions/{}/handovers", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/handover",
+            "/api/sessions/ses_audit_child/handover".to_owned(),
             StatusCode::OK,
         ),
         (
@@ -967,6 +1106,24 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/cards/{id}/test-results",
+            format!("/api/cards/{card_id}/test-results"),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/cards/{card_id}/test-results",
+            format!(
+                "/api/sessions/{}/cards/{}/test-results",
+                session.id, card_id
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/test-results",
+            format!("/api/sessions/{}/test-results", session.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/breakpoints/held",
             format!("/api/sessions/{}/breakpoints/held", session.id),
             StatusCode::OK,
@@ -979,6 +1136,87 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}/rounds",
             format!("/api/sessions/{}/rounds", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/dashboard/home-strip",
+            "/api/dashboard/home-strip".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/activity/calendar",
+            "/api/activity/calendar?months=3".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/watch/active",
+            "/api/watch/active".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/search",
+            "/api/search?q=login".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/usage",
+            "/api/usage?group_by=agent".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/projects/{id}/context-files",
+            format!("/api/projects/{}/context-files", project.id),
+            StatusCode::OK,
+        ),
+        ("/api/runs", "/api/runs?limit=5".to_owned(), StatusCode::OK),
+        (
+            "/api/events",
+            format!("/api/events?project_id={}", project.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/activity/calendar/{day_iso}",
+            format!(
+                "/api/activity/calendar/{}",
+                flow_engine::activity_calendar::day_iso(
+                    flow_contracts::now_utc_ms().div_euclid(86_400_000)
+                )
+            ),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/summary",
+            format!("/api/sessions/{}/summary", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/compare",
+            format!("/api/sessions/compare?left={0}&right={0}", session.id),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/api/sessions/{id}/turn-line",
+            format!("/api/sessions/{}/turn-line", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/timeline",
+            format!("/api/sessions/{}/timeline", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/usage",
+            format!("/api/sessions/{}/usage", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/replay",
+            format!("/api/sessions/{}/replay", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/cards/{id}/timeline",
+            format!("/api/cards/{card_id}/timeline"),
             StatusCode::OK,
         ),
         (
@@ -996,18 +1234,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/sessions/{}/documents", session.id),
             StatusCode::OK,
         ),
-        // An unknown card is answered before Git is read.
+        (
+            "/api/sessions/{id}/change-sets",
+            format!("/api/sessions/{}/change-sets", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/change-sets/{change_set_id}/diff",
+            format!("/api/sessions/{}/change-sets/chs_none/diff", session.id),
+            StatusCode::NOT_FOUND,
+        ),
+        // An unknown card is answered before anything else is read; more lines of a file are a
+        // POST (CHANGES-06).
         (
             "/api/sessions/{id}/cards/{card_id}/diff",
             format!("/api/sessions/{}/cards/crd_none/diff", session.id),
-            StatusCode::NOT_FOUND,
-        ),
-        (
-            "/api/sessions/{id}/cards/{card_id}/diff/lines",
-            format!(
-                "/api/sessions/{}/cards/crd_none/diff/lines?path=a&commit=b&start=1",
-                session.id
-            ),
             StatusCode::NOT_FOUND,
         ),
         (
@@ -1037,6 +1278,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/sessions/{id}/turns/{turn_id}",
             format!("/api/sessions/{}/turns/trn_missing", session.id),
             StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/sessions/{id}/turns/{turn_id}/comments",
+            format!("/api/sessions/{}/turns/trn_x/comments?round=1", session.id),
+            StatusCode::OK,
         ),
         (
             "/api/sessions/{id}/ws",
@@ -1295,6 +1541,12 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/builder/drafts/{id}/save-preview",
             format!("/api/builder/drafts/{bdraft_id}/save-preview"),
             StatusCode::OK,
+        ),
+        ("/api/previews", "/api/previews".to_owned(), StatusCode::OK),
+        (
+            "/api/previews/{id}/logs",
+            "/api/previews/prv_missing/logs".to_owned(),
+            StatusCode::NOT_FOUND,
         ),
     ];
 
@@ -1581,7 +1833,11 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
     legacy_pool.close().await;
     let before_bytes = std::fs::read(&paths.store_db)?;
 
+    // The start-up upgrade of older stores skips a folder whose lock another process holds.
+    let held = acquire_dir_lock(&paths.root)?;
     let restarted = start_daemon_with_detector(support::accepted(cfg), detector).await?;
+    restarted.boot_upgrades_done().await;
+    held.release();
     let (p_st, fetched): (_, Project) = send_json(
         &restarted,
         Method::GET,
@@ -1722,8 +1978,11 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     reset_user_version(store_db.clone()).await?;
     let before_bytes = std::fs::read(&store_db)?;
 
-    // All tables exist, user_version == 0 -> GET reports unavailable and leaves store.db byte-identical.
+    // All tables exist, user_version == 0 -> GET reports unavailable and leaves store.db
+    // byte-identical. The start-up upgrade of older stores skips it while its lock is held.
+    let held = acquire_dir_lock(&WorkspacePaths::of(&proj.root_path).root)?;
     let daemon2 = start_daemon_with_detector(support::accepted(cfg), detector).await?;
+    daemon2.boot_upgrades_done().await;
     let (_, fetched): (_, Project) = send_json(
         &daemon2,
         Method::GET,
@@ -1733,6 +1992,7 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     .await?;
     assert_eq!(fetched.available, Some(false));
     assert_eq!(std::fs::read(&store_db)?, before_bytes);
+    held.release();
 
     // PATCH /api/projects/{id} opens for write first, upgrades, and preserves existing fields.
     let (patch_st, patched): (_, Project) = send_json(

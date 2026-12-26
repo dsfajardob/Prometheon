@@ -11,9 +11,12 @@ import type { ComponentType, LazyExoticComponent, ReactElement } from 'react';
 import { describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  EntityVersionSummary,
   FlowEdge,
   FlowGraph,
+  FlowId,
   FlowNode,
+  FlowSummary,
   FlowTurnDef,
   InspectorPanelProps,
   InspectorPlugin,
@@ -23,6 +26,8 @@ import type {
   PluginTraceList,
 } from '@prometheon/contracts';
 import {
+  createFlowApiClient,
+  createVersionsApiClient,
   evaluateNodeReplacements,
   mayCarryStopsYolo,
   selectNodeLogs,
@@ -34,7 +39,7 @@ import {
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { InvocationsApiClient, PluginsApiClient } from '@prometheon/domain';
+import type { FlowApiClient, InvocationsApiClient, PluginsApiClient, VersionsApiClient } from '@prometheon/domain';
 import { getOfflineBundledAgents } from './offlineDefinitions';
 import {
   NodeReplacementPanel,
@@ -71,6 +76,10 @@ export interface LazyInspectorHostProps {
   readonly invocationsClient?: InvocationsApiClient | null | undefined;
   /** The folder the shown run works in; plugin traces and panels follow its project. */
   readonly runWorkspace?: string | null | undefined;
+  /** Lists the flows a flow step may run; defaults to the daemon at `apiBaseUrl`. */
+  readonly flowsClient?: Pick<FlowApiClient, 'listFlows'> | undefined;
+  /** Reads a flow's saved versions; defaults to the daemon at `apiBaseUrl`. */
+  readonly versionsClient?: Pick<VersionsApiClient, 'listVersions'> | undefined;
 }
 
 type InspectorHostMode = 'inspect' | 'config' | 'replace';
@@ -252,6 +261,32 @@ export function LazyInspectorHost(
     },
     [onReplaceNode],
   );
+
+  // A flow step's inspector picks among the saved flows, their versions and the project's folders;
+  // they are read only while a flow step is open.
+  const isFlowStep = 'SubFlow' in node.kind;
+  const flowsClient = useMemo(() => props.flowsClient ?? createFlowApiClient(apiBaseUrl), [props.flowsClient, apiBaseUrl]);
+  const versionsClient = useMemo(() => props.versionsClient ?? createVersionsApiClient(apiBaseUrl), [props.versionsClient, apiBaseUrl]);
+  const [availableFlows, setAvailableFlows] = useState<readonly FlowSummary[]>([]);
+  useEffect(() => {
+    if (!isFlowStep) return undefined;
+    let live = true;
+    flowsClient.listFlows().then((flows) => { if (live) setAvailableFlows(flows); }, () => undefined);
+    return (): void => { live = false; };
+  }, [isFlowStep, flowsClient]);
+  const loadFlowVersions = useCallback(
+    (id: FlowId): Promise<readonly EntityVersionSummary[]> => versionsClient.listVersions('flow', id),
+    [versionsClient],
+  );
+  const projectFolders = useProjectStore((s) => s.projects.find((p) => p.id === s.activeProjectId)?.linked_folders);
+  // In the editor's own store a flow step changes through its store action (one undo step; another flow drops the pin).
+  const handleUpdateNode = useCallback((updated: FlowNode): void => {
+    if (graph === undefined && 'SubFlow' in updated.kind) {
+      useFlowGraphStore.getState().updateSubFlowNode(updated.id, { ...updated.kind.SubFlow, label: updated.label });
+      return;
+    }
+    onUpdateNode(updated);
+  }, [graph, onUpdateNode]);
 
   const isBoundaryAnchor = 'Start' in node.kind || 'End' in node.kind;
   const isReplaceableNode = !isBoundaryAnchor;
@@ -561,7 +596,7 @@ export function LazyInspectorHost(
               logs,
               apiBaseUrl,
               onClose,
-              onUpdateNode,
+              onUpdateNode: handleUpdateNode,
               graph: resolvedGraph,
               rosterAgents: resolvedRosterAgents,
               registry,
@@ -571,6 +606,9 @@ export function LazyInspectorHost(
               loadInvocation: invocationsClient?.getInvocation ?? null,
               showBrainWriteGrant: activeGrants.brainWrite,
               showKnowledgeGrant: activeGrants.knowledgeEnabled,
+              availableFlows,
+              loadFlowVersions,
+              projectFolders,
             })}
           </Suspense>
         ) : (

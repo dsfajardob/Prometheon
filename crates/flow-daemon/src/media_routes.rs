@@ -169,7 +169,9 @@ async fn select_candidate(
     let comment = ReviewComment {
         id: comment_id.clone(),
         session_id: sid.clone(),
-        card_id: cid.clone(),
+        card_id: Some(cid.clone()),
+        turn_id: None,
+        round: None,
         folder_id,
         commit_sha,
         path: asset.relative_path,

@@ -430,6 +430,9 @@ async fn setup_harness(mode: ScriptMode) -> TestResult<TestHarness> {
         )),
         attention: Arc::default(),
         chat_dispatch: Arc::default(),
+        previews: Arc::new(flow_daemon::preview_manager::PreviewManager::new(Arc::new(
+            flow_daemon::preview_manager::RecordingPreviewOpener::default(),
+        ))),
     };
     let router = build_router(state, None, OriginPolicy::new(addr, &[]));
 

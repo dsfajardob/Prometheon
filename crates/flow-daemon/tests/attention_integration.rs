@@ -577,6 +577,8 @@ async fn a_cli_limit_hold_lists_since_it_was_first_recorded() -> TestResult {
     d.shutdown().await;
 
     let d = boot(data.path()).await?;
+    // The start-up pass that upgrades older stores writes too: wait for it.
+    d.boot_upgrades_done().await;
     let _ = attention(&d).await?;
     // At start the daemon tries the held CLI once (it cannot start) and writes the hold's next
     // try; under load that write may land after the read above: wait for it too.

@@ -661,9 +661,14 @@ async fn readonly_diff_pair_report_manifest_used_by_tree_and_range_content() -> 
             "start_line": 0, "end_line": 0, "line_text": "", "body": "Pin",
             "asset_id": added_v2.id, "media_anchor": { "kind": "image_point", "x_norm": 0.5, "y_norm": 0.5 }
         })).await?;
-        sqlx::query("UPDATE workspace_project SET settings_json = ?1 WHERE singleton = 1")
-            .bind(json!({ "art_direction": { "references": [{ "hash": added_v2.file.hash }] } }).to_string())
-            .execute(store.db().pool()).await?;
+        let reference = flow_contracts::ArtReference {
+            id: flow_contracts::ArtReferenceId::new("arf_media"),
+            file: added_v2.file.clone(),
+            note: None,
+            added_at_utc_ms: 1,
+        };
+        let art = flow_contracts::ArtDirection { references: vec![reference], ..Default::default() };
+        store.db().save_art_direction(&art, Some(0)).await?;
 
         // AC 1: diff-pair resolves Added, Modified (catalog & base commit), bounded SVG, Removed.
         let diff_of = |aid: &str| {

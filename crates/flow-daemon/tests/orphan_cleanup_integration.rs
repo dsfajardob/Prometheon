@@ -107,6 +107,7 @@ fn sample_session(sid: &SessionId, tid: &TurnId, run_id: &RunId) -> Session {
     Session {
         id: sid.clone(),
         active_nodes: None,
+        child_of: None,
         project_id: None,
         flow_id: Some(FlowId::from("flw_orphan_test")),
         project_name: "Test".to_owned(),
@@ -132,6 +133,7 @@ fn sample_session(sid: &SessionId, tid: &TurnId, run_id: &RunId) -> Session {
         created_at_utc_ms: 1_000,
         updated_at_utc_ms: 2_000,
         launch_snapshot: None,
+        settings_snapshot: None,
         pause_reason: None,
         paused_at_utc_ms: None,
         finishing_runs_count: None,

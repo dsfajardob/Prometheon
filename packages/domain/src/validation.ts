@@ -1,7 +1,8 @@
 import {
   ASSET_CANDIDATES_DEFAULT, ASSET_TRIES_DEFAULT, breakRuleProblems, CANONICAL_PORTS, CONTEXT_ROOTS, FLOW_INPUT_SOURCE,
-  getNodeKindTag, isPortCompatible, nodeContracts, nodeInStep, quotedName, repeatProblems,
-  repeatProblemText, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, trimStepText, validateDataFields,
+  flowHasCardSteps, getNodeKindTag, isPortCompatible, mixedStepProblems, nodeContracts, nodeInStep, quotedName,
+  repeatProblems, repeatProblemText, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, subflowNodeProblems,
+  TALK_LINE_INTO_SUBFLOW, trimStepText, validateDataFields,
 } from '@prometheon/contracts';
 import type {
   AgentId, AgentProfile, CatalogModelEntry, FlowEdge, FlowGraph, FlowNode, FlowTurnDef,
@@ -116,6 +117,11 @@ function findForwardCycles(
   }
 
   return cycles;
+}
+
+/** Whether `edge` hands a value on within one round, so that it may close a cycle (twin of `validate_flow`). */
+function handsOnWithinRound(edge: FlowEdge): boolean {
+  return edge.kind === 'Forward' && (edge.interaction ?? 'OutputHandoff') === 'OutputHandoff';
 }
 
 export function validateFlowGraph(graph: FlowGraph): ValidationError[] {
@@ -234,6 +240,8 @@ export function validateFlowGraph(graph: FlowGraph): ValidationError[] {
 
     switch (edge.kind) {
       case 'Forward': {
+        // A talk line and a handoff to the next round (also to the node itself) close no cycle.
+        if (!handsOnWithinRound(edge)) break;
         const neighbors = forwardAdj.get(edge.source_node);
         if (neighbors !== undefined) {
           neighbors.push(edge.target_node);
@@ -305,7 +313,7 @@ function isErrorForProposedEdge(
   }
   if ('UnguardedCycle' in error) {
     return (
-      edge.kind === 'Forward' &&
+      handsOnWithinRound(edge) &&
       error.UnguardedCycle.nodes.includes(edge.source_node) &&
       error.UnguardedCycle.nodes.includes(edge.target_node)
     );
@@ -482,8 +490,9 @@ function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): Val
       if (input.mode === 'selected_fields' && (input.fields.length === 0 || input.fields.some((f) => trimStepText(f).length === 0))) {
         report('error', 'step_input_no_fields', `Step '${name}' takes some fields of '${source}': name them`);
       }
+      // A handoff to the next round brings a value in reach, also one of the step's own.
       const inReach = source === FLOW_INPUT_SOURCE || graph.edges.some((e) =>
-        e.kind === 'Forward' && e.interaction !== 'Conversation' && e.source_node === source && !inside(e.source_node) && inside(e.target_node));
+        e.kind === 'Forward' && e.interaction !== 'Conversation' && e.source_node === source && (!inside(e.source_node) || e.interaction === 'NextRound') && inside(e.target_node));
       if (!inReach) report('warning', 'step_input_unused', `Step '${name}' narrows '${source}', which nothing hands to it`);
     }
     for (const later of laterSources(graph, step.id, disabled)) {
@@ -493,10 +502,13 @@ function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): Val
   return found;
 }
 
-/** How a sentence says what a node returns that is neither data nor any output. */
-const RETURNS_WORDS: Readonly<Record<Exclude<OutputContract['kind'], 'data' | 'any'>, string>> = {
-  text: 'text', code: 'code', verdict: 'a verdict', asset: 'an asset', cards: 'cards',
+/** How a sentence says what a node returns that is neither data, code nor any output. */
+const RETURNS_WORDS: Readonly<Record<Exclude<OutputContract['kind'], 'data' | 'any' | 'code'>, string>> = {
+  text: 'text', verdict: 'a verdict', asset: 'an asset', cards: 'cards',
 };
+
+/** The parts of what a node that returns code changed, which a later step can take by name. */
+const CHANGE_PARTS: readonly string[] = ['summary', 'files', 'lines', 'commit'];
 
 /**
  * Twin of the engine's `flow_context::context_problems`: the names a flow file holds that point at
@@ -513,7 +525,12 @@ function contextProblems(graph: FlowGraph, agents: ReadonlyMap<AgentId, AgentPro
       // What the session was asked and a source of any output may hand fields; nothing to check.
       if (input.mode !== 'selected_fields' || input.source === FLOW_INPUT_SOURCE || contract === undefined || contract.kind === 'any') continue;
       const node = quotedName(input.source);
-      if (contract.kind !== 'data') {
+      if (contract.kind === 'code') {
+        // What it changed is handed by the names of its parts.
+        if (input.fields.some((f) => !CHANGE_PARTS.includes(trimStepText(f)))) {
+          found.push({ severity: 'warning', code: 'step_input_not_data', message: `Step '${name}' takes some fields of '${node}', which returns code: only its summary, files, lines and commit are handed`, turn_id: step.id });
+        }
+      } else if (contract.kind !== 'data') {
         found.push({ severity: 'warning', code: 'step_input_not_data', message: `Step '${name}' takes some fields of '${node}', which returns ${RETURNS_WORDS[contract.kind]}: nothing will be handed`, turn_id: step.id });
       } else if (contract.fields == null) {
         found.push({ severity: 'warning', code: 'step_input_field_unchecked', message: `Step '${name}' takes some fields of '${node}', which declares no fields: their names are not checked`, turn_id: step.id });
@@ -614,6 +631,7 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
   const nodeKindForTurn = (n: FlowNode, tid: StepId): OutputKind => {
     const tk = n.ui_meta?.turn_tasks?.find((t) => t.turn_id === tid)?.output_kind;
     if (tk != null) return tk;
+    if ('SubFlow' in n.kind) return n.kind.SubFlow.output_kind;
     if (!('Agent' in n.kind)) return 'Any';
     const ro = n.kind.Agent.required_output;
     if (ro != null && ro !== 'Any') return ro;
@@ -621,17 +639,20 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     return p !== undefined ? CONTRACT_KIND[p.output_contract.kind] : 'Any';
   };
   const off = (n: FlowNode): boolean => isDisabled(n, context.disabledNodes);
-  for (const d of [...stepProblems(graph, off), ...contextProblems(graph, agentMap, off)]) (d.severity === 'error' ? errors : warnings).push(d);
+  // Then where a step marked before or after the card rounds stands (twin of `mixed_flow::mixed_step_problems`).
+  for (const d of [...stepProblems(graph, off), ...mixedStepProblems(turns), ...contextProblems(graph, agentMap, off), ...subflowNodeProblems(graph, agentMap, off)]) {
+    (d.severity === 'error' ? errors : warnings).push(d);
+  }
   // How the flow repeats (twin of the engine's `repeat_problems` and `break_rule_problems`).
   const repeat = graph.ui_meta?.repeat;
   if (repeat != null) {
-    for (const p of repeatProblems(repeat, turns.some((t) => t.step_mode === 'per_card_loop'))) push('error', p.code, repeatProblemText(p));
+    for (const p of repeatProblems(repeat, flowHasCardSteps(turns))) push('error', p.code, repeatProblemText(p));
     for (const d of breakRuleProblems(repeat.rules ?? [], nodeContracts(graph, agentMap, off))) (d.severity === 'error' ? errors : warnings).push(d);
   }
   for (const turn of turns) {
     // A step with no enabled agent is one of the step problems above, declared output or not.
     if (turn.output_kind == null || turn.output_kind === 'Any') continue;
-    const active = graph.nodes.filter((n) => ('Agent' in n.kind || 'Harness' in n.kind) && !isDisabled(n, context.disabledNodes) && nodeInStep(n, turn.id));
+    const active = graph.nodes.filter((n) => ('Agent' in n.kind || 'Harness' in n.kind || 'SubFlow' in n.kind) && !isDisabled(n, context.disabledNodes) && nodeInStep(n, turn.id));
     if (active.length > 0 && !active.some((n) => { const k = nodeKindForTurn(n, turn.id); return k === 'Any' || k === turn.output_kind; })) push('error', 'turn_incompatible_output', `Step "${turn.title}" expects ${turn.output_kind} output.`, { turn_id: turn.id });
   }
 
@@ -650,6 +671,7 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     }
     if ('LoopController' in n.kind) return tk === target || loopMembers(n).some((id) => ((m) => m !== undefined && produces(m, target, seen))(nodeMap.get(id)));
     if ('Router' in n.kind) return tk === target || graph.edges.some((e) => e.target_node === n.id && e.kind === 'Forward' && e.interaction !== 'Conversation' && ((s) => s !== undefined && produces(s, target, seen))(nodeMap.get(e.source_node)));
+    if ('SubFlow' in n.kind) return n.kind.SubFlow.output_kind === target || (n.kind.SubFlow.output_kind === 'Any' && tk === target);
     if ('Code' in n.kind) return n.kind.Code.output_kind === target || (n.ui_meta?.turn_tasks?.some((t) => t.output_kind === target) ?? false) || (n.kind.Code.output_kind === 'Any' && tk === target);
     return 'Harness' in n.kind && tk === target;
   };
@@ -660,11 +682,14 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     if (e.fan_out === true && !((dt === undefined || dt === 'Json' || dt === 'Any') && src !== undefined && produces(src, 'Cards'))) push('error', 'invalid_fan_out_source', `Fan-out edge "${e.id}" requires a Cards source.`, { edge_id: e.id, node_id: e.source_node, turn_id: t });
     if (e.when != null && hasVerdict(e.when) && !((dt === undefined || dt === 'Json' || dt === 'Text' || dt === 'Any') && src !== undefined && produces(src, 'Verdict'))) push('error', 'invalid_verdict_source', `Verdict condition on edge "${e.id}" requires a Verdict source.`, { edge_id: e.id, node_id: e.source_node, turn_id: t });
   }
+  // A condition inside a loop needs no default: what it holds back ends the round.
+  const loops = graph.nodes.filter((n) => 'LoopController' in n.kind).map((n) => new Set(loopMembers(n)));
+  const inLoop = (e: FlowEdge): boolean => loops.some((m) => m.has(e.source_node) && m.has(e.target_node));
   for (const n of graph.nodes) {
     const t = n.ui_meta?.turn_id ?? null;
     const fwd = graph.edges.filter((e) => e.source_node === n.id && e.kind === 'Forward' && e.interaction !== 'Conversation');
     const conds = fwd.map((e) => e.when?.trim() ?? '').filter(Boolean);
-    if (conds.length > 0 && !fwd.some((e) => e.is_default === true) && !isExhaustiveVerdict(conds)) push('error', 'non_exhaustive_conditional_branches', `Conditional branches from "${n.label || n.id}" need a default or approved/rejected verdict paths.`, { node_id: n.id, turn_id: t });
+    if (fwd.some((e) => (e.when?.trim() ?? '') !== '' && !inLoop(e)) && !fwd.some((e) => e.is_default === true) && !isExhaustiveVerdict(conds)) push('error', 'non_exhaustive_conditional_branches', `Conditional branches from "${n.label || n.id}" need a default or approved/rejected verdict paths.`, { node_id: n.id, turn_id: t });
     if ('Router' in n.kind) {
       const routes = n.kind.Router.routes ?? [];
       const whens = routes.map((r) => r.when?.trim() ?? '').filter(Boolean);
@@ -809,8 +834,13 @@ export function validateFlowDiagnostics(graph: FlowGraph, context: SemanticValid
     if (talk.from === talk.to) { push('error', 'self_talk_line', `Talk line "${talk.id}" cannot target itself.`, { edge_id: talk.id, node_id: talk.from, turn_id: talk.turn }); continue; }
     let ok = true;
     for (const ep of [talk.from, talk.to]) {
-      const n = nodeMap.get(ep);
-      if (n === undefined || !('Agent' in n.kind) || isDisabled(n, context.disabledNodes)) { ok = false; push('error', 'invalid_talk_line_endpoint', `Talk line "${talk.id}" endpoint "${ep}" must be an enabled agent.`, { edge_id: talk.id, node_id: ep, turn_id: talk.turn }); }
+      const end = nodeMap.get(ep);
+      const n = end !== undefined && !isDisabled(end, context.disabledNodes) ? end : undefined;
+      if (n !== undefined && 'Agent' in n.kind) continue;
+      ok = false;
+      const at = { edge_id: talk.id, node_id: ep, turn_id: talk.turn };
+      if (ep === talk.to && n !== undefined && 'SubFlow' in n.kind) push('error', 'talk_line_into_subflow', TALK_LINE_INTO_SUBFLOW, at);
+      else push('error', 'invalid_talk_line_endpoint', `Talk line "${talk.id}" endpoint "${ep}" must be an enabled agent.`, at);
     }
     if (ok) { talkPeers.add(talk.from); talkPeers.add(talk.to); }
   }

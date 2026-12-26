@@ -156,6 +156,11 @@ function getNodeKindBadgeInfo(
         label: 'Code',
         className: 'bg-secondary text-secondary-foreground',
       };
+    case 'SubFlow':
+      return {
+        label: 'Flow',
+        className: 'bg-secondary text-secondary-foreground',
+      };
     default:
       return tag satisfies never;
   }
@@ -193,6 +198,7 @@ const DATA_FIELD_TYPE_LABELS: Readonly<Record<DataFieldType, string>> = {
   list: 'List',
   object: 'Object',
   date_time: 'Date & time',
+  assets: 'Assets',
 };
 
 function resolveNodeDisplayName(

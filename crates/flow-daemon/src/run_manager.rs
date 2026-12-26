@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock, PoisonError,
+        Arc, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -15,13 +15,14 @@ use flow_contracts::{
     ContractResult, ConversationMode, EphemeralEvent, EventPayload, EventStore,
     FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
     HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LabReviewId,
-    LabRunRef, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile,
-    LocalServerProbe, LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodeRunStatus, OutputContract, OutputKind, OverrideLayer, PluginId, PluginRunKind, PluginState,
-    Project, ProjectAgentOverride, ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin,
-    QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, SessionId,
-    StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView, TurnId,
-    ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    LabRunRef, LibraryItemId, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord,
+    LibrarySourcesConfigFile, LocalServerProbe, LogStream, McpServerSpec, NewEvent,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputContract, OutputKind,
+    OverrideLayer, PluginId, PluginRunKind, PluginState, Project, ProjectAgentOverride,
+    ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus, RunDetailsResponse,
+    RunEvent, RunEventSink, RunId, RunStatus, SessionId, StartRunResponse, StoredEvent, TokenUsage,
+    ToolEndpoint, ToolGrantSet, TrialRunView, TurnId, ValidationDiagnostic, ValidationError,
+    WorkspacePaths, WorktreeDriver, is_safe_relative_path,
     session_runtime::{
         CutRunReason, ExecutionLane, InvocationKind, PermitBypassReason, SessionGuardLimits,
     },
@@ -30,7 +31,7 @@ use flow_contracts::{
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, InstalledPluginInput,
     LOCAL_MODEL_PREFIX, LibraryInjectionItem, PluginLayerInputs, PluginOverrides, PluginRunContext,
-    ValidationContext, assemble_library_injection,
+    ProjectAgentChanges, RunAgentChanges, RunFolder, ValidationContext, assemble_library_injection,
     asset_paths::{output_path_problem, resolve_output_path},
     asset_worker::{AgentKind, agent_kind},
     bind_flow_config, bind_flow_graph,
@@ -39,13 +40,16 @@ use flow_engine::{
     coordinator::{
         CutRunProbe, NodePermitFacts, PermitGatedHarness, RunCheckpoint, RunControls, RunEnd,
     },
-    executors::{NodeKindKey, is_visual_only_kind},
+    executors::{
+        NodeKindKey, SubFlowExecutor, is_visual_only_kind, subflow::SUBFLOW_NEEDS_SESSION,
+    },
     find_agents_blocked_by_local_server,
     library_inject::RunPlugin,
     library_scan::scan_library_tree,
     resolve_agent, resolve_effective_plugins,
     session_engine::slice_compiler::ExternalTalk,
     trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
+    validate_step_diagnostics,
 };
 use flow_git_cas::{
     GitDeliveryDriver, IdentityEnv, list_leases_for_run, worktree::probe_git_workspace,
@@ -53,8 +57,9 @@ use flow_git_cas::{
 use flow_harnesses::{
     LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR, tool_transport::plan_tool_run,
 };
+use futures_util::future::BoxFuture;
 use tokio::{
-    sync::{Mutex, RwLock, broadcast, watch},
+    sync::{Mutex, RwLock, Semaphore, broadcast, watch},
     time::{Instant, MissedTickBehavior},
 };
 use tokio_util::sync::CancellationToken;
@@ -63,7 +68,7 @@ use crate::{
     InvocationRunner,
     agent_configs::build_harness_overviews,
     agent_executor::{
-        AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext,
+        AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext, apply_art_direction,
         apply_session_context_with_answers, apply_talk_roster, grant_asset_tools,
         grant_question_asking, grant_step_app_tools, grant_talk_lines, plan_answer_only_peers,
         plan_nodes, refresh_main_parts, set_system_prompts, talk_lines,
@@ -89,6 +94,7 @@ use crate::{
     recovery::CasCutProbe,
     replay_db::RunKeying,
     routes::HarnessDetectionCache,
+    run_art::{materialize_run_art_dirs, project_art_direction, run_has_asset_node},
     session_storage::run_docs_snapshot,
     settings::read_local_model_server_url,
     trial_runs::{field_err, map_trial_bind_errors, start_trial_repo, store_trial_check},
@@ -1026,6 +1032,8 @@ pub struct RunManager {
     serial: std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Semaphore>>>,
     /// The session chat replies in flight, cut by Stop now and Cancel of their session.
     coordinator_runs: crate::coordinator_runner::CoordinatorRuns,
+    /// Starts the child sessions of flow steps; weak, since it holds the app's state.
+    pub(crate) subflows: OnceLock<Weak<crate::subflow_driver::SubFlowDriver>>,
 }
 
 /// Lets one agent process or code node of a workspace that is not a Git repository work at a
@@ -1034,7 +1042,9 @@ pub struct RunManager {
 /// not cut), and the time it waited does not count toward its loop's timeout.
 struct Serial<T: ?Sized> {
     inner: Arc<T>,
-    lane: Arc<tokio::sync::Semaphore>,
+    /// One line per shared folder, taken in one order by every run, so none waits on another
+    /// holding a line it waits for.
+    lanes: Vec<Arc<Semaphore>>,
     waits: Arc<QueueWaits>,
 }
 
@@ -1043,21 +1053,24 @@ impl<T: ?Sized> Serial<T> {
         &self,
         node: &NodeId,
         cancel: &CancellationToken,
-    ) -> ContractResult<tokio::sync::SemaphorePermit<'_>> {
+    ) -> ContractResult<Vec<tokio::sync::SemaphorePermit<'_>>> {
         let asked = std::time::Instant::now();
-        let turn = tokio::select! {
-            biased;
-            () = cancel.cancelled() => None,
-            () = self.waits.drained() => None,
-            turn = self.lane.acquire() => Some(turn),
-        };
-        let Some(turn) = turn else {
-            self.waits.leave_line(node);
-            return Err(ContractError::Cancelled);
-        };
-        let turn = turn.map_err(|e| ContractError::Other(e.to_string()))?;
+        let mut turns = Vec::with_capacity(self.lanes.len());
+        for lane in &self.lanes {
+            let turn = tokio::select! {
+                biased;
+                () = cancel.cancelled() => None,
+                () = self.waits.drained() => None,
+                turn = lane.acquire() => Some(turn),
+            };
+            let Some(turn) = turn else {
+                self.waits.leave_line(node);
+                return Err(ContractError::Cancelled);
+            };
+            turns.push(turn.map_err(|e| ContractError::Other(e.to_string()))?);
+        }
         self.waits.record(node, asked, std::time::Instant::now());
-        Ok(turn)
+        Ok(turns)
     }
 }
 
@@ -1165,7 +1178,9 @@ fn plain_config_disabled_ids(
 /// other flow.
 fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> Option<String> {
     const WAITS_MSG: &str = "This flow has a step that waits for you. Start it as a session.";
-    let (steps, has_human_review) = match launch {
+    const ROUNDS_MSG: &str =
+        "This flow hands work on to its next round or talks back. Start it as a session.";
+    let (steps, has_human_review, runs_flow, waits_forever) = match launch {
         RunLaunch::Graph {
             flow,
             session: None,
@@ -1181,7 +1196,24 @@ fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> O
                     && n.ui_meta.as_ref().and_then(|m| m.gate_role)
                         == Some(flow_contracts::FlowGateRole::HumanReview)
             });
-            (steps, review)
+            let runs_flow = (flow.nodes.iter())
+                .any(|n| !off.contains(&n.id) && matches!(n.kind, NodeKind::SubFlow { .. }));
+            let on = |e: &&flow_contracts::FlowEdge| {
+                e.kind == flow_contracts::EdgeKind::Forward
+                    && !off.contains(&e.source_node)
+                    && !off.contains(&e.target_node)
+            };
+            let links: Vec<_> = (flow.edges.iter().filter(on))
+                .map(|e| {
+                    (
+                        &e.source_node,
+                        &e.target_node,
+                        e.interaction.unwrap_or_default(),
+                    )
+                })
+                .collect();
+            let waits = flow_engine::plain_run_waits_forever(&links);
+            (steps, review, runs_flow, waits)
         }
         RunLaunch::Config { config, .. } => {
             let off = plain_config_disabled_ids(config, disabled_nodes);
@@ -1189,13 +1221,33 @@ fn plain_run_refusal(launch: &RunLaunch, disabled_nodes: &BTreeSet<NodeId>) -> O
                 !off.contains(&a.node_id)
                     && a.gate_role == Some(flow_contracts::FlowGateRole::HumanReview)
             });
-            (config.turns.as_slice(), review)
+            let runs_flow = (config.subflow_nodes.iter().flatten())
+                .any(|s| s.enabled != Some(false) && !off.contains(&s.node_id));
+            let on = |c: &&flow_contracts::FlowConnectionDef| {
+                c.kind == flow_contracts::EdgeKind::Forward
+                    && !off.contains(&c.from_node)
+                    && !off.contains(&c.to_node)
+            };
+            let links: Vec<_> = (config.connections.iter().filter(on))
+                .map(|c| (&c.from_node, &c.to_node, c.interaction))
+                .collect();
+            let waits = flow_engine::plain_run_waits_forever(&links);
+            (config.turns.as_slice(), review, runs_flow, waits)
         }
         RunLaunch::Graph {
             session: Some(_), ..
         }
-        | RunLaunch::Trial { .. } => (&[][..], false),
+        | RunLaunch::Trial { .. } => (&[][..], false, false, false),
     };
+    // A flow step's child needs a session to be its parent.
+    if runs_flow {
+        return Some(SUBFLOW_NEEDS_SESSION.to_owned());
+    }
+    // Only a session's rounds and conversations take what a next-round link or a talk back
+    // hands on: a plain run would wait for it for good.
+    if waits_forever {
+        return Some(ROUNDS_MSG.to_owned());
+    }
     if has_human_review || steps.iter().any(flow_contracts::FlowTurnDef::waits_for_me) {
         return Some(WAITS_MSG.to_owned());
     }
@@ -1246,7 +1298,8 @@ fn diagnostic_to_validation_error(
                     | NodeKind::Agent { agent_id: None, .. }
                     | NodeKind::Harness { .. }
                     | NodeKind::LoopController { .. }
-                    | NodeKind::Router { .. } => None,
+                    | NodeKind::Router { .. }
+                    | NodeKind::SubFlow { .. } => None,
                 })
                 .unwrap_or_else(|| AgentId::new(""));
             ValidationError::UnknownAgent { node_id, agent_id }
@@ -1370,6 +1423,7 @@ impl RunManager {
             stopping: Arc::new(AtomicBool::new(false)),
             serial: std::sync::Mutex::default(),
             coordinator_runs: crate::coordinator_runner::CoordinatorRuns::default(),
+            subflows: OnceLock::new(),
         }
     }
 
@@ -1619,6 +1673,19 @@ impl RunManager {
         Ok(Box::pin(started).await?.0)
     }
 
+    /// [`Self::start_run_picking_up`], built and boxed in its own frame: a session driver's
+    /// start of a run is on its deepest call chain and keeps only a pointer (a debug build keeps
+    /// every future it builds in its frame).
+    pub fn start_run_picking_up_boxed(
+        &self,
+        launch: RunLaunch,
+        from: PickUp,
+        base: Option<String>,
+        external_talk: ExternalTalk,
+    ) -> BoxFuture<'_, Result<(StartRunResponse, Vec<NodeId>), StartRunError>> {
+        Box::pin(self.start_run_picking_up(launch, from, base, external_talk))
+    }
+
     /// [`Self::start_run_from`], picking up as `from` says, with the nodes a retry after a plain
     /// failure took from their records ([`PickUp::AfterFailure`]; none otherwise).
     pub async fn start_run_picking_up(
@@ -1746,6 +1813,17 @@ impl RunManager {
         if let Some(why) = plain_run_refusal(&launch, &disabled_nodes) {
             return Err(DaemonError::Unprocessable(why).into());
         }
+        // What the project changes in its agents lies over each node's own change; a trial runs
+        // the agent as it is saved.
+        let (project_all, project_rows) = if is_trial {
+            (None, Vec::new())
+        } else {
+            read_project_agent_changes(&workspace.settings_file).await
+        };
+        let project_changes = ProjectAgentChanges {
+            all_agents: project_all.as_ref(),
+            by_agent: &project_rows,
+        };
         let mut agents_btree: BTreeMap<AgentId, AgentProfile> = agents_list
             .iter()
             .map(|p| (p.id.clone(), p.clone()))
@@ -1792,6 +1870,7 @@ impl RunManager {
         let mut trial_meta = None;
         let mut session = None;
         let mut authored_session_flow = None;
+        let mut plain_node_kinds = BTreeMap::new();
         let mut flow = match launch {
             RunLaunch::Config {
                 config,
@@ -1861,6 +1940,18 @@ impl RunManager {
                     extracted.definition_version = config.definition_version;
                     extracted
                 };
+                plain_node_kinds = (effective_config.agents.iter())
+                    .filter_map(|a| {
+                        let task_kind = a.turn_id.as_ref().and_then(|tid| {
+                            a.turn_tasks
+                                .as_deref()?
+                                .iter()
+                                .find(|t| &t.turn_id == tid)?
+                                .output_kind
+                        });
+                        Some((a.node_id.clone(), task_kind.or(a.output_kind)?))
+                    })
+                    .collect();
                 let mut bound = bind_flow_config(
                     &effective_config,
                     &binding,
@@ -1869,6 +1960,10 @@ impl RunManager {
                     self.harness_registry.as_ref(),
                     project,
                     &brief,
+                    RunAgentChanges {
+                        project: project_changes,
+                        session: None,
+                    },
                 )
                 .map_err(|fields| {
                     StartRunError::Spec002(Spec002ApiError::unprocessable(
@@ -1908,15 +2003,17 @@ impl RunManager {
                     .filter(|det| det.installed)
                     .map(|det| det.harness_id.clone())
                     .collect();
-                let diag = validate_flow_diagnostics(
-                    &flow,
-                    &ValidationContext {
-                        agents: &agents_btree,
-                        harnesses: &harnesses,
-                        installed_harnesses: &installed_harnesses,
-                        disabled_nodes: &disabled_nodes,
-                    },
-                );
+                let ctx = ValidationContext {
+                    agents: &agents_btree,
+                    harnesses: &harnesses,
+                    installed_harnesses: &installed_harnesses,
+                    disabled_nodes: &disabled_nodes,
+                };
+                // A session step's slice reads the nodes of its earlier steps by name.
+                let diag = match session.as_ref().and_then(|s| s.session_flow.as_deref()) {
+                    Some(whole) => validate_step_diagnostics(&flow, whole, &ctx),
+                    None => validate_flow_diagnostics(&flow, &ctx),
+                };
                 let has_ui_meta = flow.ui_meta.is_some();
                 let raw_blocking: Vec<ValidationDiagnostic> = diag
                     .errors
@@ -1944,6 +2041,7 @@ impl RunManager {
                     if !effective_disabled.is_empty() {
                         flow = flow_engine::bypass_disabled_nodes(&flow, &effective_disabled);
                     }
+                    plain_node_kinds = crate::agent_executor::node_kinds(&flow);
                 }
                 bind_flow_graph(
                     flow,
@@ -1954,6 +2052,10 @@ impl RunManager {
                     &detections,
                     self.harness_registry.as_ref(),
                     None,
+                    RunAgentChanges {
+                        project: project_changes,
+                        session: session.as_ref().map(|c| &c.node_overrides),
+                    },
                 )
                 .map_err(DaemonError::Validation)?
             }
@@ -1989,6 +2091,7 @@ impl RunManager {
                     &detections,
                     self.harness_registry.as_ref(),
                     None,
+                    RunAgentChanges::default(),
                 )
                 .map_err(map_trial_bind_errors)?;
                 let contract = agents_btree
@@ -2066,14 +2169,29 @@ impl RunManager {
             }
         }
 
+        // The project's other writable Git folders: each node works on them in run worktrees,
+        // or inside its own worktree for a folder its own branch holds.
+        let (run_folders, inside_folders) = match project_ctx.as_ref().filter(|_| !is_trial) {
+            Some((project, _)) => {
+                let bases = session.as_ref().map(|c| &c.folder_bases);
+                run_folders(project, &workspace.workspace_root, bases).await
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+
         validate_flow(&flow).map_err(DaemonError::Validation)?;
 
         let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
+        let changes = RunAgentChanges {
+            project: project_changes,
+            session: session.as_ref().map(|c| &c.node_overrides),
+        };
         let mut planned = plan_nodes(
             &flow,
             &agents_btree,
             &node_overrides,
             self.harness_registry.as_ref(),
+            changes,
         );
         let project_changes = project_agent_overrides(&workspace.settings_file, &planned).await;
         place_output_paths(
@@ -2089,6 +2207,7 @@ impl RunManager {
                 &external_talk.peers,
                 &agents_btree,
                 self.harness_registry.as_ref(),
+                changes,
             )
         };
         // Talk lines grant their tools before the command lines are built; a trial run has none.
@@ -2123,36 +2242,45 @@ impl RunManager {
             }
             None => BTreeMap::new(),
         });
-        let (composed_prompts, consult_prompts, plugin_notes, plugin_servers, plugin_holds, mcp) =
-            if is_trial {
-                Default::default()
-            } else {
-                Box::pin(apply_workspace_library_injection(
-                    &mut flow,
-                    &workspace,
-                    data_dir,
-                    &run_id,
-                    &agents_btree,
-                    &node_overrides,
-                    project_ctx.as_ref().map(|(proj, _)| proj),
-                    self.harness_registry.as_ref(),
-                    NodeToolWiring {
-                        planned: &planned,
-                        question_parts: &question_parts,
-                        endpoint: &self.invocation_runner.endpoint,
-                        helper: &self.invocation_runner.helper,
-                        modules: &self.invocation_runner.tools.host_modules,
-                        plugins: &self.invocation_runner.tools.plugin_offers,
-                        inflight: &self.invocation_runner.tools.plugin_inflight,
-                    },
-                    PluginRunScope {
-                        session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
-                        session_node_overrides: session.as_ref().map(|c| &c.node_overrides),
-                        is_git_workspace,
-                    },
-                ))
-                .await
-            };
+        let (
+            composed_prompts,
+            consult_prompts,
+            plugin_notes,
+            plugin_servers,
+            plugin_holds,
+            mcp,
+            one_at_a_time,
+            knowledge_off,
+        ) = if is_trial {
+            Default::default()
+        } else {
+            Box::pin(apply_workspace_library_injection(
+                &mut flow,
+                &workspace,
+                data_dir,
+                &run_id,
+                &agents_btree,
+                &node_overrides,
+                project_ctx.as_ref().map(|(proj, _)| proj),
+                self.harness_registry.as_ref(),
+                NodeToolWiring {
+                    planned: &planned,
+                    question_parts: &question_parts,
+                    endpoint: &self.invocation_runner.endpoint,
+                    helper: &self.invocation_runner.helper,
+                    modules: &self.invocation_runner.tools.host_modules,
+                    plugins: &self.invocation_runner.tools.plugin_offers,
+                    inflight: &self.invocation_runner.tools.plugin_inflight,
+                },
+                PluginRunScope {
+                    session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
+                    changes,
+                    is_git_workspace,
+                    folders: (&run_folders, &inside_folders),
+                },
+            ))
+            .await
+        };
         drop(question_parts);
         // The host modules offered to its nodes end with the run, or here on an early return.
         let svc = &self.invocation_runner.tools;
@@ -2176,7 +2304,7 @@ impl RunManager {
                 dir,
                 &run_id,
                 &agents_btree,
-                &node_overrides,
+                (&node_overrides, changes),
                 self.harness_registry.as_ref(),
             )
             .await?;
@@ -2188,6 +2316,32 @@ impl RunManager {
             .map_err(|err| StartRunError::WorkspaceOpen(workspace.workspace_root.clone(), err))?;
         let db = store.db().clone();
         let session_id = session.as_ref().map(|ctx| ctx.session_id.clone());
+        // A child session's agents wait in line with the rest of its tree.
+        let top_session_id = match &session_id {
+            Some(sid) => (db.get_session(sid, None).await?).and_then(|s| s.child_of),
+            None => None,
+        }
+        .map(|link| link.top_session_id);
+        // Flow steps find or start their child sessions, with the round's values for a brief.
+        let has_subflow = (flow.nodes.iter()).any(|n| matches!(n.kind, NodeKind::SubFlow { .. }));
+        let subflows = match (self.subflows.get().and_then(Weak::upgrade), &session) {
+            (Some(driver), Some(ctx)) if has_subflow => {
+                let round = ctx.key_scope.as_ref().map_or(0, |k| k.round);
+                let context =
+                    crate::subflow_driver::round_context(&db, &ctx.session_id, round).await;
+                let root = workspace.workspace_root.clone();
+                let bases = (run_folders.iter()).map(|f| (f.id.clone(), f.base.clone()));
+                let runner = crate::subflow_driver::RunSubFlows(
+                    driver,
+                    root,
+                    workspace_git_head.clone(),
+                    bases.collect(),
+                );
+                let report = ctx.round_report.as_ref().map(|part| part.content.clone());
+                Some((Arc::new(runner), context, report))
+            }
+            (Some(_) | None, _) => None,
+        };
         let asset_store: Arc<crate::db::PersistingAssetStore> = match (&session_id, &session) {
             (Some(sid), Some(c)) => {
                 Arc::new(store.asset_store().without_on_saved().with_artifact_events(
@@ -2216,7 +2370,7 @@ impl RunManager {
             let events = Arc::clone(db.event_store()) as Arc<dyn EventStore>;
             self.permits.watch_run(run_id.clone(), sid, events)
         });
-        let permit_facts = node_permit_facts(&planned);
+        let permit_facts = node_permit_facts(&planned, one_at_a_time);
         let mut sink_val = DaemonEventSink::new(
             run_id.clone(),
             session_id.clone(),
@@ -2344,6 +2498,41 @@ impl RunManager {
             }
             None => BTreeMap::new(),
         };
+        // The project's pinned context files open each worker's main prompt, unless a layer turns
+        // the agent's knowledge off (FTR-FILES); never in a trial.
+        let mut pinned = pinned;
+        if session.is_some() && !is_trial {
+            let files = match crate::context_files::pinned_context_texts(store.db().pool()).await {
+                Ok(files) => flow_engine::context_files::pinned_for_prompt(
+                    &files,
+                    flow_engine::context_files::PINNED_PROMPT_MAX_BYTES,
+                ),
+                Err(err) => {
+                    tracing::warn!(run_id = %run_id, error = %err, "pinned context files could not be read");
+                    Vec::new()
+                }
+            };
+            if !files.is_empty() {
+                for node in &flow.nodes {
+                    if matches!(node.kind, NodeKind::Harness { .. })
+                        && !knowledge_off.contains(&node.id)
+                    {
+                        pinned
+                            .entry(node.id.clone())
+                            .or_default()
+                            .files
+                            .clone_from(&files);
+                    }
+                }
+            }
+        }
+        let (art_direction, effective_node_kinds) = if is_trial {
+            (None, BTreeMap::new())
+        } else if let Some(ctx) = &session {
+            (ctx.art_direction.clone(), ctx.node_kinds.clone())
+        } else {
+            (project_art_direction(&db).await?, plain_node_kinds)
+        };
         let session = match session.zip(project) {
             Some((ctx, project)) => {
                 let scope = match ctx.card.as_ref() {
@@ -2376,6 +2565,20 @@ impl RunManager {
                 None
             }
         };
+        let (run_art, art_dirs) = match art_direction
+            .as_ref()
+            .filter(|_| run_has_asset_node(&flow, &planned, &effective_node_kinds))
+        {
+            Some(art) => {
+                let assets = store.asset_store().as_ref();
+                let made = materialize_run_art_dirs(&workspace, assets, &run_id, art);
+                let (materialized, dirs) = made.await.map_err(DaemonError::Unprocessable)?;
+                let art_dir = materialized.as_ref().and_then(|a| a.dir.to_str());
+                apply_art_direction(&mut flow, &mut planned, &effective_node_kinds, art, art_dir);
+                (materialized, dirs)
+            }
+            None => (None, Vec::new()),
+        };
         // The project's read-only folders, as stored and as the system resolves them (on macOS
         // `/tmp` is `/private/tmp`); a folder that is missing is passed as stored.
         let mut read_only_dirs: Vec<PathBuf> = Vec::new();
@@ -2399,13 +2602,26 @@ impl RunManager {
             let canonical = tokio::fs::canonicalize(&docs.dir).await.ok();
             read_only_dirs.extend(std::iter::once(docs.dir.clone()).chain(canonical));
         }
+        // A run of a session's tree reads what its sessions inside handed over beside the code.
+        if let Some(top) = top_session_id.as_ref().or(session_id.as_ref()) {
+            for dir in crate::handover_assets::tree_handover_read_only(&workspace, top).await {
+                if !read_only_dirs.contains(&dir) {
+                    read_only_dirs.push(dir);
+                }
+            }
+        }
+        for dir in art_dirs {
+            if !read_only_dirs.contains(&dir) {
+                read_only_dirs.push(dir);
+            }
+        }
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
                 .with_session(session)
                 .with_talk(talk)
                 .with_answer_only_peers(answer_only_peers)
                 .with_read_only(read_only_dirs)
-                .with_submit_commits(is_git_workspace)
+                .with_submit_commits(is_git_workspace, run_folders.clone())
                 .with_plugin_servers(plugin_servers)
                 .with_event_sink(Arc::clone(&sink)),
         );
@@ -2415,26 +2631,54 @@ impl RunManager {
             inner: bridge,
             pool: Arc::clone(&self.permits) as Arc<dyn ExecutionPermitPool>,
             session_id,
+            top_session_id,
             bypass: (is_trial && lab.is_none() && review.is_none())
                 .then_some(PermitBypassReason::Trial),
             nodes: permit_facts,
             waits: Arc::clone(&queue_waits),
         });
-        // A folder that is not a Git repository is shared by its runs: one works at a time.
-        let lane = (!is_git_workspace && !is_trial).then(|| {
+        // A folder that is not a Git repository is shared by its runs: one works at a time, in
+        // the workspace and in each writable folder of the project without Git.
+        let mut shared = BTreeSet::new();
+        if !is_trial {
+            let plain = (project.iter().flat_map(|p| &p.linked_folders))
+                .filter(|f| {
+                    f.access == flow_contracts::FolderAccessMode::ReadWrite
+                        && f.is_git_repo == Some(false)
+                })
+                .map(|f| f.path.clone());
+            let own = (!is_git_workspace).then(|| workspace.workspace_root.clone());
+            for dir in own.into_iter().chain(plain) {
+                shared.insert(tokio::fs::canonicalize(&dir).await.unwrap_or(dir));
+            }
+        }
+        let lanes: Vec<_> = {
             let mut lanes = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
-            let lane = lanes.entry(workspace.workspace_root.clone());
-            Arc::clone(lane.or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1))))
-        });
-        let gated: Arc<dyn HarnessAdapter> = match &lane {
-            Some(lane) => Arc::new(Serial {
+            let new = || Arc::new(Semaphore::new(1));
+            (shared.into_iter())
+                .map(|dir| Arc::clone(lanes.entry(dir).or_insert_with(new)))
+                .collect()
+        };
+        let gated: Arc<dyn HarnessAdapter> = if lanes.is_empty() {
+            gated
+        } else {
+            Arc::new(Serial {
                 inner: gated,
-                lane: Arc::clone(lane),
+                lanes: lanes.clone(),
                 waits: Arc::clone(&queue_waits),
-            }),
-            None => gated,
+            })
         };
         let code_waits = Arc::clone(&queue_waits);
+        // A flow step takes no place in a folder's one-at-a-time line: its child's nodes do.
+        let subflow = subflows.map(|(runner, context, report)| {
+            let step = SubFlowExecutor::new(runner)
+                .with_queue_waits(Arc::clone(&queue_waits))
+                .with_round_report(report);
+            let step = context
+                .into_iter()
+                .fold(step, SubFlowExecutor::with_context);
+            RunKeying::wrap(keying.as_ref(), Arc::new(step))
+        });
         let code_identity = self.identity_env();
         let code_env = (
             Arc::clone(&self.invocation_runner.environment),
@@ -2444,7 +2688,9 @@ impl RunManager {
             is_git_workspace,
             workspace_git_head.clone(),
             node_output_subdirs.clone(),
+            run_folders.clone(),
         );
+        let code_folders = run_folders.clone();
         // A Code node reaches the plugins on for it through the helper and a ticket of its own.
         let code_tools = crate::code_executor::CodePluginTools {
             service: self.invocation_runner.tools.clone(),
@@ -2460,6 +2706,7 @@ impl RunManager {
                 workspace_is_git: is_git_workspace,
                 workspace_git_head: workspace_git_head.clone(),
                 node_output_subdirs,
+                folders: run_folders,
             },
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktree_driver),
@@ -2487,19 +2734,24 @@ impl RunManager {
                     )
                     .with_identity_env(code_identity)
                     .with_plugin_tools(code_tools)
-                    .with_environment(code_env.0, code_env.1),
+                    .with_environment(code_env.0, code_env.1)
+                    .with_folders(code_folders),
                 );
                 // Inside its place in line: a node taken out of the line before it ran is not keyed.
                 let code = RunKeying::wrap(keying.as_ref(), code);
-                let code = match lane {
-                    Some(lane) => Arc::new(Serial {
+                let code = if lanes.is_empty() {
+                    code
+                } else {
+                    Arc::new(Serial {
                         inner: code,
-                        lane,
+                        lanes,
                         waits: code_waits,
-                    }),
-                    None => code,
+                    })
                 };
                 registry.register(NodeKindKey::Code, code);
+                if let Some(subflow) = subflow {
+                    registry.register(NodeKindKey::SubFlow, subflow);
+                }
             },
         )
         .with_queue_waits(queue_waits);
@@ -2604,6 +2856,7 @@ impl RunManager {
             let _done_guard = DoneGuard { done_tx, active };
             let _run_guard = run_guard;
             let _run_docs = run_docs;
+            let run_art = run_art;
             let _queue_watch = queue_watch;
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
@@ -2669,6 +2922,7 @@ impl RunManager {
                 }
             };
 
+            drop(run_art);
             flusher_stop.cancel();
             let _ = flusher_handle.await;
             sink.flush_logs().await;
@@ -3242,9 +3496,12 @@ fn compose_agent_and_skills_without_project(
     Some(ComposedSystemPrompt { parts, rendered })
 }
 
-/// What the permit pool needs of each agent node: a judge (verdict output) goes first, and a
-/// local model counts against the local cap.
-fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId, NodePermitFacts> {
+/// What the permit pool needs of each agent node: a judge (verdict output) goes first, a local
+/// model counts against the local cap, and a node holds the one-at-a-time tools of its agent.
+fn node_permit_facts(
+    planned: &BTreeMap<NodeId, PlannedNode>,
+    mut one_at_a_time: BTreeMap<NodeId, Vec<LibraryItemId>>,
+) -> BTreeMap<NodeId, NodePermitFacts> {
     (planned.iter())
         .map(|(id, node)| {
             let judge = node.snapshot.output_contract.kind() == OutputKind::Verdict;
@@ -3255,11 +3512,31 @@ fn node_permit_facts(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId
                     ExecutionLane::Normal
                 },
                 local_model: node.snapshot.model.starts_with(LOCAL_MODEL_PREFIX),
-                exclusive_items: Vec::new(),
+                exclusive_items: one_at_a_time.remove(id).unwrap_or_default(),
             };
             (id.clone(), facts)
         })
         .collect()
+}
+
+/// What the project's settings file changes in its agents (`agent_overrides`): its change for
+/// every agent and its change for each. A file that cannot be read changes nothing, as for the
+/// nodes it switches off.
+pub(crate) async fn read_project_agent_changes(
+    settings_file: &Path,
+) -> (Option<AgentOverride>, Vec<(AgentId, AgentOverride)>) {
+    match crate::overrides_db::read_settings_file_overrides(settings_file).await {
+        Ok((all, rows)) => (
+            all.map(|row| row.override_patch),
+            (rows.into_iter())
+                .filter_map(|row| Some((row.agent_id?, row.override_patch)))
+                .collect(),
+        ),
+        Err(err) => {
+            tracing::warn!(error = %err, "the project's agent overrides cannot be read");
+            (None, Vec::new())
+        }
+    }
 }
 
 /// Points every agent on a `local/<id>` model at the local model server of the app settings:
@@ -3274,7 +3551,7 @@ async fn apply_local_model_server(
     data_dir: &Path,
     run_id: &RunId,
     agents: &BTreeMap<AgentId, AgentProfile>,
-    node_overrides: &BTreeMap<NodeId, AgentOverride>,
+    (node_overrides, changes): (&BTreeMap<NodeId, AgentOverride>, RunAgentChanges<'_>),
     harness_registry: &dyn HarnessRegistry,
 ) -> Result<(), StartRunError> {
     let url = read_local_model_server_url(data_dir).await;
@@ -3292,11 +3569,7 @@ async fn apply_local_model_server(
         let (Some(profile), Some(harness)) = (agents.get(aid), harness_registry.get(hid)) else {
             continue;
         };
-        let layers: Vec<_> = node_overrides
-            .get(&node.id)
-            .map(|ov| (OverrideLayer::FlowNode, ov))
-            .into_iter()
-            .collect();
+        let layers = changes.layers(&node.id, Some(aid), node_overrides.get(&node.id));
         let resolved = resolve_agent(profile, &layers);
         let Some(model_id) = resolved
             .model
@@ -3426,6 +3699,10 @@ type InjectionOutput = (
     Vec<PluginHold>,
     // The library and plugin MCP servers each node's command line was built with.
     BTreeMap<NodeId, Vec<McpServerSpec>>,
+    // The local tools with "one at a time" on that each node's agent has (after its overrides).
+    BTreeMap<NodeId, Vec<LibraryItemId>>,
+    // The nodes whose layers turn `knowledge_enabled` off: no pinned context files (FTR-FILES).
+    BTreeSet<NodeId>,
 );
 
 /// The project's changes to its agents (`agent_overrides` of `.prometheon/settings.json`),
@@ -3540,8 +3817,112 @@ fn plugins_some_layer_turns_on(
 #[derive(Clone, Copy)]
 struct PluginRunScope<'a> {
     session: Option<(&'a SessionId, &'a TurnId)>,
-    session_node_overrides: Option<&'a BTreeMap<NodeId, AgentOverride>>,
+    /// The project's and the session's changes laid over each node's own.
+    changes: RunAgentChanges<'a>,
     is_git_workspace: bool,
+    /// The run's other writable Git folders, named in each node's prompt by its worktree of
+    /// each; and those reached inside the node's own worktree (folder id, path in the repository).
+    folders: (&'a [RunFolder], &'a [(String, PathBuf)]),
+}
+
+/// `project` as one node of a run sees it: each other writable Git folder of the run at the
+/// node's run worktree of it ([`WorkspacePaths::run_folder_worktree`]), or inside the node's own
+/// worktree ([`WorkspacePaths::run_worktree`]) for one its own branch holds; never the user's.
+fn on_run_worktrees(
+    project: &Project,
+    (folders, inside): (&[RunFolder], &[(String, PathBuf)]),
+    workspace: &WorkspacePaths,
+    run_id: &RunId,
+    node_id: &NodeId,
+) -> Project {
+    let join = |tree: PathBuf, rel: &Path| {
+        if rel.as_os_str().is_empty() {
+            tree
+        } else {
+            tree.join(rel)
+        }
+    };
+    let mut seen = project.clone();
+    for linked in &mut seen.linked_folders {
+        let own = (folders.iter()).find(|f| f.id == linked.id).and_then(|f| {
+            let tree = workspace.run_folder_worktree(run_id, node_id, &f.slug)?;
+            Some(join(tree, &f.prefix))
+        });
+        let within = (inside.iter())
+            .find(|(id, _)| *id == linked.id)
+            .and_then(|(_, rel)| Some(join(workspace.run_worktree(run_id, node_id)?, rel)));
+        if let Some(path) = own.or(within) {
+            linked.path = path;
+        }
+    }
+    seen
+}
+
+/// The project's other writable Git folders, each with the commit a run's nodes start from
+/// there: the session unit's branch head (`bases`, which also names the folders a session's run
+/// works on), else the folder's `HEAD`. A plain folder of the workspace's own checkout, and in a
+/// session any folder of its repository (they share the session's branches), is reached inside
+/// the node's own worktree instead (folder id, its path in the repository).
+async fn run_folders(
+    project: &Project,
+    root: &Path,
+    bases: Option<&BTreeMap<String, String>>,
+) -> (Vec<RunFolder>, Vec<(String, PathBuf)>) {
+    let own = probe_git_workspace(root).await;
+    let root = tokio::fs::canonicalize(root)
+        .await
+        .unwrap_or_else(|_| root.to_path_buf());
+    let (mut folders, mut inside): (Vec<RunFolder>, _) = (Vec::new(), Vec::new());
+    let writable = (project.linked_folders.iter())
+        .filter(|f| f.access == flow_contracts::FolderAccessMode::ReadWrite);
+    for folder in writable {
+        let Some(info) = probe_git_workspace(&folder.path).await else {
+            continue;
+        };
+        let repo =
+            (tokio::fs::canonicalize(&folder.path).await).unwrap_or_else(|_| folder.path.clone());
+        let shared = own.as_ref().filter(|o| o.common_dir == info.common_dir);
+        if repo == root {
+            continue;
+        }
+        if let Some(own) = shared
+            && (own.toplevel == info.toplevel || bases.is_some())
+        {
+            inside.push((folder.id.clone(), info.prefix));
+            continue;
+        }
+        let base = match bases {
+            Some(bases) => match bases.get(&folder.id) {
+                Some(base) => base.clone(),
+                None => continue,
+            },
+            None => info.head_commit,
+        };
+        let slug: String = (folder.label.trim().chars())
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let slug = slug.trim_matches('-');
+        let taken = slug.is_empty() || folders.iter().any(|f| f.slug == slug);
+        folders.push(RunFolder {
+            id: folder.id.clone(),
+            slug: if taken {
+                folder.id.clone()
+            } else {
+                slug.to_owned()
+            },
+            repo,
+            prefix: info.prefix,
+            base,
+            in_workspace_repo: shared.is_some(),
+        });
+    }
+    (folders, inside)
 }
 
 /// Library and plugin injection for every agent node. Plugins come only from the enablement
@@ -3574,11 +3955,7 @@ async fn apply_workspace_library_injection(
     let res_agent = |p: &AgentProfile, nid: &NodeId| {
         resolve_agent(
             p,
-            &node_overrides
-                .get(nid)
-                .map(|ov| (OverrideLayer::FlowNode, ov))
-                .into_iter()
-                .collect::<Vec<_>>(),
+            &(scope.changes).layers(nid, Some(&p.id), node_overrides.get(nid)),
         )
     };
     let store = LibraryConfigStore::new(data_dir.unwrap_or_else(|| Path::new("")));
@@ -3668,9 +4045,6 @@ async fn apply_workspace_library_injection(
         .as_ref()
         .and_then(|m| m.requested_brain_write_node_ids.as_deref())
         .unwrap_or(&[]);
-    let all_agents_ov = (ps.agent_overrides.iter().flatten())
-        .find(|o| o.agent_id.as_str() == crate::overrides_db::ALL_AGENTS_SCOPE_KEY)
-        .map(|o| &o.changes);
     let merged_node_ov = |node: &flow_contracts::FlowNode| match (
         node_overrides.get(&node.id),
         node.ui_meta
@@ -3706,16 +4080,7 @@ async fn apply_workspace_library_injection(
             let approved = flow_node.is_none_or(BTreeMap::is_empty);
             note_unfetched(&node.id, &layers, approved);
             let work = run_plugins_for(&installed, &layers, PluginRunKind::Work, approved);
-            let mut grant_layers = Vec::new();
-            if let Some(ref ov) = node_ov {
-                grant_layers.push((OverrideLayer::FlowNode, ov));
-            }
-            if let Some(all) = all_agents_ov {
-                grant_layers.push((OverrideLayer::ProjectAllAgents, all));
-            }
-            if let Some(sess) = scope.session_node_overrides.and_then(|m| m.get(&node.id)) {
-                grant_layers.push((OverrideLayer::Session, sess));
-            }
+            let grant_layers = (scope.changes).layers(&node.id, None, node_ov.as_ref());
             let unapproved = unapproved_brain_write_ids.contains(&node.id);
             let grants = flow_engine::plugin_enablement::resolve_host_grants(
                 &grant_layers,
@@ -3769,24 +4134,11 @@ async fn apply_workspace_library_injection(
         let consult = resolve(PluginRunKind::Consult);
         let agent_base = AgentOverride {
             brain_write: Some(profile.ui_meta.as_ref().is_some_and(|m| m.brain_write)),
+            knowledge_enabled: profile.ui_meta.as_ref().and_then(|m| m.knowledge_enabled),
             ..AgentOverride::default()
         };
-        let project_ov = (ps.agent_overrides.iter().flatten())
-            .find(|o| o.agent_id == profile.id)
-            .map(|o| &o.changes);
         let mut grant_layers = vec![(OverrideLayer::Agent, &agent_base)];
-        if let Some(ref ov) = node_ov {
-            grant_layers.push((OverrideLayer::FlowNode, ov));
-        }
-        if let Some(all) = all_agents_ov {
-            grant_layers.push((OverrideLayer::ProjectAllAgents, all));
-        }
-        if let Some(proj) = project_ov {
-            grant_layers.push((OverrideLayer::Project, proj));
-        }
-        if let Some(sess) = scope.session_node_overrides.and_then(|m| m.get(&node.id)) {
-            grant_layers.push((OverrideLayer::Session, sess));
-        }
+        grant_layers.extend((scope.changes).layers(&node.id, Some(&profile.id), node_ov.as_ref()));
         // Only persisted quarantine entries force `brain_write = false` over higher layers.
         let unapproved = unapproved_brain_write_ids.contains(&node.id);
         let work_grants = flow_engine::plugin_enablement::resolve_host_grants(
@@ -3845,6 +4197,30 @@ async fn apply_workspace_library_injection(
             run_plugins.insert(node.id.clone(), work);
         }
     }
+    // A node holds each tool of its agent that only one run may use at a time: an enabled local
+    // MCP server with "one at a time" on, unless the node's override takes it away.
+    let exclusive: Vec<&LibraryItemId> = (cfg.local_mcp_servers.iter())
+        .filter(|m| m.enabled && m.one_at_a_time == Some(true))
+        .map(|m| &m.id)
+        .collect();
+    let one_at_a_time: BTreeMap<NodeId, Vec<LibraryItemId>> = (flow.nodes.iter())
+        .filter(|_| !exclusive.is_empty())
+        .filter_map(|n| {
+            let NodeKind::Harness {
+                agent_id: Some(aid),
+                ..
+            } = &n.kind
+            else {
+                return None;
+            };
+            let ids = res_agent(agents.get(aid)?, &n.id).tools.library_item_ids;
+            let held: Vec<LibraryItemId> = (exclusive.iter())
+                .filter(|tool| ids.iter().any(|id| id == tool.as_str()))
+                .map(|tool| (*tool).clone())
+                .collect();
+            (!held.is_empty()).then(|| (n.id.clone(), held))
+        })
+        .collect();
     let has_refs = flow.nodes.iter().any(|n| matches!(&n.kind, NodeKind::Harness { agent_id: Some(aid), .. } if agents.get(aid).is_some_and(|p| !res_agent(p, &n.id).tools.library_item_ids.is_empty())));
     let any_granted = (flow.nodes.iter()).any(|n| tools.granted(run_id, &n.id).is_some());
     // Only the plugins some node's work, consult or Code node uses stay held for the run.
@@ -3856,6 +4232,34 @@ async fn apply_workspace_library_injection(
     let holds: Vec<PluginHold> = (holds.into_iter())
         .filter(|(id, _)| used.contains(id))
         .map(|(_, hold)| hold)
+        .collect();
+    // Every agent node, with a plugin or not: the agent's own `knowledge_enabled`, then the
+    // flow node's, the project's and the session's changes (FTR-FILES, FILES review 2).
+    let knowledge_off: BTreeSet<NodeId> = (flow.nodes.iter())
+        .filter_map(|node| {
+            let NodeKind::Harness {
+                agent_id: Some(aid),
+                ..
+            } = &node.kind
+            else {
+                return None;
+            };
+            let profile = agents.get(aid)?;
+            let node_ov = merged_node_ov(node);
+            let base = AgentOverride {
+                knowledge_enabled: profile.ui_meta.as_ref().and_then(|m| m.knowledge_enabled),
+                ..AgentOverride::default()
+            };
+            let mut layers = vec![(OverrideLayer::Agent, &base)];
+            layers.extend((scope.changes).layers(&node.id, Some(&profile.id), node_ov.as_ref()));
+            let grants = flow_engine::plugin_enablement::resolve_host_grants(
+                &layers,
+                PluginRunKind::Work,
+                false,
+                false,
+            );
+            (!grants.knowledge_enabled).then(|| node.id.clone())
+        })
         .collect();
     if !has_refs
         && run_plugins.is_empty()
@@ -3870,6 +4274,8 @@ async fn apply_workspace_library_injection(
             BTreeMap::new(),
             holds,
             BTreeMap::new(),
+            one_at_a_time,
+            knowledge_off,
         );
     }
 
@@ -3912,7 +4318,7 @@ async fn apply_workspace_library_injection(
         );
     }
 
-    let run_project = project.map(|proj| {
+    let with_root_placeholder = |proj: &Project| {
         let mut rp = proj.clone();
         let ph = PathBuf::from("{{project.root_path}}");
         rp.linked_folders
@@ -3921,7 +4327,7 @@ async fn apply_workspace_library_injection(
             .for_each(|f| f.path.clone_from(&ph));
         rp.root_path = ph;
         rp
-    });
+    };
 
     let (mut composed_prompts_out, mut consult_prompts_out) = (BTreeMap::new(), BTreeMap::new());
     let (mut plugin_servers, mut node_servers) = (BTreeMap::new(), BTreeMap::new());
@@ -3947,6 +4353,13 @@ async fn apply_workspace_library_injection(
             continue;
         };
         let resolved = res_agent(profile, &node.id);
+        // Each other writable Git folder is named by this node's worktree of it.
+        let node_project =
+            project.map(|p| on_run_worktrees(p, scope.folders, workspace, run_id, &node.id));
+        let (project, run_project) = (
+            node_project.as_ref(),
+            node_project.as_ref().map(with_root_placeholder),
+        );
         let plugins = run_plugins.get(&node.id).map_or(&[][..], Vec::as_slice);
         let effective = |e: &LibraryInjectionItem| {
             let m = e.item.plugin_manifest.as_ref();
@@ -4118,8 +4531,14 @@ async fn apply_workspace_library_injection(
             fork_session: None,
             stdin_prompt: None,
             workspace_root: Some(workspace.workspace_root.clone()),
+            // The node's layers as its agent was resolved with: the project's switch counts.
             sub_agents: flow_engine::invocation_sub_agents(
-                node_overrides.get(&node.id).and_then(|ov| ov.sub_agents),
+                (scope
+                    .changes
+                    .layers(&node.id, Some(&profile.id), node_overrides.get(&node.id)))
+                .iter()
+                .rev()
+                .find_map(|(_, ov)| ov.sub_agents),
                 caps.sub_agents,
             ),
         };
@@ -4193,12 +4612,65 @@ async fn apply_workspace_library_injection(
         plugin_servers,
         holds,
         node_servers,
+        one_at_a_time,
+        knowledge_off,
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_run_of_a_flow_that_hands_on_to_the_next_round_or_talks_back_is_refused() {
+        let launch = |connections: serde_json::Value| -> RunLaunch {
+            let config = serde_json::json!({
+                "schema_version": 1, "flow_id": "flw_r", "name": "R", "description": "",
+                "is_template": false, "engine_class": "TurnRoundFlowEngine",
+                "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+                "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+                "turns": [{"id": "s", "order_index": 1, "title": "S", "description": ""}],
+                "inputs": [], "loops": [],
+                "agents": [
+                    {"node_id": "a", "label": "a", "agent_id": "agt_a", "turn_id": "s", "position": {"x": 1, "y": 0}},
+                    {"node_id": "b", "label": "b", "agent_id": "agt_b", "turn_id": "s", "position": {"x": 2, "y": 0}}
+                ],
+                "connections": connections,
+            });
+            let config = serde_json::from_value(config).unwrap_or_else(|e| panic!("config: {e}"));
+            RunLaunch::Config {
+                config,
+                workspace_root: PathBuf::from("/w"),
+                brief: String::new(),
+            }
+        };
+        let link = |from: &str, to: &str, interaction: &str| {
+            serde_json::json!({"id": format!("{from}>{to}"), "from_node": from, "from_port": "text",
+                "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": interaction})
+        };
+        let off = BTreeSet::new();
+        let handoff = link("a", "b", "OutputHandoff");
+        let alone = launch(serde_json::json!([handoff.clone()]));
+        assert_eq!(plain_run_refusal(&alone, &off), None);
+        let one_way_talk = link("a", "b", "Conversation");
+        assert_eq!(
+            plain_run_refusal(&launch(serde_json::json!([one_way_talk])), &off),
+            None
+        );
+        for back in [
+            link("b", "a", "NextRound"),
+            link("b", "b", "NextRound"),
+            link("b", "a", "Conversation"),
+        ] {
+            let both = launch(serde_json::json!([handoff.clone(), back.clone()]));
+            let refused = plain_run_refusal(&both, &off);
+            let refused = refused.unwrap_or_default();
+            assert!(
+                refused.ends_with("Start it as a session."),
+                "{back}: {refused}"
+            );
+        }
+    }
 
     #[test]
     fn an_off_plugin_leaves_the_composed_system_prompt_byte_identical() {
@@ -4331,7 +4803,7 @@ mod tests {
         let endpoint = ToolEndpoint {
             base_url: String::new(),
         };
-        let (work, consult, notes, _, _, _) = apply_workspace_library_injection(
+        let (work, consult, notes, _, _, _, _, _) = apply_workspace_library_injection(
             &mut flow,
             &WorkspacePaths::of(&ws),
             Some(&data),
@@ -4351,8 +4823,9 @@ mod tests {
             },
             PluginRunScope {
                 session: None,
-                session_node_overrides: None,
+                changes: RunAgentChanges::default(),
                 is_git_workspace: false,
+                folders: (&[], &[]),
             },
         )
         .await;

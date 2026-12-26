@@ -433,9 +433,14 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
         owner_routes: Vec::new(),
         appetite: None,
         no_appetite: std::collections::BTreeSet::new(),
+        given: None,
         node_kinds: std::collections::BTreeMap::new(),
         key_scope: None,
         handed_in: Default::default(),
+        round_report: None,
+        session_flow: None,
+        folder_bases: Default::default(),
+        art_direction: None,
     };
     let started = daemon
         .state()
@@ -559,6 +564,162 @@ async fn a_plain_flow_run_grants_talk_lines_and_a_trial_run_does_not() -> TestRe
         assert_no_tools("trial", &std::fs::read_to_string(rec)?, helper_dir);
     }
 
+    fx.daemon.shutdown().await;
+    Ok(())
+}
+
+/// FTR-FILES: the project's pinned files open a session worker's prompt by default; an agent
+/// whose file turns knowledge off, a node the session turns off, and a trial get none.
+#[tokio::test]
+async fn pinned_context_files_reach_default_agents_only() -> TestResult {
+    let fx = fixture().await?;
+    let daemon = &fx.daemon;
+    let on = create_agent(
+        daemon,
+        "ClaudeCode",
+        "claude-sonnet-4-6",
+        Some(3),
+        Vec::new(),
+    )
+    .await?;
+    let off = {
+        let request = CreateAgentProfileRequest {
+            project_id: None,
+            name: "No knowledge".to_owned(),
+            role: "Worker".to_owned(),
+            avatar_cas_hash: None,
+            runtime: AgentRuntimeConfig::CliHarness {
+                provider: HarnessId::from("ClaudeCode"),
+                model: "claude-sonnet-4-6".to_owned(),
+                effort: None,
+                system_prompt: "You build things.".to_owned(),
+                main_prompt: "Do the task.".to_owned(),
+                tools: ToolPermissions {
+                    read: true,
+                    edit: true,
+                    shell: false,
+                    web: false,
+                    library_item_ids: Vec::new(),
+                },
+                asset_worker: None,
+            },
+            output_contract: OutputContract::Any,
+            budgets: InvocationBudgets {
+                timeout_secs: NonZeroU32::MIN.saturating_add(29),
+                max_turns: None,
+                max_consults: Some(3),
+            },
+            ui_meta: Some(flow_contracts::AgentUiMetadata {
+                knowledge_enabled: Some(false),
+                ..flow_contracts::AgentUiMetadata::default()
+            }),
+            loop_guard: None,
+        };
+        let body = Some(serde_json::to_value(request)?);
+        let (status, agent): (StatusCode, AgentProfile) =
+            send_json(daemon, Method::POST, "/api/agents", body).await?;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(
+            agent.ui_meta.as_ref().and_then(|m| m.knowledge_enabled),
+            Some(false)
+        );
+        agent.id
+    };
+    let store = daemon.state().workspaces.open(&fx.workspace).await?;
+    sqlx::query(
+        "INSERT INTO context_files (id, filename, file_type, source_json, blake3, size_bytes,
+             text_size, pinned, created_at_utc_ms, updated_at_utc_ms, text_body)
+         VALUES ('ctx_1', 'rules.md', 'markdown', '{\"kind\":\"upload\"}', 'h', 24, 24, 1, 1, 1,
+             'Indent with four spaces.')",
+    )
+    .execute(store.db().pool())
+    .await?;
+    let flow = flow_of(&[("on_node", &on), ("off_node", &off), ("muted_node", &on)]);
+    let muted = flow_contracts::AgentOverride {
+        knowledge_enabled: Some(false),
+        ..flow_contracts::AgentOverride::default()
+    };
+    let session = SessionRunContext {
+        session_id: SessionId::new("ses_files"),
+        turn_id: TurnId::new("trn_files"),
+        brief: "Build the thing.".to_owned(),
+        card: None,
+        repair: None,
+        feedback: None,
+        no_send_back: std::collections::BTreeSet::new(),
+        resume: None,
+        breakpoints: None,
+        node_overrides: std::collections::BTreeMap::from([(NodeId::new("muted_node"), muted)]),
+        owner_routes: Vec::new(),
+        appetite: None,
+        no_appetite: std::collections::BTreeSet::new(),
+        given: None,
+        node_kinds: std::collections::BTreeMap::new(),
+        key_scope: None,
+        handed_in: Default::default(),
+        session_flow: None,
+        round_report: None,
+        folder_bases: Default::default(),
+        art_direction: None,
+    };
+    let started = (daemon.state().run_manager)
+        .start_run(RunLaunch::Graph {
+            flow,
+            workspace_root: Some(fx.workspace.clone()),
+            session: Some(session),
+        })
+        .await
+        .map_err(|err| format!("start_run: {err:?}"))?;
+    wait_for_success(daemon, &started.run_id).await?;
+    let pinned = "## Project context file: rules.md\nIndent with four spaces.";
+    // What the CLI was given: its arguments, and its stdin when the prompt goes there.
+    let record = |id: &str| -> std::io::Result<String> {
+        let args = std::fs::read_to_string(fx.rec_dir.join(format!("{id}.rec")))?;
+        let stdin = std::fs::read_to_string(fx.rec_dir.join(format!("{id}.rec.stdin")));
+        Ok(format!("{args}{}", stdin.unwrap_or_default()))
+    };
+    for (node, gets) in [
+        ("on_node", true),
+        ("off_node", false),
+        ("muted_node", false),
+    ] {
+        let parts = main_parts(daemon, &started.run_id, node).await?;
+        let first = parts
+            .first()
+            .filter(|p| p.origin == PromptPartOrigin::PinnedContext);
+        assert_eq!(
+            first.map(|p| p.content.as_str()),
+            gets.then_some(pinned),
+            "{node}: {parts:?}"
+        );
+        let cli = record(node)?;
+        assert_eq!(
+            cli.contains("Indent with four spaces."),
+            gets,
+            "{node}: {cli}"
+        );
+    }
+
+    // A trial of the default agent: no pinned file.
+    for entry in std::fs::read_dir(&fx.rec_dir)? {
+        std::fs::remove_file(entry?.path())?;
+    }
+    let trial = (daemon.state().run_manager)
+        .start_run(RunLaunch::Trial {
+            agent_id: on,
+            workspace_root: fx.workspace.clone(),
+            brief: "Try it.".to_owned(),
+            agent: None,
+            lab: None,
+            review: None,
+        })
+        .await
+        .map_err(|err| format!("trial: {err:?}"))?;
+    wait_for_success(daemon, &trial.run_id).await?;
+    for entry in std::fs::read_dir(&fx.rec_dir)? {
+        let text = std::fs::read_to_string(entry?.path())?;
+        assert!(!text.contains("Indent with four spaces."), "{text}");
+    }
     fx.daemon.shutdown().await;
     Ok(())
 }

@@ -18,7 +18,7 @@ use crate::projects_agents::LoopGuardConfig;
 use crate::{
     AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AgentToolName, ArtifactRecord,
     AssetHandle, AssetOutputEvidence, AssetTry, AttentionKind, Blake3Hash, BoardColumn, CardId,
-    CardSize, ComposedPromptBundle, CustomAgentKpi, CustomAgentReportedToolCall,
+    CardSize, ChangeSetId, ComposedPromptBundle, CustomAgentKpi, CustomAgentReportedToolCall,
     DocumentSyncDirection, EffortId, FlowId, FlowSettings, FlowValue, GitIdentitySource,
     HandoffMode, HarnessId, InvocationBudgets, InvocationMove, LogStream, MergeOutcome, NodeId,
     OutputContract, OutputKind, OutputValidationRecord, PictureRequest, ProjectId,
@@ -1303,6 +1303,17 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         question: Option<Box<crate::questions::UserQuestion>>,
     },
+    /// A step without a card moved the session branch of a folder: its change set is kept in
+    /// the workspace store, its diff beside it. The counts are those of the change set's
+    /// summary.
+    ChangeSetRecorded {
+        change_set_id: ChangeSetId,
+        turn_id: TurnId,
+        folder_id: String,
+        files: u32,
+        insertions: u32,
+        deletions: u32,
+    },
     DeliveryStarted {
         delivery_id: DeliveryId,
         /// The linked folder being delivered to (`LinkedFolder::id`).
@@ -1695,6 +1706,31 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sub_run: Option<Box<crate::inside::SubRunRecord>>,
     },
+    /// A flow step of this session started its child session, or found the one of its work
+    /// (`Session.child_of` links them). Logged in the parent.
+    ChildSessionStarted {
+        node_id: NodeId,
+        child_session_id: SessionId,
+        /// The text of the flow step's `RunKey`.
+        run_key: String,
+        attempt: NonZeroU32,
+    },
+    /// The child session of a flow step ended; logged in the parent.
+    ChildSessionEnded {
+        node_id: NodeId,
+        child_session_id: SessionId,
+        status: SessionStatus,
+        /// Why it stopped or failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// The child session of a flow step handed its work over ([`crate::HandoverRecord`]);
+    /// logged in the parent, in the transaction that stores the record.
+    HandoverMade {
+        node_id: NodeId,
+        child_session_id: SessionId,
+        status: crate::ChildHandoverStatus,
+    },
     /// A process that ran below the invocation's CLI was still alive when the run ended.
     ProcessLeftRunning {
         invocation_id: String,
@@ -1733,6 +1769,19 @@ pub enum SessionEvent {
     /// transaction as the message's row. The session engine does not act on it.
     ChatMessage {
         message: crate::chat::ChatMessage,
+    },
+    /// The texts a workspace stored before masking were cleaned at its store's upgrade
+    /// (FTR-MASKING): key-shaped values replaced by the mark in its records and run logs, and the
+    /// raw logs and stored blobs that held one removed. Logged once, in the workspace's system
+    /// session; it gives numbers only, never a value, a path or a pattern.
+    OldTextsCleaned {
+        records_changed: u32,
+        logs_changed: u32,
+        logs_removed: u32,
+        blobs_removed: u32,
+        /// `false` while the cleaning is not finished (a file could not be written): the next
+        /// write open goes on with it and the copies of the store taken before the upgrade stay.
+        finished: bool,
     },
 }
 
@@ -2306,6 +2355,10 @@ pub struct InvocationResult {
     /// Why the guard stopped it, when `error_class` is `Stuck`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<StuckDetails>,
+    /// What the CLI's stream reported of its usage, "not reported" kept (FTR-USAGE). `usage`
+    /// holds the sums; a count no report held is `None` here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<crate::ReportedUsage>,
 }
 
 /// What made the guard step in: the same tool calls repeated without progress, or silence.
@@ -2459,6 +2512,70 @@ pub struct AgentMessageRecord {
     pub created_at_utc_ms: i64,
 }
 
+/// How a linked folder's preview is served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewMode {
+    Command,
+    StaticFiles,
+}
+
+/// Lifecycle state of a running or recently ended preview instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewStatus {
+    Starting,
+    Running,
+    Stopped,
+    Failed,
+}
+
+/// A live or recently stopped preview instance for a linked folder worktree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PreviewInstance {
+    pub id: String,
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    pub worktree_key: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    pub mode: PreviewMode,
+    #[specta(type = specta_typescript::Number)]
+    pub started_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub last_active_utc_ms: i64,
+    pub status: PreviewStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Request body to start a preview for a linked folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StartPreviewRequest {
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledge_first_start_warning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_on_start: Option<bool>,
+}
+
+/// Preview instance metadata paired with its buffered stdout/stderr logs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PreviewLogResponse {
+    pub preview: PreviewInstance,
+    pub logs: String,
+}
+
 /// Pointer to an oversized CAS-backed text or log blob served lazily by the inspector.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct InspectableBlobRef {
@@ -2563,6 +2680,10 @@ pub struct InvocationDetailResponse {
     #[specta(type = Option<specta_typescript::Number>)]
     pub cost_usd: Option<f64>,
     pub incomplete_metrics: bool,
+    /// The counts as the CLI reported them, from the usage record (see
+    /// [`crate::InvocationRecord::reported_tokens`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_tokens: Option<crate::ReportedTokens>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_text: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3082,6 +3203,138 @@ mod tests {
             assert_eq!(serde_json::from_str::<SessionEvent>(raw)?, event);
             assert_eq!(serde_json::to_string(&event)?, raw);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn preview_dtos_round_trip_and_carry_zero_credential_fields() -> Result<(), serde_json::Error> {
+        for (raw, mode) in [
+            (r#""command""#, PreviewMode::Command),
+            (r#""static_files""#, PreviewMode::StaticFiles),
+        ] {
+            assert_eq!(serde_json::from_str::<PreviewMode>(raw)?, mode);
+            assert_eq!(serde_json::to_string(&mode)?, raw);
+        }
+
+        for (raw, status) in [
+            (r#""starting""#, PreviewStatus::Starting),
+            (r#""running""#, PreviewStatus::Running),
+            (r#""stopped""#, PreviewStatus::Stopped),
+            (r#""failed""#, PreviewStatus::Failed),
+        ] {
+            assert_eq!(serde_json::from_str::<PreviewStatus>(raw)?, status);
+            assert_eq!(serde_json::to_string(&status)?, raw);
+        }
+
+        let minimal_preview = PreviewInstance {
+            id: "prv_1".to_owned(),
+            folder_id: "fld_1".to_owned(),
+            session_id: None,
+            card_id: None,
+            worktree_key: "main".to_owned(),
+            url: "file:///tmp/site/index.html".to_owned(),
+            port: None,
+            mode: PreviewMode::StaticFiles,
+            started_at_utc_ms: 1_700_000_000_000,
+            last_active_utc_ms: 1_700_000_005_000,
+            status: PreviewStatus::Running,
+            exit_code: None,
+            error: None,
+        };
+        let minimal_json = serde_json::to_string(&minimal_preview)?;
+        for omitted in ["session_id", "card_id", "port", "exit_code", "error"] {
+            assert!(
+                !minimal_json.contains(omitted),
+                "unexpected {omitted} in {minimal_json}"
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<PreviewInstance>(&minimal_json)?,
+            minimal_preview
+        );
+
+        let full_preview = PreviewInstance {
+            id: "prv_2".to_owned(),
+            folder_id: "fld_2".to_owned(),
+            session_id: Some(SessionId::new("ses_1")),
+            card_id: Some(CardId::new("crd_1")),
+            worktree_key: "ses_1:crd_1:fld_2".to_owned(),
+            url: "http://127.0.0.1:4173".to_owned(),
+            port: Some(4173),
+            mode: PreviewMode::Command,
+            started_at_utc_ms: 1_700_000_010_000,
+            last_active_utc_ms: 1_700_000_020_000,
+            status: PreviewStatus::Failed,
+            exit_code: Some(1),
+            error: Some("port closed".to_owned()),
+        };
+        let full_json = serde_json::to_string(&full_preview)?;
+        assert_eq!(
+            serde_json::from_str::<PreviewInstance>(&full_json)?,
+            full_preview
+        );
+
+        let minimal_req: StartPreviewRequest = serde_json::from_str(r#"{"folder_id":"fld_1"}"#)?;
+        assert_eq!(
+            minimal_req,
+            StartPreviewRequest {
+                folder_id: "fld_1".to_owned(),
+                session_id: None,
+                card_id: None,
+                acknowledge_first_start_warning: None,
+                open_on_start: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&minimal_req)?,
+            r#"{"folder_id":"fld_1"}"#
+        );
+
+        let full_req = StartPreviewRequest {
+            folder_id: "fld_2".to_owned(),
+            session_id: Some(SessionId::new("ses_1")),
+            card_id: Some(CardId::new("crd_1")),
+            acknowledge_first_start_warning: Some(true),
+            open_on_start: Some(false),
+        };
+        assert_eq!(
+            serde_json::from_str::<StartPreviewRequest>(&serde_json::to_string(&full_req)?)?,
+            full_req
+        );
+
+        let log_resp = PreviewLogResponse {
+            preview: full_preview.clone(),
+            logs: "listening on http://127.0.0.1:4173\n".to_owned(),
+        };
+        assert_eq!(
+            serde_json::from_str::<PreviewLogResponse>(&serde_json::to_string(&log_resp)?)?,
+            log_resp
+        );
+
+        // HC2: preview wire DTOs carry zero credential fields.
+        for wire in [
+            serde_json::to_value(&full_preview)?,
+            serde_json::to_value(&full_req)?,
+            serde_json::to_value(&log_resp)?,
+        ] {
+            let keys: Vec<&str> = wire
+                .as_object()
+                .map(|fields| fields.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            assert!(keys.iter().all(|key| {
+                ![
+                    "token",
+                    "secret",
+                    "credential",
+                    "password",
+                    "auth",
+                    "bearer",
+                ]
+                .iter()
+                .any(|word| key.contains(word))
+            }));
+        }
+
         Ok(())
     }
 

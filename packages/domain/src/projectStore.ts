@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
   AgentId,
+  ArtDirectionResponse,
+  ArtReferenceId,
   CopySpecToProjectRequest,
   CopySpecToProjectResponse,
   CreateProjectRequest,
@@ -17,15 +19,23 @@ import type {
   ProjectSpecDetail,
   ProjectSpecSummary,
   RagStrategyInfo,
+  SaveArtDirectionRequest,
   SpecId,
   SpecProgressReport,
   SpecVersionDiff,
   TriggerId,
   UpdateProjectRequest,
   UpdateProjectSpecRequest,
+  ContextFileId,
+  ContextFileListResponse,
+  ContextFileRecord,
+  UpdateContextFileRequest,
 } from '@prometheon/contracts';
 import { mapApiErrorsToFields } from './agentFormRules';
+import { ART_DIRECTION_CONFLICT_MESSAGE } from './artDirectionApiClient';
+import type { ArtDirectionApiClient } from './artDirectionApiClient';
 import { DEFAULT_RAG_STRATEGIES, Spec002ApiError } from './spec002ApiClient';
+import type { ContextFilesApiClient } from './contextFilesApiClient';
 import type {
   CreateFolderResponse,
   CreateLinkedFolderRequest,
@@ -34,21 +44,25 @@ import type {
 
 export type ProjectWorkspaceTab =
   | 'sessions'
+  | 'dashboard'
   | 'triggers'
   | 'flows'
   | 'agents'
   | 'specs'
   | 'instruction'
+  | 'art-direction'
   | 'folders'
   | 'settings';
 
 export const PROJECT_WORKSPACE_TABS: readonly ProjectWorkspaceTab[] = [
   'sessions',
+  'dashboard',
   'triggers',
   'flows',
   'agents',
   'specs',
   'instruction',
+  'art-direction',
   'folders',
   'settings',
 ];
@@ -79,11 +93,27 @@ interface ProjectStoreData {
   readonly loadingSpecProgressId: string | null;
   readonly specDiff: SpecVersionDiff | null;
   readonly loadingSpecDiff: boolean;
+  readonly artDirectionByProject: Readonly<Record<string, ArtDirectionResponse>>;
+  readonly loadingArtDirection: boolean;
+  readonly savingArtDirection: boolean;
+  readonly artDirectionConflict: string | null;
   readonly errorMessage: string | null;
   readonly fieldErrors: Record<string, string>;
+  /** The open project's context files (FTR-FILES), kept with the project they were read for. */
+  readonly contextFiles: { readonly projectId: ProjectId; readonly response: ContextFileListResponse } | null;
+  readonly contextFilesBusy: boolean;
+  /** Why the last context file action failed, such as a pin past 200 KB of text. */
+  readonly contextFilesError: string | null;
 }
 
 export interface ProjectStoreState extends ProjectStoreData {
+  readonly loadContextFiles: (client: ContextFilesApiClient, projectId: ProjectId) => Promise<void>;
+  readonly uploadContextFile: (client: ContextFilesApiClient, projectId: ProjectId, file: Blob, filename: string) => Promise<ContextFileRecord | null>;
+  readonly updateContextFile: (client: ContextFilesApiClient, projectId: ProjectId, id: ContextFileId, req: UpdateContextFileRequest) => Promise<ContextFileRecord | null>;
+  readonly removeContextFile: (client: ContextFilesApiClient, projectId: ProjectId, id: ContextFileId) => Promise<boolean>;
+  /** Turns the project's specifications as context on or off, keeping its other settings. */
+  readonly setIncludeSpecsAsContext: (client: Spec002ApiClient, files: ContextFilesApiClient, project: Project, include: boolean) => Promise<boolean>;
+  readonly clearContextFilesError: () => void;
   readonly loadProjects: (
     client: Spec002ApiClient,
   ) => Promise<readonly Project[]>;
@@ -144,6 +174,10 @@ export interface ProjectStoreState extends ProjectStoreData {
   readonly deleteLinkedFolder: (client: Spec002ApiClient, projectId: ProjectId, folderId: string) => Promise<boolean>;
   readonly loadFolderBranches: (client: Spec002ApiClient, folderId: string) => Promise<readonly string[]>;
   readonly loadFolderPreflight: (client: Spec002ApiClient, folderId: string) => Promise<FolderPreflightReport | null>;
+  readonly loadArtDirection: (client: ArtDirectionApiClient, projectId: ProjectId) => Promise<ArtDirectionResponse | null>;
+  readonly saveArtDirection: (client: ArtDirectionApiClient, projectId: ProjectId, req: SaveArtDirectionRequest) => Promise<ArtDirectionResponse | null>;
+  readonly uploadArtReference: (client: ArtDirectionApiClient, projectId: ProjectId, file: Blob, name: string, note?: string) => Promise<ArtDirectionResponse | null>;
+  readonly deleteArtReference: (client: ArtDirectionApiClient, projectId: ProjectId, referenceId: ArtReferenceId) => Promise<ArtDirectionResponse | null>;
   readonly clearErrors: () => void;
   readonly reset: () => void;
 }
@@ -193,9 +227,26 @@ function createInitialData(): ProjectStoreData {
     loadingSpecProgressId: null,
     specDiff: null,
     loadingSpecDiff: false,
+    artDirectionByProject: {},
+    loadingArtDirection: false,
+    savingArtDirection: false,
+    artDirectionConflict: null,
     errorMessage: null,
     fieldErrors: {},
+    contextFiles: null,
+    contextFilesBusy: false,
+    contextFilesError: null,
   };
+}
+
+let contextFilesRequestSeq = 0;
+
+function contextFilesErrorText(err: unknown): string {
+  if (err instanceof Spec002ApiError) {
+    const field = err.fields[0]?.message;
+    return field ?? err.detail;
+  }
+  return err instanceof Error ? err.message : 'The context files could not be changed.';
 }
 
 function updateProjectLinkedFolders(
@@ -233,6 +284,7 @@ function upsertSpecSummary(
 
 let workspaceRequestSeq = 0;
 let ragStrategiesRequestSeq = 0;
+let artDirectionRequestSeq = 0;
 
 export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
   create<ProjectStoreState>((set, get) => ({
@@ -731,16 +783,141 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
       catch (err: unknown) { set((s) => ({ loadingFolderPreflightId: s.loadingFolderPreflightId === folderId ? null : s.loadingFolderPreflightId, ...extractError(err) })); return null; }
     },
 
+    async loadArtDirection(client, projectId) {
+      artDirectionRequestSeq += 1;
+      const reqSeq = artDirectionRequestSeq;
+      set({ loadingArtDirection: true, artDirectionConflict: null, errorMessage: null, fieldErrors: {} });
+      try {
+        const res = await client.getArtDirection(projectId);
+        if (reqSeq !== artDirectionRequestSeq) return get().artDirectionByProject[projectId] ?? null;
+        set((s) => ({ artDirectionByProject: { ...s.artDirectionByProject, [projectId]: res }, loadingArtDirection: false }));
+        return res;
+      } catch (err: unknown) {
+        if (reqSeq !== artDirectionRequestSeq) return null;
+        set({ loadingArtDirection: false, ...extractError(err) });
+        return null;
+      }
+    },
+    async saveArtDirection(client, projectId, req) {
+      set({ savingArtDirection: true, artDirectionConflict: null, errorMessage: null, fieldErrors: {} });
+      try {
+        const res = await client.saveArtDirection(projectId, req);
+        set((s) => ({ artDirectionByProject: { ...s.artDirectionByProject, [projectId]: res }, savingArtDirection: false }));
+        return res;
+      } catch (err: unknown) {
+        if (err instanceof Spec002ApiError && err.status === 409) {
+          set({ savingArtDirection: false, artDirectionConflict: ART_DIRECTION_CONFLICT_MESSAGE, errorMessage: null, fieldErrors: {} });
+          return null;
+        }
+        set({ savingArtDirection: false, ...extractError(err) });
+        return null;
+      }
+    },
+    async uploadArtReference(client, projectId, file, name, note) {
+      set({ savingArtDirection: true, artDirectionConflict: null, errorMessage: null, fieldErrors: {} });
+      try {
+        const res = await client.uploadReference(projectId, file, name, note);
+        set((s) => ({ artDirectionByProject: { ...s.artDirectionByProject, [projectId]: res }, savingArtDirection: false }));
+        return res;
+      } catch (err: unknown) { set({ savingArtDirection: false, ...extractError(err) }); return null; }
+    },
+    async deleteArtReference(client, projectId, referenceId) {
+      set({ savingArtDirection: true, artDirectionConflict: null, errorMessage: null, fieldErrors: {} });
+      try {
+        const res = await client.deleteReference(projectId, referenceId);
+        set((s) => ({ artDirectionByProject: { ...s.artDirectionByProject, [projectId]: res }, savingArtDirection: false }));
+        return res;
+      } catch (err: unknown) { set({ savingArtDirection: false, ...extractError(err) }); return null; }
+    },
+
     clearErrors(): void {
       set({
+        artDirectionConflict: null,
         errorMessage: null,
         fieldErrors: {},
       });
     },
 
+    async loadContextFiles(client: ContextFilesApiClient, projectId: ProjectId): Promise<void> {
+      contextFilesRequestSeq += 1;
+      const seq = contextFilesRequestSeq;
+      try {
+        const response = await client.list(projectId);
+        if (seq === contextFilesRequestSeq) set({ contextFiles: { projectId, response } });
+      } catch (err: unknown) {
+        if (seq === contextFilesRequestSeq) set({ contextFilesError: contextFilesErrorText(err) });
+      }
+    },
+
+    // Keeps an earlier error: a pick of several files reports each one that failed (the caller
+    // clears the error once, before the pick).
+    async uploadContextFile(client: ContextFilesApiClient, projectId: ProjectId, file: Blob, filename: string): Promise<ContextFileRecord | null> {
+      set({ contextFilesBusy: true });
+      try {
+        const record = await client.upload(projectId, file, filename);
+        await get().loadContextFiles(client, projectId);
+        return record;
+      } catch (err: unknown) {
+        set({ contextFilesError: contextFilesErrorText(err) });
+        return null;
+      } finally {
+        set({ contextFilesBusy: false });
+      }
+    },
+
+    async updateContextFile(client: ContextFilesApiClient, projectId: ProjectId, id: ContextFileId, req: UpdateContextFileRequest): Promise<ContextFileRecord | null> {
+      set({ contextFilesBusy: true, contextFilesError: null });
+      try {
+        const record = await client.update(id, req);
+        await get().loadContextFiles(client, projectId);
+        return record;
+      } catch (err: unknown) {
+        set({ contextFilesError: contextFilesErrorText(err) });
+        return null;
+      } finally {
+        set({ contextFilesBusy: false });
+      }
+    },
+
+    async removeContextFile(client: ContextFilesApiClient, projectId: ProjectId, id: ContextFileId): Promise<boolean> {
+      set({ contextFilesBusy: true, contextFilesError: null });
+      try {
+        await client.remove(id);
+        await get().loadContextFiles(client, projectId);
+        return true;
+      } catch (err: unknown) {
+        set({ contextFilesError: contextFilesErrorText(err) });
+        return false;
+      } finally {
+        set({ contextFilesBusy: false });
+      }
+    },
+
+    async setIncludeSpecsAsContext(client: Spec002ApiClient, files: ContextFilesApiClient, project: Project, include: boolean): Promise<boolean> {
+      set({ contextFilesBusy: true, contextFilesError: null });
+      try {
+        const settings = { ...(project.settings ?? {}), include_specs_as_context: include };
+        const updated = await client.updateProject(project.id, { settings });
+        set((state) => ({ projects: upsertProject(state.projects, updated, true) }));
+        await get().loadContextFiles(files, project.id);
+        return true;
+      } catch (err: unknown) {
+        set({ contextFilesError: contextFilesErrorText(err) });
+        return false;
+      } finally {
+        set({ contextFilesBusy: false });
+      }
+    },
+
+    clearContextFilesError(): void {
+      set({ contextFilesError: null });
+    },
+
     reset(): void {
+      contextFilesRequestSeq += 1;
       workspaceRequestSeq += 1;
       ragStrategiesRequestSeq += 1;
+      artDirectionRequestSeq += 1;
       set(createInitialData());
     },
   }));

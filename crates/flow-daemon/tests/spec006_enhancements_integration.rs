@@ -344,6 +344,7 @@ fn make_custom_flow_json(flow_id: &str, repo_root: &Path) -> serde_json::Value {
 
 fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
     AgentConfigFile {
+        knowledge_enabled: None,
         definition_version: None,
         extra: Default::default(),
         plugins: None,
@@ -491,7 +492,10 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
     // 3. Also verify POST /api/flows/import accepts a declarative FlowConfigFile and round-trips losslessly.
     let imported_flow_id = FlowId::from("flw_imported_factory");
     let imported_flow_val = make_custom_flow_json(imported_flow_id.as_str(), &repo_dir);
-    let imported_flow_expected: FlowConfigFile = serde_json::from_value(imported_flow_val.clone())?;
+    let mut imported_flow_expected: FlowConfigFile =
+        serde_json::from_value(imported_flow_val.clone())?;
+    // `flw_custom_factory` already holds this name: the import is saved as `Name 2` (EXPORT-03).
+    imported_flow_expected.name = format!("{} 2", imported_flow_expected.name);
     let (import_status, imported_graph): (_, FlowGraph) = send_json(
         &daemon,
         Method::POST,

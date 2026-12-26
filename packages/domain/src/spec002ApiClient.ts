@@ -1,4 +1,18 @@
 import type {
+  DashboardBucket,
+  DashboardFilterOption,
+  DashboardSeries,
+  DashboardValueKind,
+  HomeStripResponse,
+  ProjectDashboardFilter,
+  ProjectDashboardResponse,
+  ProjectMeasure,
+  ProjectTileDef,
+  ProjectTileId,
+  ProjectTileInput,
+  ProjectTileMode,
+  ProjectTilePatch,
+  ProjectTileSource,
   LoopGuardConfig,
   AgentBackingKind,
   AgentCategory,
@@ -171,6 +185,17 @@ export interface Spec002ApiClient {
   previewFolderGitInit?: ((folderId: string) => Promise<GitInitPreview>) | undefined;
   /** `POST /api/folders/git-init` with `confirm: true` and the accepted `.gitignore` lines. */
   initFolderGit?: ((folderId: string, gitignore: readonly string[]) => Promise<LinkedFolder>) | undefined;
+  /** `POST /api/folders/{id}/preview/accept`: marks a proposed or unread preview command accepted. */
+  acceptFolderPreview?: ((folderId: string) => Promise<LinkedFolder>) | undefined;
+  /** The project's Dashboard for a filter (`GET /api/projects/{id}/dashboard`). */
+  getProjectDashboard?: (projectId: ProjectId, filter: ProjectDashboardFilter) => Promise<ProjectDashboardResponse>;
+  /** The Dashboard's CSV for a filter (`GET /api/projects/{id}/dashboard/csv`), fetched so the request carries its Origin. */
+  downloadProjectDashboardCsv?: (projectId: ProjectId, filter: ProjectDashboardFilter) => Promise<Blob>;
+  createProjectTile?: (projectId: ProjectId, input: ProjectTileInput) => Promise<ProjectTileDef>;
+  updateProjectTile?: (projectId: ProjectId, tileId: ProjectTileId, patch: ProjectTilePatch) => Promise<ProjectTileDef>;
+  deleteProjectTile?: (projectId: ProjectId, tileId: ProjectTileId) => Promise<void>;
+  /** The last 30 days across the projects, from the daemon's kept session numbers. */
+  getHomeStrip?: () => Promise<HomeStripResponse>;
 }
 
 function parseJsonValue(value: unknown, field: string): Value {
@@ -304,7 +329,7 @@ function parseFolderPreflightReport(v: unknown, f: string): FolderPreflightRepor
   });
   return { ...(r['folder_id'] !== undefined ? { folder_id: expectNullableString(r['folder_id'], `${f}.folder_id`) } : {}), path: expectString(r['path'], `${f}.path`), is_git_repo: expectBoolean(r['is_git_repo'], `${f}.is_git_repo`), overall_status: parsePreflightStatus(r['overall_status'], `${f}.overall_status`), checks };
 }
-function parseLinkedFolder(value: unknown, field: string): LinkedFolder {
+export function parseLinkedFolder(value: unknown, field: string): LinkedFolder {
   const rec = expectRecord(value, field);
   return {
     id: expectString(rec['id'], `${field}.id`), path: expectString(rec['path'], `${field}.path`), label: expectString(rec['label'], `${field}.label`),
@@ -313,6 +338,12 @@ function parseLinkedFolder(value: unknown, field: string): LinkedFolder {
     description: expectString(rec['description'], `${field}.description`),
     ...(rec['default_target_branch'] !== undefined ? { default_target_branch: expectNullableString(rec['default_target_branch'], `${field}.default_target_branch`) } : {}),
     ...(rec['check_command'] !== undefined ? { check_command: expectNullableString(rec['check_command'], `${field}.check_command`) } : {}),
+    ...(rec['junit_report_path'] !== undefined ? { junit_report_path: expectNullableString(rec['junit_report_path'], `${field}.junit_report_path`) } : {}),
+    ...(rec['preview_command'] !== undefined ? { preview_command: expectNullableString(rec['preview_command'], `${field}.preview_command`) } : {}),
+    ...(rec['preview_path'] !== undefined ? { preview_path: expectNullableString(rec['preview_path'], `${field}.preview_path`) } : {}),
+    ...(rec['proposed_preview_command'] !== undefined ? { proposed_preview_command: expectNullableString(rec['proposed_preview_command'], `${field}.proposed_preview_command`) } : {}),
+    ...(rec['preview_command_read_at_utc_ms'] !== undefined ? { preview_command_read_at_utc_ms: expectNullableNumber(rec['preview_command_read_at_utc_ms'], `${field}.preview_command_read_at_utc_ms`) } : {}),
+    ...(rec['preview_first_start_warned_at_utc_ms'] !== undefined ? { preview_first_start_warned_at_utc_ms: expectNullableNumber(rec['preview_first_start_warned_at_utc_ms'], `${field}.preview_first_start_warned_at_utc_ms`) } : {}),
     ...(rec['hooks_enabled'] !== undefined ? { hooks_enabled: parseOpt(rec['hooks_enabled'], (v) => expectBoolean(v, `${field}.hooks_enabled`)) } : {}),
     ...(rec['allow_submodule_commits'] !== undefined ? { allow_submodule_commits: parseOpt(rec['allow_submodule_commits'], (v) => expectBoolean(v, `${field}.allow_submodule_commits`)) } : {}),
     ...(rec['ignored_files_to_copy'] !== undefined ? { ignored_files_to_copy: parseOpt(rec['ignored_files_to_copy'], (v) => expectStringArray(v, `${field}.ignored_files_to_copy`)) } : {}),
@@ -409,6 +440,7 @@ export function parseProjectSettings(value: unknown, field: string): ProjectSett
   if (rec['env_names'] !== undefined) out.env_names = parseOpt(rec['env_names'], (v) => expectStringArray(v, `${field}.env_names`));
   if (rec['disabled_node_ids'] !== undefined) out.disabled_node_ids = parseOpt(rec['disabled_node_ids'], (v) => expectStringArray(v, `${field}.disabled_node_ids`));
   if (rec['yolo'] !== undefined) out.yolo = parseOpt(rec['yolo'], (v) => parseProjectYolo(v, `${field}.yolo`));
+  if (rec['include_specs_as_context'] !== undefined) out.include_specs_as_context = parseOpt(rec['include_specs_as_context'], (v) => expectBoolean(v, `${field}.include_specs_as_context`));
   if (rec['preferences'] !== undefined) out.preferences = parseOpt(rec['preferences'], (v) => parseProjectPreferences(v, `${field}.preferences`));
   return out;
 }
@@ -431,6 +463,7 @@ export function serializeProjectSettings(settings: ProjectSettings): ProjectSett
   if (settings.env_names !== undefined) out.env_names = settings.env_names === null ? null : [...settings.env_names];
   if (settings.disabled_node_ids !== undefined) out.disabled_node_ids = settings.disabled_node_ids === null ? null : [...settings.disabled_node_ids];
   if (settings.yolo !== undefined) out.yolo = settings.yolo === null ? null : { ...settings.yolo };
+  if (settings.include_specs_as_context !== undefined) out.include_specs_as_context = settings.include_specs_as_context;
   if (settings.preferences !== undefined) out.preferences = settings.preferences === null ? null : { ...settings.preferences };
   return out;
 }
@@ -1022,6 +1055,7 @@ function parseAgentUiMetadata(
     icon_glyph: expectNullableString(rec['icon_glyph'], `${field}.icon_glyph`),
     icon_color: expectNullableString(rec['icon_color'], `${field}.icon_color`),
     brain_write: expectBoolean(rec['brain_write'], `${field}.brain_write`),
+    ...(typeof rec['knowledge_enabled'] === 'boolean' ? { knowledge_enabled: rec['knowledge_enabled'] } : {}),
     stop_on_repeat: expectBoolean(
       rec['stop_on_repeat'],
       `${field}.stop_on_repeat`,
@@ -1372,5 +1406,153 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
         parseLinkedFolder(raw, 'LinkedFolder'),
       );
     },
+    acceptFolderPreview(folderId) {
+      return fetchJson(`${normalizedBase}/api/folders/${encodeURIComponent(folderId)}/preview/accept`, { method: 'POST' }, (raw) =>
+        parseLinkedFolder(raw, 'LinkedFolder'),
+      );
+    },
+    getProjectDashboard(projectId, filter) {
+      return fetchJson(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/dashboard${dashboardQuery(filter)}`, { method: 'GET' }, (raw) => parseProjectDashboardResponse(raw));
+    },
+    async downloadProjectDashboardCsv(projectId, filter) {
+      const res = await fetch(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/dashboard/csv${dashboardQuery(filter)}`, { method: 'GET' });
+      if (!res.ok) throw new Spec002ApiError(res.status, `The CSV could not be made (HTTP ${String(res.status)})`, []);
+      return res.blob();
+    },
+    createProjectTile(projectId, input) {
+      return fetchJson(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/dashboard/tiles`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }, (raw) => parseProjectTileDef(raw, 'ProjectTileDef'));
+    },
+    updateProjectTile(projectId, tileId, patch) {
+      return fetchJson(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/dashboard/tiles/${encodeURIComponent(tileId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) }, (raw) => parseProjectTileDef(raw, 'ProjectTileDef'));
+    },
+    deleteProjectTile(projectId, tileId) {
+      return fetchVoid(`${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/dashboard/tiles/${encodeURIComponent(tileId)}`, { method: 'DELETE' });
+    },
+    getHomeStrip() {
+      return fetchJson(`${normalizedBase}/api/dashboard/home-strip`, { method: 'GET' }, (raw) => parseHomeStripResponse(raw));
+    },
   };
+}
+
+// ─── Project dashboard (FTR-PROJECTDASH) ────────────────────────────────────
+
+/** Every measure, checked complete by the compiler. */
+export const PROJECT_MEASURES: Readonly<Record<ProjectMeasure, true>> = {
+  succeeded: true, duration_ms: true, tokens: true, reported_cost_usd: true, fallback_moves: true, stuck_runs: true,
+  cards_done: true, cards_sent_back: true, first_try_qa_passes: true, commits: true, lines_changed: true,
+};
+const TILE_MODES: Readonly<Record<ProjectTileMode, true>> = { big_number: true, line: true, bars: true, table: true };
+const BUCKETS: Readonly<Record<DashboardBucket, true>> = { day: true, week: true };
+const VALUE_KINDS: Readonly<Record<DashboardValueKind, true>> = { number: true, list: true, text: true, boolean: true, json: true };
+
+function dashKey<T extends string>(keys: Readonly<Record<T, true>>, value: unknown, field: string): T {
+  const found = Object.keys(keys).find((k): k is T => k === value);
+  if (found === undefined) throw new Error(`${field} is not a known value`);
+  return found;
+}
+
+export function parseProjectTileDef(value: unknown, field: string): ProjectTileDef {
+  const rec = expectRecord(value, field);
+  const src = expectRecord(rec['source'], `${field}.source`);
+  const source: ProjectTileSource = src['kind'] === 'pin'
+    ? { kind: 'pin', pin_name: expectString(src['pin_name'], `${field}.source.pin_name`) }
+    : { kind: 'measure', measure: dashKey(PROJECT_MEASURES, src['measure'], `${field}.source.measure`) };
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    project_id: expectString(rec['project_id'], `${field}.project_id`),
+    title: expectString(rec['title'], `${field}.title`),
+    source,
+    mode: dashKey(TILE_MODES, rec['mode'], `${field}.mode`),
+    position: expectNumber(rec['position'], `${field}.position`),
+  };
+}
+
+function parseSeries(value: unknown, field: string): DashboardSeries {
+  const rec = expectRecord(value, field);
+  const unit = expectNullableString(rec['unit'] ?? null, `${field}.unit`);
+  const version = expectNullableString(rec['flow_version_id'] ?? null, `${field}.flow_version_id`);
+  return {
+    name: expectString(rec['name'], `${field}.name`),
+    value_kind: dashKey(VALUE_KINDS, rec['value_kind'], `${field}.value_kind`),
+    ...(unit === null ? {} : { unit }),
+    ...(version === null ? {} : { flow_version_id: version }),
+    points: expectArray(rec['points'], `${field}.points`).map((p, i) => {
+      const point = expectRecord(p, `${field}.points[${String(i)}]`);
+      return {
+        bucket_start_utc_ms: expectNumber(point['bucket_start_utc_ms'], 'point.bucket_start_utc_ms'),
+        value: expectNullableNumber(point['value'] ?? null, 'point.value'),
+        sessions: expectNumber(point['sessions'], 'point.sessions'),
+      };
+    }),
+  };
+}
+
+function parseOptions(value: unknown, field: string): DashboardFilterOption[] {
+  return expectArray(value, field).map((o, i) => {
+    const rec = expectRecord(o, `${field}[${String(i)}]`);
+    return { id: expectString(rec['id'], 'option.id'), label: expectString(rec['label'], 'option.label') };
+  });
+}
+
+/** The answer to `GET /api/projects/{id}/dashboard`. */
+export function parseProjectDashboardResponse(value: unknown, field: string = 'ProjectDashboardResponse'): ProjectDashboardResponse {
+  const rec = expectRecord(value, field);
+  const filter = expectRecord(rec['filter'], `${field}.filter`);
+  return {
+    project_id: expectString(rec['project_id'], `${field}.project_id`),
+    filter: dashboardFilter(filter),
+    bucket: dashKey(BUCKETS, rec['bucket'], `${field}.bucket`),
+    bucket_starts_utc_ms: expectArray(rec['bucket_starts_utc_ms'], `${field}.bucket_starts_utc_ms`).map((n) => expectNumber(n, 'bucket start')),
+    tiles: expectArray(rec['tiles'], `${field}.tiles`).map((t, i) => {
+      const view = expectRecord(t, `${field}.tiles[${String(i)}]`);
+      const unit = expectNullableString(view['unit'] ?? null, 'tile.unit');
+      return {
+        tile: parseProjectTileDef(view['tile'], 'tile.tile'),
+        ...(unit === null ? {} : { unit }),
+        series: expectArray(view['series'], 'tile.series').map((s, j) => parseSeries(s, `tile.series[${String(j)}]`)),
+        ...(view['other_units'] == null ? {} : { other_units: expectStringArray(view['other_units'], 'tile.other_units') }),
+      };
+    }),
+    flows: parseOptions(rec['flows'], `${field}.flows`),
+    triggers: parseOptions(rec['triggers'], `${field}.triggers`),
+  };
+}
+
+function dashboardFilter(rec: Record<string, unknown>): ProjectDashboardFilter {
+  const text = (k: string): string | null => expectNullableString(rec[k] ?? null, `filter.${k}`);
+  const num = (k: string): number | null => expectNullableNumber(rec[k] ?? null, `filter.${k}`);
+  const [flow, trigger, from, to] = [text('flow_id'), text('trigger_id'), num('from_utc_ms'), num('to_utc_ms')];
+  return {
+    ...(flow === null ? {} : { flow_id: flow }),
+    ...(trigger === null ? {} : { trigger_id: trigger }),
+    ...(from === null ? {} : { from_utc_ms: from }),
+    ...(to === null ? {} : { to_utc_ms: to }),
+    ...(rec['bucket'] == null ? {} : { bucket: dashKey(BUCKETS, rec['bucket'], 'filter.bucket') }),
+  };
+}
+
+/** The answer to `GET /api/dashboard/home-strip`. */
+export function parseHomeStripResponse(value: unknown, field: string = 'HomeStripResponse'): HomeStripResponse {
+  const rec = expectRecord(value, field);
+  const n = (k: string): number => expectNumber(rec[k], `${field}.${k}`);
+  const cost = expectNullableNumber(rec['reported_cost_usd'] ?? null, `${field}.reported_cost_usd`);
+  return {
+    from_utc_ms: n('from_utc_ms'), to_utc_ms: n('to_utc_ms'), sessions: n('sessions'), succeeded: n('succeeded'), failed: n('failed'),
+    cards_done: n('cards_done'), tokens: n('tokens'), duration_ms: n('duration_ms'),
+    ...(cost === null ? {} : { reported_cost_usd: cost }),
+    days: expectArray(rec['days'], `${field}.days`).map((d, i) => {
+      const day = expectRecord(d, `${field}.days[${String(i)}]`);
+      return { day_start_utc_ms: expectNumber(day['day_start_utc_ms'], 'day.day_start_utc_ms'), sessions: expectNumber(day['sessions'], 'day.sessions'), tokens: expectNumber(day['tokens'], 'day.tokens') };
+    }),
+  };
+}
+
+/** The query of a dashboard filter, for the dashboard and its CSV. */
+export function dashboardQuery(filter: ProjectDashboardFilter): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filter)) {
+    if (value !== undefined && value !== null) params.set(key, String(value));
+  }
+  const text = params.toString();
+  return text.length === 0 ? '' : `?${text}`;
 }

@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use flow_contracts::{
-    ASSET_DESCRIPTION_MAX_CHARS, ASSET_FILE_MAX_BYTES, AgentId, AgentToolResult,
+    ASSET_DESCRIPTION_MAX_CHARS, ASSET_FILE_MAX_BYTES, AgentId, AgentToolResult, ArtDirection,
     AskForPictureToolArgs, AssetFileProblem, AssetFolder, AssetHandle, AssetKind, AssetSource,
     AssetStore as _, AssetTaken, AssetTemplate, AssetTryId, AssetWay, AssetWorkerConfig,
     FillTemplateToolArgs, MakePictureToolArgs, OutputContract, PICTURE_PROMPT_MAX_CHARS,
@@ -26,17 +26,19 @@ use flow_contracts::{
     session_runtime::InvocationKind,
 };
 use flow_engine::{
+    art_direction::references_for_picture,
     asset_collection::asset_problem_sentence,
     asset_paths::{
         FoundAtTarget, WritePlace, asset_target_path_in, case_clashes, decide_asset_write,
         output_path_for_way, portable_path_problem,
     },
     asset_probe::{ProbedFile, probe_file_type, usual_extension},
-    asset_templates::{render_asset_template, template_summary},
+    asset_templates::{bind_template_palette, render_asset_template, template_summary},
     asset_worker::{
         AssetRefusal, TryDecision, check_asset_file, choose_candidate, evaluate_try,
         safe_asset_name,
     },
+    mask_json_value,
     session_engine::lifecycle::is_ended,
 };
 use serde::de::DeserializeOwned;
@@ -402,6 +404,18 @@ pub async fn fill_template(
     answer(fill(store, ctx, data_dir, args).await)
 }
 
+/// The art direction in force for `ctx`: a session run's launch snapshot, else the project's.
+async fn art_direction(store: &WorkspaceStore, ctx: &ToolContext) -> Result<ArtDirection, String> {
+    let db = store.db();
+    let art = match &ctx.session_id {
+        Some(sid) => (db.get_session(sid, None).await.map_err(fail)?)
+            .and_then(|s| s.launch_snapshot)
+            .and_then(|s| s.art_direction),
+        None => (db.get_art_direction().await.map_err(fail)?).map(|(art, _, _)| art),
+    };
+    Ok(art.unwrap_or_default())
+}
+
 /// Every check comes before anything is written: the way, the name, the template, the tries
 /// left, the values and the path. Only then is the file stored, written and its try recorded.
 async fn fill(
@@ -423,7 +437,9 @@ async fn fill(
         ));
     };
     try_left(store, ctx, config, &name).await?;
-    let rendered = render_asset_template(template, &args.values).map_err(|e| e.to_string())?;
+    let art = art_direction(store, ctx).await?;
+    let values = bind_template_palette(template, &args.values, &art.palette);
+    let rendered = render_asset_template(template, &values).map_err(|e| e.to_string())?;
     let bytes = rendered.svg.into_bytes();
     let probed = probe_file_type(&bytes);
     let first = first_type(store, ctx, &name).await?;
@@ -485,10 +501,13 @@ async fn picture(
         return Err(AssetRefusal::PictureNotSupported.to_string());
     }
     let config = &worker.config;
-    let args: MakePictureToolArgs = parse(args)?;
+    // The raw words are read only to refuse a key-shaped one, so the agent hears why; what the
+    // try keeps and what the run is told come from the masked arguments.
+    let asked: MakePictureToolArgs = parse(args.clone())?;
+    let texts = (asked.prompt.as_str(), asked.seed.as_deref());
+    check_picture(texts, asked.size, asked.references.len())?;
+    let args: MakePictureToolArgs = parse(mask_json_value(args))?;
     let name = safe_asset_name(&args.name).map_err(|e| e.to_string())?;
-    let texts = (args.prompt.as_str(), args.seed.as_deref());
-    check_picture(texts, args.size, args.references.len())?;
     // The files come with save_asset; a name no system can hold is refused before a try is spent.
     target_path(
         config,
@@ -498,7 +517,9 @@ async fn picture(
         "png",
     )?;
     try_left(store, ctx, config, &name).await?;
-    let references = kept_references(store, ctx, &args.references).await?;
+    let own = kept_references(store, ctx, &args.references).await?;
+    let art = art_direction(store, ctx).await?;
+    let references = references_for_picture(&art, own);
     let source = AssetSource::Picture {
         prompt: args.prompt,
         size: args.size,
@@ -594,24 +615,30 @@ async fn ask(
     };
     let worker = worker_for(ctx, AssetWay::ByHand)?;
     let config = &worker.config;
-    let args: AskForPictureToolArgs = parse(args)?;
+    // As in `make_picture`: the raw words only to refuse a key-shaped one, the masked ones kept.
+    let asked: AskForPictureToolArgs = parse(args.clone())?;
+    check_picture((&asked.prompt, None), asked.size, asked.references.len())?;
+    let args: AskForPictureToolArgs = parse(mask_json_value(args))?;
     let name = safe_asset_name(&args.name).map_err(|e| e.to_string())?;
-    check_picture((&args.prompt, None), args.size, args.references.len())?;
     // The ending comes with the picture handed in; the checks of the name do not depend on it.
     let path = target_path(config, AssetWay::ByHand, args.folder.as_ref(), &name, "png")?;
     let target_stem = path.strip_suffix(".png").unwrap_or(&path).to_owned();
     let db = store.db();
     let session = db.get_session(session_id, None).await.map_err(fail)?;
-    if session.is_none_or(|s| is_ended(s.status)) {
+    let Some(session) = session.filter(|s| !is_ended(s.status)) else {
         return Err("This session has ended.".to_owned());
-    }
+    };
     if waiting_in_run(store, ctx, &name).await? >= PICTURE_REQUESTS_PER_RUN_MAX {
         return Err(format!(
             "This run already waits for {PICTURE_REQUESTS_PER_RUN_MAX} pictures. {STOP_NOTE}"
         ));
     }
     try_left(store, ctx, config, &name).await?;
-    let references = kept_references(store, ctx, &args.references).await?;
+    let own = kept_references(store, ctx, &args.references).await?;
+    let art = (session.launch_snapshot)
+        .and_then(|s| s.art_direction)
+        .unwrap_or_default();
+    let references = references_for_picture(&art, own);
     let new = NewPictureRequest {
         session_id: session_id.clone(),
         turn_id: turn_id.clone(),

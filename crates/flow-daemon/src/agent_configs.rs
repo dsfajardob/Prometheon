@@ -172,6 +172,7 @@ pub fn export_agent_config_file(
         env_names: ui_meta.and_then(|meta| meta.env_names.clone()),
         sort_index: ui_meta.and_then(|meta| meta.sort_index),
         brain_write: ui_meta.and_then(|meta| meta.brain_write.then_some(true)),
+        knowledge_enabled: ui_meta.and_then(|meta| meta.knowledge_enabled),
         runtime_kind: None,
         source_path: None,
         approved_hash: None,
@@ -251,6 +252,7 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
             .or_else(|| declared_env_names.clone()),
         sort_index: ui.and_then(|m| m.sort_index),
         brain_write: ui.and_then(|m| m.brain_write.then_some(true)),
+        knowledge_enabled: ui.and_then(|m| m.knowledge_enabled),
         runtime_kind: Some("custom_program".to_owned()),
         source_path: Some(source_path.to_string_lossy().into_owned()),
         approved_hash: approved_hash.clone(),
@@ -354,6 +356,7 @@ pub fn agent_profile_from_config_file(
                 icon_glyph: cfg.icon_glyph.clone(),
                 icon_color: cfg.icon_color.clone(),
                 brain_write: cfg.brain_write.unwrap_or(false),
+                knowledge_enabled: cfg.knowledge_enabled,
                 stop_on_repeat: true,
                 backing_kind: Some(AgentBackingKind::ConfigFile),
                 harness_class: Some("CustomProgram".to_owned()),
@@ -455,6 +458,7 @@ pub fn agent_profile_from_config_file(
             icon_glyph: cfg.icon_glyph.clone(),
             icon_color: cfg.icon_color.clone(),
             brain_write: cfg.brain_write.unwrap_or(false),
+            knowledge_enabled: cfg.knowledge_enabled,
             stop_on_repeat: backing_kind == AgentBackingKind::ConfigFile,
             fallback_models: cfg.fallback_models.clone(),
             fallback_when_judging: cfg.fallback_when_judging,
@@ -1616,7 +1620,7 @@ mod tests {
             NodeKind::Input { .. } => (204.0, 84.0),
             NodeKind::LoopController { .. } => (240.0, 112.0),
             NodeKind::Router { .. } => (180.0, 88.0),
-            NodeKind::Code { .. } => (212.0, 96.0),
+            NodeKind::Code { .. } | NodeKind::SubFlow { .. } => (212.0, 96.0),
             NodeKind::Agent { .. } | NodeKind::Harness { .. } => {
                 match node.ui_meta.as_ref().and_then(|meta| meta.gate_role) {
                     Some(FlowGateRole::AutoDecision | FlowGateRole::LoopRouter) => (132.0, 64.0),
@@ -1630,7 +1634,7 @@ mod tests {
     #[test]
     fn all_four_flow_graph_templates_pass_flow_engine_validation() {
         let templates = preconfigured_flow_graph_templates();
-        assert_eq!(templates.len(), 10);
+        assert_eq!(templates.len(), 18);
 
         for template in &templates {
             let validation = validate_flow(template);

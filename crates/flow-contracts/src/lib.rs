@@ -6,12 +6,15 @@
 )]
 
 pub mod agent_cards;
+pub mod art_direction;
 pub mod asset_catalog;
 pub mod assets;
 pub mod attention;
 pub mod builder;
 pub mod catalog;
+pub mod change_sets;
 pub mod chat;
+pub mod child_sessions;
 pub mod coordinator;
 pub mod delivery;
 pub mod disclaimer;
@@ -19,6 +22,8 @@ pub mod environment;
 pub mod export;
 mod flow_context;
 pub mod flow_schema;
+pub mod flow_tree;
+pub mod handovers;
 pub mod harness;
 pub mod inside;
 pub mod invocations;
@@ -26,6 +31,7 @@ pub mod lab_proposals;
 pub mod library;
 pub mod live;
 pub mod media_review;
+pub mod mixed;
 pub mod overrides;
 pub mod plugins;
 pub mod preferences;
@@ -35,14 +41,17 @@ pub mod prompt_lab;
 pub mod questions;
 pub mod repeat;
 pub mod run_keys;
+pub mod search;
 pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
 pub mod storage;
+pub mod studio;
 pub mod tools;
 pub mod traits;
 pub mod trials;
 pub mod triggers;
+pub mod usage;
 pub mod versions;
 pub mod workspace;
 
@@ -51,6 +60,7 @@ use specta::Type;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
 pub use agent_cards::*;
+pub use art_direction::*;
 pub use asset_catalog::*;
 pub use assets::*;
 pub use attention::{
@@ -62,12 +72,14 @@ pub use catalog::{
     EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
     ModelPrice, SubAgentTokenAccounting,
 };
+pub use change_sets::*;
 pub use chat::{
     CHAT_ATTACHMENT_MAX_BYTES, CHAT_MESSAGE_MAX_ATTACHMENTS, CHAT_MESSAGE_MAX_CHARS,
     ChatDispatchHook, ChatDispatchRequest, ChatId, ChatLimits, ChatMentionTarget, ChatMessage,
     ChatMessageId, ChatMessagesResponse, ChatRole, ChatRoute, ChatThread, CreateChatThreadRequest,
     DEFAULT_CHAT_ID_PREFIX, PostChatMessageRequest, PostChatMessageResponse, SessionChatsResponse,
 };
+pub use child_sessions::*;
 pub use coordinator::{
     AgentAttribution, COORDINATOR_CHAT_HISTORY_MAX, COORDINATOR_NODE_ID, CoordinatorCommand,
     CoordinatorCommandKind, CoordinatorForbiddenAction, CoordinatorSettings,
@@ -100,12 +112,14 @@ pub use flow_schema::{
     FlowSettings, FlowSettingsDef, FlowTalkLineDef, HandoffMode, RouterBranchRule, StepGateDef,
     TalkDirection, TalkLineStepOverride,
 };
+pub use flow_tree::*;
+pub use handovers::*;
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessDetection, HarnessId,
     HarnessOverview, HarnessReportSection, HarnessStreamEvent, InvocationPreview,
     InvocationPreviewRequest, LoginState, McpServerSpec, ReportFact, ReportMeter, ReportTone,
-    RunHarnessCommandRequest, ScratchFile, StreamSource, UsageScope,
+    RunHarnessCommandRequest, ScratchFile, StreamSource, UnreportedTokens, UsageScope,
 };
 pub use inside::*;
 pub use invocations::*;
@@ -113,6 +127,7 @@ pub use lab_proposals::*;
 pub use library::*;
 pub use live::*;
 pub use media_review::*;
+pub use mixed::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
     FieldProvenance, OverrideLayer, PredictDisabledEffectsRequest, ProjectAgentOverride,
@@ -149,22 +164,28 @@ pub use processes::{
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
-    ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest,
-    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, FallbackEntry, FallbackList,
+    ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, ContextFileId,
+    ContextFileListResponse, ContextFileRecord, ContextFileSource, ContextFileType,
+    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DashboardBucket,
+    DashboardFilterOption, DashboardSeries, DashboardSeriesPoint, FallbackEntry, FallbackList,
     FieldValidationError, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack, FlowTemplate,
     FlowTemplateId, FolderAccessMode, FolderLinkStatus, FolderPreflightCategory,
     FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, GitInitPreview,
-    HarnessCommandSpec, ImportProjectSpecRequest, InvocationBudgets, LinkedFolder,
-    LinkedFolderInput, MAX_FALLBACKS, OutputContract, OutputKind, OutputValidationRecord,
-    PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
+    HarnessCommandSpec, HomeStripDay, HomeStripResponse, ImportProjectSpecRequest,
+    InvocationBudgets, LinkedFolder, LinkedFolderInput, MAX_FALLBACKS, OpenContextToolArgs,
+    OutputContract, OutputKind, OutputValidationRecord, PlanQuotaWindow, Project,
+    ProjectDashboardFilter, ProjectDashboardResponse, ProjectFlowBinding, ProjectFlowView,
+    ProjectId, ProjectMeasure, ProjectSettings, ProjectSpecDetail, ProjectSpecStatus,
+    ProjectSpecSummary, ProjectSpecVersion, ProjectTileDef, ProjectTileId, ProjectTileInput,
+    ProjectTileMode, ProjectTilePatch, ProjectTileSource, ProjectTileView, PromptPartOrigin,
     PromptPartRecord, PromptSection, RagStrategyInfo, RecordedDecision, RunProjectFlowRequest,
-    SlotReadiness, SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind, SpecDocument,
-    SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff,
-    SubmitOutputPayload, SubmittedOutput, ToolPermissions, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
+    SessionMeasureRecord, SlotReadiness, SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind,
+    SpecDocument, SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport,
+    SpecVersionDiff, SubmitOutputPayload, SubmittedOutput, ToolPermissions,
+    UpdateAgentProfileRequest, UpdateContextFileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
+    generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use prompt_lab::*;
 pub use questions::{
@@ -176,6 +197,7 @@ pub use questions::{
 };
 pub use repeat::*;
 pub use run_keys::{RUN_KEY_ENV_VAR, RunKey, RunKeyScope};
+pub use search::*;
 pub use session_runtime::{
     ActiveNodeState, Actor, AddCardDependencyRequest, AgentDefinitionSnapshot, AgentMessageKind,
     AgentMessageRecord, AvailableRoutesResponse, CardDependencyEdge, CardMoveReason,
@@ -185,29 +207,42 @@ pub use session_runtime::{
     GateDecision, GateDecisionRecord, GateDecisionRequest, GateId, GateKind, GitEvidence,
     InspectableBlobRef, InspectedToolCall, InvocationDetailResponse, LimitKind, NewEvent, OpenGate,
     OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, PlanWave,
-    QuestionId, QuestionTarget, ReturnCardRequest, RoundRosterNode, RoundTeamMember, RoundTeamRole,
-    RoundTeamSummary, RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent,
-    SessionPlanResponse, StepId, StepMode, StepSkipCondition, StoredEvent, TurnCardProgress,
+    PreviewInstance, PreviewLogResponse, PreviewMode, PreviewStatus, QuestionId, QuestionTarget,
+    ReturnCardRequest, RoundRosterNode, RoundTeamMember, RoundTeamRole, RoundTeamSummary,
+    RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent, SessionPlanResponse,
+    StartPreviewRequest, StepId, StepMode, StepSkipCondition, StoredEvent, TurnCardProgress,
     WsClientCommand,
 };
 pub use sessions_turns::{
-    AppetiteChoice, AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
-    CardExecutionState, CardFolderCommits, CardId, CardKind, CardSize, CardsBy,
-    CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode, CopySessionDocsRequest,
+    ActivityCalendarResponse, ActivityDay, ActivityDayDetail, ActivityDaySession, ActivityLevels,
+    ActivityMetric, AgentSettingsSnapshot, AppetiteChoice, AttemptEnd, AttentionItem,
+    AttentionKind, BoardColumn, BrowseDirectoryResponse, CardExecutionState, CardFolderCommits,
+    CardId, CardKind, CardSize, CardTimelineEntry, CardTimelineEntryKind, CardTimelineIteration,
+    CardTimelineResponse, CardsBy, CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode,
+    CompareSessionSide, CompareTurnSide, ComparedTurn, CopySessionDocsRequest,
     CopySessionDocsResponse, CreateDirectoryRequest, CreateSessionCardRequest,
     CreateSessionRequest, CreateSessionTurnInput, DashboardPointRecord, DeliveryPolicy,
     FsDirectoryEntry, FsShortcut, NewReviewComment, PinDashboardMetricRequest,
-    ProtectedDocumentSnapshot, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
-    ReviewCommentPatch, ReviewCommentSide, ReviewCommentState, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, Session, SessionAssetRecord, SessionAttachment, SessionCard,
-    SessionCheckpoint, SessionDashboardPin, SessionDashboardResponse, SessionFolderBinding,
-    SessionId, SessionLaunchSnapshot, SessionNodeOverride, SessionPreflightCheck,
-    SessionPreflightReport, SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile,
-    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,
-    SpecCheckAttempt, StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind,
-    TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord,
-    TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
-    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
+    ProtectedDocumentSnapshot, ReplayFrame, ReplayFrameKind, ReviewComment,
+    ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentPatch, ReviewCommentSide,
+    ReviewCommentState, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
+    SessionAssetRecord, SessionAttachment, SessionCard, SessionCheckpoint, SessionCompareResponse,
+    SessionDashboardPin, SessionDashboardResponse, SessionFolderBinding, SessionId,
+    SessionLaunchSnapshot, SessionNodeOverride, SessionPreflightCheck, SessionPreflightReport,
+    SessionPreflightResponse, SessionReplayResponse, SessionSettingsSnapshot, SessionStatus,
+    SessionSummaryReport, SessionSummaryResponse, SessionTemplateConfigFile,
+    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineResponse, SessionTimelineSpan,
+    SessionTurn, SettingDifference, ShareableReportPart, ShareableReportPreview,
+    ShareableReportRequest, ShareableReportSection, SpecCheckAttempt, StructuredCardDraft,
+    SummaryAgentUsage, SummaryCardLine, SummaryChanges, SummaryDelivery, SummaryDisagreement,
+    SummaryFallback, SummaryImage, SummaryLeftRunningProcess, SummaryObjection, SummaryOutputLine,
+    SummaryRunInside, SummarySendBack, SummarySubAgentLine, SyncTurnCardsRequest, TestCaseEntry,
+    TestCaseState, TestIterationDelta, TestResultsResponse, TestRunReport, TestRunnerFormat,
+    TimelineArrow, TimelineLane, TimelineLaneSpan, TimelineMark, TimelineMarkKind,
+    TimelineSpanKind, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
+    TurnLineEntry, TurnLineResponse, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec,
+    TurnProgressFigure, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
 pub use storage::{
@@ -220,6 +255,7 @@ pub use storage::{
     StorageUsageCategoryEntry, StorageUsageResponse, StorageVersionHeader, UnknownKeys,
     UpdateStorageSettingsRequest,
 };
+pub use studio::*;
 pub use tools::{
     AgentToolCall, AgentToolName, AgentToolResult, AskAgentToolArgs, AskForPictureToolArgs,
     FillTemplateToolArgs, GetArtifactToolArgs, MakePictureToolArgs, ReportKpiToolArgs, RunTicket,
@@ -228,11 +264,11 @@ pub use tools::{
 };
 pub use traits::{
     AgentToolService, AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector,
-    ContractError, ContractResult, DeliveryDriver, EventStore, FlowEngineBackend, HarnessAdapter,
-    HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionFailure,
-    NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
-    PlatformServices, ProcessTree, ProcessWatchPolicy, RunEventSink, SessionCommandRunner,
-    WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
+    ContextTextExtractor, ContractError, ContractResult, DeliveryDriver, EventStore,
+    FlowEngineBackend, HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest,
+    KeepAwakeGuard, NodeExecutionFailure, NodeExecutionRequest, NodeExecutionResult, NodeExecutor,
+    NodeExecutorRegistry, OutputCheck, PlatformServices, ProcessTree, ProcessWatchPolicy,
+    RunEventSink, SessionCommandRunner, WorktreeDriver, WorktreeMergeOutcome, WorktreeOptions,
 };
 pub use trials::{StartTrialRunRequest, TrialRunSummary, TrialRunView};
 pub use triggers::{
@@ -240,13 +276,18 @@ pub use triggers::{
     TriggerConfig, TriggerDraft, TriggerDryRun, TriggerId, TriggerKind, TriggerOverlapPolicy,
     TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, Weekday,
 };
+pub use usage::{
+    ColumnDuration, ConsultCell, GateWaitTime, ReportedTokens, ReportedUsage, SessionUsageReport,
+    UsageGroupBy, UsageRecord, UsageResponse, UsageSource, UsageTotals,
+};
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,
     RecentlyDeletedItem, UpdateFlowRequest, VersionDiffEntry, VersionDiffResponse, VersionOrigin,
     VersionedEntityKind,
 };
 pub use workspace::{
-    WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, is_safe_relative_path,
+    WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, folder_worktree_node,
+    is_safe_relative_path,
 };
 
 macro_rules! impl_branded_id {
@@ -493,6 +534,11 @@ pub struct GitSnapshot {
     pub commit_sha: String,
     pub hidden_ref: String,
     pub diff_asset: Option<AssetHandle>,
+    /// The head of each other writable Git folder of the run (folder id → commit in that
+    /// folder's repository), worked on in its own run worktree; `commit_sha` stays the
+    /// primary folder's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_heads: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -691,6 +737,32 @@ pub enum NodeKind {
         route_field: Option<String>,
         #[serde(default)]
         routes: Vec<RouterBranchRule>,
+    },
+    /// A step node that runs another flow as a child session and returns what it returned
+    /// (`child_sessions`). Not runnable until its executor is registered.
+    SubFlow {
+        flow_id: FlowId,
+        /// The saved version of `flow_id` to run; `None` means the version at the top
+        /// session's start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_version: Option<NonZeroU32>,
+        output_kind: OutputKind,
+        /// What the child is asked; its `{...}` places are names of the flow context.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_template: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        given_bindings: Option<Vec<SubFlowGiven>>,
+        /// The parent's folders the child may use; `None` means all of them, as they are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder_access: Option<Vec<SubFlowFolderAccess>>,
+        /// `None` means `SubFlowYolo::AsSession`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        yolo: Option<SubFlowYolo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<session_runtime::SessionGuardLimits>,
+        /// In a per-card step: leave out the child's spec step when the card is a spec.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skip_spec_if_card_is_spec: Option<bool>,
     },
 }
 
@@ -993,6 +1065,14 @@ pub struct FlowTurnDef {
     /// `question_policy` ([`QuestionAskingPolicy`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_policy: Option<QuestionAskingPolicy>,
+    /// Where this step stands against the card rounds. `None` means `Main`. Read it through
+    /// [`FlowTurnDef::effective_segment`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment: Option<StepSegment>,
+    /// When an `After` step runs. `None` means `EachRound`. Read it through
+    /// [`FlowTurnDef::effective_after_cadence`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_cadence: Option<AfterCadence>,
 }
 
 impl FlowTurnDef {
@@ -1069,6 +1149,17 @@ pub struct FlowGraphUiMeta {
     /// editor saves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<FlowRepeat>,
+    /// What the flow takes and returns (`FlowConfigFile::interface`), carried both ways.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<Box<FlowInterfaceDef>>,
+    /// When the flow was archived (`FlowConfigFile::archived_at_utc_ms`), carried both ways.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
+    /// The values the session running this graph was given (`given.<name>`); never saved with
+    /// a flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<BTreeMap<String, String>>,
 }
 
 /// Where a declarative flow pin reads its value each round.
@@ -1206,6 +1297,10 @@ pub struct CodeNodeStdinPayload {
     pub inputs: BTreeMap<PortId, FlowValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// A node that writes code: each other writable Git folder of the run, by its name in the
+    /// run (the slug of its label), in the node's worktree of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<BTreeMap<String, PathBuf>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1297,6 +1392,9 @@ pub struct FlowConfigFile {
     pub routers: Option<Vec<FlowRouterBindingDef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_nodes: Option<Vec<FlowCodeBindingDef>>,
+    /// Step nodes that run another flow (`NodeKind::SubFlow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subflow_nodes: Option<Vec<FlowSubFlowBindingDef>>,
     pub connections: Vec<FlowConnectionDef>,
     #[serde(
         default,
@@ -1338,6 +1436,15 @@ pub struct FlowConfigFile {
     /// How a session of this flow repeats its steps; missing means once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<FlowRepeat>,
+    /// What the flow takes (`given.<name>`) and returns to a flow step that runs it; missing
+    /// means it takes nothing and returns what its last step's last nodes return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<Box<FlowInterfaceDef>>,
+    /// When the flow was archived; missing means it is not. An archived flow is left out of
+    /// lists to start from, and the flow steps that run it keep running it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
     /// The version of this definition, raised by whoever ships a new one; missing means 1.
     #[serde(
         default,
@@ -1520,6 +1627,10 @@ pub struct ImportQuarantineReport {
 pub struct ImportFlowResponse {
     pub flow: FlowGraph,
     pub quarantine: ImportQuarantineReport,
+    /// The flow's name in the imported file when another flow already had it: the flow was
+    /// saved as `Name 2` (or the next free number) instead (EPC-012 FTR-EXPORT).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1642,6 +1753,10 @@ pub struct FlowSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub last_run_at_utc_ms: Option<u64>,
+    /// `FlowConfigFile::archived_at_utc_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1836,6 +1951,9 @@ pub struct RunResultBranch {
     pub node_id: NodeId,
     pub branch: String,
     pub commit: String,
+    /// The linked folder whose repository holds the branch; `None` for the primary folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1970,7 +2088,10 @@ pub fn default_ports_for_kind(kind: &NodeKind) -> (Vec<PortSpec>, Vec<PortSpec>)
                 }],
             )
         }
-        NodeKind::Agent { .. } | NodeKind::Code { .. } | NodeKind::Harness { .. } => (
+        NodeKind::Agent { .. }
+        | NodeKind::Code { .. }
+        | NodeKind::Harness { .. }
+        | NodeKind::SubFlow { .. } => (
             vec![
                 PortSpec {
                     id: PortId::from(ports::HARNESS_IN_WORKSPACE),
@@ -2290,6 +2411,8 @@ mod tests {
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
+            archived_at_utc_ms: None,
             default_pins: Some(vec![
                 FlowDefaultPinDef {
                     name: "pass_rate".to_owned(),
@@ -2335,6 +2458,8 @@ mod tests {
             turns: vec![
                 FlowTurnDef {
                     wait_for_me: None,
+                    segment: None,
+                    after_cadence: None,
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,
@@ -2363,6 +2488,8 @@ mod tests {
                 },
                 FlowTurnDef {
                     wait_for_me: None,
+                    segment: None,
+                    after_cadence: None,
                     inputs: None,
                     allow_subflow: None,
                     allow_off_round_consults: None,
@@ -2480,6 +2607,7 @@ mod tests {
             settings: None,
             sort_index: Some(10),
             code_nodes: None,
+            subflow_nodes: None,
         };
 
         let json = serde_json::to_string_pretty(&config)?;

@@ -9,7 +9,8 @@ use std::{
 
 use flow_contracts::{
     BoardColumn, CardId, CardKind, FindingSeverity, FlowGraph, FlowTurnDef, FlowValue, GateKind,
-    OutputFinding, OutputKind, OutputValidationRecord, RoundEnding, StepId, StepMode, TurnId,
+    OutputFinding, OutputKind, OutputValidationRecord, RoundEnding, StepId, StepMode, StepSegment,
+    TurnId,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
@@ -382,7 +383,8 @@ impl SessionState {
     }
 
     /// Whether the turn completed this round. A Cards (planning) step that completed once
-    /// stays completed: later rounds work on its cards and do not plan them again. A per-card
+    /// stays completed: later rounds work on its cards and do not plan them again. So does a
+    /// step marked `Before`: it runs once, ahead of the first round's cards. A per-card
     /// turn with a unit to run again this round (a card sent back at its gate), or one whose
     /// rework waits for answers, is open again, unless [`Self::turn_done`] leaves that card out:
     /// not open (Done, returned to the Backlog, deferred) or sent back by an earlier step to the
@@ -390,7 +392,9 @@ impl SessionState {
     /// In a session that repeats every step runs again in each round, a Cards step included.
     #[must_use]
     pub fn is_completed(&self, turn: &PlannedTurn) -> bool {
-        let plans = turn.step.output_kind == Some(OutputKind::Cards) && self.repeating().is_none();
+        let once = turn.step.output_kind == Some(OutputKind::Cards)
+            || turn.step.effective_segment() == StepSegment::Before;
+        let once = once && self.repeating().is_none();
         let reopened = turn.per_card()
             && (self.units.iter()).any(|((t, c), u)| {
                 t == &turn.turn_id
@@ -406,7 +410,7 @@ impl SessionState {
             && self
                 .completed
                 .get(&turn.turn_id)
-                .is_some_and(|r| *r == self.round || plans)
+                .is_some_and(|r| *r == self.round || once)
     }
 
     /// Whether the turn's completion is already recorded this round: completing it again
@@ -496,12 +500,18 @@ impl SessionState {
     }
 
     /// The steps that run once over all cards after the first per-card step and review them
-    /// (excluding the flow's integration step, which has its own rules).
+    /// (excluding the flow's integration step, which has its own rules). A step marked before
+    /// or after the rounds is none: its verdict is a plain value.
     pub fn whole_reviews(&self) -> impl Iterator<Item = &PlannedTurn> {
         let first = self.turns.iter().position(PlannedTurn::per_card);
         let after = first.map_or(self.turns.len(), |p| p.saturating_add(1));
         let later = self.turns.iter().skip(after);
-        later.filter(|t| !t.per_card() && t.reviews() && !self.is_integration_turn(t))
+        later.filter(|t| {
+            !t.per_card()
+                && t.reviews()
+                && !self.is_integration_turn(t)
+                && t.step.effective_segment() == StepSegment::Main
+        })
     }
 
     #[must_use]
@@ -1148,6 +1158,80 @@ mod tests {
             let approves = verdict != Some(false);
             assert_eq!(s.sent_back(&card_id, u32::MAX), !approves, "{verdict:?}");
             assert_eq!(decide(&s).contains(&to_done), approves, "{verdict:?}");
+        }
+        Ok(())
+    }
+
+    /// A step marked before stays completed, as a Cards step does: round 2 goes on with the
+    /// cards. Unmarked or marked main, the step runs again in round 2.
+    #[test]
+    fn a_before_step_completed_in_round_one_is_not_handed_out_in_round_two() -> Res<()> {
+        for (segment, again) in [(Some("before"), false), (Some("main"), true), (None, true)] {
+            let plan = vec![
+                turn("research", 1, json!({ "segment": segment }))?,
+                turn("build", 2, json!({ "step_mode": "per_card_loop" }))?,
+            ];
+            let s = SessionState::new(plan, NonZeroU32::new(2).ok_or("rounds")?);
+            let s = run(s, &[card("A", &[]), EngineEvent::RoundStarted { round: 1 }])?;
+            let s = pass(s, &key("research", None, 1)?)?;
+            let research = TurnId::new("trn_research");
+            let done = EngineEvent::TurnCompleted {
+                turn_id: research.clone(),
+            };
+            let s = run(s, &[done, EngineEvent::RoundStarted { round: 2 }])?;
+            let turns: Vec<_> = starts(&s).into_iter().map(|k| k.turn_id).collect();
+            let want = if again {
+                research
+            } else {
+                TurnId::new("trn_build")
+            };
+            assert_eq!(turns, [want], "{segment:?}");
+        }
+        Ok(())
+    }
+
+    /// A Verdict step marked after the rounds is no whole review: a rejection completes it as
+    /// any value would and the round does not end. Unmarked, the rejection ends the round.
+    #[test]
+    fn an_after_step_that_rejects_does_not_end_the_round() -> Res<()> {
+        for (segment, after) in [(Some("after"), true), (None, false)] {
+            let plan = vec![
+                turn("build", 1, json!({ "step_mode": "per_card_loop" }))?,
+                turn(
+                    "qa",
+                    2,
+                    json!({ "output_kind": "Verdict", "segment": segment }),
+                )?,
+            ];
+            let s = SessionState::new(plan, NonZeroU32::new(2).ok_or("rounds")?);
+            let s = run(s, &[card("A", &[]), EngineEvent::RoundStarted { round: 1 }])?;
+            let mut s = pass(s, &key("build", Some("A"), 1)?)?;
+            for command in decide(&s) {
+                if let EngineCommand::MoveCard { card_id, to } = command {
+                    s = run(s, &[EngineEvent::CardMoved { card_id, to }])?;
+                }
+            }
+            let build = TurnId::new("trn_build");
+            let s = run(s, &[EngineEvent::TurnCompleted { turn_id: build }])?;
+            let qa = key("qa", None, 1)?;
+            let reject = EngineEvent::VerdictGiven {
+                key: qa.clone(),
+                approved: false,
+            };
+            let s = run(pass(s, &qa)?, &[reject])?;
+            assert_eq!(
+                s.whole_reviews().count(),
+                usize::from(!after),
+                "{segment:?}"
+            );
+            let want = if after {
+                EngineCommand::CompleteTurn {
+                    turn_id: qa.turn_id,
+                }
+            } else {
+                EngineCommand::StartRound { round: 2 }
+            };
+            assert_eq!(decide(&s), [want], "{segment:?}");
         }
         Ok(())
     }

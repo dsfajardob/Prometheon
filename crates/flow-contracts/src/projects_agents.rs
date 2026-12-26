@@ -137,6 +137,11 @@ impl_prefixed_id!(AgentId, "agt");
 pub struct SpecId(pub String); // "spc_01J..."
 impl_prefixed_id!(SpecId, "spc");
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct ContextFileId(pub String); // "ctx_01J..."
+impl_prefixed_id!(ContextFileId, "ctx");
+
 // ─── 1. PROJECTS, FOLDERS & SPECS ───────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -167,6 +172,20 @@ pub struct LinkedFolder {
     pub default_target_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub junit_report_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_preview_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub preview_command_read_at_utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub preview_first_start_warned_at_utc_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,6 +302,18 @@ pub struct ProjectSettings {
     /// What this project changes of the user's preferences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferences: Option<crate::preferences::ProjectPreferenceOverrides>,
+    /// Offer the project's specifications that are not archived through `open_context` (on when
+    /// missing; FTR-FILES).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_specs_as_context: Option<bool>,
+}
+
+impl ProjectSettings {
+    /// Whether specifications that are not archived are offered as context (on when missing).
+    #[must_use]
+    pub fn includes_specs_as_context(&self) -> bool {
+        self.include_specs_as_context.unwrap_or(true)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -320,6 +351,85 @@ pub enum ProjectSpecStatus {
     InProgress,
     Done,
     Archived,
+}
+
+// ─── Context files (EPC-010 FTR-FILES) ─────────────────────────────────────────
+
+/// What a context file holds; it decides how its text is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextFileType {
+    Markdown,
+    Text,
+    Pdf,
+    Code,
+    Csv,
+    Json,
+}
+
+/// Where a context file came from: the person's upload, or a file a session kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ContextFileSource {
+    Upload,
+    Session { session_id: SessionId },
+}
+
+/// A file attached to a project as context for its agents. A pinned file's text opens every
+/// worker's main prompt; any file can be opened with `open_context`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ContextFileRecord {
+    pub id: ContextFileId,
+    pub project_id: ProjectId,
+    /// One safe path segment, unique in the project.
+    pub filename: String,
+    pub file_type: ContextFileType,
+    pub source: ContextFileSource,
+    #[specta(type = specta_typescript::Number)]
+    pub size_bytes: u64,
+    /// The length of the text read from the file, in UTF-8 bytes; what a pin counts.
+    #[specta(type = specta_typescript::Number)]
+    pub text_bytes: u64,
+    pub pinned: bool,
+    /// Why no text could be read from the file; its text is then empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction_error: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at_utc_ms: i64,
+}
+
+/// `GET /api/projects/{id}/context-files`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ContextFileListResponse {
+    pub files: Vec<ContextFileRecord>,
+    /// The text bytes of the pinned files, against `pinned_text_cap_bytes`.
+    #[specta(type = specta_typescript::Number)]
+    pub pinned_text_bytes: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub pinned_text_cap_bytes: u64,
+    pub include_specs_as_context: bool,
+}
+
+/// `PATCH /api/context-files/{id}`: only the fields that are set change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateContextFileRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+}
+
+/// The `open_context` tool, as the agent calls it: with no name it lists the project's context
+/// files and the specifications offered as context; with a name it answers that file's text or
+/// that specification (by its title or id).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct OpenContextToolArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -436,6 +546,8 @@ pub enum DataFieldType {
     List,
     Object,
     DateTime,
+    /// A list of assets ([`crate::HandoverAssetEntry`]), as a child session hands them over.
+    Assets,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -782,6 +894,10 @@ pub struct AgentConfigFile {
     /// Whether the agent may write notes to the project brain. Defaults to false when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brain_write: Option<bool>,
+    /// Lets the agent use the project's knowledge: pinned context files open its main prompt
+    /// (on when missing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -865,6 +981,10 @@ pub struct AgentUiMetadata {
     pub icon_glyph: Option<String>,
     pub icon_color: Option<String>,
     pub brain_write: bool,
+    /// The agent file's `knowledge_enabled`: `false` keeps the project's pinned context files out
+    /// of this agent's prompts. On when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_enabled: Option<bool>,
     pub stop_on_repeat: bool,
     pub fallback_models: Vec<String>,
     pub fallback_when_judging: bool,
@@ -958,6 +1078,20 @@ pub struct LinkedFolderInput {
     pub default_target_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub junit_report_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_preview_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub preview_command_read_at_utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub preview_first_start_warned_at_utc_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1198,6 +1332,9 @@ pub enum PromptPartOrigin {
     CardContext,
     PeerQuestion,
     RuntimeFooter,
+    /// The project's art direction told to an asset agent: data about how its files should
+    /// look, only ever in the main prompt.
+    ArtDirection,
 }
 
 /// Which prompt slot a [`PromptPartRecord`] belongs to.
@@ -1285,6 +1422,231 @@ pub struct AgentUsageReference {
 }
 
 // ─── 5. SEEDED BASE FLOWS ───────────────────────────────────────────────────
+
+// ─── PROJECT DASHBOARD (EPC-012 FTR-PROJECTDASH) ────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct ProjectTileId(pub String); // "tile_01J..."
+impl_prefixed_id!(ProjectTileId, "tile");
+
+/// A number the daemon keeps for every finished session of a project, read from the output
+/// contracts and the event log (never from an agent's or a flow's name).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectMeasure {
+    /// 1 when the session completed, 0 when it failed or stopped; a bucket shows the share.
+    Succeeded,
+    DurationMs,
+    Tokens,
+    /// Only what the CLIs reported; a session with no report has no point.
+    ReportedCostUsd,
+    FallbackMoves,
+    StuckRuns,
+    /// The card measures exist only for sessions whose flow has a `Cards` output contract.
+    CardsDone,
+    CardsSentBack,
+    FirstTryQaPasses,
+    /// The code measures exist only for sessions whose flow has a `Code` output contract.
+    Commits,
+    LinesChanged,
+}
+
+/// What a tile shows: one built-in measure, or a pin by name (kept even after it is unpinned).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProjectTileSource {
+    Measure { measure: ProjectMeasure },
+    Pin { pin_name: String },
+}
+
+/// How a tile draws its series.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectTileMode {
+    /// The latest bucket's value with its change from the bucket before.
+    BigNumber,
+    Line,
+    Bars,
+    Table,
+}
+
+/// One tile the person placed on a project's Dashboard (workspace store `project_tiles`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ProjectTileDef {
+    pub id: ProjectTileId,
+    pub project_id: ProjectId,
+    pub title: String,
+    pub source: ProjectTileSource,
+    pub mode: ProjectTileMode,
+    /// Order on the Dashboard, smallest first.
+    pub position: u32,
+}
+
+/// `POST /api/projects/{id}/dashboard/tiles`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ProjectTileInput {
+    pub title: String,
+    pub source: ProjectTileSource,
+    pub mode: ProjectTileMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+}
+
+/// `PATCH /api/projects/{id}/dashboard/tiles/{tile_id}`: only the fields given change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ProjectTilePatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ProjectTileMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+}
+
+/// One number kept for a finished session: a built-in measure (its wire name) or a pin's
+/// session aggregate (workspace store `session_measures`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionMeasureRecord {
+    pub session_id: SessionId,
+    pub name: String,
+    /// A pin's value rather than a built-in measure: the two never share a name's numbers.
+    #[serde(default)]
+    pub from_pin: bool,
+    pub value_kind: crate::DashboardValueKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<crate::FlowId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_version_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_id: Option<crate::triggers::TriggerId>,
+    pub value: f64,
+    #[specta(type = specta_typescript::Number)]
+    pub ended_at_utc_ms: i64,
+    /// The top session of the tree this session ran inside; `None` for a top session. A session
+    /// inside counts as no session: its tokens, time and cost add into the totals, kept under
+    /// its own flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_session_id: Option<SessionId>,
+}
+
+/// How long one time bucket of the Dashboard is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DashboardBucket {
+    #[default]
+    Day,
+    Week,
+}
+
+/// The Dashboard's filters (query of `GET /api/projects/{id}/dashboard` and `/dashboard/csv`);
+/// none set means every session of the last 30 days, by day.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ProjectDashboardFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<crate::FlowId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_id: Option<crate::triggers::TriggerId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub from_utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub to_utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<DashboardBucket>,
+}
+
+/// One bucket of a series; `value: null` is a gap (no session in that bucket), never a zero.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct DashboardSeriesPoint {
+    #[specta(type = specta_typescript::Number)]
+    pub bucket_start_utc_ms: i64,
+    pub value: Option<f64>,
+    pub sessions: u32,
+}
+
+/// One line of a tile. Points with the same name are split into separate series when their
+/// value kind, unit or flow version differ.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct DashboardSeries {
+    pub name: String,
+    pub value_kind: crate::DashboardValueKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_version_id: Option<String>,
+    /// One point per bucket of the response, in the same order.
+    pub points: Vec<DashboardSeriesPoint>,
+}
+
+/// A tile with its series. Every series shares `unit` (one scale per tile); series in other
+/// units are not drawn and are named in `other_units`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ProjectTileView {
+    pub tile: ProjectTileDef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    pub series: Vec<DashboardSeries>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_units: Vec<String>,
+}
+
+/// A flow or trigger the filters can choose.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DashboardFilterOption {
+    pub id: String,
+    pub label: String,
+}
+
+/// `GET /api/projects/{id}/dashboard`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ProjectDashboardResponse {
+    pub project_id: ProjectId,
+    pub filter: ProjectDashboardFilter,
+    pub bucket: DashboardBucket,
+    #[specta(type = Vec<specta_typescript::Number>)]
+    pub bucket_starts_utc_ms: Vec<i64>,
+    pub tiles: Vec<ProjectTileView>,
+    pub flows: Vec<DashboardFilterOption>,
+    pub triggers: Vec<DashboardFilterOption>,
+}
+
+/// One day of the Home strip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct HomeStripDay {
+    #[specta(type = specta_typescript::Number)]
+    pub day_start_utc_ms: i64,
+    pub sessions: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+}
+
+/// `GET /api/dashboard/home-strip`: the last 30 days across the known workspaces, from the
+/// stored session measures.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct HomeStripResponse {
+    #[specta(type = specta_typescript::Number)]
+    pub from_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub to_utc_ms: i64,
+    pub sessions: u32,
+    pub succeeded: u32,
+    pub failed: u32,
+    pub cards_done: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    /// The sum of reported costs; none when no CLI reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_cost_usd: Option<f64>,
+    pub days: Vec<HomeStripDay>,
+}
 
 #[cfg(test)]
 mod tests {
@@ -1631,6 +1993,7 @@ mod tests {
 
         let settings = ProjectSettings {
             documents_folder_id: None,
+            include_specs_as_context: None,
             documents_of_record: None,
             rag_strategy: Some("bm25".to_owned()),
             git_name: Some("Prometheon Bot".to_owned()),
@@ -1680,11 +2043,36 @@ mod tests {
             }"#,
         )?;
         assert_eq!(legacy_folder.default_target_branch, None);
+        assert_eq!(legacy_folder.junit_report_path, None);
+        assert_eq!(legacy_folder.preview_command, None);
+        assert_eq!(legacy_folder.preview_path, None);
+        assert_eq!(legacy_folder.proposed_preview_command, None);
+        assert_eq!(legacy_folder.preview_command_read_at_utc_ms, None);
+        assert_eq!(legacy_folder.preview_first_start_warned_at_utc_ms, None);
         assert_eq!(legacy_folder.link_status, None);
+        let legacy_folder_json = serde_json::to_string(&legacy_folder)?;
+        for key in [
+            "preview_command",
+            "preview_path",
+            "proposed_preview_command",
+            "preview_command_read_at_utc_ms",
+            "preview_first_start_warned_at_utc_ms",
+        ] {
+            assert!(
+                !legacy_folder_json.contains(key),
+                "unexpected {key} in {legacy_folder_json}"
+            );
+        }
 
         let full_folder = LinkedFolder {
             default_target_branch: Some("main".to_owned()),
             check_command: Some("cargo test".to_owned()),
+            junit_report_path: Some("target/junit.xml".to_owned()),
+            preview_command: Some("npm run dev".to_owned()),
+            preview_path: Some("dist".to_owned()),
+            proposed_preview_command: Some("vite --port $PORT".to_owned()),
+            preview_command_read_at_utc_ms: Some(1_700_000_000_123),
+            preview_first_start_warned_at_utc_ms: Some(1_700_000_000_456),
             hooks_enabled: Some(true),
             allow_submodule_commits: Some(false),
             ignored_files_to_copy: Some(vec![".env.example".to_owned()]),
@@ -1705,11 +2093,36 @@ mod tests {
                 "description": ""
             }"#,
         )?;
+        assert_eq!(legacy_input.junit_report_path, None);
+        assert_eq!(legacy_input.preview_command, None);
+        assert_eq!(legacy_input.preview_path, None);
+        assert_eq!(legacy_input.proposed_preview_command, None);
+        assert_eq!(legacy_input.preview_command_read_at_utc_ms, None);
+        assert_eq!(legacy_input.preview_first_start_warned_at_utc_ms, None);
         assert_eq!(legacy_input.confirm_git_init, None);
+        let legacy_input_json = serde_json::to_string(&legacy_input)?;
+        for key in [
+            "preview_command",
+            "preview_path",
+            "proposed_preview_command",
+            "preview_command_read_at_utc_ms",
+            "preview_first_start_warned_at_utc_ms",
+        ] {
+            assert!(
+                !legacy_input_json.contains(key),
+                "unexpected {key} in {legacy_input_json}"
+            );
+        }
 
         let full_input = LinkedFolderInput {
             default_target_branch: Some("develop".to_owned()),
             check_command: Some("npm test".to_owned()),
+            junit_report_path: Some("reports/junit.xml".to_owned()),
+            preview_command: Some("pnpm dev".to_owned()),
+            preview_path: Some("public".to_owned()),
+            proposed_preview_command: Some("python3 -m http.server".to_owned()),
+            preview_command_read_at_utc_ms: Some(1_700_000_001_000),
+            preview_first_start_warned_at_utc_ms: Some(1_700_000_002_000),
             hooks_enabled: Some(false),
             allow_submodule_commits: Some(true),
             ignored_files_to_copy: Some(vec!["config.local.json".to_owned()]),
@@ -1785,6 +2198,7 @@ mod tests {
             PromptPartOrigin::CardContext,
             PromptPartOrigin::PeerQuestion,
             PromptPartOrigin::RuntimeFooter,
+            PromptPartOrigin::ArtDirection,
         ];
         let part = |origin| ComposedPromptPart {
             origin,
@@ -1842,6 +2256,31 @@ mod tests {
         };
         let decoded: PromptPartRecord = serde_json::from_str(&serde_json::to_string(&truncated)?)?;
         assert_eq!(decoded, truncated);
+        Ok(())
+    }
+
+    #[test]
+    fn project_tile_sources_are_tagged_and_a_gap_is_null() -> Result<(), serde_json::Error> {
+        let pin = ProjectTileSource::Pin {
+            pin_name: "coverage".to_owned(),
+        };
+        assert_eq!(
+            serde_json::to_value(&pin)?,
+            serde_json::json!({"kind": "pin", "pin_name": "coverage"})
+        );
+        let measure = ProjectTileSource::Measure {
+            measure: ProjectMeasure::FirstTryQaPasses,
+        };
+        assert_eq!(
+            serde_json::to_value(&measure)?["measure"],
+            "first_try_qa_passes"
+        );
+        let gap = DashboardSeriesPoint {
+            bucket_start_utc_ms: 0,
+            value: None,
+            sessions: 0,
+        };
+        assert!(serde_json::to_value(&gap)?["value"].is_null());
         Ok(())
     }
 }

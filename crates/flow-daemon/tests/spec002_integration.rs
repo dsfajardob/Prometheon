@@ -385,7 +385,7 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
     )
     .await?;
     assert_eq!(flows_status, StatusCode::OK);
-    assert_eq!(flows.len(), 10);
+    assert_eq!(flows.len(), 18);
     assert_eq!(flows[0].template.id.as_str(), "tpl_software_factory");
     assert!(
         flows
@@ -514,6 +514,12 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         description: "Primary".to_owned(),
                         default_target_branch: None,
                         check_command: None,
+                        junit_report_path: None,
+                        preview_command: None,
+                        preview_path: None,
+                        proposed_preview_command: None,
+                        preview_command_read_at_utc_ms: None,
+                        preview_first_start_warned_at_utc_ms: None,
                         hooks_enabled: None,
                         allow_submodule_commits: None,
                         ignored_files_to_copy: None,
@@ -531,6 +537,12 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         description: "Design assets".to_owned(),
                         default_target_branch: None,
                         check_command: None,
+                        junit_report_path: None,
+                        preview_command: None,
+                        preview_path: None,
+                        proposed_preview_command: None,
+                        preview_command_read_at_utc_ms: None,
+                        preview_first_start_warned_at_utc_ms: None,
                         hooks_enabled: None,
                         allow_submodule_commits: None,
                         ignored_files_to_copy: None,
@@ -564,6 +576,12 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         description: String::new(),
                         default_target_branch: None,
                         check_command: None,
+                        junit_report_path: None,
+                        preview_command: None,
+                        preview_path: None,
+                        proposed_preview_command: None,
+                        preview_command_read_at_utc_ms: None,
+                        preview_first_start_warned_at_utc_ms: None,
                         hooks_enabled: None,
                         allow_submodule_commits: None,
                         ignored_files_to_copy: None,
@@ -581,6 +599,12 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
                         description: String::new(),
                         default_target_branch: None,
                         check_command: None,
+                        junit_report_path: None,
+                        preview_command: None,
+                        preview_path: None,
+                        proposed_preview_command: None,
+                        preview_command_read_at_utc_ms: None,
+                        preview_first_start_warned_at_utc_ms: None,
                         hooks_enabled: None,
                         allow_submodule_commits: None,
                         ignored_files_to_copy: None,
@@ -1476,6 +1500,8 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         template_ids,
         vec![
             "tpl_software_factory",
+            "tpl_research_then_build",
+            "tpl_build_then_release_notes",
             "tpl_small_fix",
             "tpl_nano_banana_studio",
             "tpl_review_my_code",
@@ -1485,6 +1511,12 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
             "flw_single_agent",
             "tpl_parallel_fanout",
             "tpl_bounded_loop",
+            "tpl_image_assets",
+            "tpl_tool_assets",
+            "tpl_marketing",
+            "tpl_game_studio",
+            "tpl_game_studio_loop",
+            "tpl_game_dev",
         ]
     );
     let software_factory = templates
@@ -1536,8 +1568,13 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         None,
     )
     .await?;
-    assert_eq!(initial_flows.len(), 10);
-    assert!(initial_flows.iter().all(|f| !f.ready_to_run));
+    assert_eq!(initial_flows.len(), 18);
+    // A flow made of flow steps only has no agent slot to bind.
+    let with_slots = initial_flows
+        .iter()
+        .filter(|f| !f.slot_readiness.is_empty());
+    assert!(with_slots.clone().all(|f| !f.ready_to_run));
+    assert_eq!(with_slots.count(), 16);
 
     // Create a Text agent and a Code agent
     let (_, text_agent): (StatusCode, AgentProfile) = send_json(
@@ -2629,6 +2666,7 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
                         commit_sha: String::new(),
                         hidden_ref: String::new(),
                         diff_asset: None,
+                        folder_heads: None,
                     }),
                 },
             ),
@@ -2946,6 +2984,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
     .await?;
 
     let valid_settings = ProjectSettings {
+        include_specs_as_context: None,
         documents_folder_id: None,
         documents_of_record: None,
         rag_strategy: Some("fts".to_owned()),
@@ -3617,6 +3656,12 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             description: String::new(),
             default_target_branch: None,
             check_command: None,
+            junit_report_path: None,
+            preview_command: None,
+            preview_path: None,
+            proposed_preview_command: None,
+            preview_command_read_at_utc_ms: None,
+            preview_first_start_warned_at_utc_ms: None,
             hooks_enabled: None,
             allow_submodule_commits: None,
             ignored_files_to_copy: None,
@@ -3642,6 +3687,12 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             description: String::new(),
             default_target_branch: None,
             check_command: None,
+            junit_report_path: None,
+            preview_command: None,
+            preview_path: None,
+            proposed_preview_command: None,
+            preview_command_read_at_utc_ms: None,
+            preview_first_start_warned_at_utc_ms: None,
             hooks_enabled: None,
             allow_submodule_commits: None,
             ignored_files_to_copy: None,
@@ -3667,6 +3718,12 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             description: String::new(),
             default_target_branch: None,
             check_command: None,
+            junit_report_path: None,
+            preview_command: None,
+            preview_path: None,
+            proposed_preview_command: None,
+            preview_command_read_at_utc_ms: None,
+            preview_first_start_warned_at_utc_ms: None,
             hooks_enabled: None,
             allow_submodule_commits: None,
             ignored_files_to_copy: None,
@@ -3877,6 +3934,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
     let sid = SessionId::generate();
     let card_id = CardId::generate();
     let mut session = Session {
+        child_of: None,
         round_team: None,
         first_estimate: None,
         current_estimate: None,
@@ -3913,6 +3971,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         skip_optional_steps: None,
         folder_bindings: None,
         launch_snapshot: None,
+        settings_snapshot: None,
         pause_reason: None,
         paused_at_utc_ms: None,
         finishing_runs_count: None,

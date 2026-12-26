@@ -16,8 +16,10 @@ use flow_contracts::{
     LabReviewId, LabRunRef, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
     OutputCheckResult, PortId, ProjectId, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
     RunResultBranch, RunStatus, RunSummary, Session, SessionEvent, SessionId, TimelineSpanKind,
-    TokenUsage, TrialRunSummary, TrialRunView, TurnId, generate_prefixed_ulid, now_utc_ms,
+    TokenUsage, TrialRunSummary, TrialRunView, TurnId, WorkspacePaths, generate_prefixed_ulid,
+    now_utc_ms,
 };
+use flow_engine::{mask_json_text, mask_secrets};
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
     Connection, Row, SqliteConnection, SqlitePool,
@@ -26,7 +28,12 @@ use sqlx::{
     },
 };
 
-use crate::{error::DaemonError, event_store::WorkspaceEventStore, storage_compat};
+use crate::{
+    error::DaemonError,
+    event_store::WorkspaceEventStore,
+    old_text_scrub::{self, ScrubStop},
+    storage_compat,
+};
 
 const DB_FILENAME: &str = "state.db";
 const DEFAULT_MAX_CONNECTIONS: u32 = 8;
@@ -106,14 +113,31 @@ const MIGRATION_EPC012_SUB_RUNS: &str = include_str!("../migrations/epc012_sub_r
 const MIGRATION_EPC006_REPLAY_KEYS: &str = include_str!("../migrations/epc006_replay_keys.sql");
 const MIGRATION_EPC006_SESSION_ROUNDS: &str =
     include_str!("../migrations/epc006_session_rounds.sql");
+const MIGRATION_EPC018_OLD_TEXT_SCRUB: &str =
+    include_str!("../migrations/epc018_old_text_scrub.sql");
+const MIGRATION_EPC008_TEST_RESULTS: &str = include_str!("../migrations/epc008_test_results.sql");
+const MIGRATION_EPC008_FOLDER_PREVIEW: &str =
+    include_str!("../migrations/epc008_folder_preview.sql");
+const MIGRATION_EPC012_PROJECT_DASHBOARD: &str =
+    include_str!("../migrations/epc012_project_dashboard.sql");
+const MIGRATION_EPC011_SEARCH_INDEX: &str = include_str!("../migrations/search_index.sql");
+const MIGRATION_EPC010_CONTEXT_FILES: &str = include_str!("../migrations/epc010_context_files.sql");
+const MIGRATION_EPC013_USAGE_RECORDS: &str = include_str!("../migrations/epc013_usage_records.sql");
+const MIGRATION_EPC006_CHANGE_SETS: &str = include_str!("../migrations/epc006_change_sets.sql");
+const MIGRATION_EPC006_CHILD_SESSIONS: &str =
+    include_str!("../migrations/epc006_child_sessions.sql");
+const MIGRATION_EPC006_HANDOVERS: &str = include_str!("../migrations/epc006_handovers.sql");
+const MIGRATION_EPC006_SESSION_MEASURES_TREE: &str =
+    include_str!("../migrations/epc006_session_measures_tree.sql");
 const MIGRATION_EPC015_ASSET_WORK: &str = include_str!("../migrations/epc015_asset_work.sql");
 const MIGRATION_EPC015_ASSET_COLLECTION: &str =
     include_str!("../migrations/epc015_asset_collection.sql");
+const MIGRATION_EPC015_ART_DIRECTION: &str = include_str!("../migrations/epc015_art_direction.sql");
 const MIGRATION_EPC015_MEDIA_REVIEW: &str = include_str!("../migrations/epc015_media_review.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 50;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 61;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -276,10 +300,14 @@ impl DaemonDb {
         &self.pool
     }
 
-    /// Lists all persisted flow summaries ordered by most recently updated first.
+    /// Lists all persisted flow summaries ordered by most recently updated first, each with
+    /// when it was archived as its indexed graph says.
     pub async fn list_flows(&self) -> Result<Vec<FlowSummary>, DaemonError> {
         let rows = sqlx::query(
-            "SELECT id, name, description, node_count, edge_count, updated_at_ms
+            "SELECT id, name, description, node_count, edge_count, updated_at_ms,
+                    CASE WHEN json_valid(graph_json)
+                         THEN json_extract(graph_json, '$.ui_meta.archived_at_utc_ms') END
+                        AS archived_at_utc_ms
              FROM flows
              ORDER BY updated_at_ms DESC, id ASC",
         )
@@ -362,6 +390,7 @@ impl DaemonDb {
             current_version_id: None,
             session_count: None,
             last_run_at_utc_ms: None,
+            archived_at_utc_ms: graph.ui_meta.as_ref().and_then(|m| m.archived_at_utc_ms),
         })
     }
 
@@ -445,6 +474,14 @@ impl DaemonDb {
 pub struct WorkspaceDb {
     pool: SqlitePool,
     event_store: Arc<WorkspaceEventStore>,
+    /// Behind one pointer: a clone stays small, and so do the futures that hold one.
+    opened: Arc<OpenedStore>,
+}
+
+#[derive(Debug)]
+struct OpenedStore {
+    /// The `store.db` file this store was opened from.
+    store_db_path: PathBuf,
     /// Set on a store written by a newer Prometheon (opened read-only): the upgrade guidance.
     newer_store: Option<String>,
 }
@@ -454,8 +491,20 @@ impl WorkspaceDb {
     /// workspace store schema migrations.
     ///
     /// Like [`DaemonDb::connect`], a newer store is refused untouched and an older one is backed
-    /// up beside itself before its upgrade. The store is 0600; folders it creates are 0700.
+    /// up beside itself before its upgrade. The store is 0600; folders it creates are 0700. An
+    /// upgraded store then has the texts it held from before masking cleaned, once
+    /// ([`crate::old_text_scrub`]).
     pub async fn connect(store_db_path: &Path) -> Result<Self, DaemonError> {
+        Self::connect_scrubbing(store_db_path, ScrubStop::Never).await
+    }
+
+    /// [`Self::connect`] whose cleaning of old texts stops at `stop`, as a daemon stopped there
+    /// leaves it (for tests).
+    #[doc(hidden)]
+    pub async fn connect_scrubbing(
+        store_db_path: &Path,
+        stop: ScrubStop,
+    ) -> Result<Self, DaemonError> {
         if let Some(parent) = store_db_path.parent() {
             storage_compat::create_private_dirs(parent)?;
         }
@@ -477,11 +526,15 @@ impl WorkspaceDb {
             run_workspace_migrations,
         )
         .await?;
+        old_text_scrub::run(&pool, store_db_path, stored.is_none(), stop).await;
         let event_store = Arc::new(WorkspaceEventStore::new(pool.clone()));
         Ok(Self {
             pool,
             event_store,
-            newer_store: None,
+            opened: Arc::new(OpenedStore {
+                store_db_path: store_db_path.to_path_buf(),
+                newer_store: None,
+            }),
         })
     }
 
@@ -530,7 +583,10 @@ impl WorkspaceDb {
         Ok(Some(Self {
             pool,
             event_store,
-            newer_store,
+            opened: Arc::new(OpenedStore {
+                store_db_path: store_db_path.to_path_buf(),
+                newer_store,
+            }),
         }))
     }
 
@@ -538,7 +594,7 @@ impl WorkspaceDb {
     /// read-only; `None` for a store this version can write.
     #[must_use]
     pub fn newer_store(&self) -> Option<&str> {
-        self.newer_store.as_deref()
+        self.opened.newer_store.as_deref()
     }
 
     /// Marks every `Queued` or `Running` run not in `active_run_ids` as `Failed` with `reason`
@@ -557,6 +613,7 @@ impl WorkspaceDb {
         .fetch_all(&self.pool)
         .await?;
 
+        let masked_reason = mask_secrets(reason);
         let mut failed = Vec::new();
         for run_id in rows.into_iter().map(RunId::new) {
             if active_run_ids.contains(&run_id) {
@@ -567,7 +624,7 @@ impl WorkspaceDb {
                 run_id: run_id.clone(),
                 status: RunStatus::Failed,
                 timestamp_unix_ms: finished_at_ms,
-                error: Some(reason.to_owned()),
+                error: Some(masked_reason.as_ref().to_owned()),
             };
             self.event_store
                 .append(NewEvent::run(run_id.clone(), None, event))
@@ -580,7 +637,7 @@ impl WorkspaceDb {
             )
             .bind(run_status_to_str(RunStatus::Failed))
             .bind(u64_to_i64(finished_at_ms))
-            .bind(reason)
+            .bind(masked_reason.as_ref())
             .bind(run_id.as_str())
             .execute(&self.pool)
             .await?;
@@ -604,6 +661,14 @@ impl WorkspaceDb {
         &self.event_store
     }
 
+    /// The paths of this store's workspace, when the store sits where [`WorkspacePaths`] puts
+    /// it (`None` for a store opened from anywhere else).
+    pub(crate) fn workspace_paths(&self) -> Option<WorkspacePaths> {
+        let at = &self.opened.store_db_path;
+        let paths = WorkspacePaths::of(at.parent()?.parent()?);
+        (&paths.store_db == at).then_some(paths)
+    }
+
     /// Inserts a new run snapshot row and initializes `Pending` rows in `node_runs` for all nodes.
     pub async fn insert_run(
         &self,
@@ -612,7 +677,8 @@ impl WorkspaceDb {
         status: RunStatus,
         started_at_ms: u64,
     ) -> Result<(), DaemonError> {
-        let flow_snapshot_json = serde_json::to_string(flow)?;
+        let raw_snapshot_json = serde_json::to_string(flow)?;
+        let flow_snapshot_json = mask_json_text(&raw_snapshot_json);
         let healthy_quota_json = serde_json::to_string(&QuotaStatus::Healthy)?;
         let empty_outputs_json = "{}";
 
@@ -626,7 +692,7 @@ impl WorkspaceDb {
         )
         .bind(run_id.as_str())
         .bind(flow.id.as_str())
-        .bind(&flow_snapshot_json)
+        .bind(flow_snapshot_json.as_ref())
         .bind(run_status_to_str(status))
         .bind(u64_to_i64(started_at_ms))
         .execute(&mut *tx)
@@ -667,12 +733,13 @@ impl WorkspaceDb {
         }
         let mut tx = self.pool.begin().await?;
         for (node_id, prompt) in composed_prompts {
-            let json = serde_json::to_string(prompt)?;
+            let raw_json = serde_json::to_string(prompt)?;
+            let json = mask_json_text(&raw_json);
             sqlx::query(
                 "UPDATE node_runs SET composed_prompt_json = ?1
                  WHERE run_id = ?2 AND node_id = ?3 AND iteration = 0",
             )
-            .bind(&json)
+            .bind(json.as_ref())
             .bind(run_id.as_str())
             .bind(node_id.as_str())
             .execute(&mut *tx)
@@ -689,9 +756,10 @@ impl WorkspaceDb {
         status: RunStatus,
         error: Option<&str>,
     ) -> Result<(), DaemonError> {
+        let masked_err = error.map(mask_secrets);
         sqlx::query("UPDATE runs SET status = ?1, error = ?2 WHERE id = ?3")
             .bind(run_status_to_str(status))
-            .bind(error)
+            .bind(masked_err.as_deref())
             .bind(run_id.as_str())
             .execute(&self.pool)
             .await?;
@@ -725,9 +793,10 @@ impl WorkspaceDb {
         result_branches: Option<&[RunResultBranch]>,
     ) -> Result<(), DaemonError> {
         let result_branches_json = match result_branches.filter(|b| !b.is_empty()) {
-            Some(branches) => Some(serde_json::to_string(branches)?),
+            Some(branches) => Some(mask_json_text(&serde_json::to_string(branches)?).into_owned()),
             None => None,
         };
+        let masked_err = error.map(mask_secrets);
         sqlx::query(
             "UPDATE runs
              SET status = ?1,
@@ -742,7 +811,7 @@ impl WorkspaceDb {
         .bind(u64_to_i64(finished_at_ms))
         .bind(u64_to_i64(total_tokens.input_tokens))
         .bind(u64_to_i64(total_tokens.output_tokens))
-        .bind(error)
+        .bind(masked_err.as_deref())
         .bind(result_branches_json.as_deref())
         .bind(run_id.as_str())
         .execute(&self.pool)
@@ -756,21 +825,24 @@ impl WorkspaceDb {
         run_id: &RunId,
         snapshot: &NodeExecutionSnapshot,
     ) -> Result<(), DaemonError> {
-        let quota_json = serde_json::to_string(&snapshot.quota_status)?;
+        let quota_json =
+            mask_json_text(&serde_json::to_string(&snapshot.quota_status)?).into_owned();
         let break_reason_json = match &snapshot.break_reason {
-            Some(reason) => Some(serde_json::to_string(reason)?),
+            Some(reason) => Some(mask_json_text(&serde_json::to_string(reason)?).into_owned()),
             None => None,
         };
-        let outputs_json = serde_json::to_string(&snapshot.outputs)?;
+        let outputs_json = mask_json_text(&serde_json::to_string(&snapshot.outputs)?).into_owned();
         let log_asset_json = match &snapshot.log_asset {
-            Some(asset) => Some(serde_json::to_string(asset)?),
+            Some(asset) => Some(mask_json_text(&serde_json::to_string(asset)?).into_owned()),
             None => None,
         };
         let composed_prompt_json = snapshot
             .composed_prompt
             .as_ref()
             .map(serde_json::to_string)
-            .transpose()?;
+            .transpose()?
+            .map(|raw| mask_json_text(&raw).into_owned());
+        let masked_error = snapshot.error.as_deref().map(mask_secrets);
 
         sqlx::query(
             "INSERT INTO node_runs (
@@ -799,7 +871,7 @@ impl WorkspaceDb {
         .bind(break_reason_json.as_deref())
         .bind(&outputs_json)
         .bind(log_asset_json.as_deref())
-        .bind(snapshot.error.as_deref())
+        .bind(masked_error.as_deref())
         .bind(composed_prompt_json.as_deref())
         .execute(&self.pool)
         .await?;
@@ -976,11 +1048,12 @@ impl WorkspaceDb {
         aid: &AgentId,
         brief: &str,
     ) -> Result<(), DaemonError> {
+        let masked_brief = mask_secrets(brief);
         let sql = "INSERT INTO trial_runs (run_id, agent_id, brief, output_check_json) VALUES (?1, ?2, ?3, NULL)";
         sqlx::query(sql)
             .bind(id.as_str())
             .bind(aid.as_str())
-            .bind(brief)
+            .bind(masked_brief.as_ref())
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -988,8 +1061,10 @@ impl WorkspaceDb {
 
     /// Marks a trial as the run of one Prompt Lab cell.
     pub async fn set_trial_lab(&self, id: &RunId, lab: &LabRunRef) -> Result<(), DaemonError> {
+        let raw = serde_json::to_string(lab)?;
+        let masked = mask_json_text(&raw);
         sqlx::query("UPDATE trial_runs SET lab_json = ?1 WHERE run_id = ?2")
-            .bind(serde_json::to_string(lab)?)
+            .bind(masked.as_ref())
             .bind(id.as_str())
             .execute(&self.pool)
             .await?;
@@ -1015,8 +1090,10 @@ impl WorkspaceDb {
         id: &RunId,
         check: &OutputCheckResult,
     ) -> Result<(), DaemonError> {
+        let raw = serde_json::to_string(check)?;
+        let masked = mask_json_text(&raw);
         sqlx::query("UPDATE trial_runs SET output_check_json = ?1 WHERE run_id = ?2")
-            .bind(serde_json::to_string(check)?)
+            .bind(masked.as_ref())
             .bind(id.as_str())
             .execute(&self.pool)
             .await?;
@@ -1087,6 +1164,7 @@ impl WorkspaceDb {
     /// Persists an [`AssetHandle`]'s metadata row into the `assets` table (idempotent on `hash`).
     pub async fn insert_asset(&self, handle: &AssetHandle) -> Result<(), DaemonError> {
         let created_at_ms = now_unix_ms();
+        let filename = mask_secrets(&handle.filename);
 
         sqlx::query(
             "INSERT INTO assets (
@@ -1098,7 +1176,7 @@ impl WorkspaceDb {
         .bind(asset_kind_to_str(handle.kind))
         .bind(&handle.mime)
         .bind(u64_to_i64(handle.size_bytes))
-        .bind(&handle.filename)
+        .bind(filename.as_ref())
         .bind(handle.producer_node.as_str())
         .bind(u64_to_i64(created_at_ms))
         .execute(&self.pool)
@@ -1384,13 +1462,62 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // One row per round of a session (EPC-006 FTR-ROUND, step 45; written as 39 on the epic
     // branch).
     apply_additive_migration(pool, MIGRATION_EPC006_SESSION_ROUNDS).await?;
-    // Asset tries and picture requests (EPC-015 FTR-ASSET, step 48; written as 38 on its
-    // feature branch; 46 and 47 are taken by EPC-018 MASKING and EPC-007 CHANGES).
+    // Where the cleaning of the texts stored before masking stands (EPC-018 FTR-MASKING, step 46;
+    // written as 44 on its own branch).
+    apply_additive_migration(pool, MIGRATION_EPC018_OLD_TEXT_SCRUB).await?;
+    // Per-folder JUnit path plus test_runs and test_results tables (EPC-008 FTR-RESULTS, step 47;
+    // written as 36 on lane-b).
+    apply_additive_migration(pool, MIGRATION_EPC008_TEST_RESULTS).await?;
+    // Per-folder preview settings and approval timestamps (EPC-008 FTR-PREVIEW, step 48; written
+    // as 37 on lane-b).
+    apply_additive_migration(pool, MIGRATION_EPC008_FOLDER_PREVIEW).await?;
+    // Project dashboard tiles and per-session measures (EPC-012 FTR-PROJECTDASH, step 49).
+    apply_additive_migration(pool, MIGRATION_EPC012_PROJECT_DASHBOARD).await?;
+    // Change sets of steps without a card, and step comments' turn and round (EPC-006
+    // FTR-CHANGES, step 50; written as 40 on the feature branch, then 47 and 49 at the syncs).
+    apply_additive_migration(pool, MIGRATION_EPC006_CHANGE_SETS).await?;
+    // A child session's link to its parent and its tree (EPC-006 FTR-NESTED, step 51; written as
+    // 47 on the epic branch while `dev` took 47 to 49).
+    apply_additive_migration(pool, MIGRATION_EPC006_CHILD_SESSIONS).await?;
+    // What each child session handed its parent's flow step (EPC-006 FTR-HANDOVER, step 52;
+    // written as 48 on the epic branch).
+    apply_additive_migration(pool, MIGRATION_EPC006_HANDOVERS).await?;
+    // The top session of a session's tree on its kept numbers (EPC-006 close, step 53).
+    apply_additive_migration(pool, MIGRATION_EPC006_SESSION_MEASURES_TREE).await?;
+    // The search index of the workspace and the triggers that keep it current (EPC-011
+    // FTR-SEARCH, step 54; written as 50 on lane-b).
+    apply_additive_migration(pool, MIGRATION_EPC011_SEARCH_INDEX).await?;
+    crate::search_db::install(pool).await?;
+    // A project's context files (EPC-010 FTR-FILES, step 55; written as 51 on the feature).
+    apply_additive_migration(pool, MIGRATION_EPC010_CONTEXT_FILES).await?;
+    // One usage record per finished invocation (EPC-013 FTR-USAGE, step 56; written as 55 on
+    // the task). A store from before it gets the records of its invocations once.
+    let before: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(pool)
+        .await?;
+    apply_additive_migration(pool, MIGRATION_EPC013_USAGE_RECORDS).await?;
+    if before < 56 {
+        crate::usage_db::backfill_from_invocations(pool).await?;
+    }
+    // Step 57 is kept free for Line B's PRICING (EPC-013), which reaches `dev` first.
+    // EPC-015's four steps below are PROVISIONAL: 58 to 61 here, after PRICING's 57. Renumber
+    // them again if `dev` takes more steps before this branch is merged onto it. All four are
+    // additive and run on every store below the app's number, so a store that already has them
+    // is unchanged.
+    // Asset tries and picture requests (EPC-015 FTR-ASSET, step 58; written as 38 on its feature
+    // branch, then 48, 54 and 56 at the `dev` syncs).
     apply_additive_migration(pool, MIGRATION_EPC015_ASSET_WORK).await?;
     // The catalog of collected files and a linked folder's asset rules (EPC-015 FTR-ASSETPATH,
-    // step 49 on this branch, after ASSET's 48).
+    // step 59; written as 49, then 55 and 57, after ASSET's step).
     apply_additive_migration(pool, MIGRATION_EPC015_ASSET_COLLECTION).await?;
-    // Media review comment anchors and pending candidate swaps (EPC-015 FTR-MEDIA, step 50).
+    // The project's optional art direction, one singleton row per workspace (EPC-015 FTR-ART,
+    // step 60; written as 50 on its feature branch, after ASSETPATH's 49). It reads no table of
+    // another step.
+    apply_additive_migration(pool, MIGRATION_EPC015_ART_DIRECTION).await?;
+    // Media review: a review comment's asset and its place in it, and the candidate swaps a
+    // send-back applies (EPC-015 FTR-MEDIA, step 61; written as 50 on its feature branch). It
+    // adds columns to `review_comments` (steps 37 and 50), and its rows name assets of the
+    // catalog (59) and tries (58); who uses an asset also reads the art direction (60).
     apply_additive_migration(pool, MIGRATION_EPC015_MEDIA_REVIEW).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1521,6 +1648,7 @@ fn row_to_flow_summary(row: &SqliteRow) -> Result<FlowSummary, DaemonError> {
     let node_count: i64 = row.try_get("node_count")?;
     let edge_count: i64 = row.try_get("edge_count")?;
     let updated_at_ms: i64 = row.try_get("updated_at_ms")?;
+    let archived_at_utc_ms: Option<i64> = row.try_get("archived_at_utc_ms")?;
 
     Ok(FlowSummary {
         id: FlowId::new(id),
@@ -1532,10 +1660,11 @@ fn row_to_flow_summary(row: &SqliteRow) -> Result<FlowSummary, DaemonError> {
         current_version_id: None,
         session_count: None,
         last_run_at_utc_ms: None,
+        archived_at_utc_ms,
     })
 }
 
-fn row_to_run_summary(row: &SqliteRow) -> Result<RunSummary, DaemonError> {
+pub(crate) fn row_to_run_summary(row: &SqliteRow) -> Result<RunSummary, DaemonError> {
     let id: String = row.try_get("id")?;
     let flow_id: String = row.try_get("flow_id")?;
     let status_raw: String = row.try_get("status")?;
@@ -1940,6 +2069,18 @@ pub(crate) async fn read_workspace_snapshot_meta(
     .await;
     let _ = conn.close().await;
     out
+}
+
+/// A second connection to the store at `path` holding its write lock (`BEGIN IMMEDIATE`) until
+/// it runs `COMMIT`: a writer outside the pool, for tests of what waits for it.
+#[cfg(test)]
+pub(crate) async fn hold_store_write_lock(
+    path: &Path,
+) -> Result<sqlx::SqliteConnection, sqlx::Error> {
+    use sqlx::ConnectOptions as _;
+    let mut conn = SqliteConnectOptions::new().filename(path).connect().await?;
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut conn).await?;
+    Ok(conn)
 }
 
 #[cfg(test)]
@@ -2852,7 +2993,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (50, 50));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2872,6 +3013,7 @@ mod tests {
             [
                 "idx_review_comments_asset_id",
                 "idx_review_comments_session_card_state",
+                "idx_review_comments_step",
                 "review_comments",
                 "sqlite_autoindex_review_comments_1",
             ]
@@ -2898,6 +3040,8 @@ mod tests {
             ("anchor_status", 0),
             ("created_at_ms", 0),
             ("updated_at_ms", 0),
+            ("turn_id", 0),
+            ("round", 0),
             ("asset_id", 0),
             ("media_anchor_json", 0),
         ]
@@ -2925,7 +3069,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (50, 50));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -2972,7 +3116,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (50, 50));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',
@@ -2990,6 +3134,147 @@ mod tests {
                 "idx_trigger_runs_outcome_fired",
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_35_upgrades_with_test_results() -> Result<(), Box<dyn std::error::Error>> {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE test_results; DROP TABLE test_runs; PRAGMA user_version = 35")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: test_runs and test_results belong only in WorkspaceDb"
+        );
+        let junit_col: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM pragma_table_info('project_linked_folders') WHERE name = 'junit_report_path'",
+        )
+        .fetch_optional(upgraded.pool())
+        .await?;
+        assert_eq!(junit_col, Some(1));
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%' ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(
+            names,
+            [
+                "idx_test_results_run",
+                "idx_test_runs_session_card_iter",
+                "idx_test_runs_session_recorded",
+                "sqlite_autoindex_test_results_1",
+                "sqlite_autoindex_test_runs_1",
+                "test_results",
+                "test_runs",
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_36_upgrades_with_folder_preview() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "ALTER TABLE project_linked_folders DROP COLUMN preview_command;
+             ALTER TABLE project_linked_folders DROP COLUMN preview_path;
+             ALTER TABLE project_linked_folders DROP COLUMN proposed_preview_command;
+             ALTER TABLE project_linked_folders DROP COLUMN preview_command_read_at_utc_ms;
+             ALTER TABLE project_linked_folders DROP COLUMN preview_first_start_warned_at_utc_ms;
+             INSERT INTO project_linked_folders
+                 (id, path, label, is_primary_output, access, git_branch, description)
+                 VALUES ('fld_legacy', '/tmp/ws', 'Root', 1, 'ReadWrite', 'main', '');
+             PRAGMA user_version = 36",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
+
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'project_linked_folders'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: project_linked_folders preview columns belong only in WorkspaceDb"
+        );
+
+        let expected_cols = [
+            "preview_command",
+            "preview_path",
+            "proposed_preview_command",
+            "preview_command_read_at_utc_ms",
+            "preview_first_start_warned_at_utc_ms",
+        ];
+        for col in expected_cols {
+            let present: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM pragma_table_info('project_linked_folders') WHERE name = ?1",
+            )
+            .bind(col)
+            .fetch_optional(upgraded.pool())
+            .await?;
+            assert_eq!(
+                present,
+                Some(1),
+                "missing project_linked_folders.{col} in store.db"
+            );
+            let in_daemon_cols: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pragma_table_info('project_linked_folders') WHERE name = ?1",
+            )
+            .bind(col)
+            .fetch_one(daemon_db.pool())
+            .await?;
+            assert_eq!(in_daemon_cols, 0, "unexpected {col} in state.db");
+        }
+
+        type PreviewCols = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+        );
+        let legacy_vals: PreviewCols = sqlx::query_as(
+            "SELECT preview_command, preview_path, proposed_preview_command,
+                    preview_command_read_at_utc_ms, preview_first_start_warned_at_utc_ms
+             FROM project_linked_folders WHERE id = 'fld_legacy'",
+        )
+        .fetch_one(upgraded.pool())
+        .await?;
+        assert_eq!(legacy_vals, (None, None, None, None, None));
         Ok(())
     }
 
@@ -3288,7 +3573,479 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_store_at_49_upgrades_with_media_review() -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_store_at_50_gains_the_child_session_columns_and_one_child_per_work()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let commented = MIGRATION_EPC006_CHILD_SESSIONS.lines();
+        assert!(
+            commented
+                .filter(|l| l.trim_start().starts_with("--"))
+                .all(|l| !l.contains(';'))
+        );
+        let columns = [
+            "parent_session_id",
+            "top_session_id",
+            "parent_run_key",
+            "parent_attempt",
+            "depth",
+            "session_path_json",
+        ];
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "DROP INDEX idx_sessions_parent_run_key; DROP INDEX idx_sessions_top_session;
+             ALTER TABLE sessions DROP COLUMN parent_session_id;
+             ALTER TABLE sessions DROP COLUMN top_session_id;
+             ALTER TABLE sessions DROP COLUMN parent_run_key;
+             ALTER TABLE sessions DROP COLUMN parent_attempt;
+             ALTER TABLE sessions DROP COLUMN depth;
+             ALTER TABLE sessions DROP COLUMN session_path_json; PRAGMA user_version = 50",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let pool = upgraded.pool();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
+        let nullable: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_table_info('sessions') WHERE \"notnull\" = 0 \
+             AND cid >= (SELECT cid FROM pragma_table_info('sessions') \
+                         WHERE name = 'parent_session_id') ORDER BY cid",
+        )
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(nullable, columns);
+        let (foreign_keys, flow_uses, indexes): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM pragma_foreign_key_list('sessions')), \
+                    (SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%flow_uses%'), \
+                    (SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN \
+                        ('idx_sessions_parent_run_key', 'idx_sessions_top_session'))",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!((foreign_keys, flow_uses, indexes), (0, 0, 2));
+        // (session, parent, attempt, stored): many top sessions, one child per work and attempt.
+        for (id, parent, attempt, stored) in [
+            ("ses_a", None, None, true),
+            ("ses_b", None, None, true),
+            ("ses_c1", Some("ses_a"), Some(1), true),
+            ("ses_c2", Some("ses_a"), Some(1), false),
+            ("ses_c3", Some("ses_a"), Some(2), true),
+            ("ses_c4", Some("ses_b"), Some(1), true),
+        ] {
+            let insert = sqlx::query(
+                "INSERT INTO sessions (id, status, session_json, created_at_utc_ms, \
+                 updated_at_utc_ms, parent_session_id, top_session_id, parent_run_key, \
+                 parent_attempt, depth) VALUES (?1, 'Running', '{}', 1, 1, ?2, ?2, 'k', ?3, 1)",
+            )
+            .bind(id)
+            .bind(parent)
+            .bind(attempt)
+            .execute(pool)
+            .await;
+            assert_eq!(insert.is_ok(), stored, "{id}");
+        }
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE sql LIKE '%parent_session_id%'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: child sessions live only in the workspace store"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_51_gains_the_handovers_table_keyed_by_child()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let commented = MIGRATION_EPC006_HANDOVERS.lines();
+        assert!(
+            commented
+                .filter(|l| l.trim_start().starts_with("--"))
+                .all(|l| !l.contains(';'))
+        );
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE handovers; PRAGMA user_version = 51")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        // Twice: a second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let pool = upgraded.pool();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
+        let key: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_table_info('handovers') WHERE pk > 0 ORDER BY pk",
+        )
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(key, ["child_session_id"]);
+        let step: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_index_info('idx_handovers_parent_step') ORDER BY seqno",
+        )
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(
+            step,
+            [
+                "parent_session_id",
+                "parent_round",
+                "parent_node_id",
+                "parent_iteration"
+            ]
+        );
+        let unique: i64 = sqlx::query_scalar(
+            "SELECT \"unique\" FROM pragma_index_list('handovers')
+             WHERE name = 'idx_handovers_parent_step'",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(unique, 0, "each loop pass of a step keeps its own handover");
+        let in_state_db: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%handovers%'")
+                .fetch_one(daemon_db.pool())
+                .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: handovers live only in the workspace store"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_49_gains_the_change_sets_table() -> Result<(), Box<dyn std::error::Error>> {
+        // `apply_additive_migration` splits on `;`, so no comment may hold one.
+        let commented = MIGRATION_EPC006_CHANGE_SETS.lines();
+        assert!(
+            commented
+                .filter(|l| l.trim_start().starts_with("--"))
+                .all(|l| !l.contains(';'))
+        );
+
+        let (data_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "DROP TABLE change_sets; DROP INDEX idx_review_comments_step;
+             ALTER TABLE review_comments DROP COLUMN turn_id;
+             ALTER TABLE review_comments DROP COLUMN round; PRAGMA user_version = 49",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        let schema = "SELECT type || ' ' || name || ' ' || COALESCE(sql, '') FROM sqlite_master
+                      ORDER BY name";
+        let once: Vec<String> = sqlx::query_scalar(schema)
+            .fetch_all(upgraded.pool())
+            .await?;
+        // A second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let twice: Vec<String> = sqlx::query_scalar(schema)
+            .fetch_all(upgraded.pool())
+            .await?;
+        assert_eq!(once, twice);
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!(version, WORKSPACE_SCHEMA_VERSION);
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE name IN
+                ('idx_change_sets_turn', 'idx_review_comments_step') ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(
+            indexes,
+            ["idx_change_sets_turn", "idx_review_comments_step"]
+        );
+        let added: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_table_info('review_comments')
+             WHERE name IN ('turn_id', 'round') ORDER BY cid",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(added, ["turn_id", "round"]);
+        let insert = |id: &'static str| {
+            sqlx::query(
+                "INSERT INTO change_sets (id, session_id, turn_id, round, attempt, folder_id,
+                    head_sha, recorded_at_utc_ms, record_json)
+                 VALUES (?1, 'ses_1', 'trn_build', 1, 1, 'fld_1', 'b2', 10, '{}')",
+            )
+            .bind(id)
+        };
+        insert("chs_1").execute(upgraded.pool()).await?;
+        // The same head of the same folder is one change set.
+        assert!(insert("chs_2").execute(upgraded.pool()).await.is_err());
+
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%change_sets%'
+                OR name = 'idx_review_comments_step'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: change sets live only in the workspace store"
+        );
+        Ok(())
+    }
+
+    /// The tables and their columns in order, by name: a store's shape without the SQL text.
+    async fn store_shape(pool: &SqlitePool) -> Result<Vec<String>, DaemonError> {
+        let names: Vec<(String, String)> = sqlx::query_as(
+            "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .fetch_all(pool)
+        .await?;
+        let mut shape = Vec::new();
+        for (kind, name) in names {
+            let columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info(?1) ORDER BY cid")
+                    .bind(&name)
+                    .fetch_all(pool)
+                    .await?;
+            shape.push(format!("{kind} {name} ({})", columns.join(", ")));
+        }
+        Ok(shape)
+    }
+
+    #[tokio::test]
+    async fn a_store_at_49_from_dev_upgrades_through_the_epic_006_steps()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (fresh_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let fresh = WorkspaceDb::connect(&WorkspacePaths::of(fresh_tmp.path()).store_db).await?;
+        let want = store_shape(fresh.pool()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        // The store as `dev` leaves it at step 49 (RESULTS 47, PREVIEW 48, PROJECTDASH 49): no
+        // change sets (50), no child sessions (51), no handovers (52), no tree on the kept
+        // numbers (53), and none of epic 015's columns on the review comments (61); with rows of
+        // its own.
+        sqlx::raw_sql(
+            "DROP TABLE handovers;
+             ALTER TABLE session_measures DROP COLUMN top_session_id;
+             DROP INDEX idx_sessions_parent_run_key; DROP INDEX idx_sessions_top_session;
+             ALTER TABLE sessions DROP COLUMN parent_session_id;
+             ALTER TABLE sessions DROP COLUMN top_session_id;
+             ALTER TABLE sessions DROP COLUMN parent_run_key;
+             ALTER TABLE sessions DROP COLUMN parent_attempt;
+             ALTER TABLE sessions DROP COLUMN depth;
+             ALTER TABLE sessions DROP COLUMN session_path_json;
+             DROP TABLE change_sets; DROP INDEX idx_review_comments_step;
+             ALTER TABLE review_comments DROP COLUMN turn_id;
+             ALTER TABLE review_comments DROP COLUMN round;
+             DROP INDEX idx_review_comments_asset_id;
+             ALTER TABLE review_comments DROP COLUMN asset_id;
+             ALTER TABLE review_comments DROP COLUMN media_anchor_json;
+             INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms)
+                 VALUES ('ses_dev', 'Completed', '{}', 1, 2);
+             INSERT INTO session_measures (session_id, name, from_pin, value_kind, unit, flow_id,
+                 flow_version_id, trigger_id, value, ended_at_utc_ms)
+                 VALUES ('ses_dev', 'succeeded', 0, 'number', NULL, 'flw_a', NULL, NULL, 1.0, 2);
+             INSERT INTO project_tiles (id, project_id, title, source_json, mode, position)
+                 VALUES ('tile_1', 'prj_1', 'Tokens', '{}', 'sum', 0);
+             PRAGMA user_version = 49",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        let at_49 = store_shape(ws_db.pool()).await?;
+        assert!(
+            at_49
+                .iter()
+                .all(|t| !t.contains("handovers") && !t.contains("change_sets"))
+        );
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        let pool = upgraded.pool();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
+        // The same shape as a new store, and a second pass changes nothing.
+        assert_eq!(store_shape(pool).await?, want);
+        run_workspace_migrations(pool).await?;
+        assert_eq!(store_shape(pool).await?, want);
+        // `dev`'s rows are read as they were; the session is a top session.
+        let session: (String, Option<String>, Option<String>) =
+            sqlx::query_as("SELECT status, parent_session_id, top_session_id FROM sessions")
+                .fetch_one(pool)
+                .await?;
+        assert_eq!(session, ("Completed".to_owned(), None, None));
+        let kept: (String, f64) = sqlx::query_as(
+            "SELECT session_id, value FROM session_measures WHERE name = 'succeeded'",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(kept, ("ses_dev".to_owned(), 1.0));
+        let tiles: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM project_tiles")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!(tiles, 1);
+        Ok(())
+    }
+
+    /// The rows a store at `dev`'s step 56 holds in its own tables, one line each.
+    async fn rows_of_dev(pool: &SqlitePool) -> Result<Vec<String>, DaemonError> {
+        Ok(sqlx::query_scalar(
+            "SELECT 'session ' || id || ' ' || COALESCE(top_session_id, '-') FROM sessions
+             UNION ALL SELECT 'folder ' || id || ' ' || junit_report_path || ' ' || preview_command
+                 FROM project_linked_folders
+             UNION ALL SELECT 'handover ' || child_session_id || ' ' || deterministic_note
+                 FROM handovers
+             UNION ALL SELECT 'measure ' || session_id || ' ' || top_session_id || ' ' || value
+                 FROM session_measures
+             UNION ALL SELECT 'context ' || id || ' ' || filename || ' ' || text_body
+                 FROM context_files
+             UNION ALL SELECT 'usage ' || invocation_id || ' ' || COALESCE(input_tokens, 'null')
+                 || ' ' || COALESCE(output_tokens, 'null') FROM usage_records
+             UNION ALL SELECT 'comment ' || id || ' ' || card_id || ' ' || COALESCE(turn_id, '-')
+                 || ' ' || body FROM review_comments
+             ORDER BY 1",
+        )
+        .fetch_all(pool)
+        .await?)
+    }
+
+    /// EPC-015's steps (58 asset work, 59 asset collection, 60 art direction, 61 media review;
+    /// provisional until PRICING takes 57 on `dev`) on a store `dev` left at its last step, 56,
+    /// with rows of its own (a usage count nobody reported stays NULL, a step's comment keeps its
+    /// round): the store takes the new tables and columns, keeps every row, ends in the shape of
+    /// a new store, and a second pass changes nothing.
+    #[tokio::test]
+    async fn a_store_at_the_last_dev_step_takes_the_epic_015_steps_and_keeps_its_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (fresh_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let fresh = WorkspaceDb::connect(&WorkspacePaths::of(fresh_tmp.path()).store_db).await?;
+        let want = store_shape(fresh.pool()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "DROP TABLE asset_tries; DROP TABLE picture_requests; DROP TABLE asset_catalog;
+             ALTER TABLE project_linked_folders DROP COLUMN asset_rules_json;
+             DROP TABLE art_direction; DROP TABLE pending_candidate_swaps;
+             DROP INDEX idx_review_comments_asset_id;
+             ALTER TABLE review_comments DROP COLUMN media_anchor_json;
+             ALTER TABLE review_comments DROP COLUMN asset_id;
+             INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms)
+                 VALUES ('ses_top', 'Completed', '{}', 1, 2);
+             INSERT INTO sessions (id, status, session_json, created_at_utc_ms, updated_at_utc_ms,
+                 parent_session_id, top_session_id, parent_run_key, parent_attempt, depth)
+                 VALUES ('ses_kid', 'Completed', '{}', 1, 2, 'ses_top', 'ses_top', 'k', 1, 1);
+             INSERT INTO handovers (child_session_id, parent_session_id, top_session_id,
+                 parent_node_id, parent_round, parent_iteration, attempt, flow_id, status,
+                 values_json, deliveries_json, assets_json, deterministic_note, open_items_json,
+                 created_at_utc_ms)
+                 VALUES ('ses_kid', 'ses_top', 'ses_top', 'sub', 1, 1, 1, 'flw_kid', 'Completed',
+                 '{}', '[]', '[]', 'Done.', '[]', 2);
+             INSERT INTO session_measures (session_id, name, value_kind, value, ended_at_utc_ms,
+                 top_session_id) VALUES ('ses_kid', 'tokens', 'number', 12.0, 2, 'ses_top');
+             INSERT INTO project_linked_folders (id, path, label, is_primary_output, access,
+                 description, junit_report_path, preview_command)
+                 VALUES ('fld_app', '/w/app', 'app', 1, 'ReadWrite', '', 'out/junit.xml', 'serve');
+             INSERT INTO context_files (id, filename, file_type, source_json, blake3, size_bytes,
+                 text_size, created_at_utc_ms, updated_at_utc_ms, text_body)
+                 VALUES ('ctx_1', 'brief.md', 'markdown', '{}', 'h', 5, 5, 1, 2, 'Brief');
+             INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, input_tokens,
+                 started_at_utc_ms) VALUES ('inv_1', 'run_1', 'n', 'agt_x', 12, 1);
+             INSERT INTO review_comments (id, session_id, card_id, turn_id, round, folder_id,
+                 commit_sha, path, side, start_line, end_line, line_text, body, state,
+                 anchor_status, created_at_ms, updated_at_ms)
+                 VALUES ('cmt_step', 'ses_top', '', 'trn_1', 2, 'fld_app', 'abc', 'a.rs', 'New',
+                 1, 1, 'fn a() {}', 'Name it', 'Open', 'Anchored', 1, 2);
+             PRAGMA user_version = 56",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        let at_56 = store_shape(ws_db.pool()).await?;
+        let epic_015 = [
+            "asset_tries",
+            "picture_requests",
+            "asset_catalog",
+            "asset_rules_json",
+            "art_direction",
+            "pending_candidate_swaps",
+            "idx_review_comments_asset_id",
+        ];
+        assert!(
+            at_56
+                .iter()
+                .all(|t| epic_015.iter().all(|n| !t.contains(n))),
+            "{at_56:?}"
+        );
+        let comments = (at_56.iter())
+            .find(|t| t.starts_with("table review_comments "))
+            .ok_or("no review_comments at 56")?;
+        assert!(
+            !comments.contains("asset_id") && !comments.contains("media_anchor_json"),
+            "{comments}"
+        );
+        let rows = rows_of_dev(ws_db.pool()).await?;
+        assert_eq!(rows.len(), 8);
+        assert!(
+            rows.contains(&"comment cmt_step  trn_1 Name it".to_owned()),
+            "{rows:?}"
+        );
+        assert!(rows.contains(&"usage inv_1 12 null".to_owned()), "{rows:?}");
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        let pool = upgraded.pool();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
+        assert_eq!(store_shape(pool).await?, want);
+        assert_eq!(rows_of_dev(pool).await?, rows);
+        let (asset_rows, rules): (i64, Option<String>) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM asset_tries) + (SELECT COUNT(*) FROM picture_requests)
+                    + (SELECT COUNT(*) FROM asset_catalog),
+                    (SELECT asset_rules_json FROM project_linked_folders WHERE id = 'fld_app')",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!((asset_rows, rules), (0, None));
+        let (art_rows, swaps, comment_media): (i64, i64, Option<String>) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM art_direction),
+                    (SELECT COUNT(*) FROM pending_candidate_swaps),
+                    (SELECT COALESCE(asset_id, media_anchor_json) FROM review_comments
+                         WHERE id = 'cmt_step')",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!((art_rows, swaps, comment_media), (0, 0, None));
+        // A second pass over the upgraded store changes nothing.
+        run_workspace_migrations(pool).await?;
+        assert_eq!(store_shape(pool).await?, want);
+        assert_eq!(rows_of_dev(pool).await?, rows);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_60_upgrades_with_media_review() -> Result<(), Box<dyn std::error::Error>> {
         assert!(
             MIGRATION_EPC015_MEDIA_REVIEW
                 .lines()
@@ -3313,7 +4070,7 @@ mod tests {
                  'cmt_old', 'ses_1', 'crd_1', 'fld_1', 'abc', 'src/lib.rs', 'New',
                  1, 1, 'fn f() {}', 'Old line comment', 'Draft', 'Anchored', 10, 10
              );
-             PRAGMA user_version = 49",
+             PRAGMA user_version = 60",
         )
         .execute(ws_db.pool())
         .await?;
@@ -3326,7 +4083,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (50, 50));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (61, 61));
 
         let old: (Option<String>, Option<String>) = sqlx::query_as(
             "SELECT asset_id, media_anchor_json FROM review_comments WHERE id = 'cmt_old'",

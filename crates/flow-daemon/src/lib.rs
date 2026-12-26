@@ -13,6 +13,8 @@ pub mod agent_configs;
 pub mod agent_executor;
 pub mod appetite_overrun;
 pub mod appetite_planning;
+pub mod art_direction_db;
+pub mod art_direction_routes;
 pub mod artifacts_db;
 pub mod artifacts_routes;
 pub mod asset_catalog_db;
@@ -36,12 +38,16 @@ pub mod card_comments_routes;
 pub(crate) mod card_git;
 pub mod card_reviews_routes;
 pub mod catalog_routes;
+pub(crate) mod change_sets;
+pub mod change_sets_db;
+pub mod change_sets_routes;
 pub mod chat_db;
 pub mod chat_routes;
 pub mod code_executor;
 pub mod code_routes;
 pub mod concurrency_pool;
 pub mod consultations;
+pub mod context_files;
 pub mod conversations_db;
 pub mod conversations_routes;
 pub mod coordinator_runner;
@@ -66,12 +72,16 @@ pub mod error;
 pub mod estimate_routes;
 pub mod event_store;
 pub mod flow_configs;
+pub mod flow_tree_routes;
 pub mod folder_probe;
 pub mod fs_browse;
 pub mod gates_routes;
 pub mod git_identity_cache;
 pub mod git_identity_routes;
 pub mod git_init_routes;
+pub mod handover_assets;
+pub mod handovers_db;
+pub mod handovers_routes;
 pub mod inside_db;
 pub mod inside_fold;
 pub mod inside_routes;
@@ -80,6 +90,7 @@ pub mod invocations_db;
 pub mod invocations_routes;
 pub mod library_db;
 pub mod library_fetch;
+pub(crate) mod library_probe;
 pub mod library_routes;
 pub mod limit_holds;
 pub mod limits_routes;
@@ -88,6 +99,7 @@ pub mod lock;
 pub mod mcp_routes;
 pub mod media_routes;
 pub mod node_review_gates;
+pub mod old_text_scrub;
 pub mod orphan_reaper;
 pub mod output_probe;
 pub mod overrides_db;
@@ -101,6 +113,8 @@ pub mod plugin_host_routes;
 pub mod plugin_modules;
 pub mod plugins_routes;
 pub mod preferences_routes;
+pub mod preview_manager;
+pub mod preview_routes;
 pub mod process_command_routes;
 pub mod processes_db;
 pub mod projects_db;
@@ -113,25 +127,38 @@ pub mod round_compaction;
 pub mod round_outputs;
 pub mod rounds_db;
 pub mod routes;
+pub mod run_art;
 pub mod run_manager;
 pub mod scene_routes;
+pub mod search_db;
+pub mod search_routes;
 pub mod secret_scan;
 pub mod security;
 pub mod session_driver;
 pub mod session_estimates;
+pub mod session_export;
+pub mod session_pipeline_routes;
 pub mod session_storage;
+pub mod session_summary_routes;
 pub mod session_ws_routes;
 pub mod sessions_db;
 pub mod sessions_routes;
 pub mod settings;
 pub mod settings_portable;
 pub mod settings_routes;
+pub mod step_comments_routes;
 pub mod storage_compat;
 pub(crate) mod stored_files;
+pub mod subflow_driver;
+pub mod subflow_routes;
+pub mod test_results_db;
+pub mod timeline_routes;
 pub mod tool_service;
 pub mod trial_runs;
 pub mod triggers_routes;
 pub mod triggers_service;
+pub mod usage_db;
+pub mod usage_routes;
 pub mod workspace_stores;
 pub mod ws_routes;
 
@@ -168,11 +195,15 @@ pub use lock::{
 pub use orphan_reaper::{
     ORPHAN_REAP_INTERVAL, OrphanReaper, OrphanSweepReport, WorkspaceProcessRegistry,
 };
+pub use preview_manager::{
+    HostPreviewOpener, PreviewManager, PreviewOpener, RecordingPreviewOpener,
+};
 pub use projects_db::ProjectsDbError;
 pub use routes::{
     AppState, HarnessDetectionCache, NormalizedOrigin, OriginDecision, OriginPolicy,
     TAURI_APP_ORIGINS, build_router, evaluate_origin_request,
 };
+pub use run_art::{RunArt, materialize_run_art, remove_run_art};
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
 pub use tool_service::{AgentToolService, ToolContext};
 pub use workspace_stores::{WorkspaceLookup, WorkspaceStore, WorkspaceStores};
@@ -221,14 +252,23 @@ pub struct RunningDaemon {
     /// The start-up pass over card branches ([`card_git::spawn_boot_refresh`]) and its stop.
     card_git_boot: JoinHandle<()>,
     card_git_stop: CancellationToken,
+    /// The start-up pass that upgrades older workspace stores
+    /// ([`WorkspaceStores::upgrade_at_boot`]), its stop, and the token it cancels when done.
+    store_upgrade_boot: JoinHandle<()>,
+    store_upgrade_stop: CancellationToken,
+    store_upgrade_done: CancellationToken,
     /// Periodic 60-second workspace orphan reaper task and its cancellation token.
     orphan_reaper_task: JoinHandle<()>,
     orphan_reaper_stop: CancellationToken,
     /// Opt-in daily workspace backup scheduler task and its cancellation token.
     daily_backup_task: JoinHandle<()>,
     daily_backup_stop: CancellationToken,
+    preview_reaper_task: JoinHandle<()>,
+    preview_reaper_stop: CancellationToken,
     /// The watch over "Needs you" ([`attention_watch::spawn`]); it stops with the server.
     attention_task: JoinHandle<()>,
+    /// Starts the child sessions of flow steps; the run manager holds it only weakly.
+    _subflows: Arc<subflow_driver::SubFlowDriver>,
     db_lock: StateDbLock,
 }
 
@@ -250,6 +290,11 @@ impl RunningDaemon {
         self.router.clone()
     }
 
+    /// Waits until the start-up pass that upgrades older workspace stores is over.
+    pub async fn boot_upgrades_done(&self) {
+        self.store_upgrade_done.cancelled().await;
+    }
+
     /// Returns a reference to the live [`AppState`] (SQLite DB, directory lock, and [`RunManager`]).
     #[must_use]
     pub fn state(&self) -> &AppState {
@@ -261,6 +306,11 @@ impl RunningDaemon {
     /// lists them on the recovery banner, stops the HTTP/WS listener, awaits server task exit,
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
+        // The pass over older stores ends after the workspace it is upgrading.
+        self.store_upgrade_stop.cancel();
+        if let Err(err) = self.store_upgrade_boot.await {
+            tracing::warn!(error = %err, "the start-up store upgrade panicked or was aborted");
+        }
         // The start-up pass over card branches stops with the git it runs.
         self.card_git_stop.cancel();
         if let Err(err) = self.card_git_boot.await {
@@ -279,6 +329,9 @@ impl RunningDaemon {
         if let Err(err) = self.daily_backup_task.await {
             tracing::warn!(error = %err, "daily backup scheduler task panicked or was aborted");
         }
+        self.preview_reaper_stop.cancel();
+        let _ = self.preview_reaper_task.await;
+        self.state.previews.stop_all().await;
         self.state.run_manager.cancel_all_active().await;
         // The chat replies in flight are cut and awaited, notes stored, before the stores close.
         self.state.run_manager.coordinator_runs().shutdown().await;
@@ -528,6 +581,13 @@ async fn start_daemon_inner(
 
     let trigger_clock =
         trigger_clock.unwrap_or_else(|| Arc::new(triggers_service::SystemClock::new(db.clone())));
+    let no_open =
+        config.git_config_global.is_some() || std::env::var_os("FLOW_DISABLE_OS_OPEN").is_some();
+    let previews = Arc::new(PreviewManager::new(if no_open {
+        Arc::new(RecordingPreviewOpener::default()) as Arc<dyn PreviewOpener>
+    } else {
+        Arc::new(HostPreviewOpener)
+    }));
     let state = AppState {
         data_dir: config.data_dir.clone(),
         listen_addr: addr,
@@ -550,6 +610,7 @@ async fn start_daemon_inner(
         triggers: Arc::new(triggers_service::TriggerService::new(trigger_clock)),
         // Read before the first request, so it finds the global identity.
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
+        previews,
         plugin_clone_dir: config.plugin_clone_dir.clone(),
         environment,
         attention,
@@ -583,6 +644,10 @@ async fn start_daemon_inner(
         responder
     })));
 
+    // A session's flow steps start their child sessions through the daemon.
+    let subflows = Arc::new(subflow_driver::SubFlowDriver::new(state.clone()));
+    let _ = (state.run_manager.subflows).set(Arc::downgrade(&subflows));
+
     // Only the restart policy starts the stopped sessions again before the person does; their
     // stores open for writing before the first request reads them.
     recovery::auto_resume_at_boot(&state).await;
@@ -610,6 +675,27 @@ async fn start_daemon_inner(
             .await
     });
 
+    // A store older than this Prometheon reads as unavailable until a write upgrades it, so the
+    // workspaces known at start are upgraded in the background, one at a time (a GET never
+    // writes). Workspaces added later upgrade at their first write.
+    let known = state.db.list_workspaces().await.unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "could not list workspaces to upgrade at start");
+        Vec::new()
+    });
+    let (store_upgrade_stop, store_upgrade_done) =
+        (CancellationToken::new(), CancellationToken::new());
+    let store_upgrade_boot = {
+        let (stores, stop, done) = (
+            Arc::clone(&state.workspaces),
+            store_upgrade_stop.clone(),
+            store_upgrade_done.clone(),
+        );
+        tokio::spawn(async move {
+            let _done = done.drop_guard();
+            stores.upgrade_at_boot(known, &stop).await;
+        })
+    };
+
     // Card branches changed while the daemon was off are stored in the background (a GET
     // only reads them); start-up never waits for Git.
     let card_git_stop = CancellationToken::new();
@@ -626,6 +712,10 @@ async fn start_daemon_inner(
     let daily_backup_stop = CancellationToken::new();
     let daily_backup_task =
         backup_routes::spawn_daily_backup_scheduler(state.clone(), daily_backup_stop.clone());
+    let preview_reaper_stop = CancellationToken::new();
+    let preview_reaper_task = state
+        .previews
+        .spawn_idle_reaper(preview_reaper_stop.clone());
 
     tracing::info!(
         origin = %format!("http://{addr}"),
@@ -643,11 +733,17 @@ async fn start_daemon_inner(
         trigger_stop,
         card_git_boot,
         card_git_stop,
+        store_upgrade_boot,
+        store_upgrade_stop,
+        store_upgrade_done,
         orphan_reaper_task,
         orphan_reaper_stop,
         daily_backup_task,
         daily_backup_stop,
+        preview_reaper_task,
+        preview_reaper_stop,
         attention_task,
+        _subflows: subflows,
         db_lock,
     })
 }

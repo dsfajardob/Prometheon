@@ -69,6 +69,8 @@ export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly assetContentUrl?: ((assetId: AssetCatalogId) => string) | undefined;
   /** Opens the full InvocationInspectorDrawer for an invocation id when supplied by the host. */
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
+  /** Where a node inside other flows sits, from the top session down to the node itself. */
+  readonly treePath?: readonly string[] | undefined;
 }
 
 type InspectorTab = 'logs' | 'assets' | 'details';
@@ -94,6 +96,24 @@ interface QuotaPresentation {
   readonly detail: string | undefined;
 }
 
+/** One invocation's own record: its time and tokens, "not reported" when an incomplete record counted none. */
+export function invocationFacts(inv: InvocationRecord): string {
+  const reported = inv.reported_tokens;
+  // A count is "not reported" when the run counted none and its usage record left it out; a
+  // record kept before usage records were says so only as a whole, when it is incomplete.
+  const old = reported === undefined && inv.incomplete_metrics && inv.input_tokens + inv.output_tokens === 0;
+  const missing = (counted: number, value: number | null | undefined): boolean =>
+    old || (counted === 0 && reported != null && value == null);
+  const inputMissing = missing(inv.input_tokens, reported?.input_tokens);
+  const outputMissing = missing(inv.output_tokens, reported?.output_tokens);
+  const part = (counted: number, gone: boolean, name: string): string =>
+    gone ? `${name} not reported` : `${counted.toLocaleString('en-US')} ${name}`;
+  const tokens = inputMissing && outputMissing
+    ? 'tokens not reported'
+    : `${part(inv.input_tokens, inputMissing, 'in')} · ${part(inv.output_tokens, outputMissing, 'out')}`;
+  return `This run: ${(inv.duration_ms / 1000).toFixed(1)} s · ${tokens}`;
+}
+
 function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
   switch (tag) {
     case 'Start':
@@ -110,6 +130,8 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'Loop';
     case 'Router':
       return 'Router';
+    case 'SubFlow':
+      return 'Flow';
     default:
       return tag satisfies never;
   }
@@ -366,6 +388,17 @@ function renderNodeKindMetadata(
     );
   }
 
+  if ('SubFlow' in kind) {
+    return (
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+        <dt className="text-muted-foreground">Flow</dt>
+        <dd className="font-mono text-card-foreground">{kind.SubFlow.flow_id}</dd>
+        <dt className="text-muted-foreground">Output</dt>
+        <dd className="font-mono text-card-foreground">{kind.SubFlow.output_kind}</dd>
+      </dl>
+    );
+  }
+
   return kind satisfies never;
 }
 
@@ -420,6 +453,7 @@ export function NodeInspectorDrawer(
     invocationId,
     loadInvocation,
     onInspectInvocation,
+    treePath,
   } = props;
   const loadedInvocation = useInvocationRecord(
     givenInvocation != null ? null : invocationId ?? runtime?.invocationId ?? null,
@@ -560,6 +594,11 @@ export function NodeInspectorDrawer(
               testId="inspector-token-chip"
             />
           </div>
+          {invocation != null ? (
+            <p data-testid="inspector-invocation-facts" className="text-xs tabular-nums text-muted-foreground">
+              {invocationFacts(invocation)}
+            </p>
+          ) : null}
 
           {runtime.status === 'Running' && runtime.guardWarning != null ? (
             <p data-testid="inspector-guard-warning" className="text-xs tabular-nums text-status-warning">
@@ -598,6 +637,14 @@ export function NodeInspectorDrawer(
             className="space-y-3"
           >
             {renderTelemetryHeader()}
+            {(invocation?.sub_agent_count ?? 0) > 0 ? (
+              <div data-testid="inspector-sub-agents" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span className="tabular-nums">{`${String(invocation?.sub_agent_count ?? 0)} sub-agents worked inside this run`}</span>
+                {onInspectInvocation !== undefined && inspectableInvocationId !== null ? (
+                  <Button variant="secondary" size="xs" testId="inspector-sub-agents-open" onClick={(): void => { onInspectInvocation(inspectableInvocationId); }}>See them</Button>
+                ) : null}
+              </div>
+            ) : null}
             {runtime !== undefined &&
             runtime.error !== null &&
             runtime.error.length > 0 ? (
@@ -816,6 +863,11 @@ export function NodeInspectorDrawer(
       testId="node-inspector-drawer"
     >
       <div className="space-y-4">
+        {treePath !== undefined && treePath.length > 0 ? (
+          <nav aria-label="Where this node is" data-testid="inspector-tree-path" className="truncate text-[11px] text-muted-foreground">
+            {treePath.join(' › ')}
+          </nav>
+        ) : null}
         {isAgentNode && resolvedAgentCard !== null ? (
           <AgentPerformanceCardPreview
             card={resolvedAgentCard}

@@ -4,8 +4,8 @@
 use std::{collections::BTreeMap, fmt::Write};
 
 use flow_contracts::{
-    MediaCommentAnchor, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentSide,
-    ReviewCommentState,
+    CardId, MediaCommentAnchor, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentSide,
+    ReviewCommentState, TurnId,
 };
 
 use crate::media_review::{MediaBriefContext, format_media_anchor};
@@ -91,6 +91,21 @@ pub fn reanchor_comments(
         .iter()
         .map(|comment| reanchor_one(comment, files))
         .collect()
+}
+
+/// The field to name when a review comment does not have exactly one subject, or `None` when it
+/// has one: a card (`card_id`, not empty), or a step in a round (`turn_id`, not empty, and `round`).
+#[must_use]
+pub fn comment_subject_error(comment: &ReviewComment) -> Option<&'static str> {
+    let card = comment.card_id.as_ref().map(CardId::as_str);
+    let turn = comment.turn_id.as_ref().map(TurnId::as_str);
+    match (card, turn, comment.round) {
+        (Some(card), None, None) => card.is_empty().then_some("card_id"),
+        (None, Some(turn), Some(_)) => turn.is_empty().then_some("turn_id"),
+        (Some(_), Some(_), _) | (None, None, Some(_)) => Some("turn_id"),
+        (Some(_), None, Some(_)) | (None, Some(_), None) => Some("round"),
+        (None, None, None) => Some("card_id"),
+    }
 }
 
 const IN_PLACE_EDIT_HINT: &str = "Hint: Your CLI supports image generation/editing — prefer editing the existing image in place around the pinned coordinates (passing the current file as a reference) instead of regenerating from scratch.";
@@ -212,11 +227,12 @@ mod tests {
     use flow_contracts::{
         AssetCatalogId, AssetMeasures, AssetTryId, CardId, MediaCommentAnchor, ReviewComment,
         ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide, ReviewCommentState,
-        SessionId,
+        SessionId, TurnId,
     };
 
     use super::{
-        IN_PLACE_EDIT_HINT, open_comments_brief, open_comments_brief_with_media, reanchor_comments,
+        IN_PLACE_EDIT_HINT, comment_subject_error, open_comments_brief,
+        open_comments_brief_with_media, reanchor_comments,
     };
     use crate::media_review::{MediaBriefContext, MediaCommentAssetInfo};
 
@@ -232,7 +248,9 @@ mod tests {
         ReviewComment {
             id: ReviewCommentId::new(id),
             session_id: SessionId::new("ses_1"),
-            card_id: CardId::new("crd_1"),
+            card_id: Some(CardId::new("crd_1")),
+            turn_id: None,
+            round: None,
             folder_id: "fld_1".to_owned(),
             commit_sha: "deadbeef".to_owned(),
             path: path.to_owned(),
@@ -248,6 +266,43 @@ mod tests {
             updated_at_ms: 100,
             asset_id: None,
             media_anchor: None,
+        }
+    }
+
+    #[test]
+    fn a_comment_has_exactly_one_subject_a_card_or_a_step_in_a_round() {
+        let card = make_comment(
+            "c",
+            "a.rs",
+            ReviewCommentSide::New,
+            1..=1,
+            "x",
+            "b",
+            ReviewCommentState::Draft,
+        );
+        let (crd, trn) = (
+            |v: &str| Some(CardId::new(v)),
+            |v: &str| Some(TurnId::new(v)),
+        );
+        let cases = [
+            (crd("crd_1"), None, None, None),
+            (None, trn("trn_1"), Some(1), None),
+            (None, None, None, Some("card_id")),
+            (crd(""), None, None, Some("card_id")),
+            (None, trn(""), Some(1), Some("turn_id")),
+            (None, trn("trn_1"), None, Some("round")),
+            (None, None, Some(1), Some("turn_id")),
+            (crd("crd_1"), trn("trn_1"), Some(1), Some("turn_id")),
+            (crd("crd_1"), None, Some(1), Some("round")),
+        ];
+        for (card_id, turn_id, round, expected) in cases {
+            let comment = ReviewComment {
+                card_id,
+                turn_id,
+                round,
+                ..card.clone()
+            };
+            assert_eq!(comment_subject_error(&comment), expected, "{comment:?}");
         }
     }
 

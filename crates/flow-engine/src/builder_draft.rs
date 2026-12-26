@@ -22,6 +22,7 @@ use crate::{
     agent_profile_rules::validate_env_names,
     flow_validation::{ValidationContext, validate_flow_diagnostics},
     project_rules::validate_agent_profile_fields,
+    subflow_validation::{subflow_given_warnings, validate_subflow_tree},
     version_diff::{diff_definitions, summarize_agent_diff, summarize_flow_diff},
 };
 
@@ -375,7 +376,17 @@ pub fn validate_builder_draft(
         installed_harnesses: ctx.installed_harnesses,
         disabled_nodes: ctx.disabled_nodes,
     };
-    for df in &snapshot.flows {
+    // The flows of the draft, each under the id it is saved as, so a flow step finds a flow of
+    // the same draft before any is saved.
+    let drafts: Vec<FlowConfigFile> = (snapshot.flows.iter())
+        .map(|df| FlowConfigFile {
+            flow_id: df.flow_id.clone(),
+            ..df.config.clone()
+        })
+        .collect();
+    let load =
+        |id: &FlowId, _: Option<std::num::NonZeroU32>| drafts.iter().find(|f| &f.flow_id == id);
+    for (df, flow) in snapshot.flows.iter().zip(&drafts) {
         match TurnRoundFlowEngine.compile_config_to_graph(&df.config) {
             Ok(g) => {
                 let r = validate_flow_diagnostics(&g, &fctx);
@@ -387,6 +398,10 @@ pub fn validate_builder_draft(
                 format!("Flow '{}': {e}", df.flow_id),
             )),
         }
+        // A flow outside the draft is a saved one, checked when the draft is saved.
+        let tree = validate_subflow_tree(flow, &load).into_iter();
+        errors.extend(tree.filter(|d| d.code != "subflow_target_missing"));
+        warnings.extend(subflow_given_warnings(flow, &load));
     }
     ValidateFlowResponse {
         valid: errors.is_empty(),
@@ -842,6 +857,7 @@ mod tests {
 
     fn sample_agent_config(id: &str, name: &str) -> AgentConfigFile {
         AgentConfigFile {
+            knowledge_enabled: None,
             definition_version: None,
             extra: Default::default(),
             plugins: None,
@@ -909,6 +925,8 @@ mod tests {
             question_policy: None,
             max_questions_per_asking: None,
             repeat: None,
+            interface: None,
+            archived_at_utc_ms: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -931,6 +949,8 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![FlowTurnDef {
                 wait_for_me: None,
+                segment: None,
+                after_cadence: None,
                 inputs: None,
                 allow_subflow: None,
                 allow_off_round_consults: None,
@@ -990,6 +1010,7 @@ mod tests {
             loops: Vec::new(),
             routers: None,
             code_nodes: None,
+            subflow_nodes: None,
             connections: vec![FlowConnectionDef {
                 id: "edge-start".to_owned(),
                 from_node: NodeId::from("start"),
@@ -1157,6 +1178,77 @@ mod tests {
         assert!(codes.contains(&"missing_agent_model"));
         assert!(codes.contains(&"unknown_harness"));
         assert!(codes.contains(&"unknown_turn"));
+    }
+
+    #[test]
+    fn validate_builder_draft_finds_the_flows_its_flow_steps_run_in_the_same_draft()
+    -> Result<(), serde_json::Error> {
+        let (harnesses, installed_harnesses) = test_harnesses();
+        let (existing_agents, disabled_nodes) = (BTreeMap::new(), BTreeSet::new());
+        let ctx = BuilderValidationContext {
+            existing_agents: &existing_agents,
+            harnesses: &harnesses,
+            installed_harnesses: &installed_harnesses,
+            disabled_nodes: &disabled_nodes,
+        };
+        let draft = |id: &str, runs: Option<(&str, &str)>| -> Result<_, serde_json::Error> {
+            let mut config = sample_flow_config(id, id, None);
+            if let Some((flow, kind)) = runs {
+                config.subflow_nodes = Some(vec![serde_json::from_value(json!({
+                    "node_id": "node-sub", "label": "Sub", "flow_id": flow, "output_kind": kind,
+                    "turn_id": "step-1", "position": { "x": 300.0, "y": 0.0 } }))?]);
+            }
+            let flow_id = FlowId::new(id);
+            Ok(BuilderDraftFlow {
+                flow_id,
+                config,
+                base_revision: None,
+                is_new: true,
+            })
+        };
+        for (about, flows, want) in [
+            (
+                "a flow of the draft",
+                vec![
+                    draft("flw_a", Some(("flw_b", "Code")))?,
+                    draft("flw_b", None)?,
+                ],
+                vec![],
+            ),
+            (
+                "what it cannot return",
+                vec![
+                    draft("flw_a", Some(("flw_b", "Verdict")))?,
+                    draft("flw_b", None)?,
+                ],
+                vec!["subflow_output_mismatch"],
+            ),
+            (
+                "a saved flow",
+                vec![draft("flw_a", Some(("flw_saved", "Code")))?],
+                vec![],
+            ),
+            (
+                "two that run each other",
+                vec![
+                    draft("flw_a", Some(("flw_b", "Code")))?,
+                    draft("flw_b", Some(("flw_a", "Code")))?,
+                ],
+                vec!["subflow_cycle", "subflow_cycle"],
+            ),
+        ] {
+            let snapshot = BuilderDraftSnapshot {
+                agents: Vec::new(),
+                flows,
+                rationales: Vec::new(),
+            };
+            let res = validate_builder_draft(&snapshot, &ctx);
+            let codes: Vec<&str> = (res.errors.iter().map(|e| e.code.as_str()))
+                .filter(|c| c.starts_with("subflow"))
+                .collect();
+            assert_eq!(codes, want, "{about}: {res:?}");
+        }
+        Ok(())
     }
 
     #[test]

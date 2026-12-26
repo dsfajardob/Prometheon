@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
+import { checkInterfaceBreakage } from '@prometheon/contracts';
 import type {
   AgentProfile,
   BrowseDirectoryResponse,
@@ -7,17 +8,24 @@ import type {
   BuilderDraftId,
   BuilderDraftSnapshot,
   CheckDirectoryResponse,
+  ContextNodeValue,
   EdgeInteraction,
   EdgeKind,
   EntityVersionDetail,
+  FlowContextSnapshot,
   FlowGraph,
   FlowId,
+  FlowInterfaceBreakage,
   FlowNode,
   FlowSummary,
+  FlowUsageRef,
   FlowTurnDef,
   NodeId,
+  NodeRuntimeState,
+  OutputKind,
   PluginRegistry,
   ProjectId,
+  SubflowRulesFlow,
   ValidationDiagnostic,
   ValidationSeverity,
 } from '@prometheon/contracts';
@@ -25,6 +33,8 @@ import {
   FlowApiError,
   createBuilderApiClient,
   createFlowApiClient,
+  createHandoversApiClient,
+  createVersionsApiClient,
   flowHasExplicitWorkspaceInput,
   forgetFlowWorkspace,
   getRememberedFlowWorkspace,
@@ -35,10 +45,13 @@ import {
   useBuilderStore,
   useCatalogStore,
   useFlowGraphStore,
+  useRunTelemetryStore,
 } from '@prometheon/domain';
 import type {
   BuilderApiClient,
   FlowApiClient,
+  HandoversApiClient,
+  HarnessConfigApiClient,
   InvocationsApiClient,
   VersionsApiClient,
 } from '@prometheon/domain';
@@ -48,7 +61,10 @@ import {
   ErrorBanner,
   FolderPickerModal,
   isEditableElementFocused,
+  toast,
 } from '@prometheon/ui';
+import { SubflowCardContext } from '@prometheon/nodes';
+import type { SubflowCardInfo } from '@prometheon/nodes';
 import { ArrowLeft, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import { BuilderModalSheet } from '../builder';
 import { FlowCanvas } from '../FlowCanvas';
@@ -58,15 +74,18 @@ import { FlowConfigModal } from './FlowConfigModal';
 import { FlowDefaultPinsDialog } from './FlowDefaultPinsDialog';
 import { FlowGraphListView } from './FlowGraphListView';
 import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
+import { FlowInterfaceEditorDrawer, InterfaceBreakageDialog } from './FlowInterfaceEditorDrawer';
 import type { FlowPaletteNodeKind } from './FlowGraphPaletteSidebar';
 import { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
 import { FlowValidationPanel } from './FlowValidationPanel';
+import { InPlaceSubFlowEditDrawer } from './InPlaceSubFlowEditDrawer';
 import { StepInspectorDrawer } from './StepInspectorDrawer';
 import { VersionHistoryDrawer } from '../versions/VersionHistoryDrawer';
 import {
   allocateNextPalettePosition,
   createPaletteFlowNode,
 } from './paletteHelpers';
+import { frameTrail, useExpandedPipeline } from './useExpandedPipeline';
 
 export interface DedicatedFlowGraphViewProps {
   readonly registry: PluginRegistry;
@@ -121,6 +140,37 @@ export interface DedicatedFlowGraphViewProps {
   readonly invocationsClient?: InvocationsApiClient | null | undefined;
   /** The folder the latest run started here works in; null when not known. */
   readonly runWorkspace?: string | null | undefined;
+  /** Reads the flows that run this one ("Used by"); a client of `apiBaseUrl` when left out. */
+  readonly handoversClient?: Pick<HandoversApiClient, 'listFlowUsages'> | undefined;
+  /** Lets "Export" take along the flows this one runs, as one bundle. */
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
+}
+
+/** What the flows that run `flowId` were read as, when it was opened. */
+interface UsedBy {
+  readonly flowId: FlowId;
+  readonly usages: readonly FlowUsageRef[];
+  readonly parents: readonly SubflowRulesFlow[];
+}
+
+const NO_RUN_NODES: Readonly<Record<string, NodeRuntimeState>> = {};
+
+/** The flows opened before this one from their flow steps, oldest first. */
+type BackTrail = readonly { readonly id: FlowId; readonly name: string }[];
+const NO_TRAIL: BackTrail = [];
+
+/** What the nodes returned in the last run, as the flow context names them; null while nothing ran. */
+function lastRunSnapshot(runNodes: Readonly<Record<string, NodeRuntimeState>>): FlowContextSnapshot | null {
+  const nodes: Record<NodeId, ContextNodeValue> = {};
+  for (const [id, state] of Object.entries(runNodes)) {
+    for (const value of Object.values(state.outputs)) {
+      if (value === 'Skip') continue;
+      const json = value.Json;
+      if (value.Text !== undefined) nodes[id] = { kind: 'text', text: value.Text };
+      else if (typeof json === 'object' && json !== null && !Array.isArray(json)) nodes[id] = { kind: 'data', fields: json };
+    }
+  }
+  return Object.keys(nodes).length > 0 ? { input: '', round: 1, nodes, previous: {} } : null;
 }
 
 function folderDisplayName(folderPath: string): string {
@@ -174,6 +224,8 @@ export function DedicatedFlowGraphView(
     onBackToBuilder,
     invocationsClient,
     runWorkspace,
+    handoversClient,
+    harnessClient,
   } = props;
 
   const activeBuilderDraft = useBuilderStore((state) => state.activeDraft);
@@ -186,6 +238,12 @@ export function DedicatedFlowGraphView(
   const [isBuilderSheetOpen, setIsBuilderSheetOpen] = useState<boolean>(false);
   const [isVersionHistoryOpen, setIsVersionHistoryOpen] =
     useState<boolean>(false);
+  const [isInterfaceOpen, setIsInterfaceOpen] = useState<boolean>(false);
+  const [usedBy, setUsedBy] = useState<UsedBy | null>(null);
+  const [breakages, setBreakages] = useState<readonly FlowInterfaceBreakage[]>([]);
+  /** Counts the saves made inside frames, so the flows they run are read again. */
+  const [childSaves, setChildSaves] = useState<number>(0);
+  const [trail, setTrail] = useState<{ readonly at: FlowId; readonly flows: BackTrail }>({ at: '', flows: NO_TRAIL });
   const [workspacePickerMode, setWorkspacePickerMode] = useState<
     'run' | 'change' | null
   >(null);
@@ -217,6 +275,17 @@ export function DedicatedFlowGraphView(
   const canRedo = useFlowGraphStore((state) => state.redoStack.length > 0);
   const undoGraphMutation = useFlowGraphStore((state) => state.undoGraphMutation);
   const redoGraphMutation = useFlowGraphStore((state) => state.redoGraphMutation);
+  const targetsKey = useMemo(
+    () => [...new Set(nodes.flatMap((node) => ('SubFlow' in node.kind && node.kind.SubFlow.flow_id !== '' ? [node.kind.SubFlow.flow_id] : [])))].sort().join('\n'),
+    [nodes],
+  );
+  // Only a flow with flow steps follows the run, so a live run never re-renders the others.
+  const runNodes = useRunTelemetryStore((state) => (targetsKey === '' ? NO_RUN_NODES : state.nodesById));
+  const flowApi = useMemo(() => flowClient ?? createFlowApiClient(apiBaseUrl), [apiBaseUrl, flowClient]);
+  const usagesApi = useMemo(() => handoversClient ?? createHandoversApiClient(apiBaseUrl), [apiBaseUrl, handoversClient]);
+  const versionsApi = useMemo(() => versionsClient ?? createVersionsApiClient(apiBaseUrl), [apiBaseUrl, versionsClient]);
+  const focusedFrameId = useFlowGraphStore((state) => state.focusedFrameId);
+  const backTrail = trail.at === flowId ? trail.flows : NO_TRAIL;
 
   const [rememberedPref, setRememberedPref] = useState<{
     readonly flowId: FlowId;
@@ -392,6 +461,59 @@ export function DedicatedFlowGraphView(
     ...(flowUiMeta !== null ? { ui_meta: flowUiMeta } : {}),
   }), [flowId, flowName, flowDescription, nodes, edges, flowUiMeta]);
 
+  // Reads once per flow which flows run it, and those flows, so a save can say what it breaks there.
+  useEffect(() => {
+    if (isDraftMode || flowId === '') return undefined;
+    let live = true;
+    const load = async (): Promise<void> => {
+      const usages = await usagesApi.listFlowUsages(flowId);
+      const ids = [...new Set(usages.filter((usage) => usage.pinned_version == null).map((usage) => usage.flow_id))];
+      const read = await Promise.all(ids.map(async (id) => {
+        try { return turnRoundFlowEngine.extractConfigFile(await flowApi.getFlow(id)); } catch { return null; }
+      }));
+      if (live) setUsedBy({ flowId, usages, parents: read.filter((flow): flow is NonNullable<typeof flow> => flow !== null) });
+    };
+    load().catch(() => undefined);
+    return (): void => { live = false; };
+  }, [flowApi, flowId, isDraftMode, usagesApi]);
+
+  // The flows the steps run, drawn inside them; what each takes, for the steps' cards.
+  const expanded = useExpandedPipeline(currentGraph, flowApi, versionsApi, childSaves);
+  const frameIds = expanded.pipeline?.frameIds ?? [];
+  const hasOpenFrames = expanded.pipeline?.nodes.some((node) => node.kind === 'frame') === true;
+  const focusTrail = useMemo(() => frameTrail(expanded.pipeline, focusedFrameId), [expanded.pipeline, focusedFrameId]);
+  // The focused frame's flow, for its simple changes in place.
+  const focusedFlow = useMemo(() => {
+    const frame = expanded.pipeline?.nodes.find((node) => node.id === focusedFrameId);
+    if (frame?.childFlow == null || !('SubFlow' in frame.instance.node.kind)) return null;
+    return { frameId: frame.id, flow: frame.childFlow, pinned: frame.instance.node.kind.SubFlow.pinned_version ?? null, parentFlowId: frame.flowId };
+  }, [expanded.pipeline, focusedFrameId]);
+
+  const subflowCard = useMemo<SubflowCardInfo>(
+    () => ({ graph: { nodes: [...nodes], ui_meta: flowUiMeta }, snapshot: lastRunSnapshot(runNodes), takes: expanded.takes }),
+    [expanded.takes, flowUiMeta, nodes, runNodes],
+  );
+
+  const loadIntoEditor = useCallback(async (id: FlowId): Promise<void> => {
+    const loaded = await flowApi.getFlow(id);
+    const normalized = (loaded.ui_meta?.turns.length ?? 0) > 0 ? turnRoundFlowEngine.ensureStartAndEndNodes(loaded) : loaded;
+    useFlowGraphStore.getState().loadFlow(normalized, flowApi.getFlowRevision?.(loaded.id) ?? null);
+  }, [flowApi]);
+
+  // Opens another flow in this editor, keeping the path back; unsaved changes stay until saved.
+  const goToFlow = useCallback((target: FlowId, flows: BackTrail, nodeId: NodeId | null): void => {
+    if (useFlowGraphStore.getState().isDirty) { toast.info('Save this flow before you open another one.'); return; }
+    void loadIntoEditor(target).then(() => {
+      setTrail({ at: target, flows });
+      onChangeTurnFilter(null);
+      if (nodeId !== null) useFlowGraphStore.getState().selectNode(nodeId);
+    }).catch(() => { toast.error('That flow could not be opened.'); });
+  }, [loadIntoEditor, onChangeTurnFilter]);
+
+  const handleOpenSubflow = useCallback((target: FlowId, nodeId: NodeId | null): void => {
+    goToFlow(target, [...backTrail, { id: flowId, name: flowName }], nodeId);
+  }, [backTrail, flowId, flowName, goToFlow]);
+
   const handleAddPaletteNodeKind = useCallback(
     (kind: FlowPaletteNodeKind): void => {
       const storeState = useFlowGraphStore.getState();
@@ -410,6 +532,22 @@ export function DedicatedFlowGraphView(
       storeState.selectNode(createdNode.id);
     },
     [activeTurnFilter, registry],
+  );
+
+  // A flow chosen in the palette goes into the selected or shown step, returning what that step needs.
+  const paletteStep = orderedSteps.find((step) => step.id === (selectedStepId ?? activeTurnFilter)) ?? orderedSteps[0] ?? null;
+  const handleAddPaletteSubFlow = useCallback(
+    (flow: { readonly id: FlowId; readonly name: string }, outputKind: OutputKind): void => {
+      const storeState = useFlowGraphStore.getState();
+      const created = createPaletteFlowNode({
+        registry, existingNodes: storeState.nodes, kind: 'SubFlow', position: allocateNextPalettePosition(storeState.nodes.length),
+        turnId: paletteStep?.id ?? null, roundId: storeState.flowUiMeta?.active_round_id ?? null,
+      });
+      if (!('SubFlow' in created.kind)) return;
+      storeState.addNode({ ...created, label: flow.name, kind: { SubFlow: { ...created.kind.SubFlow, flow_id: flow.id, output_kind: outputKind } } });
+      storeState.selectNode(created.id);
+    },
+    [paletteStep, registry],
   );
 
   const handleAddPaletteAgent = useCallback(
@@ -484,22 +622,14 @@ export function DedicatedFlowGraphView(
     async (detail: EntityVersionDetail): Promise<void> => {
       const targetFlowId = flowId;
       try {
-        const client = flowClient ?? createFlowApiClient(apiBaseUrl);
-        const reloaded = await client.getFlow(targetFlowId);
-        const normalized =
-          (reloaded.ui_meta?.turns.length ?? 0) > 0
-            ? turnRoundFlowEngine.ensureStartAndEndNodes(reloaded)
-            : reloaded;
-        useFlowGraphStore
-          .getState()
-          .loadFlow(normalized, client.getFlowRevision?.(reloaded.id) ?? null);
+        await loadIntoEditor(targetFlowId);
       } catch {
         // Best-effort reload when running offline/mocked without a flowClient.
       }
       onRefreshSavedFlows();
       await onFlowRestored?.(targetFlowId, detail);
     },
-    [apiBaseUrl, flowClient, flowId, onFlowRestored, onRefreshSavedFlows],
+    [flowId, loadIntoEditor, onFlowRestored, onRefreshSavedFlows],
   );
 
   const runFlow = useCallback(
@@ -659,8 +789,12 @@ export function DedicatedFlowGraphView(
 
   const handleEffectiveSave = useCallback((): void => {
     if (isDraftMode) { void syncDraftNow(); return; }
+    const parents = usedBy?.flowId === flowId ? usedBy.parents : [];
+    let found: FlowInterfaceBreakage[] = [];
+    try { found = parents.length > 0 ? checkInterfaceBreakage(turnRoundFlowEngine.extractConfigFile(currentGraph), parents) : []; } catch { found = []; }
+    if (found.length > 0) { setBreakages(found); return; }
     onSave();
-  }, [isDraftMode, onSave, syncDraftNow]);
+  }, [currentGraph, flowId, isDraftMode, onSave, syncDraftNow, usedBy]);
 
   const handleBackToBuilder = useCallback((): void => {
     if (useFlowGraphStore.getState().isDirty) void syncDraftNow();
@@ -694,7 +828,8 @@ export function DedicatedFlowGraphView(
         onBackToFlows={isDraftMode ? undefined : onBackToFlows}
         onOpenConfigModal={isDraftMode ? undefined : (): void => { setIsConfigModalOpen(true); }}
         onOpenDefaultPins={(): void => { setIsDefaultPinsOpen(true); }}
-        onOpenVersionHistory={isDraftMode ? undefined : (): void => { setSelectedStepSelection(null); onCloseInspector(); setIsVersionHistoryOpen(true); }}
+        onOpenInterface={(): void => { setSelectedStepSelection(null); onCloseInspector(); setIsVersionHistoryOpen(false); setIsInterfaceOpen(true); }}
+        onOpenVersionHistory={isDraftMode ? undefined : (): void => { setSelectedStepSelection(null); onCloseInspector(); setIsInterfaceOpen(false); setIsVersionHistoryOpen(true); }}
         onChangeEdgeMode={onChangeEdgeMode}
         onChangeEdgeInteraction={onChangeEdgeInteraction}
         onRefreshSavedFlows={onRefreshSavedFlows}
@@ -709,6 +844,8 @@ export function DedicatedFlowGraphView(
         canGroupAsLoop={canGroupAsLoop}
         onGroupAsLoop={handleGroupSelectionAsLoop}
         onFitView={handleToolbarFitView}
+        onOpenAllFrames={frameIds.length > 0 ? (): void => { useFlowGraphStore.getState().setFramesOpen(frameIds, true); } : undefined}
+        onFoldAllFrames={frameIds.length > 0 ? (): void => { useFlowGraphStore.getState().setFramesOpen(frameIds, false); } : undefined}
         hideTalkLines={hideTalkLines}
         onToggleHideTalkLines={onToggleHideTalkLines}
         runFolderAction={
@@ -764,6 +901,9 @@ export function DedicatedFlowGraphView(
             rosterAgents={rosterAgents}
             onAddNodeKind={handleAddPaletteNodeKind}
             onAddAgent={handleAddPaletteAgent}
+            flowClient={flowApi}
+            subflowStep={paletteStep}
+            onAddSubFlow={handleAddPaletteSubFlow}
           />
         ) : null}
 
@@ -803,6 +943,7 @@ export function DedicatedFlowGraphView(
                 [data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-validation-severity="error"] .react-flow__edge-path { stroke: var(--status-error); stroke-width: 2.5px; }
                 [data-testid="flow-canvas-validation-scope"] .react-flow__edge[data-validation-severity="warning"] .react-flow__edge-path { stroke: var(--status-warning); stroke-width: 2.25px; }
               `}</style>
+              <SubflowCardContext.Provider value={subflowCard}>
               <FlowCanvas
                 registry={registry}
                 edgeMode={edgeMode}
@@ -820,9 +961,36 @@ export function DedicatedFlowGraphView(
                 viewMode={viewMode}
                 onChangeViewMode={setViewMode}
                 onSave={handleEffectiveSave}
-                fitViewSignal={fitViewSignal}
+                // Open frames move the flow's nodes, so the canvas fits again when the first opens or all fold.
+                fitViewSignal={fitViewSignal * 2 + (hasOpenFrames ? 1 : 0)}
                 onSelectedNodeIdsChange={handleSelectedNodeIdsChange}
+                expandedPipeline={expanded.pipeline}
+                onOpenSubflow={handleOpenSubflow}
               />
+              </SubflowCardContext.Provider>
+              {backTrail.length > 0 || focusTrail.length > 0 || expanded.pipeline?.notice != null ? (
+                <div className="pointer-events-none absolute inset-x-0 top-14 z-20 flex flex-col items-center gap-1 px-4">
+                  {backTrail.length > 0 || focusTrail.length > 0 ? (
+                    <nav aria-label="Flow path" data-testid="flow-tree-breadcrumb" className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 text-xs text-popover-foreground shadow-pop backdrop-blur-md">
+                      {[
+                        ...backTrail.map((flow, i) => ({ key: `flow-${String(i)}`, label: flow.name, go: (): void => { goToFlow(flow.id, backTrail.slice(0, i), null); } })),
+                        { key: 'here', label: flowName, go: focusTrail.length > 0 ? (): void => { useFlowGraphStore.getState().focusFrame(null); } : undefined },
+                        ...focusTrail.map((frame, i) => ({ key: frame.id, label: frame.label, go: i < focusTrail.length - 1 ? (): void => { useFlowGraphStore.getState().focusFrame(frame.id); } : undefined })),
+                      ].map((crumb, i) => (
+                        <Fragment key={crumb.key}>
+                          {i > 0 ? <span aria-hidden="true" className="px-0.5 text-muted-foreground">▸</span> : null}
+                          {crumb.go === undefined ? <span className="px-2 font-medium">{crumb.label}</span> : (
+                            <Button variant="ghost" size="sm" testId={`flow-tree-crumb-${String(i)}`} onClick={crumb.go} className="font-normal text-muted-foreground">{crumb.label}</Button>
+                          )}
+                        </Fragment>
+                      ))}
+                    </nav>
+                  ) : null}
+                  {expanded.pipeline?.notice != null ? (
+                    <p data-testid="expanded-pipeline-notice" className="pointer-events-auto rounded-lg bg-popover/90 px-2 py-1 text-[11px] text-muted-foreground shadow-pop backdrop-blur-md">{expanded.pipeline.notice}</p>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="absolute inset-0 overflow-auto">
@@ -858,7 +1026,16 @@ export function DedicatedFlowGraphView(
           ) : null}
         </div>
 
-        {!isDraftMode && isVersionHistoryOpen ? (
+        {isInterfaceOpen ? (
+          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
+            <FlowInterfaceEditorDrawer
+              key={flowId}
+              agents={rosterAgents}
+              usages={isDraftMode ? [] : usedBy?.flowId === flowId ? usedBy.usages : null}
+              onClose={(): void => { setIsInterfaceOpen(false); }}
+            />
+          </div>
+        ) : !isDraftMode && isVersionHistoryOpen ? (
           <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
             <VersionHistoryDrawer
               kind="flow"
@@ -870,6 +1047,22 @@ export function DedicatedFlowGraphView(
                 setIsVersionHistoryOpen(false);
               }}
               onRestored={handleFlowRestored}
+            />
+          </div>
+        ) : focusedFlow !== null ? (
+          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
+            <InPlaceSubFlowEditDrawer
+              key={focusedFlow.frameId}
+              flow={focusedFlow.flow}
+              pinnedVersion={focusedFlow.pinned}
+              parentFlowId={focusedFlow.parentFlowId}
+              agents={rosterAgents}
+              harnesses={harnesses}
+              flowClient={flowApi}
+              usagesClient={usagesApi}
+              onOpenFlow={(id): void => { handleOpenSubflow(id, null); }}
+              onSaved={(): void => { setChildSaves((count) => count + 1); }}
+              onClose={(): void => { useFlowGraphStore.getState().focusFrame(null); }}
             />
           </div>
         ) : inspectableNode !== null ? (
@@ -912,11 +1105,18 @@ export function DedicatedFlowGraphView(
         <FlowConfigModal
           isOpen={isConfigModalOpen}
           graph={currentGraph}
+          harnessClient={harnessClient}
           onClose={(): void => {
             setIsConfigModalOpen(false);
           }}
         />
       ) : null}
+
+      <InterfaceBreakageDialog
+        breakages={breakages}
+        onCancel={(): void => { setBreakages([]); }}
+        onConfirm={(): void => { setBreakages([]); onSave(); }}
+      />
 
       <FlowDefaultPinsDialog
         isOpen={isDefaultPinsOpen}

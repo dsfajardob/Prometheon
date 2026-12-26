@@ -225,8 +225,10 @@ function hasValidPosition(node) {
 // whitelist of `crates/flow-engine/src/conditions.rs`.
 const STEP_SKIP_CONDITIONS = new Set(['input_is_spec', 'user_authored_cards']);
 const STEP_MODES = new Set(['standard', 'per_card_loop']);
+const STEP_SEGMENTS = new Set(['before', 'main', 'after']);
+const AFTER_CADENCES = new Set(['each_round', 'session_end']);
 const MAX_CONDITION_LEN = 512;
-const CONDITION_WORDS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict', 'approved', 'true', 'false', 'null']);
+const CONDITION_WORDS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict', 'approved', 'given', 'true', 'false', 'null']);
 const CONDITION_KEYWORDS = new Set(['and', 'or', 'not', 'in', 'contains']);
 const CONDITION_OPERATORS = new Set(['==', '!=', '<', '<=', '>', '>=', '&&', '||', '!']);
 
@@ -378,6 +380,12 @@ function validateStepTransitionFields(fileName, turns, connections, errors) {
     if (turn.step_mode != null && !STEP_MODES.has(turn.step_mode)) {
       errors.push(`${fileName}: turn '${id}' step_mode must be standard or per_card_loop`);
     }
+    if (turn.segment != null && !STEP_SEGMENTS.has(turn.segment)) {
+      errors.push(`${fileName}: turn '${id}' segment must be before, main or after`);
+    }
+    if (turn.after_cadence != null && !AFTER_CADENCES.has(turn.after_cadence)) {
+      errors.push(`${fileName}: turn '${id}' after_cadence must be each_round or session_end`);
+    }
     const maxCards = turn.max_parallel_cards;
     if (maxCards != null && (!Number.isInteger(maxCards) || maxCards < 1 || maxCards > MAX_U32)) {
       errors.push(`${fileName}: turn '${id}' max_parallel_cards must be an integer >= 1`);
@@ -427,6 +435,7 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
     const loops = Array.isArray(data.loops) ? data.loops : [];
     const routers = Array.isArray(data.routers) ? data.routers : [];
     const codeNodes = Array.isArray(data.code_nodes) ? data.code_nodes : [];
+    const subflowNodes = Array.isArray(data.subflow_nodes) ? data.subflow_nodes : [];
     const connections = Array.isArray(data.connections) ? data.connections : [];
 
     if (!Array.isArray(data.rounds)) errors.push(`${fileName}: rounds must be an array`);
@@ -522,7 +531,7 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
       allNodeIds.add(endNode.node_id);
     }
 
-    for (const groupNode of [...inputs, ...agents, ...loops, ...routers, ...codeNodes]) {
+    for (const groupNode of [...inputs, ...agents, ...loops, ...routers, ...codeNodes, ...subflowNodes]) {
       if (isNonNullObject(groupNode) && typeof groupNode.node_id === 'string') {
         if (allNodeIds.has(groupNode.node_id)) {
           errors.push(`${fileName}: duplicate node_id '${groupNode.node_id}'`);
@@ -641,6 +650,8 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
       ...agents.filter(hasValidPosition).map((node) => ({ node, role: 'agent' })),
       ...routers.filter(hasValidPosition).map((node) => ({ node, role: 'router' })),
       ...codeNodes.filter(hasValidPosition).map((node) => ({ node, role: 'code' })),
+      // A flow step's card is as large as a code node's.
+      ...subflowNodes.filter(hasValidPosition).map((node) => ({ node, role: 'code' })),
     ];
     for (let i = 0; i < nonLoopNodes.length; i += 1) {
       const entryA = nonLoopNodes[i];
@@ -843,6 +854,25 @@ function findSecretShape(text, secretPatterns) {
     if (new RegExp(`(^|[^A-Za-z0-9_])${name}\\s*[=:]\\s*\\S`).test(text)) return name;
   }
   return null;
+}
+
+// A flow step's input template and fixed given values become a child session's brief, and what
+// a flow takes and returns is described in its prompts: no secret-shaped value may sit in any
+// `subflow_nodes` entry or in `interface` (Rust scans the whole flow file). What a flow takes
+// follows the rule of a data output's fields.
+function validateSubflowSecrets(flowEntries, secretPatterns, errors) {
+  for (const { fileName, data } of flowEntries) {
+    for (const [idx, node] of (Array.isArray(data.subflow_nodes) ? data.subflow_nodes : []).entries()) {
+      const hit = findSecretShape(JSON.stringify(node), secretPatterns);
+      if (hit !== null) errors.push(`${fileName}: subflow_nodes[${String(idx)}] holds a secret-shaped value (${hit})`);
+    }
+    if (data.interface === undefined) continue;
+    const hit = findSecretShape(JSON.stringify(data.interface), secretPatterns);
+    if (hit !== null) errors.push(`${fileName}: interface holds a secret-shaped value (${hit})`);
+    const takes = Array.isArray(data.interface?.takes) ? data.interface.takes : [];
+    if (takes.length === 0) continue;
+    for (const why of Object.values(validateDataFields(takes))) errors.push(`${fileName}: interface.takes: ${why}`);
+  }
 }
 
 // environment.json holds variable names and name patterns only, never a value. Each pattern
@@ -1228,8 +1258,13 @@ function runSelfTest() {
     };
     const templateFile = 'asset-templates/bad.json';
     const agentFile = 'agents/agt_self_test.json';
+    const flowFile = 'flows/flw_single_agent.json';
+    const goodFlow = read(flowFile);
+    const when = (raw) => (f) => { f.connections[0].when = raw; };
     const cases = [
       ['good files', null, null, null],
+      ['a condition on a value the session is given', flowFile, when("given.way == 'all'"), null],
+      ['a condition on an unknown name', flowFile, when("secret.key == 'x'"), "uses unknown name 'secret'"],
       ['an id that differs from the file name', templateFile, (t) => { t.id = 'other'; }, "id must equal the file name 'bad'"],
       ['an unknown shape', templateFile, (t) => { t.shapes.push({ shape: 'image', x: 0 }); }, 'shape must be one of'],
       ['a param reference that does not resolve', templateFile, (t) => { t.shapes.push({ shape: 'circle', cx: 1, cy: 1, r: 1, style: { fill: { param: 'missing' } } }); }, 'names no colour param "missing"'],
@@ -1245,7 +1280,7 @@ function runSelfTest() {
       ['5 candidates', agentFile, (a) => { a.asset_worker.candidate_count = 5; }, 'candidate_count must be a whole number from 1 to 4'],
     ];
     for (const [label, badFile, spoil, expected] of cases) {
-      const files = { [templateFile]: structuredClone(goodTemplate), [agentFile]: structuredClone(goodAgent) };
+      const files = { [templateFile]: structuredClone(goodTemplate), [agentFile]: structuredClone(goodAgent), [flowFile]: structuredClone(goodFlow) };
       if (badFile !== null) spoil(files[badFile]);
       for (const [rel, value] of Object.entries(files)) fs.writeFileSync(path.join(tmp, rel), JSON.stringify(value, null, 2));
       const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--definitions-dir', tmp], {
@@ -1253,7 +1288,7 @@ function runSelfTest() {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 30_000,
       });
-      const passed = badFile === null ? run.status === 0 : run.status === 1 && run.stderr.includes(`${String(badFile)}: `) && run.stderr.includes(expected);
+      const passed = expected === null ? run.status === 0 : run.status === 1 && run.stderr.includes(`${String(badFile)}: `) && run.stderr.includes(expected);
       if (!passed) failures.push(`${String(label)}: exit ${String(run.status)}\n${run.stderr.trim()}`);
     }
     if (failures.length > 0) console.error(`sync-definitions self-test failed:\n${failures.join('\n')}`);
@@ -1292,6 +1327,19 @@ function validateDisclaimer(entry, errors) {
 if (process.argv.includes('--self-test')) process.exit(runSelfTest());
 
 const errors = [];
+// `--self-test`: the step marks of `tests/fixtures/mixed-flow-cases.json` that Rust and the UI
+// read are read alike here, and an unknown one is refused.
+if (process.argv.includes('--self-test')) {
+  const cases = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'fixtures', 'mixed-flow-cases.json'), 'utf8'));
+  const wrong = cases.parse.filter(({ turn, ok }) => {
+    const found = [];
+    validateStepTransitionFields('case', [turn], [], found);
+    return (found.length === 0) !== ok;
+  });
+  for (const { turn } of wrong) console.error(`mixed-flow case read wrongly: ${JSON.stringify(turn)}`);
+  process.exit(wrong.length === 0 && cases.parse.length > 0 ? 0 : 1);
+}
+
 const harnessEntries = readDirJsonEntries('harnesses', errors);
 const agentEntries = readDirJsonEntries('agents', errors);
 const flowEntries = readDirJsonEntries('flows', errors);
@@ -1309,6 +1357,7 @@ const agentContracts = new Map(agentEntries.map(({ data }) => [data?.agent_id, d
 const knownFlowById = validateFlows(flowEntries, knownAgentIds, agentContracts, errors);
 validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
 validateSecretPatterns(secretPatternsEntry, errors);
+validateSubflowSecrets(flowEntries, secretPatternsEntry?.data, errors);
 validateCleanCodePatterns(cleanCodePatternsEntry, secretPatternsEntry?.data, errors);
 validateDisclaimer(disclaimerEntry, errors);
 validateAssetTemplates(assetTemplateEntries, secretPatternsEntry?.data, errors);

@@ -8,9 +8,11 @@
 //! Flow graph validator, pure loop-breaker evaluator, and actor-driven async
 //! cyclic execution engine.
 
+pub mod activity_calendar;
 pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
+pub mod art_direction;
 pub mod artifact_rules;
 pub mod asset_collection;
 pub mod asset_measures;
@@ -29,6 +31,7 @@ pub mod code_output;
 pub mod concurrency_queue;
 pub mod conditions;
 pub mod consultations;
+pub mod context_files;
 pub mod coordinator;
 pub mod custom_program;
 pub mod custom_turns;
@@ -45,9 +48,11 @@ pub mod flow_context;
 pub mod flow_engine_class;
 pub mod flow_overview;
 pub mod flow_portability;
+pub mod flow_tree_bundle;
 pub mod flow_validation;
 pub mod folder_rules;
 pub mod git_identity;
+pub mod handover;
 pub mod invocation_rules;
 pub mod lab_scoring;
 pub mod library_inject;
@@ -56,12 +61,15 @@ pub mod local_models;
 pub mod loop_eval;
 pub mod loop_guard;
 pub mod media_review;
+pub mod mixed_flow;
 pub mod orphan_reaper;
 pub mod output_checks;
 pub mod overrides;
 pub mod plugin_enablement;
 pub mod plugin_manifest;
 pub mod preferences;
+pub mod preview_policy;
+pub mod project_dashboard;
 pub mod project_rules;
 pub mod prompt_composer;
 pub mod prompt_history;
@@ -70,13 +78,23 @@ pub mod question_rules;
 pub mod replay_keys;
 pub mod review_comments;
 pub mod run_processes;
+pub mod sanitize;
+pub mod secret_mask;
+pub mod secret_mask_json;
+pub mod session_compare;
 pub mod session_engine;
+pub mod session_summary;
 pub mod spec_rules;
 pub mod storage_compat;
 pub mod sub_runs;
+pub mod subflow_validation;
 pub mod template_instantiate;
+pub mod test_results;
+pub mod timeline;
+pub mod timeline_replay;
 pub mod trial_flow;
 pub mod triggers;
+pub mod usage_rules;
 pub mod validator;
 pub mod version_diff;
 
@@ -123,7 +141,8 @@ pub use consultations::{
 };
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
-    RunExecutionReport, compute_result_branches, loop_body_nodes_map,
+    RunExecutionReport, compute_folder_result_branches, compute_result_branches,
+    loop_body_nodes_map,
 };
 pub use custom_program::{
     CustomProgramUsage, ParsedCustomProgramOutput, ParsedPythonAgentDeclaration,
@@ -149,7 +168,7 @@ pub use documents_sync::{
 pub use executors::{
     AgentExecutor, DefaultNodeExecutorRegistry, FlowGateRequest, GateExecutor, GateHook,
     InputExecutor, LeaseTrackingWorktreeDriver, LoopControllerExecutor, NodeKindKey,
-    RouterExecutor, RunGates, StartExecutor, UnregisteredNodeKindError,
+    RouterExecutor, RunFolder, RunGates, StartExecutor, UnregisteredNodeKindError,
     format_unregistered_executor_errors, validate_registered_executors, wait_for_me_steps,
 };
 pub use expr::{Expr, eval_expr, eval_when, parse_expr};
@@ -164,7 +183,13 @@ pub use flow_portability::{
     collect_secret_pattern_hits, has_secret_line_marker, prepare_flow_export,
     quarantine_imported_flow, quarantine_imported_graph,
 };
-pub use flow_validation::{ValidationContext, validate_flow_diagnostics};
+pub use flow_tree_bundle::{
+    BundledFlowImportPlan, PlannedBundledFlow, build_flow_tree_bundle, compute_flow_use_counts,
+    plan_bundled_flow_import,
+};
+pub use flow_validation::{
+    ValidationContext, validate_flow_diagnostics, validate_step_diagnostics,
+};
 pub use folder_rules::{
     EXCESSIVE_PATH_LEN, FolderPreflightFacts, LOW_DISK_FAIL_MB, LOW_DISK_WARN_MB,
     PartialGroupSelectionWarning, evaluate_folder_preflight, find_partial_group_selections,
@@ -202,7 +227,9 @@ pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
     TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for, verdict_approval,
 };
-pub use overrides::resolve_agent_settings;
+pub use overrides::{
+    ProjectAgentChanges, RunAgentChanges, node_agent_layers, resolve_agent_settings,
+};
 pub use plugin_enablement::{
     InstalledPluginInput, PluginLayerInputs, PluginOverrides, invalid_plugin_settings,
     resolve_effective_plugins,
@@ -212,6 +239,14 @@ pub use plugin_manifest::{
     check_plugin_compatibility, diff_trust_reviews, trust_review_hash, validate_plugin_manifest,
 };
 pub use preferences::{MAX_DISPLAY_NAME_CHARS, resolve_preferences, validate_preferences};
+pub use preview_policy::{
+    MAX_ACTIVE_PREVIEWS_TOTAL, MAX_PREVIEWS_PER_WORKTREE, PREVIEW_IDLE_TIMEOUT_MS, PreviewRefusal,
+    PreviewStartDecision, accept_proposed_preview_command, build_loopback_preview_url,
+    expired_preview_ids, is_preview_active, validate_preview_start,
+};
+pub use project_dashboard::{
+    MeasureSources, bucket_starts, dashboard_csv, session_measures, split_series, tile_view,
+};
 pub use project_rules::{
     CLEAN_REPO_FOOTER, CORE_INSTRUCTION_WARN_CHARS, ComposedInvocationPrompts,
     DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation, ResolvedFallbacks,
@@ -242,6 +277,12 @@ pub use replay_keys::{
 };
 pub use review_comments::{open_comments_brief, open_comments_brief_with_media, reanchor_comments};
 pub use run_processes::{DEFAULT_PROCESS_KINDS, ProcessKindRow, describe_process};
+pub use sanitize::{
+    ENV_VALUE_MARK, HOME_MARK, MIN_ENV_VALUE_LEN, RedactionContext, redact_json, redact_text,
+    resolve_import_collision_name,
+};
+pub use secret_mask::{MaskedStream, SECRET_REMOVED_MARK, mask_secrets};
+pub use secret_mask_json::{mask_json_text, mask_json_value, mend_masked_json};
 pub use session_engine::gates::{
     GateConflictError, evaluate_gate_decision, review_feeders, send_back_checkpoints,
 };
@@ -250,6 +291,7 @@ pub use session_engine::launch::{
     effective_disabled_nodes, evaluate_session_preflight, skipped_step_ids,
 };
 pub use session_engine::resolve_agent::{resolve_agent_with_snapshot, snapshot_from_agent_config};
+pub use session_summary::{SummarySources, render_summary_markdown, summarize_session};
 pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
     is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
@@ -268,6 +310,14 @@ pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,
     TemplateInstantiationInput, plan_template_instantiation,
 };
+pub use test_results::{
+    ParsedTestOutput, compute_test_delta, format_test_delta, parse_test_output,
+};
+pub use timeline::{
+    PERSON_LANE, TimelineSources, progress_of, project_session_timeline, project_turn_line,
+    turn_facts,
+};
+pub use timeline_replay::{project_card_timeline, project_replay};
 pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
 pub use triggers::{
     DayZones, TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, TriggerRuleError,
@@ -275,7 +325,10 @@ pub use triggers::{
     evaluate_trigger_fire, file_idempotency_key, local_time_to_utc, render_trigger_input,
     render_trigger_launch, schedule_idempotency_key, validate_trigger_config,
 };
-pub use validator::{validate_authored_flow, validate_conditions, validate_flow};
+pub use validator::{
+    hands_on_within_round, plain_run_waits_forever, validate_authored_flow, validate_conditions,
+    validate_flow,
+};
 
 pub mod lab_review;
 pub use lab_review::{

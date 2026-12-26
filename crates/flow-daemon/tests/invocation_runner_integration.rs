@@ -370,6 +370,26 @@ async fn completion_repair_and_exhaustion_are_recorded() -> TestResult {
         .fetch_one(pool)
         .await?;
         assert_eq!(u64::try_from(tokens)?, input);
+        // Its usage record (FTR-USAGE), written with it: no CLI reported a cached count, so it
+        // stays NULL ("not reported"), never 0.
+        type Usage = (Option<i64>, Option<i64>, Option<i64>, Option<i64>, i64);
+        let record: Usage = sqlx::query_as(
+            "SELECT input_tokens, output_tokens, cached_tokens, valid_output, limit_hit
+             FROM usage_records WHERE invocation_id = 'inv_1'",
+        )
+        .fetch_one(pool)
+        .await?;
+        let valid = passes.last().map(|p| i64::from(*p));
+        assert_eq!(
+            record,
+            (
+                Some(i64::try_from(input)?),
+                Some(i64::try_from(input / 2)?),
+                None,
+                valid,
+                0
+            )
+        );
         let logs: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM assets WHERE filename = 'inv_1.log'")
                 .fetch_one(pool)

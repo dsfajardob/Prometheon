@@ -399,22 +399,13 @@ impl WorkspaceDb {
     ) -> Result<Vec<CardId>, DaemonError> {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT card_id FROM review_comments
-             WHERE session_id = ?1 AND asset_id = ?2 ORDER BY card_id",
+             WHERE session_id = ?1 AND asset_id = ?2 AND card_id <> '' ORDER BY card_id",
         )
         .bind(session_id.as_str())
         .bind(asset_id.as_str())
         .fetch_all(self.pool())
         .await?;
         Ok(rows.into_iter().map(CardId::new).collect())
-    }
-
-    /// Raw `workspace_project.settings_json`, when stored.
-    pub async fn workspace_project_settings_raw(&self) -> Result<Option<String>, DaemonError> {
-        let raw: Option<Option<String>> =
-            sqlx::query_scalar("SELECT settings_json FROM workspace_project WHERE singleton = 1")
-                .fetch_optional(self.pool())
-                .await?;
-        Ok(raw.flatten())
     }
 
     /// The rows one node of a run wrote, in the order they were kept.
@@ -470,6 +461,26 @@ impl WorkspaceDb {
     ) -> Result<Option<AssetCatalogRecord>, DaemonError> {
         let mut newest = self.versions_of(place_key, relative_path, 1).await?;
         Ok(newest.pop())
+    }
+
+    /// Number of distinct `(place_key, path_key)` entries in `asset_catalog` whose latest version
+    /// was collected strictly before `before_utc_ms`. Read-only.
+    pub async fn count_assets_made_before(&self, before_utc_ms: i64) -> Result<u32, DaemonError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)
+             FROM asset_catalog AS a
+             WHERE a.collected_at_utc_ms < ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM asset_catalog AS b
+                   WHERE b.place_key = a.place_key
+                     AND b.path_key = a.path_key
+                     AND b.version > a.version
+               )",
+        )
+        .bind(before_utc_ms)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(u32::try_from(count.max(0)).unwrap_or(u32::MAX))
     }
 
     async fn versions_of(

@@ -332,6 +332,47 @@ pub struct LiveRunningInvocation {
     pub kind: Option<crate::session_runtime::InvocationKind>,
 }
 
+/// One agent at work now, in any session: an entry of `GET /api/watch/active`, the Watch wall.
+/// Read from what the daemon holds in memory for the invocations it runs; nothing is stored.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct WatchActiveInvocation {
+    pub session_id: crate::SessionId,
+    pub session_title: String,
+    pub project_name: String,
+    pub running: LiveRunningInvocation,
+    /// The agent's name as shown; its id when the agent is gone.
+    pub agent_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<String>,
+    /// The card it works on now (the live frame's, else the run's), with its code and title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_card_id: Option<CardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_card_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_card_title: Option<String>,
+    /// What it is doing; `None` before its first live frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<LiveWorkerState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_action: Option<String>,
+    /// Milliseconds since it started, when the answer was made.
+    #[specta(type = specta_typescript::Number)]
+    pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub tightest_limit_ratio: Option<LimitRatio>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tightest_limit: Option<LiveLimitKind>,
+}
+
+/// `GET /api/watch/active`: every agent at work now across the known workspaces, the longest
+/// running first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+pub struct WatchActiveResponse {
+    pub invocations: Vec<WatchActiveInvocation>,
+}
+
 /// Arguments of the progress tool ([`TASK_PROGRESS_TOOL_NAME`]): what a custom program, or any
 /// agent, says about its own run. Every field is optional and a missing field keeps what the
 /// daemon had. The daemon takes the call into the next progress frame of the caller's
@@ -373,6 +414,24 @@ pub struct HarnessTelemetryNote {
     /// consumer that folded the same events itself must not add it to its totals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<TokenUsage>,
+    /// When the adapter took the run, started the CLI, read its first output and saw it exit
+    /// (FTR-USAGE). Set in the note the adapter writes once the CLI has exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<HarnessRunTimes>,
+}
+
+/// The times of one CLI run as its adapter saw them, in UTC milliseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessRunTimes {
+    /// The adapter took the run (before its scratch files and the CLI's start).
+    pub queued_at_utc_ms: i64,
+    /// The CLI's process started; `None` when it never did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_utc_ms: Option<i64>,
+    /// The CLI's first output on stdout or stderr.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_output_at_utc_ms: Option<i64>,
+    pub finished_at_utc_ms: i64,
 }
 
 impl HarnessTelemetryNote {

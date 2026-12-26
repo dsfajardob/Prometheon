@@ -232,6 +232,7 @@ mod claude {
             cached_input_tokens: Some(61865),
             reasoning_tokens: Some(0),
             cost_usd: Some(0.0666745),
+            not_reported: None,
         }));
         assert_eq!(
             summary.token_usage,
@@ -260,6 +261,7 @@ mod claude {
             cached_input_tokens: Some(24822),
             reasoning_tokens: Some(0),
             cost_usd: Some(0.0026162000000000004),
+            not_reported: None,
         }));
         // `modelUsage` and `total_cost_usd` there are the session's: both runs.
         assert!(line(RESUMED, 4).contains("\"total_cost_usd\":0.0692907"));
@@ -722,6 +724,7 @@ mod antigravity {
             cached_input_tokens: Some(cached),
             reasoning_tokens: Some(reasoning),
             cost_usd: None,
+            not_reported: None,
         };
         for (events, conversation, tokens, result) in [
             (
@@ -926,7 +929,7 @@ mod antigravity {
             "../../../definitions/harnesses/Antigravity.json"
         ))
         .unwrap_or_else(|e| panic!("Antigravity.json: {e}"));
-        assert_eq!(file.checked_versions.as_deref(), Some("1.6.1"));
+        assert_eq!(file.checked_versions.as_deref(), Some("1.6.4"));
         assert!(file.sub_agent_token_accounting.is_none());
         assert!(README.contains("| `agy-first.stdout.jsonl` | agy 1.6.1 |"));
         assert!(AntigravityHarness.reports_sub_agents());
@@ -1573,6 +1576,7 @@ mod codex {
                         cached_input_tokens: Some(53244),
                         reasoning_tokens: Some(0),
                         cost_usd: None,
+                        not_reported: None,
                     }
                 ),
                 (
@@ -1588,6 +1592,7 @@ mod codex {
                         cached_input_tokens: Some(15974),
                         reasoning_tokens: Some(0),
                         cost_usd: None,
+                        not_reported: None,
                     }
                 ),
             ]

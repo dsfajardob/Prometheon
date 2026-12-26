@@ -1,14 +1,26 @@
 import type {
+  CompareSessionSide,
+  CompareTurnSide,
+  SessionCompareResponse,
+  SettingDifference,
+  ActivityCalendarResponse,
+  ActivityDay,
+  ActivityDayDetail,
+  ActivityDaySession,
+  ActivityLevels,
   ActiveNodeState,
   Actor,
   InvocationRecord,
   LiveRunningInvocation,
+  WatchActiveInvocation,
+  WatchActiveResponse,
   SessionEvent,
   GitIdentityReading,
   GitIdentitySource,
   AfterRestartPolicy,
   AppetiteChoice,
   AttemptEnd,
+  AutoDisabledNode,
   AttentionItem,
   AttentionKind,
   BoardColumn,
@@ -20,12 +32,34 @@ import type {
   CardDiffResponse,
   CardFolderCommits,
   CardId,
+  CardTimelineEntry,
+  CardTimelineEntryKind,
+  AdapterErrorClass,
+  CardTimelineResponse,
+  DiffFileStatus,
+  SessionSummaryReport,
+  ShareableReportPart,
+  ShareableReportPreview,
+  ShareableReportRequest,
+  SessionSummaryResponse,
+  SummaryCardLine,
+  SummaryRunInside,
+  NodeRunStatus,
+  ReplayFrame,
+  ReplayFrameKind,
+  SessionReplayResponse,
+  SessionTimelineResponse,
+  TimelineArrow,
+  TimelineLaneSpan,
+  TimelineMark,
+  TimelineMarkKind,
   CardKind,
   CardMoveReason,
   CardReviewEntry,
   CardsBy,
   CardSize,
   CheckDirectoryResponse,
+  ChildSessionLink,
   CommitAuthorMode,
   ConcurrencySettings,
   CreateDirectoryRequest,
@@ -44,6 +78,7 @@ import type {
   EmergencyStopReport,
   FolderDeliveryStatus,
   FolderIdentity,
+  FrozenTreeFlow,
   FsDirectoryEntry,
   FsShortcut,
   GateConflict,
@@ -55,6 +90,7 @@ import type {
   IdentityOverview,
   InspectableBlobRef, InspectedToolCall, InvocationDetailResponse, InvocationModelUsage, ProcessEndedBy, SubRunId, SubRunTokens,
   LimitKind,
+  LinkedFolder,
   MergeOutcome,
   NewReviewComment,
   NodeId,
@@ -62,6 +98,8 @@ import type {
   OutputFinding, OutputValidationRecord,
   PauseReason,
   PinDashboardMetricRequest,
+  PreviewInstance,
+  PreviewLogResponse,
   ProjectId,
   PromptPartOrigin, PromptPartRecord,
   RecoveryBannerSummary,
@@ -91,11 +129,16 @@ import type {
   SessionLaunchSnapshot,
   SessionNodeOverride,
   SessionPreflightCheck,
+  StartNodeDisableReason,
   SessionPreflightResponse,
   SessionRepeatState,
   SessionRoundRecord,
   SessionRoundsResponse,
   SessionStatus,
+  SessionPipelineNodeSummary,
+  SessionPipelineResponse,
+  SessionTreeResponse,
+  SessionTreeRow,
   SessionStop,
   SessionPlanResponse,
   StopCause,
@@ -109,7 +152,14 @@ import type {
   SetBreakpointsRequest,
   SpecCheckAttempt,
   SpecDiffLine,
+  StartPreviewRequest,
   SyncTurnCardsRequest,
+  TestCaseEntry,
+  TestCaseState,
+  TestIterationDelta,
+  TestResultsResponse,
+  TestRunReport,
+  TestRunnerFormat,
   TimelineSpanKind,
   TokenUsage,
   TriggerConfig,
@@ -126,6 +176,8 @@ import type {
   TurnCardProgress,
   TurnConversationItem,
   TurnId,
+  TurnLineEntry,
+  TurnLineResponse,
   TurnOutputRecord,
   TurnOutputRequirement,
   TurnOutputSpec,
@@ -151,11 +203,15 @@ import { parseSessionTemplateDocument } from './definitionRegistry';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
 import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
-import { knownWord, parseLiveToolCall } from './eventStreamClient';
+import { parseReportedTokens } from './usageApiClient';
+import { parseHandoverRecord } from './handoversApiClient';
+import { LIMIT_KINDS as LIVE_LIMIT_KINDS, knownWord, parseLiveToolCall, parseWorkerState } from './eventStreamClient';
 import { PROCESS_KIND_WORDS, SUB_AGENT_TOKEN_WORDS, SUB_RUN_MODE_WORDS, SUB_RUN_STATE_WORDS } from './insideRun';
 import type { InvocationInsideRead, RunProcessRead, SubAgentUsageRead, SubRunDetailRead, SubRunRead } from './insideRun';
 import { parseDiffKind, parseDiffStatus, parseOutputContract } from './spec002ApiClient';
 import { parseAgentConfigFile, parseFlowConfigFile, parseFlowInputBindingDef } from './harnessApiClient';
+import { createPreviewApiClient } from './previewApiClient';
+import type { PreviewListQuery } from './previewApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
   expectArray,
@@ -298,7 +354,14 @@ export interface Spec003ApiClient {
   createDirectory(
     req: CreateDirectoryRequest,
   ): Promise<BrowseDirectoryResponse>;
-  listSessions(projectId?: ProjectId): Promise<Session[]>;
+  /** `top: true` lists only top sessions, the ones no flow step started. */
+  listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean }): Promise<Session[]>;
+  /** The tree a session belongs to, from its top session down (`GET /api/sessions/{id}/tree`). */
+  getSessionTree(sessionId: SessionId): Promise<SessionTreeResponse>;
+  /** The tree's frozen flows and where each of its sessions stands (`GET /api/sessions/{id}/pipeline`). */
+  getSessionPipeline?: (sessionId: SessionId) => Promise<SessionPipelineResponse>;
+  /** "Start it again": a new session inside the flow step `nodeId` (`POST .../subflows/{node_id}/restart`, 202 with the new session). */
+  restartSubFlow(sessionId: SessionId, nodeId: NodeId): Promise<Session>;
   createSession(req: CreateSessionRequest): Promise<Session>;
   /** Checks a flow launch without starting it; the answer carries the prior session's choices. */
   preflightSession?: (req: CreateSessionRequest) => Promise<SessionPreflightResponse>;
@@ -373,6 +436,22 @@ export interface Spec003ApiClient {
   controlSession?: (sessionId: SessionId, action: SessionControlAction) => Promise<Session>;
   /** The session's rounds, oldest first, and how many keep their details (`GET /api/sessions/{id}/rounds`). */
   getSessionRounds?: (sessionId: SessionId) => Promise<SessionRoundsResponse>;
+  /** The server's turn line: progress, facts, open gates and the live turn (`GET /api/sessions/{id}/turn-line`). */
+  getTurnLine?: (sessionId: SessionId) => Promise<TurnLineResponse>;
+  /** One card's history grouped by iteration (`GET /api/cards/{id}/timeline`). */
+  getCardTimeline?: (cardId: CardId) => Promise<CardTimelineResponse>;
+  /** The session's lanes, question arrows and marks (`GET /api/sessions/{id}/timeline`). */
+  getSessionTimeline?: (sessionId: SessionId) => Promise<SessionTimelineResponse>;
+  /** The session's stored events as replay frames (`GET /api/sessions/{id}/replay`); nothing runs. */
+  getSessionReplay?: (sessionId: SessionId) => Promise<SessionReplayResponse>;
+  /** The session's summary from stored records, with its sanitized Markdown (`GET /api/sessions/{id}/summary`). */
+  getSessionSummary?: (sessionId: SessionId) => Promise<SessionSummaryResponse>;
+  /** Two sessions of one flow side by side (`GET /api/sessions/compare`); other flows answer 400. */
+  compareSessions?: (left: SessionId, right: SessionId) => Promise<SessionCompareResponse>;
+  /** Home's activity calendar (`GET /api/activity/calendar`), days local to `offsetMinutes` from UTC. */
+  getActivityCalendar?: (months: number, offsetMinutes: number) => Promise<ActivityCalendarResponse>;
+  /** One calendar day and the sessions behind its numbers (`GET /api/activity/calendar/{day}`). */
+  getActivityDay?: (dayIso: string, offsetMinutes: number) => Promise<ActivityDayDetail>;
   /** Starts the next round without waiting out the time between rounds (`POST …/rounds/start-now`); answers with the session. */
   startRoundNow?: (sessionId: SessionId) => Promise<Session>;
   /** Stops a session that repeats, after this round or now (`POST …/rounds/stop`); answers with the session. */
@@ -413,13 +492,13 @@ export interface Spec003ApiClient {
   listHeldBreakpoints?: (sessionId: SessionId) => Promise<HeldBreakpoint[]>;
   /** Decides at a held breakpoint; 409 when it no longer waits, 422 when the decision is refused. */
   resolveBreakpoint?: (sessionId: SessionId, breakpointId: string, action: BreakpointActionRequest) => Promise<void>;
-  /** A card's diff in one linked folder (`GET …/cards/{card_id}/diff`). */
+  /** A card's diff in one linked folder, as stored (`GET …/cards/{card_id}/diff`); one not kept yet (409 `diff_not_kept`) is made once by `POST …/diff`. */
   getCardDiff?: (sessionId: SessionId, cardId: CardId, query: CardDiffQuery) => Promise<CardDiffResponse>;
-  /** Unchanged lines of a file of the diff on screen (`GET …/diff/lines`); 409 `diff_changed` once that diff is gone. */
+  /** Unchanged lines of a file of the diff on screen (`POST …/diff/lines`, it reads Git); 409 `diff_changed` once that diff is gone. */
   getCardDiffLines?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery, start: number, count: number) => Promise<DiffLinesResponse>;
-  /** One file of the diff on screen with its hunks, large or generated (`GET …/diff?path=&commit=<head_sha>`); 409 `diff_changed` once that diff is gone, 409 `diff_unavailable` with a sentence above the cap or for a binary file. */
+  /** One file of the diff on screen with its hunks, large or generated (`POST …/diff?path=&commit=<head_sha>`, it reads Git); 409 `diff_changed` once that diff is gone, 409 `diff_unavailable` with a sentence above the cap or for a binary file. */
   getCardDiffFile?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery & CardDiffQuery) => Promise<CardDiffFile>;
-  /** The URL of a file's raw bytes (`GET …/diff/raw`), for an image or a link: nothing is fetched. */
+  /** The URL of a picture of the stored diff (`GET …/diff/raw`), for an image: nothing is fetched. */
   cardDiffRawUrl?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery) => string;
   /** Sets or clears viewed marks (`PUT …/viewed-files`); 409 `diff_changed` when a patch changed. */
   setCardViewedFiles?: (sessionId: SessionId, cardId: CardId, folder: string | null, files: readonly ViewedFile[]) => Promise<void>;
@@ -427,7 +506,7 @@ export interface Spec003ApiClient {
   getCardReviews?: (sessionId: SessionId, cardId: CardId) => Promise<CardReviewEntry[]>;
   /** A card's review advisers' latest verdicts (`GET …/cards/{card_id}/advice`). */
   getCardAdvice?: (sessionId: SessionId, cardId: CardId) => Promise<CardAdvice[]>;
-  /** Inline review comments on a card's diff (`GET …/cards/{card_id}/comments`), already re-anchored. */
+  /** Inline review comments on a card's diff (`GET …/cards/{card_id}/comments`), as re-anchored when the card's work last changed. */
   listCardComments?: (sessionId: SessionId, cardId: CardId) => Promise<ReviewComment[]>;
   /** Adds a new Draft inline review comment (`POST …/cards/{card_id}/comments`). */
   createCardComment?: (sessionId: SessionId, cardId: CardId, comment: NewReviewComment) => Promise<ReviewComment>;
@@ -441,10 +520,28 @@ export interface Spec003ApiClient {
   getSessionDashboard?: (sessionId: SessionId) => Promise<SessionDashboardResponse>;
   /** Pins or unpins metrics on the session's Round Dashboard (`PUT /api/sessions/{id}/pins`). */
   updateSessionPins?: (sessionId: SessionId, body: UpdateSessionPinsRequest) => Promise<SessionDashboardResponse>;
+  /** A card's persisted check-command test runs (`GET /api/sessions/{id}/cards/{card_id}/test-results`). */
+  getCardTestResults?: ((sessionId: SessionId, cardId: CardId) => Promise<TestResultsResponse>) | undefined;
+  /** All persisted check-command test runs for a session (`GET /api/sessions/{id}/test-results`). */
+  getSessionTestResults?: ((sessionId: SessionId) => Promise<TestResultsResponse>) | undefined;
+  /** The session as one redacted zip (`POST /api/sessions/{id}/export`): no home path, environment value or key. */
+  exportSession?: ((sessionId: SessionId) => Promise<Blob>) | undefined;
+  /** What each part of the shareable report holds (`POST /api/sessions/{id}/shareable-report/preview`). */
+  previewShareableReport?: (sessionId: SessionId) => Promise<ShareableReportPreview>;
+  /** Writes the one-file HTML report into the workspace and returns it (`POST /api/sessions/{id}/shareable-report`). */
+  writeShareableReport?: (sessionId: SessionId, request: ShareableReportRequest) => Promise<Blob>;
+  listPreviews?: ((query?: PreviewListQuery) => Promise<PreviewInstance[]>) | undefined;
+  startPreview?: ((request: StartPreviewRequest) => Promise<PreviewInstance>) | undefined;
+  openPreview?: ((previewId: string) => Promise<PreviewInstance>) | undefined;
+  stopPreview?: ((previewId: string) => Promise<PreviewInstance>) | undefined;
+  getPreviewLogs?: ((previewId: string) => Promise<PreviewLogResponse>) | undefined;
+  acceptFolderPreview?: ((folderId: string) => Promise<LinkedFolder>) | undefined;
   /** Historical invocations recorded across every turn/card run of a session (`GET /api/sessions/{id}/invocations`). */
   listSessionInvocations?: (sessionId: SessionId) => Promise<InvocationRecord[]>;
   /** The invocations of a session that run now, as the daemon holds them in memory (`GET /api/sessions/{id}/invocations/running`); empty after a restart. */
   listRunningInvocations?: (sessionId: SessionId) => Promise<LiveRunningInvocation[]>;
+  /** `GET /api/watch/active`: every agent at work now in any session, the longest running first. */
+  getWatchActive?: () => Promise<WatchActiveResponse>;
   /** Full invocation detail (`GET /api/invocations/{id}`) with snapshot, prompt origins, tool calls, and blob refs. */
   getInvocationDetail?: (invocationId: string) => Promise<InvocationDetailResponse>;
   /** The inside of one invocation (`GET /api/invocations/{id}/inside`): its sub-agents without prompt and result, and its kept processes. */
@@ -527,6 +624,34 @@ function parseLiveRunningInvocation(value: unknown, field: string): LiveRunningI
   };
 }
 
+/** `GET /api/watch/active`. A state or limit word this client does not know reads as not known. */
+export function parseWatchActiveResponse(value: unknown, field: string = 'WatchActiveResponse'): WatchActiveResponse {
+  const rec = expectRecord(value, field);
+  const invocations = expectArray(rec['invocations'], `${field}.invocations`).map((item, i): WatchActiveInvocation => {
+    const f = `${field}.invocations[${String(i)}]`;
+    const row = expectRecord(item, f);
+    const opt = (key: string): string | null => (row[key] === undefined ? null : expectNullableString(row[key], `${f}.${key}`));
+    const ratio = row['tightest_limit_ratio'];
+    return {
+      session_id: expectString(row['session_id'], `${f}.session_id`),
+      session_title: expectString(row['session_title'], `${f}.session_title`),
+      project_name: expectString(row['project_name'], `${f}.project_name`),
+      running: parseLiveRunningInvocation(row['running'], `${f}.running`),
+      agent_name: expectString(row['agent_name'], `${f}.agent_name`),
+      harness_id: opt('harness_id'),
+      active_card_id: opt('active_card_id'),
+      active_card_code: opt('active_card_code'),
+      active_card_title: opt('active_card_title'),
+      state: parseWorkerState(row['state'], `${f}.state`),
+      last_action: opt('last_action'),
+      elapsed_ms: expectNumber(row['elapsed_ms'], `${f}.elapsed_ms`),
+      tightest_limit_ratio: ratio === undefined || ratio === null ? null : expectNumber(ratio, `${f}.tightest_limit_ratio`),
+      tightest_limit: knownWord(LIVE_LIMIT_KINDS, row['tightest_limit']),
+    };
+  });
+  return { invocations };
+}
+
 function parseCardAdvice(value: unknown, field: string): CardAdvice {
   const rec = expectRecord(value, field);
   const attempt = expectNumber(rec['attempt'], `${field}.attempt`);
@@ -550,8 +675,15 @@ const REVIEW_COMMENT_SIDES: readonly ReviewCommentSide[] = ['Old', 'New'];
 const REVIEW_COMMENT_STATES: readonly ReviewCommentState[] = ['Draft', 'Open', 'Resolved'];
 const REVIEW_COMMENT_ANCHOR_STATUSES: readonly ReviewCommentAnchorStatus[] = ['Anchored', 'LineChanged'];
 
+/** Reads a review comment; it names exactly one subject: a card, or a step (turn) in a round. */
 export function parseReviewComment(value: unknown, field: string): ReviewComment {
   const rec = expectRecord(value, field);
+  const card_id = rec['card_id'] ?? undefined;
+  const turn_id = rec['turn_id'] ?? undefined;
+  const round = rec['round'] ?? undefined;
+  const onCard = card_id !== undefined && turn_id === undefined && round === undefined;
+  const onStep = card_id === undefined && turn_id !== undefined && round !== undefined;
+  if (!onCard && !onStep) throw new Error(`${field} must name a card, or a turn and a round`);
   const side = REVIEW_COMMENT_SIDES.find((s) => s === rec['side']);
   if (side === undefined) throw new Error(`${field}.side must be Old or New`);
   const state = REVIEW_COMMENT_STATES.find((s) => s === rec['state']);
@@ -561,7 +693,9 @@ export function parseReviewComment(value: unknown, field: string): ReviewComment
   return {
     id: expectString(rec['id'], `${field}.id`),
     session_id: expectString(rec['session_id'], `${field}.session_id`),
-    card_id: expectString(rec['card_id'], `${field}.card_id`),
+    ...(card_id !== undefined ? { card_id: expectString(card_id, `${field}.card_id`) } : {}),
+    ...(turn_id !== undefined ? { turn_id: expectString(turn_id, `${field}.turn_id`) } : {}),
+    ...(round !== undefined ? { round: expectNumber(round, `${field}.round`) } : {}),
     folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
     commit_sha: expectString(rec['commit_sha'], `${field}.commit_sha`),
     path: expectString(rec['path'], `${field}.path`),
@@ -655,7 +789,7 @@ function parseCardDiffFile(value: unknown, field: string): CardDiffFile {
   };
 }
 
-function parseDiffSummary(value: unknown, field: string): DiffSummary {
+export function parseDiffSummary(value: unknown, field: string): DiffSummary {
   const rec = expectRecord(value, field);
   return {
     files: expectArray(rec['files'], `${field}.files`).map((v, i) => {
@@ -668,7 +802,7 @@ function parseDiffSummary(value: unknown, field: string): DiffSummary {
   };
 }
 
-function parseCardDiffResponse(value: unknown, field: string = 'CardDiffResponse'): CardDiffResponse {
+export function parseCardDiffResponse(value: unknown, field: string = 'CardDiffResponse'): CardDiffResponse {
   const rec = expectRecord(value, field);
   return {
     base_sha: expectString(rec['base_sha'], `${field}.base_sha`),
@@ -1067,6 +1201,9 @@ function parseTurnAgentExecution(
       rec['incomplete_metrics'],
       `${field}.incomplete_metrics`,
     ),
+    ...(rec['reported_tokens'] != null
+      ? { reported_tokens: parseReportedTokens(rec['reported_tokens'], `${field}.reported_tokens`) }
+      : {}),
   };
 }
 
@@ -1429,6 +1566,7 @@ function parseDeliveryWaitInfo(value: unknown, field: string): DeliveryWaitInfo 
     case 'conflict': return { wait, files: expectStringArray(rec['files'], `${field}.files`) };
     case 'refused': return { wait, reason: expectString(rec['reason'], `${field}.reason`), files: expectStringArray(rec['files'], `${field}.files`) };
     case 'due': case 'round_integration': case 'final_turn': case 'you': return { wait };
+    case 'review': return { wait, turn_id: expectString(rec['turn_id'], `${field}.turn_id`) };
     default: throw new Error(`${field}.wait is not a known delivery wait`);
   }
 }
@@ -1436,10 +1574,12 @@ function parseDeliveryWaitInfo(value: unknown, field: string): DeliveryWaitInfo 
 function parseFolderDeliveryStatus(value: unknown, field: string = 'FolderDeliveryStatus'): FolderDeliveryStatus {
   const rec = expectRecord(value, field);
   const waiting = rec['waiting'];
+  const changes = rec['undelivered_change_sets'];
   return {
     folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
     delivered: expectStringArray(rec['delivered'], `${field}.delivered`),
     undelivered: expectStringArray(rec['undelivered'], `${field}.undelivered`),
+    ...(changes !== undefined && changes !== null ? { undelivered_change_sets: expectStringArray(changes, `${field}.undelivered_change_sets`) } : {}),
     ...(waiting !== undefined && waiting !== null ? { waiting: parseDeliveryWaitInfo(waiting, `${field}.waiting`) } : {}),
     unverified_by_integration: expectBoolean(rec['unverified_by_integration'], `${field}.unverified_by_integration`),
   };
@@ -1535,6 +1675,33 @@ function parseNamedInputs(value: unknown, field: string): { [key in string]: str
   return Object.fromEntries(Object.entries(rec).map(([k, v]) => [k, expectString(v, `${field}.${k}`)]));
 }
 
+/** The values a start gives what the flow takes (`given.<name>`); `null` as sent. */
+function parseGivenValues(value: unknown, field: string): { [key in string]: string } | null {
+  return value === null ? null : parseNamedInputs(value, field);
+}
+
+function parseStartNodeDisableReason(value: unknown, field: string): StartNodeDisableReason {
+  switch (value) {
+    case 'no_picture_maker':
+    case 'no_library_tool':
+      return value;
+    default:
+      throw new Error(`Invalid StartNodeDisableReason for ${field}`);
+  }
+}
+
+/** A node the start turns off because it cannot work on this computer. */
+function parseAutoDisabledNode(value: unknown, field: string): AutoDisabledNode {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    ...(rec['step_id'] === undefined ? {} : { step_id: expectNullableString(rec['step_id'], `${field}.step_id`) }),
+    reasons: expectArray(rec['reasons'], `${field}.reasons`).map((r, i) => parseStartNodeDisableReason(r, `${field}.reasons[${String(i)}]`)),
+    summary: expectString(rec['summary'], `${field}.summary`),
+    ...(rec['remediation'] === undefined ? {} : { remediation: expectNullableString(rec['remediation'], `${field}.remediation`) }),
+  };
+}
+
 function parseCreateSessionTurnInput(value: unknown, field: string): CreateSessionTurnInput {
   const rec = expectRecord(value, field);
   return {
@@ -1601,6 +1768,7 @@ function parseCreateSessionRequest(value: unknown, field: string): CreateSession
       : {}),
     ...(disabled !== undefined ? { disabled_node_ids: disabled === null ? null : expectStringArray(disabled, `${field}.disabled_node_ids`) } : {}),
     ...(has('appetite') ? { appetite: parseAppetite(rec['appetite'], `${field}.appetite`) } : {}),
+    ...(has('given_values') ? { given_values: parseGivenValues(rec['given_values'], `${field}.given_values`) } : {}),
   };
 }
 
@@ -1624,6 +1792,9 @@ export function parseSessionPreflightResponse(value: unknown, field: string = 'S
       can_launch: expectBoolean(report['can_launch'], `${field}.report.can_launch`),
       skipped_step_ids: expectStringArray(report['skipped_step_ids'], `${field}.report.skipped_step_ids`),
       checks: expectArray(report['checks'], `${field}.report.checks`).map((c, i) => parseSessionPreflightCheck(c, `${field}.report.checks[${String(i)}]`)),
+      ...(report['auto_disabled_nodes'] === undefined
+        ? {}
+        : { auto_disabled_nodes: report['auto_disabled_nodes'] === null ? null : expectArray(report['auto_disabled_nodes'], `${field}.report.auto_disabled_nodes`).map((n, i) => parseAutoDisabledNode(n, `${field}.report.auto_disabled_nodes[${String(i)}]`)) }),
     },
     defaults: parseCreateSessionRequest(rec['defaults'], `${field}.defaults`),
     inputs: expectArray(rec['inputs'], `${field}.inputs`).map((d, i) => parseFlowInputBindingDef(d, `${field}.inputs[${String(i)}]`)),
@@ -1686,6 +1857,34 @@ function parseSessionStop(value: unknown, field: string): SessionStop {
     ...(rec['turn_id'] !== undefined ? { turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`) } : {}),
     reason: expectString(rec['reason'], `${field}.reason`),
     at_utc_ms: expectNumber(rec['at_utc_ms'], `${field}.at_utc_ms`),
+  };
+}
+
+/** The session whose flow step started this one (`Session.child_of`). */
+function parseChildSessionLink(value: unknown, field: string): ChildSessionLink {
+  const rec = expectRecord(value, field);
+  return {
+    parent_session_id: expectString(rec['parent_session_id'], `${field}.parent_session_id`),
+    top_session_id: expectString(rec['top_session_id'], `${field}.top_session_id`),
+    parent_node_id: expectString(rec['parent_node_id'], `${field}.parent_node_id`),
+    parent_run_key: expectString(rec['parent_run_key'], `${field}.parent_run_key`),
+    attempt: expectNumber(rec['attempt'], `${field}.attempt`),
+    depth: expectNumber(rec['depth'], `${field}.depth`),
+    session_path: expectStringArray(rec['session_path'], `${field}.session_path`),
+    start_commits: parseNamedInputs(rec['start_commits'], `${field}.start_commits`),
+    ...(rec['card_code'] === undefined ? {} : { card_code: expectNullableString(rec['card_code'], `${field}.card_code`) }),
+    ...(rec['paused_with_parent'] === undefined ? {} : { paused_with_parent: parseNullableBoolean(rec['paused_with_parent'], `${field}.paused_with_parent`) }),
+    ...(rec['given_values'] === undefined ? {} : { given_values: parseGivenValues(rec['given_values'], `${field}.given_values`) }),
+  };
+}
+
+/** One flow of a session tree as the top session froze it (`SessionLaunchSnapshot.tree_flows`). */
+function parseFrozenTreeFlow(value: unknown, field: string): FrozenTreeFlow {
+  const rec = expectRecord(value, field);
+  return {
+    flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
+    ...(rec['pinned_version'] === undefined ? {} : { pinned_version: expectNullableNumber(rec['pinned_version'], `${field}.pinned_version`) }),
+    flow: parseFlowConfigFile(rec['flow'], `${field}.flow`),
   };
 }
 
@@ -1757,6 +1956,7 @@ export function parseSession(
     ...(rec['appetite_warned_at_utc_ms'] !== undefined ? { appetite_warned_at_utc_ms: expectNullableNumber(rec['appetite_warned_at_utc_ms'], `${field}.appetite_warned_at_utc_ms`) } : {}),
     ...(rec['repeat_state'] !== undefined ? { repeat_state: rec['repeat_state'] === null ? null : parseSessionRepeatState(rec['repeat_state'], `${field}.repeat_state`) } : {}),
     ...(rec['stop'] !== undefined ? { stop: rec['stop'] === null ? null : parseSessionStop(rec['stop'], `${field}.stop`) } : {}),
+    ...(rec['child_of'] !== undefined ? { child_of: rec['child_of'] === null ? null : parseChildSessionLink(rec['child_of'], `${field}.child_of`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
@@ -1817,6 +2017,8 @@ function parseLaunchSnapshot(value: unknown, field: string): { launch_snapshot?:
         ...(rec['disabled_node_ids'] === undefined ? {} : { disabled_node_ids: rec['disabled_node_ids'] === null ? null : expectStringArray(rec['disabled_node_ids'], `${field}.disabled_node_ids`) }),
         ...(rec['chosen_disabled_node_ids'] === undefined ? {} : { chosen_disabled_node_ids: rec['chosen_disabled_node_ids'] === null ? null : expectStringArray(rec['chosen_disabled_node_ids'], `${field}.chosen_disabled_node_ids`) }),
         ...(rec['attachments'] === undefined ? {} : { attachments: rec['attachments'] === null ? null : list(parseSessionAttachment)(rec['attachments'], `${field}.attachments`) }),
+        ...(rec['tree_flows'] === undefined ? {} : { tree_flows: rec['tree_flows'] === null ? null : list(parseFrozenTreeFlow)(rec['tree_flows'], `${field}.tree_flows`) }),
+        ...(rec['given_values'] === undefined ? {} : { given_values: parseGivenValues(rec['given_values'], `${field}.given_values`) }),
         launched_at_utc_ms: expectNumber(rec['launched_at_utc_ms'], `${field}.launched_at_utc_ms`),
       },
     };
@@ -2041,6 +2243,7 @@ export function parseOpenGate(value: unknown, field: string): OpenGate {
 
 const ATTENTION_OPTIONAL_TEXT = [
   'project_id', 'turn_id', 'card_code', 'trigger_id', 'breakpoint_id', 'reason', 'card_id', 'agent_id', 'harness_id', 'flow_id',
+  'top_session_id',
 ] as const satisfies readonly (keyof AttentionItem)[];
 
 /** One item as the daemon wrote it; a field it left out stays out (never "" or 0). */
@@ -2069,6 +2272,9 @@ export function parseAttentionItem(
     if (rec[key] !== undefined) item[key] = expectNullableString(rec[key], `${field}.${key}`);
   }
   if (rec['gate'] !== undefined && rec['gate'] !== null) item.gate = parseOpenGate(rec['gate'], `${field}.gate`);
+  // The titles above a session inside, the top first (its path in "Needs you").
+  const path = rec['session_path_titles'];
+  if (path !== undefined && path !== null) item.session_path_titles = expectStringArray(path, `${field}.session_path_titles`);
   return item;
 }
 
@@ -2111,6 +2317,73 @@ export function parseSessionDashboardResponse(value: unknown, field: string = 'S
   };
 }
 
+const TEST_CASE_STATES: readonly TestCaseState[] = ['failed', 'passed', 'skipped'];
+const TEST_RUNNER_FORMATS: readonly TestRunnerFormat[] = ['junit_xml', 'pytest', 'vitest', 'jest', 'go_test', 'cargo_test'];
+
+function parseTestCaseState(value: unknown, field: string): TestCaseState {
+  const matched = TEST_CASE_STATES.find((s) => s === value);
+  if (matched === undefined) throw new Error(`Invalid TestCaseState for ${field}`);
+  return matched;
+}
+
+function parseTestRunnerFormat(value: unknown, field: string): TestRunnerFormat {
+  const matched = TEST_RUNNER_FORMATS.find((f) => f === value);
+  if (matched === undefined) throw new Error(`Invalid TestRunnerFormat for ${field}`);
+  return matched;
+}
+
+function parseTestIterationDelta(value: unknown, field: string): TestIterationDelta {
+  const rec = expectRecord(value, field);
+  return {
+    fixed: expectNumber(rec['fixed'], `${field}.fixed`),
+    broken: expectNumber(rec['broken'], `${field}.broken`),
+  };
+}
+
+function parseTestCaseEntry(value: unknown, field: string): TestCaseEntry {
+  const rec = expectRecord(value, field);
+  return {
+    name: expectString(rec['name'], `${field}.name`),
+    state: parseTestCaseState(rec['state'], `${field}.state`),
+    ...(rec['duration_ms'] !== undefined ? { duration_ms: expectNullableNumber(rec['duration_ms'], `${field}.duration_ms`) } : {}),
+    ...(rec['message'] !== undefined ? { message: expectNullableString(rec['message'], `${field}.message`) } : {}),
+  };
+}
+
+function parseTestRunReport(value: unknown, field: string): TestRunReport {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    run_id: expectString(rec['run_id'], `${field}.run_id`),
+    ...(rec['card_id'] !== undefined ? { card_id: expectNullableString(rec['card_id'], `${field}.card_id`) } : {}),
+    turn_id: expectString(rec['turn_id'], `${field}.turn_id`),
+    folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
+    iteration: expectNumber(rec['iteration'], `${field}.iteration`),
+    command: expectString(rec['command'], `${field}.command`),
+    ...(rec['runner_format'] !== undefined ? { runner_format: rec['runner_format'] === null ? null : parseTestRunnerFormat(rec['runner_format'], `${field}.runner_format`) } : {}),
+    ...(rec['exit_code'] !== undefined ? { exit_code: expectNullableNumber(rec['exit_code'], `${field}.exit_code`) } : {}),
+    passed: expectBoolean(rec['passed'], `${field}.passed`),
+    parsed: expectBoolean(rec['parsed'], `${field}.parsed`),
+    total_count: expectNumber(rec['total_count'], `${field}.total_count`),
+    passed_count: expectNumber(rec['passed_count'], `${field}.passed_count`),
+    failed_count: expectNumber(rec['failed_count'], `${field}.failed_count`),
+    skipped_count: expectNumber(rec['skipped_count'], `${field}.skipped_count`),
+    ...(rec['delta'] !== undefined ? { delta: rec['delta'] === null ? null : parseTestIterationDelta(rec['delta'], `${field}.delta`) } : {}),
+    ...(rec['raw_output_hash'] !== undefined ? { raw_output_hash: expectNullableString(rec['raw_output_hash'], `${field}.raw_output_hash`) } : {}),
+    ...(rec['raw_output'] !== undefined ? { raw_output: expectNullableString(rec['raw_output'], `${field}.raw_output`) } : {}),
+    entries: expectArray(rec['entries'], `${field}.entries`).map((item, i) => parseTestCaseEntry(item, `${field}.entries[${String(i)}]`)),
+    recorded_at_utc_ms: expectNumber(rec['recorded_at_utc_ms'], `${field}.recorded_at_utc_ms`),
+  };
+}
+
+export function parseTestResultsResponse(value: unknown, field: string = 'TestResultsResponse'): TestResultsResponse {
+  const rec = expectRecord(value, field);
+  return {
+    runs: expectArray(rec['runs'], `${field}.runs`).map((item, i) => parseTestRunReport(item, `${field}.runs[${String(i)}]`)),
+  };
+}
+
 const ROUND_ENDINGS: readonly RoundEnding[] = ['completed', 'ended_by_rule', 'failed', 'stopped'];
 
 function parseRoundSummary(value: unknown, field: string): RoundSummary {
@@ -2136,6 +2409,427 @@ function parseSessionRoundRecord(value: unknown, field: string): SessionRoundRec
 }
 
 /** The answer to `GET /api/sessions/{id}/rounds`. */
+function parseTurnLineEntry(value: unknown, field: string): TurnLineEntry {
+  const rec = expectRecord(value, field);
+  const progress = expectRecord(rec['progress'], `${field}.progress`);
+  const started = expectNullableNumber(rec['started_at_utc_ms'] ?? null, `${field}.started_at_utc_ms`);
+  const ended = expectNullableNumber(rec['ended_at_utc_ms'] ?? null, `${field}.ended_at_utc_ms`);
+  return {
+    turn_id: expectString(rec['turn_id'], `${field}.turn_id`),
+    order_index: expectNumber(rec['order_index'], `${field}.order_index`),
+    round: expectNumber(rec['round'], `${field}.round`),
+    title: expectString(rec['title'], `${field}.title`),
+    status: parseTurnStatus(rec['status'], `${field}.status`),
+    human_gate: expectBoolean(rec['human_gate'], `${field}.human_gate`),
+    gate_waiting: expectBoolean(rec['gate_waiting'], `${field}.gate_waiting`),
+    progress: { done: expectNumber(progress['done'], `${field}.progress.done`), total: expectNumber(progress['total'], `${field}.progress.total`) },
+    facts: expectStringArray(rec['facts'], `${field}.facts`),
+    ...(started === null ? {} : { started_at_utc_ms: started }),
+    ...(ended === null ? {} : { ended_at_utc_ms: ended }),
+    duration_ms: expectNumber(rec['duration_ms'], `${field}.duration_ms`),
+    tokens: expectNumber(rec['tokens'], `${field}.tokens`),
+  };
+}
+
+const CARD_TIMELINE_KINDS: readonly CardTimelineEntryKind[] = ['Moved', 'Invocation', 'Consult', 'Brief', 'OutputCheck', 'Artifact', 'HumanAction', 'Integration', 'Error'];
+
+function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntry {
+  const rec = expectRecord(value, field);
+  const kind = CARD_TIMELINE_KINDS.find((k) => k === rec['kind']);
+  if (kind === undefined) throw new Error(`${field}.kind must be a card timeline kind`);
+  const agentName = expectNullableString(rec['agent_name'] ?? null, `${field}.agent_name`);
+  const invocationId = expectNullableString(rec['invocation_id'] ?? null, `${field}.invocation_id`);
+  const artifactId = expectNullableString(rec['artifact_id'] ?? null, `${field}.artifact_id`);
+  const durationMs = expectNullableNumber(rec['duration_ms'] ?? null, `${field}.duration_ms`);
+  const tokens = expectNullableNumber(rec['tokens'] ?? null, `${field}.tokens`);
+  const succeeded = rec['succeeded'] ?? null;
+  const column = rec['column'] ?? null;
+  return {
+    seq: expectNumber(rec['seq'], `${field}.seq`),
+    at_utc_ms: expectNumber(rec['at_utc_ms'], `${field}.at_utc_ms`),
+    kind,
+    label: expectString(rec['label'], `${field}.label`),
+    ...(agentName === null ? {} : { agent_name: agentName }),
+    ...(invocationId === null ? {} : { invocation_id: invocationId }),
+    ...(artifactId === null ? {} : { artifact_id: artifactId }),
+    ...(column === null ? {} : { column: parseBoardColumn(column, `${field}.column`) }),
+    ...(succeeded === null ? {} : { succeeded: expectBoolean(succeeded, `${field}.succeeded`) }),
+    ...(durationMs === null ? {} : { duration_ms: durationMs }),
+    ...(tokens === null ? {} : { tokens }),
+  };
+}
+
+function oneOf<T extends string>(options: readonly T[], value: unknown, field: string): T {
+  const found = options.find((o) => o === value);
+  if (found === undefined) throw new Error(`${field} must be one of ${options.join(', ')}`);
+  return found;
+}
+
+const NODE_RUN_STATUSES: readonly NodeRunStatus[] = ['Pending', 'Running', 'Succeeded', 'Skipped', 'Failed', 'Cancelled', 'RolledBack'];
+const REPLAY_FRAME_KINDS: readonly ReplayFrameKind[] = ['NodeState', 'CardMoved', 'ValueEmitted', 'TurnStarted', 'TurnFinished', 'RoundLine'];
+const TIMELINE_MARK_KINDS: readonly TimelineMarkKind[] = ['Delivery', 'Limit', 'Round'];
+
+function parseTimelineLaneSpan(value: unknown, field: string): TimelineLaneSpan {
+  const rec = expectRecord(value, field);
+  const turnId = expectNullableString(rec['turn_id'] ?? null, `${field}.turn_id`);
+  const cardId = expectNullableString(rec['card_id'] ?? null, `${field}.card_id`);
+  const cardCode = expectNullableString(rec['card_code'] ?? null, `${field}.card_code`);
+  const invocationId = expectNullableString(rec['invocation_id'] ?? null, `${field}.invocation_id`);
+  return {
+    kind: parseTimelineSpanKind(rec['kind'], `${field}.kind`),
+    label: expectString(rec['label'], `${field}.label`),
+    start_utc_ms: expectNumber(rec['start_utc_ms'], `${field}.start_utc_ms`),
+    end_utc_ms: expectNumber(rec['end_utc_ms'], `${field}.end_utc_ms`),
+    open: expectBoolean(rec['open'], `${field}.open`),
+    ...(turnId === null ? {} : { turn_id: turnId }),
+    ...(cardId === null ? {} : { card_id: cardId }),
+    ...(cardCode === null ? {} : { card_code: cardCode }),
+    ...(invocationId === null ? {} : { invocation_id: invocationId }),
+  };
+}
+
+function parseTimelineArrow(value: unknown, field: string): TimelineArrow {
+  const rec = expectRecord(value, field);
+  const answered = expectNullableNumber(rec['answered_at_utc_ms'] ?? null, `${field}.answered_at_utc_ms`);
+  return {
+    thread_id: expectString(rec['thread_id'], `${field}.thread_id`),
+    from_lane: expectString(rec['from_lane'], `${field}.from_lane`),
+    to_lane: expectString(rec['to_lane'], `${field}.to_lane`),
+    asked_at_utc_ms: expectNumber(rec['asked_at_utc_ms'], `${field}.asked_at_utc_ms`),
+    ...(answered === null ? {} : { answered_at_utc_ms: answered }),
+    preview: expectString(rec['preview'], `${field}.preview`),
+  };
+}
+
+function parseTimelineMark(value: unknown, field: string): TimelineMark {
+  const rec = expectRecord(value, field);
+  const succeeded = rec['succeeded'] ?? null;
+  return {
+    kind: oneOf(TIMELINE_MARK_KINDS, rec['kind'], `${field}.kind`),
+    at_utc_ms: expectNumber(rec['at_utc_ms'], `${field}.at_utc_ms`),
+    label: expectString(rec['label'], `${field}.label`),
+    ...(succeeded === null ? {} : { succeeded: expectBoolean(succeeded, `${field}.succeeded`) }),
+  };
+}
+
+/** The answer to `GET /api/sessions/{id}/timeline`. */
+export function parseSessionTimelineResponse(value: unknown, field: string = 'SessionTimelineResponse'): SessionTimelineResponse {
+  const rec = expectRecord(value, field);
+  return {
+    lanes: expectArray(rec['lanes'], `${field}.lanes`).map((item, i) => {
+      const lane = expectRecord(item, `${field}.lanes[${String(i)}]`);
+      return {
+        name: expectString(lane['name'], `${field}.lanes[${String(i)}].name`),
+        spans: expectArray(lane['spans'], `${field}.lanes[${String(i)}].spans`).map((s, j) => parseTimelineLaneSpan(s, `${field}.lanes[${String(i)}].spans[${String(j)}]`)),
+      };
+    }),
+    arrows: expectArray(rec['arrows'], `${field}.arrows`).map((item, i) => parseTimelineArrow(item, `${field}.arrows[${String(i)}]`)),
+    marks: expectArray(rec['marks'], `${field}.marks`).map((item, i) => parseTimelineMark(item, `${field}.marks[${String(i)}]`)),
+  };
+}
+
+function parseReplayFrame(value: unknown, field: string): ReplayFrame {
+  const rec = expectRecord(value, field);
+  const nodeId = expectNullableString(rec['node_id'] ?? null, `${field}.node_id`);
+  const cardId = expectNullableString(rec['card_id'] ?? null, `${field}.card_id`);
+  const turnId = expectNullableString(rec['turn_id'] ?? null, `${field}.turn_id`);
+  const status = rec['node_status'] ?? null;
+  const column = rec['column'] ?? null;
+  const summary = rec['round_summary'] ?? null;
+  return {
+    seq: expectNumber(rec['seq'], `${field}.seq`),
+    at_utc_ms: expectNumber(rec['at_utc_ms'], `${field}.at_utc_ms`),
+    kind: oneOf(REPLAY_FRAME_KINDS, rec['kind'], `${field}.kind`),
+    round: expectNumber(rec['round'], `${field}.round`),
+    label: expectString(rec['label'], `${field}.label`),
+    ...(nodeId === null ? {} : { node_id: nodeId }),
+    ...(status === null ? {} : { node_status: oneOf(NODE_RUN_STATUSES, status, `${field}.node_status`) }),
+    ...(cardId === null ? {} : { card_id: cardId }),
+    ...(column === null ? {} : { column: parseBoardColumn(column, `${field}.column`) }),
+    ...(turnId === null ? {} : { turn_id: turnId }),
+    ...(summary === null ? {} : { round_summary: parseRoundSummary(summary, `${field}.round_summary`) }),
+  };
+}
+
+const SUMMARY_FILE_STATUSES: Readonly<Record<DiffFileStatus, true>> = { added: true, modified: true, deleted: true, renamed: true };
+const SUMMARY_ERROR_CLASSES: Readonly<Record<AdapterErrorClass, true>> = {
+  timeout: true, rate_limit: true, model_not_found: true, local_server_unreachable: true,
+  tool_server_unreachable: true, invalid_output: true, cancelled: true, provider_not_supported: true,
+  stuck: true, internal_error: true,
+};
+
+function oneKey<T extends string>(keys: Readonly<Record<T, true>>, value: unknown, field: string): T {
+  const found = Object.keys(keys).find((k): k is T => k === value);
+  if (found === undefined) throw new Error(`${field} is not a known value`);
+  return found;
+}
+
+function listOf<T>(value: unknown, field: string, parse: (rec: Record<string, unknown>, at: string) => T): T[] {
+  return expectArray(value, field).map((item, i) => parse(expectRecord(item, `${field}[${String(i)}]`), `${field}[${String(i)}]`));
+}
+
+function parseSummaryCard(rec: Record<string, unknown>, at: string): SummaryCardLine {
+  return {
+    card_id: expectString(rec['card_id'], `${at}.card_id`),
+    code: expectString(rec['code'], `${at}.code`),
+    title: expectString(rec['title'], `${at}.title`),
+    column: parseBoardColumn(rec['column'], `${at}.column`),
+  };
+}
+
+const REPORT_PARTS: Readonly<Record<ShareableReportPart, true>> = { summary: true, documents: true, diffs: true, timeline: true, replay: true, screenshots: true };
+
+/** The answer to `POST /api/sessions/{id}/shareable-report/preview`; a part this client does not know is left out. */
+export function parseShareableReportPreview(value: unknown, field: string = 'ShareableReportPreview'): ShareableReportPreview {
+  const sections = expectArray(expectRecord(value, field)['sections'], `${field}.sections`).flatMap((item, i) => {
+    const rec = expectRecord(item, `${field}.sections[${String(i)}]`);
+    const part = Object.keys(REPORT_PARTS).find((k): k is ShareableReportPart => k === rec['part']);
+    return part === undefined ? [] : [{ part, items: expectNumber(rec['items'], 'section.items'), bytes: expectNumber(rec['bytes'], 'section.bytes') }];
+  });
+  return { sections };
+}
+
+/** The answer to `GET /api/sessions/{id}/summary`. */
+function parseActivityLevels(rec: Record<string, unknown>, at: string): ActivityLevels {
+  return {
+    sessions: expectNumber(rec['sessions'], `${at}.sessions`),
+    delivered_cards: expectNumber(rec['delivered_cards'], `${at}.delivered_cards`),
+    tokens: expectNumber(rec['tokens'], `${at}.tokens`),
+    plan_share: expectNumber(rec['plan_share'], `${at}.plan_share`),
+  };
+}
+
+function parseActivityDay(rec: Record<string, unknown>, at: string): ActivityDay {
+  const share = rec['plan_share_used'];
+  return {
+    day_iso: expectString(rec['day_iso'], `${at}.day_iso`),
+    in_range: expectBoolean(rec['in_range'], `${at}.in_range`),
+    sessions: expectNumber(rec['sessions'], `${at}.sessions`),
+    delivered_cards: expectNumber(rec['delivered_cards'], `${at}.delivered_cards`),
+    tokens: expectNumber(rec['tokens'], `${at}.tokens`),
+    ...(share === undefined || share === null ? {} : { plan_share_used: expectNumber(share, `${at}.plan_share_used`) }),
+    levels: parseActivityLevels(expectRecord(rec['levels'], `${at}.levels`), `${at}.levels`),
+  };
+}
+
+/** Parses `GET /api/activity/calendar`. */
+export function parseActivityCalendarResponse(value: unknown, field: string = 'ActivityCalendarResponse'): ActivityCalendarResponse {
+  const rec = expectRecord(value, field);
+  return {
+    months: expectNumber(rec['months'], `${field}.months`),
+    offset_minutes: expectNumber(rec['offset_minutes'], `${field}.offset_minutes`),
+    from_day_iso: expectString(rec['from_day_iso'], `${field}.from_day_iso`),
+    to_day_iso: expectString(rec['to_day_iso'], `${field}.to_day_iso`),
+    days: listOf(rec['days'], `${field}.days`, parseActivityDay),
+  };
+}
+
+/** Parses `GET /api/activity/calendar/{day}`. */
+export function parseActivityDayDetail(value: unknown, field: string = 'ActivityDayDetail'): ActivityDayDetail {
+  const rec = expectRecord(value, field);
+  return {
+    day: parseActivityDay(expectRecord(rec['day'], `${field}.day`), `${field}.day`),
+    sessions: listOf(rec['sessions'], `${field}.sessions`, (s, at): ActivityDaySession => ({
+      session_id: expectString(s['session_id'], `${at}.session_id`),
+      title: expectString(s['title'], `${at}.title`),
+      project_name: expectString(s['project_name'], `${at}.project_name`),
+      status: parseSessionStatus(s['status'], `${at}.status`),
+      started: expectBoolean(s['started'], `${at}.started`),
+      delivered_cards: expectNumber(s['delivered_cards'], `${at}.delivered_cards`),
+      tokens: expectNumber(s['tokens'], `${at}.tokens`),
+    })),
+  };
+}
+
+function optionalText(value: unknown, field: string): { readonly some: string } | null {
+  return value === undefined || value === null ? null : { some: expectString(value, field) };
+}
+
+function parseCompareSide(rec: Record<string, unknown>, at: string): CompareSessionSide {
+  return {
+    session_id: expectString(rec['session_id'], `${at}.session_id`),
+    title: expectString(rec['title'], `${at}.title`),
+    status: parseSessionStatus(rec['status'], `${at}.status`),
+    created_at_utc_ms: expectNumber(rec['created_at_utc_ms'], `${at}.created_at_utc_ms`),
+    duration_ms: expectNumber(rec['duration_ms'], `${at}.duration_ms`),
+    tokens: expectNumber(rec['tokens'], `${at}.tokens`),
+    turns: expectNumber(rec['turns'], `${at}.turns`),
+    cards_done: expectNumber(rec['cards_done'], `${at}.cards_done`),
+  };
+}
+
+function parseCompareTurnSide(value: unknown, at: string): CompareTurnSide | undefined {
+  if (value === undefined || value === null) return undefined;
+  const rec = expectRecord(value, at);
+  return {
+    turn_id: expectString(rec['turn_id'], `${at}.turn_id`),
+    title: expectString(rec['title'], `${at}.title`),
+    status: parseTurnStatus(rec['status'], `${at}.status`),
+    duration_ms: expectNumber(rec['duration_ms'], `${at}.duration_ms`),
+    tokens: expectNumber(rec['tokens'], `${at}.tokens`),
+    verdicts: expectStringArray(rec['verdicts'], `${at}.verdicts`),
+    outputs: expectStringArray(rec['outputs'], `${at}.outputs`),
+  };
+}
+
+/** Parses `GET /api/sessions/compare`. */
+export function parseSessionCompareResponse(value: unknown, field: string = 'SessionCompareResponse'): SessionCompareResponse {
+  const rec = expectRecord(value, field);
+  const unknown = rec['settings_unknown'];
+  return {
+    flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
+    left: parseCompareSide(expectRecord(rec['left'], `${field}.left`), `${field}.left`),
+    right: parseCompareSide(expectRecord(rec['right'], `${field}.right`), `${field}.right`),
+    setting_differences: listOf(rec['setting_differences'], `${field}.setting_differences`, (d, at): SettingDifference => {
+      const l = optionalText(d['left'], `${at}.left`);
+      const r = optionalText(d['right'], `${at}.right`);
+      return {
+        key: expectString(d['key'], `${at}.key`),
+        label: expectString(d['label'], `${at}.label`),
+        ...(l === null ? {} : { left: l.some }),
+        ...(r === null ? {} : { right: r.some }),
+      };
+    }),
+    turns: listOf(rec['turns'], `${field}.turns`, (t, at) => {
+      const l = parseCompareTurnSide(t['left'], `${at}.left`);
+      const r = parseCompareTurnSide(t['right'], `${at}.right`);
+      return {
+        key: expectString(t['key'], `${at}.key`),
+        round: expectNumber(t['round'], `${at}.round`),
+        ...(l === undefined ? {} : { left: l }),
+        ...(r === undefined ? {} : { right: r }),
+        differs: expectBoolean(t['differs'], `${at}.differs`),
+      };
+    }),
+    ...(unknown === true ? { settings_unknown: true } : {}),
+  };
+}
+
+export function parseSessionSummaryResponse(value: unknown, field: string = 'SessionSummaryResponse'): SessionSummaryResponse {
+  const top = expectRecord(value, field);
+  const rec = expectRecord(top['report'], `${field}.report`);
+  const at = `${field}.report`;
+  const changes = expectRecord(rec['changes'], `${at}.changes`);
+  const report: SessionSummaryReport = {
+    session_id: expectString(rec['session_id'], `${at}.session_id`),
+    title: expectString(rec['title'], `${at}.title`),
+    brief: expectString(rec['brief'], `${at}.brief`),
+    status: parseSessionStatus(rec['status'], `${at}.status`),
+    completed_cards: listOf(rec['completed_cards'], `${at}.completed_cards`, parseSummaryCard),
+    outputs: listOf(rec['outputs'], `${at}.outputs`, (o, p) => ({
+      turn_title: expectString(o['turn_title'], `${p}.turn_title`),
+      label: expectString(o['label'], `${p}.label`),
+      kind: parseOutputKind(o['kind'], `${p}.kind`),
+      summary: expectString(o['summary'], `${p}.summary`),
+    })),
+    changes: {
+      files: listOf(changes['files'], `${at}.changes.files`, (f, p) => ({
+        path: expectString(f['path'], `${p}.path`),
+        status: oneKey(SUMMARY_FILE_STATUSES, f['status'], `${p}.status`),
+        insertions: expectNumber(f['insertions'], `${p}.insertions`),
+        deletions: expectNumber(f['deletions'], `${p}.deletions`),
+      })),
+      insertions: expectNumber(changes['insertions'], `${at}.changes.insertions`),
+      deletions: expectNumber(changes['deletions'], `${at}.changes.deletions`),
+    },
+    disagreements: listOf(rec['disagreements'], `${at}.disagreements`, (d, p) => ({
+      card_code: expectString(d['card_code'], `${p}.card_code`),
+      approved_by: expectStringArray(d['approved_by'], `${p}.approved_by`),
+      objections: listOf(d['objections'], `${p}.objections`, (o, q) => {
+        const finding = expectNullableString(o['finding'] ?? null, `${q}.finding`);
+        return { agent_label: expectString(o['agent_label'], `${q}.agent_label`), ...(finding === null ? {} : { finding }) };
+      }),
+    })),
+    send_backs: listOf(rec['send_backs'], `${at}.send_backs`, (s, p) => ({
+      card_code: expectString(s['card_code'], `${p}.card_code`),
+      round: expectNumber(s['round'], `${p}.round`),
+      note: expectString(s['note'], `${p}.note`),
+    })),
+    fallbacks: listOf(rec['fallbacks'], `${at}.fallbacks`, (m, p) => ({
+      agent_name: expectString(m['agent_name'], `${p}.agent_name`),
+      meant_harness_id: expectString(m['meant_harness_id'], `${p}.meant_harness_id`),
+      meant_model: expectString(m['meant_model'], `${p}.meant_model`),
+      harness_id: expectString(m['harness_id'], `${p}.harness_id`),
+      model: expectString(m['model'], `${p}.model`),
+      reason: oneKey(SUMMARY_ERROR_CLASSES, m['reason'], `${p}.reason`),
+    })),
+    agents: listOf(rec['agents'], `${at}.agents`, (a, p) => {
+      const cost = expectNullableNumber(a['reported_cost_usd'] ?? null, `${p}.reported_cost_usd`);
+      return {
+        agent_name: expectString(a['agent_name'], `${p}.agent_name`),
+        runs: expectNumber(a['runs'], `${p}.runs`),
+        tokens: expectNumber(a['tokens'], `${p}.tokens`),
+        duration_ms: expectNumber(a['duration_ms'], `${p}.duration_ms`),
+        ...(cost === null ? {} : { reported_cost_usd: cost }),
+      };
+    }),
+    unfinished: listOf(rec['unfinished'], `${at}.unfinished`, parseSummaryCard),
+    deliveries: listOf(rec['deliveries'], `${at}.deliveries`, (d, p) => {
+      const folder = expectNullableString(d['folder_id'] ?? null, `${p}.folder_id`);
+      return {
+        target_branch: expectString(d['target_branch'], `${p}.target_branch`),
+        ...(folder === null ? {} : { folder_id: folder }),
+        delivered_head: expectString(d['delivered_head'], `${p}.delivered_head`),
+        delivered_at_utc_ms: expectNumber(d['delivered_at_utc_ms'], `${p}.delivered_at_utc_ms`),
+        taken_back: expectBoolean(d['taken_back'], `${p}.taken_back`),
+      };
+    }),
+    images: listOf(rec['images'], `${at}.images`, (i, p) => {
+      const card = expectNullableString(i['card_id'] ?? null, `${p}.card_id`);
+      return {
+        artifact_id: expectString(i['artifact_id'], `${p}.artifact_id`),
+        name: expectString(i['name'], `${p}.name`),
+        ...(card === null ? {} : { card_id: card }),
+        mime: expectString(i['mime'], `${p}.mime`),
+      };
+    }),
+  };
+  // What ran inside the runs (INSIDE-06E); a line with a word this client does not know is left out.
+  const inside = top['inside'] == null ? null : listOf(top['inside'], `${field}.inside`, (r, p): SummaryRunInside => ({
+    invocation_id: expectString(r['invocation_id'], `${p}.invocation_id`),
+    agent_name: expectString(r['agent_name'], `${p}.agent_name`),
+    sub_agents: listOf(r['sub_agents'], `${p}.sub_agents`, (s, q) => ({ path: expectStringArray(s['path'], `${q}.path`), state: knownWord(SUB_RUN_STATE_WORDS, s['state']) }))
+      .flatMap(({ path, state }) => (state === null ? [] : [{ path, state }])),
+    left_running: listOf(r['left_running'], `${p}.left_running`, (s, q) => ({ kind: knownWord(PROCESS_KIND_WORDS, s['kind']), program: expectString(s['program'], `${q}.program`) }))
+      .flatMap(({ kind, program }) => (kind === null ? [] : [{ kind, program }])),
+  }));
+  return { report, markdown: expectString(top['markdown'], `${field}.markdown`), ...(inside === null ? {} : { inside }) };
+}
+
+/** The answer to `GET /api/sessions/{id}/replay`. */
+export function parseSessionReplayResponse(value: unknown, field: string = 'SessionReplayResponse'): SessionReplayResponse {
+  const rec = expectRecord(value, field);
+  return { frames: expectArray(rec['frames'], `${field}.frames`).map((item, i) => parseReplayFrame(item, `${field}.frames[${String(i)}]`)) };
+}
+
+/** The answer to `GET /api/cards/{id}/timeline`. */
+export function parseCardTimelineResponse(value: unknown, field: string = 'CardTimelineResponse'): CardTimelineResponse {
+  const rec = expectRecord(value, field);
+  return {
+    card_id: expectString(rec['card_id'], `${field}.card_id`),
+    iterations: expectArray(rec['iterations'], `${field}.iterations`).map((item, i) => {
+      const it = expectRecord(item, `${field}.iterations[${String(i)}]`);
+      return {
+        iteration: expectNumber(it['iteration'], `${field}.iterations[${String(i)}].iteration`),
+        entries: expectArray(it['entries'], `${field}.iterations[${String(i)}].entries`).map((e, j) => parseCardTimelineEntry(e, `${field}.iterations[${String(i)}].entries[${String(j)}]`)),
+      };
+    }),
+  };
+}
+
+/** The answer to `GET /api/sessions/{id}/turn-line`. */
+export function parseTurnLineResponse(value: unknown, field: string = 'TurnLineResponse'): TurnLineResponse {
+  const rec = expectRecord(value, field);
+  const live = expectNullableString(rec['live_turn_id'] ?? null, `${field}.live_turn_id`);
+  const names = expectRecord(rec['agent_names'], `${field}.agent_names`);
+  return {
+    turns: expectArray(rec['turns'], `${field}.turns`).map((item, i) => parseTurnLineEntry(item, `${field}.turns[${String(i)}]`)),
+    ...(live === null ? {} : { live_turn_id: live }),
+    last_seq: expectNumber(rec['last_seq'], `${field}.last_seq`),
+    agent_names: Object.fromEntries(Object.entries(names).map(([k, v]) => [k, expectString(v, `${field}.agent_names.${k}`)])),
+  };
+}
+
 export function parseSessionRoundsResponse(value: unknown, field: string = 'SessionRoundsResponse'): SessionRoundsResponse {
   const rec = expectRecord(value, field);
   return {
@@ -2144,11 +2838,75 @@ export function parseSessionRoundsResponse(value: unknown, field: string = 'Sess
   };
 }
 
+/** One session of a tree, with its own numbers only. */
+function parseSessionTreeRow(value: unknown, field: string): SessionTreeRow {
+  const rec = expectRecord(value, field);
+  return {
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    ...(rec['parent_session_id'] === undefined ? {} : { parent_session_id: expectNullableString(rec['parent_session_id'], `${field}.parent_session_id`) }),
+    ...(rec['parent_node_id'] === undefined ? {} : { parent_node_id: expectNullableString(rec['parent_node_id'], `${field}.parent_node_id`) }),
+    ...(rec['attempt'] === undefined ? {} : { attempt: expectNullableNumber(rec['attempt'], `${field}.attempt`) }),
+    ...(rec['round'] === undefined ? {} : { round: expectNullableNumber(rec['round'], `${field}.round`) }),
+    ...(rec['card_code'] === undefined ? {} : { card_code: expectNullableString(rec['card_code'], `${field}.card_code`) }),
+    depth: expectNumber(rec['depth'], `${field}.depth`),
+    title: expectString(rec['title'], `${field}.title`),
+    ...(rec['flow_id'] === undefined ? {} : { flow_id: expectNullableString(rec['flow_id'], `${field}.flow_id`) }),
+    status: parseSessionStatus(rec['status'], `${field}.status`),
+    waiting_count: expectNumber(rec['waiting_count'], `${field}.waiting_count`),
+    cards_count: expectNumber(rec['cards_count'], `${field}.cards_count`),
+    tokens: parseTokenUsage(rec['tokens'], `${field}.tokens`),
+    ...(rec['tokens_not_reported'] === true ? { tokens_not_reported: true } : {}),
+    active_ms: expectNumber(rec['active_ms'], `${field}.active_ms`),
+  };
+}
+
+/** The answer to `GET /api/sessions/{id}/tree`: the top session first, each child after its parent, and the sums. */
+export function parseSessionTreeResponse(value: unknown, field: string = 'SessionTreeResponse'): SessionTreeResponse {
+  const rec = expectRecord(value, field);
+  return {
+    top_session_id: expectString(rec['top_session_id'], `${field}.top_session_id`),
+    rows: expectArray(rec['rows'], `${field}.rows`).map((item, i) => parseSessionTreeRow(item, `${field}.rows[${String(i)}]`)),
+    waiting_count: expectNumber(rec['waiting_count'], `${field}.waiting_count`),
+    cards_count: expectNumber(rec['cards_count'], `${field}.cards_count`),
+    tokens: parseTokenUsage(rec['tokens'], `${field}.tokens`),
+    active_ms: expectNumber(rec['active_ms'], `${field}.active_ms`),
+  };
+}
+
+/** One session of a tree as its pipeline draws it. */
+function parseSessionPipelineNode(value: unknown, field: string): SessionPipelineNodeSummary {
+  const rec = expectRecord(value, field);
+  const ids = (key: string): string[] => expectArray(rec[key], `${field}.${key}`).map((item, i) => expectString(item, `${field}.${key}[${String(i)}]`));
+  return {
+    session: parseSessionTreeRow(rec['session'], `${field}.session`),
+    ...(rec['pinned_version'] === undefined ? {} : { pinned_version: expectNullableNumber(rec['pinned_version'], `${field}.pinned_version`) }),
+    ...(rec['card_code'] === undefined ? {} : { card_code: expectNullableString(rec['card_code'], `${field}.card_code`) }),
+    ...(rec['current_turn_id'] === undefined ? {} : { current_turn_id: expectNullableString(rec['current_turn_id'], `${field}.current_turn_id`) }),
+    active_node_ids: ids('active_node_ids'),
+    waiting_node_ids: ids('waiting_node_ids'),
+    summary: expectString(rec['summary'], `${field}.summary`),
+    ...(rec['handover'] === undefined ? {} : { handover: rec['handover'] === null ? null : parseHandoverRecord(rec['handover'], `${field}.handover`) }),
+    started_at_utc_ms: expectNumber(rec['started_at_utc_ms'], `${field}.started_at_utc_ms`),
+    ...(rec['ended_at_utc_ms'] === undefined ? {} : { ended_at_utc_ms: expectNullableNumber(rec['ended_at_utc_ms'], `${field}.ended_at_utc_ms`) }),
+  };
+}
+
+/** The answer to `GET /api/sessions/{id}/pipeline`: the flows the top session froze and each session of the tree. */
+export function parseSessionPipelineResponse(value: unknown, field: string = 'SessionPipelineResponse'): SessionPipelineResponse {
+  const rec = expectRecord(value, field);
+  return {
+    top_session_id: expectString(rec['top_session_id'], `${field}.top_session_id`),
+    tree_flows: expectArray(rec['tree_flows'], `${field}.tree_flows`).map((item, i) => parseFrozenTreeFlow(item, `${field}.tree_flows[${String(i)}]`)),
+    nodes: expectArray(rec['nodes'], `${field}.nodes`).map((item, i) => parseSessionPipelineNode(item, `${field}.nodes[${String(i)}]`)),
+  };
+}
+
 export function createSpec003ApiClient(
   baseUrl: string,
   options?: Spec003ApiClientOptions,
 ): Spec003ApiClient {
   const normalizedBase = normalizeBaseUrl(baseUrl);
+  const previewClient = createPreviewApiClient(normalizedBase);
   const wsBase = toWebSocketBaseUrl(normalizedBase);
   const socketFactory =
     options?.webSocketFactory ?? ((url: string): BuilderWebSocketLike => new WebSocket(url));
@@ -2202,11 +2960,12 @@ export function createSpec003ApiClient(
       );
     },
 
-    listSessions(projectId?: ProjectId): Promise<Session[]> {
-      const query =
-        projectId !== undefined
-          ? `?project_id=${encodeURIComponent(projectId)}`
-          : '';
+    listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean }): Promise<Session[]> {
+      const params = [
+        ...(projectId !== undefined ? [`project_id=${encodeURIComponent(projectId)}`] : []),
+        ...(filter?.top === true ? ['top=true'] : []),
+      ];
+      const query = params.length > 0 ? `?${params.join('&')}` : '';
       return fetchJson(
         `${normalizedBase}/api/sessions${query}`,
         { method: 'GET' },
@@ -2234,6 +2993,26 @@ export function createSpec003ApiClient(
         `${normalizedBase}/api/sessions/preflight`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
         (raw) => parseSessionPreflightResponse(raw),
+      );
+    },
+
+    getSessionTree(sessionId: SessionId): Promise<SessionTreeResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/tree`,
+        { method: 'GET' },
+        (raw) => parseSessionTreeResponse(raw),
+      );
+    },
+
+    getSessionPipeline(sessionId: SessionId): Promise<SessionPipelineResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/pipeline`, { method: 'GET' }, (raw) => parseSessionPipelineResponse(raw));
+    },
+
+    restartSubFlow(sessionId: SessionId, nodeId: NodeId): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/subflows/${encodeURIComponent(nodeId)}/restart`,
+        { method: 'POST' },
+        (raw) => parseSession(raw, 'Session'),
       );
     },
 
@@ -2363,12 +3142,18 @@ export function createSpec003ApiClient(
 
     getCardDiff(sessionId: SessionId, cardId: CardId, query: CardDiffQuery): Promise<CardDiffResponse> {
       const qs = queryOf([['folder', query.folder], ['since', query.sinceLastReview ? 'last_review' : null]]);
-      return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'GET' }, (raw) => parseCardDiffResponse(raw));
+      const url = `${cardUrl(sessionId, cardId)}/diff${qs}`;
+      const parse = (raw: unknown): CardDiffResponse => parseCardDiffResponse(raw);
+      // A card diffed before diffs were kept, or changed since, has its diff made now, once.
+      return fetchJson(url, { method: 'GET' }, parse).catch((err: unknown) => {
+        if (diffRefusal(err).code !== 'diff_not_kept') throw err;
+        return fetchJson(url, { method: 'POST' }, parse);
+      });
     },
 
     getCardDiffFile(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery & CardDiffQuery): Promise<CardDiffFile> {
       const qs = queryOf([['folder', query.folder], ['since', query.sinceLastReview ? 'last_review' : null], ['path', query.path], ['commit', query.commit]]);
-      return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'GET' }, (raw) => {
+      return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'POST' }, (raw) => {
         const file = parseCardDiffResponse(raw).files.find((f) => f.path === query.path);
         if (file === undefined) throw new Error(`The daemon did not answer the file '${query.path}'.`);
         return file;
@@ -2377,7 +3162,7 @@ export function createSpec003ApiClient(
 
     getCardDiffLines(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery, start: number, count: number): Promise<DiffLinesResponse> {
       const qs = queryOf([['folder', query.folder], ['path', query.path], ['commit', query.commit], ['start', String(start)], ['count', String(count)]]);
-      return fetchJson(`${cardUrl(sessionId, cardId)}/diff/lines${qs}`, { method: 'GET' }, (raw) => parseDiffLinesResponse(raw, 'DiffLinesResponse'));
+      return fetchJson(`${cardUrl(sessionId, cardId)}/diff/lines${qs}`, { method: 'POST' }, (raw) => parseDiffLinesResponse(raw, 'DiffLinesResponse'));
     },
 
     cardDiffRawUrl(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery): string {
@@ -2588,6 +3373,41 @@ export function createSpec003ApiClient(
       );
     },
 
+    getSessionTimeline(sessionId: SessionId): Promise<SessionTimelineResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/timeline`, { method: 'GET' }, (raw) => parseSessionTimelineResponse(raw));
+    },
+
+    getActivityCalendar(months: number, offsetMinutes: number): Promise<ActivityCalendarResponse> {
+      const query = `?months=${String(months)}&offset_minutes=${String(offsetMinutes)}`;
+      return fetchJson(`${normalizedBase}/api/activity/calendar${query}`, { method: 'GET' }, (raw) => parseActivityCalendarResponse(raw));
+    },
+
+    getActivityDay(dayIso: string, offsetMinutes: number): Promise<ActivityDayDetail> {
+      const url = `${normalizedBase}/api/activity/calendar/${encodeURIComponent(dayIso)}?offset_minutes=${String(offsetMinutes)}`;
+      return fetchJson(url, { method: 'GET' }, (raw) => parseActivityDayDetail(raw));
+    },
+
+    compareSessions(left: SessionId, right: SessionId): Promise<SessionCompareResponse> {
+      const query = `?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`;
+      return fetchJson(`${normalizedBase}/api/sessions/compare${query}`, { method: 'GET' }, (raw) => parseSessionCompareResponse(raw));
+    },
+
+    getSessionSummary(sessionId: SessionId): Promise<SessionSummaryResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/summary`, { method: 'GET' }, (raw) => parseSessionSummaryResponse(raw));
+    },
+
+    getSessionReplay(sessionId: SessionId): Promise<SessionReplayResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/replay`, { method: 'GET' }, (raw) => parseSessionReplayResponse(raw));
+    },
+
+    getCardTimeline(cardId: CardId): Promise<CardTimelineResponse> {
+      return fetchJson(`${normalizedBase}/api/cards/${encodeURIComponent(cardId)}/timeline`, { method: 'GET' }, (raw) => parseCardTimelineResponse(raw));
+    },
+
+    getTurnLine(sessionId: SessionId): Promise<TurnLineResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turn-line`, { method: 'GET' }, (raw) => parseTurnLineResponse(raw));
+    },
+
     getSessionRounds(sessionId: SessionId): Promise<SessionRoundsResponse> {
       return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/rounds`, { method: 'GET' }, (raw) => parseSessionRoundsResponse(raw));
     },
@@ -2741,6 +3561,38 @@ export function createSpec003ApiClient(
       );
     },
 
+    getCardTestResults(sessionId: SessionId, cardId: CardId): Promise<TestResultsResponse> {
+      return fetchJson(`${cardUrl(sessionId, cardId)}/test-results`, { method: 'GET' }, parseTestResultsResponse);
+    },
+
+    async exportSession(sessionId: SessionId): Promise<Blob> {
+      const res = await fetch(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/export`, { method: 'POST' });
+      if (!res.ok) throw new Spec002ApiError(res.status, `The session could not be exported (HTTP ${String(res.status)})`, []);
+      return res.blob();
+    },
+
+    previewShareableReport(sessionId: SessionId): Promise<ShareableReportPreview> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/shareable-report/preview`, { method: 'POST' }, (raw) => parseShareableReportPreview(raw));
+    },
+
+    async writeShareableReport(sessionId: SessionId, request: ShareableReportRequest): Promise<Blob> {
+      const res = await fetch(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/shareable-report`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+      });
+      if (!res.ok) throw new Spec002ApiError(res.status, `The report could not be made (HTTP ${String(res.status)})`, []);
+      return res.blob();
+    },
+
+    getSessionTestResults(sessionId: SessionId): Promise<TestResultsResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/test-results`, { method: 'GET' }, parseTestResultsResponse);
+    },
+
+    listPreviews: previewClient.listPreviews,
+    startPreview: previewClient.startPreview,
+    openPreview: previewClient.openPreview,
+    stopPreview: previewClient.stopPreview,
+    getPreviewLogs: previewClient.getPreviewLogs,
+    acceptFolderPreview: previewClient.acceptFolderPreview,
     listSessionInvocations(sessionId: SessionId): Promise<InvocationRecord[]> {
       return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/invocations`, { method: 'GET' }, (raw) =>
         expectArray(raw, 'InvocationRecord[]').map((item, i) => parseInvocationRecord(item, `InvocationRecord[${String(i)}]`)),
@@ -2751,6 +3603,10 @@ export function createSpec003ApiClient(
       return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/invocations/running`, { method: 'GET' }, (raw) =>
         expectArray(raw, 'LiveRunningInvocation[]').map((item, i) => parseLiveRunningInvocation(item, `LiveRunningInvocation[${String(i)}]`)),
       );
+    },
+
+    getWatchActive(): Promise<WatchActiveResponse> {
+      return fetchJson(`${normalizedBase}/api/watch/active`, { method: 'GET' }, (raw) => parseWatchActiveResponse(raw));
     },
 
     getInvocationDetail(invocationId: string): Promise<InvocationDetailResponse> {
@@ -2782,6 +3638,7 @@ export function createSpec003ApiClient(
 const PROMPT_PART_ORIGINS: readonly PromptPartOrigin[] = [
   'AgentSystem', 'ProjectInstruction', 'ProjectFolders', 'SkillsAndRules', 'LibrarySkills',
   'PinnedContext', 'PluginContext', 'MainTemplate', 'HandoffBrief', 'CardContext', 'PeerQuestion', 'RuntimeFooter',
+  'ArtDirection',
 ];
 function parsePromptPartOrigin(v: unknown, f: string): PromptPartOrigin {
   const origin = PROMPT_PART_ORIGINS.find((o) => o === v);

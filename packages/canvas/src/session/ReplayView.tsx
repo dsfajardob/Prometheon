@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { SessionViewProps } from '@prometheon/contracts';
-import { computeReplaySnapshot } from '@prometheon/domain';
-import type { ReplayAgentState, ReplayTurnState } from '@prometheon/domain';
+import type { InvocationRecord, NodeRunStatus, ReplayFrame, SessionViewProps, SubRunState } from '@prometheon/contracts';
+import {
+  REPLAY_SPEEDS, advanceReplayClock, computeReplaySnapshot, isActiveSubRunState, replayRange, replayStateAt, subRunStateLabel, subRunTitle,
+  useSessionStore,
+} from '@prometheon/domain';
+import type { ReplayAgentState, ReplayTurnState, SubRunRead } from '@prometheon/domain';
 import {
   CheckCircle2,
   Maximize2,
@@ -14,7 +17,147 @@ import {
   User,
 } from 'lucide-react';
 import { Button, SectionHeading } from '@prometheon/ui';
-import { formatClockTime } from './sessionFormatters';
+import { ReplayFlowFrames } from './NestedFlowSteps';
+import { useLiveNestedPipeline } from './useLiveNestedPipeline';
+import { formatBoardColumnLabel, formatClockTime } from './sessionFormatters';
+import { SessionInvocationContext } from './SessionWorkspace';
+
+/** How often the replay clock moves while it plays. */
+const REPLAY_TICK_MS = 100;
+
+function nodeLightClass(status: NodeRunStatus): string {
+  switch (status) {
+    case 'Running': return 'bg-status-running animate-pulse';
+    case 'Succeeded': return 'bg-status-success';
+    case 'Failed': return 'bg-status-error';
+    case 'Cancelled':
+    case 'RolledBack': return 'bg-status-warning';
+    case 'Pending':
+    case 'Skipped': return 'bg-status-idle';
+    default: return status satisfies never;
+  }
+}
+
+/** The session's stored frames, read once per session; `null` until read or without a client. */
+function useReplayFrames(sessionId: string): readonly ReplayFrame[] | null {
+  const load = useSessionStore((s) => s.client)?.getSessionReplay;
+  const [answer, setAnswer] = useState<{ readonly sessionId: string; readonly frames: readonly ReplayFrame[] } | null>(null);
+  useEffect(() => {
+    if (load === undefined) return undefined;
+    let live = true;
+    load(sessionId).then(
+      (r) => { if (live) setAnswer({ sessionId, frames: r.frames }); },
+      () => { /* The replay falls back to the session's own record. */ },
+    );
+    return (): void => { live = false; };
+  }, [load, sessionId]);
+  return answer?.sessionId === sessionId ? answer.frames : null;
+}
+
+/** Reads of stored sub-agents that may be out at once. */
+const INSIDE_READS_AT_ONCE = 4;
+
+type StoredSubAgents = { readonly status: 'ready'; readonly subRuns: readonly SubRunRead[] } | { readonly status: 'failed' };
+
+/**
+ * The stored sub-agents of each run whose record counts any, read once while the view is open and
+ * at most four at a time: no watch, no socket, nothing read again when the session changes.
+ */
+function useStoredSubAgents(invocationIds: readonly string[]): ReadonlyMap<string, StoredSubAgents> {
+  const load = useSessionStore((s) => s.client)?.getInvocationInside;
+  const [reads, setReads] = useState<ReadonlyMap<string, StoredSubAgents>>(() => new Map());
+  const pool = useRef<{ live: boolean; inFlight: number; readonly asked: Set<string>; readonly queue: string[] }>({
+    live: true, inFlight: 0, asked: new Set(), queue: [],
+  });
+  const key = invocationIds.join('\n');
+  useEffect(() => {
+    if (load === undefined) return undefined;
+    const p = pool.current;
+    p.live = true;
+    const settle = (id: string, value: StoredSubAgents): void => {
+      if (p.live) setReads((prev) => new Map(prev).set(id, value));
+    };
+    const pump = (): void => {
+      while (p.live && p.inFlight < INSIDE_READS_AT_ONCE) {
+        const id = p.queue.shift();
+        if (id === undefined) return;
+        p.inFlight += 1;
+        load(id)
+          .then(
+            (inside) => { settle(id, { status: 'ready', subRuns: inside.sub_runs ?? [] }); },
+            () => { settle(id, { status: 'failed' }); },
+          )
+          .finally(() => { p.inFlight -= 1; pump(); });
+      }
+    };
+    for (const id of key.split('\n')) {
+      if (id !== '' && !p.asked.has(id)) { p.asked.add(id); p.queue.push(id); }
+    }
+    pump();
+    return (): void => { p.live = false; };
+  }, [load, key]);
+  return reads;
+}
+
+/** A sub-agent's start or end, as its stored record holds it. */
+interface SubAgentMoment {
+  readonly at: number;
+  /** Its place in the stored lists, the order between moments at the same time. */
+  readonly order: number;
+  readonly invocationId: string;
+  readonly subRun: SubRunRead;
+  readonly isEnd: boolean;
+}
+
+/** Every stored start and end, by time and then in stored order. */
+function subAgentMoments(runs: readonly InvocationRecord[], reads: ReadonlyMap<string, StoredSubAgents>): readonly SubAgentMoment[] {
+  const moments: SubAgentMoment[] = [];
+  for (const run of runs) {
+    const read = reads.get(run.id);
+    if (read?.status !== 'ready') continue;
+    for (const subRun of read.subRuns) {
+      moments.push({ at: subRun.started_at_utc_ms, order: moments.length, invocationId: run.id, subRun, isEnd: false });
+      const ended = subRun.ended_at_utc_ms;
+      if (typeof ended === 'number') moments.push({ at: ended, order: moments.length, invocationId: run.id, subRun, isEnd: true });
+    }
+  }
+  return moments.sort((a, b) => a.at - b.at || a.order - b.order);
+}
+
+interface SubAgentLight {
+  readonly invocationId: string;
+  readonly subRun: SubRunRead;
+  /** Its end was reached; a record with no end time and a state that is not at work shows that state from its start. */
+  readonly ended: boolean;
+}
+
+/** The sub-agents started by `atMs`, in the order they started, each at work or ended. */
+function subAgentsAt(moments: readonly SubAgentMoment[], atMs: number): readonly SubAgentLight[] {
+  const lit = new Map<string, SubAgentLight>();
+  for (const m of moments) {
+    if (m.at > atMs) break;
+    const state = m.subRun.state;
+    const settled = m.isEnd || (typeof m.subRun.ended_at_utc_ms !== 'number' && state !== null && !isActiveSubRunState(state));
+    lit.set(m.subRun.id, { invocationId: m.invocationId, subRun: m.subRun, ended: settled });
+  }
+  return [...lit.values()];
+}
+
+/** At work it pulses; stopped with its run or with no reported end it is idle, never a failure's colour. */
+function subAgentLightClass(state: SubRunState | null, ended: boolean): string {
+  if (!ended) return 'bg-status-running motion-safe:animate-pulse';
+  switch (state) {
+    case 'done': return 'bg-status-success';
+    case 'failed': return 'bg-status-error';
+    case null:
+    case 'starting':
+    case 'working':
+    case 'stopped_with_run':
+    case 'end_not_reported':
+      return 'bg-status-idle';
+    default: return state satisfies never;
+  }
+}
 
 const HUD_BUTTON_CLASS =
   'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
@@ -57,6 +200,27 @@ export function ReplayView(props: SessionViewProps): ReactElement {
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [hoveredAgent, setHoveredAgent] = useState<string | null>(null);
   const [zoomScale, setZoomScale] = useState<number>(1);
+  const [speed, setSpeed] = useState<number>(1);
+  const frames = useReplayFrames(session.id);
+  const invocationCtx = useContext(SessionInvocationContext);
+  const subAgentRuns = useMemo(() => (invocationCtx?.invocations ?? []).filter((r) => (r.sub_agent_count ?? 0) > 0), [invocationCtx]);
+  const storedSubAgents = useStoredSubAgents(useMemo(() => subAgentRuns.map((r) => r.id), [subAgentRuns]));
+  const moments = useMemo(() => subAgentMoments(subAgentRuns, storedSubAgents), [subAgentRuns, storedSubAgents]);
+
+  const snapshot = useMemo(
+    () => computeReplaySnapshot(session, progressPercent / 100),
+    [session, progressPercent],
+  );
+  // The clock runs over the stored frames when they are read, else over the session's record.
+  const frameRange = (frames === null ? null : replayRange(frames)) ?? { startMs: snapshot.sessionStartMs, endMs: snapshot.sessionEndMs };
+  // A sub-agent's moment past the last frame still plays.
+  const range = moments.reduce((r, m) => ({ startMs: Math.min(r.startMs, m.at), endMs: Math.max(r.endMs, m.at) }), frameRange);
+  const rangeMs = Math.max(1, range.endMs - range.startMs);
+  const atMs = range.startMs + (rangeMs * progressPercent) / 100;
+  const stored = useMemo(() => (frames === null ? null : replayStateAt(frames, atMs)), [frames, atMs]);
+  const litSubAgents = useMemo(() => subAgentsAt(moments, atMs), [moments, atMs]);
+  const agentNameOf = (run: InvocationRecord): string =>
+    session.turns.flatMap((t) => t.agents).find((a) => a.agent_id === run.agent_id)?.agent_name ?? run.node_id;
 
   useEffect(() => {
     if (!isPlaying) {
@@ -68,18 +232,14 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           setIsPlaying(false);
           return 100;
         }
-        return Math.min(100, prev + 2);
+        const at = range.startMs + (rangeMs * prev) / 100;
+        return Math.min(100, ((advanceReplayClock(at, REPLAY_TICK_MS, speed, range.endMs) - range.startMs) / rangeMs) * 100);
       });
-    }, 150);
+    }, REPLAY_TICK_MS);
     return () => {
       window.clearInterval(timer);
     };
-  }, [isPlaying]);
-
-  const snapshot = useMemo(
-    () => computeReplaySnapshot(session, progressPercent / 100),
-    [session, progressPercent],
-  );
+  }, [isPlaying, speed, range.startMs, range.endMs, rangeMs]);
 
   const handleTogglePlay = (): void => {
     if (!isPlaying && progressPercent >= 100) {
@@ -87,6 +247,8 @@ export function ReplayView(props: SessionViewProps): ReactElement {
     }
     setIsPlaying((prev) => !prev);
   };
+  // The flows its flow steps ran, from the tree's one read, unfold under their turns on this clock.
+  const nestedPipeline = useLiveNestedPipeline(session);
 
   return (
     <div
@@ -139,9 +301,103 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           data-testid="replay-clock"
           className="shrink-0 text-xs tabular-nums text-muted-foreground"
         >
-          {formatClockTime(snapshot.currentTimestampMs)}
+          {formatClockTime(frames === null ? snapshot.currentTimestampMs : atMs)}
         </span>
+
+        <div role="group" aria-label="Replay speed" className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted/50 p-0.5">
+          {REPLAY_SPEEDS.map((s) => (
+            <button
+              key={s}
+              type="button"
+              data-testid={`replay-speed-${String(s)}`}
+              aria-pressed={speed === s}
+              onClick={() => { setSpeed(s); }}
+              className={`h-6 rounded px-1.5 text-[11px] font-medium tabular-nums transition-colors ${speed === s ? 'bg-card text-foreground shadow-card' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              {`${String(s)}x`}
+            </button>
+          ))}
+        </div>
       </div>
+
+      {stored !== null ? (
+        <section data-testid="replay-stored" aria-label="What was stored, played back" className="grid grid-cols-3 gap-4 rounded-lg border border-border bg-card p-3 text-[11px]">
+          <div>
+            <SectionHeading title="Nodes" count={stored.nodes.size} className="mb-1" />
+            <ul className="space-y-1">
+              {[...stored.nodes].map(([nodeId, status]) => (
+                <li key={nodeId} data-testid={`replay-node-${nodeId}`} data-status={status} className="flex items-center gap-2 text-secondary-foreground">
+                  <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${nodeLightClass(status)}`} />
+                  <span className="truncate">{nodeId}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <SectionHeading title="Cards" count={stored.cards.size} className="mb-1" />
+            <ul className="space-y-1">
+              {[...stored.cards].map(([cardId, column]) => (
+                <li key={cardId} data-testid={`replay-card-${cardId}`} data-column={column} className="flex items-center justify-between gap-2 text-secondary-foreground transition-colors">
+                  <span className="truncate font-mono">{session.cards.find((c) => c.id === cardId)?.code ?? cardId}</span>
+                  <span className="text-muted-foreground">{formatBoardColumnLabel(column)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <SectionHeading title="Values" count={stored.values.length} className="mb-1" />
+            <ul className="space-y-1">
+              {stored.values.slice(0, 6).map((frame) => (
+                <li key={frame.seq} data-testid={`replay-value-${String(frame.seq)}`} className="truncate text-secondary-foreground">{frame.label}</li>
+              ))}
+            </ul>
+          </div>
+          {subAgentRuns.length > 0 ? (
+            <div data-testid="replay-sub-agents" className="col-span-3">
+              <SectionHeading title="Sub-agents" count={litSubAgents.length} className="mb-1" />
+              {subAgentRuns.map((run) => {
+                const failed = storedSubAgents.get(run.id)?.status === 'failed';
+                const lights = litSubAgents.filter((l) => l.invocationId === run.id);
+                if (!failed && lights.length === 0) return null;
+                return (
+                  <div key={run.id} data-testid={`replay-sub-lane-${run.id}`} className="mt-1.5">
+                    <p className="text-muted-foreground">{agentNameOf(run)}</p>
+                    {failed ? (
+                      <p data-testid={`replay-sub-failed-${run.id}`} className="text-muted-foreground">The sub-agents of this run could not be read.</p>
+                    ) : (
+                      <ul className="mt-0.5 space-y-0.5">
+                        {lights.map(({ subRun, ended }) => (
+                          <li
+                            key={subRun.id}
+                            data-testid={`replay-sub-${subRun.id}`}
+                            data-state={ended ? (subRun.state ?? undefined) : 'working'}
+                            className={`flex items-center gap-2 text-secondary-foreground ${subRun.depth > 1 ? 'pl-3' : ''}`}
+                          >
+                            <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${subAgentLightClass(subRun.state, ended)}`} />
+                            <span className="truncate">{subRunTitle(subRun)}</span>
+                            <span className="shrink-0 text-muted-foreground">{ended ? subRunStateLabel(subRun.state) : 'Working'}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+          {stored.roundLines.length > 0 ? (
+            <ol className="col-span-3 space-y-0.5 border-t border-border pt-2 text-muted-foreground">
+              {stored.roundLines.map((frame) => (
+                // One line per round, and every such line has no stored event of its own (seq 0).
+                <li key={frame.round} data-testid={`replay-round-line-${String(frame.round)}`} className="tabular-nums">
+                  {`Round ${String(frame.round)}${frame.label !== '' ? ` · ${frame.label}` : ''}${frame.round_summary != null ? ` · ${String(frame.round_summary.outputs)} outputs` : ''}`}
+                </li>
+              ))}
+            </ol>
+          ) : null}
+          <p className="col-span-3 tabular-nums text-muted-foreground">{`${String(stored.shown)} of ${String(frames?.length ?? 0)} stored events · nothing runs again`}</p>
+        </section>
+      ) : null}
 
       {/* Split panel */}
       <div className="grid grid-cols-12 gap-5">
@@ -248,6 +504,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                       ))}
                     </div>
                   )}
+                  <ReplayFlowFrames flow={session.launch_snapshot?.flow} parentId={session.id} stepId={entry.turn.step_id} atMs={atMs} pipeline={nestedPipeline} />
                 </div>
                 {idx === snapshot.turns.length - 1 ? (
                   <>

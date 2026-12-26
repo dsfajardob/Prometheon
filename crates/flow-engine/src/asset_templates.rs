@@ -14,7 +14,7 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use flow_contracts::{
     AssetTemplate, AssetTemplateSummary, PICTURE_SIDE_MAX_PX, PICTURE_SIDE_MIN_PX, Paint,
-    ShapeStyle, TEMPLATE_GROUP_DEPTH_MAX, TEMPLATE_PARAMS_MAX, TEMPLATE_SHAPES_MAX,
+    PaletteColor, ShapeStyle, TEMPLATE_GROUP_DEPTH_MAX, TEMPLATE_PARAMS_MAX, TEMPLATE_SHAPES_MAX,
     TEMPLATE_TEXT_MAX_CHARS, TemplateParam, TemplateShape, TemplateText, TextAnchor, TextWeight,
 };
 use serde_json::Value;
@@ -191,6 +191,59 @@ pub fn template_summary(template: &AssetTemplate) -> AssetTemplateSummary {
         width_px,
         height_px,
     }
+}
+
+/// Fills unset colour params of `template` from `palette` and returns the values to pass to
+/// [`render_asset_template`].
+///
+/// Regular colour params take `palette` entries in declaration order; an explicit value in
+/// `given` wins and still advances the positional slot. A colour param named `palette_<N>`
+/// (1-based) takes entry `N` when unset and leaves the positional counter alone. Colour params
+/// beyond the palette stay unset so [`render_asset_template`] uses their defaults; non-colour
+/// params are untouched.
+#[must_use]
+pub fn bind_template_palette(
+    template: &AssetTemplate,
+    given: &BTreeMap<String, String>,
+    palette: &[PaletteColor],
+) -> BTreeMap<String, String> {
+    let mut values = given.clone();
+    if palette.is_empty() {
+        return values;
+    }
+    let mut next = 0_usize;
+    for param in &template.params {
+        let name = match param {
+            TemplateParam::Color { name, .. } => name,
+            TemplateParam::Text { .. } | TemplateParam::Size { .. } => continue,
+        };
+        let slot = match palette_slot(name) {
+            Some(index) => index,
+            None => {
+                let index = next;
+                next += 1;
+                index
+            }
+        };
+        if !values.contains_key(name)
+            && let Some(colour) = palette.get(slot)
+        {
+            values.insert(name.clone(), colour.hex.as_str().to_owned());
+        }
+    }
+    values
+}
+
+/// 0-based index for a colour param named `palette_<N>` (1-based, positive digits, no leading
+/// zero). Returns `Some(usize::MAX)` on overflow so it stays out of range without taking a
+/// positional slot.
+fn palette_slot(name: &str) -> Option<usize> {
+    let digits = name.strip_prefix("palette_")?;
+    let first = *digits.as_bytes().first()?;
+    if !matches!(first, b'1'..=b'9') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(digits.parse::<usize>().ok().map_or(usize::MAX, |n| n - 1))
 }
 
 /// Fills the template with the given values (defaults for the rest) and writes the SVG file.
@@ -1033,5 +1086,140 @@ mod tests {
         }
         let banner = template_summary(&parse_asset_template(SHIPPED[3]).unwrap());
         assert_eq!((banner.width_px, banner.height_px), (1200, 300));
+    }
+
+    fn palette(hexes: &[&str]) -> Vec<PaletteColor> {
+        hexes
+            .iter()
+            .map(|hex| PaletteColor {
+                hex: flow_contracts::HexColor::new(hex).unwrap(),
+                name: None,
+            })
+            .collect()
+    }
+
+    fn template_with_params(params: Value) -> AssetTemplate {
+        parse(&json!({
+            "schema_version": 1, "id": "palette_test", "name": "Palette test",
+            "description": "Tests palette binding.", "view_width": 64, "view_height": 64,
+            "params": params,
+            "shapes": [{ "shape": "circle", "cx": 32, "cy": 32, "r": 16 }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn bind_template_palette_fills_declaration_order_advances_past_given_and_keeps_defaults() {
+        let template = template_with_params(json!([
+            { "kind": "color", "name": "bg", "default": "#101010" },
+            { "kind": "text", "name": "palette_1", "default": "Title", "max_chars": 20 },
+            { "kind": "color", "name": "accent", "default": "#202020" },
+            { "kind": "size", "name": "width", "default": 128, "min": 16, "max": 512 },
+            { "kind": "color", "name": "ink", "default": "#303030" }
+        ]));
+        let three = ["#aa1111", "#bb2222", "#cc3333"];
+        let cases: [(&str, &[(&str, &str)], &[&str], &[(&str, &str)], [&str; 5]); 5] = [
+            (
+                "fills unset colours in declaration order; non-colours untouched",
+                &[("palette_1", "Hi"), ("width", "256")],
+                &three,
+                &[
+                    ("bg", "#AA1111"),
+                    ("accent", "#BB2222"),
+                    ("ink", "#CC3333"),
+                    ("palette_1", "Hi"),
+                    ("width", "256"),
+                ],
+                ["#AA1111", "#BB2222", "#CC3333", "Hi", "256"],
+            ),
+            (
+                "explicit first colour wins and advances positional slot",
+                &[("bg", "#ABCDEF")],
+                &three,
+                &[("bg", "#ABCDEF"), ("accent", "#BB2222"), ("ink", "#CC3333")],
+                ["#ABCDEF", "#BB2222", "#CC3333", "Title", "128"],
+            ),
+            (
+                "explicit middle colour wins and advances positional slot",
+                &[("accent", "#fedcba")],
+                &three,
+                &[("bg", "#AA1111"), ("accent", "#fedcba"), ("ink", "#CC3333")],
+                ["#AA1111", "#fedcba", "#CC3333", "Title", "128"],
+            ),
+            (
+                "short palette leaves remaining colours unset for defaults",
+                &[],
+                &["#aa1111"],
+                &[("bg", "#AA1111")],
+                ["#AA1111", "#202020", "#303030", "Title", "128"],
+            ),
+            (
+                "empty palette leaves all colours unset for defaults",
+                &[("palette_1", "Keep")],
+                &[],
+                &[("palette_1", "Keep")],
+                ["#101010", "#202020", "#303030", "Keep", "128"],
+            ),
+        ];
+        for (case, input, hexes, expected_bound, [bg, accent, ink, label, width]) in cases {
+            let bound = bind_template_palette(&template, &given(input), &palette(hexes));
+            assert_eq!(bound, given(expected_bound), "{case}");
+            let rendered = render_asset_template(&template, &bound).unwrap();
+            let expected = given(&[
+                ("bg", bg),
+                ("accent", accent),
+                ("ink", ink),
+                ("palette_1", label),
+                ("width", width),
+            ]);
+            assert_eq!(rendered.values, expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn bind_template_palette_handles_one_based_named_slots_without_moving_positional_counter() {
+        let template = template_with_params(json!([
+            { "kind": "color", "name": "palette_3", "default": "#030303" },
+            { "kind": "color", "name": "bg", "default": "#101010" },
+            { "kind": "color", "name": "palette_1", "default": "#010101" },
+            { "kind": "color", "name": "palette_9", "default": "#090909" },
+            { "kind": "color", "name": "palette_999999999999999999999999", "default": "#999999" },
+            { "kind": "color", "name": "accent", "default": "#202020" },
+            { "kind": "color", "name": "palette_0", "default": "#000000" }
+        ]));
+        let colours = palette(&["#111111", "#222222", "#333333"]);
+        let bound = bind_template_palette(&template, &BTreeMap::new(), &colours);
+        assert_eq!(
+            bound,
+            given(&[
+                ("palette_3", "#333333"),
+                ("bg", "#111111"),
+                ("palette_1", "#111111"),
+                ("accent", "#222222"),
+                ("palette_0", "#333333"),
+            ])
+        );
+        let rendered = render_asset_template(&template, &bound).unwrap();
+        assert_eq!(rendered.values["palette_9"], "#090909");
+        assert_eq!(
+            rendered.values["palette_999999999999999999999999"],
+            "#999999"
+        );
+
+        let explicit = bind_template_palette(
+            &template,
+            &given(&[("palette_3", "#ABCDEF"), ("palette_1", "#FEDCBA")]),
+            &colours,
+        );
+        assert_eq!(
+            explicit,
+            given(&[
+                ("palette_3", "#ABCDEF"),
+                ("bg", "#111111"),
+                ("palette_1", "#FEDCBA"),
+                ("accent", "#222222"),
+                ("palette_0", "#333333"),
+            ])
+        );
     }
 }

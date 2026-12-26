@@ -42,17 +42,20 @@ use flow_contracts::{
     generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
 };
 use flow_contracts::{
-    DEFAULT_KEPT_ROUNDS, SessionRoundsResponse, SessionStop, StopCause, StopRoundsRequest, StopWhen,
+    DEFAULT_KEPT_ROUNDS, GIVEN_VALUE_MAX_CHARS, GIVEN_VALUES_MAX, SessionRoundsResponse,
+    SessionStop, StopCause, StopRoundsRequest, StopWhen,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
     TurnRoundFlowEngine, ValidationContext, build_turns_from_flow, compute_launch_defaults,
-    derive_session_title, effective_disabled_nodes, evaluate_session_preflight, flow_outputs_code,
+    derive_session_title, effective_disabled_nodes, flow_outputs_code,
     map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
     session_engine::{
+        availability::evaluate_start_node_availability,
         card_loop::loop_limit,
         cards::{CardLocked, Mover, check_delete, check_edit, check_move},
         gates::EngineGate,
+        launch::evaluate_start_preflight,
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
@@ -68,6 +71,7 @@ use flow_engine::{
         run_graph::{session_run_graph, turn_steps},
         spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
+        tree::parent_resume_lifts,
         waves::{compute_waves, validate_card_dependency_graph},
         yolo::resolve_yolo_config,
     },
@@ -85,8 +89,7 @@ use crate::{
     },
     error::{DaemonError, Spec002ApiError},
     flow_configs::{
-        list_flow_template_graphs, load_flow_config_document, load_flow_template_config_document,
-        read_disabled_nodes_for_flow,
+        freeze_subflow_tree, list_flow_template_graphs, load_flow_at, read_disabled_nodes_for_flow,
     },
     folder_probe::{list_branches_readonly, probe_existing_folder},
     gates_routes::GateRouteError,
@@ -119,6 +122,196 @@ const SESSION_TEMPLATES_SUBDIR: &str = "session-templates";
 #[derive(Debug, Deserialize)]
 struct ListSessionsQuery {
     project_id: Option<String>,
+    /// With `cursor` or `limit` the answer is one page (`PagedResponse<Session>`); with
+    /// neither, every session as before (SEARCH-03).
+    cursor: Option<String>,
+    limit: Option<u32>,
+    /// `true` lists only top sessions (no session inside another); omitted lists all.
+    top: Option<bool>,
+}
+
+/// One page of a list across the workspaces: `project_id` holds it to one, `cursor` is the
+/// `next_cursor` of the page before.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageQuery {
+    project_id: Option<ProjectId>,
+    session_id: Option<SessionId>,
+    run_id: Option<flow_contracts::RunId>,
+    cursor: Option<String>,
+    limit: Option<u32>,
+}
+
+impl PageQuery {
+    fn limit(&self) -> u32 {
+        let page = flow_contracts::PageParams {
+            cursor: None,
+            limit: self.limit,
+        };
+        page.effective_limit()
+    }
+}
+
+/// The keyset of a `<ms>:<id>` cursor of a page of sessions or runs.
+fn keyset(cursor: Option<&str>) -> Result<Option<(i64, String)>, Spec002ApiError> {
+    let Some(raw) = cursor else { return Ok(None) };
+    let parsed = raw
+        .split_once(':')
+        .and_then(|(ms, id)| Some((ms.parse().ok()?, id.to_owned())));
+    parsed
+        .filter(|(_, id)| !id.is_empty())
+        .map(Some)
+        .ok_or_else(|| {
+            let message = "The cursor is not one a page answered.".to_owned();
+            Spec002ApiError::unprocessable(
+                message.clone(),
+                vec![field_err("cursor", "invalid", message.clone())],
+            )
+        })
+}
+
+/// The months of a page in order (UTC): where each starts and how many items it holds.
+fn page_months(times: impl Iterator<Item = i64>) -> Vec<flow_contracts::PageMonth> {
+    let mut out: Vec<flow_contracts::PageMonth> = Vec::new();
+    for (i, ms) in times.enumerate() {
+        let (y, m, _) = flow_engine::activity_calendar::civil_from_days(ms.div_euclid(86_400_000));
+        let month = format!("{y:04}-{m:02}");
+        match out.last_mut() {
+            Some(last) if last.month == month => last.count += 1,
+            Some(_) | None => out.push(flow_contracts::PageMonth {
+                month,
+                first_index: u32::try_from(i).unwrap_or(u32::MAX),
+                count: 1,
+            }),
+        }
+    }
+    out
+}
+
+/// A page of `items` read one past `limit`: the first `limit`, the cursor after the last one
+/// when there were more, and their months.
+fn finish_page<T>(
+    mut items: Vec<T>,
+    limit: u32,
+    cursor: impl Fn(&T) -> String,
+    time: impl Fn(&T) -> i64,
+) -> flow_contracts::PagedResponse<T> {
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let more = items.len() > limit;
+    items.truncate(limit);
+    let next_cursor = items.last().filter(|_| more).map(cursor);
+    let months = Some(page_months(items.iter().map(time)));
+    flow_contracts::PagedResponse {
+        items,
+        next_cursor,
+        months,
+    }
+}
+
+/// The workspaces a page reads: the one of `project_id`, or every known one with a store.
+async fn page_stores(
+    state: &AppState,
+    project_id: Option<&ProjectId>,
+) -> Result<Vec<(WorkspaceListEntry, Arc<WorkspaceStore>)>, Spec002ApiError> {
+    let mut out = Vec::new();
+    for entry in state.db.list_workspaces().await? {
+        if project_id.is_some_and(|p| *p != entry.id) {
+            continue;
+        }
+        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
+            out.push((entry, store));
+        }
+    }
+    Ok(out)
+}
+
+/// One page of sessions, newest change first, across the workspaces.
+async fn sessions_page(
+    state: &AppState,
+    project_id: Option<&ProjectId>,
+    cursor: Option<&str>,
+    limit: u32,
+    top_only: bool,
+) -> Result<flow_contracts::PagedResponse<Session>, Spec002ApiError> {
+    let after = keyset(cursor)?;
+    let mut sessions = Vec::new();
+    for (entry, store) in page_stores(state, project_id).await? {
+        let named = Some((&entry.id, entry.name.as_str()));
+        let read = store
+            .db()
+            .list_sessions_page(named, after.clone(), limit + 1, top_only)
+            .await?;
+        sessions.extend(read.into_iter().map(crate::card_git::present_card_git));
+    }
+    sessions.sort_by(|a, b| {
+        b.updated_at_utc_ms
+            .cmp(&a.updated_at_utc_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let cursor = |s: &Session| format!("{}:{}", s.updated_at_utc_ms, s.id);
+    Ok(finish_page(sessions, limit, cursor, |s| {
+        s.updated_at_utc_ms
+    }))
+}
+
+/// `GET /api/runs`: one page of runs, the newest start first, across the workspaces.
+async fn list_runs_page(
+    State(state): State<AppState>,
+    Query(q): Query<PageQuery>,
+) -> Result<Json<flow_contracts::PagedResponse<flow_contracts::RunSummary>>, Spec002ApiError> {
+    let (after, limit) = (keyset(q.cursor.as_deref())?, q.limit());
+    let mut runs = Vec::new();
+    for (_, store) in page_stores(&state, q.project_id.as_ref()).await? {
+        runs.extend(store.db().list_runs_page(after.clone(), limit + 1).await?);
+    }
+    runs.sort_by(|a, b| {
+        b.started_at_ms
+            .cmp(&a.started_at_ms)
+            .then_with(|| a.run_id.cmp(&b.run_id))
+    });
+    let started =
+        |r: &flow_contracts::RunSummary| i64::try_from(r.started_at_ms).unwrap_or(i64::MAX);
+    let cursor = |r: &flow_contracts::RunSummary| format!("{}:{}", r.started_at_ms, r.run_id);
+    Ok(Json(finish_page(runs, limit, cursor, started)))
+}
+
+/// `GET /api/events?project_id=`: one page of a workspace's stored events, oldest first,
+/// `cursor` the last `seq` read (optionally those of one session or run).
+async fn list_events_page(
+    State(state): State<AppState>,
+    Query(q): Query<PageQuery>,
+) -> Result<Json<flow_contracts::PagedResponse<flow_contracts::StoredEvent>>, Spec002ApiError> {
+    let Some(project_id) = q.project_id.as_ref() else {
+        let message = "Events are read one project at a time.".to_owned();
+        let field = field_err("project_id", "required", message.clone());
+        return Err(Spec002ApiError::unprocessable(message, vec![field]));
+    };
+    let since = match q.cursor.as_deref() {
+        None => 0,
+        Some(raw) => raw.parse::<u64>().map_err(|_| {
+            let message = "The cursor is not one a page answered.".to_owned();
+            Spec002ApiError::unprocessable(
+                message.clone(),
+                vec![field_err("cursor", "invalid", message.clone())],
+            )
+        })?,
+    };
+    let filter = flow_contracts::EventFilter {
+        session_id: q.session_id.clone(),
+        run_id: q.run_id.clone(),
+    };
+    let mut events = Vec::new();
+    for (_, store) in page_stores(&state, Some(project_id)).await? {
+        let log = store.db().event_store();
+        events = log
+            .replay(&filter, since, q.limit() + 1)
+            .await
+            .map_err(DaemonError::from)?;
+    }
+    let cursor = |e: &flow_contracts::StoredEvent| e.seq.to_string();
+    Ok(Json(finish_page(events, q.limit(), cursor, |e| {
+        e.ts_utc_ms
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,6 +335,9 @@ pub fn sessions_router() -> Router<AppState> {
                 .merge(post(create_session).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT))),
         )
         .route("/sessions/preflight", post(preflight_session))
+        .route("/runs", get(list_runs_page))
+        .route("/events", get(list_events_page))
+        .route("/sessions/compare", get(compare_two_sessions))
         .route(
             "/sessions/{id}",
             get(get_session)
@@ -971,15 +1167,8 @@ pub(crate) async fn load_launch_flow(
     state: &AppState,
     flow_id: &FlowId,
 ) -> Result<Option<FlowConfigFile>, Spec002ApiError> {
-    if let Some(graph) = state.db.get_flow(flow_id).await? {
-        let doc = load_flow_config_document(&state.data_dir, &graph).await?;
-        return Ok(Some(doc.config));
-    }
-    let template = load_flow_template_config_document(&state.data_dir, flow_id).await;
-    if let Err(DaemonError::NotFound(_)) = template {
-        return Ok(None);
-    }
-    Ok(Some(template?.config))
+    let at = (flow_id.clone(), None);
+    Ok(load_flow_at(&state.db, &state.data_dir, &at).await?)
 }
 
 /// What is wrong with a start's `repeat`, checked as a flow's is (it replaces the flow's
@@ -1045,19 +1234,24 @@ fn limit_hold_of(summary: LimitHoldSummary) -> LimitHold {
     }
 }
 
-/// Checks the request's flow for a launch in the workspace at `root`, writing nothing. The
-/// session's node changes are checked like an agent's and laid over the flow first.
-/// `Ok(None)` when no flow is named or the flow does not exist.
+/// Checks the request's flow (`frozen`, else the flow file as it is now) for a launch in the
+/// workspace at `root`, writing nothing. The session's node changes are checked like an
+/// agent's and laid over the flow first. `Ok(None)` when no flow is named or found.
 async fn check_flow_launch(
     state: &AppState,
     root: &Path,
     project_disabled: &[NodeId],
     req: &CreateSessionRequest,
+    frozen: Option<&FlowConfigFile>,
 ) -> Result<Option<FlowLaunch>, Spec002ApiError> {
     let Some(flow_id) = req.flow_id.as_ref() else {
         return Ok(None);
     };
-    let Some(flow) = load_launch_flow(state, flow_id).await? else {
+    let flow = match frozen {
+        Some(flow) => Some(flow.clone()),
+        None => load_launch_flow(state, flow_id).await?,
+    };
+    let Some(flow) = flow else {
         return Ok(None);
     };
     let mut graph = TurnRoundFlowEngine
@@ -1091,6 +1285,25 @@ async fn check_flow_launch(
             ));
         }
     }
+    // What the flow takes (HANDOVER-03B): no secret, and each value it needs.
+    if let Err(mut err) = ensure_no_secret(&req.given_values) {
+        err.field = format!("given_values.{}", err.field);
+        errors.push(err);
+    }
+    // A start's values are bounded (STUDIO-02); a child's come from its step, bounded there.
+    if frozen.is_none() {
+        errors.extend(given_bound_errors(req.given_values.as_ref()));
+    }
+    let given = |name: &str| (req.given_values.as_ref()).and_then(|g| g.get(name));
+    for take in flow.interface.as_deref().map_or(&[][..], |i| &i.takes) {
+        if take.required && given(&take.name).is_none_or(|v| v.trim().is_empty()) {
+            errors.push(field_err(
+                format!("given_values.{}", take.name),
+                flow_engine::handover::MISSING_REQUIRED_GIVEN,
+                format!("The flow needs a value for '{}'", take.name),
+            ));
+        }
+    }
     if !errors.is_empty() {
         return Err(Spec002ApiError::unprocessable(
             "Session launch validation failed",
@@ -1115,11 +1328,10 @@ async fn check_flow_launch(
         .into_iter()
         .map(|d| (d.harness_id.clone(), d))
         .collect();
-    let installed: BTreeSet<HarnessId> = state
-        .detection_cache
-        .get()
-        .await
-        .into_iter()
+    let detections = state.detection_cache.get().await;
+    // Detection lists every CLI it looked for, so an empty list means it has not run.
+    let detected = !detections.is_empty();
+    let installed: BTreeSet<HarnessId> = (detections.into_iter())
         .filter(|d| d.installed)
         .map(|d| d.harness_id)
         .collect();
@@ -1147,13 +1359,22 @@ async fn check_flow_launch(
         None => LocalServerProbe::NotConfigured,
     };
     let skipped = skipped_step_ids(&flow, req);
-    let validation = ValidationContext {
+    // The asset workers that cannot work here (their CLI, the Library tools ready here) are
+    // turned off for this start, and the values given must still route each step somewhere.
+    let tools = crate::library_probe::ready_tools_for(&graph, &by_id, &state.data_dir, root);
+    let tools = tools.await;
+    let mut validation = ValidationContext {
         agents: &by_id,
         harnesses: &harnesses,
         installed_harnesses: &installed,
         disabled_nodes: &disabled,
     };
-    let report = evaluate_session_preflight(&PreflightFacts {
+    let found = detected.then_some(&installed);
+    let auto_off = evaluate_start_node_availability(&graph, &validation, &tools, found);
+    let mut disabled = disabled.clone();
+    disabled.extend(auto_off.iter().map(|a| a.node_id.clone()));
+    validation.disabled_nodes = &disabled;
+    let facts = PreflightFacts {
         graph: &graph,
         validation: &validation,
         skipped_step_ids: &skipped,
@@ -1162,7 +1383,9 @@ async fn check_flow_launch(
         local_server: &local_server,
         now_utc_ms: now_utc_ms(),
         repeat: resolved_repeat(flow.repeat.as_ref(), req.repeat.as_ref()),
-    });
+    };
+    let given = req.given_values.clone().unwrap_or_default();
+    let report = evaluate_start_preflight(&facts, auto_off, &given);
     Ok(Some(FlowLaunch {
         flow,
         agents,
@@ -1170,6 +1393,33 @@ async fn check_flow_launch(
         disabled,
         node_ids,
     }))
+}
+
+/// A start gives at most [`GIVEN_VALUES_MAX`] values of at most [`GIVEN_VALUE_MAX_CHARS`]
+/// characters each.
+fn given_bound_errors(given: Option<&BTreeMap<String, String>>) -> Vec<FieldValidationError> {
+    let Some(given) = given else {
+        return Vec::new();
+    };
+    let mut errors = Vec::new();
+    if given.len() > GIVEN_VALUES_MAX {
+        errors.push(field_err(
+            "given_values",
+            "too_many_given_values",
+            format!("A start gives at most {GIVEN_VALUES_MAX} values"),
+        ));
+    }
+    let long = given
+        .iter()
+        .filter(|(_, v)| v.chars().count() > GIVEN_VALUE_MAX_CHARS);
+    errors.extend(long.map(|(name, _)| {
+        field_err(
+            format!("given_values.{name}"),
+            "given_value_too_long",
+            format!("A value given is at most {GIVEN_VALUE_MAX_CHARS} characters"),
+        )
+    }));
+    errors
 }
 
 /// Standard base64, with or without a `data:<mime>;base64,` prefix and padding.
@@ -1471,8 +1721,8 @@ pub(crate) async fn preflight_session(
         .and_then(|r| r.settings.as_ref())
         .and_then(|s| s.disabled_node_ids.clone())
         .unwrap_or_default();
-    let Some(launch) = check_flow_launch(&state, &entry.root_path, &project_disabled, &req).await?
-    else {
+    let checked = check_flow_launch(&state, &entry.root_path, &project_disabled, &req, None);
+    let Some(launch) = checked.await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Flow '{flow_id}' not found"
         )));
@@ -1522,32 +1772,76 @@ pub(crate) async fn preflight_session(
 async fn list_sessions(
     State(state): State<AppState>,
     Query(query): Query<ListSessionsQuery>,
-) -> Result<Json<Vec<Session>>, Spec002ApiError> {
+) -> Result<axum::response::Response, Spec002ApiError> {
+    use axum::response::IntoResponse;
     let project_id = query
         .project_id
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ProjectId::from);
+    if query.cursor.is_some() || query.limit.is_some() {
+        let limit = flow_contracts::PageParams {
+            cursor: None,
+            limit: query.limit,
+        }
+        .effective_limit();
+        let top_only = query.top == Some(true);
+        let cursor = query.cursor.as_deref();
+        let page = sessions_page(&state, project_id.as_ref(), cursor, limit, top_only).await?;
+        return Ok(Json(page).into_response());
+    }
 
     let sessions = list_sessions_across_workspaces(&state, project_id.as_ref()).await?;
+    let top_only = query.top == Some(true);
+    let sessions = (sessions.into_iter()).filter(|s| !top_only || s.child_of.is_none());
     // A gone card branch shows as no branch, as on every route answering a session.
-    let sessions = sessions.into_iter().map(crate::card_git::present_card_git);
-    Ok(Json(sessions.collect()))
+    let sessions = sessions.map(crate::card_git::present_card_git);
+    Ok(Json(sessions.collect::<Vec<_>>()).into_response())
 }
 
 async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
-    create_session_as(state, req, None).await
+    Box::pin(create_session_as(state, req, None)).await
 }
 
 /// Creates (and for a flow launch starts) a session, marked with the trigger that started it.
 pub(crate) async fn create_session_as(
     state: AppState,
+    req: CreateSessionRequest,
+    trigger_attribution: Option<TriggerAttribution>,
+) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
+    Box::pin(launch_session(state, req, trigger_attribution, None)).await
+}
+
+/// At most [`flow_contracts::MAX_GIVEN_BINDINGS`] values, each cut at a character to at most
+/// [`flow_contracts::SUBFLOW_GIVEN_VALUE_MAX_BYTES`] bytes.
+fn capped_given(given: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let cut = |v: &str| {
+        v[..v.floor_char_boundary(flow_contracts::SUBFLOW_GIVEN_VALUE_MAX_BYTES)].to_owned()
+    };
+    let all = given.iter().take(flow_contracts::MAX_GIVEN_BINDINGS);
+    all.map(|(name, value)| (name.clone(), cut(value)))
+        .collect()
+}
+
+/// What a child session starts with besides its request (NESTED-04): its link to the flow
+/// step that starts it, its flow as its tree froze it, and the step's limits.
+pub(crate) struct ChildLaunch {
+    pub(crate) link: flow_contracts::ChildSessionLink,
+    pub(crate) flow: FlowConfigFile,
+    pub(crate) limits: Option<flow_contracts::session_runtime::SessionGuardLimits>,
+}
+
+/// The one start of a session, a top session's ([`create_session_as`]) or a child's
+/// (`child`, from a flow step's [`crate::subflow_driver::SubFlowDriver`]).
+pub(crate) async fn launch_session(
+    state: AppState,
     mut req: CreateSessionRequest,
     trigger_attribution: Option<TriggerAttribution>,
+    child: Option<ChildLaunch>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
     // Every session start passes here, a trigger's included (FTR-CONSENT).
     crate::disclaimer::require_accepted(&state).await?;
@@ -1616,7 +1910,8 @@ pub(crate) async fn create_session_as(
             .and_then(|record| record.settings.as_ref())
             .and_then(|settings| settings.disabled_node_ids.clone())
             .unwrap_or_default();
-        check_flow_launch(&state, &entry.root_path, &project_disabled, &req).await?
+        let frozen = child.as_ref().map(|c| &c.flow);
+        check_flow_launch(&state, &entry.root_path, &project_disabled, &req, frozen).await?
     } else {
         None
     };
@@ -1656,6 +1951,14 @@ pub(crate) async fn create_session_as(
         }
         launch_files = decode_attachments(req.attachments.as_deref().unwrap_or_default())?;
     }
+    // A top session freezes every flow its tree runs, checked as a tree, before anything is
+    // written; a child takes its flow from that set.
+    let tree_flows = match (&launch, &child) {
+        (Some(l), None) if !flow_engine::subflow_validation::flow_uses(&l.flow).is_empty() => {
+            Some(freeze_subflow_tree(&state.db, &state.data_dir, &l.flow).await?)
+        }
+        (Some(_) | None, _) => None,
+    };
 
     let now = now_utc_ms();
     let mut promote_spec_to_in_progress = false;
@@ -1682,9 +1985,10 @@ pub(crate) async fn create_session_as(
     let linked_folders = probe_linked_folders(raw_folders).await;
 
     let agents_vec = load_agents_vec_for_scope(&state, Some(&project_id)).await?;
-    let flow_graph = match req.flow_id {
-        Some(ref flow_id) => resolve_flow_graph_for_lookup(&state, flow_id).await,
-        None => None,
+    let flow_graph = match (&child, &req.flow_id) {
+        (Some(c), _) => TurnRoundFlowEngine.compile_config_to_graph(&c.flow).ok(),
+        (None, Some(flow_id)) => resolve_flow_graph_for_lookup(&state, flow_id).await,
+        (None, None) => None,
     };
     let mut flow_returns_code = false;
     if let (Some(flow_id), Some(base_graph)) = (req.flow_id.as_ref(), flow_graph.as_ref()) {
@@ -1799,6 +2103,15 @@ pub(crate) async fn create_session_as(
         Some(cards) => Some(cards),
         None => user_settings(&state).await.default_max_parallel_cards,
     };
+    let art_direction = match &launch {
+        Some(_) => store
+            .db()
+            .get_art_direction()
+            .await?
+            .map(|(art, _, _)| art)
+            .filter(|art| !art.is_empty()),
+        None => None,
+    };
     let launch_snapshot = launch.as_ref().map(|l| SessionLaunchSnapshot {
         flow: l.flow.clone(),
         skipped_step_ids: l.report.skipped_step_ids.clone(),
@@ -1815,8 +2128,20 @@ pub(crate) async fn create_session_as(
         attachments: None,
         default_max_parallel_cards: cards_at_once_default,
         resolved_yolo: Some(yolo.clone()),
+        tree_flows: tree_flows.clone(),
+        given_values: req.given_values.as_ref().map(capped_given),
+        art_direction,
         launched_at_utc_ms: now,
     });
+    let delivery_policy = req.delivery_policy.unwrap_or_default();
+    let commit_author_mode = req.commit_author_mode.unwrap_or_default();
+    let settings_snapshot = match &launch_snapshot {
+        Some(snap) => {
+            let choices = (&delivery_policy, &commit_author_mode);
+            launch_settings(&state, &store, &project_id, snap, choices).await?
+        }
+        None => None,
+    };
     // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the
     // specification step skipped, Auto takes the size the specification names (Medium when it
     // names none): a pinned one's first document, else a brief that is the specification.
@@ -1843,6 +2168,7 @@ pub(crate) async fn create_session_as(
         }
     };
     let mut session = Session {
+        child_of: child.as_ref().map(|c| c.link.clone()),
         round_team: None,
         first_estimate: None,
         current_estimate: None,
@@ -1870,8 +2196,8 @@ pub(crate) async fn create_session_as(
         yolo_enabled: req.yolo_enabled && yolo_in_force(&yolo).is_some(),
         delivered_round: 0,
         current_round: 1,
-        delivery_policy: req.delivery_policy.unwrap_or_default(),
-        commit_author_mode: req.commit_author_mode.unwrap_or_default(),
+        delivery_policy,
+        commit_author_mode,
         active_turn_id: None,
         linked_run_id: None,
         spec_id: pinned_spec_id,
@@ -1880,11 +2206,12 @@ pub(crate) async fn create_session_as(
         skip_optional_steps: req.skip_optional_steps,
         folder_bindings: Some(resolved_bindings),
         launch_snapshot,
+        settings_snapshot,
         pause_reason: None,
         paused_at_utc_ms: None,
         finishing_runs_count: None,
         finished_by_user_at_utc_ms: None,
-        guard_limits: None,
+        guard_limits: child.as_ref().and_then(|c| c.limits),
         turns,
         cards: Vec::new(),
         timeline: Vec::new(),
@@ -1973,6 +2300,69 @@ pub(crate) async fn create_session_as(
         start_launched_session(&state, &store, &created, &l.flow, &req, &yolo, blobs).await;
     }
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// Each agent's prompt, model and effort and the flow's settings as this launch resolves them,
+/// kept on the session so it can be compared after later edits (COMPARE-02).
+/// The session's settings snapshot, by the run path's own resolution
+/// ([`flow_engine::session_compare::settings_snapshot`]).
+async fn launch_settings(
+    state: &AppState,
+    store: &WorkspaceStore,
+    project_id: &ProjectId,
+    launch: &SessionLaunchSnapshot,
+    (delivery, commit_author): (
+        &flow_contracts::DeliveryPolicy,
+        &flow_contracts::CommitAuthorMode,
+    ),
+) -> Result<Option<flow_contracts::SessionSettingsSnapshot>, Spec002ApiError> {
+    let mut agents = state.db.list_agents().await?;
+    agents.extend(store.db().list_project_agents(project_id).await?);
+    let bindings = store.db().get_project_flow_bindings(project_id).await?;
+    // The project's agent changes as each run of the session reads them (OVERRIDES-02).
+    let (project_all, project_rows) =
+        crate::run_manager::read_project_agent_changes(&store.paths().settings_file).await;
+    let choices = flow_engine::session_compare::LaunchChoices {
+        delivery,
+        commit_author,
+        bindings: &bindings,
+        project: flow_engine::ProjectAgentChanges {
+            all_agents: project_all.as_ref(),
+            by_agent: &project_rows,
+        },
+    };
+    Ok(flow_engine::session_compare::settings_snapshot(
+        launch, &agents, &choices,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompareQuery {
+    left: String,
+    right: String,
+}
+
+/// `GET /api/sessions/compare?left=&right=`: two sessions of one flow side by side; sessions of
+/// different flows (or without one) answer 400.
+async fn compare_two_sessions(
+    State(state): State<AppState>,
+    Query(query): Query<CompareQuery>,
+) -> Result<Json<flow_contracts::SessionCompareResponse>, Spec002ApiError> {
+    let mut found = Vec::with_capacity(2);
+    for id in [query.left, query.right] {
+        let sid = SessionId::new(id);
+        let (_, session) = find_session_store(&state, &sid, false)
+            .await?
+            .into_write_result(format!("Session '{sid}' not found"))?;
+        found.push(session);
+    }
+    let (Some(left), Some(right)) = (found.first(), found.get(1)) else {
+        return Err(Spec002ApiError::bad_request("Two sessions are needed."));
+    };
+    flow_engine::session_compare::compare_sessions(left, right)
+        .map(Json)
+        .map_err(|refusal| Spec002ApiError::bad_request(refusal.message()))
 }
 
 async fn get_session(
@@ -2355,17 +2745,55 @@ async fn delete_session(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    crate::coordinator_tools::cut_cards_step_run(&state, &session_id);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
-    let deleted = store.db().delete_session(&session_id).await?;
-    if !deleted {
+    let db = store.db();
+    if let Some(link) = &session.child_of {
+        let top = db.get_session(&link.top_session_id, None).await?;
+        let title = top.map_or_else(|| link.top_session_id.to_string(), |top| top.title);
+        let why = format!("A session inside is deleted with its top session '{title}', not alone.");
+        return Err(Spec002ApiError::conflict(why, Vec::new()));
+    }
+    // The whole tree stops first, the top, then a level at a time, each session cut under its
+    // control lock before the sessions inside it are read: one that has ended starts none, so
+    // the tree read after is whole and nothing writes into a session going away.
+    Box::pin(cut_before_delete(&state, &store, &session)).await;
+    let (cancel, reason) = (SessionControl::Cancel, PauseReason::User);
+    Box::pin(control_inside(&state, &store, &session_id, cancel, &reason)).await;
+    let project = (session.project_id.as_ref()).map(|p| (p, session.project_name.as_str()));
+    let tree = db.session_tree(&session_id, project).await?;
+    for inside in tree.iter().skip(1) {
+        Box::pin(cut_before_delete(&state, &store, inside)).await;
+    }
+    if !db.delete_session(&session_id).await? {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     }
-    // Its card checkouts go with it (their branches stay); one with changes is kept.
-    remove_session_card_worktrees(&store, &state.run_manager, &session).await;
+    // Their card checkouts go with them (their branches stay); one with changes is kept.
+    // Their stored diffs go too; the session branches stay.
+    for one in &tree {
+        remove_session_card_worktrees(&store, &state.run_manager, one).await;
+        crate::change_sets_routes::remove_session_changes(store.paths(), &one.id).await;
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Cuts what runs of `session` before it is deleted: one that has not ended is cancelled (its
+/// runs cut under its control lock, so its driver starts no other), then any run left is cut
+/// and waited for.
+async fn cut_before_delete(state: &AppState, store: &Arc<WorkspaceStore>, session: &Session) {
+    let sid = &session.id;
+    crate::coordinator_tools::cut_cards_step_run(state, sid);
+    if !is_ended(session.status) {
+        let (control, reason) = (SessionControl::Cancel, PauseReason::User);
+        let cancel = control_one(state, store, sid.clone(), control, reason, false);
+        if let Err(err) = Box::pin(cancel).await {
+            tracing::warn!(session = %sid, error = %err.0.detail, "not cancelled before its delete");
+        }
+    }
+    for run_id in state.run_manager.session_runs(sid).await {
+        let _ = state.run_manager.cancel_run(&run_id).await;
+    }
 }
 
 // ─── PERSONALIZED TURNS ─────────────────────────────────────────────────────
@@ -2990,11 +3418,184 @@ async fn control_session_as(
     moved.map(|(_, controlled)| controlled)
 }
 
+/// The session's own control, then the same control spread through the sessions inside it.
 async fn control_session_moved(
     state: &AppState,
     sid: SessionId,
     control: SessionControl,
     reason: PauseReason,
+) -> Result<(bool, (StatusCode, Json<Session>)), Spec002ApiError> {
+    if control == SessionControl::Resume {
+        crate::disclaimer::require_accepted(state).await?;
+    }
+    let (store, _) = find_session_store_for_write(state, &sid).await?;
+    let one = control_one(state, &store, sid.clone(), control, reason.clone(), false);
+    let moved = Box::pin(one).await?;
+    Box::pin(control_inside(state, &store, &sid, control, &reason)).await;
+    Ok(moved)
+}
+
+/// The pause of a session's parent reaching `child`, started inside it after the pause spread
+/// (the spread read the sessions inside before `child` was written): held with its parent, so
+/// the parent's resume lifts it.
+pub(crate) async fn pause_with_parent(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    child: &SessionId,
+    reason: PauseReason,
+) {
+    let one = control_one(
+        state,
+        store,
+        child.clone(),
+        SessionControl::Pause,
+        reason,
+        true,
+    );
+    if let Err(err) = Box::pin(one).await {
+        tracing::warn!(session = %child, error = %err.0.detail, "not paused with its parent");
+    }
+}
+
+/// The stop of a session its own driver ended (its flow stopped it, at a gate or a limit, it
+/// completed, or its pass failed), spread as the control route's stop is. Its future is named
+/// `Send` here: the driver that awaits it is started by the wakes this spread makes.
+pub(crate) fn stop_inside<'a>(
+    state: &'a AppState,
+    store: &'a Arc<WorkspaceStore>,
+    root: &'a SessionId,
+) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        let (control, reason) = (SessionControl::Stop, PauseReason::User);
+        Box::pin(control_inside(state, store, root, control, &reason)).await;
+    })
+}
+
+/// Why the sessions inside a session whose pass failed are paused.
+pub(crate) const PARENT_FAILED: &str = "the session it belongs to failed";
+
+/// The pause of the sessions inside `root`, whose pass failed (its driver's own runs are cut):
+/// they keep their work, a retry of their step resumes them and a stop of `root` stops them.
+pub(crate) fn pause_inside<'a>(
+    state: &'a AppState,
+    store: &'a Arc<WorkspaceStore>,
+    root: &'a SessionId,
+) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        let reason = PauseReason::Failure {
+            message: PARENT_FAILED.to_owned(),
+        };
+        let control = SessionControl::Pause;
+        Box::pin(control_inside(state, store, root, control, &reason)).await;
+    })
+}
+
+/// The resume of `child`, held with its parent, by the parent's step that waits for it again (a
+/// retry after the parent's pass failed): as a parent's resume, it goes on with what it held.
+pub(crate) async fn resume_with_parent(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    child: &SessionId,
+) {
+    let (control, reason) = (SessionControl::Resume, PauseReason::User);
+    let one = control_one(state, store, child.clone(), control, reason.clone(), true);
+    match Box::pin(one).await {
+        Ok((true, _)) => Box::pin(control_inside(state, store, child, control, &reason)).await,
+        Ok(_) => {}
+        Err(err) => tracing::warn!(session = %child, error = %err.0.detail, "not resumed"),
+    }
+}
+
+/// The stop of `child` and the sessions inside it, whose step's run was cancelled on its own.
+pub(crate) async fn stop_with_parent(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    child: &SessionId,
+) {
+    let (control, reason) = (SessionControl::Stop, PauseReason::User);
+    let one = control_one(state, store, child.clone(), control, reason.clone(), true);
+    if let Err(err) = Box::pin(one).await {
+        tracing::warn!(session = %child, error = %err.0.detail, "not stopped");
+    }
+    Box::pin(control_inside(state, store, child, control, &reason)).await;
+}
+
+/// Spreads `control` through the sessions inside `root` that have not ended, a level at a time
+/// from the top, each under its own control lock (never two at once). It goes on below a session
+/// that has ended, which may still hold one that has not. A resume goes down only through the
+/// sessions it resumed: what waits under a session paused alone stays as it is.
+async fn control_inside(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    root: &SessionId,
+    control: SessionControl,
+    reason: &PauseReason,
+) {
+    let mut level = vec![root.clone()];
+    for _ in 0..flow_contracts::MAX_CHILD_DEPTH {
+        let mut below = Vec::new();
+        for parent in &level {
+            let read = |live| async move {
+                let found = store.db().child_session_ids(parent, live).await;
+                found.unwrap_or_else(|err| {
+                    tracing::warn!(session = %parent, error = %err, "sessions inside not read");
+                    Vec::new()
+                })
+            };
+            let (all, live) = (read(false).await, read(true).await);
+            let (live, ended): (Vec<_>, Vec<_>) = all.into_iter().partition(|c| live.contains(c));
+            if control != SessionControl::Resume {
+                below.extend(ended);
+            }
+            for child in live {
+                let one = control_one(state, store, child.clone(), control, reason.clone(), true);
+                match Box::pin(one).await {
+                    Ok((moved, _)) if moved || control != SessionControl::Resume => {
+                        below.push(child);
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(session = %child, error = %err.0.detail, "not reached");
+                    }
+                }
+            }
+        }
+        if below.is_empty() {
+            break;
+        }
+        level = below;
+    }
+}
+
+/// Whether a session inside `root`, at any depth, has not ended.
+async fn live_inside(db: &crate::db::WorkspaceDb, root: &SessionId) -> Result<bool, DaemonError> {
+    let tree = db.session_tree(root, None).await?;
+    Ok(tree.iter().skip(1).any(|inside| !is_ended(inside.status)))
+}
+
+/// Whether a session inside follows its parent's `control`: a pause or a stop now passes over
+/// one paused on its own (by the person, at a limit, a quota or a failure); a resume lifts
+/// only what [`parent_resume_lifts`] allows; a cancel, a finish or a stop reaches every one.
+fn follows_parent(child: &Session, control: SessionControl) -> bool {
+    let with_parent = (child.child_of.as_ref()).and_then(|l| l.paused_with_parent);
+    let paused = matches!(child.status, SessionStatus::Paused | SessionStatus::Pausing);
+    match control {
+        SessionControl::Pause | SessionControl::StopNow => {
+            with_parent == Some(true) || !(paused && child.pause_reason.is_some())
+        }
+        SessionControl::Resume => parent_resume_lifts(child),
+        SessionControl::Cancel | SessionControl::Finish | SessionControl::Stop => true,
+    }
+}
+
+/// One session's control; `by_parent` when it is spread from the session above.
+async fn control_one(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    sid: SessionId,
+    control: SessionControl,
+    reason: PauseReason,
+    by_parent: bool,
 ) -> Result<(bool, (StatusCode, Json<Session>)), Spec002ApiError> {
     // A chat reply in flight is cut once the control is accepted, and again once the status is
     // written (for a message that came in between): it leaves one note, never half an answer.
@@ -3004,10 +3605,6 @@ async fn control_session_moved(
             state.run_manager.coordinator_runs().cut(&sid);
         }
     };
-    if control == SessionControl::Resume {
-        crate::disclaimer::require_accepted(state).await?;
-    }
-    let (store, _) = find_session_store_for_write(state, &sid).await?;
     let db = store.db();
     let lock = state.session_drivers.control(&sid);
     let held = lock.lock().await;
@@ -3068,6 +3665,10 @@ async fn control_session_moved(
                 "Session '{sid}' not found"
             )));
         };
+        // Read under the lock: a session inside that does not follow its parent stays as it is.
+        if by_parent && !follows_parent(&session, control) {
+            return Ok((false, (StatusCode::ACCEPTED, Json(session))));
+        }
         let read = session.updated_at_utc_ms;
         let current = Lifecycle {
             status: session.status,
@@ -3099,6 +3700,16 @@ async fn control_session_moved(
                 finishing_runs: 0,
             }),
         };
+        // A failed pass paused the sessions inside (`pause_inside`): the person's stop or cancel
+        // of it ends them by the spread after this one; the failed session stays as it is.
+        if matches!(next, Err(LifecycleError::Ended(SessionStatus::Failed)))
+            && !by_parent
+            && matches!(control, SessionControl::Stop | SessionControl::Cancel)
+            && live_inside(db, &sid).await?
+        {
+            let session = with_stopped_by(store, &state.session_drivers, session).await?;
+            return Ok((false, (StatusCode::ACCEPTED, Json(session))));
+        }
         let next = next.map_err(|err| {
             let detail = match err {
                 LifecycleError::Ended(status) => format!("The session has ended ({status:?})"),
@@ -3122,7 +3733,7 @@ async fn control_session_moved(
         };
         if next == current {
             release_holds(false).await;
-            let session = with_stopped_by(&store, &state.session_drivers, session).await?;
+            let session = with_stopped_by(store, &state.session_drivers, session).await?;
             return Ok((false, (StatusCode::ACCEPTED, Json(session))));
         }
         let now = now_utc_ms();
@@ -3163,6 +3774,12 @@ async fn control_session_moved(
         }
         session.status = next.status;
         session.pause_reason.clone_from(&next.pause_reason);
+        // A pause or stop now from above marks the session so its parent's resume lifts it;
+        // any other control clears the mark (a pause asked of it alone is its own).
+        if let Some(link) = &mut session.child_of {
+            let spread = matches!(control, SessionControl::Pause | SessionControl::StopNow);
+            link.paused_with_parent = (by_parent && spread).then_some(true);
+        }
         session.updated_at_utc_ms = now;
         match db.update_session(&session, read).await {
             Err(DaemonError::Conflict { .. }) => {}
@@ -3204,9 +3821,9 @@ async fn control_session_moved(
             round,
             by: by.clone(),
         };
-        crate::session_driver::commit_session_event(&store, runs, &sid, None, asked).await?;
+        crate::session_driver::commit_session_event(store, runs, &sid, None, asked).await?;
     }
-    crate::session_driver::commit_session_event(&store, runs, &sid, None, event).await?;
+    crate::session_driver::commit_session_event(store, runs, &sid, None, event).await?;
     // The tokens fire under the lock, so a resume right after cannot meet a late cancel; a
     // finish lets the runs going run to the end of their step.
     let cancels = matches!(
@@ -3228,8 +3845,8 @@ async fn control_session_moved(
     for run_id in live.iter().filter(|_| cancels) {
         let _ = state.run_manager.cancel_run(run_id).await;
     }
-    wake_driver(state, &store, &sid).await;
-    let session = with_stopped_by(&store, &state.session_drivers, session).await?;
+    wake_driver(state, store, &sid).await;
+    let session = with_stopped_by(store, &state.session_drivers, session).await?;
     Ok((true, (StatusCode::ACCEPTED, Json(session))))
 }
 
@@ -4068,10 +4685,12 @@ async fn stop_rounds(
 ) -> Controlled {
     let sid = SessionId::new(id);
     let (store, session) = find_session_store_for_write(&state, &sid).await?;
-    if let Some(refused) = stop_refusal(&session) {
+    // A failed session has no round left: its stop ends at once what its failure paused.
+    let failed = session.status == SessionStatus::Failed && live_inside(store.db(), &sid).await?;
+    if !failed && let Some(refused) = stop_refusal(&session) {
         return Err(refused);
     }
-    if req.when == StopWhen::Now {
+    if failed || req.when == StopWhen::Now {
         return Box::pin(control_session(&state, sid, SessionControl::Stop)).await;
     }
     let mut tries = SessionTries::new(&store, session);
@@ -4842,7 +5461,8 @@ async fn turn_declares_cards_contract(
                 | NodeKind::Input { .. }
                 | NodeKind::Code { .. }
                 | NodeKind::LoopController { .. }
-                | NodeKind::Router { .. } => continue,
+                | NodeKind::Router { .. }
+                | NodeKind::SubFlow { .. } => continue,
             };
             let node_agent = node_agent_id.and_then(|id| agents_by_id.get(id.as_str()).copied());
             let node_has_cards = node_agent
@@ -5120,6 +5740,8 @@ pub(crate) async fn add_requested_card_drafts(
             if d.brief.trim().is_empty() {
                 d.brief.clone_from(&d.title);
             }
+            // The runner masks a key before the cards are read: a draft that holds the mark is
+            // already free of it and is kept as it is.
             if validate_card_drafts_text(std::slice::from_ref(&d), true).is_err() {
                 continue;
             }
@@ -5443,7 +6065,8 @@ fn compute_session_template_has_cards_contract(
                 | NodeKind::Input { .. }
                 | NodeKind::Code { .. }
                 | NodeKind::LoopController { .. }
-                | NodeKind::Router { .. } => None,
+                | NodeKind::Router { .. }
+                | NodeKind::SubFlow { .. } => None,
             };
             node_agent_id
                 .and_then(|id| agents_by_id.get(id.as_str()))

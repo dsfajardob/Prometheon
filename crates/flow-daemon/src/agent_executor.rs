@@ -32,9 +32,10 @@ use flow_engine::{
     compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     effective_question_policy,
-    executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
+    executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver, RunFolder},
     invocation_rules::may_consult,
     is_ask_user_enabled,
+    overrides::RunAgentChanges,
     prompt_composer::node_output_contract,
     question_instructions, resolve_agent,
     session_engine::slice_compiler::AnswerOnlyPeer,
@@ -74,7 +75,8 @@ const ASSETS_BEFORE_VAR: &str = "assets.before";
 /// Where the list of files made before goes, until the node starts.
 const ASSETS_BEFORE_MARK: &str = "\u{2063}files made before you\u{2063}";
 
-/// The template value that opens a session node's prompt with its pinned plugin context.
+/// The template value that opens a session node's prompt with its pinned context files and its
+/// pinned plugin context.
 const PLUGIN_CONTEXT_VAR: &str = "plugin.context";
 
 /// The template value that lists a node's consultable peers in a run without a session.
@@ -82,6 +84,9 @@ const TALK_ROSTER_VAR: &str = "talk.peers";
 
 /// The template value that tells an asset worker how it makes assets with its tools.
 const ASSET_TOOLS_VAR: &str = "asset.tools";
+
+/// The template value that carries a project's or session's art direction into an asset node.
+const ART_DIRECTION_VAR: &str = "art.direction";
 
 /// How long a flow node's CLI may run.
 // shortcut: flow nodes do not take the agent's session budgets (12 turns, 5 minutes would kill a
@@ -157,22 +162,18 @@ fn parts(origin: PromptPartOrigin, content: &str) -> Vec<ComposedPromptPart> {
 fn plan_one_node(
     agent_id: &AgentId,
     prompt_template: &str,
-    node_override: Option<&AgentOverride>,
+    layers: &[(OverrideLayer, &AgentOverride)],
     agents: &BTreeMap<AgentId, AgentProfile>,
     registry: &dyn HarnessRegistry,
 ) -> Option<PlannedNode> {
     let profile = agents.get(agent_id)?;
     let mut snapshot = export_agent_config_file(profile, registry)?;
-    let layers: Vec<_> = node_override
-        .map(|ov| (OverrideLayer::FlowNode, ov))
-        .into_iter()
-        .collect();
-    let resolved = resolve_agent(profile, &layers);
+    let resolved = resolve_agent(profile, layers);
     let backend = registry.get(&resolved.harness_id);
     if let Some(backend) = &backend {
         snapshot.harness_class = backend.class_name().to_owned();
     }
-    let sub_agents = node_override.and_then(|ov| ov.sub_agents);
+    let sub_agents = layers.iter().rev().find_map(|(_, ov)| ov.sub_agents);
     let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
     snapshot.provider = resolved.harness_id;
     snapshot.model = resolved.model.unwrap_or_default();
@@ -199,15 +200,16 @@ fn plan_one_node(
     })
 }
 
-/// The planned agent of every bound agent node of `flow`, with its node overrides applied.
-/// Its system prompt parts are the agent's own until [`set_system_prompts`] puts in the ones
-/// composed for the run.
+/// The planned agent of every bound agent node of `flow`, with its node overrides and the run's
+/// `changes` over them applied. Its system prompt parts are the agent's own until
+/// [`set_system_prompts`] puts in the ones composed for the run.
 #[must_use]
 pub fn plan_nodes(
     flow: &FlowGraph,
     agents: &BTreeMap<AgentId, AgentProfile>,
     overrides: &BTreeMap<NodeId, AgentOverride>,
     registry: &dyn HarnessRegistry,
+    changes: RunAgentChanges<'_>,
 ) -> BTreeMap<NodeId, PlannedNode> {
     let mut planned = BTreeMap::new();
     for node in &flow.nodes {
@@ -229,13 +231,8 @@ pub fn plan_nodes(
             (Some(ov), None) | (None, Some(ov)) => Some(ov.clone()),
             (None, None) => None,
         };
-        if let Some(plan) = plan_one_node(
-            agent_id,
-            prompt_template,
-            merged_ov.as_ref(),
-            agents,
-            registry,
-        ) {
+        let layers = changes.layers(&node.id, Some(agent_id), merged_ov.as_ref());
+        if let Some(plan) = plan_one_node(agent_id, prompt_template, &layers, agents, registry) {
             planned.insert(node.id.clone(), plan);
         }
     }
@@ -249,13 +246,15 @@ pub fn plan_answer_only_peers(
     peers: &[AnswerOnlyPeer],
     agents: &BTreeMap<AgentId, AgentProfile>,
     registry: &dyn HarnessRegistry,
+    changes: RunAgentChanges<'_>,
 ) -> BTreeMap<NodeId, PlannedNode> {
     let mut planned = BTreeMap::new();
     for peer in peers {
         let Some(agent_id) = peer.agent_id.as_ref() else {
             continue;
         };
-        if let Some(plan) = plan_one_node(agent_id, "", peer.overrides.as_ref(), agents, registry) {
+        let layers = changes.layers(&peer.node_id, Some(agent_id), peer.overrides.as_ref());
+        if let Some(plan) = plan_one_node(agent_id, "", &layers, agents, registry) {
             planned.insert(peer.node_id.clone(), plan);
         }
     }
@@ -616,6 +615,8 @@ pub struct SessionRunContext {
     pub appetite: Option<ComposedPromptPart>,
     /// The nodes not told `appetite`: in a spec step, the writers another writer of it feeds.
     pub no_appetite: BTreeSet<NodeId>,
+    /// The values the session was given (`given.<name>`), told to its step ([`given_values_part`]).
+    pub given: Option<ComposedPromptPart>,
     /// The output kind each agent node asks for itself (`required_output`): its prompt names
     /// that kind as the expected output ([`node_output_contract`]).
     pub node_kinds: BTreeMap<NodeId, OutputKind>,
@@ -625,6 +626,17 @@ pub struct SessionRunContext {
     /// The pictures the person handed in for this unit, by the node that asked: each is put in
     /// place in its node's folder before the CLI starts, and named in its prompt.
     pub handed_in: BTreeMap<NodeId, Vec<PictureRequest>>,
+    /// The whole session flow this step's run is a slice of: what its flow steps hand their
+    /// flows may name the nodes of its earlier steps. `None` checks the run as a flow of its own.
+    pub session_flow: Option<Arc<FlowGraph>>,
+    /// What the round (or, at the session's end, the session) finished and delivered, told
+    /// only to the agents of an after step; `None` for every other run.
+    pub round_report: Option<ComposedPromptPart>,
+    /// The commit each other writable Git folder of the unit starts at (folder id → its card's
+    /// or session's branch head there): the folders its run works on in run worktrees.
+    pub folder_bases: BTreeMap<String, String>,
+    /// The session's snapshotted art direction (`None` when empty or for a step's verdict check).
+    pub art_direction: Option<ArtDirection>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for
@@ -634,15 +646,110 @@ pub fn node_kinds(flow: &FlowGraph) -> BTreeMap<NodeId, OutputKind> {
     (flow.nodes.iter())
         .filter_map(|n| {
             let NodeKind::Agent {
-                required_output: Some(kind),
-                ..
+                required_output, ..
             } = &n.kind
             else {
                 return None;
             };
-            Some((n.id.clone(), *kind))
+            let task_kind = n.ui_meta.as_ref().and_then(|m| {
+                let tid = m.turn_id.as_ref()?;
+                m.turn_tasks
+                    .as_deref()?
+                    .iter()
+                    .find(|t| &t.turn_id == tid)?
+                    .output_kind
+            });
+            Some((n.id.clone(), task_kind.or(*required_output)?))
         })
         .collect()
+}
+
+/// `text` between backtick fences longer than any run of backticks in it.
+pub(crate) fn fenced(text: &str) -> String {
+    let run = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(run.max(2).saturating_add(1));
+    format!("{fence}\n{text}\n{fence}")
+}
+
+/// The values a session was `given`, fenced and masked, for its `step` of a flow of `steps`:
+/// every step of a flow that works no cards, and the steps before the first per-card step of
+/// one that does. The step's input from `given` narrows them as it narrows any value.
+#[must_use]
+pub fn given_values_part(
+    steps: &[FlowTurnDef],
+    step: &FlowTurnDef,
+    given: Option<&BTreeMap<String, String>>,
+) -> Option<ComposedPromptPart> {
+    let per_card = |s: &&FlowTurnDef| s.step_mode == Some(StepMode::PerCardLoop);
+    let cards_from = steps.iter().filter(per_card).map(|s| s.order_index).min();
+    if cards_from.is_some_and(|at| step.order_index >= at) {
+        return None;
+    }
+    let narrowed = (step.inputs.iter().flatten()).find(|i| i.source() == "given");
+    let kept: BTreeMap<&String, &String> = (given.into_iter().flatten())
+        .filter(|(name, _)| match narrowed {
+            None | Some(StepInputDef::Whole { .. }) => true,
+            Some(StepInputDef::SelectedFields { fields, .. }) => fields.contains(name),
+            Some(StepInputDef::None { .. }) => false,
+        })
+        .collect();
+    let text = (!kept.is_empty()).then(|| serde_json::to_string_pretty(&kept).ok())??;
+    let content = format!(
+        "## Given values\n{}",
+        fenced(&flow_engine::mask_secrets(&text))
+    );
+    Some(ComposedPromptPart {
+        origin: PromptPartOrigin::RuntimeFooter,
+        source: Some("given".to_owned()),
+        content,
+    })
+}
+
+/// Puts `art` into the main prompt of every planned work node of `flow` that
+/// [`flow_engine::art_direction::gets_art_direction`] selects (an asset worker, or a node whose
+/// output is [`OutputKind::Asset`]), carried through its own template value so user text in `art`
+/// is never expanded again, and recorded as [`PromptPartOrigin::ArtDirection`] on its bundle.
+pub fn apply_art_direction(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    node_kinds: &BTreeMap<NodeId, OutputKind>,
+    art: &ArtDirection,
+    art_dir: Option<&str>,
+) {
+    let Some(part) = flow_engine::art_direction::art_direction_part(art, art_dir, None) else {
+        return;
+    };
+    let has_prompt_in = prompt_in_targets(flow);
+    for node in &mut flow.nodes {
+        let (
+            NodeKind::Harness {
+                prompt_template,
+                static_vars,
+                output_globs,
+                ..
+            },
+            Some(plan),
+        ) = (&mut node.kind, planned.get_mut(&node.id))
+        else {
+            continue;
+        };
+        let output = node_output_contract(
+            &plan.snapshot.output_contract,
+            node_kinds.get(&node.id).copied(),
+            output_globs,
+        )
+        .kind();
+        let is_worker = plan.snapshot.asset_worker.is_some();
+        if !flow_engine::art_direction::gets_art_direction(is_worker, output, InvocationKind::Work)
+        {
+            continue;
+        }
+        let vars = static_vars.get_or_insert_with(BTreeMap::new);
+        vars.insert(ART_DIRECTION_VAR.to_owned(), part.content.clone());
+        let prompt_in = has_prompt_in.contains(&node.id);
+        *prompt_template = with_slot(prompt_template, ART_DIRECTION_VAR, prompt_in);
+        plan.prompt.main_parts.push(part.clone());
+    }
 }
 
 /// The session side of a step run's invocations: their ids.
@@ -678,11 +785,12 @@ fn planned_feeders(
     fed
 }
 
-/// Puts the session's brief, card, consultable peers, send-back feedback and repair message into the prompt of
-/// every planned agent node of `flow`, through the invocation prompt composer: each node's
-/// bundle gets them as parts, and its template slots and session context value carry them to
-/// the CLI. A node's pinned plugin context opens those parts and its warnings go on its bundle.
-/// Returns what the bridge needs for the session's invocations.
+/// Puts the session's brief, card, consultable peers, an after step's round report, send-back
+/// feedback and repair message into the prompt of every planned agent node of `flow`, through
+/// the invocation prompt composer: each node's bundle gets them as parts, and its template
+/// slots and session context value carry them to the CLI. A node's pinned plugin context opens
+/// those parts and its warnings go on its bundle. Returns what the bridge needs for the
+/// session's invocations.
 pub fn apply_session_context(
     flow: &mut FlowGraph,
     planned: &mut BTreeMap<NodeId, PlannedNode>,
@@ -781,6 +889,9 @@ pub fn apply_session_context_with_answers(
         let plugin_context: Vec<(&str, &str)> = (pin.iter().flat_map(|p| &p.parts))
             .map(|(source, text)| (source.as_str(), text.as_str()))
             .collect();
+        let pinned_files: Vec<(&str, &str)> = (pin.iter().flat_map(|p| &p.files))
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect();
         let bundle = compose_invocation_prompt(&InvocationPromptInput {
             agent_system_prompt: "",
             agent_name: None,
@@ -788,6 +899,9 @@ pub fn apply_session_context_with_answers(
             attached_rules: &[],
             library_skills: &[],
             plugin_context: &plugin_context,
+            pinned_files: &pinned_files,
+            is_orchestrator: false,
+            knowledge_enabled: true,
             is_trial_run: false,
             main_prompt: prompt_template,
             vars: &HashMap::new(),
@@ -800,15 +914,23 @@ pub fn apply_session_context_with_answers(
             output_contract: &contract,
             owner_routes: &ctx.owner_routes,
         });
-        // Plugin context opens the prompt through its own value, never through session.context.
+        // Pinned files, then plugin context, open the prompt through their own value, never
+        // through session.context.
         let (plugin_parts, mut extra): (Vec<_>, Vec<_>) = (bundle.main_parts.into_iter())
             .filter(|p| p.origin != PromptPartOrigin::MainTemplate)
-            .partition(|p| p.origin == PromptPartOrigin::PluginContext);
+            .partition(|p| {
+                matches!(
+                    p.origin,
+                    PromptPartOrigin::PinnedContext | PromptPartOrigin::PluginContext
+                )
+            });
         extra.extend(
             ctx.appetite
                 .clone()
                 .filter(|_| !ctx.no_appetite.contains(&node.id)),
         );
+        extra.extend(ctx.given.clone());
+        extra.extend(ctx.round_report.clone());
         extra.extend(feedback.clone());
         extra.extend(repair.clone());
         extra.extend(
@@ -879,6 +1001,9 @@ pub struct InvocationBridge {
     plugin_servers: BTreeMap<NodeId, WiredPluginServer>,
     /// The run's event sink, so a cancelled asking run still records its token telemetry on the run.
     event_sink: Option<Arc<crate::run_manager::DaemonEventSink>>,
+    /// The run's other writable Git folders, committed with the node's own worktree when it asks
+    /// and, for a code agent without a shell, when it hands its work in.
+    folders: Vec<RunFolder>,
 }
 
 impl InvocationBridge {
@@ -899,6 +1024,7 @@ impl InvocationBridge {
             submit_commits: false,
             plugin_servers: BTreeMap::new(),
             event_sink: None,
+            folders: Vec::new(),
         }
     }
 
@@ -912,8 +1038,9 @@ impl InvocationBridge {
     /// With `on` (a run in a Git workspace), commits the run worktree changes of each code
     /// agent that cannot run a shell (so cannot commit) once its CLI succeeded.
     #[must_use]
-    pub fn with_submit_commits(mut self, on: bool) -> Self {
+    pub fn with_submit_commits(mut self, on: bool, folders: Vec<RunFolder>) -> Self {
         self.submit_commits = on;
+        self.folders = folders;
         self
     }
 
@@ -1227,18 +1354,29 @@ impl HarnessAdapter for InvocationBridge {
                             .await;
                     }
                     if self.submit_commits {
-                        let runs = self.store.paths().worktrees.join("runs");
+                        let paths = self.store.paths();
+                        let runs = paths.worktrees.join("runs");
                         let hidden = format!("refs/flows/{run_id}/{node_id}/ask_{iteration}");
+                        // Each other folder under its own ref (`<node>@<folder id>`).
+                        let folders = (self.folders.iter()).filter_map(|f| {
+                            let tree = paths.run_folder_worktree(&run_id, &node_id, &f.slug)?;
+                            let node = folder_worktree_node(&node_id, &f.id);
+                            Some((tree, format!("refs/flows/{run_id}/{node}/ask_{iteration}")))
+                        });
                         let driver = self.store.worktree_driver().as_ref();
-                        if let Err(err) =
-                            flow_git_cas::commit_on_submit(driver, &runs, &workdir, &hidden).await
+                        for (tree, hidden) in
+                            std::iter::once((workdir.clone(), hidden)).chain(folders)
                         {
-                            tracing::warn!(
-                                %run_id,
-                                %node_id,
-                                error = %err,
-                                "pre-ask worktree snapshot not saved"
-                            );
+                            let saved =
+                                flow_git_cas::commit_on_submit(driver, &runs, &tree, &hidden).await;
+                            if let Err(err) = saved {
+                                tracing::warn!(
+                                    %run_id,
+                                    %node_id,
+                                    error = %err,
+                                    "pre-ask worktree snapshot not saved"
+                                );
+                            }
                         }
                     }
                 }
@@ -1266,7 +1404,7 @@ impl HarnessAdapter for InvocationBridge {
                 ))
             }
             // A code agent that cannot run a shell has its work committed on submit, through the
-            // worktree driver's checkpoint, in its run worktree only.
+            // worktree driver's checkpoint, in its run worktree and in each other folder's.
             (None, Some(outcome))
                 if self.submit_commits
                     && outcome.exit_code == 0
@@ -1274,10 +1412,22 @@ impl HarnessAdapter for InvocationBridge {
                     && !snapshot.tools.shell
                     && snapshot.output_contract.kind() == flow_contracts::OutputKind::Code =>
             {
-                let runs = self.store.paths().worktrees.join("runs");
+                let paths = self.store.paths();
+                let runs = paths.worktrees.join("runs");
                 let hidden = format!("refs/flows/{run_id}/{node_id}/submit_{iteration}");
+                // Each other folder under its own ref (`<node>@<folder id>`), as when it asks.
+                let folders = (self.folders.iter()).filter_map(|f| {
+                    let tree = paths.run_folder_worktree(&run_id, &node_id, &f.slug)?;
+                    let node = folder_worktree_node(&node_id, &f.id);
+                    Some((
+                        tree,
+                        format!("refs/flows/{run_id}/{node}/submit_{iteration}"),
+                    ))
+                });
                 let driver = self.store.worktree_driver().as_ref();
-                flow_git_cas::commit_on_submit(driver, &runs, &workdir, &hidden).await?;
+                for (tree, hidden) in std::iter::once((workdir.clone(), hidden)).chain(folders) {
+                    flow_git_cas::commit_on_submit(driver, &runs, &tree, &hidden).await?;
+                }
                 Ok(outcome)
             }
             // A non-zero exit or a quota signal is the engine's to judge, as before.
@@ -1428,11 +1578,17 @@ impl AgentExecutor {
         worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
         asset_store: Arc<dyn AssetStore>,
         event_sink: Arc<dyn RunEventSink>,
-        workspace: (bool, Option<String>, BTreeMap<NodeId, String>),
+        workspace: (
+            bool,
+            Option<String>,
+            BTreeMap<NodeId, String>,
+            Vec<RunFolder>,
+        ),
     ) -> Self {
-        let (is_git, git_head, output_subdirs) = workspace;
+        let (is_git, git_head, output_subdirs, folders) = workspace;
         let inner = EngineAgentExecutor::new(worktree_driver, asset_store, adapter, event_sink)
-            .with_workspace_config(is_git, git_head, output_subdirs);
+            .with_workspace_config(is_git, git_head, output_subdirs)
+            .with_folders(folders);
         Self { inner }
     }
 }

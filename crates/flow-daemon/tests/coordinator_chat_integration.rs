@@ -460,10 +460,8 @@ async fn a_plain_message_is_answered_scrubbed_with_who_answered_and_its_usage() 
     assert!(dispatched);
     let reply = reply_to(&f, &asked).await?;
     assert_eq!(reply.role, ChatRole::Orchestrator);
-    assert_eq!(
-        reply.content,
-        "Done. Use [withheld: it looked like a secret] now"
-    );
+    // The runner masks the key before the reply is read (MASKING): the chat keeps the mark.
+    assert_eq!(reply.content, "Done. Use [secret removed] now");
     let who = reply.attribution.clone().ok_or("no attribution")?;
     assert_eq!(
         (&who.agent_id, who.harness_id.as_str()),
@@ -1387,6 +1385,7 @@ async fn record_work_session(
         usage_incomplete: None,
         cut_patch_artifact_id: None,
         stuck: None,
+        reported: None,
     };
     store.db().record_invocation(&plan, &result).await?;
     Ok(())
@@ -1581,8 +1580,7 @@ async fn leading_mention_forks_active_card_session_in_base_workspace_and_stores_
     assert_eq!(reply.agent_node_id, Some(NodeId::new("n_dev")));
     assert_eq!(
         reply.content,
-        "WAL avoids lock contention [withheld: it looked like a secret] \
-         [fork=true resume=sess_active_latest]."
+        "WAL avoids lock contention [secret removed] [fork=true resume=sess_active_latest]."
     );
     let who = reply.attribution.clone().ok_or("no attribution")?;
     assert_eq!(

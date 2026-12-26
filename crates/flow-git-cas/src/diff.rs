@@ -7,7 +7,9 @@
 //! drivers, text conversion and colour off. Both sides of a diff are commits, so the working
 //! tree is never read. What one git may print is capped while it is read.
 
-use std::{collections::BTreeSet, ffi::OsStr, path::Path, process::Stdio, time::Duration};
+use std::{
+    borrow::Cow, collections::BTreeSet, ffi::OsStr, path::Path, process::Stdio, time::Duration,
+};
 
 use flow_contracts::{
     Blake3Hash, CardDiffFile, ContractError, ContractResult, DiffFileStatus, DiffHunk,
@@ -382,6 +384,8 @@ async fn stream_patch(
 
 /// A bounded window of the lines of `path` at `commit`: from `start_line` (1-based), at most
 /// `count` lines and never more than [`MAX_WINDOW_LINES`]. CRLF endings are kept as they are.
+/// The whole file passes through `mask` before the window is cut, so a window that starts
+/// inside a key block shows none of it; a mask that changes the number of lines marks them all.
 ///
 /// # Errors
 /// A bad commit or path, a line 0, a file over [`MAX_RAW_FILE_BYTES`], or Git failing.
@@ -389,8 +393,8 @@ pub async fn file_lines(
     repo: &Path,
     commit: &str,
     path: &str,
-    start_line: u32,
-    count: u32,
+    (start_line, count): (u32, u32),
+    mask: &(dyn Fn(&str) -> Cow<'_, str> + Sync),
 ) -> ContractResult<DiffLinesResponse> {
     if start_line == 0 {
         return Err(ContractError::InvalidInput(
@@ -400,8 +404,19 @@ pub async fn file_lines(
     let bytes = file_raw(repo, commit, path).await?;
     let skip = usize::try_from(start_line - 1).unwrap_or(usize::MAX);
     let take = usize::try_from(count.min(MAX_WINDOW_LINES)).unwrap_or(0);
-    let lines = String::from_utf8_lossy(&bytes)
+    let text = String::from_utf8_lossy(&bytes);
+    let masked = mask(&text);
+    let lines_of = |t: &str| t.split_terminator('\n').count();
+    let kept = lines_of(&masked) == lines_of(&text);
+    let lines = (if kept { masked.as_ref() } else { text.as_ref() })
         .split_terminator('\n')
+        .map(|line| {
+            if kept {
+                line
+            } else {
+                flow_engine::SECRET_REMOVED_MARK
+            }
+        })
         .zip(1u32..)
         .skip(skip)
         .take(take)

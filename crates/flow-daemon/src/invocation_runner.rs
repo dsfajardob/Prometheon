@@ -12,6 +12,7 @@
 //! moved to a fallback (never for a judge) or ended as stuck.
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -39,7 +40,9 @@ use flow_engine::{
         effective_tool_permissions, may_consult, remaining_timeout,
     },
     loop_guard::{GuardSignal, GuardVerdict, LoopGuardSettings, LoopGuardTracker},
+    mask_json_text, mask_secrets,
     output_checks::{RepairDecision, decide_repair},
+    secret_mask::MaskedStream,
 };
 use flow_git_cas::GitWorktreeDriver;
 use flow_harnesses::{
@@ -162,6 +165,39 @@ struct Trace {
     inside: Box<InsideTracker>,
     /// What the last look under an asset worker's output paths found, kept once it passed.
     asset_look: Option<AssetLook>,
+    /// Which counts (input, output) the CLI's session record gave when its interim usage was
+    /// kept: those were reported, even when its stream gave none.
+    record_reported: (bool, bool),
+}
+
+/// What the CLI reported of the invocation's usage (FTR-USAGE). The counts are the sums kept in
+/// `usage` (sub-agents' tokens in them once, per their accounting); a count stays "not reported"
+/// when neither the stream nor the session record held it. Sub-agents' counts alone do not make
+/// it reported: without the CLI's own count the sum would fall short, and must not read as whole.
+fn reported_usage<'a>(
+    trace: &Trace,
+    usage: impl Iterator<Item = &'a InvocationModelUsage>,
+    tool_calls_seen: bool,
+) -> ReportedUsage {
+    let (mut input, mut output, mut cached) = (0_u64, 0_u64, 0_u64);
+    for u in usage {
+        input = input.saturating_add(u.usage.input_tokens);
+        output = output.saturating_add(u.usage.output_tokens);
+        cached = cached.saturating_add(u.cached_input_tokens);
+    }
+    let (stream, (record_input, record_output)) =
+        (trace.summary.reported_tokens, trace.record_reported);
+    ReportedUsage {
+        tokens: ReportedTokens {
+            input_tokens: (stream.input_tokens.is_some() || record_input).then_some(input),
+            output_tokens: (stream.output_tokens.is_some() || record_output).then_some(output),
+            // A session record never holds a cached count: only the stream reports one.
+            cached_tokens: stream.cached_tokens.is_some().then_some(cached),
+        },
+        agent_turns: trace.summary.agent_turns(),
+        // A CLI with no machine-readable stream reports no tool calls: unknown, not 0.
+        tool_calls: tool_calls_seen.then_some(trace.summary.tool_calls),
+    }
 }
 
 /// How an incoming usage entry replaces earlier entries of the current attempt.
@@ -474,6 +510,7 @@ impl Trace {
                 cached_input_tokens,
                 reasoning_tokens,
                 cost_usd,
+                ..
             } = event
             {
                 let entry = InvocationModelUsage {
@@ -630,7 +667,8 @@ async fn consume(
     if watch.checks && !cancel.is_cancelled() {
         trace.live.checking();
     }
-    if let Some(interim) = trace.live.take_interim(&model) {
+    if let Some((interim, reported)) = trace.live.take_interim(&model) {
+        trace.record_reported = reported;
         trace.record_usage(interim, UsageReplace::Model);
     }
     let run_was_cut = cancel.is_cancelled()
@@ -696,6 +734,33 @@ fn output_contract(plan: &InvocationPlan) -> Option<OutputContract> {
     }
     let plain = serde_json::json!({ "kind": kind, "expected_files": [], "accepted_mimes": [] });
     serde_json::from_value(plain).ok()
+}
+
+fn mask_serde<T: serde::Serialize + serde::de::DeserializeOwned + Clone>(val: &T) -> T {
+    let Ok(raw) = serde_json::to_string(val) else {
+        return val.clone();
+    };
+    match mask_json_text(&raw) {
+        Cow::Borrowed(_) => val.clone(),
+        Cow::Owned(masked) => serde_json::from_str(&masked).unwrap_or_else(|_| val.clone()),
+    }
+}
+
+fn mask_raw_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return match mask_secrets(text) {
+            Cow::Borrowed(_) => Cow::Borrowed(bytes),
+            Cow::Owned(masked) => Cow::Owned(masked.into_bytes()),
+        };
+    }
+    let mut stream = MaskedStream::default();
+    let mut out = stream.push(bytes);
+    out.extend(stream.finish());
+    if stream.take_removed() {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(bytes)
+    }
 }
 
 fn classify_error(err: &ContractError) -> Class {
@@ -904,6 +969,9 @@ impl InvocationRunner {
         };
         let harness_id = &plan.agent_snapshot.provider;
         let usage = aggregate_usage_by_model(trace.usage.iter().map(|u| (harness_id, u)));
+        let structured = (self.harnesses.get(harness_id))
+            .is_some_and(|b| b.harness_capabilities().structured_stream);
+        let reported = reported_usage(&trace, usage.iter().map(|(_, u)| u), structured);
         // A cut run's usage, and a failed run's that holds an interim count, may fall short.
         let incomplete = (!trace.asked_clean_exit
             && matches!(
@@ -918,26 +986,43 @@ impl InvocationRunner {
                 patch_artifact_id: moves.patch.clone(),
                 previous_patch_artifact_ids: moves.previous_patches.clone(),
                 ..details
-            });
+            })
+            .map(|s| mask_serde(&s));
         let mut result = InvocationResult {
             invocation_id: plan.invocation_id.clone(),
             error_class: outcome.error_class(),
-            error_message,
+            error_message: error_message.map(|m| mask_secrets(&m).into_owned()),
             started_at_utc_ms: started_at,
             first_output_at_utc_ms: trace.first_output_at,
             duration_ms: u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX),
-            cli_session_id: trace.session_id.clone(),
-            final_text: Some(trace.summary.text.clone()).filter(|t| !t.is_empty()),
-            reasoning_text: Some(trace.reasoning.clone()).filter(|t| !t.is_empty()),
-            output_validation: trace.records.clone(),
-            usage: usage.into_iter().map(|(_, u)| u).collect(),
+            cli_session_id: trace
+                .session_id
+                .as_deref()
+                .map(|s| mask_secrets(s).into_owned()),
+            final_text: Some(trace.summary.text.clone())
+                .filter(|t| !t.is_empty())
+                .map(|t| mask_secrets(&t).into_owned()),
+            reasoning_text: Some(trace.reasoning.clone())
+                .filter(|t| !t.is_empty())
+                .map(|t| mask_secrets(&t).into_owned()),
+            output_validation: mask_serde(&trace.records),
+            usage: usage
+                .into_iter()
+                .map(|(_, mut u)| {
+                    u.model = mask_secrets(&u.model).into_owned();
+                    u
+                })
+                .collect(),
             meant_harness_id: moves.reason.map(|_| moves.meant.harness_id.clone()),
-            meant_model: moves.reason.map(|_| moves.meant.model.clone()),
+            meant_model: moves
+                .reason
+                .map(|_| mask_secrets(&moves.meant.model).into_owned()),
             moved_reason: moves.reason,
             attempt: None,
             usage_incomplete: incomplete.then_some(true),
             cut_patch_artifact_id: moves.patch.clone(),
             stuck,
+            reported: Some(reported),
         };
         let inside_ctx = InsidePersistContext {
             run_id: &plan.run_id,
@@ -1000,7 +1085,7 @@ impl InvocationRunner {
         if let Err(message) = stored {
             // A lost event fails the invocation, as a lost event fails a flow run.
             result.error_class = Some(Class::InternalError);
-            result.error_message = Some(message);
+            result.error_message = Some(mask_secrets(&message).into_owned());
         }
         result
     }
@@ -1813,7 +1898,8 @@ async fn persist(
     if req.publish_node_events && work && !raw_log.is_empty() {
         let name = format!("{}.log", plan.invocation_id);
         let assets = store.asset_store();
-        let put = assets.put_bytes(raw_log, &name, AssetKind::Log, "text/plain", node_id);
+        let masked_log = mask_raw_bytes(raw_log);
+        let put = assets.put_bytes(&masked_log, &name, AssetKind::Log, "text/plain", node_id);
         match put.await {
             Ok(log_asset) => {
                 sealed_log = Some(log_asset.clone());

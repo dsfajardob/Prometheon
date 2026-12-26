@@ -328,6 +328,17 @@ async fn launch_isolation_contracts_and_hc8_in_git_and_plain_workspaces() -> Tes
         (RunStatus::Succeeded, None)
     );
     assert!(pass_view.output_check.as_ref().is_some_and(|c| c.passed()));
+    // A test run spends real tokens: its usage is recorded, marked as a trial (FTR-USAGE).
+    let store = daemon.state().workspaces.open(git_ws.path()).await?;
+    let sources: Vec<String> =
+        sqlx::query_scalar("SELECT source FROM usage_records WHERE run_id = ?1")
+            .bind(started_pass.run_id.as_str())
+            .fetch_all(store.db().pool())
+            .await?;
+    assert!(
+        !sources.is_empty() && sources.iter().all(|s| s == "trial"),
+        "{sources:?}"
+    );
     assert!(
         pass_view
             .run
@@ -477,6 +488,7 @@ async fn validation_errors_404_422_and_non_trial_run_404() -> TestResult {
             commit_sha: String::new(),
             hidden_ref: String::new(),
             diff_asset: None,
+            folder_heads: None,
         }),
     };
     let (inputs, outputs) = default_ports_for_kind(&kind);
@@ -666,6 +678,7 @@ fn trial_flow_validates_binds_brief_and_reports_typed_binder_errors() {
         &installed,
         &reg,
         None,
+        flow_engine::RunAgentChanges::default(),
     );
     assert!(bound.as_ref().is_ok_and(|g| {
         validate_flow(g).is_ok()
@@ -686,7 +699,8 @@ fn trial_flow_validates_binds_brief_and_reports_typed_binder_errors() {
             &std::collections::BTreeMap::new(),
             &installed,
             &reg,
-            None
+            None,
+            flow_engine::RunAgentChanges::default(),
         ),
         Err(vec![ValidationError::UnknownAgent {
             node_id: NodeId::from(TRIAL_AGENT_NODE_ID),
@@ -702,7 +716,8 @@ fn trial_flow_validates_binds_brief_and_reports_typed_binder_errors() {
             &agents,
             &[],
             &reg,
-            None
+            None,
+            flow_engine::RunAgentChanges::default(),
         ),
         Err(vec![ValidationError::AgentNotRunnable {
             node_id: NodeId::from(TRIAL_AGENT_NODE_ID),

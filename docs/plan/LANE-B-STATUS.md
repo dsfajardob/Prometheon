@@ -3,34 +3,33 @@
 Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
-- **READY FOR B4 (`PREVIEW`, `RESULTS`):** Checkpoint M1 is on `dev` (`a1bccaea`), EPC-008 / H2 is on `dev` (`ff6bede5`, schema 35) and synced into `lane-b` (`2992e924`), and both `LANE-ANSWERS.md` follow-ups are merged (`935192cb`, `gate.sh --rust` exit 0, vitest 1253/1253).
-- Sub-agent: none active.
+- **2026-12-25 (single Opus agent, no sub-agents, user directive; pace on CPU load only):** B5, B6 on `dev`; B7 `FILES` on `lane-b`; B8 `USAGE` (4/4) merged on `lane-b` after Line A's fix check (MERGE WITH FOLLOW-UPS, N1-N3/N5 done), dev synced (`folder-worktrees`); `PRICING-01` on `feature/EPC-013-PRICING`, `PRICING-02` next.
+- **`FTR-USAGE`** (4/4): `usage_records` step 56 (NULL = not reported, demos never summed, `source` run/trial; old invocations filled once, scrubbed), written in the invocation's transaction; `GET /api/usage` (window, group limit + `rest`) and `GET /api/sessions/{id}/usage` (read-only); Usage view, turn KPIs, inspector facts. Agent test runs count (Line A ruling).
 
 ## Done on lane-b
-- `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
-- `B1 EPC-010` (16/16): `GRAPHSEARCH` (`83e35047`), `EMBED` (`1593ad48`), `STATE` (`52a5d0cc`), `NOTES` (`ea501b59`), `KNOWUI` (`1beae42a`); `reviews/{GRAPHSEARCH,EMBED,STATE,NOTES,KNOWUI}.md`.
-- `ORPHANS` (`759970da` + `M1 FIX-1` `1382f1ba`, schema `32`): process registry, `Interrupted`, `OrphanReaper` (`reviews/ORPHANS.md`).
-- `BACKUP` (`b0dfd0d8`): BLAKE3 archive, safe restore, 5 storage routes + scheduler, `DataStorageSection.tsx` (`reviews/BACKUP.md`).
-- `PINS` (`78bf065a`, schema `33`): `default_pins`, pure KPI/backfill, `report_kpi`, `RoundDashboardView`, `FlowDefaultPinsDialog` (`reviews/PINS.md`).
+- `B0` (9/9) + `B1 EPC-010` (16/16) + `B2 EPC-018` (`ORPHANS`, `BACKUP`, 7/7) + `B3 EPC-012` (`PINS`, 4/4): merged on `dev` (`M1` `a1bccaea` + `910e0dce`); reviews in `docs/plan/lane-b/reviews/{GRAPHSEARCH,EMBED,STATE,NOTES,KNOWUI,ORPHANS,BACKUP,PINS}.md`.
+- `RESULTS` (`761c32d2`, schema `36`): JUnit path, pure runner parsers + deltas, `test_results_db`, `TestResultsPanel` (`reviews/RESULTS.md`).
+- `PREVIEW` (`79e0a8c7`, schema `37`): folder preview settings, pure `preview_policy`, `PreviewManager` (ephemeral port, teardown, idle reaper) + routes, `PreviewControlsPanel` (`reviews/PREVIEW.md`).
 
 ## Ready for Line A review
-- `B0-01`: `antigravity.rs`, `Antigravity.json` (`checked_versions: "1.6.1"`). `B0-04`: `flow-tauri`, `DataStorageSection.tsx`.
-- `B0-03A`: `PluginRefusal::PluginUninstalling` (`plugins.rs`, `bindings.ts`), `{agent_configs,projects_routes,flow_configs,plugin_host_routes}.rs`.
-- `STATE-03`: `FlowGraphUiMeta.requested_brain_write_node_ids`, `PluginHostApi`/`PluginSurfaceScope`, `{plugin_enablement,library_inject,flow_portability,flow_configs,run_manager,plugin_context,agent_executor,session_driver}.rs`.
-- `KNOWUI` (`387e6704`): optional `runId` on `PluginSurfaceScope` (`pluginSurfaces.ts`, `LazyInspectorHost.tsx`).
-- `ORPHANS` (`759970da`, schema `32`): `RunStatus::Interrupted`, `processes.rs`, `SessionEvent::OrphanProcessTerminated`, `ProcessRegistrySink`, `epc018_processes.sql`, hooks in `{recovery,run_manager,db,lib,event_store,platform,runner}.rs`, `{apiClient,spec002ApiClient}.ts`, `StatusBadge.tsx`, `TimelineView.tsx`.
-- `BACKUP` (`b0dfd0d8`, zero new deps): `storage.rs` (`daily_backup`, 16 types), `backup_rules.rs`, `{backup,backup_routes,db,error,lib,routes,settings,storage_compat}.rs`, `storageApiClient.ts`, `DataStorageSection.tsx` + `SettingsClientsContext` wiring.
-- `PINS` (`78bf065a`, schema `33`): `default_pins` / `DashboardPointRecord` / `ReportKpi` (`{lib,sessions_turns,tools,export}.rs`, `bindings.ts`), `dashboard_pins.rs`, `epc012_dashboard_points.sql`, `{dashboard_db,dashboard_routes,db,flow_configs,mcp_routes,routes,sessions_db,sessions_routes,session_driver,tool_service}.rs`, `spec003ApiClient.ts`, `flowGraphStore.ts`, `RoundDashboardView.tsx` (in `SummaryView`), `FlowDefaultPinsDialog.tsx`.
-- **M1 on `dev` (`a1bccaea`):** includes `M1 FIX-1` (`1382f1ba`), JOB 2 `ORPHANS` (`b8113de9`), `PINS` (`4d0aee28`+`e8f7d51d`).
-- **H2 synced (`2992e924`):** EPC-008 on `dev` (`ff6bede5`, schema 35).
-- **Follow-up cleanup (`935192cb`):** `library_db.rs::resolve_plugins_dir` (manifest dir first; worktree tests pass without `FLOW_PLUGINS_DIR`) & `orphan_cleanup_integration.rs` (exited caller-leader guard); `gate.sh --rust` exit 0.
+- (none; USAGE on `lane-b` for Line A's dev merge as step 56.)
 
 ## Questions for Line A
 - (none open; Q1 answered `dca8105a`, Q2 answered & fixed `c1210a39`.)
 
 ## Follow-ups
+- USAGE (`reviews/USAGE.md` N4, 6 for agy, 9-14, 16): tie the step-56 fill to the step by name, not `56`; agy `tool_calls` None when its parser yields none; `is_demo` never written; times note unused, `queued_at` never written, `usage_rules` has no caller; limit hits and tokens on fallback; column/gate times run to now for ended sessions; skipped stores unnamed, a failing store fails the read; consults of an unfinished asker missing; fallback table shows 0 while the report loads.
+- FILES (`reviews/FILES.md`): bound the whole argv prompt for codex, agy and opencode on Linux and Windows (first); large allocation before the 1 MB cap; rename before commit and stray temp files; `open_context` labels a cut file pinned; NOCASE folds ASCII only; one extension list with the daemon; PDF dict matching, token-cap accounting, `locate()` via search; UI edges.
+- `ws_routes.rs:208-209` comment says ids only; `output_summary` is allowed. Other WALL follow-ups in `reviews/WALL.md`. INSIDE (incl. 08C) is on `dev`: WatchWallPage is no longer frozen; at the next dev sync, pick up 08C's tile changes (sub-agent count, three-line slot, tail at the bottom, "in the 12 shown"); USAGE reads the masked `inside_changed` frames.
+- SEARCH: `sessionStore` reads sessions whole (paging later); search page hits are not grouped by month (ranked).
+- `coordinator_chat_integration`: 4-7 of 27 fail on `lane-b` after `666266de`; check on `dev`.
+- `SummaryView.tsx:239`: `aria-label` on `Button` is dropped; use `ariaLabel` (Line A grep).
+- `reviews/PROJECTDASH.md` 5-10 (measures before runs end, re-finish pins, backfill, UTC buckets, tile actions, strip load).
+- After the dev sync: `reviews/{B4-merge,EXPORT,TIMELINE}.md` follow-ups (UTF-16 attachments unredacted, also in the summary report; uncapped event reads; ...).
 - `project_rules.rs:1329`: keeps retrieval-mode id `graph_rag`.
 - `workspace_stores.rs:803-806`: runs `fail_orphaned_runs` on v30 stores (`reviews/ORPHANS.md`).
+- `{CardReviewPanel,TurnView}.tsx` & `test_results_db.rs`: live iteration dep, pending-turn skip, pre-run JUnit mtime snapshot (`reviews/RESULTS.md`).
+- `{CardReviewPanel,TurnView}.tsx` & `preview_manager.rs`: wire `uploadAttachment` on `FTR-MEDIA`, conditional `embedded` top border, cap retained terminal preview entries (`reviews/PREVIEW.md`).
 
 ## Line B features (`PROGRESS.md` §4)
 
@@ -40,11 +39,11 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | B1 | 010 | Knowledge plugin (5 features) | 16 | 16 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B3 | 012 | PINS | 4 | 4 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
-| B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | ready (H2 on `dev` `ff6bede5`) | H2 | 2026-12-20 |
-| B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 0 | 0% | waiting | H3 | |
-| B6 | 011 | SEARCH | 5 | 0 | 0% | waiting | H4 | |
-| B7 | 010 | FILES | 3 | 0 | 0% | waiting | H4 | |
-| B8 | 013 | USAGE, PRICING, METER, CONSUMPTION | 20 | 0 | 0% | waiting | H6 | |
+| B4 | 008 | PREVIEW, RESULTS | 7 | 7 | 100% | done (`lane-b`) | H2 | 2026-12-21 |
+| B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 25 | 100% | on `dev` (`74ea0678`) | H3 | 2026-12-25 |
+| B6 | 011 | SEARCH | 5 | 5 | 100% | on `dev` | H4 | 2026-12-25 |
+| B7 | 010 | FILES | 3 | 3 | 100% | on `lane-b`, reviewed | H4 | 2026-12-25 |
+| B8 | 013 | USAGE, PRICING, METER, CONSUMPTION | 20 | 5 | 25% | USAGE on `lane-b`; PRICING 1/5 | H6 | 2026-12-25 |
 | B9 | 016 | SHELL, HOME, ACCESS, HELP | 14 | 0 | 0% | waiting | A4, B8, B2 | |
 | B10 | 018 | RETENTION | 7 | 0 | 0% | waiting | H8 | |
 | B11 | 021 | SEEN | 3 | 0 | 0% | waiting | B7, B8 | |
@@ -57,8 +56,9 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| LANE-B cleanup | B | merged (`935192cb`) | PASS (`--rust`) | — | lane-b | 2026-12-20 |
+| FILES-01..03 | B | on `lane-b` | PASS (`--fast` each + feature) | MERGE WITH FOLLOW-UPS | — | 2026-12-25 |
+| USAGE-01..04 | B | on `lane-b` | PASS (full + fast) | MERGE WITH FOLLOW-UPS | — | 2026-12-25 |
+| PRICING-01 | B | feature | PASS (full) | — | feature/EPC-013-PRICING | 2026-12-25 |
 
 ## Ledger
-- 2026-12-20 16:34 -05 (`agy usage`): Gemini W 87%, 5h 85%; Claude/GPT W 96%, 5h 100%.
-- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..02` 1 ea, `ORPHANS-03` 5; `BACKUP-01..04` 1 ea; `PINS-01..02,04` 1 ea, `PINS-03` 5.
+- Runs/task (B4): `RESULTS-01..03` 1 ea (Neon XHigh + <25L review fixes); `PREVIEW-01..04` 1 ea (Neon XHigh + <25L review fix on `PREVIEW-03`).

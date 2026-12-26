@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use flow_contracts::{
     AgentInvocation, ConversationMode, EffortId, HarnessCommandLine, HarnessStreamEvent,
-    McpServerSpec, ScratchFile, StreamSource, TokenUsage, ToolPermissions, UsageScope,
+    McpServerSpec, ScratchFile, StreamSource, TokenUsage, ToolPermissions, UnreportedTokens,
+    UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -300,6 +301,9 @@ pub(crate) fn build_usage_event(
     {
         return None;
     }
+    // A count the CLI left out stays "not reported" (FTR-USAGE): input counts as reported when
+    // either of its parts is.
+    let not_reported = UnreportedTokens::of(fresh_input.or(cache_write_tokens), output_tokens);
     let input_tokens = fresh_input
         .unwrap_or(0)
         .saturating_add(cache_write_tokens.unwrap_or(0));
@@ -314,6 +318,7 @@ pub(crate) fn build_usage_event(
         cached_input_tokens,
         reasoning_tokens,
         cost_usd,
+        not_reported,
     })
 }
 
@@ -1041,9 +1046,9 @@ mod tests {
                 Arc::new(AntigravityHarness),
                 "agy.jsonl",
                 Some("ses_agy_rec_01"),
-                "Generated hero banner asset.",
-                (190, 60),
-                Some((Some(40), Some(25))),
+                "Image generation is running; I'll report the path when it finishes.\nI made a 64×64 PNG icon of a flat green leaf on a white background, and checked that it's exactly 64×64:\n\n**[green_leaf_icon_64.png](file:///Users/user/.gemini/antigravity-cli/brain/ses_agy_rec_01/green_leaf_icon_64.png)**\n`/Users/user/.gemini/antigravity-cli/brain/ses_agy_rec_01/green_leaf_icon_64.png`\n\nThe image generator only makes large images, so I shrank its output to 64×64 and saved it as PNG. The full-size original JPG is in the same folder: [green_leaf_icon_64_1798170054032.jpg](file:///Users/user/.gemini/antigravity-cli/brain/ses_agy_rec_01/green_leaf_icon_64_1798170054032.jpg).\n",
+                (19813, 1062),
+                Some((Some(89780), Some(0))),
                 None,
             ),
             (

@@ -26,19 +26,24 @@ import { InlineCommentComposer, InlineCommentThread, formatLineRange } from './I
 export type DiffSide = 'base' | 'head';
 type ViewMode = 'unified' | 'split';
 
+/**
+ * A stored diff (a step's change set) passes only `diff`: no more lines, no picture, no viewed
+ * box and no since-last-review switch, since each of those reads Git again.
+ */
 export interface CardDiffViewerProps {
   readonly diff: CardDiffResponse;
-  /** The unchanged lines `startLine..startLine+count` of a file at the head commit. */
-  readonly onLoadLines: (path: string, startLine: number, count: number) => Promise<DiffLinesResponse>;
+  /** The unchanged lines `startLine..startLine+count` of a file at the head commit; without it no 'Show more lines'. */
+  readonly onLoadLines?: ((path: string, startLine: number, count: number) => Promise<DiffLinesResponse>) | undefined;
   /** The same file with its hunks, for a large or generated file; without it no 'Load diff' is offered. */
   readonly onLoadFileDiff?: ((path: string) => Promise<CardDiffFile>) | undefined;
-  readonly rawUrl: (path: string, side: DiffSide) => string;
-  /** The parent owns the marks: `viewed` comes back in `diff.files`. */
-  readonly onViewedChange: (path: string, patchHash: Blake3Hash, viewed: boolean) => void;
-  readonly sinceLastReview: boolean;
-  readonly onSinceLastReviewChange: (next: boolean) => void;
+  /** Without it a picture is not shown: it reads 'Binary file, not shown'. */
+  readonly rawUrl?: ((path: string, side: DiffSide) => string) | undefined;
+  /** The parent owns the marks: `viewed` comes back in `diff.files`. Without it no viewed box. */
+  readonly onViewedChange?: ((path: string, patchHash: Blake3Hash, viewed: boolean) => void) | undefined;
+  readonly sinceLastReview?: boolean | undefined;
+  readonly onSinceLastReviewChange?: ((next: boolean) => void) | undefined;
   /** The since-last-review switch shows only when an earlier review exists. */
-  readonly hasEarlierReview: boolean;
+  readonly hasEarlierReview?: boolean | undefined;
   /** The review actions, at the end of the top bar. */
   readonly actions?: ReactNode | undefined;
   /** Where Unified or Split is remembered in localStorage. */
@@ -373,6 +378,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   };
 
   const loadLines = (file: CardDiffFile, start: number, count: number, below: boolean): void => {
+    if (onLoadLines === undefined) return;
     const key = keyOf(file);
     setError(key, null);
     onLoadLines(file.path, start, count).then((res) => {
@@ -535,7 +541,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     return (
       <div key={index}>
         <div className="flex items-center gap-2 bg-status-running/12 px-2 text-status-running">
-          {shownHunk.above > 0 ? (
+          {shownHunk.above > 0 && onLoadLines !== undefined ? (
             <Button variant="ghost" size="xs" ariaLabel={`Show more lines ${String(shownHunk.aboveStart)} to ${String(aboveEnd)} of ${file.path}`} onClick={(): void => { loadLines(file, shownHunk.aboveStart, shownHunk.above, false); }}>
               Show more lines
             </Button>
@@ -584,7 +590,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     fileComments: readonly ReviewComment[],
   ): ReactNode => {
     const error = state.errors[key];
-    if (isMedia) {
+    if (isMedia && rawUrl !== undefined) {
       return (
         <CardMediaDiffBlock
           file={file}
@@ -599,7 +605,9 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
         />
       );
     }
-    if (file.is_binary) return <p className="p-3 text-xs text-muted-foreground">Binary file</p>;
+    if (file.is_binary || file.is_image) {
+      return <p className="p-3 text-xs text-muted-foreground">{rawUrl === undefined ? 'Binary file, not shown' : 'Binary file'}</p>;
+    }
     const hunks = file.hunks;
     if (hunks === undefined || hunks === null) {
       return (
@@ -611,7 +619,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     }
     if (merged === null || merged.length === 0 || buckets === null) return <p className="p-3 text-xs text-muted-foreground">No changes</p>;
     const last = merged[merged.length - 1]?.hunk;
-    const canBelow = last !== undefined && file.status !== 'added' && file.status !== 'deleted' && !state.ended.has(key);
+    const canBelow = onLoadLines !== undefined && last !== undefined && file.status !== 'added' && file.status !== 'deleted' && !state.ended.has(key);
     const bottom = last === undefined ? 0 : Math.max(lastNew(last), ...[...extra.keys()].filter((n) => n > lastNew(last)));
     return (
       <div className="overflow-x-auto whitespace-pre rounded-md bg-muted font-mono text-[11px] leading-5">
@@ -639,7 +647,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     <div className="flex h-full min-h-0 text-xs">
       <aside className="flex w-64 shrink-0 flex-col gap-2 overflow-y-auto p-3">
         <Input type="search" ariaLabel="Filter files" placeholder="Filter files" value={filter} onChange={(e): void => { setFilter(e.currentTarget.value); }} />
-        <p className="tabular-nums text-muted-foreground">{`${String(viewedCount)} of ${String(files.length)} viewed`}</p>
+        {onViewedChange !== undefined ? <p className="tabular-nums text-muted-foreground">{`${String(viewedCount)} of ${String(files.length)} viewed`}</p> : null}
         {shown.length === 0 ? <p className="text-muted-foreground">{files.length === 0 ? 'No changed files' : 'No files match'}</p> : null}
         <ul aria-label="Changed files">
           {shown.map((file, i) => {
@@ -671,9 +679,9 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
             <ToggleGroupItem value="unified">Unified</ToggleGroupItem>
             <ToggleGroupItem value="split">Split</ToggleGroupItem>
           </ToggleGroup>
-          {props.hasEarlierReview ? (
+          {props.hasEarlierReview === true && props.onSinceLastReviewChange !== undefined ? (
             <label className="flex cursor-pointer items-center gap-2">
-              <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={props.sinceLastReview} onChange={(e): void => { props.onSinceLastReviewChange(e.currentTarget.checked); }} />
+              <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={props.sinceLastReview ?? false} onChange={(e): void => { props.onSinceLastReviewChange?.(e.currentTarget.checked); }} />
               Changes since my last review
             </label>
           ) : null}
@@ -694,7 +702,8 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
             const key = keyOf(listed);
             const loadedFile = state.loaded[key] ?? listed;
             const matchedAsset = matchCatalogAsset(loadedFile, media?.assets);
-            const isMedia = isMediaDiffFile(loadedFile, matchedAsset);
+            // A stored diff without `rawUrl` shows no media: its files read as binary or as text.
+            const isMedia = rawUrl !== undefined && isMediaDiffFile(loadedFile, matchedAsset);
             const extra = state.extra[key] ?? new Map<number, string>();
             const merged = open && !isMedia && !loadedFile.is_binary && loadedFile.hunks != null && loadedFile.hunks.length > 0
               ? mergeHunks(loadedFile.hunks, extra)
@@ -719,14 +728,16 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
                       {`${String(fileComments.length)} ${fileComments.length === 1 ? 'comment' : 'comments'}`}
                     </span>
                   ) : null}
-                  <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-muted-foreground">
-                    <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={listed.viewed} aria-label={`Viewed ${listed.path}`} onChange={(e): void => {
-                      const viewed = e.currentTarget.checked;
-                      setState((s) => { const next = { ...s.open }; delete next[listed.path]; return { ...s, open: next }; });
-                      onViewedChange(listed.path, listed.patch_hash, viewed);
-                    }} />
-                    Viewed
-                  </label>
+                  {onViewedChange !== undefined ? (
+                    <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-muted-foreground">
+                      <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={listed.viewed} aria-label={`Viewed ${listed.path}`} onChange={(e): void => {
+                        const viewed = e.currentTarget.checked;
+                        setState((s) => { const next = { ...s.open }; delete next[listed.path]; return { ...s, open: next }; });
+                        onViewedChange(listed.path, listed.patch_hash, viewed);
+                      }} />
+                      Viewed
+                    </label>
+                  ) : null}
                 </header>
                 {open && buckets !== null && buckets.aboveFile.length > 0 ? (
                   <div data-testid={`line-changed-comments-${listed.path}`} className="mb-2 space-y-1.5">

@@ -425,7 +425,8 @@ pub fn node_agent(
             | NodeKind::Code { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. },
+            | NodeKind::Router { .. }
+            | NodeKind::SubFlow { .. },
         )
         | None => (None, None),
     };

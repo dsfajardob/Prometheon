@@ -984,9 +984,14 @@ fn session_ctx(
         owner_routes: Vec::new(),
         appetite: None,
         no_appetite: BTreeSet::new(),
+        given: None,
         node_kinds: BTreeMap::new(),
         key_scope: None,
         handed_in: Default::default(),
+        round_report: None,
+        session_flow: None,
+        folder_bases: Default::default(),
+        art_direction: None,
     }
 }
 

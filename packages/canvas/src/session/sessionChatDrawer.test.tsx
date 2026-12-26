@@ -592,7 +592,7 @@ describe('Session chat drawer (1440x900)', () => {
 
     stored = [run('inv_3', 'agent-dev')];
     rerender(view('ses_quiet'));
-    expect(await screen.findByText('No agent usage recorded in this session yet.')).toBeTruthy();
+    expect(await screen.findByText('Nothing has run in this session yet.')).toBeTruthy();
     expect(screen.queryByText('Planner')).toBeNull();
   });
 

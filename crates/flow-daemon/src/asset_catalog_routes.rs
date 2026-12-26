@@ -225,7 +225,7 @@ async fn asset_used_by(
         )
         .collect();
     if let Some(project_id) = &session.project_id
-        && is_art_direction_reference(store, asset.file.hash.as_str()).await?
+        && is_art_direction_reference(store, &asset.file.hash).await?
     {
         used.push(AssetUsedBy::ArtDirectionReference {
             project_id: project_id.clone(),
@@ -234,41 +234,14 @@ async fn asset_used_by(
     Ok(used)
 }
 
+/// Whether the blob `hash` is one of the project's art direction reference pictures. Reads the
+/// workspace's store only.
 async fn is_art_direction_reference(
     store: &WorkspaceStore,
-    hash: &str,
+    hash: &Blake3Hash,
 ) -> Result<bool, DaemonError> {
-    let raw_sources = [
-        store.db().workspace_project_settings_raw().await?,
-        tokio::fs::read_to_string(&store.paths().settings_file)
-            .await
-            .ok(),
-    ];
-    Ok(raw_sources.into_iter().flatten().any(|raw| {
-        serde_json::from_str::<serde_json::Value>(&raw)
-            .is_ok_and(|val| art_direction_has_hash(&val, hash))
-    }))
-}
-
-fn art_direction_has_hash(root: &serde_json::Value, hash: &str) -> bool {
-    let Some(ad) = root.get("art_direction") else {
-        return false;
-    };
-    ["references", "reference_images", "reference_assets"]
-        .iter()
-        .filter_map(|key| ad.get(*key)?.as_array())
-        .flatten()
-        .any(|item| value_matches_hash(item, hash))
-}
-
-fn value_matches_hash(item: &serde_json::Value, hash: &str) -> bool {
-    item.as_str() == Some(hash)
-        || ["hash", "blake3_hash", "asset_hash"]
-            .iter()
-            .any(|k| item.get(*k).and_then(serde_json::Value::as_str) == Some(hash))
-        || item
-            .get("file")
-            .is_some_and(|f| value_matches_hash(f, hash))
+    let art = store.db().get_art_direction().await?;
+    Ok(art.is_some_and(|(art, _, _)| art.references.iter().any(|r| &r.file.hash == hash)))
 }
 
 /// Whether the folder the file was collected in still holds the kept bytes (for a scene: its

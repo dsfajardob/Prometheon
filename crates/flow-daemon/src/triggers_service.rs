@@ -567,6 +567,7 @@ pub(crate) async fn decide(
         can_launch: true,
         skipped_step_ids: Vec::new(),
         checks: Vec::new(),
+        auto_disabled_nodes: None,
     };
     let mut refused = None;
     if launch.flow_id.is_some() && launch.turns.is_empty() {
@@ -612,7 +613,7 @@ async fn start(
         fired_at_utc_ms,
     };
     let mut record = run(config, key, TriggerRunOutcome::Started, fired_at_utc_ms);
-    match create_session_as(state.clone(), launch, Some(attribution)).await {
+    match Box::pin(create_session_as(state.clone(), launch, Some(attribution))).await {
         Ok((_, Json(session))) => record.session_id = Some(session.id),
         Err(err) => {
             let detail = failure_detail(&err.0);

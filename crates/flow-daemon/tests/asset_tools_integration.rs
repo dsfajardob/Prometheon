@@ -23,16 +23,18 @@ use axum::{
     http::{Method, Request, header},
 };
 use flow_contracts::{
-    AgentId, ArtifactFilter, AssetHandle, AssetKind, AssetMadeBy, AssetSource, AssetStore as _,
-    EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, NodeId, NodeKind, NodePosition, OutputKind,
-    PortId, RunDetailsResponse, RunId, RunStatus, SessionId, ToolGrantSet, TurnId, WorkspacePaths,
-    default_ports_for_kind, ports, session_runtime::InvocationKind,
+    ART_REFERENCE_PRODUCER, AgentId, ArtDirection, ArtReference, ArtReferenceId, ArtifactFilter,
+    AssetHandle, AssetKind, AssetMadeBy, AssetSource, AssetStore as _, EdgeKind, FlowEdge,
+    FlowGraph, FlowId, FlowNode, GateDecision, GateDecisionRequest, NodeId, NodeKind, NodePosition,
+    OutputKind, PortId, RunDetailsResponse, RunId, RunStatus, Session, SessionId, SessionStatus,
+    ToolGrantSet, TurnId, WorkspacePaths, default_ports_for_kind, ports,
+    session_runtime::InvocationKind,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceDb, WorkspaceStores,
     agent_executor::SessionRunContext,
     asset_catalog_db::{CollectedFile, CollectedNodeRun},
-    asset_tools::{AssetWorkerTools, fill_template, make_picture, save_asset},
+    asset_tools::{AssetWorkerTools, ask_for_picture, fill_template, make_picture, save_asset},
     run_manager::RunLaunch,
     start_daemon_with_detector,
     tool_service::{ToolContext, ToolReply},
@@ -302,7 +304,12 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         no_appetite: Default::default(),
         node_kinds: Default::default(),
         key_scope: None,
+        given: None,
         handed_in: Default::default(),
+        round_report: None,
+        session_flow: None,
+        folder_bases: Default::default(),
+        art_direction: None,
     };
     let launch = RunLaunch::Graph {
         flow,
@@ -667,6 +674,19 @@ async fn handed_in_files_are_checked_kept_and_counted() -> TestResult {
             .await;
     assert_eq!(said(&out), "Each side of a picture is 16 to 4096 pixels.");
     assert!(db.list_session_asset_tries(&sid).await?.is_empty());
+    // (8b) A reference whose name is key-shaped: the tool reads its arguments raw, but keeps only
+    // the masked ones, so no try and no file of the store holds the key.
+    let keyed = "ghp_123456789012345678901234567890123456.png";
+    write(keyed, PNG, "keyed")?;
+    let _ = picture(json!({ "name": "sun", "prompt": "A sun", "references": [keyed] })).await;
+    assert!(db.list_session_asset_tries(&sid).await?.is_empty());
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM asset_tries WHERE source_json LIKE '%ghp_%')
+              + (SELECT COUNT(*) FROM assets WHERE filename LIKE '%ghp_%')",
+    )
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!(kept, 0);
     // (6) The flag on: try 1, no file made, the prompt, size, seed and reference kept.
     write("ref.png", PNG, "ref")?;
     let args = json!({ "name": "sun", "prompt": "A sun", "size": { "width": 64, "height": 64 }, "seed": "7", "references": ["ref.png"] });
@@ -1000,5 +1020,264 @@ async fn the_asset_tools_follow_the_path_rules() -> TestResult {
     let out = save_asset(st, &app, args).await.payload;
     assert_eq!(out["path"], json!("art/code/theirs.png"), "{out}");
     assert!(std::fs::read(checkout.join("art/code/theirs.png"))?.ends_with(b"t2"));
+    Ok(())
+}
+
+/// A template with positional colour params and 1-based `palette_<N>` slots.
+const CREST: &str = r##"{"schema_version":1,"id":"crest","name":"Crest","description":"Palette slots.",
+"view_width":80,"view_height":40,"params":[{"kind":"color","name":"palette_3","default":"#030303"},
+{"kind":"color","name":"bg","default":"#101010"},{"kind":"color","name":"ink","default":"#202020"},
+{"kind":"color","name":"palette_1","default":"#010101"}],"shapes":[
+{"shape":"rect","x":0,"y":0,"width":80,"height":40,"style":{"fill":{"param":"bg"},"stroke":{"param":"palette_3"}}},
+{"shape":"circle","cx":40,"cy":20,"r":10,"style":{"fill":{"param":"ink"},"stroke":{"param":"palette_1"}}}]}"##;
+
+/// ART-04C: `fill_template` via the fake CLI uses the session snapshot's palette (positional and
+/// `palette_<N>`, explicit colour overrides without shifting the next slot, recorded in
+/// `AssetSource::Template.values`), unaffected by editing the project's palette after launch; and
+/// `make_picture` / `ask_for_picture` cap own paths at 4 then append the session snapshot's art
+/// references without duplicate hashes (up to 4 + 6 handles).
+#[tokio::test]
+async fn session_palette_fills_templates_and_pictures_carry_art_references() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let [bin, helper, rec, ws, data] = ["bin", "helper", "rec", "ws", "data"].map(|d| root.join(d));
+    for dir in [&bin, &helper, &rec, &ws, &data.join("asset-templates")] {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(data.join("asset-templates/crest.json"), CREST)?;
+    write_exe(&helper.join("prometheon-tool"), HELPER)?;
+    let fake = std::fs::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs"),
+    )?;
+    let shim = format!(
+        "#!/bin/sh\n[ \"$FLOW_NODE_ID\" = maker ] && export FAKE_CLI_HELPER_CALLS_FILE='{}'/maker.calls\nPATH='{}':\"$PATH\" exec node '{}' --provider codex \"$@\"\n",
+        rec.display(),
+        helper.display(),
+        fake.display()
+    );
+    write_exe(&bin.join("codex"), &shim)?;
+    let calls = json!([
+        ["fill-template", { "template_id": "crest", "name": "auto" }],
+        ["fill-template", { "template_id": "crest", "name": "override", "values": { "bg": "#abcdef" } }]
+    ]);
+    std::fs::write(rec.join("maker.calls"), calls.to_string())?;
+    let det = HostCliProviderDetector::with_options(Some(vec![bin]), Duration::from_millis(1_500));
+    let cfg = DaemonConfig {
+        data_dir: data,
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(support::accepted(cfg), Arc::new(det)).await?;
+    let proj = json!({ "name": "Art", "description": "", "root_path": ws });
+    let proj = send(&d, Method::POST, "/api/projects", proj).await?;
+    let pid = proj["id"].as_str().ok_or("project id")?;
+    let store = d.state().workspaces.open(&ws).await?;
+    let (cas, prod) = (store.asset_store(), NodeId::new(ART_REFERENCE_PRODUCER));
+    let mut art_refs = Vec::new();
+    for i in 0..6 {
+        let bytes = [PNG, format!("art_{i}").as_bytes()].concat();
+        let file = cas
+            .put_bytes(&bytes, "r.png", AssetKind::Image, "image/png", &prod)
+            .await?;
+        let id = ArtReferenceId::new(format!("arf_{i}"));
+        art_refs.push(ArtReference {
+            id,
+            file,
+            note: None,
+            added_at_utc_ms: 1,
+        });
+    }
+    let ah: Vec<String> = art_refs.iter().map(|r| r.file.hash.to_string()).collect();
+    let palette = json!([{ "hex": "#112233" }, { "hex": "#223344" }, { "hex": "#334455" }]);
+    let mut art_v1: ArtDirection = serde_json::from_value(json!({ "palette": palette }))?;
+    art_v1.references = art_refs;
+    store.db().save_art_direction(&art_v1, None).await?;
+
+    let worker = agent(
+        &d,
+        "Maker",
+        json!({ "ways": ["template"], "output_path": "art" }),
+    )
+    .await?;
+    let nodes = vec![
+        node("start", NodeKind::Start {}, None)?,
+        agent_node("maker", &worker, "stp_fill")?,
+        node("end", NodeKind::End {}, None)?,
+    ];
+    let turn = json!({ "id": "stp_fill", "order_index": 1, "title": "Fill", "description": "",
+        "output_kind": "Any", "wait_for_me": true, "gate": { "kind": "approve_output" } });
+    let flow = FlowGraph {
+        id: FlowId::from("flw_palette"),
+        name: "Palette".to_owned(),
+        description: String::new(),
+        nodes,
+        edges: vec![edge("maker")],
+        ui_meta: Some(serde_json::from_value(
+            json!({ "is_template": false, "turns": [turn] }),
+        )?),
+    };
+    send(&d, Method::POST, "/api/flows", serde_json::to_value(flow)?).await?;
+    let req = json!({ "project_id": pid, "flow_id": "flw_palette", "title": "S1", "brief": "Fill.", "yolo_enabled": false, "turns": [] });
+    let sid = SessionId::new(
+        send(&d, Method::POST, "/api/sessions", req).await?["id"]
+            .as_str()
+            .ok_or("sid")?,
+    );
+    let wait_gate = |skip: Option<String>| {
+        let (d, db, sid) = (&d, store.db(), &sid);
+        async move {
+            for _ in 0..600 {
+                let s: Session = serde_json::from_value(
+                    send(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?,
+                )?;
+                let open = (db.list_gates(Some(sid)).await?.into_iter())
+                    .find(|(g, open)| *open && skip.as_deref() != Some(g.gate_id.as_str()));
+                if s.status == SessionStatus::NeedsYou
+                    && let Some((gate, _)) = open
+                {
+                    return Ok::<_, Box<dyn std::error::Error>>(gate);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err("timed out waiting for gate".into())
+        }
+    };
+    let pre = wait_gate(None).await?;
+
+    // (2) Edit the project's palette and clear its references after launch, before the step runs.
+    let edit = json!({ "style": "Edited", "avoid": [], "sizes": [], "references": [],
+        "palette": [{ "hex": "#AA0000" }, { "hex": "#BB0000" }, { "hex": "#CC0000" }] });
+    let edited = send(
+        &d,
+        Method::PUT,
+        &format!("/api/projects/{pid}/art-direction"),
+        edit,
+    )
+    .await?;
+    assert_eq!(edited["revision"], json!(2), "{edited}");
+    let body = serde_json::to_value(GateDecisionRequest {
+        expected_version: pre.version,
+        decision: GateDecision::Approve,
+        confirm_open_comments: None,
+    })?;
+    send(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/gates/{}/decide", pre.gate_id),
+        body,
+    )
+    .await?;
+    let _post = wait_gate(Some(pre.gate_id.to_string())).await?;
+
+    // (1, 2) The rendered SVGs and recorded values carry the session snapshot's palette, not the edit.
+    for (name, bg) in [("auto", "#112233"), ("override", "#abcdef")] {
+        let svg = std::fs::read_to_string(ws.join(format!("art/{name}.svg")))?;
+        assert!(
+            svg.contains(&format!(r##"fill="{bg}" stroke="#334455""##)),
+            "{svg}"
+        );
+        assert!(svg.contains(r##"fill="#223344" stroke="#112233""##) && !svg.contains("#AA0000"));
+        let tries = store.db().list_session_asset_tries(&sid).await?;
+        let found = tries.iter().find(|t| t.name == name).ok_or(name)?;
+        let want = json!({ "from": "template", "template_id": "crest",
+            "values": { "bg": bg, "ink": "#223344", "palette_1": "#112233", "palette_3": "#334455" } });
+        assert_eq!(serde_json::to_value(&found.source)?, want, "{name}");
+    }
+
+    // (3) make_picture and ask_for_picture cap own paths at 4, then append snapshot references deduped.
+    let mut oh = Vec::new();
+    for i in 0..5 {
+        let bytes = [PNG, format!("own_{i}").as_bytes()].concat();
+        oh.push(blake3::hash(&bytes).to_hex().to_string());
+        std::fs::write(ws.join(format!("own_{i}.png")), bytes)?;
+    }
+    std::fs::write(ws.join("dup_own.png"), [PNG, b"own_0"].concat())?;
+    std::fs::write(ws.join("dup_art.png"), [PNG, b"art_2"].concat())?;
+    let mut ctx = rules_ctx(&ws, &ws, Some(sid.as_str()), "run_art")?;
+    ctx.asset_worker = Some(AssetWorkerTools {
+        agent_id: AgentId::new(worker),
+        config: serde_json::from_value(
+            json!({ "ways": ["picture", "by_hand"], "output_path": "art" }),
+        )?,
+        makes_pictures: true,
+    });
+    let five = [
+        "own_0.png",
+        "own_1.png",
+        "own_2.png",
+        "own_3.png",
+        "own_4.png",
+    ];
+    let cap = Some("At most 4 references for one picture.");
+    for r in [
+        make_picture(
+            &store,
+            &ctx,
+            json!({ "name": "fp", "prompt": "Sky", "references": five }),
+        )
+        .await,
+        ask_for_picture(
+            &store,
+            &ctx,
+            json!({ "name": "fa", "prompt": "Sky", "references": five }),
+        )
+        .await,
+    ] {
+        assert_eq!((r.is_error, r.payload["reason"].as_str()), (true, cap));
+    }
+    let ten: Vec<String> = oh[..4].iter().chain(&ah).cloned().collect();
+    let seven = vec![
+        oh[0].clone(),
+        ah[2].clone(),
+        ah[0].clone(),
+        ah[1].clone(),
+        ah[3].clone(),
+        ah[4].clone(),
+        ah[5].clone(),
+    ];
+    for (tag, refs, want) in [
+        (
+            "ten",
+            &["own_0.png", "own_1.png", "own_2.png", "own_3.png"][..],
+            ten,
+        ),
+        (
+            "dedup",
+            &["own_0.png", "dup_art.png", "dup_own.png"][..],
+            seven,
+        ),
+    ] {
+        let (pn, an) = (format!("{tag}_p"), format!("{tag}_a"));
+        assert!(
+            !make_picture(
+                &store,
+                &ctx,
+                json!({ "name": pn, "prompt": "Sky", "references": refs })
+            )
+            .await
+            .is_error
+        );
+        assert!(
+            !ask_for_picture(
+                &store,
+                &ctx,
+                json!({ "name": an, "prompt": "Sky", "references": refs })
+            )
+            .await
+            .is_error
+        );
+        let tries = store.db().list_session_asset_tries(&sid).await?;
+        let src = serde_json::to_value(&tries.iter().find(|t| t.name == pn).ok_or("try")?.source)?;
+        let got_p: Vec<_> = (src["references"].as_array().ok_or("refs")?)
+            .iter()
+            .filter_map(|h| h["hash"].as_str().map(str::to_owned))
+            .collect();
+        let reqs = store.db().list_session_picture_requests(&sid).await?;
+        let req = reqs.iter().find(|r| r.name == an).ok_or("req")?;
+        let got_a: Vec<_> = req.references.iter().map(|h| h.hash.to_string()).collect();
+        assert_eq!((got_p, got_a), (want.clone(), want), "{tag}");
+    }
+    d.shutdown().await;
     Ok(())
 }

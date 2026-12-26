@@ -34,6 +34,8 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { AttentionFrame, AttentionRow, EventStreamClient, EventStreamListener, Spec003ApiClient } from '@prometheon/domain';
+import type { ActivityCalendarResponse, ActivityDay, ActivityDayDetail } from '@prometheon/contracts';
+import { ActivityCalendarSection } from './ActivityCalendarSection';
 import {
   makeCard,
   makeExec,
@@ -779,5 +781,65 @@ describe('Needs you offers for a card only what the daemon does', () => {
     fireEvent.click(within(row).getByText('Continue'));
     expect(onOpenSession).toHaveBeenCalledWith('ses_c', 'board');
     expect(onResolveAttention).not.toHaveBeenCalled();
+  });
+});
+
+describe('ActivityCalendarSection (CALENDAR-03, 1440x900)', () => {
+  const day = (iso: string, inRange: boolean, sessions: number, cards: number, tokens: number, lv: number): ActivityDay => ({
+    day_iso: iso, in_range: inRange, sessions, delivered_cards: cards, tokens,
+    levels: { sessions: lv, delivered_cards: cards > 0 ? 4 : 0, tokens: tokens > 0 ? 2 : 0, plan_share: 0 },
+  });
+  // One week, Monday 2026-11-30 to Sunday 2026-12-06; the window starts on Tuesday.
+  const calendar: ActivityCalendarResponse = {
+    months: 1, offset_minutes: 0, from_day_iso: '2026-12-01', to_day_iso: '2026-12-06',
+    days: [
+      day('2026-11-30', false, 0, 0, 0, 0),
+      day('2026-12-01', true, 2, 0, 500, 4),
+      day('2026-12-02', true, 1, 3, 0, 2),
+      day('2026-12-03', true, 0, 0, 0, 0),
+      day('2026-12-04', true, 0, 0, 0, 0),
+      day('2026-12-05', true, 0, 0, 0, 0),
+      day('2026-12-06', true, 0, 0, 0, 0),
+    ],
+  };
+  const detail: ActivityDayDetail = {
+    day: calendar.days[2] ?? day('x', true, 0, 0, 0, 0),
+    sessions: [{ session_id: 'ses_b', title: 'Ship it', project_name: 'P', status: 'Completed', started: true, delivered_cards: 3, tokens: 0 }],
+  };
+
+  it('switches the metric, moves by keyboard, opens a day and reconciles with the table', async () => {
+    const getActivityDay = vi.fn(() => Promise.resolve(detail));
+    const onOpenSession = vi.fn();
+    render(<ActivityCalendarSection client={{ getActivityCalendar: () => Promise.resolve(calendar), getActivityDay }} offsetMinutes={0} onOpenSession={onOpenSession} />);
+    const first = await screen.findByTestId('activity-day-2026-12-01');
+    expect(first.getAttribute('data-level')).toBe('4');
+    expect(first.getAttribute('aria-label')).toBe('2026-12-01: 2 sessions');
+    expect(screen.getByTestId('activity-day-2026-11-30').hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(screen.getByTestId('activity-metric-delivered_cards'));
+    expect(screen.getByTestId('activity-metric-delivered_cards').getAttribute('aria-pressed')).toBe('true');
+    expect(first.getAttribute('data-level')).toBe('0');
+    expect(screen.getByTestId('activity-day-2026-12-02').getAttribute('aria-label')).toBe('2026-12-02: 3 delivered cards');
+
+    first.focus();
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    const second = screen.getByTestId('activity-day-2026-12-02');
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(second, { key: 'ArrowUp' });
+    fireEvent.keyDown(first, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    fireEvent.keyDown(second, { key: 'Enter' });
+    await waitFor(() => { expect(getActivityDay).toHaveBeenCalledWith('2026-12-02', 0); });
+    const list = await screen.findByTestId('activity-day-list');
+    fireEvent.click(within(list).getByText('Ship it'));
+    expect(onOpenSession).toHaveBeenCalledWith('ses_b');
+
+    fireEvent.click(screen.getByTestId('activity-table-toggle'));
+    const rows = within(screen.getByTestId('activity-table')).getAllByRole('row').slice(1);
+    expect(rows.map((r) => r.getAttribute('data-testid'))).toEqual(['activity-row-2026-12-01', 'activity-row-2026-12-02']);
+    const cells = within(screen.getByTestId('activity-row-2026-12-02')).getAllByRole('cell').map((c) => c.textContent);
+    expect(cells).toEqual([String(detail.day.sessions), String(detail.day.delivered_cards), String(detail.day.tokens), 'not reported']);
+    expect(detail.sessions.reduce((n, s) => n + s.delivered_cards, 0)).toBe(Number(cells[1]));
   });
 });

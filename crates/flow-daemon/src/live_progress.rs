@@ -19,7 +19,7 @@ use flow_contracts::{
     LiveToolCall, LiveWorkerState,
     LiveWorkerState::{CheckingOutput, Starting, Stuck},
     LogStream, RawLogChunk, SubAgentStreamEvent, TaskProgressToolArgs, TelemetryReportingState,
-    TokenUsage, UsageScope, live_line,
+    TokenUsage, UnreportedTokens, UsageScope, live_line,
     projects_agents::InvocationBudgets,
     session_runtime::InvocationModelUsage,
 };
@@ -113,6 +113,9 @@ pub struct LiveProgress {
     stream_usage: bool,
     /// This attempt's usage read from its adapter's notes: interim, never added to the stream's.
     interim: Option<TokenUsage>,
+    /// Which counts of the interim usage the notes reported (input, output): a count a note
+    /// left out is "not reported" also when it is kept (FTR-USAGE).
+    interim_reported: (bool, bool),
     /// An attempt's interim count was kept as its usage.
     interim_kept: bool,
     /// The running totals the agent gave through `task_progress`.
@@ -136,6 +139,7 @@ impl LiveProgress {
         (self.state, self.fixed) = (Some(Starting), false);
         (self.before_ask, self.asks_open) = (None, 0);
         (self.stream_usage, self.interim) = (false, None);
+        self.interim_reported = (false, false);
         if !self.usage_seen {
             self.telemetry = Some(reporting);
         }
@@ -192,13 +196,25 @@ impl LiveProgress {
     /// A telemetry note of the attempt's adapter (see [`telemetry_note`]).
     pub fn observe_note(&mut self, note: &HarnessTelemetryNote) {
         for event in &note.events {
-            if let HarnessStreamEvent::Usage { usage, scope, .. } = event {
-                let base = if matches!(scope, UsageScope::Delta) {
-                    self.interim.unwrap_or_default()
+            if let HarnessStreamEvent::Usage {
+                usage,
+                scope,
+                not_reported,
+                ..
+            } = event
+            {
+                let delta = matches!(scope, UsageScope::Delta);
+                let (base, (input, output)) = if delta {
+                    (self.interim.unwrap_or_default(), self.interim_reported)
                 } else {
-                    TokenUsage::default()
+                    (TokenUsage::default(), (false, false))
                 };
+                let left_out = |f: fn(UnreportedTokens) -> bool| not_reported.is_some_and(f);
                 self.interim = Some(base.saturating_add(usage));
+                self.interim_reported = (
+                    input || !left_out(UnreportedTokens::input),
+                    output || !left_out(UnreportedTokens::output),
+                );
                 self.on_usage();
             } else if let Some(state) = LiveWorkerState::after(event) {
                 self.set_state(state);
@@ -271,18 +287,22 @@ impl LiveProgress {
     }
 
     /// The interim usage of an attempt whose stream reported none, as its usage entry for
-    /// `model`: the count the attempt showed is kept when it ends, also when it was cut.
-    pub fn take_interim(&mut self, model: &str) -> Option<InvocationModelUsage> {
+    /// `model`, with which of its counts (input, output) the notes reported: the count the
+    /// attempt showed is kept when it ends, also when it was cut. Its cached count is never
+    /// reported by a note, so it stays 0 here and "not reported" in the usage record.
+    pub fn take_interim(&mut self, model: &str) -> Option<(InvocationModelUsage, (bool, bool))> {
         let usage = self.interim.take().filter(|_| !self.stream_usage)?;
         self.interim_kept = true;
-        Some(InvocationModelUsage {
+        let reported = std::mem::take(&mut self.interim_reported);
+        let entry = InvocationModelUsage {
             model: model.to_owned(),
             usage,
             cached_input_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
             cost_usd: None,
-        })
+        };
+        Some((entry, reported))
     }
 
     /// Whether the usage of an attempt holds an interim count, which may fall short.
@@ -505,9 +525,17 @@ mod tests {
         );
         assert_eq!(frame.reported_tokens, Some(tokens(45, 5)));
         assert!(!live.interim_kept());
-        let kept = live.take_interim("m").ok_or("interim not kept")?;
+        let (kept, reported) = live.take_interim("m").ok_or("interim not kept")?;
         assert_eq!((kept.model.as_str(), kept.usage), ("m", tokens(40, 4)));
+        assert_eq!(reported, (true, true));
         assert!(live.interim_kept());
+
+        // A count a note left out stays not reported when the interim count is kept.
+        live.begin(3_600, TelemetryReportingState::Unreported);
+        let no_output = r#"[harness] telemetry {"events":[{"type":"usage","usage":{"input_tokens":9,"output_tokens":0},"scope":"total","not_reported":"output"}]}"#;
+        live.observe_note(&HarnessTelemetryNote::from_log_line(no_output).ok_or("no note")?);
+        let (_, reported) = live.take_interim("m").ok_or("interim not kept")?;
+        assert_eq!(reported, (true, false));
 
         // After a long wait for the plan, the time ring shows what the budget used, not the
         // time since the start.
@@ -522,36 +550,78 @@ mod tests {
     #[test]
     fn a_line_that_holds_a_key_is_withheld_before_it_is_cut() -> TestResult {
         use LiveWorkerState as S;
-        let key = format!("ghp_{}", "A1b2C3d4E5".repeat(4));
-        let withheld = "Preview withheld because it looked like a secret.";
+        let doc: serde_json::Value =
+            serde_json::from_str(include_str!("../../../definitions/secret-patterns.json"))?;
+        let prefix = doc["key_shapes"][0]["prefix"]
+            .as_str()
+            .ok_or("missing prefix")?;
+        let key = format!("{prefix}{}", "A1b2C3d4E5".repeat(4));
+        let mark = flow_engine::SECRET_REMOVED_MARK;
         let mut live = LiveProgress::default();
         live.begin(0, TelemetryReportingState::Unreported);
         let call = serde_json::json!({"type": "tool_call", "name": "Bash", "summary": format!("curl -H 'Authorization: token {key}' https://example.test")});
         live.observe(&serde_json::from_value(call)?);
         let frame = live.frame(500, 500, None, 0, &budgets(None, None));
-        assert_eq!(frame.last_action.as_deref(), Some(withheld));
+        assert_eq!(
+            frame.last_action.as_deref(),
+            Some("Bash curl -H 'Authorization: token [secret removed]' https://example.test")
+        );
         let summaries: Vec<Option<&str>> = (frame.recent_tool_calls.iter())
             .map(|c| c.summary.as_deref())
             .collect();
-        assert_eq!(summaries, [Some(withheld)]);
-        assert!(!serde_json::to_string(&frame)?.contains("ghp_"));
+        assert_eq!(
+            summaries,
+            [Some(
+                "curl -H 'Authorization: token [secret removed]' https://example.test"
+            )]
+        );
+        let encoded = serde_json::to_string(&frame)?;
+        assert!(!encoded.contains(&key) && encoded.contains(mark));
+        assert!(flow_engine::collect_secret_pattern_hits(&encoded).is_empty());
         // A key of a tool call that crosses the cut to one line, at character 160.
         let summary = format!("curl {} -H 'Authorization: Bearer {key}'", "x".repeat(110));
         let call = serde_json::json!({"type": "tool_call", "name": "Bash", "summary": summary});
         live.observe(&serde_json::from_value(call)?);
         let frame = live.frame(700, 700, None, 0, &budgets(None, None));
-        assert_eq!(frame.last_action.as_deref(), Some(withheld));
-        assert!(!serde_json::to_string(&frame)?.contains("ghp_"));
+        let want_action = format!(
+            "Bash curl {} -H 'Authorization: Bearer [secret remov",
+            "x".repeat(110)
+        );
+        assert_eq!(frame.last_action.as_deref(), Some(want_action.as_str()));
+        assert_eq!(
+            frame
+                .recent_tool_calls
+                .last()
+                .and_then(|c| c.summary.as_deref()),
+            Some(
+                format!(
+                    "curl {} -H 'Authorization: Bearer [secret removed]'",
+                    "x".repeat(110)
+                )
+                .as_str()
+            )
+        );
+        let encoded = serde_json::to_string(&frame)?;
+        assert!(!encoded.contains(&key));
+        assert!(flow_engine::collect_secret_pattern_hits(&encoded).is_empty());
 
-        // A key that the cut to one line would halve is still found: the check comes first.
+        // A key that the cut to one line would halve is still found: the mask comes first.
         live.input(LiveInput::Report(TaskProgressToolArgs {
             state: Some(S::Writing),
             last_action: Some(format!("{} {key}", "x".repeat(150))),
             ..TaskProgressToolArgs::default()
         }));
         let frame = live.frame(1_000, 1_000, None, 0, &budgets(None, None));
-        assert_eq!(frame.last_action.as_deref(), Some(withheld));
-        assert!(!serde_json::to_string(&frame)?.contains("ghp_"));
+        let want_prefix = format!("{} [secret ", "x".repeat(150));
+        assert!(
+            frame
+                .last_action
+                .as_deref()
+                .is_some_and(|a| a.starts_with(&want_prefix) && !a.contains(&key))
+        );
+        let encoded = serde_json::to_string(&frame)?;
+        assert!(!encoded.contains(&key));
+        assert!(flow_engine::collect_secret_pattern_hits(&encoded).is_empty());
         Ok(())
     }
 
