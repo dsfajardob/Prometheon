@@ -14,9 +14,9 @@ use std::{
 use flow_contracts::{
     ACTIVITY_FEED_MAX_ITEMS, ActivityFeedItem, ActivityKind, Actor, AgentId, AgentProfile,
     AppetiteChoice, AttentionItem, AttentionKind as Kind, AttentionSnapshot, BoardColumn, CardId,
-    DeliveryOutcome, EventPayload, FlowId, GateDecision, GateId, GateKind, OpenGate, PauseReason,
-    ProjectId, Session, SessionCard, SessionEvent, SessionId, SessionStatus, SessionTurn,
-    SpecCheckAttempt, StoredEvent, TurnId, TurnStatus, UserQuestion,
+    DeliveryOutcome, EventPayload, FlowId, GateDecision, GateId, GateKind, LimitKind, OpenGate,
+    PauseReason, ProjectId, Session, SessionCard, SessionEvent, SessionId, SessionStatus,
+    SessionTurn, SpecCheckAttempt, StoredEvent, TurnId, TurnStatus, UserQuestion,
     catalog::RemovedModelWarning,
     session_runtime::{BreakpointTarget, HeldBreakpoint, LimitHoldReason, LimitHoldSummary},
     triggers::TriggerId,
@@ -535,6 +535,9 @@ fn paused_row(s: &Session) -> Option<AttentionItem> {
         Some(PauseReason::Restart) => "was paused when Prometheon restarted",
         Some(PauseReason::EmergencyStop) => "was paused when everything was stopped",
         Some(PauseReason::Quota { .. }) => "is paused: a CLI ran out of quota",
+        Some(PauseReason::Limit {
+            kind: LimitKind::BilledCost,
+        }) => "is paused: its billed runs reached its cost limit",
         Some(PauseReason::Limit { .. }) => "is paused at a limit",
         Some(PauseReason::Failure { .. }) => "is paused after a failure",
         Some(PauseReason::DisclaimerRequired) => "is paused until you accept the disclaimer",

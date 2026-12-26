@@ -113,6 +113,9 @@ pub fn add_totals(into: &mut UsageTotals, other: &UsageTotals) {
     into.money.unpriced_runs = (into.money.unpriced_runs).saturating_add(other.money.unpriced_runs);
     into.unknown_billing = into.unknown_billing.saturating_add(other.unknown_billing);
     into.library_tool_runs = (into.library_tool_runs).saturating_add(other.library_tool_runs);
+    if other.priced_as_of > into.priced_as_of {
+        into.priced_as_of.clone_from(&other.priced_as_of);
+    }
 }
 
 /// The tokens of a group, for ordering: the counts reported (a count not reported adds none).

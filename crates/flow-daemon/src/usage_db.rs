@@ -221,7 +221,7 @@ const TOTALS: &str = "COUNT(*) AS invocations,
         AS api_equivalent_usd,
     COALESCE(SUM(cost_usd IS NULL AND billing_class IS NOT 'local'), 0) AS unpriced_runs,
     COALESCE(SUM(billing_class = 'unknown'), 0) AS unknown_billing,
-    COALESCE(SUM(used_library_tool), 0) AS library_tool_runs";
+    COALESCE(SUM(used_library_tool), 0) AS library_tool_runs, MAX(price_date) AS priced_as_of";
 
 /// The same columns summed over group rows (the rest of the groups past a limit).
 const TOTALS_OF_GROUPS: &str = "SUM(invocations) AS invocations,
@@ -232,7 +232,8 @@ const TOTALS_OF_GROUPS: &str = "SUM(invocations) AS invocations,
     SUM(checked_outputs) AS checked_outputs, SUM(valid_outputs) AS valid_outputs,
     SUM(limit_hits) AS limit_hits, SUM(billed_usd) AS billed_usd,
     SUM(api_equivalent_usd) AS api_equivalent_usd, SUM(unpriced_runs) AS unpriced_runs,
-    SUM(unknown_billing) AS unknown_billing, SUM(library_tool_runs) AS library_tool_runs";
+    SUM(unknown_billing) AS unknown_billing, SUM(library_tool_runs) AS library_tool_runs,
+    MAX(priced_as_of) AS priced_as_of";
 
 /// Which records a read counts (never demos): those of one session and/or one flow, started
 /// in `[since, until)`. Only the filters that are set reach the SQL, so each read uses its index.
@@ -327,6 +328,7 @@ fn totals_of(row: &SqliteRow) -> Result<UsageTotals, sqlx::Error> {
         },
         unknown_billing: count(row, "unknown_billing")?,
         library_tool_runs: count(row, "library_tool_runs")?,
+        priced_as_of: row.try_get("priced_as_of")?,
     })
 }
 
@@ -373,7 +375,8 @@ pub async fn groups(
          SELECT * FROM (SELECT key, invocations, input_tokens, output_tokens, cached_tokens,
                 input_not_reported, output_not_reported, cached_not_reported, duration_ms,
                 tool_calls, checked_outputs, valid_outputs, limit_hits, billed_usd,
-                api_equivalent_usd, unpriced_runs, unknown_billing, library_tool_runs, rn
+                api_equivalent_usd, unpriced_runs, unknown_billing, library_tool_runs,
+                priced_as_of, rn
                 FROM r WHERE rn <= {limit}
             UNION ALL
             SELECT NULL AS key, {TOTALS_OF_GROUPS}, {rest} AS rn FROM r WHERE rn > {limit})

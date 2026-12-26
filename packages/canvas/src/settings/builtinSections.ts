@@ -20,6 +20,23 @@ export const runtimeLimitsSectionPlugin: SettingsSectionPlugin = {
   searchEntries: () => RUNTIME_LIMITS_SEARCH_ENTRIES,
 };
 
+/** The rows of Plans and prices the search finds. */
+export const PLANS_PRICES_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+  { id: 'plan-prices', label: 'Plan prices', keywords: ['plan', 'subscription', 'monthly', 'price', 'cost'] },
+  { id: 'plan-worth', label: 'What your plans were worth', keywords: ['plan', 'worth', 'api-equivalent', 'month', 'value'] },
+  { id: 'model-prices', label: 'Model prices', keywords: ['model', 'price', 'tokens', 'per million', 'rates', 'cost'] },
+  { id: 'cost-limits', label: 'Limits', keywords: ['cost', 'limit', 'ceiling', 'billed', 'artifact', 'size', 'mb'] },
+];
+
+export const plansPricesSectionPlugin: SettingsSectionPlugin = {
+  id: 'plans',
+  label: 'Plans and prices',
+  order: 65,
+  loadComponent: () => import('./PlansPricesSection'),
+  isAvailable: (context) => context.hasDaemon,
+  searchEntries: () => PLANS_PRICES_SEARCH_ENTRIES,
+};
+
 /** The rows of Defaults the search finds; model and effort focus the Default CLI row they sit in. */
 export const DEFAULTS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'default-cli', label: 'Default CLI', keywords: ['cli', 'harness', 'orchestrator', 'builder', 'new agents', 'templates', 'installed'] },
@@ -188,6 +205,7 @@ export const BUILTIN_SETTINGS_SECTION_PLUGINS: readonly SettingsSectionPlugin[] 
   notificationsSectionPlugin,
   projectsSectionPlugin,
   runtimeLimitsSectionPlugin,
+  plansPricesSectionPlugin,
   pluginsSectionPlugin,
   dataStorageSectionPlugin,
   aboutSectionPlugin,
