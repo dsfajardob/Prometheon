@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project } from '@prometheon/contracts';
-import { useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { PROJECT_WORKSPACE_TABS, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { AppPage } from '@prometheon/domain';
 import { makeSession, makeTurn } from '@prometheon/domain/testing';
 import { MAIN_CONTENT_ID, THEME_STORAGE_KEY } from '@prometheon/ui';
@@ -28,7 +28,12 @@ const SCREENS: readonly (readonly [string, () => Promise<void>])[] = [
   ['Flows directory', go('flows')],
   ['Dedicated flow editor', async () => { await go('flows')(); fireEvent.click(screen.getByTestId('flows-create-new')); await flush(); }],
   ['Session workspace', async () => { act(() => { useSessionStore.getState().setSessions([SESSION]); useNavigationStore.getState().openSession(SESSION.id); }); await flush(); }],
-  ['Project workspace', async () => { act(() => { useProjectStore.setState({ projects: [PROJECT], activeProjectId: PROJECT.id }); useNavigationStore.getState().setActivePage('home'); }); await flush(); }],
+  // The project workspace's tabs are one screen: each is checked on its own.
+  ...PROJECT_WORKSPACE_TABS.map((tab) => [`Project workspace (${tab})`, async (): Promise<void> => {
+    act(() => { useProjectStore.setState({ projects: [PROJECT], activeProjectId: PROJECT.id, activeTab: tab }); useNavigationStore.getState().setActivePage('home'); });
+    await flush();
+    expect(screen.getByTestId('project-workspace-view').getAttribute('data-active-tab')).toBe(tab);
+  }] as const),
   ['Watch', go('watch')],
   ['Agents', go('agents')],
   ['Library', go('library')],
@@ -90,10 +95,10 @@ describe('accessibility at 1440x900 (ACCESS-03)', () => {
     expect(onSelectTurn.mock.calls).toEqual([['trn_a11y'], ['trn_a11y']]);
   });
 
-  it('reports a second main, a missing h1, a nameless button and a control taken out of the Tab order', () => {
-    document.body.innerHTML = `<main id="${MAIN_CONTENT_ID}"><main></main><button type="button"></button><a href="#x" tabindex="-1">Go</a><div role="tablist"><button type="button" role="tab" tabindex="-1">Tab</button></div></main>`;
+  it('reports a second main, a missing h1, nameless buttons and a control taken out of the Tab order, but not hidden stand-ins', () => {
+    document.body.innerHTML = `<main id="${MAIN_CONTENT_ID}"><main></main><button type="button"></button><a href="#x" tabindex="-1">Go</a><div role="tablist"><button type="button" role="tab" tabindex="-1">Tab</button></div><input type="file" class="hidden"><input type="file" class="sr-only" tabindex="-1" aria-hidden="true"><button type="button" class="hidden md:flex"></button></main>`;
     const rules = seriousFindings(auditAccessibility(document)).map((f) => `${f.rule} ${f.element}`);
-    expect(rules).toEqual(['main-landmark (screen)', 'single-h1 (screen)', 'accessible-name button', 'keyboard-reachable a "Go"']);
+    expect(rules).toEqual(['main-landmark (screen)', 'single-h1 (screen)', 'accessible-name button', 'keyboard-reachable a "Go"', 'accessible-name button']);
     document.body.innerHTML = '';
   });
 });

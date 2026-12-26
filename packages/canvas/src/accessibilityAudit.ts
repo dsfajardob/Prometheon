@@ -24,11 +24,25 @@ const CONTROL_SELECTOR = [
 /** Widgets that move the focus inside themselves with the arrow keys (roving tabindex). */
 const ROVING_SELECTOR = '[role="tablist"], [role="radiogroup"], [role="menu"], [role="menubar"], [role="toolbar"], [role="listbox"], [role="grid"], [role="tree"]';
 
-/** Not drawn at all: neither announced nor reachable, so nothing to check. */
+/** A breakpoint utility that shows an element again at the 1440px baseline (`hidden md:flex`). */
+const SHOWN_AT_BASELINE = /^(sm|md|lg|xl):(flex|inline-flex|block|inline-block|grid|inline|table)$/;
+
+/** Not drawn (`display: none`, by style or the `hidden` utility) at the 1440px baseline. */
+function isDisplayNone(node: Element): boolean {
+  if (node instanceof HTMLElement && node.style.display === 'none') return true;
+  const classes = Array.from(node.classList);
+  return classes.includes('hidden') && !classes.some((c) => SHOWN_AT_BASELINE.test(c));
+}
+
+/**
+ * Neither announced nor reachable, so nothing to check: not drawn, or a stand-in such as a file
+ * input that a visible button opens (hidden from screen readers and out of the Tab order).
+ */
 function isNotRendered(element: Element): boolean {
   if (element.closest('[hidden], [inert]') !== null) return true;
+  if (element instanceof HTMLElement && element.tabIndex < 0 && element.getAttribute('aria-hidden') === 'true') return true;
   for (let node: Element | null = element; node !== null; node = node.parentElement) {
-    if (node instanceof HTMLElement && node.style.display === 'none') return true;
+    if (isDisplayNone(node)) return true;
   }
   return false;
 }
