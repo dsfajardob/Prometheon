@@ -249,6 +249,15 @@ export type {
 export { SettingRow } from './SettingRow';
 export type { SettingRowControlProps, SettingRowProps } from './SettingRow';
 
+export { GlossaryNavigationProvider, TermHint } from './TermHint';
+export type {
+  GlossaryNavigate,
+  GlossaryNavigationProviderProps,
+  TermHintProps,
+} from './TermHint';
+export { GLOSSARY_TERMS } from './glossary';
+export type { GlossaryTerm, GlossaryTermId } from './glossary';
+
 export { TokenChip } from './TokenChip';
 export type { TokenChipProps } from './TokenChip';
 
