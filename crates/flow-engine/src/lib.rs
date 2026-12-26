@@ -73,6 +73,7 @@ pub mod preview_policy;
 pub mod pricing;
 pub mod project_dashboard;
 pub mod project_rules;
+pub mod prompt_accounting;
 pub mod prompt_composer;
 pub mod prompt_history;
 pub mod prompt_lab;
@@ -259,6 +260,9 @@ pub use project_rules::{
     is_effectively_empty_instruction, is_safe_relative_path, list_rag_strategies,
     render_agent_main_prompt, resolve_agent_fallbacks, validate_agent_profile_fields,
     validate_asset_output_subdir, validate_folderless_session, validate_project_settings,
+};
+pub use prompt_accounting::{
+    aggregate_prompt_source_shares, categorize_prompt_part, measure_prompt_bundle,
 };
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
