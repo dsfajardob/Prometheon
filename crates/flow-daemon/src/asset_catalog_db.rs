@@ -7,8 +7,9 @@
 
 //! The catalog of collected files in the workspace store (`asset_catalog`, HC8). Rows are only
 //! added: [`WorkspaceDb::keep_collected_assets`] is the one write, and nothing here changes or
-//! removes a row. A path's versions form one line per place (the linked folder, else the session,
-//! else the run) and per path in lower case.
+//! removes a row (deleting a session removes its rows, in `sessions_db`). A path's versions form
+//! one line per place (the linked folder, else the session, else the run) and per path in lower
+//! case.
 
 use std::collections::BTreeSet;
 
