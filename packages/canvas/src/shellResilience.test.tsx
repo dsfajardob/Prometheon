@@ -1,20 +1,23 @@
 import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonHealth, Session } from '@prometheon/contracts';
+import type { DaemonHealth, Session, UserQuestion } from '@prometheon/contracts';
 import {
   OFFLINE_REASON,
   SIDEBAR_PREFS_STORAGE_KEY,
   createEventStreamClient,
+  createFakeQuestionApiClient,
   createFlowApiClient,
   useConnectionStore,
   useNavigationStore,
+  useQuestionStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type { EventStreamClient, EventWebSocketLike } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import { Button, toast } from '@prometheon/ui';
-import { OfflineGuard } from './ConnectionStatusStrip';
+import { OFFLINE_GUARDED_CONTROLS, OfflineGuard } from './ConnectionStatusStrip';
+import { AnswerContext, AnswerGatePanel } from './session/AnswerGatePanel';
 import { FlowWorkbench } from './FlowWorkbench';
 
 const BASE = 'http://127.0.0.1:4310';
@@ -92,7 +95,7 @@ describe('shell resilience at 1440x900', () => {
     expect(screen.getByTestId('live-announcer').textContent).toBe('Offline: live views are paused.');
 
     // A live control: off, and its tooltip says why.
-    render(<OfflineGuard>{(offline) => <Button testId="guarded-send" disabled={offline}>Send</Button>}</OfflineGuard>);
+    render(<OfflineGuard control="chat-send">{(offline) => <Button testId="guarded-send" disabled={offline}>Send</Button>}</OfflineGuard>);
     expect(screen.getByTestId('guarded-send').hasAttribute('disabled')).toBe(true);
     fireEvent.mouseEnter(screen.getByTestId('offline-guard'));
     expect(screen.getByRole('tooltip').textContent).toBe(OFFLINE_REASON);
@@ -144,6 +147,25 @@ describe('shell resilience at 1440x900', () => {
     await flush();
     expect(screen.getByText('Back online')).toBeTruthy();
     expect(screen.queryByText(/Caught up on what happened/)).toBeNull();
+  });
+
+  it('turns the named live controls off while offline: an answer\'s Send answers among them', () => {
+    expect(OFFLINE_GUARDED_CONTROLS).toEqual(['chat-send', 'rounds-start-now', 'pause', 'stop', 'answer-submit', 'card-approve', 'run']);
+    const question: UserQuestion = { id: 'qst_1', session_id: 'ses_1', turn_id: 'trn_1', node_id: 'n', invocation_id: 'inv_1', round_number: 1, dedup_key: 'k', prompt_text: 'Which?', rationale: 'Why', choices: [], default_answer: 'A', asked_at_utc_ms: 1 };
+    useQuestionStore.setState({ sessions: { ses_1: { questions: [question], loaded: true, error: null, refusal: null } } });
+    useConnectionStore.setState({ reach: 'offline' });
+    render(
+      <AnswerContext value={{ client: createFakeQuestionApiClient({ questions: [question] }), focusQuestionId: null, focusQuestion: vi.fn() }}>
+        <AnswerGatePanel sessionId="ses_1" scope={{ kind: 'turn', turnId: 'trn_1' }} />
+      </AnswerContext>,
+    );
+    fireEvent.click(screen.getByRole('radio', { name: 'Something else' }));
+    fireEvent.change(screen.getByTestId('answer-text-qst_1'), { target: { value: 'B' } });
+    expect(screen.getByTestId('answer-send').hasAttribute('disabled')).toBe(true);
+    expect(screen.getByTestId('offline-guard').getAttribute('data-guarded-control')).toBe('answer-submit');
+    act(() => { useConnectionStore.setState({ reach: 'online' }); });
+    expect(screen.getByTestId('answer-send').hasAttribute('disabled')).toBe(false);
+    useQuestionStore.setState({ sessions: {} });
   });
 
   it('offers a reload when the daemon runs another version than this page', async () => {

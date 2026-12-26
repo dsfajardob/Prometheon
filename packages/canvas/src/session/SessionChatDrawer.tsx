@@ -663,7 +663,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
                 {STRINGS.chars(chars, limits?.max_chars ?? 0)}
               </span>
             ) : null}
-            <OfflineGuard>{() => (
+            <OfflineGuard control="chat-send">{() => (
               <Button variant="secondary" size="sm" testId="chat-send" disabled={!canSend} onClick={() => { void send(); }}>
                 {STRINGS.send}
               </Button>

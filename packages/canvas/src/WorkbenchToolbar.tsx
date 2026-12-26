@@ -7,6 +7,7 @@ import type {
   NodeKindTag,
 } from '@prometheon/contracts';
 import { useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
+import { OfflineGuard } from './ConnectionStatusStrip';
 import {
   ActionMenu,
   Badge,
@@ -162,21 +163,19 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
 
       {runFolderAction}
 
-      <Button
-        variant="primary"
-        size="md"
-        disabled={!canRun}
-        onClick={onRun}
-        title={
-          hasValidationErrors
-            ? 'Fix graph validation issues before running'
-            : 'Execute current flow'
-        }
-        testId="toolbar-run"
-      >
-        <Play aria-hidden="true" />
-        <span>{isStartingRun ? 'Starting...' : 'Run'}</span>
-      </Button>
+      <OfflineGuard control="run">{(offline) => (
+        <Button
+          variant="primary"
+          size="md"
+          disabled={!canRun || offline}
+          onClick={onRun}
+          title={hasValidationErrors ? 'Fix graph validation issues before running' : 'Execute current flow'}
+          testId="toolbar-run"
+        >
+          <Play aria-hidden="true" />
+          <span>{isStartingRun ? 'Starting...' : 'Run'}</span>
+        </Button>
+      )}</OfflineGuard>
     </div>
   );
 }

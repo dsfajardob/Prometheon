@@ -65,14 +65,21 @@ export function ConnectionStatusStrip(): ReactElement | null {
   return null;
 }
 
-/** A control that changes a live run: while offline it is off and its tooltip says why. */
-export function OfflineGuard(props: { readonly children: (offline: boolean) => ReactElement }): ReactElement {
+/**
+ * The controls that change a live run, named once: while the daemon cannot be reached each is off
+ * behind `OfflineGuard`. Other controls stay on and fail with their request's error.
+ */
+export const OFFLINE_GUARDED_CONTROLS = ['chat-send', 'rounds-start-now', 'pause', 'stop', 'answer-submit', 'card-approve', 'run'] as const;
+export type OfflineGuardedControl = (typeof OFFLINE_GUARDED_CONTROLS)[number];
+
+/** One of `OFFLINE_GUARDED_CONTROLS`: while offline it is off and its tooltip says why. */
+export function OfflineGuard(props: { readonly control: OfflineGuardedControl; readonly children: (offline: boolean) => ReactElement }): ReactElement {
   const reason = useConnectionStore(selectOfflineReason);
   if (reason === null) return props.children(false);
   return (
     <Tooltip>
       <TooltipTrigger>
-        <span tabIndex={0} data-testid="offline-guard" data-offline-reason={reason}>{props.children(true)}</span>
+        <span tabIndex={0} data-testid="offline-guard" data-guarded-control={props.control} data-offline-reason={reason}>{props.children(true)}</span>
       </TooltipTrigger>
       <TooltipContent>{reason}</TooltipContent>
     </Tooltip>

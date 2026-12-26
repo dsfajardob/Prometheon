@@ -102,20 +102,20 @@ export function SessionRoundsBar(props: SessionRoundsBarProps): ReactElement | n
       </span>
       {ended ? null : nextAt !== null ? (
         <span className="flex shrink-0 items-center gap-1.5">
-          <OfflineGuard>{(offline) => (
+          <OfflineGuard control="rounds-start-now">{(offline) => (
             <Button variant="secondary" size="sm" testId="session-rounds-start-now" disabled={busy || offline} onClick={onStartNow}>
               Start now
             </Button>
           )}</OfflineGuard>
           {/* Between rounds nothing runs: Stop ends the session as it is, so it asks nothing. */}
-          <OfflineGuard>{(offline) => (
+          <OfflineGuard control="stop">{(offline) => (
             <Button variant="ghost" size="sm" testId="session-rounds-stop" disabled={busy || offline} onClick={(): void => { onStop('after_round'); }}>
               Stop
             </Button>
           )}</OfflineGuard>
         </span>
       ) : (
-        <OfflineGuard>{(offline) => (
+        <OfflineGuard control="stop">{(offline) => (
         <DropdownMenu>
           <DropdownMenuTrigger variant="ghost" testId="session-rounds-stop" className="h-7 px-2">
             Stop
