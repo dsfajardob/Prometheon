@@ -126,10 +126,10 @@ const MIGRATION_EPC013_USAGE_RECORDS: &str = include_str!("../migrations/epc013_
 const MIGRATION_EPC013_PRICING: &str = include_str!("../migrations/epc013_pricing.sql");
 /// A run's cost is frozen once set (FTR-PRICING): its own statement, as a trigger body holds `;`.
 const USAGE_COST_FROZEN_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS usage_records_cost_frozen
-    BEFORE UPDATE OF cost_usd, cost_source, price_date, billing_class ON usage_records
+    BEFORE UPDATE OF cost_usd, cost_source, price_date, billing_class, cost_partial ON usage_records
     WHEN OLD.cost_source IS NOT NULL AND (NEW.cost_usd IS NOT OLD.cost_usd
         OR NEW.cost_source IS NOT OLD.cost_source OR NEW.price_date IS NOT OLD.price_date
-        OR NEW.billing_class IS NOT OLD.billing_class)
+        OR NEW.billing_class IS NOT OLD.billing_class OR NEW.cost_partial IS NOT OLD.cost_partial)
     BEGIN SELECT RAISE(ABORT, 'a run''s cost does not change once it is set'); END";
 const MIGRATION_EPC006_CHANGE_SETS: &str = include_str!("../migrations/epc006_change_sets.sql");
 const MIGRATION_EPC006_CHILD_SESSIONS: &str =

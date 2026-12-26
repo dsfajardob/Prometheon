@@ -67,6 +67,10 @@ pub struct RunCostSnapshot {
     #[specta(type = Option<String>)]
     pub price_date: Option<PriceDate>,
     pub billing_class: BillingClass,
+    /// `cost_usd` is a floor: the run moved to another CLI or model and one of its attempts has
+    /// no figure. Summed as it is, and counted as not priced in its class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<bool>,
 }
 
 /// What the user pays for one CLI's plan each month, from a day on (`AppSettings.plan_prices`).

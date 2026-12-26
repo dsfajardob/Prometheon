@@ -114,6 +114,7 @@ fn cost(usd: f64, billing: BillingClass) -> RunCostSnapshot {
         source: CostSource::Catalog,
         price_date,
         billing_class: billing,
+        partial: None,
     }
 }
 

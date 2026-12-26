@@ -53,6 +53,15 @@ describe('Money reads as the daemon priced it (PRICING-04)', () => {
     const shown = moneyShown(billedUnpriced);
     expect([shown.billed, shown.apiEquivalent]).toEqual(['not priced', '$3.00']);
     expect(shown.notes).toEqual(['2 runs billed, not priced: not in the sum']);
+    // A run that moved keeps its reported $4 as a floor: shown as "at least".
+    const floor = moneyShown(totals({
+      invocations: 1,
+      money: {
+        billed_usd: 4, plan_api_equivalent_usd: 0, unpriced_runs: 1,
+        billed_priced_runs: 0, billed_unpriced_runs: 1, plan_priced_runs: 0, plan_unpriced_runs: 0,
+      },
+    }));
+    expect(floor.billed).toBe('at least $4.00');
   });
 
   it('the usage view shows billed and API-equivalent side by side with the price date and the notes', async () => {
@@ -79,7 +88,7 @@ describe('Money reads as the daemon priced it (PRICING-04)', () => {
       />,
     );
     const billed = (await screen.findByTestId('session-cost-limit-billed')).textContent ?? '';
-    for (const text of ['$6.00', 'of a $5.00 limit', '2 billed runs have no price and are not counted']) expect(billed).toContain(text);
+    for (const text of ['$6.00', 'of a $5.00 limit', '2 billed runs are not fully priced: the limit counts only what is known']) expect(billed).toContain(text);
     expect(screen.queryByTestId('session-pause-resume')).toBeNull();
     // A limit at or below what is billed would not lift the pause.
     fireEvent.change(screen.getByTestId('session-cost-limit-input'), { target: { value: '6' } });

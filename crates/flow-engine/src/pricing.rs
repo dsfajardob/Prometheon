@@ -79,6 +79,7 @@ pub fn compute_run_cost(
         source,
         price_date,
         billing_class: billing,
+        partial: None,
     };
     if billing == BillingClass::Local {
         return snapshot(Some(0.0), CostSource::Local, None);
@@ -101,8 +102,9 @@ pub fn compute_run_cost(
 }
 
 /// The figure of a run that moved to another CLI or model, from each attempt's own figure
-/// ([`compute_run_cost`] at that attempt's model): their sum, dated by the latest price. One
-/// attempt without a figure leaves the run without one, said by that attempt's source.
+/// ([`compute_run_cost`] at that attempt's model): their sum, dated by the latest price. An
+/// attempt without a figure leaves the others' sum as a floor (`partial`); none with a figure
+/// leaves the run without one, said by the first unpriced attempt's source.
 #[must_use]
 pub fn combine_attempt_costs(
     attempts: impl IntoIterator<Item = RunCostSnapshot>,
@@ -113,16 +115,15 @@ pub fn combine_attempt_costs(
         source: CostSource::Local,
         price_date: None,
         billing_class: billing,
+        partial: None,
     };
+    let (mut priced, mut missing) = (false, None);
     for attempt in attempts {
         let Some(usd) = attempt.cost_usd else {
-            return RunCostSnapshot {
-                cost_usd: None,
-                source: attempt.source,
-                price_date: None,
-                billing_class: billing,
-            };
+            missing = missing.or(Some(attempt.source));
+            continue;
         };
+        priced = true;
         out.cost_usd = out.cost_usd.map(|sum| sum + usd);
         out.price_date = out.price_date.max(attempt.price_date);
         out.source = match (out.source, attempt.source) {
@@ -131,7 +132,20 @@ pub fn combine_attempt_costs(
             (other, _) => other,
         };
     }
-    out
+    match missing {
+        Some(source) if !priced => RunCostSnapshot {
+            cost_usd: None,
+            source,
+            price_date: None,
+            billing_class: billing,
+            partial: None,
+        },
+        Some(_) => RunCostSnapshot {
+            partial: Some(true),
+            ..out
+        },
+        None => out,
+    }
 }
 
 /// The money of a set of runs, kept apart by how they were paid: billed runs' cost, the
@@ -142,24 +156,29 @@ pub fn split_money<'a>(runs: impl IntoIterator<Item = &'a RunCostSnapshot>) -> M
     let mut out = MoneyBreakdown::default();
     let add = |n: &mut u32| *n = n.saturating_add(1);
     for run in runs {
-        match (run.billing_class, run.cost_usd) {
-            (BillingClass::Local, _) => {}
-            (BillingClass::Billed, Some(usd)) => {
-                out.billed_usd += usd;
-                add(&mut out.billed_priced_runs);
+        // A floor is summed and still counted as not priced.
+        let whole = run.cost_usd.is_some() && run.partial != Some(true);
+        match run.billing_class {
+            BillingClass::Local => continue,
+            BillingClass::Billed => {
+                out.billed_usd += run.cost_usd.unwrap_or(0.0);
+                add(if whole {
+                    &mut out.billed_priced_runs
+                } else {
+                    &mut out.billed_unpriced_runs
+                });
             }
-            (BillingClass::Plan | BillingClass::Unknown, Some(usd)) => {
-                out.plan_api_equivalent_usd += usd;
-                add(&mut out.plan_priced_runs);
+            BillingClass::Plan | BillingClass::Unknown => {
+                out.plan_api_equivalent_usd += run.cost_usd.unwrap_or(0.0);
+                add(if whole {
+                    &mut out.plan_priced_runs
+                } else {
+                    &mut out.plan_unpriced_runs
+                });
             }
-            (BillingClass::Billed, None) => {
-                add(&mut out.unpriced_runs);
-                add(&mut out.billed_unpriced_runs);
-            }
-            (BillingClass::Plan | BillingClass::Unknown, None) => {
-                add(&mut out.unpriced_runs);
-                add(&mut out.plan_unpriced_runs);
-            }
+        }
+        if !whole {
+            add(&mut out.unpriced_runs);
         }
     }
     out
@@ -205,8 +224,8 @@ pub fn compute_plan_worth(
             (year, month + 1)
         };
     }
-    // A worth worked out from no priced run is no worth; from some, it is a floor (no ratio).
-    if money.plan_priced_runs == 0 {
+    // A worth worked out from no figure is no worth; from some, it is a floor (no ratio).
+    if money.plan_priced_runs == 0 && money.plan_api_equivalent_usd <= 0.0 {
         return Err(PlanWorthOmitted::NotPriced);
     }
     let api = money.plan_api_equivalent_usd;
@@ -423,6 +442,7 @@ mod tests {
             source: CostSource::Catalog,
             price_date: None,
             billing_class: billing,
+            partial: None,
         };
         let runs = [
             run(BillingClass::Billed, Some(2.0)),
@@ -440,6 +460,35 @@ mod tests {
             ),
             (2.0, 1.5, 1)
         );
+        // A run that moved: a reported $4 attempt and one with no price give a $4 floor, summed
+        // in its class and counted there as not priced.
+        let attempt = |cost_usd, source| RunCostSnapshot {
+            cost_usd,
+            source,
+            price_date: None,
+            billing_class: BillingClass::Billed,
+            partial: None,
+        };
+        let moved = combine_attempt_costs(
+            [
+                attempt(Some(4.0), CostSource::CliReported),
+                attempt(None, CostSource::NoPrice),
+            ],
+            BillingClass::Billed,
+        );
+        assert_eq!((moved.cost_usd, moved.partial), (Some(4.0), Some(true)));
+        let floor = split_money([&moved]);
+        assert_eq!(
+            (
+                floor.billed_usd,
+                floor.billed_priced_runs,
+                floor.billed_unpriced_runs
+            ),
+            (4.0, 0, 1)
+        );
+        let none =
+            combine_attempt_costs([attempt(None, CostSource::NoPrice)], BillingClass::Billed);
+        assert_eq!((none.cost_usd, none.source), (None, CostSource::NoPrice));
         // Each class keeps its own priced and unpriced counts: a billed run without a figure
         // is never hidden behind a priced plan run.
         assert_eq!(
@@ -489,6 +538,7 @@ mod tests {
             source: CostSource::Catalog,
             price_date: None,
             billing_class: BillingClass::Plan,
+            partial: None,
         }];
         let now = ms(2026, 12) + 5 * DAY_MS;
         let worth = |from: i64, to: i64, filtered| {

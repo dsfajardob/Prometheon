@@ -111,7 +111,7 @@ function RaiseCostLimit(props: { readonly session: Session; readonly busy: boole
         <span data-testid="session-cost-limit-billed" className="text-xs text-muted-foreground">
           Billed so far <span className="tabular-nums text-foreground">{formatDollars(view.billed_usd)}</span>
           {view.max_billed_usd == null ? null : <>{' of a '}<span className="tabular-nums text-foreground">{formatDollars(view.max_billed_usd)}</span>{' limit'}</>}
-          {view.billed_unpriced_runs > 0 ? <span className="tabular-nums">{` · ${String(view.billed_unpriced_runs)} billed ${view.billed_unpriced_runs === 1 ? 'run has' : 'runs have'} no price and ${view.billed_unpriced_runs === 1 ? 'is' : 'are'} not counted`}</span> : null}
+          {view.billed_unpriced_runs > 0 ? <span className="tabular-nums">{` · ${String(view.billed_unpriced_runs)} billed ${view.billed_unpriced_runs === 1 ? 'run is' : 'runs are'} not fully priced: the limit counts only what is known`}</span> : null}
         </span>
       ) : null}
       <Input

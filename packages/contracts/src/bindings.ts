@@ -8340,6 +8340,11 @@ export type RunCostSnapshot = {
 	/**  The `effective_date` of the price used, when it came from the catalog. */
 	price_date?: string | null,
 	billing_class: BillingClass,
+	/**
+	 *  `cost_usd` is a floor: the run moved to another CLI or model and one of its attempts has
+	 *  no figure. Summed as it is, and counted as not priced in its class.
+	 */
+	partial?: boolean | null,
 };
 
 export type RunDetailsResponse = {

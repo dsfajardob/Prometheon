@@ -118,11 +118,12 @@ fn reported_cost(usage: &[InvocationModelUsage]) -> Option<f64> {
         .flatten()
 }
 
-/// What the session's billed runs cost so far, from their frozen records, and how many of them
-/// have no figure (the sum cannot hold those).
+/// What the session's billed runs cost so far, from their frozen records (a floor counts), and
+/// how many of them have no whole figure (the sum cannot hold those).
 async fn session_billed(pool: &SqlitePool, sid: &SessionId) -> Result<(f64, u32), sqlx::Error> {
     let (sum, unpriced): (Option<f64>, i64) = sqlx::query_as(
-        "SELECT SUM(cost_usd), COALESCE(SUM(cost_usd IS NULL), 0) FROM usage_records
+        "SELECT SUM(cost_usd), COALESCE(SUM(cost_usd IS NULL OR cost_partial = 1), 0)
+            FROM usage_records
             WHERE session_id = ?1 AND billing_class = 'billed' AND is_demo = 0",
     )
     .bind(sid.0.as_str())

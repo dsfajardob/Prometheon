@@ -164,16 +164,20 @@ const runs = (n: number): string => (n === 1 ? '1 run' : `${String(n)} runs`);
 export function moneyShown(totals: UsageTotals | null | undefined): MoneyShown {
   const money = totals?.money;
   const counted = totals?.invocations ?? 0;
-  if (totals == null || money == null || counted === 0 || money.unpriced_runs >= counted) {
+  const noFigure = money != null && money.unpriced_runs >= counted && money.billed_usd <= 0 && money.plan_api_equivalent_usd <= 0;
+  if (totals == null || money == null || counted === 0 || noFigure) {
     return { billed: NOT_PRICED, apiEquivalent: NOT_PRICED, notes: [], pricedAsOf: null };
   }
   const unknown = totals.unknown_billing ?? 0;
   const library = totals.library_tool_runs ?? 0;
   const billedUnpriced = money.billed_unpriced_runs ?? 0;
   const planUnpriced = money.plan_unpriced_runs ?? 0;
-  // A class whose runs all lack a figure has no sum to show; an older daemon gives no counts.
-  const figure = (usd: number, priced: number | undefined, unpriced: number): string =>
-    (priced ?? 0) === 0 && unpriced > 0 ? NOT_PRICED : formatDollars(usd);
+  // No figure at all: no sum to show. Some runs left out (or only a floor): "at least". An older
+  // daemon gives no counts.
+  const figure = (usd: number, priced: number | undefined, unpriced: number): string => {
+    if ((priced ?? 0) === 0 && unpriced > 0 && usd <= 0) return NOT_PRICED;
+    return unpriced > 0 ? `at least ${formatDollars(usd)}` : formatDollars(usd);
+  };
   const split = money.billed_unpriced_runs != null || money.plan_unpriced_runs != null;
   const notes = [
     split && billedUnpriced > 0 ? `${runs(billedUnpriced)} billed, not priced: not in the sum` : null,

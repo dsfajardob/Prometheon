@@ -51,6 +51,8 @@ const UPSERT_TAIL: &str = "ON CONFLICT (invocation_id) DO UPDATE SET run_id = ex
         ELSE usage_records.price_date END,
     billing_class = CASE WHEN usage_records.cost_source IS NULL THEN excluded.billing_class
         ELSE usage_records.billing_class END,
+    cost_partial = CASE WHEN usage_records.cost_source IS NULL THEN excluded.cost_partial
+        ELSE usage_records.cost_partial END,
     cost_source = COALESCE(usage_records.cost_source, excluded.cost_source)";
 
 /// Stores the usage record of a finished invocation. A later write of the same id (a retry, a
@@ -80,11 +82,11 @@ pub(crate) async fn insert_record(
             parent_invocation_id, consult_target, input_tokens, output_tokens, cached_tokens,
             started_at_utc_ms, first_output_at_utc_ms, finished_at_utc_ms, agent_turns,
             tool_calls, valid_output, limit_hit, is_demo, source, cost_usd, cost_source,
-            price_date, billing_class, used_library_tool)
+            price_date, billing_class, cost_partial, used_library_tool)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT flow_id FROM runs WHERE id = ?2), ?8, ?9,
             ?10, {round}, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, 0,
             CASE WHEN EXISTS (SELECT 1 FROM trial_runs WHERE run_id = ?2) THEN 'trial'
-                ELSE 'run' END, ?24, ?25, ?26, ?27,
+                ELSE 'run' END, ?24, ?25, ?26, ?27, ?28,
             EXISTS (SELECT 1 FROM sub_runs WHERE invocation_id = ?1
                 AND library_item_id IS NOT NULL))
          {UPSERT_TAIL}"
@@ -117,6 +119,7 @@ pub(crate) async fn insert_record(
         .bind(cost.and_then(|c| wire_word(&c.source)))
         .bind(cost.and_then(|c| c.price_date).map(|d| d.to_string()))
         .bind(cost.and_then(|c| wire_word(&c.billing_class)))
+        .bind(i64::from(cost.is_some_and(|c| c.partial == Some(true))))
         .execute(conn)
         .await?;
     Ok(())
@@ -219,13 +222,16 @@ const TOTALS: &str = "COUNT(*) AS invocations,
     COALESCE(SUM(CASE WHEN billing_class = 'billed' THEN cost_usd END), 0.0) AS billed_usd,
     COALESCE(SUM(CASE WHEN billing_class IN ('plan', 'unknown') THEN cost_usd END), 0.0)
         AS api_equivalent_usd,
-    COALESCE(SUM(cost_usd IS NULL AND billing_class IS NOT 'local'), 0) AS unpriced_runs,
-    COALESCE(SUM(billing_class = 'billed' AND cost_usd IS NOT NULL), 0) AS billed_priced_runs,
-    COALESCE(SUM(billing_class = 'billed' AND cost_usd IS NULL), 0) AS billed_unpriced_runs,
-    COALESCE(SUM(billing_class IN ('plan', 'unknown') AND cost_usd IS NOT NULL), 0)
-        AS plan_priced_runs,
+    COALESCE(SUM((cost_usd IS NULL OR cost_partial = 1) AND billing_class IS NOT 'local'), 0)
+        AS unpriced_runs,
+    COALESCE(SUM(billing_class = 'billed' AND cost_usd IS NOT NULL AND cost_partial = 0), 0)
+        AS billed_priced_runs,
+    COALESCE(SUM(billing_class = 'billed' AND (cost_usd IS NULL OR cost_partial = 1)), 0)
+        AS billed_unpriced_runs,
+    COALESCE(SUM(billing_class IN ('plan', 'unknown') AND cost_usd IS NOT NULL
+        AND cost_partial = 0), 0) AS plan_priced_runs,
     COALESCE(SUM((billing_class IS NULL OR billing_class IN ('plan', 'unknown'))
-        AND cost_usd IS NULL), 0) AS plan_unpriced_runs,
+        AND (cost_usd IS NULL OR cost_partial = 1)), 0) AS plan_unpriced_runs,
     COALESCE(SUM(billing_class = 'unknown'), 0) AS unknown_billing,
     COALESCE(SUM(used_library_tool), 0) AS library_tool_runs, MAX(price_date) AS priced_as_of";
 

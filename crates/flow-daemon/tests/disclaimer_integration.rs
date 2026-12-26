@@ -484,7 +484,7 @@ fn billed_run(
     let result = serde_json::from_value(json!({
         "invocation_id": "inv_billed", "started_at_utc_ms": 1, "duration_ms": 5,
         "output_validation": [], "usage": [],
-        "cost": {"cost_usd": usd, "source": "cli_reported", "billing_class": "billed"},
+        "cost": {"cost_usd": usd, "source": "cli_reported", "billing_class": "billed", "partial": true},
     }))?;
     Ok((plan, result))
 }
@@ -521,10 +521,11 @@ async fn a_session_at_its_cost_limit_pauses_before_the_next_step() -> TestResult
     let calls = dirs.2.path().join("calls.log");
     assert!(!calls.exists(), "a run started past the cost limit");
     let (_, view) = send(&d, Method::GET, &limit, Value::Null).await?;
-    assert_eq!(
-        (view["max_billed_usd"].as_f64(), view["billed_usd"].as_f64()),
-        (Some(5.0), Some(6.0))
-    );
+    // The run moved and one attempt had no price: its $6 floor counts toward the limit, and
+    // the run is named as not fully priced.
+    let read = (view["max_billed_usd"].as_f64(), view["billed_usd"].as_f64());
+    assert_eq!(read, (Some(5.0), Some(6.0)), "{view}");
+    assert_eq!(view["billed_unpriced_runs"], 1, "{view}");
     // A new limit at or below what is billed would not lift the pause: refused.
     assert_eq!(
         send(&d, Method::PUT, &limit, json!({"max_billed_usd": 6.0}))
