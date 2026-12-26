@@ -1502,6 +1502,16 @@ pub struct Session {
     pub created_at_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
+    /// When the session was archived; missing means it is not. Archived sessions leave the
+    /// everyday lists and keep everything they hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
+    /// When the session was deleted; missing means it is not. A deleted session stays in Recently
+    /// Deleted for 7 days and can be restored until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub deleted_at_utc_ms: Option<i64>,
 }
 
 // ─── 5. HOME "NEEDS YOU" ATTENTION & SESSION MUTATION REQUESTS ──────────────

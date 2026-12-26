@@ -200,6 +200,8 @@ pub(crate) fn build_project_from_parts(
         updated_at_utc_ms: entry.updated_at_utc_ms.max(record.updated_at_utc_ms),
         available: Some(available),
         settings: record.settings,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     }
 }
 
@@ -2314,6 +2316,8 @@ async fn create_agent(
         created_at_utc_ms: now,
         updated_at_utc_ms: now,
         loop_guard: req.loop_guard,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     };
 
     let (created, rev) =
@@ -2412,6 +2416,8 @@ async fn update_agent(
         created_at_utc_ms: existing.created_at_utc_ms,
         updated_at_utc_ms: now_utc_ms().max(existing.created_at_utc_ms.saturating_add(1)),
         loop_guard: req.loop_guard.or(existing.loop_guard),
+        archived_at_utc_ms: existing.archived_at_utc_ms,
+        deleted_at_utc_ms: existing.deleted_at_utc_ms,
     };
 
     let (saved, new_rev) = save_agent(

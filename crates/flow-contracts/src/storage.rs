@@ -283,6 +283,49 @@ pub struct StorageSettingsResponse {
     pub daily_backup: DailyBackupSchedule,
 }
 
+/// The app's records a delete takes away, counted. They go to Recently Deleted first and can be
+/// restored for 7 days.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeleteImpactCounts {
+    pub sessions: u32,
+    pub runs: u32,
+    pub cards: u32,
+    pub flows: u32,
+    pub agents: u32,
+    /// Assets the app holds in `<workspace>/.prometheon/`; files a flow put in the user's
+    /// folders are never counted here.
+    pub assets: u32,
+}
+
+/// A Git branch with work that never reached one of the user's branches. A delete removes it
+/// unless the user chooses to keep it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UndeliveredBranch {
+    /// The Git folder that holds the branch.
+    pub folder: PathBuf,
+    /// The branch name, e.g. `prometheon/run-1a2b3c4d`.
+    pub branch: String,
+    /// Commits on the branch that no branch of the user's has.
+    pub undelivered_commits: u32,
+}
+
+/// What deleting a project, session, flow or agent would do, shown before the user confirms.
+/// Filled by the daemon; it changes nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeleteImpactPreview {
+    /// The app's records that go away.
+    pub removed: DeleteImpactCounts,
+    /// The user's folders, with every file in them, that stay exactly as they are.
+    pub kept_folders: Vec<PathBuf>,
+    /// Commits already delivered to the user's branches; they stay.
+    pub kept_delivered_commits: u32,
+    /// Branches with undelivered work. Each is removed unless the user opts in to keep it.
+    pub undelivered_branches: Vec<UndeliveredBranch>,
+    /// Until when the delete can be undone from Recently Deleted.
+    #[specta(type = specta_typescript::Number)]
+    pub restorable_until_utc_ms: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use serde::{Serialize, de::DeserializeOwned};
@@ -420,6 +463,43 @@ mod tests {
                 "env:",
             ] {
                 assert!(!body.contains(bad), "{ty} must not expose {bad}: {body}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn delete_impact_preview_keeps_user_work_apart_from_removed_app_state()
+    -> Result<(), serde_json::Error> {
+        let raw = json!({
+            "removed": { "sessions": 2, "runs": 5, "cards": 7, "flows": 1, "agents": 0, "assets": 3 },
+            "kept_folders": ["/work/demo", "/work/demo-docs"],
+            "kept_delivered_commits": 4,
+            "undelivered_branches": [
+                { "folder": "/work/demo", "branch": "prometheon/run-1a2b3c4d", "undelivered_commits": 2 }
+            ],
+            "restorable_until_utc_ms": 1_700_604_800_000_i64
+        });
+        assert_eq!(round_trip::<DeleteImpactPreview>(&raw)?, raw);
+        Ok(())
+    }
+
+    #[test]
+    fn archived_and_deleted_times_are_optional_on_every_listed_shape() -> Result<(), String> {
+        let ts = crate::export::render_typescript()?;
+        // FlowGraph carries the flow's times in its `ui_meta` (FlowGraphUiMeta).
+        for ty in [
+            "Project",
+            "Session",
+            "FlowSummary",
+            "FlowGraphUiMeta",
+            "AgentProfile",
+        ] {
+            let head = format!("export type {ty} = ");
+            let start = ts.find(&head).ok_or_else(|| format!("missing {ty}"))?;
+            let end = ts[start..].find(";\n").map_or(ts.len(), |n| start + n);
+            for field in ["archived_at_utc_ms?: number", "deleted_at_utc_ms?: number"] {
+                assert!(ts[start..end].contains(field), "{ty} lacks {field}");
             }
         }
         Ok(())

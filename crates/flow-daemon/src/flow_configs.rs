@@ -2243,6 +2243,7 @@ pub(crate) fn parse_create_flow_payload(
                 interface: None,
                 archived_at_utc_ms: None,
                 given: None,
+                deleted_at_utc_ms: None,
             })
         }
     };
