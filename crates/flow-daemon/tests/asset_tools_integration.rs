@@ -24,10 +24,10 @@ use axum::{
 };
 use flow_contracts::{
     ART_REFERENCE_PRODUCER, AgentId, ArtDirection, ArtReference, ArtReferenceId, ArtifactFilter,
-    ArtifactRecord, AssetHandle, AssetKind, AssetMadeBy, AssetSource, AssetStore as _, EdgeKind,
-    FlowEdge, FlowGraph, FlowId, FlowNode, GateDecision, GateDecisionRequest, NodeId, NodeKind,
-    NodePosition, OutputKind, PortId, RunDetailsResponse, RunId, RunStatus, Session, SessionId,
-    SessionStatus, ToolGrantSet, TurnId, WorkspacePaths, default_ports_for_kind, ports,
+    ArtifactRecord, AssetHandle, AssetKind, AssetMadeBy, AssetSource, AssetStore as _, Blake3Hash,
+    EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, GateDecision, GateDecisionRequest, NodeId,
+    NodeKind, NodePosition, OutputKind, PortId, RunDetailsResponse, RunId, RunStatus, Session,
+    SessionId, SessionStatus, ToolGrantSet, TurnId, WorkspacePaths, default_ports_for_kind, ports,
     session_runtime::InvocationKind,
 };
 use flow_daemon::{
@@ -790,6 +790,21 @@ async fn handed_in_files_are_checked_kept_and_counted() -> TestResult {
         said(&s(json!({ "name": "sun", "files": ["art/sun_c.png"], "way": "code" })).await),
         none_left
     );
+
+    // (9) A handed-in SVG that holds a key: refused as the collector refuses it, nothing kept.
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><desc>ghp_123456789012345678901234567890123456</desc></svg>";
+    write("art/badge.svg", svg.as_bytes(), "")?;
+    let out = s(json!({ "name": "badge", "files": ["art/badge.svg"], "way": "code" })).await;
+    assert_eq!(
+        said(&out),
+        "'art/badge.svg' holds what looks like a key. Remove it."
+    );
+    let tries = db.list_session_asset_tries(&sid).await?;
+    assert!(tries.iter().all(|t| t.name != "badge"), "{tries:?}");
+    let svg_hash = blake3::hash(svg.as_bytes()).to_hex().to_string();
+    let blob = store.asset_store().blob_path(&Blake3Hash::new(svg_hash));
+    assert!(blob.is_err(), "the key's file was kept");
+    std::fs::remove_file(ws.join("art/badge.svg"))?;
 
     // (2) Four candidates, the third taken: at its place, the four gone, four blobs, one try.
     let four: Vec<String> = (1..=4).map(|n| format!("art/c{n}.png")).collect();

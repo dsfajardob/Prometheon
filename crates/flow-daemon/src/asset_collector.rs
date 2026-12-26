@@ -220,17 +220,20 @@ async fn read_start(file: tokio::fs::File, max_bytes: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Whether a file of type `mime` and kind `kind`, `size_bytes` long, is read for a key: a text
+/// file (an SVG picture is text too) of at most [`ASSET_TEXT_SCAN_MAX_BYTES`]. `save_asset`
+/// reads a handed-in file the same way.
+pub(crate) fn read_for_a_key(mime: &str, kind: AssetKind, size_bytes: u64) -> bool {
+    let svg =
+        (mime.split(';').next().unwrap_or_default().trim()).eq_ignore_ascii_case("image/svg+xml");
+    let text = svg || matches!(kind, AssetKind::Text | AssetKind::Code | AssetKind::Data);
+    text && size_bytes <= ASSET_TEXT_SCAN_MAX_BYTES
+}
+
 /// Whether a text file (an SVG picture is text too) of at most [`ASSET_TEXT_SCAN_MAX_BYTES`]
 /// holds a key-shaped text.
 async fn holds_a_key(dir: &Path, file: &FoundAssetFile) -> bool {
-    let svg = (file.mime.split(';').next().unwrap_or_default().trim())
-        .eq_ignore_ascii_case("image/svg+xml");
-    let text = svg
-        || matches!(
-            file.kind,
-            AssetKind::Text | AssetKind::Code | AssetKind::Data
-        );
-    if !text || file.size_bytes > ASSET_TEXT_SCAN_MAX_BYTES {
+    if !read_for_a_key(&file.mime, file.kind, file.size_bytes) {
         return false;
     }
     let Ok(at) = checked(dir, &file.path).await else {

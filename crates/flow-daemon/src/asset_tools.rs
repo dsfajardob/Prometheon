@@ -48,6 +48,7 @@ use tokio::io::AsyncReadExt as _;
 
 use crate::{
     asset_catalog_db::asset_place_key,
+    asset_collector::read_for_a_key,
     asset_templates::load_asset_templates,
     asset_tries_db::NewAssetTry,
     definitions::atomic_write_bytes,
@@ -897,6 +898,17 @@ async fn save(
         let (probe, first) = (file.probed.as_ref(), first.as_deref());
         let mime = check_asset_file(&name, &file.extension, probe, first, size, accepted(ctx))
             .map_err(|e| e.to_string())?;
+        // As the collector reads it: a text file (an SVG too) holding a key is not kept, since
+        // the try's file is served as it is.
+        let kind = file.probed.map_or(AssetKind::Binary, |p| p.kind);
+        if read_for_a_key(mime, kind, size)
+            && detect_secret_pattern(&String::from_utf8_lossy(&file.bytes)).is_some()
+        {
+            let path = rel.clone();
+            return Err(asset_problem_sentence(&AssetFileProblem::HoldsAKey {
+                path,
+            }));
+        }
         // Any candidate may be taken later in place of this one: all are of one type.
         if let Some(&(_, one)) = files.first()
             && one != mime
