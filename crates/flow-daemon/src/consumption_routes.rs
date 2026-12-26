@@ -20,8 +20,8 @@ use flow_contracts::{
 };
 use flow_engine::activity_calendar::{day_iso, day_of};
 use flow_engine::consumption::{
-    KpiFacts, OMITTED_RUN_IDS_SHOWN, compute_kpis, dashboard_csv, gated, omitted_summaries,
-    price_date, resolve_time_window,
+    KpiFacts, OMITTED_RUN_IDS_SHOWN, RunPlace, RunScope, attribute_run_scope, compute_kpis,
+    dashboard_csv, gated, omitted_summaries, price_date, resolve_time_window,
 };
 use serde::Deserialize;
 
@@ -146,27 +146,33 @@ fn row_of(
             "Deleted sessions".into(),
             None,
         ),
-        (DashboardLevel::Project, SHARED_WORK) => (
-            DashboardRowKind::SharedWork,
-            SHARED_WORK.into(),
-            "Shared work".into(),
-            Some(DashboardLevel::Folder),
-        ),
-        (DashboardLevel::Project, "") => (
-            DashboardRowKind::Project,
-            String::new(),
-            "Agent test runs".into(),
-            None,
-        ),
-        (DashboardLevel::Project, folder) => (
-            DashboardRowKind::Folder,
-            folder.to_owned(),
-            folders
-                .get(folder)
-                .cloned()
-                .unwrap_or_else(|| "A removed folder".into()),
-            Some(DashboardLevel::Folder),
-        ),
+        (DashboardLevel::Project, folder) => {
+            let place = RunPlace {
+                project_id: Some(project.as_str()),
+                in_session: g.session_id.is_some(),
+                folder_id: Some(folder).filter(|f| !f.is_empty()),
+            };
+            match attribute_run_scope(place) {
+                RunScope::Folder { folder_id, .. } => (
+                    DashboardRowKind::Folder,
+                    folder_id.to_owned(),
+                    (folders.get(folder_id).cloned()).unwrap_or_else(|| "A removed folder".into()),
+                    Some(DashboardLevel::Folder),
+                ),
+                RunScope::SharedWork { .. } => (
+                    DashboardRowKind::SharedWork,
+                    SHARED_WORK.into(),
+                    "Shared work".into(),
+                    Some(DashboardLevel::Folder),
+                ),
+                RunScope::Project { .. } | RunScope::OutsideProjects => (
+                    DashboardRowKind::Project,
+                    String::new(),
+                    "Agent test runs".into(),
+                    None,
+                ),
+            }
+        }
         (DashboardLevel::Folder | DashboardLevel::Session, _) => (
             DashboardRowKind::Session,
             String::new(),

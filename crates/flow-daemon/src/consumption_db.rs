@@ -6,6 +6,8 @@
 use flow_contracts::{DashboardCut, DashboardLevel, DashboardQueryParams, MoneyBreakdown};
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 
+use crate::usage_db::{MONEY_SUMS, count, money_of, tokens};
+
 /// The key of the Shared work row (a session's runs in the project folder itself).
 pub const SHARED_WORK: &str = "shared";
 /// The key of the deleted sessions' kept totals.
@@ -54,10 +56,8 @@ const fn cut_column(cut: DashboardCut) -> &'static str {
 fn key_expr(p: &DashboardQueryParams) -> String {
     match (p.cut, p.level) {
         (Some(cut), _) => format!("COALESCE(NULLIF({}, ''), '')", cut_column(cut)),
-        (None, DashboardLevel::Project) => format!(
-            "CASE WHEN folder_id IS NOT NULL AND folder_id != '' THEN folder_id \
-             WHEN session_id IS NOT NULL THEN '{SHARED_WORK}' ELSE '' END"
-        ),
+        // The folder; which row it makes is `consumption::attribute_run_scope`'s rule.
+        (None, DashboardLevel::Project) => "COALESCE(folder_id, '')".to_owned(),
         (None, DashboardLevel::All | DashboardLevel::Folder | DashboardLevel::Session) => {
             "''".to_owned()
         }
@@ -107,38 +107,6 @@ fn filters(p: &DashboardQueryParams, kept: bool) -> (String, Vec<String>) {
     (sql, binds)
 }
 
-const MONEY: &str = "COALESCE(SUM(CASE WHEN billing_class = 'billed' THEN cost_usd END), 0.0) AS billed_usd,
-    COALESCE(SUM(CASE WHEN billing_class IN ('plan', 'unknown') THEN cost_usd END), 0.0) AS api_usd,
-    COALESCE(SUM((cost_usd IS NULL OR cost_partial = 1) AND billing_class IS NOT 'local'), 0) AS unpriced,
-    COALESCE(SUM(billing_class = 'billed' AND cost_usd IS NOT NULL AND cost_partial = 0), 0) AS billed_priced,
-    COALESCE(SUM(billing_class = 'billed' AND (cost_usd IS NULL OR cost_partial = 1)), 0) AS billed_unpriced,
-    COALESCE(SUM(billing_class IN ('plan', 'unknown') AND cost_usd IS NOT NULL AND cost_partial = 0), 0)
-        AS plan_priced,
-    COALESCE(SUM((billing_class IS NULL OR billing_class IN ('plan', 'unknown'))
-        AND (cost_usd IS NULL OR cost_partial = 1)), 0) AS plan_unpriced";
-
-fn count(row: &SqliteRow, col: &str) -> Result<u32, sqlx::Error> {
-    let n: Option<i64> = row.try_get(col)?;
-    Ok(u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX))
-}
-
-fn tokens(row: &SqliteRow, col: &str) -> Result<u64, sqlx::Error> {
-    let n: Option<i64> = row.try_get(col)?;
-    Ok(u64::try_from(n.unwrap_or(0)).unwrap_or(0))
-}
-
-fn money(row: &SqliteRow) -> Result<MoneyBreakdown, sqlx::Error> {
-    Ok(MoneyBreakdown {
-        billed_usd: row.try_get("billed_usd")?,
-        plan_api_equivalent_usd: row.try_get("api_usd")?,
-        unpriced_runs: count(row, "unpriced")?,
-        billed_priced_runs: count(row, "billed_priced")?,
-        billed_unpriced_runs: count(row, "billed_unpriced")?,
-        plan_priced_runs: count(row, "plan_priced")?,
-        plan_unpriced_runs: count(row, "plan_unpriced")?,
-    })
-}
-
 async fn fetch(
     pool: &SqlitePool,
     sql: String,
@@ -164,7 +132,7 @@ pub async fn record_groups(
             SUM(cached_tokens) AS cached_tokens,
             SUM(input_tokens IS NULL AND output_tokens IS NULL AND cached_tokens IS NULL) AS not_reported,
             SUM(valid_output IS NOT NULL) AS checked, SUM(valid_output = 1) AS valid,
-            MAX(started_at_utc_ms) AS last_at, {MONEY}
+            MAX(started_at_utc_ms) AS last_at, {MONEY_SUMS}
          FROM usage_records
          WHERE is_demo = 0 AND started_at_utc_ms >= {start} AND started_at_utc_ms < {end}{where_more}
          GROUP BY k, session_id, bar",
@@ -179,13 +147,13 @@ pub async fn record_groups(
                 session_id: row.try_get("session_id")?,
                 bar: row.try_get("bar")?,
                 runs: count(row, "runs")?,
-                input_tokens: tokens(row, "input_tokens")?,
-                output_tokens: tokens(row, "output_tokens")?,
-                cached_tokens: tokens(row, "cached_tokens")?,
+                input_tokens: tokens(row, "input_tokens")?.unwrap_or(0),
+                output_tokens: tokens(row, "output_tokens")?.unwrap_or(0),
+                cached_tokens: tokens(row, "cached_tokens")?.unwrap_or(0),
                 tokens_not_reported: count(row, "not_reported")?,
                 runs_checked: count(row, "checked")?,
                 runs_valid: count(row, "valid")?,
-                money: money(row)?,
+                money: money_of(row)?,
                 last_run_at_utc_ms: row.try_get("last_at")?,
             })
         })
@@ -204,10 +172,11 @@ pub async fn kept_groups(pool: &SqlitePool, q: &StoreQuery<'_>) -> Result<Vec<Gr
         "SELECT {key} AS k, entity_id, local_day, SUM(runs) AS runs, SUM(input_tokens) AS input_tokens,
             SUM(output_tokens) AS output_tokens, SUM(cached_tokens) AS cached_tokens,
             SUM(tokens_not_reported_runs) AS not_reported, SUM(billed_usd) AS billed_usd,
-            SUM(plan_api_equivalent_usd) AS api_usd,
-            SUM(billed_unpriced_runs + plan_unpriced_runs) AS unpriced,
-            SUM(billed_priced_runs) AS billed_priced, SUM(billed_unpriced_runs) AS billed_unpriced,
-            SUM(plan_priced_runs) AS plan_priced, SUM(plan_unpriced_runs) AS plan_unpriced
+            SUM(plan_api_equivalent_usd) AS api_equivalent_usd,
+            SUM(billed_unpriced_runs + plan_unpriced_runs) AS unpriced_runs,
+            SUM(billed_priced_runs) AS billed_priced_runs,
+            SUM(billed_unpriced_runs) AS billed_unpriced_runs,
+            SUM(plan_priced_runs) AS plan_priced_runs, SUM(plan_unpriced_runs) AS plan_unpriced_runs
          FROM usage_kept WHERE local_day >= ? AND local_day <= ?{where_more}
          GROUP BY k, entity_id, local_day"
     );
@@ -222,11 +191,11 @@ pub async fn kept_groups(pool: &SqlitePool, q: &StoreQuery<'_>) -> Result<Vec<Gr
                 session_id: row.try_get("entity_id")?,
                 bar: (day - from_day) / step,
                 runs: count(row, "runs")?,
-                input_tokens: tokens(row, "input_tokens")?,
-                output_tokens: tokens(row, "output_tokens")?,
-                cached_tokens: tokens(row, "cached_tokens")?,
+                input_tokens: tokens(row, "input_tokens")?.unwrap_or(0),
+                output_tokens: tokens(row, "output_tokens")?.unwrap_or(0),
+                cached_tokens: tokens(row, "cached_tokens")?.unwrap_or(0),
                 tokens_not_reported: count(row, "not_reported")?,
-                money: money(row)?,
+                money: money_of(row)?,
                 ..Group::default()
             })
         })
@@ -371,7 +340,7 @@ pub async fn session_runs(
         "SELECT invocation_id AS k, node_id || ' · ' || COALESCE(model, harness_id, 'CLI not reported') AS label,
             session_id, 0 AS bar, 1 AS runs, input_tokens, output_tokens, cached_tokens,
             (input_tokens IS NULL AND output_tokens IS NULL AND cached_tokens IS NULL) AS not_reported,
-            started_at_utc_ms AS last_at, {MONEY}
+            started_at_utc_ms AS last_at, {MONEY_SUMS}
          FROM usage_records
          WHERE is_demo = 0 AND started_at_utc_ms >= {} AND started_at_utc_ms < {}{where_more}
          GROUP BY invocation_id ORDER BY started_at_utc_ms DESC LIMIT {}",
@@ -389,11 +358,11 @@ pub async fn session_runs(
             key: row.try_get("k")?,
             session_id: row.try_get("session_id")?,
             runs: 1,
-            input_tokens: tokens(row, "input_tokens")?,
-            output_tokens: tokens(row, "output_tokens")?,
-            cached_tokens: tokens(row, "cached_tokens")?,
+            input_tokens: tokens(row, "input_tokens")?.unwrap_or(0),
+            output_tokens: tokens(row, "output_tokens")?.unwrap_or(0),
+            cached_tokens: tokens(row, "cached_tokens")?.unwrap_or(0),
             tokens_not_reported: count(row, "not_reported")?,
-            money: money(row)?,
+            money: money_of(row)?,
             last_run_at_utc_ms: row.try_get("last_at")?,
             ..Group::default()
         });

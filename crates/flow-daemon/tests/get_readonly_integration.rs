@@ -1143,7 +1143,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/dashboard/home-strip".to_owned(),
             StatusCode::OK,
         ),
-        ("/api/dashboard", "/api/dashboard".to_owned(), StatusCode::OK),
+        (
+            "/api/dashboard",
+            "/api/dashboard".to_owned(),
+            StatusCode::OK,
+        ),
         (
             "/api/dashboard.csv",
             "/api/dashboard.csv?preset=all_time".to_owned(),

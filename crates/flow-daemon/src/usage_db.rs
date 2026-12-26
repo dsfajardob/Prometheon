@@ -15,12 +15,12 @@ fn int(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-fn count(row: &SqliteRow, col: &str) -> Result<u32, sqlx::Error> {
+pub(crate) fn count(row: &SqliteRow, col: &str) -> Result<u32, sqlx::Error> {
     let n: Option<i64> = row.try_get(col)?;
     Ok(u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX))
 }
 
-fn tokens(row: &SqliteRow, col: &str) -> Result<Option<u64>, sqlx::Error> {
+pub(crate) fn tokens(row: &SqliteRow, col: &str) -> Result<Option<u64>, sqlx::Error> {
     let n: Option<i64> = row.try_get(col)?;
     Ok(n.map(|n| u64::try_from(n).unwrap_or(0)))
 }
@@ -233,16 +233,11 @@ pub(crate) async fn backfill_from_invocations(pool: &SqlitePool) -> Result<u64, 
     Ok(done.rows_affected())
 }
 
-/// The totals columns of a group.
-const TOTALS: &str = "COUNT(*) AS invocations,
-    SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
-    SUM(cached_tokens) AS cached_tokens,
-    SUM(input_tokens IS NULL) AS input_not_reported, SUM(output_tokens IS NULL) AS output_not_reported,
-    SUM(cached_tokens IS NULL) AS cached_not_reported,
-    COALESCE(SUM(finished_at_utc_ms - started_at_utc_ms), 0) AS duration_ms,
-    SUM(tool_calls) AS tool_calls, SUM(valid_output IS NOT NULL) AS checked_outputs,
-    COALESCE(SUM(valid_output = 1), 0) AS valid_outputs, COALESCE(SUM(limit_hit), 0) AS limit_hits,
-    COALESCE(SUM(CASE WHEN billing_class = 'billed' THEN cost_usd END), 0.0) AS billed_usd,
+/// The money columns of a group: billed and API-equivalent dollars and the runs with and
+/// without a figure (also read by the consumption dashboard).
+macro_rules! money_sums {
+    () => {
+        "COALESCE(SUM(CASE WHEN billing_class = 'billed' THEN cost_usd END), 0.0) AS billed_usd,
     COALESCE(SUM(CASE WHEN billing_class IN ('plan', 'unknown') THEN cost_usd END), 0.0)
         AS api_equivalent_usd,
     COALESCE(SUM((cost_usd IS NULL OR cost_partial = 1) AND billing_class IS NOT 'local'), 0)
@@ -254,9 +249,23 @@ const TOTALS: &str = "COUNT(*) AS invocations,
     COALESCE(SUM(billing_class IN ('plan', 'unknown') AND cost_usd IS NOT NULL
         AND cost_partial = 0), 0) AS plan_priced_runs,
     COALESCE(SUM((billing_class IS NULL OR billing_class IN ('plan', 'unknown'))
-        AND (cost_usd IS NULL OR cost_partial = 1)), 0) AS plan_unpriced_runs,
+        AND (cost_usd IS NULL OR cost_partial = 1)), 0) AS plan_unpriced_runs"
+    };
+}
+pub(crate) const MONEY_SUMS: &str = money_sums!();
+
+/// The totals columns of a group.
+const TOTALS: &str = concat!("COUNT(*) AS invocations,
+    SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+    SUM(cached_tokens) AS cached_tokens,
+    SUM(input_tokens IS NULL) AS input_not_reported, SUM(output_tokens IS NULL) AS output_not_reported,
+    SUM(cached_tokens IS NULL) AS cached_not_reported,
+    COALESCE(SUM(finished_at_utc_ms - started_at_utc_ms), 0) AS duration_ms,
+    SUM(tool_calls) AS tool_calls, SUM(valid_output IS NOT NULL) AS checked_outputs,
+    COALESCE(SUM(valid_output = 1), 0) AS valid_outputs, COALESCE(SUM(limit_hit), 0) AS limit_hits,
+    ", money_sums!(), ",
     COALESCE(SUM(billing_class = 'unknown'), 0) AS unknown_billing,
-    COALESCE(SUM(used_library_tool), 0) AS library_tool_runs, MAX(price_date) AS priced_as_of";
+    COALESCE(SUM(used_library_tool), 0) AS library_tool_runs, MAX(price_date) AS priced_as_of");
 
 /// The same columns summed over group rows (the rest of the groups past a limit).
 const TOTALS_OF_GROUPS: &str = "SUM(invocations) AS invocations,
@@ -338,6 +347,20 @@ const fn key_of(group: UsageGroupBy) -> &'static str {
     }
 }
 
+/// The money of a row with the [`MONEY_SUMS`] columns.
+pub(crate) fn money_of(row: &SqliteRow) -> Result<MoneyBreakdown, sqlx::Error> {
+    Ok(MoneyBreakdown {
+        billed_usd: row.try_get::<Option<f64>, _>("billed_usd")?.unwrap_or(0.0),
+        plan_api_equivalent_usd: (row.try_get::<Option<f64>, _>("api_equivalent_usd")?)
+            .unwrap_or(0.0),
+        unpriced_runs: count(row, "unpriced_runs")?,
+        billed_priced_runs: count(row, "billed_priced_runs")?,
+        billed_unpriced_runs: count(row, "billed_unpriced_runs")?,
+        plan_priced_runs: count(row, "plan_priced_runs")?,
+        plan_unpriced_runs: count(row, "plan_unpriced_runs")?,
+    })
+}
+
 fn totals_of(row: &SqliteRow) -> Result<UsageTotals, sqlx::Error> {
     let duration: Option<i64> = row.try_get("duration_ms")?;
     let calls: Option<i64> = row.try_get("tool_calls")?;
@@ -357,16 +380,7 @@ fn totals_of(row: &SqliteRow) -> Result<UsageTotals, sqlx::Error> {
         checked_outputs: count(row, "checked_outputs")?,
         valid_outputs: count(row, "valid_outputs")?,
         limit_hits: count(row, "limit_hits")?,
-        money: MoneyBreakdown {
-            billed_usd: row.try_get::<Option<f64>, _>("billed_usd")?.unwrap_or(0.0),
-            plan_api_equivalent_usd: (row.try_get::<Option<f64>, _>("api_equivalent_usd")?)
-                .unwrap_or(0.0),
-            unpriced_runs: count(row, "unpriced_runs")?,
-            billed_priced_runs: count(row, "billed_priced_runs")?,
-            billed_unpriced_runs: count(row, "billed_unpriced_runs")?,
-            plan_priced_runs: count(row, "plan_priced_runs")?,
-            plan_unpriced_runs: count(row, "plan_unpriced_runs")?,
-        },
+        money: money_of(row)?,
         unknown_billing: count(row, "unknown_billing")?,
         library_tool_runs: count(row, "library_tool_runs")?,
         priced_as_of: row.try_get("priced_as_of")?,
