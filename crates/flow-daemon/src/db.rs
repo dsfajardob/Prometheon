@@ -4044,12 +4044,6 @@ mod tests {
         let steps_57_to_61 = [
             "usage_records_cost_frozen",
             "session_cost_limits",
-            "cost_usd",
-            "cost_source",
-            "price_date",
-            "billing_class",
-            "used_library_tool",
-            "cost_partial",
             "asset_tries",
             "picture_requests",
             "asset_catalog",
@@ -4064,6 +4058,19 @@ mod tests {
                 .all(|t| steps_57_to_61.iter().all(|n| !t.contains(n))),
             "{at_56:?}"
         );
+        // Step 57's money columns are on usage_records (other tables have a `cost_usd` of their own).
+        let usage = (at_56.iter())
+            .find(|t| t.starts_with("table usage_records "))
+            .ok_or("no usage_records at 56")?;
+        let money = [
+            "cost_usd",
+            "cost_source",
+            "price_date",
+            "billing_class",
+            "used_library_tool",
+            "cost_partial",
+        ];
+        assert!(money.iter().all(|c| !usage.contains(c)), "{usage}");
         let comments = (at_56.iter())
             .find(|t| t.starts_with("table review_comments "))
             .ok_or("no review_comments at 56")?;
