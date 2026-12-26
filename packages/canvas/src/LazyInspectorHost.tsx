@@ -105,7 +105,19 @@ function getLazyInspectorComponent(
   return next;
 }
 
+/** Below 1280px the inspector covers the canvas (DESIGN §5): its drawer then holds the focus. */
+function useOverlaysCanvas(): boolean {
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 1280);
+  useEffect(() => {
+    const fit = (): void => { setNarrow(window.innerWidth < 1280); };
+    window.addEventListener('resize', fit);
+    return (): void => { window.removeEventListener('resize', fit); };
+  }, []);
+  return narrow;
+}
+
 function InspectorSuspenseFallback(props: {
+  readonly overlay: boolean;
   readonly label: string;
   readonly headerActions?: ReactElement | undefined;
   readonly onClose: () => void;
@@ -116,6 +128,7 @@ function InspectorSuspenseFallback(props: {
       subtitle="Loading inspector..."
       headerActions={props.headerActions}
       onClose={props.onClose}
+      overlay={props.overlay}
       testId="inspector-loading-fallback"
     >
       <div className="flex h-40 items-center justify-center">
@@ -208,6 +221,7 @@ export function LazyInspectorHost(
     runWorkspace,
   } = props;
 
+  const overlay = useOverlaysCanvas();
   // Subscribes exclusively to the selected node's runtime snapshot and logs.
   const runtime = useRunTelemetryStore(selectNodeRuntime(node.id));
   const logs = useRunTelemetryStore(selectNodeLogs(node.id));
@@ -543,6 +557,7 @@ export function LazyInspectorHost(
             title={`Replace · ${resolvedNodeTitle}`}
             headerActions={sameAgentTurnBadge}
             onClose={onClose}
+            overlay={overlay}
             testId="node-replace-drawer"
           >
             <NodeReplacementPanel
@@ -560,6 +575,7 @@ export function LazyInspectorHost(
             title={`Configure · ${resolvedNodeTitle}`}
             headerActions={sameAgentTurnBadge}
             onClose={onClose}
+            overlay={overlay}
             testId="node-config-drawer"
           >
             <FlowStepsProvider steps={orderedSteps}>
@@ -587,6 +603,7 @@ export function LazyInspectorHost(
           <Suspense
             fallback={
               <InspectorSuspenseFallback
+                overlay={overlay}
                 label={resolvedNodeTitle}
                 headerActions={sameAgentTurnBadge}
                 onClose={onClose}
@@ -620,6 +637,7 @@ export function LazyInspectorHost(
             title={resolvedNodeTitle}
             headerActions={sameAgentTurnBadge}
             onClose={onClose}
+            overlay={overlay}
             testId="node-inspector-empty"
           >
             <p className="text-xs text-muted-foreground">

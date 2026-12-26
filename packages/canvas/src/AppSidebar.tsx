@@ -284,6 +284,15 @@ function WatchLiveIndicator(props: {
   );
 }
 
+/** The sidebar's fold button: `[` folds the sidebar and leaves the focus here, as a click does. */
+export const SIDEBAR_TOGGLE_ID = 'app-sidebar-toggle';
+
+/** `[`: folds or opens the sidebar and puts the focus on its fold button. */
+export function toggleSidebarFromKeyboard(): void {
+  useNavigationStore.getState().toggleSidebar();
+  document.getElementById(SIDEBAR_TOGGLE_ID)?.focus();
+}
+
 export function AppSidebar(props: AppSidebarProps): ReactElement {
   const {
     savedFlows,
@@ -493,6 +502,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
 
         <button
           type="button"
+          id={SIDEBAR_TOGGLE_ID}
           data-testid="sidebar-toggle"
           aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}

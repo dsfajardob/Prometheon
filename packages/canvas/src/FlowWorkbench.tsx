@@ -20,9 +20,11 @@ import type {
   RecentlyDeletedItem,
   RunEvent,
   RunProjectFlowRequest,
+  RunStatus,
   SearchHit,
   Session,
   StartRunResponse,
+  TurnStatus,
 } from '@prometheon/contracts';
 import { PlanWindowsContext } from '@prometheon/contracts';
 import { usePlanMeterView } from './plans/PlanMeterStrip';
@@ -77,21 +79,21 @@ import type {
   WorkerApiClient,
 } from '@prometheon/domain';
 import { LimitHoldsProvider } from '@prometheon/nodes';
-import { ErrorBoundary, ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
+import { ErrorBoundary, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster, TooltipProvider, useAnnounceTransition } from '@prometheon/ui';
 import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
 import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
-import { AppSidebar } from './AppSidebar';
+import { AppSidebar, toggleSidebarFromKeyboard } from './AppSidebar';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
 import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
 import { createDefaultPluginRegistry } from './registry';
-import { GlobalCommandPalette, useGlobalShortcuts } from './search/GlobalCommandPalette';
+import { GlobalCommandPalette } from './search/GlobalCommandPalette';
 import type { PaletteEntry } from './search/GlobalCommandPalette';
 import type { FlowsStartWith } from './flows/FlowsOverviewPage';
-import { KeyboardShortcutsModal } from './search/KeyboardShortcutsModal';
+import { KeyboardShortcutsModal, useAppShortcuts } from './search/KeyboardShortcutsModal';
 import { NewSessionModal, SessionWorkspace } from './session';
 import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from './versions/UndoBanner';
 
@@ -165,6 +167,34 @@ function normalizeLoadedFlowLayout(graph: FlowGraph): FlowGraph {
     return turnRoundFlowEngine.autoLayoutFlowGraph(withAnchors);
   }
   return withAnchors;
+}
+
+const RUN_WORDS: Readonly<Record<RunStatus, string>> = {
+  Queued: 'is queued', Running: 'is running', Succeeded: 'finished', Failed: 'failed', Cancelled: 'was stopped', Interrupted: 'was interrupted',
+};
+const TURN_WORDS: Readonly<Record<TurnStatus, string>> = {
+  Pending: 'is waiting to start', Running: 'is running', WaitingForYou: 'is waiting for you', Done: 'is done', Skipped: 'was skipped', Failed: 'failed',
+};
+
+/**
+ * What the live region says: a run's, the open session's turn's and the connection's state when it
+ * changes. Only states are read, never a clock or a stream line, so nothing is said each second.
+ */
+export function ShellAnnouncements(): null {
+  const runId = useRunTelemetryStore((state) => state.activeRunId);
+  const runStatus = useRunTelemetryStore((state) => state.runStatus);
+  useAnnounceTransition(`${runId ?? ''}:${runStatus ?? ''}`, runStatus === null ? '' : `The run ${RUN_WORDS[runStatus]}.`);
+  const sessionId = useNavigationStore((state) => state.activeSessionId);
+  const turn = useSessionStore((state) => {
+    const session = state.sessions.find((s) => s.id === sessionId);
+    return session?.turns.find((t) => t.id === session.active_turn_id) ?? null;
+  });
+  useAnnounceTransition(turn === null ? '' : `${turn.id}:${turn.status}`, turn === null ? '' : `Turn “${turn.title}” ${TURN_WORDS[turn.status]}.`);
+  const offline = useConnectionStore((state) => state.reach === 'offline');
+  useAnnounceTransition(offline ? 'offline' : 'reachable', offline ? 'Offline: live views are paused.' : '');
+  const caughtUpAt = useConnectionStore((state) => state.caughtUpAtUtcMs);
+  useAnnounceTransition(String(caughtUpAt), 'Back online. Caught up on what happened while the daemon was away.');
+  return null;
 }
 
 export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
@@ -1222,13 +1252,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const effectiveOpenNewSessionModal =
     onOpenNewSessionModal ?? defaultOpenNewSessionModal;
 
-  // Cmd/Ctrl-K and `?` (SEARCH-04): the palette jumps where a screen's own control goes.
+  // The shell's shortcuts (one registry, ACCESS-02): the palette jumps where a screen's own control goes.
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  useGlobalShortcuts(
-    () => { setPaletteOpen((was) => !was); },
-    () => { setShortcutsOpen(true); },
-  );
+  useAppShortcuts({
+    onPalette: () => { setPaletteOpen((was) => !was); },
+    onShortcuts: () => { setShortcutsOpen(true); },
+    onSidebar: toggleSidebarFromKeyboard,
+    onGo: setActivePage,
+  });
   const searchClient = useMemo(() => createSearchApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   const paletteSearch = useCallback((q: string) => searchClient.search({ q }), [searchClient]);
   const needsYou = useAttentionStore((state) => state.items);
@@ -1329,6 +1361,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           data-testid="flow-workbench"
           className="flex h-screen w-screen overflow-hidden bg-background text-foreground"
         >
+          <SkipToContentLink />
 {chromeless ? null : (
           <AppSidebar
             savedFlows={savedFlows}
@@ -1340,7 +1373,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           />
           )}
 
-          <div data-live={offline ? 'offline' : 'online'} className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div id={MAIN_CONTENT_ID} data-live={offline ? 'offline' : 'online'} className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
             <ConnectionStatusStrip />
             <RecoveryBannerStrip client={resolvedSpec003Client} />
             <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />
@@ -1499,6 +1532,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             onUndoError={(err): void => { setApiErrors(formatApiErrorMessages(err, 'Failed to undo.')); }}
           />
           <Toaster />
+          <LiveAnnouncer />
+          <ShellAnnouncements />
         </div>
         </PlanWindowsContext.Provider>
         </LimitHoldsProvider>

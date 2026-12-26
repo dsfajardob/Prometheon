@@ -5,9 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SearchHit, SearchResponse, SettingsSectionPlugin } from '@prometheon/contracts';
 import { parseSearchResponse, searchQueryString } from '@prometheon/domain';
 import type { AttentionRow } from '@prometheon/domain';
-import { GlobalCommandPalette, useGlobalShortcuts } from './GlobalCommandPalette';
+import { GlobalCommandPalette } from './GlobalCommandPalette';
 import type { PaletteEntry } from './GlobalCommandPalette';
-import { KeyboardShortcutsModal } from './KeyboardShortcutsModal';
+import { KeyboardShortcutsModal, useAppShortcuts } from './KeyboardShortcutsModal';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
@@ -31,7 +31,7 @@ const appearance: SettingsSectionPlugin = {
 function Harness(props: { readonly search?: (q: string) => Promise<SearchResponse>; readonly calls: string[]; readonly entries?: readonly PaletteEntry[] }): ReactElement {
   const [open, setOpen] = useState(false);
   const [keys, setKeys] = useState(false);
-  useGlobalShortcuts(() => { setOpen((was) => !was); }, () => { setKeys(true); });
+  useAppShortcuts({ onPalette: () => { setOpen((was) => !was); }, onShortcuts: () => { setKeys(true); }, onSidebar: () => undefined, onGo: () => undefined });
   const log = (what: string) => (): void => { props.calls.push(what); };
   return (
     <>
@@ -50,7 +50,7 @@ function Harness(props: { readonly search?: (q: string) => Promise<SearchRespons
 }
 
 describe('global search palette (SEARCH-04)', () => {
-  it('opens on Cmd-K and Ctrl-K from anywhere, and each row does what its screen control does', () => {
+  it('opens on Cmd-K and Ctrl-K outside text fields, and each row does what its screen control does', () => {
     const calls: string[] = [];
     render(<Harness calls={calls} />);
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
@@ -60,9 +60,12 @@ describe('global search palette (SEARCH-04)', () => {
     expect(calls).toEqual(['needs:att_1']);
     expect(screen.queryByTestId('global-command-palette')).toBeNull();
 
-    // Ctrl-K opens it even while a text field has focus.
+    // Like every shortcut, Ctrl-K is not taken from a text field (ACCESS-02).
     screen.getByLabelText('Notes').focus();
     fireEvent.keyDown(screen.getByLabelText('Notes'), { key: 'K', ctrlKey: true });
+    expect(screen.queryByTestId('global-command-palette')).toBeNull();
+    screen.getByLabelText('Notes').blur();
+    fireEvent.keyDown(window, { key: 'K', ctrlKey: true });
     fireEvent.click(screen.getByTestId('palette-page-flows'));
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
     fireEvent.click(screen.getByTestId('palette-new-session'));
@@ -128,7 +131,7 @@ describe('global search palette (SEARCH-04)', () => {
     notes.blur();
     fireEvent.keyDown(window, { key: '?' });
     const modal = await screen.findByTestId('keyboard-shortcuts-modal');
-    for (const heading of ['Everywhere', 'Moving around', 'In a session', 'On a flow canvas']) {
+    for (const heading of ['Everywhere', 'Go to', 'In a session', 'On a flow canvas']) {
       expect(modal.textContent).toContain(heading);
     }
     expect(modal.textContent).toContain('Add a node');

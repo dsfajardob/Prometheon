@@ -5,7 +5,7 @@ import { APP_PAGES } from '@prometheon/domain';
 import type { AppPage, AttentionRow } from '@prometheon/domain';
 import {
   Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut,
-  isEditableElementFocused, useTheme,
+  useTheme,
 } from '@prometheon/ui';
 import { searchSettings } from '../settings/settingsSearch';
 
@@ -200,34 +200,4 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
       </Command>
     </CommandDialog>
   );
-}
-
-/** Whether a key press names the palette: Cmd-K on a Mac, Ctrl-K elsewhere. */
-export function isPaletteKey(event: KeyboardEvent): boolean {
-  return (event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k';
-}
-
-/**
- * The app's two global keys: Cmd/Ctrl-K opens or closes the palette from anywhere, and `?`
- * opens the shortcuts while no text field is focused and no dialog is open.
- */
-export function useGlobalShortcuts(onPalette: () => void, onShortcuts: () => void): void {
-  const handlers = useRef({ onPalette, onShortcuts });
-  useEffect(() => { handlers.current = { onPalette, onShortcuts }; });
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent): void => {
-      if (isPaletteKey(event)) {
-        event.preventDefault();
-        handlers.current.onPalette();
-        return;
-      }
-      if (event.key !== '?' || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
-      if (isEditableElementFocused(event.target)) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
-      event.preventDefault();
-      handlers.current.onShortcuts();
-    };
-    window.addEventListener('keydown', onKey);
-    return (): void => { window.removeEventListener('keydown', onKey); };
-  }, []);
 }
