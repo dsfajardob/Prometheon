@@ -33,6 +33,7 @@ import {
   turnRoundFlowEngine,
   useAgentRosterStore,
   useBuilderStore,
+  useCatalogStore,
   useFlowGraphStore,
 } from '@prometheon/domain';
 import type {
@@ -211,6 +212,7 @@ export function DedicatedFlowGraphView(
   const validationDiagnostics = useFlowGraphStore((state) => state.validationDiagnostics);
   const isValidatingDraft = useFlowGraphStore((state) => state.isValidatingDraft);
   const harnesses = useAgentRosterStore((state) => state.harnesses);
+  const catalogSaved = useCatalogStore((state) => state.saved);
   const canUndo = useFlowGraphStore((state) => state.undoStack.length > 0);
   const canRedo = useFlowGraphStore((state) => state.redoStack.length > 0);
   const undoGraphMutation = useFlowGraphStore((state) => state.undoGraphMutation);
@@ -547,9 +549,23 @@ export function DedicatedFlowGraphView(
   const handleToolbarFitView = useCallback((): void => { setFitViewSignal((prev) => prev + 1); }, []);
 
   useEffect(() => {
+    const harnessDescriptors = harnesses.length > 0 ? harnesses.map((h) => h.descriptor) : undefined;
     const installedHarnesses = harnesses.length > 0 ? new Set(harnesses.filter((h) => h.detection.installed).map((h) => h.descriptor.harness_id)) : undefined;
-    useFlowGraphStore.getState().setValidationContext({ agents: rosterAgents, ...(installedHarnesses !== undefined ? { installedHarnesses } : {}) });
-  }, [harnesses, rosterAgents]);
+    const merged = catalogSaved?.merged;
+    const catalogEntries = merged != null
+      ? Object.fromEntries(
+          Object.entries(merged)
+            .filter((pair): pair is [string, NonNullable<(typeof pair)[1]>] => pair[1] != null)
+            .map(([id, entry]) => [id, entry.entries]),
+        )
+      : undefined;
+    useFlowGraphStore.getState().setValidationContext({
+      agents: rosterAgents,
+      ...(harnessDescriptors !== undefined ? { harnesses: harnessDescriptors } : {}),
+      ...(catalogEntries !== undefined ? { catalogEntries } : {}),
+      ...(installedHarnesses !== undefined ? { installedHarnesses } : {}),
+    });
+  }, [harnesses, rosterAgents, catalogSaved]);
 
   useEffect(() => {
     if (flowClient?.validateFlowDraft === undefined) return undefined;
