@@ -141,3 +141,56 @@ Added to the fix round:
   - F6: studio makers show "Way not reported";
   - F7: parseSessionTurn drops step_id (a dev bug, so the Graph shows no handover chips), plus wording, the kind filter and duplicates in the Summary.
 - Follow-ups: the shareable HTML report has no Assets part; the SVG handover thumbnail.
+
+## Fix check (Fable, 2026-12-26) — BLOCK
+
+Tip checked: `fix/015-review` a1d46b86. Paths are relative to the repository, lines are the tip's. Both ranges read in full for `crates/`; the UI by its diff. No repository file changed. Two proof tests ran in a detached scratch worktree (removed with its target folder); the gate was not run again.
+
+### The round, finding by finding
+- **1 (test only, as ruled): done.** `tests/get_card_git_integration.rs:271, 282-323`: with real card branches the diff-pair GET runs only `ls-tree`/`merge-base`/`cat-file`, leaves the repository unchanged, no child process, the store read-only and its folder lock free.
+- **2: fixed.** `flow-daemon/src/run_media.rs:232-233, 298-309`: one lock per media folder in the daemon, held from the first look to the read-only step; `AlreadyExists` accepted (251). No link followed: `refuse_links` before and after (203, 259, 264, 276), `symlink_metadata` for the folder and each file. Test at 597 (20 rounds, 3 nodes, 8 files).
+- **3 / B2: fixed, boundary holds.** `asset_catalog_routes.rs:118-124` and `asset_catalog_db.rs:447-465`: a row of another session opens only when the session's tree holds a later version on the same folder and path, which is what its detail lists. The id is read in the session's own store only and `projects.root_path` is UNIQUE (`migrations/0002_projects_agents.sql:4`), so no other project is reachable. Reads only, store read-only. Test at `tests/asset_catalog_routes_integration.rs:326` (the reverse direction answers 404).
+- **4: fixed as written.** `asset_collector.rs:226-233` scans `image/svg+xml`; `media_routes.rs:276` masks `svg_text` on both sides. See N3 for what it does not cover.
+- **5: done.** `db.rs:1511` (57 PRICING), 1520-1532 (58-61), version 61 (148). The comment now says 58-61 follow 57 and METER takes 62 (1515-1517).
+- **6: fixed.** `asset_tools.rs:900-906` refuses mixed types in one save; `flow-engine/src/asset_worker.rs:382-389` refuses a retake of another type; `media_routes.rs:126-133` answers `candidate_of_other_type`.
+- **7: fixed.** `sessions_db.rs:1342-1347`, in the transaction of `delete_session`; test `tests/asset_catalog_integration.rs:339`.
+- **8: fixed.** `asset_catalog_db.rs:199-205`: no row only when the newest row is the same session's with the same bytes. Numbering stays `newest + 1` under `BEGIN IMMEDIATE` with `UNIQUE (place_key, path_key, version)`. `latest_kept_at`, `asset_versions`, `count_assets_made_before` still read one newest row per line. One reader is now wrong: N2.
+- **9: fixed.** `AssetsView.tsx:373, 386, 398` use `NativeSelect`.
+- **10: done as ruled.** `same-site` at `asset_catalog_routes.rs:373-377` and `art_direction_routes.rs:644-648`. See N5.
+- **B1: fixed, safe.** `asset_tries_db.rs:108` marks the row offloaded; `artifacts_routes.rs:105-110` reads the blob through `blob_path`, which validates the hash and stays in the CAS (`flow-git-cas/src/cas.rs:383-390`). The body is the whole blob with the row's probed type; `sandbox`, `nosniff`, and inline only for PNG, JPEG and WebP. The test compares length and hash. Not the same as the other content routes: N4.
+- **B3: NOT fixed for a card with more than one per-card step (proven, D1).** Fixed for one step: no CLI with other comments open (`candidate_swaps_db.rs:289-293`, test `media_review_integration.rs:492-547`), one dialog in plain words (`CardMediaDiffBlock.tsx:244-257`), comment "Picked candidate N" (`media_routes.rs:188`). With a note: D2.
+- **F1** fixed (`MediaCompareSlider.tsx:91, 140-141`; `MediaPinOverlay.tsx:98`). **F2** fixed (`mediaReviewRules.ts:135`; `InlineCommentThread.tsx:192`). **F3** fixed with `m-0`, not a portal (`ShadcnOverlays.tsx:329`). **F4** fixed (`AssetsView.tsx:468`, tokens only). **F5** fixed (`AssetsView.tsx:360-361`).
+- **F6: fixed.** The way is the maker's one allowed way: `contracts/src/assetComparison.ts:51-55`, used at `AssetsView.tsx:284-288` and `AssetComparisonStrip.tsx:70`. The detail still says "Not reported" (`AssetDetailModal.tsx:183`).
+- **F7: fixed.** `spec003ApiClient.ts:1316` keeps `step_id`; kinds present only (`AssetsView.tsx:354-358`); Summary shows a picture once (`SummaryView.tsx:357`); wording (`StudioLaunchReadiness.tsx:33`, `availability.rs:191-194`); one card counted once (`timeline.rs:91-97`).
+- **`SummaryImage.relative_path`: fine.** `flow-contracts/src/sessions_turns.rs:917-919`: `Option` with `serde(default, skip_serializing_if)`; bindings `relative_path?: string | null`.
+- **Merge e4cf33e1: fine.** Order 56, 57, 58-61; version 61; `db.rs:3992` starts from a store at 56 with 8 rows, ends at 61 in the shape of a new store with every row kept, and a second pass changes nothing (4125-4128). 0c0d61fa only narrows the test's money-column check to `usage_records`. `dev` has only docs since the merge.
+
+### New defects
+- **D1 (blocking). A pick with no note starts a CLI when the card passes two per-card steps.**
+  - Cause: `media_routes.rs:142-144, 224` sends the card's own gate back, and that re-queues the card's unit of every per-card step (`flow-engine/src/session_engine/gates.rs:149-151, 231-263`). Only the first unit to start finds the pending swap; the others run (`session_driver.rs:4940-4942`).
+  - Proof A (make, then check with the card's gate; the shape of `tpl_software_factory` steps 3 and 4): CLI runs `make, check` become `make, check, check`, invocations 2 to 3.
+  - Proof B (maker second): the first step's unit takes the swap, then the maker runs again and saves over it. Versions 1 `3cbfccca`, 2 `e1313a9e` (the pick), 3 `3cbfccca`; the card's branch holds `3cbfccca`; the comment "Picked candidate 2" reads Resolved. The dialog had said "No agent runs again".
+  - Reach: no shipped maker sits in a flow with two per-card steps, so it needs a user agent with `asset_worker` in such a flow, or a user flow.
+  - Fix: a pick with no note re-queues only the unit of the step that made the asset (`asset.turn_id`), or `swaps_first` completes without a run every unit its pick re-queued. Add both proofs as tests.
+  - Tests: `/private/tmp/claude-501/s/168256980452/scratchpad/review-015-fixcheck-swap-two-steps-A-test.rs` and `/private/tmp/claude-501/s/168256980452/scratchpad/review-015-fixcheck-swap-two-steps-B-test.rs`. Logs: `/private/tmp/claude-501/s/168256980452/scratchpad/rev-015fix-proof1.log` and `/private/tmp/claude-501/s/168256980452/scratchpad/rev-015fix-proof3.log`.
+- **D2 (needs a ruling). A pick sent with a note runs the CLI once, by design of the fix.** `candidate_swaps_db.rs:289-290`; `media_review_integration.rs:573` asserts it; the comment is then the note, not "Picked candidate N". The UI never sends a note (`CardMediaDiffBlock.tsx:162`), so only an API caller reaches it. Either refuse `note` on this route, or write "a note makes it a send back" into the ruling.
+
+### Follow-ups (not blocking)
+- **N2 (from 8).** `media_routes.rs:530-537` answers "modified" with two identical sides when the earlier row is another session's same bytes; the detail lists that row as a version too. Skip an earlier row with the same hash and scene.
+- **N3 (4 with B1).** `save_asset` never reads a handed-in SVG or text file for a key (`asset_tools.rs:890-919`). The collector then refuses the catalog row, but since B1 the try's artifact serves the bytes (`artifacts_routes.rs:105-110`), as `/api/assets/{hash}` already did. Scan in `save` before `keep`.
+- **N4 (B1).** The artifact route sends no `Cross-Origin-Resource-Policy` and reads the whole blob into memory (up to 50 MiB, no Range); the catalog route streams and sends `same-site`. Safe today: the origin guard refuses a cross-site GET without Origin (`routes.rs:393-399`).
+- **N5 (10).** The same guard refuses a same-site GET without Origin (`routes.rs:1622`), and the UI's `<img>` sends none, so pictures in the desktop dev page are probably still refused whatever the header says. Not checked in a browser.
+- **F3.** A dialog inside an ancestor with a transform or backdrop filter would still be clipped; none seen.
+
+### Housekeeping
+The branch was already checked out, so the scratch worktree was added with `--detach`. One `git merge-tree --write-tree dev fix/015-review` ran (clean merge); it wrote unreferenced objects only.
+
+### Orchestrator ruling on the fix check (Line A, 2026-12-26)
+- D1 is fixed before the merge, although no shipped flow has two steps per card. A pick re-queues only the unit of the asset's own step; other per-card steps are completed without a run. Keep the reviewer's two proof tests.
+- D2: the pick route refuses `note` with 422, since the UI never sends one. A pick never starts a CLI.
+- Also take, because B1 now serves the bytes: `save_asset` scans a handed-in SVG or text file for a key, the same as the collector. The artifact content route gets the same `Cross-Origin-Resource-Policy: same-site` and nosniff headers as the asset content routes.
+- Follow-ups:
+  - the diff pair says "modified" for identical bytes from another session;
+  - the artifact route does not stream;
+  - check the origin guard in the desktop dev mode in a browser.
+- No further Fable pass: Line A reads this last diff and its full gate.
