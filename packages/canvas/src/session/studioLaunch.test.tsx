@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentProfile, AssetWay, AutoDisabledNode, FlowGraph, FlowNode, Project, SessionPreflightResponse } from '@prometheon/contracts';
-import { createSpec003ApiClient, parseSessionPreflightResponse, useSessionStore } from '@prometheon/domain';
+import type { AgentProfile, AssetWay, AutoDisabledNode, FlowGraph, FlowNode, HarnessOverview, Project, SessionPreflightResponse } from '@prometheon/contracts';
+import { createSpec003ApiClient, parseSessionPreflightResponse, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import { GIVEN_RECHECK_DELAY_MS, NewSessionModal } from './NewSessionModal';
 
 const OFF_SUMMARY = 'Its CLI cannot make pictures itself. The session runs without it.';
@@ -35,6 +35,20 @@ const FLOW: FlowGraph = {
     interface: { takes: [{ name: 'way', field_type: 'text', required: false, description: 'template or picture; all runs both.' }] },
   },
 };
+/** Only Claude Code is in the harness list: Antigravity's name is not known here. */
+const CLAUDE: HarnessOverview = {
+  descriptor: {
+    harness_id: 'ClaudeCode', harness_class: 'ClaudeCodeHarness', display_name: 'Claude Code', binary_name: 'claude',
+    default_model: 'm', models: [], commands: [], capabilities: { mcp: true, resume: true, local_model_server: false },
+  },
+  detection: { harness_id: 'ClaudeCode', installed: true, login: 'signed_in' },
+};
+/** A flow with two steps that run the same flow inside it, whose one maker is an asset worker. */
+const INNER: FlowGraph = { ...FLOW, id: 'flw_inner', name: 'Inner art', nodes: [nodeOf('n_inner', 'Inner maker', 'agt_tpl')] };
+const runsInner = (id: string): FlowNode => ({
+  id, label: id, position: { x: 0, y: 0 }, kind: { SubFlow: { flow_id: 'flw_inner', output_kind: 'Code' } }, inputs: [], outputs: [], ui_meta: { turn_id: 's_make' },
+});
+const NESTING: FlowGraph = { ...FLOW, nodes: [...FLOW.nodes, runsInner('n_step_a'), runsInner('n_step_b')] };
 const PROJECT: Project = { id: 'prj_a', name: 'A', description: '', root_path: '/a', asset_output_subdir: 'assets', linked_folders: [], core_instruction: '', created_at_utc_ms: 0, updated_at_utc_ms: 0 };
 
 /** The daemon: `picture` reaches only the maker it turned off, so the start fails; other values warn. */
@@ -54,7 +68,7 @@ function answerFor(body: string): SessionPreflightResponse {
 }
 
 /** Opens the start dialog on the flow; returns the bodies of every preflight. */
-async function openStart(): Promise<string[]> {
+async function openStart(flows: readonly FlowGraph[] = [FLOW]): Promise<string[]> {
   const checked: string[] = [];
   vi.stubGlobal('fetch', (url: string, init?: RequestInit): Promise<Response> => {
     if (url.endsWith('/api/sessions/preflight') && typeof init?.body === 'string') {
@@ -63,7 +77,7 @@ async function openStart(): Promise<string[]> {
     }
     return Promise.resolve(new Response('[]'));
   });
-  render(<NewSessionModal isOpen projects={[PROJECT]} defaultProjectId="prj_a" agents={AGENTS} flows={[FLOW]}
+  render(<NewSessionModal isOpen projects={[PROJECT]} defaultProjectId="prj_a" agents={AGENTS} flows={flows}
     spec003Client={createSpec003ApiClient('http://127.0.0.1:1')} onClose={vi.fn()} onCreated={vi.fn()} />);
   fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Art' } });
   fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_art' } });
@@ -73,8 +87,8 @@ async function openStart(): Promise<string[]> {
 
 const startButton = (): HTMLElement => screen.getByTestId('new-session-submit');
 
-beforeEach(() => { window.innerWidth = 1440; window.innerHeight = 900; useSessionStore.getState().reset(); });
-afterEach(() => { vi.useRealTimers(); cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); });
+beforeEach(() => { window.innerWidth = 1440; window.innerHeight = 900; useSessionStore.getState().reset(); useAgentRosterStore.setState({ harnesses: [CLAUDE] }); });
+afterEach(() => { vi.useRealTimers(); cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); useAgentRosterStore.getState().reset(); });
 
 describe('starting a studio flow (STUDIO-03, 1440x900)', () => {
   it('reads given_values and auto_disabled_nodes, keeps them absent when not sent, and refuses an unknown reason', () => {
@@ -83,6 +97,7 @@ describe('starting a studio flow (STUDIO-03, 1440x900)', () => {
       ['both sent', { ...base, defaults: { ...base.defaults, given_values: { way: 'all' } } }, { ...base, defaults: { ...base.defaults, given_values: { way: 'all' } } }],
       ['none sent', { ...base, report: { can_launch: true, skipped_step_ids: [], checks: [] } }, { ...base, report: { can_launch: true, skipped_step_ids: [], checks: [] } }],
       ['null kept', { ...base, report: { ...base.report, auto_disabled_nodes: null }, defaults: { ...base.defaults, given_values: null } }, { ...base, report: { ...base.report, auto_disabled_nodes: null }, defaults: { ...base.defaults, given_values: null } }],
+      ['a CLI not installed', { ...base, report: { ...base.report, auto_disabled_nodes: [{ ...OFF, reasons: ['cli_not_installed'] }] } }, { ...base, report: { ...base.report, auto_disabled_nodes: [{ ...OFF, reasons: ['cli_not_installed'] }] } }],
       ['unknown reason', { ...base, report: { ...base.report, auto_disabled_nodes: [{ ...OFF, reasons: ['no_gpu'] }] } }, null],
     ];
     for (const [label, raw, parsed] of cases) {
@@ -97,8 +112,9 @@ describe('starting a studio flow (STUDIO-03, 1440x900)', () => {
     expect(screen.getByLabelText('way')).toBe(screen.getByTestId('new-session-given-way'));
     expect(screen.getByText('template or picture; all runs both.')).toBeTruthy();
     const rows: ReadonlyArray<[string, string]> = [
-      ['n_tpl', 'Template maker ClaudeCode · Templates, Code'],
-      ['n_pic', "Picture maker Antigravity · Its CLI's picture maker · Off on this computer"],
+      ['n_tpl', 'Template maker Claude Code · Templates, Code'],
+      // A CLI the harness list does not know is never named by its raw id.
+      ['n_pic', "Picture maker Unknown CLI · Its CLI's picture maker · Off on this computer"],
     ];
     for (const [id, text] of rows) {
       const line = screen.getByTestId(`studio-launch-worker-${id}`).firstElementChild;
@@ -111,6 +127,19 @@ describe('starting a studio flow (STUDIO-03, 1440x900)', () => {
     await waitFor(() => expect(startButton()).toHaveProperty('disabled', false));
     // DESIGN.md tokens only.
     expect(screen.getByTestId('studio-launch-readiness').outerHTML).not.toMatch(/(bg|text|border)-(zinc|slate|gray|neutral|black|white)|transition-all|dark:|#[0-9a-fA-F]{3,8}\b/);
+  });
+
+  it('lists the asset makers of the flows inside too, each flow once however many steps run it', async () => {
+    await openStart([NESTING, INNER]);
+    const rows = Array.from(screen.getByTestId('studio-launch-readiness').querySelectorAll('[data-testid^="studio-launch-worker-"]'), (row) => [
+      row.getAttribute('data-testid'),
+      Array.from(row.firstElementChild?.children ?? [], (part) => part.textContent).join(' '),
+    ]);
+    expect(rows).toEqual([
+      ['studio-launch-worker-n_tpl', 'Template maker Claude Code · Templates, Code'],
+      ['studio-launch-worker-n_pic', "Picture maker Unknown CLI · Its CLI's picture maker · Off on this computer"],
+      ['studio-launch-worker-flw_inner/n_inner', 'Inner art › Inner maker Claude Code · Templates, Code'],
+    ]);
   });
 
   it('checks the start once typing pauses (never per letter), at once when cleared, and holds Start while it reaches only makers that are off', async () => {

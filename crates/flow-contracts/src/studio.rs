@@ -22,7 +22,7 @@ pub const GIVEN_VALUE_MAX_CHARS: usize = 2_000;
 /// The file in a child's handover folder that lists the assets it handed over.
 pub const HANDOVER_MANIFEST_FILE: &str = "manifest.json";
 
-/// Why a start turned a node off: one per way of its asset worker that cannot work here.
+/// Why a start turned a node off: what blocks the ways of its asset worker here.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
 )]
@@ -32,6 +32,8 @@ pub enum StartNodeDisableReason {
     NoPictureMaker,
     /// No tool from the Library it may use is on, set up and found on this computer.
     NoLibraryTool,
+    /// The CLI it works with is not installed on this computer: no way of its works here.
+    CliNotInstalled,
 }
 
 /// A node a start turned off because it cannot work here. The session runs without it, as if

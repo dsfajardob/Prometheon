@@ -9,12 +9,18 @@
 //! STUDIO-02B: what a child flow's asset worker collected reaches its parent. In a Git project
 //! the file travels on the child's branch and the next step (`game` -> `site`) is told of it; in
 //! a folder without Git it is copied into `sessions/<top>/handover/<child>/` beside its
-//! `manifest.json`, which the runs of the tree may only read; a link on the way is refused, and
-//! nothing lands in the data folder. Only a fake `codex` CLI runs.
+//! `manifest.json`, which the runs of the tree may only read (the next step's CLI is told so); a
+//! link on the way is refused, a refused handover leaves no copy, and nothing lands in the data
+//! folder. Only fake `codex` and `claude` CLIs run.
 
 mod support;
 
-use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     body::{Body, to_bytes},
@@ -83,9 +89,15 @@ async fn send(
     ))
 }
 
-/// An asset worker writing below `art` (`worker`), or an agent that returns text.
+/// An asset worker writing below `art` on Codex (`worker`), or an agent on Claude Code that
+/// returns text.
 async fn agent(d: &RunningDaemon, name: &str, worker: bool) -> TestResult<Value> {
-    let mut runtime = json!({ "runtime_kind": "cli_harness", "provider": "Codex", "model": "gpt-5.4",
+    let (provider, model) = if worker {
+        ("Codex", "gpt-5.4")
+    } else {
+        ("ClaudeCode", "claude-sonnet-4-6")
+    };
+    let mut runtime = json!({ "runtime_kind": "cli_harness", "provider": provider, "model": model,
         "system_prompt": "", "main_prompt": "Make it.",
         "tools": { "read": true, "edit": true, "shell": false, "web": false, "library_item_ids": [] } });
     let mut contract = json!({ "kind": "text", "expected_files": [] });
@@ -137,18 +149,19 @@ fn one_agent(node: &str, agent: &Value, turn: &str) -> Value {
         "position": {"x": 1, "y": 0}}])
 }
 
-/// Runs `flw_top` on the project at `root` (its folder bound to `target`) to its end: the top
-/// session and what its two flow steps were handed.
+/// Runs `flow` on the project at `root` (its folder bound to `target`) to its end: the top
+/// session and what its flow steps were handed.
 async fn run(
     d: &RunningDaemon,
     root: &Path,
+    flow: &str,
     target: Option<&str>,
 ) -> TestResult<(Value, Vec<HandoverRecord>)> {
     let body = json!({"name": "P", "description": "", "root_path": root});
     let (_, project) = send(d, Method::POST, "/api/projects", body).await?;
     let binding =
         json!([{"folder_id": project["linked_folders"][0]["id"], "target_branch": target}]);
-    let req = json!({"project_id": project["id"], "flow_id": "flw_top", "title": "s", "brief": "Goal",
+    let req = json!({"project_id": project["id"], "flow_id": flow, "title": "s", "brief": "Goal",
         "yolo_enabled": true, "turns": [], "delivery_policy": "Manual", "folder_bindings": binding});
     let (status, top) = send(d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(status, StatusCode::CREATED, "{top}");
@@ -207,14 +220,17 @@ async fn a_child_flows_collected_assets_travel_on_its_branch_or_are_staged_besid
 -> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
-    let [bin, helper, rec, ws, plain, data, outside] =
-        ["bin", "helper", "rec", "ws", "plain", "data", "outside"].map(|d| root.join(d));
+    let [bin, helper, rec, ws, plain, cards, data, outside] = [
+        "bin", "helper", "rec", "ws", "plain", "cards", "data", "outside",
+    ]
+    .map(|d| root.join(d));
     for dir in [
         &bin,
         &helper,
         &rec,
         &ws,
         &plain,
+        &cards,
         &data,
         &outside,
         &rec.join("writer.prompts"),
@@ -229,10 +245,12 @@ async fn a_child_flows_collected_assets_travel_on_its_branch_or_are_staged_besid
         helper.display(),
         std::fs::canonicalize(fake)?.display().to_string(),
     );
-    let shim = format!(
-        "#!/bin/sh\nexport FAKE_CLI_NO_DELIVERABLE=1\nif [ -n \"$FLOW_NODE_ID\" ]; then\n  export FAKE_CLI_HELPER_CALLS_FILE='{r}'/\"$FLOW_NODE_ID\".calls\n  if [ -d '{r}'/\"$FLOW_NODE_ID\".prompts ]; then\n    unset FAKE_CLI_NO_DELIVERABLE\n    export FAKE_CLI_DELIVERABLE='{r}'/\"$FLOW_NODE_ID\".prompts/$$.md\n  fi\nfi\nPATH='{h}':\"$PATH\" exec node '{f}' --provider codex \"$@\"\n"
-    );
-    write_exe(&bin.join("codex"), &shim)?;
+    for provider in ["codex", "claude"] {
+        let shim = format!(
+            "#!/bin/sh\nexport FAKE_CLI_NO_DELIVERABLE=1\nif [ -n \"$FLOW_NODE_ID\" ]; then\n  printf '%s\\n' \"$@\" > '{r}'/\"$FLOW_NODE_ID\".args\n  export FAKE_CLI_HELPER_CALLS_FILE='{r}'/\"$FLOW_NODE_ID\".calls\n  if [ -d '{r}'/\"$FLOW_NODE_ID\".prompts ]; then\n    unset FAKE_CLI_NO_DELIVERABLE\n    export FAKE_CLI_DELIVERABLE='{r}'/\"$FLOW_NODE_ID\".prompts/$$.md\n  fi\nfi\nPATH='{h}':\"$PATH\" exec node '{f}' --provider {provider} \"$@\"\n"
+        );
+        write_exe(&bin.join(provider), &shim)?;
+    }
     let calls = json!([["write-png", {"path": "art/logo.png", "mark": "g"}],
         ["submit-output", {"output": {"kind": "asset", "paths": ["art/logo.png"]}}]]);
     std::fs::write(rec.join("maker.calls"), calls.to_string())?;
@@ -284,7 +302,7 @@ async fn a_child_flows_collected_assets_travel_on_its_branch_or_are_staged_besid
     save(&d, "flw_top", [steps, json!([]), nodes], &links).await?;
 
     // In Git the asset travels on the child's branch, reaches the top's and `site` is told of it.
-    let (top, handed) = run(&d, &ws, Some("main")).await?;
+    let (top, handed) = run(&d, &ws, "flw_top", Some("main")).await?;
     assert_eq!(top["status"], "Completed", "{top}");
     let nodes: Vec<&str> = handed.iter().map(|h| h.parent_node_id.as_str()).collect();
     assert_eq!(nodes, ["game", "site"]);
@@ -317,7 +335,7 @@ async fn a_child_flows_collected_assets_travel_on_its_branch_or_are_staged_besid
     assert!(told.contains("art/logo.png"), "{told}");
 
     // In a folder without Git it is copied beside the code, and the tree's runs may only read it.
-    let (top, handed) = run(&d, &plain, None).await?;
+    let (top, handed) = run(&d, &plain, "flw_top", None).await?;
     assert_eq!(top["status"], "Completed", "{top}");
     let (read, dir) = manifest(&plain, &handed[0])?;
     let [entry] = read.entries.as_slice() else {
@@ -341,10 +359,22 @@ async fn a_child_flows_collected_assets_travel_on_its_branch_or_are_staged_besid
     let paths = flow_contracts::WorkspacePaths::of(&plain);
     let top_id = SessionId::new(top["id"].as_str().ok_or("id")?);
     let read_only = handover_assets::tree_handover_read_only(&paths, &top_id).await;
-    assert_eq!(
-        read_only.first(),
-        dir.parent().map(Path::to_path_buf).as_ref()
+    let handover = dir.parent().ok_or("the handover folder")?;
+    assert_eq!(read_only.first().map(PathBuf::as_path), Some(handover));
+    // The next step's run is told: its CLI may read the handover folder, never write there.
+    let args = std::fs::read_to_string(rec.join("writer.args"))?;
+    let args: Vec<&str> = args.lines().collect();
+    let shown = handover.display();
+    assert!(
+        args.contains(&format!("--add-dir={shown}").as_str()),
+        "{args:?}"
     );
+    for tool in ["Edit", "Write"] {
+        let deny = format!("--disallowedTools={tool}(");
+        let held =
+            (args.iter()).any(|a| a.starts_with(&deny) && a.ends_with(&format!("{shown}/**)")));
+        assert!(held, "{deny} in {args:?}");
+    }
 
     // A link on the way to the handover folder, or inside it, is refused: nothing is copied.
     let store = d.state().workspaces.open(&plain).await?;
@@ -366,6 +396,34 @@ async fn a_child_flows_collected_assets_travel_on_its_branch_or_are_staged_besid
         handover_assets::tree_handover_read_only(&paths, &SessionId::new("ses_linked")).await;
     assert!(linked.is_empty(), "{linked:?}");
     assert!(names_below(&outside)?.is_empty());
+    // A step that takes cards refuses what the art flow returns: its staged copy goes with it.
+    let nodes = json!([{"node_id": "game", "label": "game", "flow_id": "flw_game",
+        "output_kind": "Cards", "turn_id": "s_game", "position": {"x": 1, "y": 0}}]);
+    let steps = json!([step("s_game", 1, Value::Null)]);
+    save(
+        &d,
+        "flw_cards",
+        [steps, json!([]), nodes],
+        &[("start", "out", "game")],
+    )
+    .await?;
+    let (top, handed) = run(&d, &cards, "flw_cards", None).await?;
+    assert_eq!(
+        (top["status"].as_str(), handed.len()),
+        (Some("Failed"), 0),
+        "{top}"
+    );
+    let refused = cards.join(format!(
+        ".prometheon/sessions/{}/handover",
+        top["id"].as_str().ok_or("id")?
+    ));
+    let left = if refused.exists() {
+        names_below(&refused)?
+    } else {
+        Vec::new()
+    };
+    assert!(left.is_empty(), "a refused handover left {left:?}");
+
     // Nothing of the work lands in the data folder.
     let in_data = names_below(&data)?;
     let work = ["manifest.json", "logo.png", "handover", ".prometheon"];

@@ -1684,6 +1684,7 @@ function parseStartNodeDisableReason(value: unknown, field: string): StartNodeDi
   switch (value) {
     case 'no_picture_maker':
     case 'no_library_tool':
+    case 'cli_not_installed':
       return value;
     default:
       throw new Error(`Invalid StartNodeDisableReason for ${field}`);
@@ -2467,7 +2468,7 @@ function oneOf<T extends string>(options: readonly T[], value: unknown, field: s
 
 const NODE_RUN_STATUSES: readonly NodeRunStatus[] = ['Pending', 'Running', 'Succeeded', 'Skipped', 'Failed', 'Cancelled', 'RolledBack'];
 const REPLAY_FRAME_KINDS: readonly ReplayFrameKind[] = ['NodeState', 'CardMoved', 'ValueEmitted', 'TurnStarted', 'TurnFinished', 'RoundLine'];
-const TIMELINE_MARK_KINDS: readonly TimelineMarkKind[] = ['Delivery', 'Limit', 'Round'];
+const TIMELINE_MARK_KINDS: readonly TimelineMarkKind[] = ['Delivery', 'Limit', 'Round', 'Asset'];
 
 function parseTimelineLaneSpan(value: unknown, field: string): TimelineLaneSpan {
   const rec = expectRecord(value, field);

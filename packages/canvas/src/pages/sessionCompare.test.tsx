@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SessionCompareResponse } from '@prometheon/contracts';
+import type { AssetCatalogRecord, SessionCompareResponse } from '@prometheon/contracts';
+import type { AssetCatalogApiClient } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import { SessionComparePage } from './SessionComparePage';
 
@@ -68,6 +69,31 @@ describe('SessionComparePage (COMPARE-03, 1440x900)', () => {
     expect(document.activeElement).toBe(screen.getByTestId('compare-turn-1'));
     fireEvent.keyDown(screen.getByTestId('compare-turn-1'), { key: 'ArrowUp' });
     expect(document.activeElement).toBe(first);
+  });
+
+  it('compares the assets both sessions kept below the turns when a catalog client is given', async () => {
+    const asset = (id: string, sessionId: string, path: string): AssetCatalogRecord => ({
+      id, session_id: sessionId, run_id: 'run_1', node_id: 'maker', iteration: 1, relative_path: path,
+      file: { hash: `h_${id}`, kind: 'Image', mime: 'image/png', size_bytes: 2_048, filename: path.split('/').pop() ?? id, producer_node: 'maker' },
+      made_by: { by: 'not_reported' }, version: 1, collected_at_utc_ms: 1,
+    });
+    const kept: Readonly<Record<string, readonly AssetCatalogRecord[]>> = {
+      ses_a: [asset('asc_l', 'ses_a', 'art/hero.png')],
+      ses_b: [asset('asc_r', 'ses_b', 'art/hero.png'), asset('asc_m', 'ses_b', 'art/mark.png')],
+    };
+    const listSessionAssets = vi.fn<AssetCatalogApiClient['listSessionAssets']>((sid) => Promise.resolve({ assets: [...(kept[sid] ?? [])] }));
+    const catalog: AssetCatalogApiClient = {
+      listSessionAssets,
+      getSessionAsset: () => Promise.reject(new Error('not read here')),
+      assetContentUrl: (sid, aid) => `http://daemon/api/sessions/${sid}/assets/${aid}/content`,
+    };
+    render(<SessionComparePage client={{ compareSessions: () => Promise.resolve(ANSWER) }} sessions={SESSIONS} assetCatalogClient={catalog} blobUrl={(h) => `http://daemon/api/assets/${h}`} />);
+    fireEvent.change(screen.getByTestId('compare-left'), { target: { value: 'ses_a' } });
+    fireEvent.change(screen.getByTestId('compare-right'), { target: { value: 'ses_b' } });
+    const assets = await screen.findByTestId('compare-assets');
+    expect([...screen.getByTestId('page-compare').querySelectorAll('section[data-testid^="compare-"]')].map((s) => s.getAttribute('data-testid'))).toEqual(['compare-settings', 'compare-turns', 'compare-assets']);
+    expect((await within(assets).findByTestId('asset-comparison-counts')).textContent).toBe('1 in both · 0 only in First · 1 only in Second');
+    expect(listSessionAssets.mock.calls.map(([sid, page]) => [sid, page?.tree])).toEqual([['ses_a', true], ['ses_b', true]]);
   });
 
   it('uses only theme tokens', async () => {

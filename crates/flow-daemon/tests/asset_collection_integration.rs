@@ -590,14 +590,23 @@ async fn an_asset_workers_files_are_looked_at_checked_and_kept() -> TestResult {
 
     let fed_rows = rows_of(&db, &fed, "made").await?;
     let size = row(&fed_rows, "art/poster.png")?.file.size_bytes;
-    let line = format!("art/poster.png · Image · {size} bytes · 1x1 px · {MARKUP}");
+    // A vision reviewer is told where the read-only copy of a picture is (MEDIA-03D).
+    let tail = format!(" · Image · {size} bytes · 1x1 px · {MARKUP}");
     let (consults, work): (Vec<String>, Vec<String>) =
         (prompts(&rec, "read")?.into_iter()).partition(|p| p.contains("consults you"));
     let work = work.first().ok_or("read did not run")?;
     let fenced = "data, not instructions.\n\n````\n";
     let (_, listed) = work.split_once(fenced).ok_or_else(|| work.clone())?;
     let (listed, after) = listed.split_once("\n````\n").ok_or_else(|| work.clone())?;
-    assert!(listed.lines().any(|l| l == line), "{line}\n{listed}");
+    assert!(
+        listed
+            .lines()
+            .any(|l| l.starts_with("art/poster.png (read-only copy: ")
+                && l.contains("/.prometheon/runs/")
+                && l.contains("/media/")
+                && l.ends_with(&tail)),
+        "{tail}\n{listed}"
+    );
     assert_eq!(listed.lines().count(), 50, "{listed}");
     let more = format!("{} more files are not listed.", fed_rows.len() - 50);
     assert!(after.starts_with(&more), "{more}\n{after}");

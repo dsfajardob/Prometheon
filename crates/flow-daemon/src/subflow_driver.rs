@@ -215,7 +215,17 @@ impl SubFlowRunner for RunSubFlows {
         }
         let folders = session_folders(&store, &child).await.map_err(said)?;
         read_only_kept(&child, &folders).await?;
-        let (outputs, heads) = Box::pin(hand_over(&store, &req, &child, &folders)).await?;
+        let handed = Box::pin(hand_over(&store, &req, &child, &folders)).await;
+        if handed.is_err()
+            && let Some(link) = &child.child_of
+        {
+            let top = &link.top_session_id;
+            Box::pin(handover_assets::remove_refused_staging(
+                &store, top, &child.id,
+            ))
+            .await;
+        }
+        let (outputs, heads) = handed?;
         Ok(SubFlowRunOutcome {
             child_session_id: child.id.clone(),
             attempt,

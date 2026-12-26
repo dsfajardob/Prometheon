@@ -63,6 +63,15 @@
       "loop_member_ids": []
     },
     {
+      "id": "flow-art-picture",
+      "kind": "SubFlow",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "loop_member_ids": []
+    },
+    {
       "id": "flow-art-template",
       "kind": "SubFlow",
       "agent_id": null,
@@ -151,6 +160,14 @@
     {
       "source_node": "agent-pm",
       "source_port": "workspace",
+      "target_node": "flow-art-picture",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "workspace",
       "target_node": "flow-art-template",
       "target_port": "workspace",
       "kind": "Forward",
@@ -190,6 +207,14 @@
     },
     {
       "source_node": "build-router",
+      "source_port": "picture",
+      "target_node": "flow-art-picture",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "build-router",
       "source_port": "template",
       "target_node": "flow-art-template",
       "target_port": "feedback",
@@ -223,6 +248,14 @@
     {
       "source_node": "dev-loop",
       "source_port": "continue",
+      "target_node": "flow-art-picture",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "dev-loop",
+      "source_port": "continue",
       "target_node": "flow-art-template",
       "target_port": "feedback",
       "kind": "Forward",
@@ -246,6 +279,22 @@
     },
     {
       "source_node": "flow-art-code",
+      "source_port": "workspace",
+      "target_node": "agent-qa",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "flow-art-picture",
+      "source_port": "text",
+      "target_node": "agent-qa",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "flow-art-picture",
       "source_port": "workspace",
       "target_node": "agent-qa",
       "target_port": "workspace",

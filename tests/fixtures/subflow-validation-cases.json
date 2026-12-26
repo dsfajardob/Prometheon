@@ -1,5 +1,5 @@
 {
-  "about": "Flow steps, the nodes that run another flow: the cases of flow_engine::subflow_validation, which the editor's twin reads too. A case's flows are keyed '<flow id>' or '<flow id>@<pinned version>'. Each flow is defaults.flow, then flow_id and name set to the id of its key, then the case's own fields. Each step gets defaults.step and each agent and flow step defaults.node for the fields it does not give; a step's title and a node's label are its id unless given. A lookup of a flow by id and pinned version takes '<id>@<version>' when the case has it, else '<id>'. 'tree' is every problem validate_subflow_tree finds below the root flow; 'graph' is every problem validate_flow_diagnostics finds in the root flow with a code of graph_codes; 'uses', when given, is flow_uses of the root flow; 'warnings', when given, is every warning subflow_given_warnings finds for the root flow. Each list is compared as a set of code, node id and sentence.",
+  "about": "Flow steps, the nodes that run another flow: the cases of flow_engine::subflow_validation, which the editor's twin reads too; and other flow checks of graph_codes, whose sentences both sides give alike. A case's flows are keyed '<flow id>' or '<flow id>@<pinned version>'. Each flow is defaults.flow, then flow_id and name set to the id of its key, then the case's own fields. Each step gets defaults.step and each agent and flow step defaults.node for the fields it does not give; a step's title and a node's label are its id unless given. A lookup of a flow by id and pinned version takes '<id>@<version>' when the case has it, else '<id>'. 'tree' is every problem validate_subflow_tree finds below the root flow; 'graph' is every problem validate_flow_diagnostics finds in the root flow with a code of graph_codes; 'uses', when given, is flow_uses of the root flow; 'warnings', when given, is every warning subflow_given_warnings finds for the root flow. Each list is compared as a set of code, node id and sentence.",
   "defaults": {
     "flow": {
       "schema_version": 1,
@@ -24,7 +24,8 @@
     "invalid_talk_line_endpoint",
     "subflow_given_invalid",
     "subflow_input_too_long",
-    "subflow_input_ref_invalid"
+    "subflow_input_ref_invalid",
+    "non_exhaustive_conditional_branches"
   ],
   "cases": [
     {
@@ -354,6 +355,57 @@
         { "code": "subflow_input_ref_invalid", "node_id": "s2", "message": "'Art' hands its flow '{reviewer.text}': 'reviewer' runs in a later step, 'Review', so it has returned nothing yet." },
         { "code": "subflow_input_ref_invalid", "node_id": "s2", "message": "'Art' hands its flow '{ghost.text}': No agent or code node 'ghost' is in this flow, or it is switched off." },
         { "code": "subflow_given_invalid", "node_id": "s2", "message": "'Art' hands 'notes': 'reviewer' runs in a later step, 'Review', so it has returned nothing yet." }
+      ]
+    },
+    {
+      "about": "conditional branches that leave a flow step need a default: none of these two is it",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t1" }, { "id": "t2", "order_index": 2 }],
+          "subflow_nodes": [{ "node_id": "s1", "label": "Art", "flow_id": "flw_b", "turn_id": "t1" }],
+          "agents": [{ "node_id": "a", "agent_id": "agt_a", "turn_id": "t2" }, { "node_id": "b", "agent_id": "agt_b", "turn_id": "t2" }],
+          "connections": [
+            { "id": "e1", "from_node": "s1", "from_port": "result", "to_node": "a", "to_port": "feedback", "kind": "Forward", "interaction": "OutputHandoff", "when": "s1.text == 'yes'" },
+            { "id": "e2", "from_node": "s1", "from_port": "result", "to_node": "b", "to_port": "feedback", "kind": "Forward", "interaction": "OutputHandoff", "when": "s1.text == 'no'" }
+          ]
+        },
+        "flw_b": {}
+      },
+      "graph": [
+        { "code": "non_exhaustive_conditional_branches", "node_id": "s1", "message": "Conditional branches from \"Art\" need a default or approved/rejected verdict paths." }
+      ]
+    },
+    {
+      "about": "conditional branches that leave a flow step, one of them the default",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t1" }, { "id": "t2", "order_index": 2 }],
+          "subflow_nodes": [{ "node_id": "s1", "label": "Art", "flow_id": "flw_b", "turn_id": "t1" }],
+          "agents": [{ "node_id": "a", "agent_id": "agt_a", "turn_id": "t2" }, { "node_id": "b", "agent_id": "agt_b", "turn_id": "t2" }],
+          "connections": [
+            { "id": "e1", "from_node": "s1", "from_port": "result", "to_node": "a", "to_port": "feedback", "kind": "Forward", "interaction": "OutputHandoff", "when": "s1.text == 'yes'", "is_default": true },
+            { "id": "e2", "from_node": "s1", "from_port": "result", "to_node": "b", "to_port": "feedback", "kind": "Forward", "interaction": "OutputHandoff", "when": "s1.text == 'no'" }
+          ]
+        },
+        "flw_b": {}
+      }
+    },
+    {
+      "about": "a router whose routes all have a condition and none is the default",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t1" }],
+          "routers": [{
+            "node_id": "r1", "label": "Card maker", "turn_id": "t1", "position": { "x": 0, "y": 0 },
+            "routes": [{ "id": "game", "when": "tag == 'game'", "is_default": false }, { "id": "art", "when": "tag == 'art'", "is_default": false }]
+          }]
+        }
+      },
+      "graph": [
+        { "code": "non_exhaustive_conditional_branches", "node_id": "r1", "message": "Router \"Card maker\" needs a default route or approved/rejected verdict routes." }
       ]
     }
   ]

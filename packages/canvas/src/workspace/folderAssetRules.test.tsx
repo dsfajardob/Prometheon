@@ -89,18 +89,18 @@ describe('a linked folder\'s asset rules in its dialog', () => {
   });
 
   it.each([
-    { name: 'nothing set', paths: '', mb: '', sent: undefined },
+    // Clearing both fields puts the folder back on the defaults: leaving the rules out would keep them.
+    { name: 'nothing set', paths: '', mb: '', sent: {} },
     { name: 'only patterns', paths: ' art/**\n\nsfx/** \n', mb: '', sent: { asset_paths: ['art/**', 'sfx/**'] } },
     { name: 'only a size', paths: '', mb: '200', sent: { max_file_bytes: 200 * MB } },
     { name: 'both', paths: 'art/**', mb: '1', sent: { asset_paths: ['art/**'], max_file_bytes: MB } },
-  ])('sends asset_rules only when something is set ($name)', async ({ paths, mb, sent }) => {
+  ])('sends the asset rules the fields set, none set being the defaults ($name)', async ({ paths, mb, sent }) => {
     const updateFolder = openDialog(makeFolder({ asset_paths: ['old/**'], max_file_bytes: 64 * MB }));
     fireEvent.change(field('dialog-folder-asset-paths'), { target: { value: paths } });
     fireEvent.change(field('dialog-folder-max-file-mb'), { target: { value: mb } });
     fireEvent.click(screen.getByTestId('folder-editor-submit'));
     await waitFor(() => expect(updateFolder).toHaveBeenCalledTimes(1));
     const req = updateFolder.mock.calls[0]?.[1];
-    expect(req !== undefined && 'asset_rules' in req).toBe(sent !== undefined);
     expect(req?.asset_rules).toEqual(sent);
   });
 

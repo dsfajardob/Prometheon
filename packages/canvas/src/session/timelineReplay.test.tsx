@@ -22,6 +22,7 @@ const TIMELINE: SessionTimelineResponse = {
   marks: [
     { kind: 'Delivery', at_utc_ms: T0 + 9_000, label: 'Delivered to main', succeeded: true },
     { kind: 'Round', at_utc_ms: T0 + 1_000, label: 'Round 1' },
+    { kind: 'Asset', at_utc_ms: T0 + 3_000, label: 'Developer asked for a picture: logo' },
   ],
 };
 const frame = (seq: number, atS: number, over: Partial<ReplayFrame>): ReplayFrame => ({ seq, at_utc_ms: T0 + atS * 1_000, kind: 'NodeState', round: 1, label: `frame ${String(seq)}`, ...over });
@@ -72,6 +73,11 @@ describe('Timeline and Replay (1440x900)', () => {
     expect(arrow.getAttribute('aria-label')).toContain('Developer asked Tester');
     expect(screen.getByTestId('timeline-mark-delivery-0').className).toContain('bg-status-success');
     expect(screen.getByTestId('timeline-mark-round-1')).toBeTruthy();
+    // A picture asked for is a quiet row under the lanes, never a line over them.
+    expect(screen.queryByTestId('timeline-mark-asset-2')).toBeNull();
+    const pictureRow = within(screen.getByTestId('timeline-activity-section')).getByTestId('timeline-activity-asset_2');
+    expect([pictureRow.getAttribute('data-activity-kind'), pictureRow.textContent?.includes('Developer asked for a picture: logo')]).toEqual(['asset', true]);
+    expect(within(pictureRow).getByText('Developer asked for a picture: logo').className).toContain('text-muted-foreground');
 
     const gate = screen.getByTestId('timeline-span-You:0');
     expect(gate.getAttribute('data-span-kind')).toBe('GateWait');

@@ -68,10 +68,11 @@ use crate::{
     InvocationRunner,
     agent_configs::build_harness_overviews,
     agent_executor::{
-        AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext, apply_art_direction,
-        apply_session_context_with_answers, apply_talk_roster, grant_asset_tools,
-        grant_question_asking, grant_step_app_tools, grant_talk_lines, plan_answer_only_peers,
-        plan_nodes, refresh_main_parts, set_system_prompts, talk_lines,
+        AgentExecutor, InvocationBridge, PlannedNode, ReworkMediaContext, SessionRunContext,
+        apply_art_direction, apply_session_context_with_media, apply_talk_roster,
+        grant_asset_tools, grant_question_asking, grant_step_app_tools, grant_talk_lines,
+        plan_answer_only_peers, plan_nodes, refresh_main_parts, resolve_planned_asset_generation,
+        resolve_planned_vision, set_system_prompts, talk_lines,
     },
     code_executor::CodeExecutor,
     concurrency_pool::GlobalConcurrencyPool,
@@ -105,6 +106,80 @@ use crate::{
 };
 
 const CANCEL_WAIT_TIMEOUT_MS: u64 = 1_900;
+
+struct RunMediaPrep {
+    catalog: Option<flow_contracts::catalog::ModelCatalogOverridesFile>,
+    rework: Option<ReworkMediaContext>,
+    has_session_assets: bool,
+}
+
+/// Loads user catalog overrides and, for non-trial session runs, existing session catalog assets
+/// plus open review comments for rework briefs. Boxed to keep `start_run`'s stack frame small.
+fn prepare_run_media_context<'a>(
+    data_dir: Option<&'a Path>,
+    db: &'a WorkspaceDb,
+    session: Option<&'a SessionRunContext>,
+    is_trial: bool,
+) -> BoxFuture<'a, RunMediaPrep> {
+    Box::pin(async move {
+        let catalog = match data_dir {
+            Some(dir) => crate::catalog_routes::read_catalog(dir).await.ok(),
+            None => None,
+        };
+        let Some(ctx) = session.filter(|_| !is_trial) else {
+            return RunMediaPrep {
+                catalog,
+                rework: None,
+                has_session_assets: false,
+            };
+        };
+        let assets: Vec<flow_contracts::AssetCatalogRecord> = db
+            .list_session_assets(&ctx.session_id, None, flow_contracts::ASSETS_IN_BRIEF_MAX)
+            .await
+            .map(|page| page.assets)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|rec| {
+                ctx.card
+                    .as_ref()
+                    .is_none_or(|c| rec.card_id.as_ref().is_none_or(|rc| rc == &c.id))
+            })
+            .collect();
+        let has_session_assets = !assets.is_empty();
+        let rework = if ctx.feedback.is_some() {
+            let comments = match ctx.card.as_ref() {
+                Some(card) => db
+                    .list_review_comments(&ctx.session_id, &card.id)
+                    .await
+                    .unwrap_or_default(),
+                None => {
+                    let round = ctx.key_scope.as_ref().map_or(1, |k| k.round);
+                    let step = crate::sessions_db::CommentSubject::Step {
+                        turn_id: &ctx.turn_id,
+                        round,
+                    };
+                    db.list_review_comments(&ctx.session_id, step)
+                        .await
+                        .unwrap_or_default()
+                }
+            };
+            (!comments.is_empty() || assets.iter().any(|a| a.source_path.is_some())).then_some(
+                ReworkMediaContext {
+                    comments,
+                    assets,
+                    asset_generation: BTreeMap::new(),
+                },
+            )
+        } else {
+            None
+        };
+        RunMediaPrep {
+            catalog,
+            rework,
+            has_session_assets,
+        }
+    })
+}
 
 /// Pure predicate returning `true` when `status` is a terminal run lifecycle state.
 #[must_use]
@@ -2533,6 +2608,17 @@ impl RunManager {
         } else {
             (project_art_direction(&db).await?, plain_node_kinds)
         };
+        let mut media_prep =
+            prepare_run_media_context(data_dir, &db, session.as_ref(), is_trial).await;
+        let supports_vision = resolve_planned_vision(
+            &planned,
+            media_prep.catalog.as_ref(),
+            self.harness_registry.as_ref(),
+        );
+        if let Some(rework) = &mut media_prep.rework {
+            rework.asset_generation =
+                resolve_planned_asset_generation(&planned, self.harness_registry.as_ref());
+        }
         let session = match session.zip(project) {
             Some((ctx, project)) => {
                 let scope = match ctx.card.as_ref() {
@@ -2549,7 +2635,7 @@ impl RunManager {
                         answered.insert(node_id.clone(), rows);
                     }
                 }
-                Some(apply_session_context_with_answers(
+                Some(apply_session_context_with_media(
                     &mut flow,
                     &mut planned,
                     &answer_only_peers,
@@ -2558,6 +2644,8 @@ impl RunManager {
                     &talk,
                     &pinned,
                     &answered,
+                    media_prep.rework.as_ref(),
+                    media_prep.has_session_assets,
                 ))
             }
             None => {
@@ -2574,7 +2662,14 @@ impl RunManager {
                 let made = materialize_run_art_dirs(&workspace, assets, &run_id, art);
                 let (materialized, dirs) = made.await.map_err(DaemonError::Unprocessable)?;
                 let art_dir = materialized.as_ref().and_then(|a| a.dir.to_str());
-                apply_art_direction(&mut flow, &mut planned, &effective_node_kinds, art, art_dir);
+                apply_art_direction(
+                    &mut flow,
+                    &mut planned,
+                    &effective_node_kinds,
+                    art,
+                    art_dir,
+                    &supports_vision,
+                );
                 (materialized, dirs)
             }
             None => (None, Vec::new()),
@@ -2621,6 +2716,7 @@ impl RunManager {
                 .with_talk(talk)
                 .with_answer_only_peers(answer_only_peers)
                 .with_read_only(read_only_dirs)
+                .with_supports_vision(supports_vision)
                 .with_submit_commits(is_git_workspace, run_folders.clone())
                 .with_plugin_servers(plugin_servers)
                 .with_event_sink(Arc::clone(&sink)),
@@ -2801,6 +2897,8 @@ impl RunManager {
             .await?;
         db.set_run_composed_prompts(&run_id, &composed_prompts)
             .await?;
+        let run_media_cleanup =
+            crate::run_media::RunMediaCleanupGuard::new(workspace.clone(), run_id.clone());
         let (exec_workspace, trial_exec) = match trial_meta {
             Some(meta) => {
                 let (ws, ctx) = start_trial_repo(&workspace, &db, &run_id, meta).await?;
@@ -2857,6 +2955,7 @@ impl RunManager {
             let _run_guard = run_guard;
             let _run_docs = run_docs;
             let run_art = run_art;
+            let run_media_cleanup = run_media_cleanup;
             let _queue_watch = queue_watch;
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
@@ -2923,6 +3022,7 @@ impl RunManager {
             };
 
             drop(run_art);
+            run_media_cleanup.finish().await;
             flusher_stop.cancel();
             let _ = flusher_handle.await;
             sink.flush_logs().await;

@@ -142,6 +142,27 @@ pub fn attach_assets(returns: &mut ChildReturns, entries: &[HandoverAssetEntry])
     problems
 }
 
+/// Removes the handover folder of `child` (its staged copies and `manifest.json`) after its
+/// handover was refused, never through a link. A child that handed over before keeps it: its
+/// stored handover points there.
+pub async fn remove_refused_staging(store: &WorkspaceStore, top: &SessionId, child: &SessionId) {
+    if !matches!(store.db().get_handover(child).await, Ok(None)) {
+        return;
+    }
+    let paths = store.paths();
+    let Some(dir) = paths.session_handover_assets_dir(top, child) else {
+        return;
+    };
+    let removed = match no_link_below(&paths.workspace_root, &dir).await {
+        Ok(true) => tokio::fs::remove_dir_all(&dir).await,
+        Ok(false) => Ok(()),
+        Err(err) => Err(err),
+    };
+    if let Err(err) = removed {
+        tracing::warn!(session = %child, "a refused handover's folder was left: {err}");
+    }
+}
+
 /// `sessions/<top>/handover` of the tree of `top` (as stored and as the system resolves it) when
 /// it is a folder there, reached through no link: the runs of that tree may only read it.
 pub async fn tree_handover_read_only(paths: &WorkspacePaths, top: &SessionId) -> Vec<PathBuf> {

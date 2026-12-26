@@ -759,3 +759,444 @@ async fn readonly_diff_pair_report_manifest_used_by_tree_and_range_content() -> 
     d.shutdown().await;
     outcome
 }
+
+/// MEDIA-03D integration tests:
+/// 1. `save_asset` validates & persists `source_path` / `preview_file`, `asset_collector` /
+///    `asset_catalog` persist them, and `model_supports_vision == Some(false)` forces candidate 0
+///    with notice.
+/// 2. `agent_executor` passes `model_supports_vision` into `art_direction_part` (omitting ref
+///    paths when `Some(false)`) and forwards `source_path` into rework briefs.
+/// 3. Vision-capable (`!= Some(false)`) downstream/reviewer runs materialize read-only files
+///    under `.prometheon/runs/<run_id>/media/`, name them in `assets_brief_part`, clean up on
+///    run end, and `OrphanReaper` sweeps leftover `media/` dirs; non-vision runs skip it.
+#[tokio::test]
+async fn vision_source_path_preview_file_and_run_media_lifecycle() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let [bin, helper, rec, prompts, ws, data] =
+        ["bin", "helper", "rec", "prompts", "ws", "data"].map(|p| root.join(p));
+    for dir in [&bin, &helper, &rec, &prompts, &ws, &data] {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_exe(&helper.join("prometheon-tool"), HELPER)?;
+    let fake = std::fs::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs"),
+    )?;
+    let shim = format!(
+        "#!/bin/sh\n\
+         case \" $* \" in *\" --version \"*|*\" -V \"*) exec node '{}' --provider codex \"$@\" ;; esac\n\
+         input=$(cat)\n\
+         pf=$(mktemp '{}/p.XXXXXX')\n\
+         printf '%s\\n%s' \"$*\" \"$input\" > \"$pf\"\n\
+         ls '{}/.prometheon/runs/'*/media/* 2>/dev/null >> '{}/seen_media.log' || true\n\
+         export FAKE_CLI_NO_DELIVERABLE=1\n\
+         export FAKE_CLI_HELPER_CALLS_FILE='{}/make.calls'\n\
+         printf '%s' \"$input\" | PATH='{}:'\"$PATH\" exec node '{}' --provider codex \"$@\"\n",
+        fake.display(),
+        prompts.display(),
+        ws.display(),
+        rec.display(),
+        rec.display(),
+        helper.display(),
+        fake.display()
+    );
+    write_exe(&bin.join("codex"), &shim)?;
+
+    std::fs::create_dir_all(ws.join("work"))?;
+    std::fs::write(ws.join("README.md"), "# Vision\n")?;
+    std::fs::write(ws.join("work/hero.blend"), b"BLENDER-v300")?;
+    std::fs::write(ws.join("work/not_img.txt"), b"plain text")?;
+    git_out(&ws, &["init", "-q", "-b", "main"])?;
+    git_out(&ws, &["add", "-A"])?;
+    git_out(&ws, &["commit", "-q", "--no-verify", "-m", "init"])?;
+
+    let d = start_daemon_with_detector(
+        support::accepted(DaemonConfig {
+            data_dir: data,
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        }),
+        Arc::new(FakeCodex(bin)),
+    )
+    .await?;
+
+    let outcome: TestResult = async {
+        // Register blind (supports_vision: false) and vision (supports_vision: true) models.
+        send(
+            &d,
+            Method::PUT,
+            "/api/catalog",
+            json!({
+                "schema_version": 1,
+                "harnesses": {
+                    "Codex": {
+                        "harness_id": "Codex",
+                        "cli_models": [],
+                        "user_overrides": [
+                            { "id": "gpt-blind", "label": "Blind", "efforts": [], "supports_vision": false },
+                            { "id": "gpt-vision", "label": "Vision", "efforts": [], "supports_vision": true }
+                        ],
+                        "removed_model_ids": []
+                    }
+                }
+            }),
+        )
+        .await?;
+
+        let proj = send(
+            &d,
+            Method::POST,
+            "/api/projects",
+            json!({ "name": "Vision", "description": "", "root_path": ws }),
+        )
+        .await?;
+
+        // Save project art direction with a raster reference picture + text note.
+        let store = d.state().workspaces.open(&ws).await?;
+        let ref_handle = store
+            .asset_store()
+            .put_bytes(
+                b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRref0",
+                "ref.png",
+                AssetKind::Image,
+                "image/png",
+                &NodeId::new("art_ref"),
+            )
+            .await?;
+        let art = flow_contracts::ArtDirection {
+            style: "Bold cel shading".to_owned(),
+            references: vec![flow_contracts::ArtReference {
+                id: flow_contracts::ArtReferenceId::new("arf_v1"),
+                file: ref_handle,
+                note: Some("Keep thick outlines".to_owned()),
+                added_at_utc_ms: 1,
+            }],
+            ..Default::default()
+        };
+        store.db().save_art_direction(&art, Some(0)).await?;
+
+        let mk_agent = |name: &str, model: &str, worker: bool| {
+            let mut rt = json!({
+                "runtime_kind": "cli_harness", "provider": "Codex", "model": model,
+                "system_prompt": "", "main_prompt": "Do work.",
+                "tools": { "read": true, "edit": true, "shell": false, "web": false, "library_item_ids": [] }
+            });
+            let contract = if worker {
+                rt["asset_worker"] = json!({ "ways": ["code"], "output_path": "art", "candidate_count": 4 });
+                json!({ "kind": "asset", "accepted_mimes": [] })
+            } else {
+                json!({ "kind": "cards" })
+            };
+            json!({
+                "project_id": null, "name": name, "role": name, "avatar_cas_hash": null,
+                "runtime": rt, "output_contract": contract,
+                "budgets": { "timeout_secs": 60, "max_turns": null, "max_consults": null }
+            })
+        };
+        let planner = send(&d, Method::POST, "/api/agents", mk_agent("P", "gpt-vision", false)).await?["id"]
+            .as_str()
+            .ok_or("no planner")?
+            .to_owned();
+        let blind_maker = send(&d, Method::POST, "/api/agents", mk_agent("BlindMaker", "gpt-blind", true)).await?["id"]
+            .as_str()
+            .ok_or("no maker")?
+            .to_owned();
+        send(&d, Method::POST, "/api/flows", serde_json::to_value(build_flow(&planner, &blind_maker)?)?).await?;
+
+        // AC 1: invalid source_path / preview_file refused, valid ones persisted, take=1 forced to 0 on blind model.
+        std::fs::write(
+            rec.join("make.calls"),
+            json!([
+                ["write-png", { "path": "art/c0.png", "mark": "cand0" }],
+                ["write-png", { "path": "art/c1.png", "mark": "cand1" }],
+                ["write-png", { "path": "art/prev.png", "mark": "prev" }],
+                ["save-asset", { "name": "bad1", "files": ["art/c0.png"], "way": "code", "source_path": "../escape.blend" }],
+                ["save-asset", { "name": "bad2", "files": ["art/c0.png"], "way": "code", "preview_file": "work/not_img.txt" }],
+                ["save-asset", {
+                    "name": "hero", "files": ["art/c0.png", "art/c1.png"], "way": "code", "take": 1,
+                    "source_path": "work/hero.blend", "preview_file": "art/prev.png"
+                }]
+            ])
+            .to_string(),
+        )?;
+
+        let sid = send(
+            &d,
+            Method::POST,
+            "/api/sessions",
+            json!({
+                "project_id": proj["id"], "flow_id": "flw_media_swap", "title": "Vision",
+                "brief": "Hero.", "yolo_enabled": false, "turns": [], "cards_by": "user",
+                "delivery_policy": "Manual"
+            }),
+        )
+        .await?["id"]
+            .as_str()
+            .ok_or("no sid")?
+            .to_owned();
+        send(
+            &d,
+            Method::POST,
+            &format!("/api/sessions/{sid}/cards"),
+            json!({
+                "code": "A", "title": "Card A", "brief": "Hero.",
+                "acceptance_criteria": "Saved.", "column": "Backlog", "tags": [], "depends_on_codes": []
+            }),
+        )
+        .await?;
+
+        let (s1, gates1) = wait_gate(&d, &ws, &sid, |s, g| {
+            s.cards.first().is_some_and(|c| gate_of(g, c).is_some())
+        })
+        .await?;
+        let card_a = s1.cards.first().ok_or("no card A")?.clone();
+        let gate_1 = gate_of(&gates1, &card_a).ok_or("no gate 1")?.clone();
+
+        let page: SessionAssetsResponse = serde_json::from_value(
+            send(&d, Method::GET, &format!("/api/sessions/{sid}/assets"), Value::Null).await?,
+        )?;
+        let hero = page
+            .assets
+            .iter()
+            .find(|a| a.relative_path == "art/hero.png")
+            .ok_or("missing hero")?;
+        assert_eq!(hero.source_path.as_deref(), Some("work/hero.blend"));
+        assert_eq!(hero.preview_file.as_ref().map(|p| p.mime.as_str()), Some("image/png"));
+        let AssetMadeBy::Try { ref try_id } = hero.made_by else {
+            return Err("expected Try".into());
+        };
+        let taken = store.db().get_asset_try(try_id).await?.and_then(|t| t.taken).ok_or("no taken")?;
+        assert_eq!(taken.taken_index, 0, "non-vision model must force candidate 0");
+        assert!(
+            taken.notice.as_deref().is_some_and(|n| n.contains("does not read pictures")),
+            "{:?}",
+            taken.notice
+        );
+        assert_eq!(taken.source_path.as_deref(), Some("work/hero.blend"));
+        assert!(taken.preview_file.is_some());
+
+        // AC 2a: blind model's art_direction_part includes note but omits reference file paths.
+        let read_prompts = || -> Vec<String> {
+            std::fs::read_dir(&prompts)
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+                .collect()
+        };
+        let p1 = read_prompts().join("\n");
+        assert!(p1.contains("Keep thick outlines"), "missing art note");
+        assert!(!p1.contains("reference-1.png"), "blind model must not receive reference file path");
+
+        // AC 2b: send back with open media comment -> rework brief forwards source_path.
+        let cb = card_branch_name(&SessionId::new(&sid), &card_a.code).ok_or("no card branch")?;
+        let head_sha = String::from_utf8_lossy(&git_out(&ws, &["rev-parse", &cb])?).trim().to_owned();
+        send(
+            &d,
+            Method::POST,
+            &format!("/api/sessions/{sid}/cards/{}/comments", card_a.id),
+            json!({
+                "commit_sha": head_sha, "path": "art/hero.png", "side": "New",
+                "start_line": 0, "end_line": 0, "line_text": "", "body": "Sharpen outline",
+                "asset_id": hero.id, "media_anchor": { "kind": "image_point", "x_norm": 0.5, "y_norm": 0.5 }
+            }),
+        )
+        .await?;
+        for entry in std::fs::read_dir(&prompts)?.filter_map(Result::ok) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+        std::fs::write(
+            rec.join("make.calls"),
+            json!([
+                ["write-png", { "path": "art/c2.png", "mark": "rework" }],
+                ["save-asset", { "name": "hero", "files": ["art/c2.png"], "way": "code", "source_path": "work/hero.blend" }]
+            ])
+            .to_string(),
+        )?;
+        send(
+            &d,
+            Method::POST,
+            &format!("/api/sessions/{sid}/gates/{}/decide", gate_1.gate_id),
+            serde_json::to_value(flow_contracts::GateDecisionRequest {
+                expected_version: gate_1.version,
+                decision: flow_contracts::GateDecision::SendBack {
+                    note: "Revise hero.".to_owned(),
+                },
+                confirm_open_comments: None,
+            })?,
+        )
+        .await?;
+        wait_gate(&d, &ws, &sid, |s, g| {
+            s.cards.first().is_some_and(|c| gate_of(g, c).is_some_and(|og| og.gate_id != gate_1.gate_id))
+        })
+        .await?;
+        let p2 = read_prompts().join("\n");
+        assert!(
+            p2.contains("Source file: work/hero.blend (edit the source file and re-export art/hero.png)."),
+            "expected source_path in rework brief: {p2}"
+        );
+
+        // AC 3: downstream vision-capable vs non-vision reviewer runs + run-end cleanup + orphan reap.
+        let catalog_img = store
+            .asset_store()
+            .put_bytes(
+                b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRrev0",
+                "off_tree.png",
+                AssetKind::Image,
+                "image/png",
+                &NodeId::new("prev"),
+            )
+            .await?;
+        let off_rec = store
+            .db()
+            .keep_collected_assets(
+                &CollectedNodeRun {
+                    session_id: Some(SessionId::new(&sid)),
+                    turn_id: None,
+                    card_id: None,
+                    run_id: RunId::new("run_earlier"),
+                    node_id: NodeId::new("prev"),
+                    iteration: 0,
+                    invocation_id: None,
+                    agent_id: None,
+                    folder_id: None,
+                },
+                vec![CollectedFile {
+                    relative_path: "art/not_in_worktree.png".to_owned(),
+                    file: catalog_img,
+                    measures: None,
+                    scene: None,
+                    description: Some("Off-tree render".to_owned()),
+                    made_by: AssetMadeBy::NotReported,
+                    in_lfs: false,
+                }],
+            )
+            .await?
+            .remove(0);
+
+        let vis_rev = send(&d, Method::POST, "/api/agents", mk_agent("VisRev", "gpt-vision", false)).await?["id"]
+            .as_str()
+            .ok_or("no vis_rev")?
+            .to_owned();
+        let blind_rev = send(&d, Method::POST, "/api/agents", mk_agent("BlindRev", "gpt-blind", false)).await?["id"]
+            .as_str()
+            .ok_or("no blind_rev")?
+            .to_owned();
+        std::fs::write(rec.join("make.calls"), "[]")?;
+
+        for (label, agent_id, expect_media) in [("vision", vis_rev, true), ("blind", blind_rev, false)] {
+            for entry in std::fs::read_dir(&prompts)?.filter_map(Result::ok) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+            let _ = std::fs::remove_file(rec.join("seen_media.log"));
+            let (in_p, out_p) = default_ports_for_kind(&NodeKind::Agent {
+                agent_id: Some(agent_id.clone().into()),
+                overrides: None,
+                output_globs: Vec::new(),
+                required_output: Some(OutputKind::Text),
+            });
+            let (s_in, s_out) = default_ports_for_kind(&NodeKind::Start {});
+            let (e_in, e_out) = default_ports_for_kind(&NodeKind::End {});
+            let rev_flow = FlowGraph {
+                id: FlowId::from(format!("flw_rev_{label}")),
+                name: format!("Rev {label}"),
+                description: String::new(),
+                nodes: vec![
+                    FlowNode { id: NodeId::from("start"), label: "Start".into(), position: NodePosition::default(), kind: NodeKind::Start {}, inputs: s_in, outputs: s_out, ui_meta: None },
+                    FlowNode {
+                        id: NodeId::from("rev"), label: "Rev".into(), position: NodePosition::default(),
+                        kind: NodeKind::Agent { agent_id: Some(agent_id.into()), overrides: None, output_globs: Vec::new(), required_output: Some(OutputKind::Text) },
+                        inputs: in_p, outputs: out_p, ui_meta: None,
+                    },
+                    FlowNode { id: NodeId::from("end"), label: "End".into(), position: NodePosition::default(), kind: NodeKind::End {}, inputs: e_in, outputs: e_out, ui_meta: None },
+                ],
+                edges: vec![FlowEdge {
+                    id: "e1".into(), source_node: NodeId::from("start"), source_port: PortId::from(ports::START_OUT),
+                    target_node: NodeId::from("rev"), target_port: PortId::from(ports::HARNESS_IN_PROMPT),
+                    kind: EdgeKind::Forward, interaction: None, when: None, is_default: None, fan_out: None, handoff_mode: None,
+                }],
+                ui_meta: None,
+            };
+            let ctx = flow_daemon::agent_executor::SessionRunContext {
+                session_id: SessionId::new(&sid),
+                turn_id: TurnId::new("trn_rev"),
+                brief: "Review assets.".to_owned(),
+                card: None,
+                repair: None,
+                feedback: None,
+                no_send_back: Default::default(),
+                resume: None,
+                breakpoints: None,
+                node_overrides: Default::default(),
+                owner_routes: Vec::new(),
+                appetite: None,
+                no_appetite: Default::default(),
+                given: None,
+                node_kinds: Default::default(),
+                key_scope: None,
+                handed_in: Default::default(),
+                session_flow: None,
+                round_report: None,
+                folder_bases: Default::default(),
+                art_direction: None,
+            };
+            let started = d
+                .state()
+                .run_manager
+                .start_run(flow_daemon::run_manager::RunLaunch::Graph {
+                    flow: rev_flow,
+                    workspace_root: Some(ws.clone()),
+                    session: Some(ctx),
+                })
+                .await
+                .map_err(|e| format!("start_run {label}: {e:?}"))?;
+            let deadline = Instant::now() + WAIT;
+            while Instant::now() < deadline {
+                let active = d.state().run_manager.active_run_ids().await;
+                let st = store.db().get_run_status(&started.run_id).await?;
+                if !active.contains(&started.run_id)
+                    && st.is_some_and(flow_daemon::run_manager::is_terminal_run_status)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let seen_media = std::fs::read_to_string(rec.join("seen_media.log")).unwrap_or_default();
+            let rev_prompt = read_prompts().join("\n");
+            let media_dir = store.paths().run_media_dir(&started.run_id).ok_or("media dir")?;
+            assert!(!media_dir.exists(), "{label}: run_media dir must be cleaned up on run end");
+            if expect_media {
+                assert!(seen_media.contains(off_rec.id.as_str()), "vision reviewer must see materialized media: {seen_media}");
+                assert!(rev_prompt.contains("/media/") && rev_prompt.contains(off_rec.id.as_str()), "vision reviewer prompt must name materialized media path: {rev_prompt}");
+            } else {
+                assert!(seen_media.trim().is_empty(), "blind reviewer must not materialize media: {seen_media}");
+                assert!(!rev_prompt.contains("/media/"), "blind reviewer prompt must not name /media/: {rev_prompt}");
+            }
+        }
+
+        // Orphan reap sweeps leftover runs/<run_id>/media/ directory.
+        let orphan_run = RunId::new("run_orphan_media");
+        let made = flow_daemon::materialize_run_media(
+            store.paths(),
+            store.asset_store().as_ref(),
+            &orphan_run,
+            &ws,
+            std::slice::from_ref(&off_rec),
+        )
+        .await?
+        .ok_or("expected orphan media")?;
+        assert!(made.dir.exists());
+        let reaper = flow_daemon::OrphanReaper::new(
+            d.state().db.clone(),
+            Arc::clone(&d.state().workspaces),
+            Arc::clone(&d.state().run_manager),
+        );
+        let _ = reaper.sweep_all().await;
+        assert!(!made.dir.exists(), "orphan reaper must remove leftover runs/<run_id>/media");
+        Ok(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}

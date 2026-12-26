@@ -693,9 +693,11 @@ pub enum TimelineMarkKind {
     Delivery,
     Limit,
     Round,
+    /// A picture asked for or handed in, or the files a node made kept: a quiet row.
+    Asset,
 }
 
-/// A moment on the timeline: a delivery, a limit, the start of a round.
+/// A moment on the timeline: a delivery, a limit, the start of a round, an asset.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TimelineMark {
     pub kind: TimelineMarkKind,

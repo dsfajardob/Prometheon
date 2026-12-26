@@ -431,6 +431,26 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                     label: format!("Round {round}"),
                     succeeded: None,
                 }),
+                SessionEvent::PictureRequested { request } => marks.push(asset_mark(
+                    at,
+                    format!(
+                        "{} asked for a picture: {}",
+                        src.lane_of(&request.node_id, Some(&request.agent_id)),
+                        request.name
+                    ),
+                )),
+                SessionEvent::PictureFulfilled { request } => marks.push(asset_mark(
+                    at,
+                    format!("Picture handed in: {}", request.name),
+                )),
+                SessionEvent::AssetsCollected { node_id, kept } => marks.push(asset_mark(
+                    at,
+                    format!(
+                        "{kept} {} kept from {}",
+                        if *kept == 1 { "file" } else { "files" },
+                        src.lane_of(node_id, None)
+                    ),
+                )),
                 // Not drawn on the timeline. Named one by one so a new event has to be placed.
                 SessionEvent::SessionStarted { .. }
                 | SessionEvent::SettingsChanged { .. }
@@ -504,10 +524,7 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                 | SessionEvent::ChangeSetRecorded { .. }
                 | SessionEvent::ChildSessionStarted { .. }
                 | SessionEvent::ChildSessionEnded { .. }
-                | SessionEvent::HandoverMade { .. }
-                | SessionEvent::PictureRequested { .. }
-                | SessionEvent::PictureFulfilled { .. }
-                | SessionEvent::AssetsCollected { .. } => {}
+                | SessionEvent::HandoverMade { .. } => {}
             },
         }
     }
@@ -618,6 +635,16 @@ fn gate_span(
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
+
+/// A picture or a node's kept files: a quiet row, never a mark that says how it went.
+fn asset_mark(at_utc_ms: i64, label: String) -> TimelineMark {
+    TimelineMark {
+        kind: TimelineMarkKind::Asset,
+        at_utc_ms,
+        label,
+        succeeded: None,
+    }
+}
 
 fn session_event(event: &StoredEvent) -> Option<&SessionEvent> {
     match &event.payload {
@@ -869,6 +896,81 @@ mod tests {
             (mark.kind, mark.succeeded, mark.at_utc_ms),
             (TimelineMarkKind::Delivery, Some(true), 9_000)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn pictures_and_kept_files_are_quiet_rows_on_the_timeline_and_stay_off_the_card_line()
+    -> TestResult {
+        let request = |state: Value| {
+            json!({ "id": "pic_1", "session_id": "ses_1", "turn_id": "trn_1", "card_id": "crd_1",
+                "run_id": "run_1", "node_id": "art", "invocation_id": "inv_1", "agent_id": "agt_1",
+                "try_id": "ast_1", "name": "logo", "prompt": "a fox", "size": null, "references": [],
+                "watch_folder": null, "target_stem": "assets/logo", "asked_at_utc_ms": 10, "state": state })
+        };
+        let file = json!({ "hash": "def", "kind": "Image", "mime": "image/png", "size_bytes": 512,
+            "filename": "logo.png", "producer_node": "art" });
+        let handed = json!({ "state": "fulfilled", "file": file, "by": "watched_folder",
+            "original_name": "fox.png", "at_utc_ms": 30 });
+        let on_card = |seq: u64, ts: i64, event: Value| -> Result<StoredEvent, serde_json::Error> {
+            stored(
+                seq,
+                ts,
+                Some("crd_1"),
+                EventPayload::Session(serde_json::from_value(event)?),
+            )
+        };
+        let events = vec![
+            on_card(
+                1,
+                100,
+                json!({ "type": "picture_requested", "request": request(json!({ "state": "pending" })) }),
+            )?,
+            on_card(
+                2,
+                200,
+                json!({ "type": "picture_fulfilled", "request": request(handed) }),
+            )?,
+            on_card(
+                3,
+                300,
+                json!({ "type": "assets_collected", "node_id": "art", "kept": 1 }),
+            )?,
+            on_card(
+                4,
+                400,
+                json!({ "type": "assets_collected", "node_id": "art", "kept": 3 }),
+            )?,
+        ];
+        let names = BTreeMap::from([(NodeId::from("art".to_owned()), "Artist".to_owned())]);
+        let src = TimelineSources {
+            events: &events,
+            invocations: &[],
+            stored_spans: &[],
+            node_names: &names,
+            agent_names: &BTreeMap::new(),
+            code_nodes: &BTreeSet::new(),
+            now_utc_ms: 1_000,
+        };
+        let timeline = project_session_timeline(&src);
+        let rows: Vec<_> = (timeline.marks.iter())
+            .map(|m| (m.kind, m.at_utc_ms, m.label.as_str(), m.succeeded))
+            .collect();
+        let quiet = TimelineMarkKind::Asset;
+        assert_eq!(
+            rows,
+            [
+                (quiet, 100, "Artist asked for a picture: logo", None),
+                (quiet, 200, "Picture handed in: logo", None),
+                (quiet, 300, "1 file kept from Artist", None),
+                (quiet, 400, "3 files kept from Artist", None),
+            ]
+        );
+        assert!(timeline.lanes.is_empty() && timeline.arrows.is_empty());
+        let card = CardId::from("crd_1".to_owned());
+        let line =
+            crate::timeline_replay::project_card_timeline(&card, &events, &[], &BTreeMap::new());
+        assert!(line.iterations.is_empty(), "{line:?}");
         Ok(())
     }
 

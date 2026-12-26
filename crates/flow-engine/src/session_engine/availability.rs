@@ -25,11 +25,12 @@ use crate::{
 };
 
 /// The asset workers of `graph` a start turns off because every way of theirs is blocked here
-/// ([`asset_way_blockers`]): their CLI cannot make pictures (`asset_generation`) or, when it
-/// can, is not in `installed` (the CLIs detection found here; `None` while detection has not
-/// run, and then no CLI counts as missing), or none of the Library tools they may use is in
-/// `available_library_tools` (on, set up and found on this computer). A node already off, or
-/// whose CLI is not known, is left to the other checks. The sentences name no flow and no agent.
+/// ([`asset_way_blockers`]): their CLI cannot make pictures (`asset_generation`), none of the
+/// Library tools they may use is in `available_library_tools` (on, set up and found on this
+/// computer), or their CLI is not in `installed` (the CLIs detection found here; `None` while
+/// detection has not run, and then no CLI counts as missing), which blocks every way. A node
+/// already off, or whose CLI is not known, is left to the other checks. The sentences name no
+/// flow and no agent.
 #[must_use]
 pub fn evaluate_start_node_availability(
     graph: &FlowGraph,
@@ -37,7 +38,7 @@ pub fn evaluate_start_node_availability(
     available_library_tools: &BTreeSet<LibraryItemId>,
     installed: Option<&BTreeSet<HarnessId>>,
 ) -> Vec<AutoDisabledNode> {
-    use StartNodeDisableReason::{NoLibraryTool, NoPictureMaker};
+    use StartNodeDisableReason::{CliNotInstalled, NoLibraryTool, NoPictureMaker};
     let on = (graph.nodes.iter()).filter(|n| !validation.disabled_nodes.contains(&n.id));
     on.filter_map(|node| {
         let NodeKind::Agent {
@@ -65,9 +66,9 @@ pub fn evaluate_start_node_availability(
         let settings =
             resolve_agent_settings(profile, &layers, harnesses, validation.installed_harnesses);
         let cli = harnesses.get(&settings.provider)?;
+        let missing = installed.is_some_and(|set| !set.contains(&settings.provider));
         // A CLI that makes pictures but is not here makes none.
-        let absent = cli.capabilities.asset_generation
-            && installed.is_some_and(|set| !set.contains(&settings.provider));
+        let absent = cli.capabilities.asset_generation && missing;
         let capabilities = HarnessCapabilities {
             asset_generation: cli.capabilities.asset_generation && !absent,
             ..cli.capabilities
@@ -75,35 +76,69 @@ pub fn evaluate_start_node_availability(
         let tools_on: Vec<LibraryItemId> = (settings.library_item_ids.into_iter())
             .filter(|t| available_library_tools.contains(t))
             .collect();
-        let mut blockers = asset_way_blockers(worker, &capabilities, &tools_on);
-        let pictures = (blockers.iter_mut()).filter(|b| b.way == AssetWay::Picture && absent);
-        for b in pictures {
-            b.reason = format!(
-                "{}, the CLI that makes its pictures, is not installed here.",
-                cli.display_name
-            );
+        let blockers = asset_way_blockers(worker, &capabilities, &tools_on);
+        // Each way with what blocks it here; a way of a CLI that is not here is blocked too.
+        let mut blocked: Vec<(StartNodeDisableReason, String)> = Vec::new();
+        for way in worker.ways.iter() {
+            let found = blockers.iter().find(|b| b.way == way);
+            let named = cli.display_name.as_str();
+            blocked.push(match (way, found) {
+                (AssetWay::Picture, Some(_)) if absent => (
+                    NoPictureMaker,
+                    format!("{named}, the CLI that makes its pictures, is not installed here."),
+                ),
+                (AssetWay::Picture, Some(b)) => (NoPictureMaker, b.reason.clone()),
+                (AssetWay::Tool, Some(b)) => (NoLibraryTool, b.reason.clone()),
+                (
+                    AssetWay::Template
+                    | AssetWay::Code
+                    | AssetWay::Picture
+                    | AssetWay::Tool
+                    | AssetWay::ByHand,
+                    Some(_) | None,
+                ) if missing => (
+                    CliNotInstalled,
+                    format!("{named}, the CLI it works with, is not installed here."),
+                ),
+                (
+                    AssetWay::Template
+                    | AssetWay::Code
+                    | AssetWay::Picture
+                    | AssetWay::Tool
+                    | AssetWay::ByHand,
+                    Some(_) | None,
+                ) => return None,
+            });
         }
-        if blockers.len() < worker.ways.iter().count() {
+        if blocked.is_empty() {
             return None;
         }
-        let mut reasons: Vec<StartNodeDisableReason> = (blockers.iter())
-            .filter_map(|b| match b.way {
-                AssetWay::Picture => Some(NoPictureMaker),
-                AssetWay::Tool => Some(NoLibraryTool),
-                AssetWay::Template | AssetWay::Code | AssetWay::ByHand => None,
-            })
-            .collect();
+        let mut reasons: Vec<StartNodeDisableReason> = blocked.iter().map(|(r, _)| *r).collect();
         reasons.sort_unstable();
         reasons.dedup();
-        let said: Vec<&str> = blockers.iter().map(|b| b.reason.as_str()).collect();
+        let mut said: Vec<&str> = Vec::new();
+        for (_, sentence) in &blocked {
+            if !said.contains(&sentence.as_str()) {
+                said.push(sentence);
+            }
+        }
+        let install = format!(
+            "Install {}, or choose another CLI for it.",
+            cli.display_name
+        );
         let fixes: Vec<String> = (reasons.iter())
-            .map(|r| match r {
-                NoPictureMaker if absent => format!(
+            .filter_map(|r| match r {
+                // One sentence says to install the CLI when another way needs it too.
+                NoPictureMaker if absent && reasons.contains(&CliNotInstalled) => None,
+                NoPictureMaker if absent => Some(format!(
                     "Install {}, or choose another CLI that can make pictures for it.",
                     cli.display_name
-                ),
-                NoPictureMaker => "Choose a CLI that can make pictures for it.".to_owned(),
-                NoLibraryTool => "Turn on a Library tool it may use and set it up here.".to_owned(),
+                )),
+                NoPictureMaker => Some("Choose a CLI that can make pictures for it.".to_owned()),
+                NoLibraryTool => {
+                    Some("Turn on a Library tool it may use and set it up here.".to_owned())
+                }
+                CliNotInstalled => Some(install.clone()),
             })
             .collect();
         Some(AutoDisabledNode {
@@ -349,7 +384,9 @@ mod tests {
 
     #[test]
     fn a_start_turns_off_the_asset_workers_whose_every_way_is_blocked_here() {
-        use StartNodeDisableReason::{NoLibraryTool as Lib, NoPictureMaker as Pic};
+        use StartNodeDisableReason::{
+            CliNotInstalled as Cli, NoLibraryTool as Lib, NoPictureMaker as Pic,
+        };
         let agents = by_id(
             &[
                 profile("agt_pic", "h_plain", &["picture"], &[]),
@@ -391,7 +428,7 @@ mod tests {
         // their reasons)
         type Off<'a> = &'a [(&'a str, &'a [StartNodeDisableReason])];
         type Row<'a> = (&'a [&'a str], Option<&'a [&'a str]>, Off<'a>);
-        let rows: [Row<'_>; 3] = [
+        let rows: [Row<'_>; 4] = [
             (
                 &[],
                 None,
@@ -414,6 +451,18 @@ mod tests {
                     ("both", &[Pic, Lib]),
                     ("pic", &[Pic]),
                     ("pic_art", &[Pic]),
+                    ("tool_b", &[Lib]),
+                ],
+            ),
+            // A CLI that is not here works no way: a Template or Tool way is off with it.
+            (
+                &["mcp-a"],
+                Some(&["h_art"]),
+                &[
+                    ("both", &[Pic, Lib]),
+                    ("mixed", &[Pic, Cli]),
+                    ("pic", &[Pic]),
+                    ("tool", &[Cli]),
                     ("tool_b", &[Lib]),
                 ],
             ),
@@ -447,6 +496,29 @@ mod tests {
                 );
                 assert!(!said.contains("agt_") && !said.contains("flw_"), "{said}");
                 assert_eq!(node.step_id, Some(StepId::from("s1")));
+            }
+            let said_of = |id: &str| {
+                (got.iter().find(|n| n.node_id.as_str() == id))
+                    .map(|n| (n.summary.clone(), n.remediation.clone()))
+            };
+            if found
+                .as_ref()
+                .is_some_and(|f| !f.contains(&HarnessId::new("h_plain")))
+            {
+                let fix = "Install h_plain, or choose another CLI for it.";
+                assert_eq!(
+                    (said_of("tool"), said_of("mixed")),
+                    (
+                        Some((
+                            "h_plain, the CLI it works with, is not installed here. The session runs without it.".to_owned(),
+                            Some(fix.to_owned())
+                        )),
+                        Some((
+                            "h_plain, the CLI it works with, is not installed here. This CLI cannot make pictures itself. The session runs without it.".to_owned(),
+                            Some(format!("Choose a CLI that can make pictures for it. {fix}"))
+                        ))
+                    )
+                );
             }
             let both = got.iter().find(|n| n.node_id.as_str() == "both").unwrap();
             assert_eq!(
