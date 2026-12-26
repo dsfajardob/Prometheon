@@ -580,8 +580,9 @@ async fn tool_assets_makes_a_model_and_a_sprite_through_the_library_tools() -> T
     Ok(())
 }
 
-/// (5) Game dev hands its `template` and `code` art cards each to a child Image assets session on
-/// the card's branch; QA sends the template card back once, and both of its children stay.
+/// (5) Game dev hands its `template`, `code` and `picture` art cards each to a child Image assets
+/// session on the card's branch; QA sends the template card back once, and both of its children
+/// stay.
 #[tokio::test]
 async fn game_dev_sends_art_cards_to_image_assets_children_and_keeps_both_on_a_send_back()
 -> TestResult {
@@ -592,6 +593,7 @@ async fn game_dev_sends_art_cards_to_image_assets_children_and_keeps_both_on_a_s
     let cards = [
         card("A-1", "Badge art", "template"),
         card("A-2", "Tile art", "code"),
+        card("A-3", "Splash art", "picture"),
     ];
     b.plan(json!({"cards": cards, "send_back": "Badge art", "send_backs": 1}))?;
     let s = b.run(b.start("tpl_game_dev", json!({}))).await?;
@@ -634,6 +636,7 @@ async fn game_dev_sends_art_cards_to_image_assets_children_and_keeps_both_on_a_s
         |node: &str, code: &str, file: &str| (json!(node), json!(code), vec![file.to_owned()]);
     let want = vec![
         kid("flow-art-code", "A-2", "assets/code/tiles.png"),
+        kid("flow-art-picture", "A-3", "assets/picture/hero.png"),
         kid("flow-art-template", "A-1", "assets/template/badge.svg"),
         kid("flow-art-template", "A-1", "assets/template/badge.svg"),
     ];

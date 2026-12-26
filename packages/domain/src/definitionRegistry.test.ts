@@ -660,7 +660,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     ['tpl_marketing', ['agt_studio_marketer', 'agt_studio_copywriter'], []],
     ['tpl_game_studio', [], ['tpl_image_assets', 'tpl_game_dev', 'tpl_marketing']],
     ['tpl_game_studio_loop', [], ['tpl_game_studio']],
-    ['tpl_game_dev', ['agt_starter_pm', 'agt_starter_frontend', 'agt_starter_qa'], ['tpl_image_assets', 'tpl_image_assets', 'tpl_tool_assets']],
+    ['tpl_game_dev', ['agt_starter_pm', 'agt_starter_frontend', 'agt_starter_qa'], ['tpl_image_assets', 'tpl_image_assets', 'tpl_image_assets', 'tpl_tool_assets']],
   ];
 
   it('ships the six studio flows naming agents and flows by id only, with no secret, key or address', () => {
