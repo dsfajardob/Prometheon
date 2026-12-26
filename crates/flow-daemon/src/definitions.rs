@@ -1271,7 +1271,8 @@ mod tests {
                 "{id} unexpected checked_versions"
             );
             // Size defaults are our own rough heuristics, labelled as such, so every harness
-            // ships them; prices are claims about a provider and are never shipped (below).
+            // ships them; a price is a claim about a provider, shipped only as read from its
+            // published list and dated (below).
             assert!(
                 entry.definition.estimate_defaults.is_some(),
                 "{id} must ship estimate_defaults"
@@ -1287,11 +1288,14 @@ mod tests {
                     "{id}/{} unexpected default_effort",
                     model.id
                 );
-                assert!(
-                    model.price_per_mtok.is_none(),
-                    "{id}/{} must not ship price_per_mtok",
-                    model.id
-                );
+                if let Some(price) = model.price_per_mtok {
+                    assert!(
+                        price.source == Some(flow_contracts::PriceSource::ProviderList)
+                            && price.effective_date.is_some(),
+                        "{id}/{} ships a price that is not the provider's dated list",
+                        model.id
+                    );
+                }
             }
             for cmd in &entry.definition.commands {
                 let expected_parser = match (id, cmd.command.as_str()) {
