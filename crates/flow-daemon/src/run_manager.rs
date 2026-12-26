@@ -46,6 +46,7 @@ use flow_engine::{
     find_agents_blocked_by_local_server,
     library_inject::RunPlugin,
     library_scan::scan_library_tree,
+    project_rules::{BriefAttachment, attach_files_to_briefs},
     resolve_agent, resolve_effective_plugins,
     session_engine::slice_compiler::ExternalTalk,
     trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
@@ -404,6 +405,24 @@ impl EventPublisher {
             }
         }
     }
+}
+
+/// The files a session's launch stored: a picture by the path of its blob in the workspace CAS.
+fn launch_attachments(
+    session: Option<&flow_contracts::Session>,
+    assets: &dyn AssetStore,
+) -> Vec<BriefAttachment> {
+    let files = (session.and_then(|s| s.launch_snapshot.as_ref()))
+        .and_then(|launch| launch.attachments.as_deref())
+        .unwrap_or_default();
+    (files.iter())
+        .map(|file| BriefAttachment {
+            name: file.name.clone(),
+            stored_image: (file.hash.as_ref())
+                .filter(|_| matches!(file.kind, flow_contracts::AssetKind::Image))
+                .and_then(|hash| assets.blob_path(hash).ok()),
+        })
+        .collect()
 }
 
 fn default_node_snapshot(node_id: &NodeId, iteration: u32) -> NodeExecutionSnapshot {
@@ -2404,12 +2423,16 @@ impl RunManager {
             .map_err(|err| StartRunError::WorkspaceOpen(workspace.workspace_root.clone(), err))?;
         let db = store.db().clone();
         let session_id = session.as_ref().map(|ctx| ctx.session_id.clone());
-        // A child session's agents wait in line with the rest of its tree.
-        let top_session_id = match &session_id {
-            Some(sid) => (db.get_session(sid, None).await?).and_then(|s| s.child_of),
+        let session_row = match &session_id {
+            Some(sid) => db.get_session(sid, None).await?,
             None => None,
-        }
-        .map(|link| link.top_session_id);
+        };
+        // A child session's agents wait in line with the rest of its tree.
+        let top_session_id = (session_row.as_ref())
+            .and_then(|s| s.child_of.clone())
+            .map(|link| link.top_session_id);
+        // The files the person attached at launch, named in every brief (SHELL-01).
+        let attached = launch_attachments(session_row.as_ref(), store.asset_store().as_ref());
         // Flow steps find or start their child sessions, with the round's values for a brief.
         let has_subflow = (flow.nodes.iter()).any(|n| matches!(n.kind, NodeKind::SubFlow { .. }));
         let subflows = match (self.subflows.get().and_then(Weak::upgrade), &session) {
@@ -2666,6 +2689,16 @@ impl RunManager {
                 None
             }
         };
+        // A CLI that reads pictures opens the attached ones in the CAS, read-only.
+        let reads_images: BTreeMap<NodeId, bool> = (planned.keys())
+            .map(|id| {
+                (
+                    id.clone(),
+                    supports_vision.get(id).copied().flatten() == Some(true),
+                )
+            })
+            .collect();
+        let attached_dirs = attach_files_to_briefs(&mut flow, &attached, &reads_images);
         let (run_art, art_dirs) = match art_direction
             .as_ref()
             .filter(|_| run_has_asset_node(&flow, &planned, &effective_node_kinds))
@@ -2722,7 +2755,7 @@ impl RunManager {
                 }
             }
         }
-        for dir in art_dirs {
+        for dir in art_dirs.into_iter().chain(attached_dirs) {
             if !read_only_dirs.contains(&dir) {
                 read_only_dirs.push(dir);
             }

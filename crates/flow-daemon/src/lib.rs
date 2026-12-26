@@ -23,6 +23,7 @@ pub mod asset_collector;
 pub mod asset_templates;
 pub mod asset_tools;
 pub mod asset_tries_db;
+pub mod asset_upload_routes;
 pub mod attention_routes;
 pub mod attention_watch;
 pub mod avatar;
