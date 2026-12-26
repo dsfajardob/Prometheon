@@ -40,6 +40,7 @@ pub mod pricing;
 pub mod processes;
 pub mod projects_agents;
 pub mod prompt_lab;
+pub mod prompt_parts;
 pub mod questions;
 pub mod repeat;
 pub mod run_keys;
@@ -200,6 +201,7 @@ pub use projects_agents::{
     generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use prompt_lab::*;
+pub use prompt_parts::*;
 pub use questions::{
     AgentDecisionRecord, AnswerQuestionsRequest, AnswerQuestionsResponse, AskUserQuestionInput,
     AskUserToolInput, QUESTION_CHOICE_MAX_CHARS, QUESTION_CHOICES_MAX, QUESTION_CHOICES_MIN,
