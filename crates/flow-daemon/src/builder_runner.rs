@@ -250,6 +250,7 @@ async fn fold_line(
             | HarnessStreamEvent::LogLine { .. }
             | HarnessStreamEvent::Asset { .. }
             | HarnessStreamEvent::Quota { .. }
+            | HarnessStreamEvent::PlanWindow { .. }
             | HarnessStreamEvent::LimitHit { .. }
             | HarnessStreamEvent::Unknown { .. }
             | HarnessStreamEvent::UnknownEvent { .. } => {}

@@ -447,6 +447,7 @@ impl StreamSummary {
                 | HarnessStreamEvent::LogLine { .. }
                 | HarnessStreamEvent::Asset { .. }
                 | HarnessStreamEvent::LimitHit { .. }
+                | HarnessStreamEvent::PlanWindow { .. }
                 | HarnessStreamEvent::Conversation { .. } => {}
             }
         }
@@ -934,6 +935,7 @@ fn process_parsed_line(
             | HarnessStreamEvent::Usage { .. }
             | HarnessStreamEvent::Asset { .. }
             | HarnessStreamEvent::Quota { .. }
+            | HarnessStreamEvent::PlanWindow { .. }
             | HarnessStreamEvent::LimitHit { .. }
             | HarnessStreamEvent::Conversation { .. }
             | HarnessStreamEvent::SessionStarted { .. }

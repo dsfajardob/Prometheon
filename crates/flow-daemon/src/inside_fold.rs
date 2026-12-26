@@ -241,6 +241,7 @@ impl InsideTracker {
                 | HarnessStreamEvent::LogLine { .. }
                 | HarnessStreamEvent::Usage { .. }
                 | HarnessStreamEvent::Quota { .. }
+                | HarnessStreamEvent::PlanWindow { .. }
                 | HarnessStreamEvent::LimitHit { .. }
                 | HarnessStreamEvent::Conversation { .. }
                 | HarnessStreamEvent::SessionStarted { .. }

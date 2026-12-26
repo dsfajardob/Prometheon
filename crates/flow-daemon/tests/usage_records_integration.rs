@@ -396,7 +396,7 @@ async fn a_populated_store_at_56_upgrades_to_57_with_its_rows_kept() -> TestResu
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(pool)
         .await?;
-    assert_eq!(version, 57);
+    assert_eq!(version, 62, "the store goes on to the latest step");
     type Kept = (
         String,
         Option<i64>,
