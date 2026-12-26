@@ -569,11 +569,10 @@ fn parse_claude_json(
                 .unwrap_or("rate_limit")
                 .to_owned();
             let message = first_non_empty_str(info, &["message", "status"]).map(str::to_owned);
-            let reset_unix_ms = info
-                .get("resetsAt")
-                .and_then(Value::as_u64)
-                .map(|secs| secs.saturating_mul(1000))
-                .or_else(|| info.get("reset_unix_ms").and_then(Value::as_u64));
+            // Seconds or milliseconds, as the plan windows read them; 0 is no time.
+            let reset_unix_ms = super::plan_windows::reset_ms(info.get("resetsAt"))
+                .or_else(|| super::plan_windows::reset_ms(info.get("reset_unix_ms")))
+                .and_then(|ms| u64::try_from(ms).ok());
             // Sent whenever the plan's limit information changes: only a refusal is a hit, and a
             // status word this class does not know is none. A refusal while the run goes on with
             // extra usage is a warning.
@@ -1047,6 +1046,24 @@ mod tests {
                 },
             }]
         );
+        // A reset in milliseconds is kept as it is, and 0 is no reset time.
+        let hit_reset = |at: &str| {
+            let line = format!(
+                r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","rateLimitType":"five_hour","resetsAt":{at}}}}}"#
+            );
+            ClaudeCodeHarness
+                .parse_stream_line(&line, StreamSource::Stdout)
+                .into_iter()
+                .find_map(|e| {
+                    if let HarnessStreamEvent::LimitHit { reset_unix_ms, .. } = e {
+                        Some(reset_unix_ms)
+                    } else {
+                        None
+                    }
+                })
+        };
+        assert_eq!(hit_reset("1700000000000"), Some(reset_unix_ms));
+        assert_eq!(hit_reset("0"), Some(None));
         for quiet in ["allowed", "a_word_from_a_later_version"] {
             assert_eq!(limit(quiet), Vec::new(), "{quiet}");
         }
