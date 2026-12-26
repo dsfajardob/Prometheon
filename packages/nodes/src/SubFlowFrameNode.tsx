@@ -50,6 +50,8 @@ export type SubFlowFrameLive = {
   readonly summary: string;
   /** On a step that works once per card: how many of its sessions are at work, and its cards. */
   readonly atWork: number | null;
+  /** Collected assets of this frame's session tree; shown in the header when > 0. */
+  readonly assetCount?: number | undefined;
   readonly cards: readonly { readonly code: string; readonly light: SubFlowLight; readonly selected: boolean }[];
   readonly onSelectCard: (code: string) => void;
   readonly nodes: readonly SubFlowLiveNode[];
@@ -208,6 +210,11 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
             <Badge tone="warning" testId={`subflow-frame-needs-${frameId}`} className="px-1.5 py-0 text-[11px]">{`Needs ${props.needs.join(', ')}`}</Badge>
           ) : null}
           {live?.atWork != null ? <Badge tone="info" testId={`subflow-frame-at-work-${frameId}`} className="px-1.5 py-0 text-[11px] tabular-nums">{`${String(live.atWork)} at work`}</Badge> : null}
+          {live?.assetCount != null && live.assetCount > 0 ? (
+            <Badge tone="neutral" testId={`subflow-frame-assets-${frameId}`} className="px-1.5 py-0 text-[11px] tabular-nums">
+              {`${String(live.assetCount)} ${live.assetCount === 1 ? 'asset' : 'assets'}`}
+            </Badge>
+          ) : null}
         </span>
         {far ? null : <span data-testid={`subflow-frame-interface-${frameId}`} className="block truncate text-[11px] leading-4 text-muted-foreground">{live === undefined ? interfaceLine(props) : live.summary}</span>}
       </button>
