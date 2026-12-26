@@ -306,6 +306,18 @@ pub async fn keep(
             taken.relative_path == found.path
                 && (taken.candidates.get(index)).is_some_and(|c| c.hash == file.hash)
         });
+        if let Some((try_id, taken)) = made {
+            if let Some(src) = taken.source_path.as_deref()
+                && let Err(why) = crate::asset_tools::validate_source_path_syntax(src)
+            {
+                tracing::warn!(%try_id, path = %found.path, %why, "ignoring invalid source_path on asset try");
+            }
+            if let Some(prev) = taken.preview_file.as_ref()
+                && !flow_engine::media_review::is_passive_raster_image_mime(&prev.mime)
+            {
+                tracing::warn!(%try_id, path = %found.path, mime = %prev.mime, "ignoring non-raster preview_file on asset try");
+            }
+        }
         let description = (look.descriptions.get(&found.path).cloned())
             .or_else(|| made.and_then(|(_, taken)| taken.description.clone()));
         files.push(CollectedFile {

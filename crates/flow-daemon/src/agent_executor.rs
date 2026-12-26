@@ -200,6 +200,45 @@ fn plan_one_node(
     })
 }
 
+/// Resolves each planned node's `supports_vision` from the optional user catalog merged over
+/// the harness descriptor.
+#[must_use]
+pub fn resolve_planned_vision(
+    planned: &BTreeMap<NodeId, PlannedNode>,
+    catalog: Option<&flow_contracts::catalog::ModelCatalogOverridesFile>,
+    registry: &dyn HarnessRegistry,
+) -> BTreeMap<NodeId, Option<bool>> {
+    planned
+        .iter()
+        .map(|(id, plan)| {
+            let vision = crate::run_media::resolve_model_supports_vision(
+                catalog,
+                registry,
+                &plan.snapshot.provider,
+                &plan.snapshot.model,
+            );
+            (id.clone(), vision)
+        })
+        .collect()
+}
+
+/// Resolves whether each planned node's CLI harness supports native picture generation.
+#[must_use]
+pub fn resolve_planned_asset_generation(
+    planned: &BTreeMap<NodeId, PlannedNode>,
+    registry: &dyn HarnessRegistry,
+) -> BTreeMap<NodeId, bool> {
+    planned
+        .iter()
+        .map(|(id, plan)| {
+            let can = registry
+                .get(&plan.snapshot.provider)
+                .is_some_and(|b| b.harness_capabilities().asset_generation);
+            (id.clone(), can)
+        })
+        .collect()
+}
+
 /// The planned agent of every bound agent node of `flow`, with its node overrides and the run's
 /// `changes` over them applied. Its system prompt parts are the agent's own until
 /// [`set_system_prompts`] puts in the ones composed for the run.
@@ -715,10 +754,11 @@ pub fn apply_art_direction(
     node_kinds: &BTreeMap<NodeId, OutputKind>,
     art: &ArtDirection,
     art_dir: Option<&str>,
+    supports_vision: &BTreeMap<NodeId, Option<bool>>,
 ) {
-    let Some(part) = flow_engine::art_direction::art_direction_part(art, art_dir, None) else {
+    if art.is_empty() {
         return;
-    };
+    }
     let has_prompt_in = prompt_in_targets(flow);
     for node in &mut flow.nodes {
         let (
@@ -744,11 +784,16 @@ pub fn apply_art_direction(
         {
             continue;
         }
+        let vision = supports_vision.get(&node.id).copied().flatten();
+        let Some(part) = flow_engine::art_direction::art_direction_part(art, art_dir, vision)
+        else {
+            continue;
+        };
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
         vars.insert(ART_DIRECTION_VAR.to_owned(), part.content.clone());
         let prompt_in = has_prompt_in.contains(&node.id);
         *prompt_template = with_slot(prompt_template, ART_DIRECTION_VAR, prompt_in);
-        plan.prompt.main_parts.push(part.clone());
+        plan.prompt.main_parts.push(part);
     }
 }
 
@@ -824,6 +869,58 @@ pub fn apply_session_context_with_peers(
     )
 }
 
+/// Open review comments and kept session assets used to enrich rework briefs with
+/// media anchors, pixel dimensions, `source_path` reminders, and in-place edit hints.
+#[derive(Clone, Debug, Default)]
+pub struct ReworkMediaContext {
+    pub comments: Vec<ReviewComment>,
+    pub assets: Vec<AssetCatalogRecord>,
+    pub asset_generation: BTreeMap<NodeId, bool>,
+}
+
+/// Enriches a send-back `feedback` brief with media metadata from `rework`: upgrades any
+/// plain `open_comments_brief` block to `open_comments_brief_with_media` (pixel dimensions,
+/// `source_path`, and `asset_generation` edit hint) and appends `source_path` reminders for
+/// kept assets not already mentioned.
+#[must_use]
+pub fn enhance_feedback_with_media(
+    feedback: &str,
+    rework: &ReworkMediaContext,
+    asset_generation: bool,
+) -> String {
+    let plain = flow_engine::review_comments::open_comments_brief(&rework.comments);
+    let media_ctx = flow_engine::media_review::MediaBriefContext::from_records(
+        &rework.assets,
+        asset_generation,
+    );
+    let rich =
+        flow_engine::review_comments::open_comments_brief_with_media(&rework.comments, &media_ctx);
+    let mut out = if !plain.is_empty() && feedback.contains(&plain) && rich != plain {
+        feedback.replacen(&plain, &rich, 1)
+    } else {
+        feedback.to_owned()
+    };
+    let mut seen_paths = BTreeSet::new();
+    for record in &rework.assets {
+        if !seen_paths.insert(record.relative_path.as_str()) {
+            continue;
+        }
+        if let Some(src) = record
+            .source_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !out.contains(src)
+        {
+            out.push_str(&format!(
+                "\n\nSource file: {src} (edit the source file and re-export {}).",
+                record.relative_path
+            ));
+        }
+    }
+    out
+}
+
 /// [`apply_session_context_with_peers`] with each node's previously answered questions for this
 /// card or turn scope appended as a fenced untrusted `RuntimeFooter` part.
 #[allow(clippy::too_many_arguments)]
@@ -837,6 +934,35 @@ pub fn apply_session_context_with_answers(
     pinned: &BTreeMap<NodeId, PinnedContext>,
     answered_questions: &BTreeMap<NodeId, Vec<UserQuestion>>,
 ) -> BridgeSession {
+    apply_session_context_with_media(
+        flow,
+        planned,
+        answer_only_peers,
+        ctx,
+        project,
+        talk,
+        pinned,
+        answered_questions,
+        None,
+        false,
+    )
+}
+
+/// [`apply_session_context_with_answers`] plus media rework context (`source_path` /
+/// media-anchored comment enrichment) and session catalog asset brief slot wiring.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_session_context_with_media(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    answer_only_peers: &BTreeMap<NodeId, PlannedNode>,
+    ctx: &SessionRunContext,
+    project: &Project,
+    talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+    pinned: &BTreeMap<NodeId, PinnedContext>,
+    answered_questions: &BTreeMap<NodeId, Vec<UserQuestion>>,
+    rework_media: Option<&ReworkMediaContext>,
+    has_session_assets: bool,
+) -> BridgeSession {
     let has_prompt_in = prompt_in_targets(flow);
     let names = agent_names(planned, answer_only_peers);
     let repair = ctx.repair.as_deref().map(|message| ComposedPromptPart {
@@ -844,13 +970,11 @@ pub fn apply_session_context_with_answers(
         source: Some("repair".to_owned()),
         content: format!("## Fix your last output\n{}", message.trim()),
     });
-    let feedback = (ctx.feedback.as_deref())
-        .filter(|note| !note.trim().is_empty())
-        .map(|note| ComposedPromptPart {
-            origin: PromptPartOrigin::RuntimeFooter,
-            source: Some("feedback".to_owned()),
-            content: format!("## Feedback from the person\n{}", note.trim()),
-        });
+    let raw_feedback = ctx
+        .feedback
+        .as_deref()
+        .map(str::trim)
+        .filter(|note| !note.is_empty());
     // The graph as bound, for the binder's rule run again with the session's brief.
     let bound = flow.clone();
     let fed_by = planned_feeders(flow, planned);
@@ -931,7 +1055,25 @@ pub fn apply_session_context_with_answers(
         );
         extra.extend(ctx.given.clone());
         extra.extend(ctx.round_report.clone());
-        extra.extend(feedback.clone());
+        let node_feedback = raw_feedback.map(|note| {
+            let body = match rework_media {
+                Some(rework) => {
+                    let asset_gen = rework
+                        .asset_generation
+                        .get(&node.id)
+                        .copied()
+                        .unwrap_or(false);
+                    enhance_feedback_with_media(note, rework, asset_gen)
+                }
+                None => note.to_owned(),
+            };
+            ComposedPromptPart {
+                origin: PromptPartOrigin::RuntimeFooter,
+                source: Some("feedback".to_owned()),
+                content: format!("## Feedback from the person\n{body}"),
+            }
+        });
+        extra.extend(node_feedback);
         extra.extend(repair.clone());
         extra.extend(
             answered_questions
@@ -958,7 +1100,7 @@ pub fn apply_session_context_with_answers(
             *prompt_template = with_slot(prompt_template, "brief", prompt_in);
         }
         *prompt_template = with_slot(prompt_template, SESSION_CONTEXT_VAR, prompt_in);
-        if fed_by.contains_key(&node.id) {
+        if fed_by.contains_key(&node.id) || has_session_assets {
             vars.insert(ASSETS_BEFORE_VAR.to_owned(), ASSETS_BEFORE_MARK.to_owned());
             *prompt_template = with_slot(prompt_template, ASSETS_BEFORE_VAR, prompt_in);
         }
@@ -1004,6 +1146,8 @@ pub struct InvocationBridge {
     /// The run's other writable Git folders, committed with the node's own worktree when it asks
     /// and, for a code agent without a shell, when it hands its work in.
     folders: Vec<RunFolder>,
+    /// Per-node resolved `supports_vision` (`Some(false)` skips reviewer media materialization).
+    supports_vision: BTreeMap<NodeId, Option<bool>>,
 }
 
 impl InvocationBridge {
@@ -1025,7 +1169,15 @@ impl InvocationBridge {
             plugin_servers: BTreeMap::new(),
             event_sink: None,
             folders: Vec::new(),
+            supports_vision: BTreeMap::new(),
         }
+    }
+
+    /// Sets per-node model vision capabilities for reviewer media materialization.
+    #[must_use]
+    pub fn with_supports_vision(mut self, map: BTreeMap<NodeId, Option<bool>>) -> Self {
+        self.supports_vision = map;
+        self
     }
 
     /// Attaches the run's event sink so cancelled asking invocations emit their token telemetry.
@@ -1180,10 +1332,63 @@ impl HarnessAdapter for InvocationBridge {
                 ContractError::Other(format!("The files made before it could not be read: {e}"))
             })?);
         }
+        if made_before.is_empty()
+            && let Some(bridge) = self.session.as_ref()
+            && let Ok(page) = self
+                .store
+                .db()
+                .list_session_assets(&bridge.session_id, None, ASSETS_IN_BRIEF_MAX)
+                .await
+        {
+            let mut seen_paths = BTreeSet::new();
+            for rec in page.assets {
+                if rec.run_id == req.run_id {
+                    continue;
+                }
+                if let Some(cid) = &bridge.card_id
+                    && rec.card_id.as_ref().is_some_and(|rc| rc != cid)
+                {
+                    continue;
+                }
+                if seen_paths.insert(rec.relative_path.clone()) {
+                    made_before.push(rec);
+                }
+            }
+        }
+        let mut read_only_list = self.read_only.clone();
+        let mut brief_records = made_before.clone();
+        let node_vision = self.supports_vision.get(&req.node_id).copied().flatten();
+        if node_vision != Some(false) && !made_before.is_empty() {
+            let materialized = crate::run_media::materialize_run_media(
+                self.store.paths(),
+                self.store.asset_store().as_ref(),
+                &req.run_id,
+                &req.workdir,
+                &made_before,
+            )
+            .await
+            .map_err(ContractError::Other)?;
+            if let Some(media) = materialized {
+                for dir in media.read_only_dirs {
+                    if !read_only_list.contains(&dir) {
+                        read_only_list.push(dir);
+                    }
+                }
+                for rec in &mut brief_records {
+                    if let Some(media_path) = media.paths_by_asset.get(&rec.id) {
+                        rec.relative_path = format!(
+                            "{} (read-only copy: {})",
+                            rec.relative_path,
+                            media_path.display()
+                        );
+                    }
+                }
+            }
+        }
         let told = (&mut prompt, &mut req.command_line);
-        put_assets_before(told, assets_brief_part(&made_before));
+        put_assets_before(told, assets_brief_part(&brief_records));
         let snapshot = &snapshot;
-        let read_only_dirs = (!self.read_only.is_empty()).then(|| self.read_only.clone());
+        let read_only_dirs = (!read_only_list.is_empty()).then_some(read_only_list);
         let mut invocation = AgentInvocation {
             read_only_dirs: read_only_dirs.clone(),
             model: Some(snapshot.model.clone()).filter(|m| !m.is_empty()),

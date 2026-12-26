@@ -31,6 +31,27 @@ const COLS: &str = "id, session_id, turn_id, card_id, run_id, node_id, iteration
      agent_id, folder_id, relative_path, blake3_hash, kind, mime, size_bytes, filename, \
      measures_json, scene_json, description, try_id, version, in_lfs, collected_at_utc_ms";
 
+const JOIN_COLS: &str = "a.id, a.session_id, a.turn_id, a.card_id, a.run_id, a.node_id, \
+     a.iteration, a.invocation_id, a.agent_id, a.folder_id, a.relative_path, a.blake3_hash, \
+     a.kind, a.mime, a.size_bytes, a.filename, a.measures_json, a.scene_json, a.description, \
+     a.try_id, a.version, a.in_lfs, a.collected_at_utc_ms, t.taken_json AS try_taken_json";
+
+fn taken_media_fields(raw_taken_json: Option<&str>) -> (Option<String>, Option<AssetHandle>) {
+    let Some(taken) =
+        raw_taken_json.and_then(|raw| serde_json::from_str::<flow_contracts::AssetTaken>(raw).ok())
+    else {
+        return (None, None);
+    };
+    let source_path = taken
+        .source_path
+        .as_deref()
+        .and_then(|s| crate::asset_tools::validate_source_path_syntax(s).ok());
+    let preview_file = taken
+        .preview_file
+        .filter(|h| flow_engine::media_review::is_passive_raster_image_mime(&h.mime));
+    (source_path, preview_file)
+}
+
 /// The node run whose files are kept by one call of [`WorkspaceDb::keep_collected_assets`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollectedNodeRun {
@@ -136,8 +157,20 @@ fn row_to_record(row: &SqliteRow) -> Result<AssetCatalogRecord, DaemonError> {
         version: u32::try_from(int("version")?).unwrap_or(0),
         in_lfs: (int("in_lfs")? != 0).then_some(true),
         collected_at_utc_ms: int("collected_at_utc_ms")?,
-        source_path: None,
-        preview_file: None,
+        source_path: taken_media_fields(
+            row.try_get::<Option<String>, _>("try_taken_json")
+                .ok()
+                .flatten()
+                .as_deref(),
+        )
+        .0,
+        preview_file: taken_media_fields(
+            row.try_get::<Option<String>, _>("try_taken_json")
+                .ok()
+                .flatten()
+                .as_deref(),
+        )
+        .1,
     })
 }
 
@@ -212,7 +245,17 @@ async fn insert_next_version(
     .bind(now_utc_ms())
     .fetch_one(&mut *conn)
     .await?;
-    row_to_record(&row).map(Some)
+    let mut record = row_to_record(&row)?;
+    if let Some(tid) = try_id {
+        let taken_json: Option<String> =
+            sqlx::query_scalar("SELECT taken_json FROM asset_tries WHERE id = ?1")
+                .bind(tid)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        (record.source_path, record.preview_file) = taken_media_fields(taken_json.as_deref());
+    }
+    Ok(Some(record))
 }
 
 impl WorkspaceDb {
@@ -311,11 +354,12 @@ impl WorkspaceDb {
         limit: u32,
     ) -> Result<(Vec<AssetCatalogRecord>, bool), DaemonError> {
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {COLS} FROM asset_catalog
-             WHERE session_id IN (SELECT value FROM json_each(?1))
-               AND (?2 IS NULL OR (collected_at_utc_ms, rowid) <
+            "SELECT {JOIN_COLS} FROM asset_catalog a
+             LEFT JOIN asset_tries t ON t.id = a.try_id
+             WHERE a.session_id IN (SELECT value FROM json_each(?1))
+               AND (?2 IS NULL OR (a.collected_at_utc_ms, a.rowid) <
                    (SELECT collected_at_utc_ms, rowid FROM asset_catalog WHERE id = ?2))
-             ORDER BY collected_at_utc_ms DESC, rowid DESC LIMIT ?3"
+             ORDER BY a.collected_at_utc_ms DESC, a.rowid DESC LIMIT ?3"
         )))
         .bind(serde_json::to_string(session_ids)?)
         .bind(before.map(AssetCatalogId::as_str))
@@ -379,9 +423,10 @@ impl WorkspaceDb {
         before_version: u32,
     ) -> Result<Option<AssetCatalogRecord>, DaemonError> {
         let row = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {COLS} FROM asset_catalog
-             WHERE place_key = ?1 AND path_key = ?2 AND version < ?3
-             ORDER BY version DESC LIMIT 1"
+            "SELECT {JOIN_COLS} FROM asset_catalog a
+             LEFT JOIN asset_tries t ON t.id = a.try_id
+             WHERE a.place_key = ?1 AND a.path_key = ?2 AND a.version < ?3
+             ORDER BY a.version DESC LIMIT 1"
         )))
         .bind(place_key)
         .bind(path_key(relative_path))
@@ -415,7 +460,9 @@ impl WorkspaceDb {
         node_id: &NodeId,
     ) -> Result<Vec<AssetCatalogRecord>, DaemonError> {
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {COLS} FROM asset_catalog WHERE run_id = ?1 AND node_id = ?2 ORDER BY rowid"
+            "SELECT {JOIN_COLS} FROM asset_catalog a
+             LEFT JOIN asset_tries t ON t.id = a.try_id
+             WHERE a.run_id = ?1 AND a.node_id = ?2 ORDER BY a.rowid"
         )))
         .bind(run_id.as_str())
         .bind(node_id.as_str())
@@ -430,7 +477,9 @@ impl WorkspaceDb {
         id: &AssetCatalogId,
     ) -> Result<Option<(AssetCatalogRecord, Option<SceneManifest>)>, DaemonError> {
         let row = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {COLS} FROM asset_catalog WHERE id = ?1"
+            "SELECT {JOIN_COLS} FROM asset_catalog a
+             LEFT JOIN asset_tries t ON t.id = a.try_id
+             WHERE a.id = ?1"
         )))
         .bind(id.as_str())
         .fetch_optional(self.pool())
@@ -490,8 +539,10 @@ impl WorkspaceDb {
         limit: u32,
     ) -> Result<Vec<AssetCatalogRecord>, DaemonError> {
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {COLS} FROM asset_catalog WHERE place_key = ?1 AND path_key = ?2
-             ORDER BY version DESC LIMIT ?3"
+            "SELECT {JOIN_COLS} FROM asset_catalog a
+             LEFT JOIN asset_tries t ON t.id = a.try_id
+             WHERE a.place_key = ?1 AND a.path_key = ?2
+             ORDER BY a.version DESC LIMIT ?3"
         )))
         .bind(place_key)
         .bind(path_key(relative_path))
