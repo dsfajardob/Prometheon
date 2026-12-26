@@ -31,23 +31,25 @@ export function trapTab(event: KeyboardEvent, panel: HTMLElement | null): void {
 }
 
 /**
- * While the surface is mounted the focus is inside it: it starts where the caller put it
- * (`autoFocus`) or on `initial(panel)`, and on close it goes back to the control that had it before
- * the surface opened, unless the user has already moved it elsewhere on purpose.
+ * A surface that covers the page (`initial` given) takes the focus on open: where the caller put it
+ * (`autoFocus`) or on `initial(panel)`. On close the focus goes back to the control that had it
+ * before the surface opened, when it was inside the surface (or, for a covering surface, lost to the
+ * page body); a focus the user moved elsewhere stays where it is.
  */
 export function useFocusReturn(
   panelRef: RefObject<HTMLElement | null>,
-  initial: (panel: HTMLElement) => HTMLElement | null,
+  initial: ((panel: HTMLElement) => HTMLElement | null) | null,
 ): void {
   // Read while the surface first renders, before any control of it takes the focus.
   const [opener] = useState<Element | null>(() => document.activeElement);
   const [pickInitial] = useState(() => initial);
   useLayoutEffect(() => {
     const panel = panelRef.current;
-    if (panel !== null && !panel.contains(document.activeElement)) pickInitial(panel)?.focus();
+    if (panel !== null && pickInitial !== null && !panel.contains(document.activeElement)) pickInitial(panel)?.focus();
     return (): void => {
       const active = document.activeElement;
-      const lost = active === null || active === document.body || (panel?.contains(active) ?? false);
+      const inside = panel?.contains(active) ?? false;
+      const lost = inside || (pickInitial !== null && (active === null || active === document.body));
       if (lost && opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   }, [opener, panelRef, pickInitial]);

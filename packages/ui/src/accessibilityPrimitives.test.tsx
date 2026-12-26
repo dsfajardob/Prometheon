@@ -25,6 +25,10 @@ afterEach(() => {
 type Surface = (props: { readonly close: () => void; readonly children: ReactNode }) => ReactElement;
 
 const Drawer: Surface = ({ close, children }) => (
+  <DrawerShell title="Drawer" testId="surface" onClose={close} resizable={false} overlay>{children}</DrawerShell>
+);
+
+const DockedDrawer: Surface = ({ close, children }) => (
   <DrawerShell title="Drawer" testId="surface" onClose={close} resizable={false}>{children}</DrawerShell>
 );
 
@@ -80,7 +84,28 @@ describe('focus trap and focus return', () => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it('a drawer moves the focus into itself on open, so Shift+Tab from it lands on its last control', () => {
+  it('a docked drawer leaves the focus where it was, lets Tab out, and gives it back only from inside', () => {
+    render(<Harness Surface={DockedDrawer} />);
+    const opener = screen.getByTestId('opener');
+    opener.focus();
+    fireEvent.click(opener);
+    expect(document.activeElement).toBe(opener);
+    const done = screen.getByTestId('done');
+    done.focus();
+    // Not prevented: the browser moves on to whatever follows the drawer.
+    expect(fireEvent.keyDown(done, { key: 'Tab' })).toBe(true);
+    fireEvent.click(done);
+    expect(document.activeElement).toBe(opener);
+
+    fireEvent.click(opener);
+    const behind = screen.getByTestId('behind');
+    behind.focus();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('surface')).toBeNull();
+    expect(document.activeElement).toBe(behind);
+  });
+
+  it('an overlay drawer moves the focus into itself on open, so Shift+Tab from it lands on its last control', () => {
     render(<Harness Surface={Drawer} />);
     fireEvent.click(screen.getByTestId('opener'));
     const drawer = screen.getByTestId('surface');

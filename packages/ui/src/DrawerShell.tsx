@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
+import type { KeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { Button } from './Button';
 import { cn, isEditableElementFocused } from './classNames';
 import { trapTab, useFocusReturn } from './focusTrap';
@@ -20,6 +20,11 @@ export interface DrawerShellProps {
    * drawer may grow up to the window minus the app's sidebar; without it nothing is stored.
    */
   readonly storageKey?: string | undefined;
+  /**
+   * The drawer covers the page content: it takes the focus on open and keeps Tab inside until it
+   * closes. A drawer docked beside the canvas (the default) does neither.
+   */
+  readonly overlay?: boolean | undefined;
 }
 
 /** The app sidebar's width (`w-60`): a remembered width never covers it. */
@@ -61,6 +66,7 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
     minWidth = 320,
     maxWidth = 560,
     storageKey,
+    overlay = false,
   } = props;
 
   const [widthPx, setWidthPx] = useState<number>(() =>
@@ -70,9 +76,9 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
     null,
   );
 
-  // The open drawer takes the focus and keeps Tab inside; on close the focus goes back to its opener.
+  // On close the focus goes back to the opener when it was inside the drawer.
   const panelRef = useRef<HTMLElement>(null);
-  useFocusReturn(panelRef, (panel) => panel);
+  useFocusReturn(panelRef, overlay ? (panel): HTMLElement => panel : null);
 
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -157,10 +163,14 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
   return (
     <aside
       ref={panelRef}
-      tabIndex={-1}
-      onKeyDown={(event): void => {
-        trapTab(event, panelRef.current);
-      }}
+      {...(overlay
+        ? {
+            tabIndex: -1,
+            onKeyDown: (event: KeyboardEvent<HTMLElement>): void => {
+              trapTab(event, panelRef.current);
+            },
+          }
+        : {})}
       aria-label={title}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       style={{ width: `${String(widthPx)}px` }}
