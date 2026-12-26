@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { Button } from './Button';
 import { cn, isEditableElementFocused } from './classNames';
+import { trapTab, useFocusReturn } from './focusTrap';
 
 export interface DrawerShellProps {
   readonly title: string;
@@ -68,6 +69,10 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
   const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(
     null,
   );
+
+  // The open drawer takes the focus and keeps Tab inside; on close the focus goes back to its opener.
+  const panelRef = useRef<HTMLElement>(null);
+  useFocusReturn(panelRef, (panel) => panel);
 
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -151,11 +156,16 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
 
   return (
     <aside
+      ref={panelRef}
+      tabIndex={-1}
+      onKeyDown={(event): void => {
+        trapTab(event, panelRef.current);
+      }}
       aria-label={title}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       style={{ width: `${String(widthPx)}px` }}
       className={cn(
-        'relative flex h-full shrink-0 flex-col border-l border-border bg-background text-foreground shadow-pop',
+        'relative flex h-full shrink-0 flex-col outline-none border-l border-border bg-background text-foreground shadow-pop',
         storageKey === undefined ? 'max-w-[45vw]' : 'max-w-[calc(100vw-15rem)]',
       )}
     >
