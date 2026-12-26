@@ -2542,7 +2542,7 @@ impl RunManager {
                 .with_talk(talk)
                 .with_answer_only_peers(answer_only_peers)
                 .with_read_only(read_only_dirs)
-                .with_submit_commits(is_git_workspace)
+                .with_submit_commits(is_git_workspace, run_folders.clone())
                 .with_plugin_servers(plugin_servers)
                 .with_event_sink(Arc::clone(&sink)),
         );

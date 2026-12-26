@@ -720,3 +720,38 @@ echo '{"done": true}'
     d.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_run_that_asks_keeps_its_work_in_every_folder_on_their_session_branches() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (game, site) = (root.join("game"), root.join("site"));
+    repo(&game)?;
+    repo(&site)?;
+    let before = checkout(&site)?;
+    let (d, project) = setup(&root, &[("site", "ReadWrite")]).await?;
+    let asker = agent(&d, "asker", Some(("ClaudeCode", "claude-sonnet-4-6"))).await?;
+    let step = json!([{"id": "work", "order_index": 1, "title": "work", "description": "", "output_kind": "Any"}]);
+    let node = json!([{"node_id": "build", "label": "build", "agent_id": asker, "turn_id": "work", "position": {"x": 1, "y": 0}}]);
+    let mut config = flow("flw_ask", step, node, json!([]), &[("start", "build")]);
+    config["question_policy"] = json!("when_unclear");
+    save_flow(&d, config).await?;
+    let sid = start_session(&d, &project, "flw_ask").await?;
+    wait_for("the question", async || {
+        let status = status_of(&d, &sid).await?;
+        assert!(status != "Failed" && status != "Cancelled", "{status}");
+        Ok(status == "NeedsYou")
+    })
+    .await?;
+
+    // What it wrote in `site` before asking is on site's session branch, not in the checkout.
+    let file = format!("{}:pre.md", session_branch_name(&sid));
+    wait_for("pre.md on site's session branch", async || {
+        Ok(try_git(&site, &["show", &file])?.as_deref() == Some("pre"))
+    })
+    .await?;
+    assert_eq!(checkout(&site)?, before);
+    assert!(!site.join("pre.md").exists());
+    d.shutdown().await;
+    Ok(())
+}

@@ -6481,6 +6481,7 @@ impl Driver {
         } else {
             BTreeMap::new()
         };
+        let others = self.folder_branches.remove(&key).unwrap_or_default();
         if let Ok(details) = &result {
             let (run_id, status) = (details.summary.run_id.clone(), details.summary.status);
             let event = SessionEvent::StepRunFinished {
@@ -6496,8 +6497,15 @@ impl Driver {
             }
             self.scoped((Some(run_id.clone()), None, unit_card_id.as_ref()), event)
                 .await?;
-            if let Some(Some(branch)) = branch.as_ref() {
-                let snaps = asking_run_snapshots(&branch.repo, &run_id, &self.graph).await;
+            // In each other folder too, from that folder's own refs.
+            for branch in branch
+                .as_ref()
+                .and_then(Option::as_ref)
+                .into_iter()
+                .chain(&others)
+            {
+                let folder = branch.extra.then_some(branch.folder_id.as_str());
+                let snaps = asking_run_snapshots(&branch.repo, &run_id, &self.graph, folder).await;
                 if !snaps.is_empty() {
                     let mut ask_details = details.clone();
                     ask_details.result_branches = Some(snaps);
@@ -11290,11 +11298,13 @@ async fn run_pending_question_nodes(
 
 /// Collects the latest hidden-ref commit (`refs/flows/<run_id>/<node_id>/{ask,iter,submit}_<n>`)
 /// of each graph node produced during an asking run so [`move_unit_branch`] can preserve pre-ask
-/// files on the unit's branch and card worktree.
+/// files on the unit's branch and card worktree; in another folder (`folder`, its id) the refs of
+/// its nodes there, `<node_id>@<folder id>`.
 async fn asking_run_snapshots(
     repo: &Path,
     run_id: &RunId,
     graph: &FlowGraph,
+    folder: Option<&str>,
 ) -> Vec<RunResultBranch> {
     let prefix = format!("refs/flows/{run_id}/");
     let Ok(raw) = git_text(
@@ -11319,6 +11329,13 @@ async fn asking_run_snapshots(
         };
         let Some((node_raw, tag)) = rest.rsplit_once('/') else {
             continue;
+        };
+        let node_raw = match folder {
+            Some(id) => match node_raw.strip_suffix(id).and_then(|n| n.strip_suffix('@')) {
+                Some(node) => node,
+                None => continue,
+            },
+            None => node_raw,
         };
         let rank = if let Some(n) = tag.strip_prefix("ask_").and_then(|s| s.parse::<u32>().ok()) {
             Some((n, 3u8))
@@ -11351,7 +11368,7 @@ async fn asking_run_snapshots(
             node_id,
             branch: String::new(),
             commit,
-            folder_id: None,
+            folder_id: folder.map(str::to_owned),
         })
         .collect()
 }
