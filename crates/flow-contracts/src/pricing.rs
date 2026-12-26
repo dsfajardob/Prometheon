@@ -131,8 +131,9 @@ pub struct PlanWorthResponse {
 }
 
 /// `GET /api/sessions/{id}/cost-limit`: the limit a session's billed runs are held to, and what
-/// they cost so far. Billed runs without a figure are not in `billed_usd`: the limit cannot see
-/// them, and the screen says so.
+/// they cost so far. `billed_usd` holds the floors of runs priced in part; `billed_unpriced_runs`
+/// counts those and the billed runs with no figure, which the limit can see only in part or not
+/// at all, and the screen says so.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct SessionCostLimitView {
     /// The limit in force: the session's own when a person set one, else the app's.

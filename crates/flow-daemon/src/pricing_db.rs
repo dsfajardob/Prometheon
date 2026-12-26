@@ -16,9 +16,7 @@ use flow_contracts::{
     SessionId, now_utc_ms,
     session_runtime::{InvocationModelUsage, InvocationPlan, InvocationResult},
 };
-use flow_engine::pricing::{
-    BillingFacts, classify_billing, combine_attempt_costs, compute_run_cost,
-};
+use flow_engine::pricing::{BillingFacts, classify_billing, compute_run_cost, price_moved_run};
 use sqlx::SqlitePool;
 
 use crate::{definitions::harness_pricing, error::DaemonError};
@@ -43,33 +41,41 @@ pub(crate) async fn run_cost(
     )
 }
 
-/// One attempt of a run: the CLI and model it ran on and the usage it reported.
+/// One attempt of a run: the CLI and model it ran on, what that CLI said about billing, and
+/// the usage it reported.
 #[derive(Clone, Debug)]
 pub(crate) struct AttemptUsage {
     pub harness: flow_contracts::HarnessId,
     pub model: String,
+    pub cli_says: Option<BillingClass>,
     pub usage: Vec<InvocationModelUsage>,
 }
 
-/// The figure of a run whose attempts ran on more than one CLI or model: each attempt at its
-/// own model's price (or the cost its CLI reported), classed as the run's last CLI says.
+/// The figure of a run whose attempts ran on more than one CLI or model: each attempt classed
+/// by its own CLI (the billing variables passed are known for the last one only) and priced at
+/// its own model, or by the cost its CLI reported ([`price_moved_run`]).
 pub(crate) async fn run_cost_by_attempt(
     data_dir: Option<PathBuf>,
-    plan: &InvocationPlan,
     attempts: &[AttemptUsage],
-    cli_says: Option<BillingClass>,
     env: Option<&EnvAuditSummary>,
 ) -> RunCostSnapshot {
-    let (_, run_class) = run_billing(data_dir.clone(), plan, cli_says, env).await;
     let mut priced = Vec::with_capacity(attempts.len());
-    for attempt in attempts.iter().filter(|a| !a.usage.is_empty()) {
+    for (i, attempt) in attempts.iter().enumerate() {
         let model = Some(attempt.model.clone()).filter(|m| !m.is_empty());
         let pricing = harness_pricing(data_dir.clone(), attempt.harness.clone(), model).await;
-        let billing = if pricing.local {
-            BillingClass::Local
-        } else {
-            run_class
-        };
+        let last = i + 1 == attempts.len();
+        let class = classify_billing(&BillingFacts {
+            mode: pricing.mode,
+            local: pricing.local,
+            cli_says: attempt.cli_says,
+            billing_variable_passed: last && env.is_some_and(|e| !e.billing_passed.is_empty()),
+            last_plan_window_utc_ms: None,
+            now_utc_ms: now_utc_ms(),
+        });
+        if attempt.usage.is_empty() {
+            priced.push((class, None));
+            continue;
+        }
         let sum = |f: fn(&InvocationModelUsage) -> u64| {
             Some(attempt.usage.iter().map(f).fold(0_u64, u64::saturating_add))
         };
@@ -79,14 +85,10 @@ pub(crate) async fn run_cost_by_attempt(
             cached_tokens: sum(|u| u.cached_input_tokens),
         };
         let reported = reported_cost(&attempt.usage);
-        priced.push(compute_run_cost(
-            reported,
-            tokens,
-            pricing.price.as_ref(),
-            billing,
-        ));
+        let cost = compute_run_cost(reported, tokens, pricing.price.as_ref(), class);
+        priced.push((class, Some(cost)));
     }
-    combine_attempt_costs(priced, run_class)
+    price_moved_run(&priced)
 }
 
 /// The price and mode of the run's (last) CLI and model, and how the run was paid.
@@ -119,7 +121,7 @@ fn reported_cost(usage: &[InvocationModelUsage]) -> Option<f64> {
 }
 
 /// What the session's billed runs cost so far, from their frozen records (a floor counts), and
-/// how many of them have no whole figure (the sum cannot hold those).
+/// how many of them have no whole figure.
 async fn session_billed(pool: &SqlitePool, sid: &SessionId) -> Result<(f64, u32), sqlx::Error> {
     let (sum, unpriced): (Option<f64>, i64) = sqlx::query_as(
         "SELECT SUM(cost_usd), COALESCE(SUM(cost_usd IS NULL OR cost_partial = 1), 0)

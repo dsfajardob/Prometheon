@@ -154,8 +154,9 @@ struct Trace {
     /// How the CLI said the run is paid (FTR-PRICING), its class only: the current CLI's, as
     /// a switch to another CLI forgets what the one before said.
     billing: Option<BillingClass>,
-    /// Where each attempt's entries start in `usage`, with the CLI and model it ran on.
-    attempt_starts: Vec<(usize, HarnessId, String)>,
+    /// Where each attempt's entries start in `usage`, with the CLI and model it ran on and
+    /// what that CLI said about billing.
+    attempt_starts: Vec<(usize, HarnessId, String, Option<BillingClass>)>,
     /// The changes a chat reply's commands made so far, across its attempts.
     coordinator_changes: u32,
     /// Whether the chat was told that the reply runs without its commands.
@@ -465,13 +466,14 @@ impl Watch {
 impl Trace {
     /// Each attempt's usage with the CLI and model it ran on, oldest first.
     fn attempts_usage(&self) -> Vec<crate::pricing_db::AttemptUsage> {
-        let ends = (self.attempt_starts.iter().skip(1).map(|(at, _, _)| *at))
+        let ends = (self.attempt_starts.iter().skip(1).map(|(at, ..)| *at))
             .chain(std::iter::once(self.usage.len()));
         (self.attempt_starts.iter().zip(ends))
             .map(
-                |((from, harness, model), to)| crate::pricing_db::AttemptUsage {
+                |((from, harness, model, cli_says), to)| crate::pricing_db::AttemptUsage {
                     harness: harness.clone(),
                     model: model.clone(),
+                    cli_says: *cli_says,
                     usage: self
                         .usage
                         .get(*from..to)
@@ -555,6 +557,9 @@ impl Trace {
             {
                 self.session_id = Some(id.clone());
                 self.billing = billing.or(self.billing);
+                if let Some(attempt) = self.attempt_starts.last_mut() {
+                    attempt.3 = billing.or(attempt.3);
+                }
             } else if let E::Conversation { conversation_id } = event {
                 self.session_id = Some(conversation_id.clone());
             } else if let E::Reasoning { text } | E::ReasoningDelta { text } = event {
@@ -1052,7 +1057,7 @@ impl InvocationRunner {
             a.harness != plan.agent_snapshot.provider || a.model != plan.agent_snapshot.model
         });
         result.cost = Some(if moved {
-            crate::pricing_db::run_cost_by_attempt(dir, plan, &attempts, trace.billing, audit).await
+            crate::pricing_db::run_cost_by_attempt(dir, &attempts, audit).await
         } else {
             crate::pricing_db::run_cost(dir, plan, &result, trace.billing, audit).await
         });
@@ -1466,7 +1471,13 @@ impl InvocationRunner {
         (trace.turns, trace.turns_exceeded, trace.stuck) = (0, false, None);
         trace.attempt_usage_from = trace.usage.len();
         let snap = &plan.agent_snapshot;
-        (trace.attempt_starts).push((trace.usage.len(), snap.provider.clone(), snap.model.clone()));
+        let start = (
+            trace.usage.len(),
+            snap.provider.clone(),
+            snap.model.clone(),
+            None,
+        );
+        trace.attempt_starts.push(start);
         let watch = self.watch(store, plan, backend.as_ref(), clock).await;
         let cancel = req.cancel.child_token();
         let (log_tx, log_rx) = mpsc::channel(256);

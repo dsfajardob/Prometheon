@@ -74,13 +74,15 @@ impl CliHarnessBackend for Fake {
             ..HarnessCapabilities::default()
         }
     }
-    /// `spend <input tokens> [billed]`: what a scripted step printed.
+    /// `spend <input tokens> [billed] [cost=<dollars>]`: what a scripted step printed.
     fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
         let mut words = line.split_whitespace();
         let (Some("spend"), Some(input)) = (words.next(), words.next()) else {
             return Vec::new();
         };
-        let billed = words.next() == Some("billed");
+        let rest: Vec<&str> = words.collect();
+        let billed = rest.contains(&"billed");
+        let cost_usd = (rest.iter()).find_map(|w| w.strip_prefix("cost=")?.parse().ok());
         let started = HarnessStreamEvent::SessionStarted {
             session_id: "cli_session".into(),
             model: None,
@@ -96,7 +98,7 @@ impl CliHarnessBackend for Fake {
             cache_write_tokens: None,
             cached_input_tokens: None,
             reasoning_tokens: None,
-            cost_usd: None,
+            cost_usd,
             not_reported: None,
         };
         vec![started, usage]
@@ -117,7 +119,7 @@ struct Registry(bool);
 
 impl HarnessRegistry for Registry {
     fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>> {
-        let id = ["fake", "alt", "alt2", "ClaudeCode", "Codex"]
+        let id = ["fake", "alt", "alt2", "ClaudeCode", "Codex", "OpenCode"]
             .into_iter()
             .find(|h| *h == id.as_str())?;
         Some(Arc::new(Fake(id, self.0 && id == "fake")))
@@ -538,32 +540,71 @@ async fn a_held_cli_gives_a_flow_node_the_quota_break() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn a_run_that_moved_cli_is_priced_by_attempt_and_forgets_the_first_billing_word() -> TestResult
-{
-    let steps = [
-        Step::Spend("spend 1000000 billed", true),
-        Step::Spend("spend 1000000", false),
-    ];
-    let mut fx = fixture(&steps, false).await?;
-    fx.runner.detection = Some(support::nowhere_detection(&["ClaudeCode", "Codex"]));
+/// One run that starts on Claude Code (Opus) and moves to `to` (CLI, model) after `steps`.
+async fn moved_run(steps: &[Step], to: (&str, &str)) -> TestResult<RunCostSnapshot> {
+    let mut fx = fixture(steps, false).await?;
+    let installed = ["ClaudeCode", "Codex", "OpenCode"];
+    fx.runner.detection = Some(support::nowhere_detection(&installed));
     let mut p = plan(&fx, InvocationKind::Work, &fx.managed.clone(), false)?;
     let mut agent = serde_json::to_value(&p.agent_snapshot)?;
     agent["provider"] = json!("ClaudeCode");
     agent["model"] = json!("claude-opus-4-6");
-    agent["fallbacks"] = json!([{ "harness_id": "Codex", "model": "gpt-5.3-codex" }]);
+    agent["fallbacks"] = json!([{ "harness_id": to.0, "model": to.1 }]);
     p.agent_snapshot = serde_json::from_value(agent)?;
     let result = run(&fx, p, true).await;
-    assert_eq!(harnesses(&fx), ["ClaudeCode", "Codex"]);
+    assert_eq!(harnesses(&fx), ["ClaudeCode", to.0]);
     assert_eq!(result.error_class, None, "{:?}", result.error_message);
-    let cost = result.cost.ok_or("no cost")?;
-    // A million input tokens on Opus ($5) and a million on Codex ($1.75), each at its own
-    // price; the first CLI said "billed", the second said nothing: not known, not billed.
-    assert_eq!(cost.source, CostSource::Catalog);
-    assert!(
-        cost.cost_usd.is_some_and(|usd| (usd - 6.75).abs() < 1e-9),
-        "{cost:?}"
+    Ok(result.cost.ok_or("no cost")?)
+}
+
+/// A run that moved is classed by each attempt's own CLI and priced at each attempt's own
+/// model; a billed cost holds only the billed attempts' dollars (Line A's ruling, finding 4).
+#[tokio::test]
+async fn a_run_that_moved_cli_is_classed_and_priced_by_attempt() -> TestResult {
+    let billed4 = Step::Spend("spend 1000 billed cost=4", true);
+    // C: Claude billed $4, then Codex gpt-5.4 (no price, says nothing): billed $4, a floor.
+    let c = moved_run(
+        &[billed4, Step::Spend("spend 1000", false)],
+        ("Codex", "gpt-5.4"),
+    )
+    .await?;
+    let read = (c.billing_class, c.cost_usd, c.partial, c.source);
+    assert_eq!(
+        read,
+        (
+            BillingClass::Billed,
+            Some(4.0),
+            Some(true),
+            CostSource::CliReported
+        ),
+        "{c:?}"
     );
-    assert_eq!(cost.billing_class, BillingClass::Unknown);
+    // A: Claude billed $4, then the local OpenCode model: billed $4, not $0 local.
+    let local = ("OpenCode", "qwen3.5-4b-agentic-coder-v4-mlx");
+    let a = moved_run(&[billed4, Step::Spend("spend 1000", false)], local).await?;
+    let read = (a.billing_class, a.cost_usd, a.partial);
+    assert_eq!(read, (BillingClass::Billed, Some(4.0), None), "{a:?}");
+    // B: no attempt reported usage: not reported, never $0.
+    let b = moved_run(&[Step::Quota, Step::Ok], ("Codex", "gpt-5.3-codex")).await?;
+    assert_eq!(
+        (b.cost_usd, b.source),
+        (None, CostSource::NotReported),
+        "{b:?}"
+    );
+    // Each attempt at its own price: a million input tokens on Opus is $5; the Codex attempt
+    // said nothing (not known), so its $1.75 API-equivalent stays out of the billed cost.
+    let steps = [
+        Step::Spend("spend 1000000 billed", true),
+        Step::Spend("spend 1000000", false),
+    ];
+    let own = moved_run(&steps, ("Codex", "gpt-5.3-codex")).await?;
+    assert_eq!(
+        (own.billing_class, own.source),
+        (BillingClass::Billed, CostSource::Catalog)
+    );
+    assert!(
+        own.cost_usd.is_some_and(|usd| (usd - 5.0).abs() < 1e-9),
+        "{own:?}"
+    );
     Ok(())
 }

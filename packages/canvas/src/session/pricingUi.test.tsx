@@ -52,7 +52,7 @@ describe('Money reads as the daemon priced it (PRICING-04)', () => {
     });
     const shown = moneyShown(billedUnpriced);
     expect([shown.billed, shown.apiEquivalent]).toEqual(['not priced', '$3.00']);
-    expect(shown.notes).toEqual(['2 runs billed, not priced: not in the sum']);
+    expect(shown.notes).toEqual(['2 runs billed, not fully priced']);
     // A run that moved keeps its reported $4 as a floor: shown as "at least".
     const floor = moneyShown(totals({
       invocations: 1,

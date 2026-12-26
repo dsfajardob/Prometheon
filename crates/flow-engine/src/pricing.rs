@@ -148,6 +148,53 @@ pub fn combine_attempt_costs(
     }
 }
 
+/// The figure of a run that moved to another CLI or model, from each attempt's own class and
+/// figure (`None`: the attempt reported no usage). The run is billed when an attempt was, and
+/// then costs only the billed attempts' dollars (never another attempt's API-equivalent): a
+/// floor when an attempt that was or may have been billed (`Unknown`) has no figure. With no
+/// billed attempt it is plan when one was, local only when every attempt was, else unknown,
+/// and costs the sum of its attempts (local ones 0). No usage at all: not reported, no figure.
+#[must_use]
+pub fn price_moved_run(attempts: &[(BillingClass, Option<RunCostSnapshot>)]) -> RunCostSnapshot {
+    let used: Vec<(BillingClass, &RunCostSnapshot)> = (attempts.iter())
+        .filter_map(|(class, cost)| cost.as_ref().map(|c| (*class, c)))
+        .collect();
+    let classes: Vec<BillingClass> = if used.is_empty() {
+        attempts.iter().map(|(class, _)| *class).collect()
+    } else {
+        used.iter().map(|(class, _)| *class).collect()
+    };
+    let run_class = if classes.contains(&BillingClass::Billed) {
+        BillingClass::Billed
+    } else if classes.contains(&BillingClass::Plan) {
+        BillingClass::Plan
+    } else if !classes.is_empty() && classes.iter().all(|c| *c == BillingClass::Local) {
+        BillingClass::Local
+    } else {
+        BillingClass::Unknown
+    };
+    if used.is_empty() {
+        return RunCostSnapshot {
+            cost_usd: None,
+            source: CostSource::NotReported,
+            price_date: None,
+            billing_class: run_class,
+            partial: None,
+        };
+    }
+    if run_class != BillingClass::Billed {
+        return combine_attempt_costs(used.iter().map(|(_, c)| (*c).clone()), run_class);
+    }
+    let billed = (used.iter()).filter(|(class, _)| *class == BillingClass::Billed);
+    let mut out = combine_attempt_costs(billed.map(|(_, c)| (*c).clone()), run_class);
+    let maybe_billed_unpriced =
+        (used.iter()).any(|(class, c)| *class == BillingClass::Unknown && c.cost_usd.is_none());
+    if out.cost_usd.is_some() && maybe_billed_unpriced {
+        out.partial = Some(true);
+    }
+    out
+}
+
 /// The money of a set of runs, kept apart by how they were paid: billed runs' cost, the
 /// API-equivalent of the plan runs and of those not known (local runs are free and add
 /// nothing), and how many runs that are not local have no figure.
@@ -485,6 +532,43 @@ mod tests {
                 floor.billed_unpriced_runs
             ),
             (4.0, 0, 1)
+        );
+        // A moved run is classed by each attempt's own CLI (Line A's ruling on finding 4).
+        let of = |class, cost_usd, source| {
+            let cost = RunCostSnapshot {
+                billing_class: class,
+                ..attempt(cost_usd, source)
+            };
+            (class, Some(cost))
+        };
+        let (billed, unknown) = (BillingClass::Billed, BillingClass::Unknown);
+        // C: billed $4, then a CLI that said nothing and has no price: billed $4, a floor.
+        let c = price_moved_run(&[
+            of(billed, Some(4.0), CostSource::CliReported),
+            of(unknown, None, CostSource::NoPrice),
+        ]);
+        assert_eq!(
+            (c.billing_class, c.cost_usd, c.partial),
+            (billed, Some(4.0), Some(true))
+        );
+        // Never a plan attempt's API-equivalent in a billed cost.
+        let plan = of(BillingClass::Plan, Some(9.0), CostSource::Catalog);
+        let p = price_moved_run(&[of(billed, Some(4.0), CostSource::CliReported), plan]);
+        assert_eq!((p.cost_usd, p.partial), (Some(4.0), None));
+        // A: billed $4, then a local model: billed $4, not $0 local.
+        let local = of(BillingClass::Local, Some(0.0), CostSource::Local);
+        let a = price_moved_run(&[
+            of(billed, Some(4.0), CostSource::CliReported),
+            local.clone(),
+        ]);
+        assert_eq!((a.billing_class, a.cost_usd), (billed, Some(4.0)));
+        let all_local = price_moved_run(&[local.clone(), local]);
+        assert_eq!(all_local.billing_class, BillingClass::Local);
+        // B: no attempt reported usage: not reported, no figure, never $0.
+        let b = price_moved_run(&[(billed, None), (unknown, None)]);
+        assert_eq!(
+            (b.cost_usd, b.source, b.billing_class),
+            (None, CostSource::NotReported, billed)
         );
         let none =
             combine_attempt_costs([attempt(None, CostSource::NoPrice)], BillingClass::Billed);

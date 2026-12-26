@@ -1522,6 +1522,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     }
     // Each usage record's frozen cost and the user's plan prices (EPC-013 FTR-PRICING, step 57).
     apply_additive_migration(pool, MIGRATION_EPC013_PRICING).await?;
+    // Replaced, not kept: a store an earlier build took to this step holds an older text.
+    (sqlx::query("DROP TRIGGER IF EXISTS usage_records_cost_frozen").execute(pool)).await?;
     sqlx::query(USAGE_COST_FROZEN_TRIGGER).execute(pool).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(

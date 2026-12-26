@@ -180,8 +180,8 @@ export function moneyShown(totals: UsageTotals | null | undefined): MoneyShown {
   };
   const split = money.billed_unpriced_runs != null || money.plan_unpriced_runs != null;
   const notes = [
-    split && billedUnpriced > 0 ? `${runs(billedUnpriced)} billed, not priced: not in the sum` : null,
-    split && planUnpriced > 0 ? `${runs(planUnpriced)} on the plan, not priced` : null,
+    split && billedUnpriced > 0 ? `${runs(billedUnpriced)} billed, not fully priced` : null,
+    split && planUnpriced > 0 ? `${runs(planUnpriced)} on the plan, not fully priced` : null,
     !split && money.unpriced_runs > 0 ? `${runs(money.unpriced_runs)} not priced` : null,
     unknown > 0 ? `${runs(unknown)}: billing not confirmed` : null,
     library > 0 ? `${runs(library)} used a tool from your library` : null,
