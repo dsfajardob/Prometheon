@@ -18,10 +18,49 @@ use flow_engine::{
     prompt_composer::node_output_contract,
 };
 
+use futures_util::future::BoxFuture;
+
 use crate::{
+    WorkspaceDb,
     agent_executor::PlannedNode,
+    error::DaemonError,
     session_storage::{link_below, refuse_links},
 };
+
+/// The project's art direction for a run outside a session, when it says anything. Boxed in its
+/// own frame, as is [`materialize_run_art_dirs`]: the start of a run, on the session driver's
+/// deepest call chain, keeps only a pointer (a debug build keeps every future it builds in its
+/// frame).
+pub fn project_art_direction(
+    db: &WorkspaceDb,
+) -> BoxFuture<'_, Result<Option<ArtDirection>, DaemonError>> {
+    Box::pin(async move {
+        let art = db.get_art_direction().await?.map(|(art, _, _)| art);
+        Ok(art.filter(|art| !art.is_empty()))
+    })
+}
+
+/// A run's copies of the art direction's pictures, if any, and the folders it reads them from.
+pub type MadeArt = (Option<RunArt>, Vec<PathBuf>);
+
+/// [`materialize_run_art`], with the folders the run reads the copies from: the folder as made
+/// and as the system resolves it (on macOS `/tmp` is `/private/tmp`).
+pub fn materialize_run_art_dirs<'a>(
+    paths: &'a WorkspacePaths,
+    assets: &'a dyn AssetStore,
+    run: &'a RunId,
+    art: &'a ArtDirection,
+) -> BoxFuture<'a, Result<MadeArt, String>> {
+    Box::pin(async move {
+        let made = materialize_run_art(paths, assets, run, art).await?;
+        let mut dirs = Vec::new();
+        if let Some(made) = &made {
+            let canonical = tokio::fs::canonicalize(&made.dir).await.ok();
+            dirs.extend(std::iter::once(made.dir.clone()).chain(canonical));
+        }
+        Ok((made, dirs))
+    })
+}
 
 /// Whether `flow` has at least one planned work node that receives the art direction.
 #[must_use]

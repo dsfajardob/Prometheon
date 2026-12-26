@@ -215,6 +215,16 @@ async fn save_flow(d: &RunningDaemon, config: Value) -> TestResult {
 
 /// A global agent on the fake Hermes, or on `provider` with `model`; its id.
 async fn agent(d: &RunningDaemon, name: &str, on: Option<(&str, &str)>) -> TestResult<Value> {
+    agent_with(d, name, on, (false, flow_contracts::OutputContract::Any)).await
+}
+
+/// [`agent`] with a shell or not, returning `contract`.
+async fn agent_with(
+    d: &RunningDaemon,
+    name: &str,
+    on: Option<(&str, &str)>,
+    (shell, contract): (bool, flow_contracts::OutputContract),
+) -> TestResult<Value> {
     let (provider, model) = on.unwrap_or(("Hermes", "hermes-default"));
     let agent = flow_contracts::CreateAgentProfileRequest {
         project_id: None,
@@ -230,13 +240,13 @@ async fn agent(d: &RunningDaemon, name: &str, on: Option<(&str, &str)>) -> TestR
             tools: flow_contracts::ToolPermissions {
                 read: true,
                 edit: true,
-                shell: false,
+                shell,
                 web: false,
                 library_item_ids: Vec::new(),
             },
             asset_worker: None,
         },
-        output_contract: flow_contracts::OutputContract::Any,
+        output_contract: contract,
         budgets: flow_contracts::InvocationBudgets {
             timeout_secs: std::num::NonZeroU32::MIN.saturating_add(89),
             max_turns: None,
@@ -803,6 +813,126 @@ async fn a_rebuilt_driver_knows_where_each_folders_branch_stood_when_the_run_sta
     .await?;
     assert!(error.contains("moved while the run worked"), "{error}");
     assert_eq!(git(&site, &["rev-parse", &branch])?, theirs);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A Code agent on the fake Hermes, with a shell or not.
+async fn coder(d: &RunningDaemon, shell: bool) -> TestResult<Value> {
+    let code = flow_contracts::OutputContract::Code {
+        check_command: None,
+    };
+    agent_with(d, "coder", None, (shell, code)).await
+}
+
+#[tokio::test]
+async fn a_code_agent_without_a_shell_has_its_work_in_every_folder_committed_on_submit()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (game, site) = (root.join("game"), root.join("site"));
+    repo(&game)?;
+    repo(&site)?;
+    let (game_before, site_before) = (checkout(&game)?, checkout(&site)?);
+    let (d, project) = setup(&root, &[("site", "ReadWrite")]).await?;
+    let coder = coder(&d, false).await?;
+    let step = json!([{"id": "work", "order_index": 1, "title": "work", "description": "", "output_kind": "Code"}]);
+    let node = json!([{"node_id": "build", "label": "build", "agent_id": coder, "turn_id": "work", "output_kind": "Code", "position": {"x": 1, "y": 0}}]);
+    save_flow(
+        &d,
+        flow("flw_build", step, node, json!([]), &[("start", "build")]),
+    )
+    .await?;
+    let sid = start_session(&d, &project, "flw_build").await?;
+    completed(&d, &sid).await?;
+
+    // The step passed its check (nothing left uncommitted) and each folder's session branch
+    // holds what it wrote there; the user's checkouts are as they were.
+    let branch = session_branch_name(&sid);
+    assert_eq!(
+        git(&site, &["show", &format!("{branch}:launch.md")])?,
+        "launch"
+    );
+    assert_eq!(
+        git(&game, &["show", &format!("{branch}:game.txt")])?,
+        "game"
+    );
+    assert_eq!(checkout(&site)?, site_before);
+    assert_eq!(checkout(&game)?[..3], game_before[..3]);
+    assert!(!site.join("launch.md").exists() && !game.join("game.txt").exists());
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The fake Hermes of the repair test: in the `plan` node's worktree it writes `plan.md` into the
+/// folder its prompt names `site`; elsewhere, each try writes `launch.md` there and `game.txt`
+/// where it runs and commits `game.txt`, and only from its second try on commits `site` too.
+const LEAVES_SITE_ONCE: &str = r#"#!/bin/sh
+site=$(printf '%s\n' "$*" | sed -n "s/.*\*\*site\*\* (\`\([^\`]*\)\`).*/\1/p" | head -n 1)
+case "$PWD" in */plan) echo plan > "$site/plan.md"; echo done; exit 0 ;; esac
+n=$(cat 'ROOT/tries' 2>/dev/null || echo 0)
+echo $((n + 1)) > 'ROOT/tries'
+save() {
+  git -C "$1" add -A
+  git -C "$1" -c user.name=Coder -c user.email=coder@example.invalid -c commit.gpgsign=false \
+    commit -q --no-verify -m "$2"
+}
+echo "try $n" > "$site/launch.md"
+echo "game $n" > game.txt
+save . game
+[ "$n" = 0 ] || save "$site" site
+echo done
+"#;
+
+#[tokio::test]
+async fn a_repair_starts_each_folder_from_its_session_branch() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (game, site) = (root.join("game"), root.join("site"));
+    repo(&game)?;
+    repo(&site)?;
+    let site_before = checkout(&site)?;
+    let (d, project) = setup(&root, &[("site", "ReadWrite")]).await?;
+    let cli = root.join("hermes");
+    let script = LEAVES_SITE_ONCE.replace("ROOT", &root.display().to_string());
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    // `plan` hands its workspace (its head in `site` too) on to the Code step's `build`.
+    let (writer, coder) = (agent(&d, "writer", None).await?, coder(&d, true).await?);
+    let steps = json!([
+        {"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Any"},
+        {"id": "work", "order_index": 2, "title": "work", "description": "", "output_kind": "Code"}]);
+    let nodes = json!([
+        {"node_id": "plan", "label": "plan", "agent_id": writer, "turn_id": "plan", "position": {"x": 1, "y": 0}},
+        {"node_id": "build", "label": "build", "agent_id": coder, "turn_id": "work", "output_kind": "Code", "position": {"x": 2, "y": 0}}]);
+    let mut config = flow("flw_repair", steps, nodes, json!([]), &[("start", "plan")]);
+    if let Some(links) = config["connections"].as_array_mut() {
+        for (id, from, to) in [("ws", "workspace", "workspace"), ("tx", "text", "prompt")] {
+            links.push(
+                json!({"id": id, "from_node": "plan", "from_port": from, "to_node": "build",
+                "to_port": to, "kind": "Forward", "interaction": "OutputHandoff"}),
+            );
+        }
+    }
+    save_flow(&d, config).await?;
+    let sid = start_session(&d, &project, "flw_repair").await?;
+    completed(&d, &sid).await?;
+
+    // The first try left `site` uncommitted and failed its check; the repair started `site` at
+    // its session branch (which then held that try), committed there, and its work is on it.
+    assert_eq!(std::fs::read_to_string(root.join("tries"))?.trim(), "2");
+    let branch = session_branch_name(&sid);
+    let show = |file: &str| git(&site, &["show", &format!("{branch}:{file}")]);
+    assert_eq!(
+        (show("plan.md")?, show("launch.md")?),
+        ("plan".into(), "try 1".into())
+    );
+    assert_eq!(
+        git(&game, &["show", &format!("{branch}:game.txt")])?,
+        "game 1"
+    );
+    assert_eq!(checkout(&site)?, site_before);
     d.shutdown().await;
     Ok(())
 }

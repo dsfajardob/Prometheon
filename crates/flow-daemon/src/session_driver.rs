@@ -99,6 +99,7 @@ use flow_git_cas::{
     delivery::{CardBranchDeletion, branch_changed_paths, read_branch_file, squashed_card_head},
     ensure_card_checkout, git_raw_below,
 };
+use futures_util::future::BoxFuture;
 use tokio::{
     sync::{broadcast, oneshot},
     task::JoinSet,
@@ -740,6 +741,17 @@ struct UnitBranch {
     folder_id: String,
     /// Another folder than the workspace's own: the run's work there is its `folder_heads`.
     extra: bool,
+}
+
+/// A unit's branch with the branches of its other folders, or why they cannot be made.
+type UnitBranches = Result<(Option<UnitBranch>, Vec<UnitBranch>), String>;
+
+/// What a card's pending candidate swaps leave of the start of its run: nothing to start (the
+/// attempt has ended), or a run, with the unit's branches when a swap that put a file in the
+/// card's worktree for its CLI made them.
+enum SwapsFirst {
+    Ended,
+    Run(Option<UnitBranches>),
 }
 
 /// What [`move_unit_branch`] did: its note for the turn, and the commit it put on the branch with
@@ -2918,7 +2930,7 @@ impl Driver {
                     Some(repair) => Some(repair),
                     None => self.revision(&key).await?,
                 };
-                Box::pin(self.start_run(key, repair)).await?;
+                self.start_run_boxed(key, repair).await?;
             }
             // The driver checks an output as soon as its run ends (`finish_run`).
             EngineCommand::CheckOutput { .. } => return Ok(false),
@@ -2934,7 +2946,7 @@ impl Driver {
                     t.activity.push(make_turn_activity_item(text.clone(), now))
                 })
                 .await?;
-                Box::pin(self.start_run(key, Some(message))).await?;
+                self.start_run_boxed(key, Some(message)).await?;
             }
             // A checked step completes only once its check passed or a person let it through.
             EngineCommand::CompleteTurn { turn_id } => {
@@ -4879,6 +4891,160 @@ impl Driver {
         Ok(())
     }
 
+    /// [`Self::start_run`], built and boxed in its own frame: the start of a run is on the
+    /// driver's deepest call chain (a route's take back, requeue, reopen, `exec`, start of a run)
+    /// and its caller keeps only a pointer (a debug build keeps every future it builds in its
+    /// frame).
+    fn start_run_boxed(
+        &mut self,
+        key: UnitKey,
+        repair: Option<String>,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(self.start_run(key, repair))
+    }
+
+    /// [`Self::swaps_first`], built and boxed in its own frame, as [`Self::start_run_boxed`].
+    fn swaps_first_boxed<'a>(
+        &'a mut self,
+        key: &'a UnitKey,
+        step: &'a FlowTurnDef,
+        repair: Option<&'a str>,
+        session: &'a mut Option<Session>,
+        card: &'a mut Option<SessionCard>,
+    ) -> BoxFuture<'a, Result<SwapsFirst, DaemonError>> {
+        Box::pin(self.swaps_first(key, step, repair, session, card))
+    }
+
+    /// The card's pending candidate swaps, taken before its run starts: `Ended` when they end
+    /// the attempt (refused, or the picked file is the card's whole work), else `Run`, with the
+    /// unit's branches when a swap put a file in the card's worktree for its CLI; the session
+    /// and the card are then read again as the swaps left them.
+    async fn swaps_first(
+        &mut self,
+        key: &UnitKey,
+        step: &FlowTurnDef,
+        repair: Option<&str>,
+        session: &mut Option<Session>,
+        card: &mut Option<SessionCard>,
+    ) -> Result<SwapsFirst, DaemonError> {
+        use crate::candidate_swaps_db::{CandidateSwapOutcome, run_pending_candidate_swaps};
+        let (Some(sess), Some(card_ref)) = (session.as_ref(), card.as_ref()) else {
+            return Ok(SwapsFirst::Run(None));
+        };
+        let unit_card_id = self.unit_card_id(key);
+        let swaps = self
+            .store
+            .db()
+            .list_pending_candidate_swaps(&self.sid, &card_ref.id)
+            .await?;
+        if swaps.is_empty() {
+            return Ok(SwapsFirst::Run(None));
+        }
+        let prose = self.feedback(key).is_some_and(|n| !n.trim().is_empty())
+            || repair.is_some_and(|r| !r.trim().is_empty());
+        let mut ensured = Box::pin(self.branch_base(&key.turn_id, sess, Some(card_ref))).await;
+        let applied = match &mut ensured {
+            Ok((ub, others)) => {
+                let res = Box::pin(run_pending_candidate_swaps(
+                    (&self.store, &self.runs),
+                    (sess, &key.turn_id, card_ref),
+                    &swaps,
+                    prose,
+                ))
+                .await
+                .map_err(|e| e.to_string());
+                // A swap commits on the card's branch of the picked file's folder, which may be
+                // any writable Git folder: every folder's base moves to its head.
+                if res.is_ok() {
+                    let heads: Vec<(PathBuf, String)> = (ub.iter().chain(others.iter()))
+                        .map(|b| (b.repo.clone(), format!("refs/heads/{}^{{commit}}", b.name)))
+                        .collect();
+                    let mut moved = Vec::with_capacity(heads.len());
+                    for (repo, head) in &heads {
+                        moved.push(git_text(repo, &["rev-parse", "--verify", head]).await.ok());
+                    }
+                    let branches = ub.iter_mut().chain(others.iter_mut());
+                    for (b, sha) in branches.zip(moved) {
+                        if let Some(sha) = sha {
+                            b.base = sha;
+                        }
+                    }
+                }
+                res
+            }
+            Err(reason) => Err(reason.clone()),
+        };
+        let last_file = match applied {
+            Err(reason) => {
+                let key = key.clone();
+                self.running.spawn(async move { (key, Err(reason)) });
+                return Ok(SwapsFirst::Ended);
+            }
+            Ok(CandidateSwapOutcome::None) => return Ok(SwapsFirst::Run(None)),
+            Ok(CandidateSwapOutcome::MaterializedForCli) => {
+                *session = self.store.db().get_session(&self.sid, None).await?;
+                *card = (session.as_ref()).and_then(|s| {
+                    (s.cards.iter())
+                        .find(|c| Some(&c.id) == unit_card_id.as_ref())
+                        .cloned()
+                });
+                return Ok(SwapsFirst::Run(Some(ensured)));
+            }
+            Ok(CandidateSwapOutcome::CompleteWithoutCli(last_file)) => last_file,
+        };
+        let kind = step.output_kind.unwrap_or(OutputKind::Any);
+        if let Some((ref prod, ref fh)) = last_file
+            && kind == OutputKind::Asset
+        {
+            let port = PortId::from(flow_contracts::ports::HARNESS_OUT_ASSET);
+            self.entry
+                .insert((prod.clone(), port), FlowValue::Asset(fh.clone()));
+        }
+        self.apply(EngineEvent::RunFinished { key: key.clone() })?;
+        let is_int = self.state.integration_turn.as_ref() == Some(&key.turn_id);
+        let mut rec = OutputValidationRecord {
+            expected_kind: kind,
+            delivered_kind: Some(kind),
+            passed: true,
+            errors: Vec::new(),
+            attempt: NonZeroU32::MIN,
+        };
+        if kind != OutputKind::Verdict && !is_int {
+            let ev = EngineEvent::OutputChecked {
+                key: key.clone(),
+                record: rec.clone(),
+            };
+            let checked = [ev];
+            let merged = Box::pin(self.merge_done_cards(&key.turn_id, &checked));
+            let refused = merged.await?;
+            if !refused.is_empty() {
+                (rec.passed, rec.errors) = (false, refused);
+            }
+        }
+        let (passed, errors) = (rec.passed, rec.errors.clone());
+        self.apply(EngineEvent::OutputChecked {
+            key: key.clone(),
+            record: rec.clone(),
+        })?;
+        self.records.entry(key.clone()).or_default().push(rec);
+        let cp = if passed { Cp::Succeeded } else { Cp::Failed };
+        Box::pin(self.checkpoint(key, cp, None)).await?;
+        if passed {
+            Box::pin(self.end_card_loop(key, None)).await?;
+        } else {
+            Box::pin(self.card_failed(key, None, true)).await?;
+        }
+        let node_id = last_file.map_or_else(|| NodeId::from(step.id.as_str()), |(n, _)| n);
+        let ev = SessionEvent::OutputChecked {
+            turn_id: key.turn_id.clone(),
+            node_id,
+            result: OutputCheckResult { findings: errors },
+        };
+        let scope = (None, None, unit_card_id.as_ref());
+        Box::pin(self.scoped(scope, ev)).await?;
+        Ok(SwapsFirst::Ended)
+    }
+
     /// Compiles the unit's step slice and starts it as a run with the session's brief, the
     /// unit's card and any repair asked for; a slice that does not compile or start ends the
     /// attempt at once with the reason.
@@ -4895,126 +5061,11 @@ impl Driver {
         let mut card = cards
             .into_iter()
             .find(|c| Some(&c.id) == unit_card_id.as_ref());
-        let mut pre_branch: Option<Result<(Option<UnitBranch>, Vec<UnitBranch>), String>> = None;
-        if let (Some(sess), Some(card_ref)) = (session.as_ref(), card.as_ref()) {
-            use crate::candidate_swaps_db::{CandidateSwapOutcome, run_pending_candidate_swaps};
-            let swaps = self
-                .store
-                .db()
-                .list_pending_candidate_swaps(&self.sid, &card_ref.id)
-                .await?;
-            if !swaps.is_empty() {
-                let prose = self.feedback(&key).is_some_and(|n| !n.trim().is_empty())
-                    || repair.as_deref().is_some_and(|r| !r.trim().is_empty());
-                let mut ensured =
-                    Box::pin(self.branch_base(&key.turn_id, sess, Some(card_ref))).await;
-                let applied = match &mut ensured {
-                    Ok((ub, others)) => {
-                        let res = Box::pin(run_pending_candidate_swaps(
-                            (&self.store, &self.runs),
-                            (sess, &key.turn_id, card_ref),
-                            &swaps,
-                            prose,
-                        ))
-                        .await
-                        .map_err(|e| e.to_string());
-                        // A swap commits on the card's branch of the picked file's folder, which
-                        // may be any writable Git folder: every folder's base moves to its head.
-                        if res.is_ok() {
-                            let heads: Vec<(PathBuf, String)> = (ub.iter().chain(others.iter()))
-                                .map(|b| {
-                                    (b.repo.clone(), format!("refs/heads/{}^{{commit}}", b.name))
-                                })
-                                .collect();
-                            let mut moved = Vec::with_capacity(heads.len());
-                            for (repo, head) in &heads {
-                                moved.push(
-                                    git_text(repo, &["rev-parse", "--verify", head]).await.ok(),
-                                );
-                            }
-                            let branches = ub.iter_mut().chain(others.iter_mut());
-                            for (b, sha) in branches.zip(moved) {
-                                if let Some(sha) = sha {
-                                    b.base = sha;
-                                }
-                            }
-                        }
-                        res
-                    }
-                    Err(reason) => Err(reason.clone()),
-                };
-                match applied {
-                    Err(reason) => {
-                        self.running.spawn(async move { (key, Err(reason)) });
-                        return Ok(());
-                    }
-                    Ok(CandidateSwapOutcome::None) => {}
-                    Ok(CandidateSwapOutcome::CompleteWithoutCli(last_file)) => {
-                        let kind = step.output_kind.unwrap_or(OutputKind::Any);
-                        if let Some((ref prod, ref fh)) = last_file
-                            && kind == OutputKind::Asset
-                        {
-                            let port = PortId::from(flow_contracts::ports::HARNESS_OUT_ASSET);
-                            self.entry
-                                .insert((prod.clone(), port), FlowValue::Asset(fh.clone()));
-                        }
-                        self.apply(EngineEvent::RunFinished { key: key.clone() })?;
-                        let is_int = self.state.integration_turn.as_ref() == Some(&key.turn_id);
-                        let mut rec = OutputValidationRecord {
-                            expected_kind: kind,
-                            delivered_kind: Some(kind),
-                            passed: true,
-                            errors: Vec::new(),
-                            attempt: NonZeroU32::MIN,
-                        };
-                        if kind != OutputKind::Verdict && !is_int {
-                            let ev = EngineEvent::OutputChecked {
-                                key: key.clone(),
-                                record: rec.clone(),
-                            };
-                            let checked = [ev];
-                            let merged = Box::pin(self.merge_done_cards(&key.turn_id, &checked));
-                            let refused = merged.await?;
-                            if !refused.is_empty() {
-                                (rec.passed, rec.errors) = (false, refused);
-                            }
-                        }
-                        let (passed, errors) = (rec.passed, rec.errors.clone());
-                        self.apply(EngineEvent::OutputChecked {
-                            key: key.clone(),
-                            record: rec.clone(),
-                        })?;
-                        self.records.entry(key.clone()).or_default().push(rec);
-                        let cp = if passed { Cp::Succeeded } else { Cp::Failed };
-                        Box::pin(self.checkpoint(&key, cp, None)).await?;
-                        if passed {
-                            Box::pin(self.end_card_loop(&key, None)).await?;
-                        } else {
-                            Box::pin(self.card_failed(&key, None, true)).await?;
-                        }
-                        let node_id =
-                            last_file.map_or_else(|| NodeId::from(step.id.as_str()), |(n, _)| n);
-                        let ev = SessionEvent::OutputChecked {
-                            turn_id: key.turn_id,
-                            node_id,
-                            result: OutputCheckResult { findings: errors },
-                        };
-                        let scope = (None, None, unit_card_id.as_ref());
-                        return Box::pin(self.scoped(scope, ev)).await;
-                    }
-                    Ok(CandidateSwapOutcome::MaterializedForCli) => {
-                        session = self.store.db().get_session(&self.sid, None).await?;
-                        card = session.as_ref().and_then(|s| {
-                            s.cards
-                                .iter()
-                                .find(|c| Some(&c.id) == unit_card_id.as_ref())
-                                .cloned()
-                        });
-                        pre_branch = Some(ensured);
-                    }
-                }
-            }
-        }
+        let first = self.swaps_first_boxed(&key, &step, repair.as_deref(), &mut session, &mut card);
+        let pre_branch = match first.await? {
+            SwapsFirst::Ended => return Ok(()),
+            SwapsFirst::Run(made) => made,
+        };
         let feedback = match (self.feedback(&key), session.as_ref(), card.as_ref()) {
             (Some(note), Some(_), Some(card)) => {
                 // As re-anchored when the card's diff was last made (CHANGES-06).
@@ -5216,14 +5267,20 @@ impl Driver {
                 }
                 // Its work must follow its branch: a workspace an earlier run handed on starts
                 // at the branch's head, which holds that work and what this unit committed
-                // since (the first answer of a repair).
-                if let Some(b) = &branch {
-                    for node in &mut slice.graph.nodes {
-                        if let NodeKind::Input {
-                            value: FlowValue::Workspace(snap),
-                        } = &mut node.kind
-                        {
+                // since (the first answer of a repair). So does each other folder, at its own
+                // branch's head, never at the head the earlier run left there.
+                for node in &mut slice.graph.nodes {
+                    if let NodeKind::Input {
+                        value: FlowValue::Workspace(snap),
+                    } = &mut node.kind
+                    {
+                        if let Some(b) = &branch {
                             snap.commit_sha.clone_from(&b.base);
+                        }
+                        for (folder, head) in snap.folder_heads.iter_mut().flatten() {
+                            if let Some(base) = context.folder_bases.get(folder) {
+                                head.clone_from(base);
+                            }
                         }
                     }
                 }
@@ -5326,10 +5383,9 @@ impl Driver {
                     session: Some(context),
                 };
                 let base = branch.as_ref().map(|b| b.base.clone());
-                let start = self
-                    .runs
-                    .start_run_picking_up(launch, pick_up, base, external_talk);
-                let started = (Box::pin(start).await).map_err(|e| DaemonError::from(e).to_string());
+                let start =
+                    (self.runs).start_run_picking_up_boxed(launch, pick_up, base, external_talk);
+                let started = (start.await).map_err(|e| DaemonError::from(e).to_string());
                 if started.is_ok() {
                     self.branches.insert(key.clone(), branch);
                     self.folder_branches.insert(key.clone(), others);
@@ -5692,7 +5748,7 @@ impl Driver {
         turn_id: &TurnId,
         session: &Session,
         card: Option<&SessionCard>,
-    ) -> Result<(Option<UnitBranch>, Vec<UnitBranch>), String> {
+    ) -> UnitBranches {
         let store = self.store.as_ref();
         let folders = load_probed_project_folders(store, session.project_id.as_ref(), 0)
             .await

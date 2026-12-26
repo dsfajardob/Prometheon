@@ -67,11 +67,13 @@ pub async fn hand_tree_assets(
             (false, Ok(dir)) => match stage(store, dir, &record).await {
                 Ok(at) => Some(relative_to(paths, &at)),
                 Err(err) => {
+                    let err = flow_engine::mask_secrets(&err);
                     tracing::warn!(session = %child, asset = %record.id, "handover asset not staged: {err}");
                     continue;
                 }
             },
             (false, Err(err)) => {
+                let err = flow_engine::mask_secrets(err);
                 tracing::warn!(session = %child, asset = %record.id, "handover asset not staged: {err}");
                 continue;
             }

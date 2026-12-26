@@ -57,6 +57,7 @@ use flow_git_cas::{
 use flow_harnesses::{
     LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR, tool_transport::plan_tool_run,
 };
+use futures_util::future::BoxFuture;
 use tokio::{
     sync::{Mutex, RwLock, Semaphore, broadcast, watch},
     time::{Instant, MissedTickBehavior},
@@ -93,7 +94,7 @@ use crate::{
     recovery::CasCutProbe,
     replay_db::RunKeying,
     routes::HarnessDetectionCache,
-    run_art::{materialize_run_art, run_has_asset_node},
+    run_art::{materialize_run_art_dirs, project_art_direction, run_has_asset_node},
     session_storage::run_docs_snapshot,
     settings::read_local_model_server_url,
     trial_runs::{field_err, map_trial_bind_errors, start_trial_repo, store_trial_check},
@@ -1672,6 +1673,19 @@ impl RunManager {
         Ok(Box::pin(started).await?.0)
     }
 
+    /// [`Self::start_run_picking_up`], built and boxed in its own frame: a session driver's
+    /// start of a run is on its deepest call chain and keeps only a pointer (a debug build keeps
+    /// every future it builds in its frame).
+    pub fn start_run_picking_up_boxed(
+        &self,
+        launch: RunLaunch,
+        from: PickUp,
+        base: Option<String>,
+        external_talk: ExternalTalk,
+    ) -> BoxFuture<'_, Result<(StartRunResponse, Vec<NodeId>), StartRunError>> {
+        Box::pin(self.start_run_picking_up(launch, from, base, external_talk))
+    }
+
     /// [`Self::start_run_from`], picking up as `from` says, with the nodes a retry after a plain
     /// failure took from their records ([`PickUp::AfterFailure`]; none otherwise).
     pub async fn start_run_picking_up(
@@ -2517,12 +2531,7 @@ impl RunManager {
         } else if let Some(ctx) = &session {
             (ctx.art_direction.clone(), ctx.node_kinds.clone())
         } else {
-            let art = db
-                .get_art_direction()
-                .await?
-                .map(|(art, _, _)| art)
-                .filter(|art| !art.is_empty());
-            (art, plain_node_kinds)
+            (project_art_direction(&db).await?, plain_node_kinds)
         };
         let session = match session.zip(project) {
             Some((ctx, project)) => {
@@ -2556,24 +2565,19 @@ impl RunManager {
                 None
             }
         };
-        let run_art = match art_direction
+        let (run_art, art_dirs) = match art_direction
             .as_ref()
             .filter(|_| run_has_asset_node(&flow, &planned, &effective_node_kinds))
         {
             Some(art) => {
-                let materialized = Box::pin(materialize_run_art(
-                    &workspace,
-                    store.asset_store().as_ref(),
-                    &run_id,
-                    art,
-                ))
-                .await
-                .map_err(DaemonError::Unprocessable)?;
+                let assets = store.asset_store().as_ref();
+                let made = materialize_run_art_dirs(&workspace, assets, &run_id, art);
+                let (materialized, dirs) = made.await.map_err(DaemonError::Unprocessable)?;
                 let art_dir = materialized.as_ref().and_then(|a| a.dir.to_str());
                 apply_art_direction(&mut flow, &mut planned, &effective_node_kinds, art, art_dir);
-                materialized
+                (materialized, dirs)
             }
-            None => None,
+            None => (None, Vec::new()),
         };
         // The project's read-only folders, as stored and as the system resolves them (on macOS
         // `/tmp` is `/private/tmp`); a folder that is missing is passed as stored.
@@ -2606,12 +2610,9 @@ impl RunManager {
                 }
             }
         }
-        if let Some(art) = &run_art {
-            let canonical = tokio::fs::canonicalize(&art.dir).await.ok();
-            for dir in std::iter::once(art.dir.clone()).chain(canonical) {
-                if !read_only_dirs.contains(&dir) {
-                    read_only_dirs.push(dir);
-                }
+        for dir in art_dirs {
+            if !read_only_dirs.contains(&dir) {
+                read_only_dirs.push(dir);
             }
         }
         let bridge = Arc::new(
