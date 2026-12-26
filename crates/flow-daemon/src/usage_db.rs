@@ -43,7 +43,8 @@ const UPSERT_TAIL: &str = "ON CONFLICT (invocation_id) DO UPDATE SET run_id = ex
     first_output_at_utc_ms = excluded.first_output_at_utc_ms,
     finished_at_utc_ms = excluded.finished_at_utc_ms, agent_turns = excluded.agent_turns,
     tool_calls = excluded.tool_calls, valid_output = excluded.valid_output,
-    limit_hit = excluded.limit_hit, source = excluded.source,
+    limit_hit = excluded.limit_hit, source = excluded.source, folder_id = excluded.folder_id,
+    trigger_id = excluded.trigger_id,
     used_library_tool = MAX(usage_records.used_library_tool, excluded.used_library_tool),
     cost_usd = CASE WHEN usage_records.cost_source IS NULL THEN excluded.cost_usd
         ELSE usage_records.cost_usd END,
@@ -82,13 +83,15 @@ pub(crate) async fn insert_record(
             parent_invocation_id, consult_target, input_tokens, output_tokens, cached_tokens,
             started_at_utc_ms, first_output_at_utc_ms, finished_at_utc_ms, agent_turns,
             tool_calls, valid_output, limit_hit, is_demo, source, cost_usd, cost_source,
-            price_date, billing_class, cost_partial, used_library_tool)
+            price_date, billing_class, cost_partial, used_library_tool, folder_id, trigger_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT flow_id FROM runs WHERE id = ?2), ?8, ?9,
             ?10, {round}, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, 0,
             CASE WHEN EXISTS (SELECT 1 FROM trial_runs WHERE run_id = ?2) THEN 'trial'
                 ELSE 'run' END, ?24, ?25, ?26, ?27, ?28,
             EXISTS (SELECT 1 FROM sub_runs WHERE invocation_id = ?1
-                AND library_item_id IS NOT NULL))
+                AND library_item_id IS NOT NULL), ?29,
+            (SELECT json_extract(session_json, '$.trigger_attribution.trigger_id')
+                FROM sessions WHERE id = ?8 AND json_valid(session_json)))
          {UPSERT_TAIL}"
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -120,9 +123,29 @@ pub(crate) async fn insert_record(
         .bind(cost.and_then(|c| c.price_date).map(|d| d.to_string()))
         .bind(cost.and_then(|c| wire_word(&c.billing_class)))
         .bind(i64::from(cost.is_some_and(|c| c.partial == Some(true))))
+        .bind(card_worktree_folder(&plan.invocation.working_dir))
         .execute(conn)
         .await?;
     Ok(())
+}
+
+/// The linked folder a card's run worked in, read from its worktree
+/// (`.prometheon/worktrees/sessions/<session>/<folder_id>/<card>`); `None` for a run in the
+/// project folder itself or a flow run's own worktree (Shared work).
+fn card_worktree_folder(working_dir: &std::path::Path) -> Option<String> {
+    let parts: Vec<&str> = (working_dir.components())
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => s.to_str(),
+            std::path::Component::Prefix(_)
+            | std::path::Component::RootDir
+            | std::path::Component::CurDir
+            | std::path::Component::ParentDir => None,
+        })
+        .collect();
+    (parts.windows(6)).rev().find_map(|w| match w {
+        [".prometheon", "worktrees", "sessions", _, folder, _] => Some((*folder).to_owned()),
+        _ => None,
+    })
 }
 
 /// The snake-case word a unit enum variant is on the wire and in the store.
@@ -493,4 +516,27 @@ pub(crate) async fn reported_by_node(
             Ok((NodeId::new(row.try_get::<String, _>("node_id")?), tokens))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    #[test]
+    fn a_card_worktree_names_its_folder_and_other_runs_are_shared_work() {
+        let card = Path::new("/w/.prometheon/worktrees/sessions/ses_1/fld_app/crd_1");
+        let run = Path::new("/w/.prometheon/worktrees/runs/run_1/node");
+        let folder = Path::new("/w");
+        assert_eq!(
+            super::card_worktree_folder(card).as_deref(),
+            Some("fld_app")
+        );
+        assert_eq!(
+            (
+                super::card_worktree_folder(run),
+                super::card_worktree_folder(folder)
+            ),
+            (None, None)
+        );
+    }
 }
