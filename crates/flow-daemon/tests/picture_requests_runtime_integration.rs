@@ -314,6 +314,7 @@ async fn a_run_that_asks_for_a_picture_waits_and_runs_again_with_the_picture_in_
             agent_id: agent.clone(),
             config: serde_json::from_value(worker_config)?,
             makes_pictures: false,
+            supports_vision: None,
         }),
         grants: ToolGrantSet::default(),
         output_contract: OutputContract::Any,

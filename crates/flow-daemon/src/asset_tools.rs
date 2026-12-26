@@ -17,13 +17,13 @@
 use std::path::{Path, PathBuf};
 
 use flow_contracts::{
-    ASSET_DESCRIPTION_MAX_CHARS, ASSET_FILE_MAX_BYTES, AgentId, AgentToolResult, ArtDirection,
-    AskForPictureToolArgs, AssetFileProblem, AssetFolder, AssetHandle, AssetKind, AssetSource,
-    AssetStore as _, AssetTaken, AssetTemplate, AssetTryId, AssetWay, AssetWorkerConfig,
-    FillTemplateToolArgs, MakePictureToolArgs, OutputContract, PICTURE_PROMPT_MAX_CHARS,
-    PICTURE_REFERENCES_MAX, PICTURE_REQUESTS_PER_RUN_MAX, PICTURE_SIDE_MAX_PX, PICTURE_SIDE_MIN_PX,
-    PictureRequest, PictureRequestState, PictureSize, SaveAssetToolArgs, now_utc_ms,
-    session_runtime::InvocationKind,
+    ASSET_DESCRIPTION_MAX_CHARS, ASSET_FILE_MAX_BYTES, ASSET_RELATIVE_PATH_MAX_CHARS, AgentId,
+    AgentToolResult, ArtDirection, AskForPictureToolArgs, AssetFileProblem, AssetFolder,
+    AssetHandle, AssetKind, AssetSource, AssetStore as _, AssetTaken, AssetTemplate, AssetTryId,
+    AssetWay, AssetWorkerConfig, FillTemplateToolArgs, MakePictureToolArgs, OutputContract,
+    PICTURE_PROMPT_MAX_CHARS, PICTURE_REFERENCES_MAX, PICTURE_REQUESTS_PER_RUN_MAX,
+    PICTURE_SIDE_MAX_PX, PICTURE_SIDE_MIN_PX, PictureRequest, PictureRequestState, PictureSize,
+    SaveAssetToolArgs, is_safe_relative_path, now_utc_ms, session_runtime::InvocationKind,
 };
 use flow_engine::{
     art_direction::references_for_picture,
@@ -39,6 +39,7 @@ use flow_engine::{
         safe_asset_name,
     },
     mask_json_value,
+    media_review::is_passive_raster_image_mime,
     session_engine::lifecycle::is_ended,
 };
 use serde::de::DeserializeOwned;
@@ -66,6 +67,8 @@ pub struct AssetWorkerTools {
     /// Whether the class of the CLI that runs the agent makes pictures itself
     /// (`asset_generation`): `make_picture` works only then.
     pub makes_pictures: bool,
+    /// Whether the invocation's model supports reading pictures (`None`: unknown).
+    pub supports_vision: Option<bool>,
 }
 
 /// A file of the agent's folder, read once: where it is, its bytes and its type by content.
@@ -775,8 +778,70 @@ pub async fn save_asset(store: &WorkspaceStore, ctx: &ToolContext, args: Value) 
     answer(save(store, ctx, args).await)
 }
 
+/// Validates the syntax of an optional `source_path` (safe relative path, `/` separators,
+/// portable name, bounded length, no control chars or secret patterns).
+pub(crate) fn validate_source_path_syntax(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("source_path cannot be empty.".to_owned());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c == '\\')
+        || trimmed.chars().count() > ASSET_RELATIVE_PATH_MAX_CHARS as usize
+        || !is_safe_relative_path(trimmed)
+    {
+        return Err(format!("'{trimmed}' is not a safe relative source_path."));
+    }
+    if detect_secret_pattern(trimmed).is_some() {
+        return Err("source_path holds what looks like a key or a token. Take it out.".to_owned());
+    }
+    if let Some(reason) = portable_path_problem(trimmed) {
+        let problem = AssetFileProblem::UnsafeName {
+            path: trimmed.to_owned(),
+            reason,
+        };
+        return Err(asset_problem_sentence(&problem));
+    }
+    Ok(trimmed.to_owned())
+}
+
+async fn validated_source_path(
+    ctx: &ToolContext,
+    raw: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let clean = validate_source_path_syntax(trimmed)?;
+    let at = checked(&ctx.working_dir, &clean).await?;
+    let meta = tokio::fs::symlink_metadata(&at)
+        .await
+        .map_err(|_| format!("source_path '{clean}' is not a file in your folder."))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("source_path '{clean}' is not a plain file."));
+    }
+    Ok(Some(clean))
+}
+
+async fn validated_preview_file(
+    ctx: &ToolContext,
+    raw: Option<&str>,
+) -> Result<Option<(HandedIn, &'static str)>, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let file = handed_in(ctx, trimmed, None).await?;
+    let mime = file
+        .probed
+        .map(|p| p.mime)
+        .filter(|m| is_passive_raster_image_mime(m))
+        .ok_or_else(|| {
+            format!("preview_file '{trimmed}' must be a PNG, JPEG, GIF or WebP picture.")
+        })?;
+    Ok(Some((file, mime)))
+}
+
 /// Every check comes before anything is stored or written: the way, the name, the count, the
-/// tries left, each file and the place of the taken one.
+/// tries left, each file, optional source_path/preview_file and the place of the taken one.
 async fn save(
     store: &WorkspaceStore,
     ctx: &ToolContext,
@@ -789,6 +854,8 @@ async fn save(
     };
     let name = safe_asset_name(&args.name).map_err(|e| e.to_string())?;
     let description = description_of(args.description.as_deref())?;
+    let source_path = validated_source_path(ctx, args.source_path.as_deref()).await?;
+    let preview = validated_preview_file(ctx, args.preview_file.as_deref()).await?;
     let open = match args.way {
         None | Some(AssetWay::Picture) => open_picture_try(store, ctx, &name).await?,
         Some(AssetWay::Template | AssetWay::Code | AssetWay::Tool | AssetWay::ByHand) => None,
@@ -811,7 +878,8 @@ async fn save(
         return Err("Hand in at least one file.".to_owned());
     }
     let count = u32::try_from(args.files.len()).unwrap_or(u32::MAX);
-    let pick = choose_candidate(count, args.take, None).map_err(|e| e.to_string())?;
+    let pick =
+        choose_candidate(count, args.take, worker.supports_vision).map_err(|e| e.to_string())?;
     if open.is_none() {
         try_left(store, ctx, config, &name).await?;
     }
@@ -843,6 +911,10 @@ async fn save(
     for (file, mime) in &files {
         candidates.push(keep(store, ctx, file, mime).await?);
     }
+    let preview_file = match &preview {
+        Some((file, mime)) => Some(keep(store, ctx, file, mime).await?),
+        None => None,
+    };
     let written = atomic_write_bytes(&target, &taken.bytes).await;
     written.map_err(|err| format!("Could not write the file: {err}"))?;
     let id = match open {
@@ -867,8 +939,8 @@ async fn save(
         notice: note.clone(),
         at_utc_ms: now_utc_ms(),
         description,
-        source_path: None,
-        preview_file: None,
+        source_path,
+        preview_file,
     };
     let made = store
         .db()

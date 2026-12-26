@@ -642,6 +642,7 @@ async fn handed_in_files_are_checked_kept_and_counted() -> TestResult {
             agent_id: AgentId::new("agt_direct"),
             config: serde_json::from_value(config)?,
             makes_pictures: true,
+            supports_vision: None,
         }),
         grants: ToolGrantSet {
             tools: Vec::new(),
@@ -857,6 +858,7 @@ fn rules_ctx(dir: &Path, ws: &Path, session: Option<&str>, run: &str) -> TestRes
             agent_id: AgentId::new("agt_rules"),
             config: serde_json::from_value(config)?,
             makes_pictures: false,
+            supports_vision: None,
         }),
         grants: ToolGrantSet {
             tools: Vec::new(),
@@ -1201,6 +1203,7 @@ async fn session_palette_fills_templates_and_pictures_carry_art_references() -> 
             json!({ "ways": ["picture", "by_hand"], "output_path": "art" }),
         )?,
         makes_pictures: true,
+        supports_vision: None,
     });
     let five = [
         "own_0.png",

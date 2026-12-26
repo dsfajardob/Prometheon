@@ -129,6 +129,7 @@ pub mod rounds_db;
 pub mod routes;
 pub mod run_art;
 pub mod run_manager;
+pub mod run_media;
 pub mod scene_routes;
 pub mod search_db;
 pub mod search_routes;
@@ -205,6 +206,7 @@ pub use routes::{
 };
 pub use run_art::{RunArt, materialize_run_art, remove_run_art};
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
+pub use run_media::{RunMedia, materialize_run_media, remove_run_media};
 pub use tool_service::{AgentToolService, ToolContext};
 pub use workspace_stores::{WorkspaceLookup, WorkspaceStore, WorkspaceStores};
 

@@ -1,8 +1,10 @@
-import { Suspense, lazy, memo, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ComponentType, ReactElement } from 'react';
 import type {
   AgentMessageRecord,
   AgentProfile,
+  AssetCatalogId,
+  AssetCatalogRecord,
   BreakpointTarget,
   ConversationRecord,
   HandoverRecord,
@@ -23,16 +25,17 @@ import type {
   TurnStatus,
   YoloConfig,
 } from '@prometheon/contracts';
-import { formatReported, isAutoGate, isWaitingToResume, runningInvocationOf, sessionYoloSwitches, shownCount, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
-import type { DurableEventFrame, EventStreamClient, QueuedNode, RunningInvocation } from '@prometheon/domain';
+import { createAssetCatalogApiClient, formatReported, isAutoGate, isWaitingToResume, runningInvocationOf, sessionYoloSwitches, shownCount, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import type { AssetCatalogApiClient, DurableEventFrame, EventStreamClient, ExpandedPipeline, QueuedNode, RunningInvocation } from '@prometheon/domain';
+import { loadHandoverDrawer } from '@prometheon/inspectors';
 import { turnGateKind, useLiveYolo } from './SessionTurnLine';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { LiveNodeBadge, LiveOverflowNote } from './LiveNodeBadge';
 import { InsideNodeMark } from './InsideNodeFrame';
 import { buildNestedLayer, composeSessionTree, useLiveNestedPipeline } from './useLiveNestedPipeline';
 import type { NestedOpenNode } from './useLiveNestedPipeline';
-import { HandoverDrawerHost, handoverChipsByTurn, useSessionHandovers } from './ChildHandoversSection';
-import type { HandoverChip } from './ChildHandoversSection';
+import { handoverChipsByTurn, useSessionHandovers } from './ChildHandoversSection';
+import type { HandoverChip, SessionHandovers } from './ChildHandoversSection';
 import { SubFlowFrameFlowNodeView } from '@prometheon/nodes';
 import type { SubFlowFrameFlowNode } from '@prometheon/nodes';
 import { resolveApiBaseUrl } from '../origin';
@@ -52,6 +55,7 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  toast,
   useTheme,
 } from '@prometheon/ui';
 import {
@@ -105,7 +109,11 @@ import { motionDuration } from '../settings/applySettings';
 
 const BreakpointInspectorDrawer = lazy(() => import('./BreakpointInspectorDrawer'));
 const LazyNodeInspectorDrawer = lazy(() => import('@prometheon/inspectors/drawer').then((m) => ({ default: m.NodeInspectorDrawer })));
+const LazyHandoverDrawer = lazy(loadHandoverDrawer);
 const NO_HOLDS: readonly HeldBreakpoint[] = [];
+const NO_TREE_ASSETS: readonly AssetCatalogRecord[] = [];
+const EMPTY_FRAME_COUNTS: ReadonlyMap<string, number> = new Map();
+const MAX_HANDOVER_PROMPT_LOOKUPS = 8;
 
 interface PauseRow {
   readonly key: string;
@@ -241,6 +249,7 @@ export interface SessionGraphViewProps {
   readonly onOpenAddTurn: () => void;
   readonly activeConsults?: readonly ActiveConsult[] | undefined;
   readonly eventStreamClient?: EventStreamClient | null | undefined;
+  readonly assetCatalogClient?: AssetCatalogApiClient | undefined;
   readonly invocations?: readonly InvocationRecord[] | undefined;
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
 }
@@ -2214,6 +2223,107 @@ type NestedOpen =
   | { readonly kind: 'handover'; readonly handover: HandoverRecord }
   | ({ readonly kind: 'node' } & NestedOpenNode);
 
+function latestAssetVersions(records: readonly AssetCatalogRecord[]): readonly AssetCatalogRecord[] {
+  const byPlace = new Map<string, AssetCatalogRecord>();
+  for (const r of records) {
+    const key = `${r.session_id ?? ''}\u0000${r.folder_id ?? ''}\u0000${r.relative_path.toLowerCase()}`;
+    const prev = byPlace.get(key);
+    if (prev === undefined || r.version > prev.version) byPlace.set(key, r);
+  }
+  return [...byPlace.values()];
+}
+
+function subtreeSessionIds(pipeline: SessionPipelineResponse, rootId: SessionId): ReadonlySet<SessionId> {
+  const parentOf = new Map<SessionId, SessionId | null>(pipeline.nodes.map((n) => [n.session.session_id, n.session.parent_session_id ?? null]));
+  const inside = new Set<SessionId>([rootId]);
+  for (const n of pipeline.nodes) {
+    for (let cur: SessionId | null = n.session.session_id, hops = 0; cur !== null && hops <= pipeline.nodes.length; cur = parentOf.get(cur) ?? null, hops += 1) {
+      if (cur === rootId) { inside.add(n.session.session_id); break; }
+    }
+  }
+  return inside;
+}
+
+function countFrameAssets(
+  composed: ExpandedPipeline, topSessionId: SessionId, pipeline: SessionPipelineResponse,
+  cardFocus: Readonly<Record<SessionId, string | null>>, records: readonly AssetCatalogRecord[],
+): ReadonlyMap<string, number> {
+  const direct = new Map<SessionId, number>();
+  for (const r of records) if (r.session_id != null) direct.set(r.session_id, (direct.get(r.session_id) ?? 0) + 1);
+  if (direct.size === 0) return EMPTY_FRAME_COUNTS;
+  const parentOf = new Map<SessionId, SessionId | null>(pipeline.nodes.map((p) => [p.session.session_id, p.session.parent_session_id ?? null]));
+  const totals = new Map<SessionId, number>();
+  for (const [sid, n] of direct) {
+    for (let cur: SessionId | null = sid, hops = 0; cur !== null && hops <= pipeline.nodes.length; cur = parentOf.get(cur) ?? null, hops += 1) {
+      totals.set(cur, (totals.get(cur) ?? 0) + n);
+    }
+  }
+  const chosen = new Map<string, SessionId>(), counts = new Map<string, number>();
+  for (const n of composed.nodes) {
+    if (n.kind === 'node') continue;
+    const owner = n.frameId === null ? topSessionId : chosen.get(n.frameId);
+    if (owner === undefined) continue;
+    const candidates = pipeline.nodes.filter((p) => p.session.parent_session_id === owner && p.session.parent_node_id === n.instance.logicalNodeId);
+    const byCard = new Map(candidates.flatMap((p) => (p.card_code == null ? [] : [[p.card_code, p] as const])));
+    const focus = cardFocus[owner] ?? null;
+    const mine = (focus === null ? undefined : byCard.get(focus)) ?? candidates.at(-1);
+    if (mine === undefined) continue;
+    chosen.set(n.id, mine.session.session_id);
+    const total = totals.get(mine.session.session_id) ?? 0;
+    if (total > 0) counts.set(n.id, total);
+  }
+  return counts;
+}
+
+function NestedHandoverDrawer(props: {
+  readonly session: Session; readonly handovers: SessionHandovers; readonly childId: SessionId; readonly record?: HandoverRecord | undefined;
+  readonly pipeline: SessionPipelineResponse | null; readonly treeAssets: readonly AssetCatalogRecord[]; readonly catalogClient: AssetCatalogApiClient | null; readonly onClose: () => void;
+}): ReactElement | null {
+  const { session, handovers, childId, pipeline, treeAssets, catalogClient, onClose } = props;
+  const [writing, setWriting] = useState(false);
+  const [promptsState, setPromptsState] = useState<{ readonly childId: SessionId; readonly map: Readonly<Record<string, string>> } | null>(null);
+  const record = handovers.byChild.get(childId) ?? props.record;
+  const childAssets = useMemo<readonly AssetCatalogRecord[]>(() => {
+    if (treeAssets.length === 0) return NO_TREE_ASSETS;
+    const scope = pipeline !== null ? subtreeSessionIds(pipeline, childId) : new Set<SessionId>([childId]);
+    return treeAssets.filter((r) => r.session_id != null && scope.has(r.session_id));
+  }, [treeAssets, pipeline, childId]);
+  const promptIds = useMemo<string>(() => childAssets.filter((r) => r.made_by.by === 'try').slice(0, MAX_HANDOVER_PROMPT_LOOKUPS).map((r) => r.id).join('|'), [childAssets]);
+  useEffect(() => {
+    if (catalogClient === null || promptIds.length === 0) return undefined;
+    let live = true;
+    void Promise.all(promptIds.split('|').map(async (id): Promise<readonly [string, string] | null> => {
+      try {
+        const d = await catalogClient.getSessionAsset(session.id, id);
+        const p = d.made?.source.from === 'picture' ? d.made.source.prompt.trim() : '';
+        return p.length > 0 ? [id, p] as const : null;
+      } catch { return null; }
+    })).then((pairs) => { if (live) setPromptsState({ childId, map: Object.fromEntries(pairs.filter((p): p is readonly [string, string] => p !== null)) }); });
+    return (): void => { live = false; };
+  }, [catalogClient, session.id, childId, promptIds]);
+  if (record === undefined) return null;
+  const loop = record.parent_session_id !== session.id ? undefined : (session.launch_snapshot?.flow.loops ?? []).find((l) => l.member_node_ids.includes(record.parent_node_id));
+  const write = (): void => {
+    setWriting(true);
+    void handovers.client.writeHandoverText(childId).then((s) => { handovers.put(s); }, (e: unknown) => { toast.error(e instanceof Error ? e.message : 'The note could not be written as text.'); }).finally(() => { setWriting(false); });
+  };
+  const probe = catalogClient?.assetContentUrl(session.id, 'probe') ?? '';
+  const idx = probe.indexOf('/api/sessions/');
+  const apiBaseUrl = (idx > 0 ? probe.slice(0, idx) : resolveApiBaseUrl()).replace(/\/+$/, '');
+  const assetContentUrl = catalogClient !== null ? (id: AssetCatalogId): string => catalogClient.assetContentUrl(session.id, id) : undefined;
+  return (
+    <div className="fixed inset-y-0 right-0 z-40 flex">
+      <Suspense fallback={null}>
+        <LazyHandoverDrawer
+          handover={record} apiBaseUrl={apiBaseUrl} loopPassLimit={loop?.policy.max_iterations} catalogAssets={childAssets}
+          assetContentUrl={assetContentUrl} assetPrompts={promptsState?.childId === childId ? promptsState.map : undefined}
+          onWriteAsText={write} writingText={writing} onClose={onClose}
+        />
+      </Suspense>
+    </div>
+  );
+}
+
 /** Where a session inside the tree stands and what it counts; a frame's header opens it in place. */
 function NestedSessionOverview(props: { readonly pipeline: SessionPipelineResponse; readonly sessionId: SessionId; readonly onOpen: (open: NestedOpen) => void; readonly onClose: () => void }): ReactElement | null {
   const p = props.pipeline.nodes.find((n) => n.session.session_id === props.sessionId);
@@ -2284,6 +2394,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     onOpenAddTurn,
     activeConsults: activeConsultsProp,
     eventStreamClient: eventStreamClientProp,
+    assetCatalogClient: assetCatalogClientProp,
     invocations: invocationsProp,
     onInspectInvocation: onInspectInvocationProp,
   } = props;
@@ -2294,10 +2405,14 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const storeEventStreamClient = useSessionStore((state) => state.eventStreamClient);
   const effectiveEventStreamClient = eventStreamClientProp ?? storeEventStreamClient;
   const [liveStreamState, setLiveStreamState] = useState<LiveConsultStreamState>(() => EMPTY_STREAM_STATE(session.id));
+  const refreshTreeAssetsRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (effectiveEventStreamClient === null) return undefined;
     const handle = effectiveEventStreamClient.openSessionStream(session.id, {
-      onEvent: (frame): void => { setLiveStreamState((prev) => applyConsultStreamFrame(prev.sessionId === session.id ? prev : EMPTY_STREAM_STATE(session.id), frame)); },
+      onEvent: (frame): void => {
+        setLiveStreamState((prev) => applyConsultStreamFrame(prev.sessionId === session.id ? prev : EMPTY_STREAM_STATE(session.id), frame));
+        if (frame.stream === 'session' && frame.eventType === 'assets_collected') refreshTreeAssetsRef.current?.();
+      },
     });
     return (): void => { handle.close(); };
   }, [effectiveEventStreamClient, session.id]);
@@ -2469,6 +2584,30 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   );
 
   const pipeline = useLiveNestedPipeline(session);
+  const effectiveAssetCatalogClient = useMemo<AssetCatalogApiClient | null>(
+    () => assetCatalogClientProp ?? (sessionClient !== null ? createAssetCatalogApiClient(resolveApiBaseUrl()) : null),
+    [assetCatalogClientProp, sessionClient],
+  );
+  const pipelineAssetKey = useMemo<string>(
+    () => (pipeline === null ? '' : pipeline.nodes.map((n) => `${n.session.session_id}:${n.session.status}`).join('|')),
+    [pipeline],
+  );
+  const [treeAssetsState, setTreeAssetsState] = useState<{ readonly sessionId: SessionId; readonly list: readonly AssetCatalogRecord[] } | null>(null);
+  useEffect(() => {
+    if (effectiveAssetCatalogClient === null || pipelineAssetKey.length === 0) return undefined;
+    let live = true;
+    const sid = session.id;
+    const read = (): void => {
+      effectiveAssetCatalogClient.listSessionAssets(sid, { tree: true }).then(
+        (page) => { if (live) setTreeAssetsState({ sessionId: sid, list: latestAssetVersions(page.assets) }); },
+        () => undefined,
+      );
+    };
+    refreshTreeAssetsRef.current = read;
+    read();
+    return (): void => { live = false; if (refreshTreeAssetsRef.current === read) refreshTreeAssetsRef.current = null; };
+  }, [effectiveAssetCatalogClient, session.id, pipelineAssetKey]);
+  const treeAssets = treeAssetsState?.sessionId === session.id ? treeAssetsState.list : NO_TREE_ASSETS;
   const cardFocus = useSessionStore((state) => state.boardCardFocus);
   const [openFrames, setOpenFrames] = useState<Readonly<Record<string, boolean>>>({});
   const [nestedOpen, setNestedOpen] = useState<NestedOpen | null>(null);
@@ -2481,6 +2620,19 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     onOpenNode: (open) => { setNestedOpen({ kind: 'node', ...open }); },
     onSelectCard: (owner, code) => { useSessionStore.getState().focusBoardCard(owner, code); },
   })), [tree, session, pipeline, topology.nodes, cardFocus]);
+  const frameAssetCounts = useMemo<ReadonlyMap<string, number>>(
+    () => (tree === null || pipeline === null || treeAssets.length === 0 ? EMPTY_FRAME_COUNTS : countFrameAssets(tree, session.id, pipeline, cardFocus, treeAssets)),
+    [tree, session.id, pipeline, cardFocus, treeAssets],
+  );
+  const nestedNodes = useMemo(
+    () => (nested === null ? null : frameAssetCounts.size === 0 ? nested.nodes : nested.nodes.map((node) => {
+      const count = frameAssetCounts.get(node.id);
+      return count !== undefined && count > 0 && node.data.live !== undefined
+        ? { ...node, data: { ...node.data, live: { ...node.data.live, assetCount: count } } }
+        : node;
+    })),
+    [nested, frameAssetCounts],
+  );
   const handovers = useSessionHandovers(session, false);
   const handoverByChild = handovers.byChild;
   const openChildHandover = useCallback((childId: SessionId): void => {
@@ -2497,8 +2649,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       }),
       edges: topology.edges.map((e) => (exitEdges.has(e.id) ? { ...e, className: 'cursor-pointer', interactionWidth: 18, ariaLabel: 'Open the handover' } : e)),
     };
-    return nested === null ? base : { nodes: [...base.nodes, ...nested.nodes], edges: [...base.edges, ...nested.edges] };
-  }, [topology, handoverChips, exitEdges, openChildHandover, nested]);
+    return nested === null || nestedNodes === null ? base : { nodes: [...base.nodes, ...nestedNodes], edges: [...base.edges, ...nested.edges] };
+  }, [topology, handoverChips, exitEdges, openChildHandover, nested, nestedNodes]);
   /** Every handover arrow opens the one drawer: one leaving a frame, or a turn's step arrow. */
   const handleEdgeClick = (edgeId: string): void => {
     const frameHandover = nested?.exits.get(edgeId);
@@ -2980,7 +3132,16 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       ) : null}
 
       {nestedOpen?.kind === 'handover' ? (
-        <HandoverDrawerHost session={session} handovers={handovers} childId={nestedOpen.handover.child_session_id} record={nestedOpen.handover} onClose={() => { setNestedOpen(null); }} />
+        <NestedHandoverDrawer
+          session={session}
+          handovers={handovers}
+          childId={nestedOpen.handover.child_session_id}
+          record={nestedOpen.handover}
+          pipeline={pipeline}
+          treeAssets={treeAssets}
+          catalogClient={effectiveAssetCatalogClient}
+          onClose={() => { setNestedOpen(null); }}
+        />
       ) : nestedOpen === null || pipeline === null ? null : (
         <div className="fixed inset-y-0 right-0 z-40 flex">
           {nestedOpen.kind === 'session' ? <NestedSessionOverview pipeline={pipeline} sessionId={nestedOpen.sessionId} onOpen={setNestedOpen} onClose={() => { setNestedOpen(null); }} /> : null}

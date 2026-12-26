@@ -1367,6 +1367,20 @@ impl InvocationRunner {
         let worker = plan.kind == InvocationKind::Work
             && plan.agent_snapshot.asset_worker.is_some()
             && own.kind() == OutputKind::Asset;
+        let catalog = match &self.data_dir {
+            Some(dir) => crate::catalog_routes::read_catalog(dir).await.ok(),
+            None => None,
+        };
+        let eff_model = invocation
+            .model
+            .as_deref()
+            .unwrap_or(&plan.agent_snapshot.model);
+        let supports_vision = crate::run_media::resolve_model_supports_vision(
+            catalog.as_ref(),
+            self.harnesses.as_ref(),
+            provider,
+            eff_model,
+        );
         let ctx = ToolContext {
             invocation_id: plan.invocation_id.clone(),
             run_id: plan.run_id.clone(),
@@ -1386,6 +1400,7 @@ impl InvocationRunner {
                     agent_id,
                     config,
                     makes_pictures,
+                    supports_vision,
                 }
             }),
             grants: grants.clone(),
