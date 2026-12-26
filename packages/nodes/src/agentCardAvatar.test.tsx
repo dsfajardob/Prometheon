@@ -1,6 +1,8 @@
 import type { AgentProfile } from '@prometheon/contracts';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
+import { AgentAvatarUrlsContext, agentAvatarSrc } from '@prometheon/ui';
+import type { AgentAvatarUrls } from '@prometheon/ui';
 import { AgentCard } from './index';
 
 afterEach(cleanup);
@@ -45,5 +47,12 @@ describe('AgentCard avatar (SHELL-02)', () => {
     const plain = screen.getByTestId(`agent-avatar-${AGENT.id}`);
     expect(plain.tagName.toLowerCase()).toBe('svg');
     expect(plain.innerHTML).toBe(pattern);
+  });
+
+  it('without a given address, a card draws the picture from the app\'s avatar addresses: the uploaded one first, else the file', () => {
+    const urls: AgentAvatarUrls = { picture: (hash) => `/api/assets/${hash}`, file: (id, at) => `/api/agents/${id}/avatar?v=${String(at)}` };
+    render(<AgentAvatarUrlsContext value={urls}><AgentCard agent={AGENT} compact /></AgentAvatarUrlsContext>);
+    expect(screen.getByTestId(`agent-avatar-${AGENT.id}`).getAttribute('src')).toBe(`/api/assets/${'a'.repeat(64)}`);
+    expect(agentAvatarSrc({ ...AGENT, avatar_cas_hash: null }, urls)).toBeUndefined();
   });
 });

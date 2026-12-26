@@ -80,7 +80,7 @@ import type {
 } from '@prometheon/domain';
 import { LimitHoldsProvider } from '@prometheon/nodes';
 import {
-  ErrorBoundary, GLOSSARY_TERMS, GlossaryNavigationProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
+  AgentAvatarUrlsContext, ErrorBoundary, GLOSSARY_TERMS, GlossaryNavigationProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
   TooltipProvider, useAnnounceTransition,
 } from '@prometheon/ui';
 import type { GlossaryTermId } from '@prometheon/ui';
@@ -98,6 +98,7 @@ import { GlobalCommandPalette } from './search/GlobalCommandPalette';
 import type { PaletteEntry } from './search/GlobalCommandPalette';
 import type { FlowsStartWith } from './flows/FlowsOverviewPage';
 import { KeyboardShortcutsModal, useAppShortcuts, useOpenKeyboardShortcutsRequest } from './search/KeyboardShortcutsModal';
+import { daemonAgentAvatarUrls } from './agentAvatarUrls';
 import { NewSessionModal, SessionWorkspace } from './session';
 import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from './versions/UndoBanner';
 
@@ -232,6 +233,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     () => apiBaseUrl ?? resolveApiBaseUrl(),
     [apiBaseUrl],
   );
+  const agentAvatarUrls = useMemo(() => daemonAgentAvatarUrls(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
 
   const resolvedApiClient = useMemo<FlowApiClient>(
     () => apiClient ?? createFlowApiClient(resolvedApiBaseUrl),
@@ -1372,6 +1374,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   return (
     <ThemeProvider>
       <TooltipProvider>
+        <AgentAvatarUrlsContext value={agentAvatarUrls}>
         <GlossaryNavigationProvider onOpenTerm={openGlossaryTerm}>
         <LimitHoldsProvider holds={limitHolds} loadInvocation={invocationsClient?.getInvocation ?? null}>
         <PlanWindowsContext.Provider value={planWindows}>
@@ -1556,6 +1559,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         </PlanWindowsContext.Provider>
         </LimitHoldsProvider>
         </GlossaryNavigationProvider>
+        </AgentAvatarUrlsContext>
       </TooltipProvider>
     </ThemeProvider>
   );

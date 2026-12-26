@@ -1,19 +1,12 @@
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { AgentId, AgentProfile, Session, SessionId, SessionViewTab, TurnStatus } from '@prometheon/contracts';
-import { computeRunningNowStrips, createWorkerApiClient, useAgentRosterStore, versionedAgentAvatarUrl } from '@prometheon/domain';
-import { IdenticonAvatar, SectionHeading, StatusIndicator } from '@prometheon/ui';
+import { computeRunningNowStrips, useAgentRosterStore } from '@prometheon/domain';
+import { IdenticonAvatar, SectionHeading, StatusIndicator, agentAvatarSrc, useAgentAvatarUrls } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
-import { resolveApiBaseUrl } from '../origin';
+import { daemonAgentAvatarUrls } from '../agentAvatarUrls';
 import { useMinuteNow } from './NeedsYouSection';
 import { isTopSession } from './SessionsInside';
-
-/** The agent's own picture when it has one beside its definition; the identicon otherwise. */
-function agentAvatarSrc(agent: AgentProfile | undefined): string | undefined {
-  const file = agent?.ui_meta?.avatar_file;
-  if (agent === undefined || file === null || file === undefined || file.length === 0) return undefined;
-  return versionedAgentAvatarUrl(createWorkerApiClient(resolveApiBaseUrl()), agent.id, agent.updated_at_utc_ms);
-}
 
 export interface AgentAvatarStackProps {
   readonly agentIds: readonly AgentId[];
@@ -29,6 +22,8 @@ export function AgentAvatarStack(props: AgentAvatarStackProps): ReactElement | n
   const { agentIds, size = 16, max = 4, testId } = props;
   const roster = useAgentRosterStore((state) => state.agents);
   const agents = props.agents ?? roster;
+  const given = useAgentAvatarUrls();
+  const urls = useMemo(() => given ?? daemonAgentAvatarUrls(), [given]);
   if (agentIds.length === 0) return null;
   const shown = agentIds.slice(0, max);
   const extra = agentIds.length - shown.length;
@@ -41,7 +36,7 @@ export function AgentAvatarStack(props: AgentAvatarStackProps): ReactElement | n
             key={id}
             seed={id}
             name={agent?.name ?? id}
-            avatarUrl={agentAvatarSrc(agent)}
+            avatarUrl={agentAvatarSrc(agent, urls)}
             size={size}
             className="rounded-full ring-1 ring-background"
             testId={testId === undefined ? undefined : `${testId}-${id}`}
