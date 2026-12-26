@@ -4932,11 +4932,19 @@ impl Driver {
             return Ok(SwapsFirst::Run(None));
         };
         let unit_card_id = self.unit_card_id(key);
-        let swaps = self
-            .store
-            .db()
+        let db = self.store.db();
+        // A swap is taken by the card's unit of the step that made the file only (the one a
+        // pick runs again); the card's other steps leave it waiting.
+        let mut swaps = Vec::new();
+        for swap in db
             .list_pending_candidate_swaps(&self.sid, &card_ref.id)
-            .await?;
+            .await?
+        {
+            let made_in = db.get_catalog_asset(&swap.asset_id).await?;
+            if made_in.is_none_or(|(a, _)| a.turn_id.is_none_or(|t| t == key.turn_id)) {
+                swaps.push(swap);
+            }
+        }
         if swaps.is_empty() {
             return Ok(SwapsFirst::Run(None));
         }

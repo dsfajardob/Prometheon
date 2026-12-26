@@ -11,7 +11,7 @@ use axum::{
 use flow_contracts::{
     Actor, AssetCatalogRecord, AssetDiffPair, AssetDiffSide, AssetKind, AssetMadeBy, AssetStore,
     Blake3Hash, CandidateSwap, CardId, CardKind, EventStore, GateDecision, GateDecisionRecord,
-    MediaCommentAnchor, NewEvent, OpenGate, REPORT_ASSETS_MAX, REPORT_INLINE_ASSET_MAX_BYTES,
+    MediaCommentAnchor, NewEvent, REPORT_ASSETS_MAX, REPORT_INLINE_ASSET_MAX_BYTES,
     REPORT_INLINE_TOTAL_MAX_BYTES, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
     ReviewCommentSide, ReviewCommentState, SVG_DIFF_TEXT_MAX_BYTES, SelectCandidateRequest,
     SelectCandidateResponse, Session, SessionEvent, SessionId, SessionReportAssetManifest,
@@ -26,7 +26,7 @@ use flow_engine::{
         ReportAssetInput, build_report_asset_manifest, is_passive_raster_image_mime,
         validate_media_anchor,
     },
-    send_back_checkpoints,
+    pick_checkpoint,
     session_engine::lifecycle::is_ended,
 };
 use flow_git_cas::{file_raw, git_raw_below};
@@ -159,6 +159,22 @@ async fn select_candidate(
         ));
     }
 
+    // The pick runs again only the card's unit of the step that made the file, which puts the
+    // picked file in place and starts no CLI; the card's other per-card steps keep the attempt
+    // that passed (a send back at the card's own gate would run them all again).
+    let now = now_utc_ms();
+    let unit_card = (card.kind != Some(CardKind::Integration)).then_some(&cid);
+    let cps = db.list_checkpoints(&sid).await?;
+    let pending = (asset.turn_id.as_ref())
+        .and_then(|turn| pick_checkpoint(turn, unit_card, &cps, session.current_round, now))
+        .ok_or_else(|| {
+            refused(
+                "asset_id",
+                "step_not_passed",
+                "The step that made this file has not passed this round.".into(),
+            )
+        })?;
+
     let folder_id = match asset.folder_id.clone() {
         Some(fid) => fid,
         None => default_comment_folder_id(&store, &session, &card).await?,
@@ -171,7 +187,7 @@ async fn select_candidate(
         .and_then(|c| c.merged_head_sha.clone())
         .unwrap_or_else(|| asset.run_id.as_str().to_owned());
 
-    let (now, comment_id) = (now_utc_ms(), ReviewCommentId::generate());
+    let comment_id = ReviewCommentId::generate();
     let comment = ReviewComment {
         id: comment_id.clone(),
         session_id: sid.clone(),
@@ -215,13 +231,6 @@ async fn select_candidate(
         ));
     }
 
-    let cps = db.list_checkpoints(&sid).await?;
-    let eff_card = (card.kind != Some(CardKind::Integration)).then_some(cid.clone());
-    let eff_gate = OpenGate {
-        card_id: eff_card,
-        ..gate.clone()
-    };
-    let pending = send_back_checkpoints(&eff_gate, &cps, session.current_round, now);
     let record = GateDecisionRecord {
         gate_id: gate.gate_id.clone(),
         session_id: sid.clone(),
@@ -230,7 +239,7 @@ async fn select_candidate(
         by: Actor::User,
         decided_at_utc_ms: now,
     };
-    if db.decide_gate(&record, &pending).await?.is_some() {
+    if db.decide_gate(&record, &[pending]).await?.is_some() {
         let _ = db.delete_review_comment(&sid, &cid, &comment_id).await;
         return Err(refused("gate", "gate_changed", "Gate changed.".into()));
     }
