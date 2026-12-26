@@ -5,14 +5,14 @@ import { APP_PAGES } from '@prometheon/domain';
 import type { AppPage, AttentionRow } from '@prometheon/domain';
 import {
   Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut,
-  isEditableElementFocused,
+  isEditableElementFocused, useTheme,
 } from '@prometheon/ui';
 import { searchSettings } from '../settings/settingsSearch';
 
 /** The words of the sidebar's entries: the palette's "Go to" mirrors them. */
 const PAGE_LABELS: Readonly<Record<AppPage, string>> = {
   home: 'Home', search: 'Search', dashboard: 'Dashboard', watch: 'Watch', agents: 'Agents', library: 'Library', flows: 'Flows',
-  builder: 'Builder', settings: 'Settings', compare: 'Compare sessions', plans: 'Plans',
+  builder: 'Builder', settings: 'Settings', glossary: 'Glossary', compare: 'Compare sessions', plans: 'Plans',
 };
 
 /** The heading of each kind of hit, in the order the groups are shown. */
@@ -28,6 +28,17 @@ const MIN_QUERY = 2;
 /** How many waiting items the palette lists before any word is typed. */
 const NEEDS_YOU_SHOWN = 5;
 
+/** A row the palette lists by its own words, for what the daemon's search does not index. */
+export interface PaletteEntry {
+  readonly id: string;
+  /** The heading it is listed under; entries of one group are shown together. */
+  readonly group: string;
+  readonly label: string;
+  readonly keywords: readonly string[];
+  readonly hint?: string | undefined;
+  readonly onSelect: () => void;
+}
+
 export interface GlobalCommandPaletteProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -41,6 +52,20 @@ export interface GlobalCommandPaletteProps {
   /** Opens where the item is settled: its session, or Home for one that has none. */
   readonly onOpenNeedsYou: (item: AttentionRow) => void;
   readonly onOpenHit: (hit: SearchHit) => void;
+  /** Templates, harness screens and the like: listed once a word they hold is typed. */
+  readonly entries?: readonly PaletteEntry[] | undefined;
+}
+
+/** The entries holding the query, grouped by heading in the order they come. */
+function matchEntries(entries: readonly PaletteEntry[], query: string): readonly (readonly [string, readonly PaletteEntry[]])[] {
+  const q = query.trim().toLowerCase();
+  if (q.length === 0) return [];
+  const groups = new Map<string, PaletteEntry[]>();
+  for (const entry of entries) {
+    if (!entry.keywords.some((word) => word.toLowerCase().includes(q))) continue;
+    groups.set(entry.group, [...(groups.get(entry.group) ?? []), entry]);
+  }
+  return [...groups.entries()];
 }
 
 /** A snippet with its matched words in the foreground. */
@@ -97,6 +122,9 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
     act();
   };
   const waiting = typed ? needsYou : needsYou.slice(0, NEEDS_YOU_SHOWN);
+  const entryGroups = matchEntries(props.entries ?? [], query);
+  const theme = useTheme();
+  const nextTheme = theme.resolvedTheme === 'dark' ? 'light' : 'dark';
   return (
     <CommandDialog open={open} onOpenChange={(next): void => { if (!next) setQuery(''); onOpenChange(next); }} title="Search" testId="global-command-palette">
       <Command query={query} onQueryChange={setQuery}>
@@ -108,8 +136,15 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
                 {PAGE_LABELS[page]}
               </CommandItem>
             ))}
+            {/* The glossary's own terms are listed by HELP-02, which brings GLOSSARY_TERMS. */}
+            <CommandItem keywords={['Glossary', 'terms', 'words', 'help']} testId="palette-page-glossary" onSelect={done(() => { props.onGoTo('glossary'); })}>
+              Glossary
+            </CommandItem>
             <CommandItem keywords={['New session', 'start session']} testId="palette-new-session" onSelect={done(props.onStartSession)}>
               New session
+            </CommandItem>
+            <CommandItem keywords={['Theme', 'dark', 'light', 'appearance', 'mode']} testId="palette-toggle-theme" onSelect={done(() => { theme.setPreference(nextTheme); })}>
+              {nextTheme === 'dark' ? 'Switch to dark theme' : 'Switch to light theme'}
             </CommandItem>
           </CommandGroup>
           {waiting.length > 0 ? (
@@ -132,6 +167,16 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
               ))}
             </CommandGroup>
           ) : null}
+          {entryGroups.map(([heading, rows]) => (
+            <CommandGroup key={heading} heading={heading}>
+              {rows.map((entry) => (
+                <CommandItem key={entry.id} testId={`palette-entry-${entry.id}`} onSelect={done(entry.onSelect)}>
+                  <span className="min-w-0 truncate">{entry.label}</span>
+                  {entry.hint !== undefined ? <CommandShortcut>{entry.hint}</CommandShortcut> : null}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          ))}
           {KIND_GROUPS.map(([kind, heading]) => {
             const ofKind = hits.filter((h) => h.kind === kind);
             if (ofKind.length === 0) return null;
@@ -149,7 +194,7 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
               </CommandGroup>
             );
           })}
-          {typed && hits.length === 0 && settingHits.length === 0 ? <CommandEmpty>Nothing found yet.</CommandEmpty> : null}
+          {typed && hits.length === 0 && settingHits.length === 0 && entryGroups.length === 0 ? <CommandEmpty>Nothing found yet.</CommandEmpty> : null}
           {stale ? <p className="px-2 py-1 text-[11px] text-muted-foreground" data-testid="palette-index-stale">Search is catching up with recent changes.</p> : null}
         </CommandList>
       </Command>

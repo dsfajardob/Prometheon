@@ -387,6 +387,8 @@ fn row_to_agent_profile(
             .ok()
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok()),
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     })
 }
 
@@ -1513,6 +1515,8 @@ mod tests {
             created_at_utc_ms: ts_ms,
             updated_at_utc_ms: ts_ms,
             loop_guard: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         })
     }
 

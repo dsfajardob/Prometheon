@@ -126,8 +126,6 @@ describe('SettingsPage (1440x900)', () => {
             savedFlows={[]}
             activeFlowId="flow_1"
             onSelectFlow={vi.fn()}
-            onCreateNewFlowForProject={vi.fn()}
-            onApplyProjectRepo={vi.fn()}
           />
           {activePage === 'settings' ? (
             <SettingsPage registry={REGISTRY} harnesses={HARNESSES} workerClient={workerClient} catalogClient={CATALOG_CLIENT} />

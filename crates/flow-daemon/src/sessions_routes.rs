@@ -2221,6 +2221,8 @@ pub(crate) async fn launch_session(
         protected_documents: None,
         spec_unchecked: None,
         active_nodes: None,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     };
 
     let turns_to_skip = select_turns_to_skip_for_spec(

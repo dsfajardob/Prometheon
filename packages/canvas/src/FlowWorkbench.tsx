@@ -89,6 +89,8 @@ import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
 import { createDefaultPluginRegistry } from './registry';
 import { GlobalCommandPalette, useGlobalShortcuts } from './search/GlobalCommandPalette';
+import type { PaletteEntry } from './search/GlobalCommandPalette';
+import type { FlowsStartWith } from './flows/FlowsOverviewPage';
 import { KeyboardShortcutsModal } from './search/KeyboardShortcutsModal';
 import { NewSessionModal, SessionWorkspace } from './session';
 import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from './versions/UndoBanner';
@@ -342,10 +344,12 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [disconnectRunStream, resolvedApiClient],
   );
 
+  const [flowsStartWith, setFlowsStartWith] = useState<FlowsStartWith | null>(null);
   useEffect(() => {
     return useNavigationStore.subscribe((state, prevState) => {
       if (prevState.activePage === 'flows' && state.activePage !== 'flows') {
         setFlowsSubView('directory');
+        setFlowsStartWith(null);
       }
     });
   }, []);
@@ -664,6 +668,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   }, [setActivePage]);
 
   const handleBackToFlows = useCallback((): void => {
+    setFlowsStartWith(null);
     setFlowsSubView('directory');
   }, []);
 
@@ -896,31 +901,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [disconnectRunStream, loadFlow],
   );
 
-  const handleApplyProjectRepo = useCallback(
-    (project: Project): void => {
-      useFlowGraphStore.getState().applyProjectRepoPath(project.root_path);
-      setFlowsSubView('graph');
-      setActivePage('flows');
-    },
-    [setActivePage],
-  );
-
-  const handleCreateNewFlowForProject = useCallback(
-    (project: Project): void => {
-      disconnectRunStream();
-      useRunTelemetryStore.getState().reset();
-      setApiErrors([]);
-      loadFlow(createBlankTurnAwareFlow(undefined, project.root_path));
-      setFlowsSubView('graph');
-      setActivePage('flows');
-    },
-    [disconnectRunStream, loadFlow, setActivePage],
-  );
-
   const handleOpenFlows = useCallback((): void => {
     setFlowsSubView('directory');
     setActivePage('flows');
   }, [setActivePage]);
+  // The dialog Home asked Flows to open; the page reads it once as it mounts, and leaving Flows forgets it.
+  const handleOpenFlowsWith = useCallback((startWith: FlowsStartWith): void => {
+    setFlowsStartWith(startWith);
+    handleOpenFlows();
+  }, [handleOpenFlows]);
 
   const handleOpenWatch = useCallback((): void => {
     setActivePage('watch');
@@ -1315,6 +1304,19 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     ],
   );
 
+  // What the daemon's search does not index: templates (used as their card's Use does) and harness screens.
+  const paletteEntries = useMemo<readonly PaletteEntry[]>(() => [
+    ...flowTemplates.map((template): PaletteEntry => ({
+      id: `template-${template.id}`, group: 'Templates', label: template.name, keywords: [template.name, 'template'], hint: 'Use template',
+      onSelect: (): void => { handleUseFlowTemplate(template); setActivePage('flows'); },
+    })),
+    ...rosterHarnesses.map(({ descriptor }): PaletteEntry => ({
+      id: `harness-${descriptor.harness_id}`, group: 'Harness screens', label: descriptor.display_name,
+      keywords: [descriptor.display_name, descriptor.harness_id, descriptor.binary_name, 'harness'], hint: 'Open screen',
+      onSelect: (): void => { useNavigationStore.getState().openHarness(descriptor.harness_id); },
+    })),
+  ], [flowTemplates, rosterHarnesses, handleUseFlowTemplate, setActivePage]);
+
   const effectiveRenderSessionWorkspace =
     renderSessionWorkspace ?? defaultRenderSessionWorkspace;
 
@@ -1332,13 +1334,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             savedFlows={savedFlows}
             activeFlowId={flowId}
             onSelectFlow={handleSelectSavedFlow}
-            onCreateNewFlowForProject={handleCreateNewFlowForProject}
-            onApplyProjectRepo={handleApplyProjectRepo}
             onSelectWorkspaceProject={handleSelectWorkspaceProject}
             onOpenAgentLibrary={handleOpenAgentLibrary}
             spec002Client={resolvedSpec002Client}
-            onBrowseDirectory={handleBrowseDirectory}
-            onCreateDirectory={handleCreateDirectory}
           />
           )}
 
@@ -1376,6 +1374,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   onTemplateInstantiated={handleTemplateInstantiated}
                   onTemplatesChanged={handleReloadTemplates}
                   onRefreshFlows={handleRefreshSavedFlows}
+                  startWith={flowsStartWith ?? undefined}
                 />
               ) : (
                 <DedicatedFlowGraphView
@@ -1437,6 +1436,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 storageClient={storageClient}
                 registry={resolvedRegistry}
                 onOpenFlows={handleOpenFlows}
+                onOpenFlowsWith={handleOpenFlowsWith}
                 onOpenWatch={handleOpenWatch}
                 onSelectFlow={handleSelectSavedFlow}
                 onSelectWorkspaceProject={handleSelectWorkspaceProject}
@@ -1484,6 +1484,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               openSession(item.session_id, item.turn_id == null ? undefined : 'turn');
             }}
             onOpenHit={openSearchHit}
+            entries={paletteEntries}
           />
           <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
           <VersionRecoveryOverlay

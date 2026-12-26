@@ -70,7 +70,8 @@ describe('Needs you on Home', () => {
     const page = screen.getByTestId('home-section-needs-you');
     const order = (a: Element, b: Element): boolean => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     expect(order(page, screen.getByTestId('home-section-what-happened'))).toBe(true);
-    expect(order(screen.getByTestId('home-section-what-happened'), screen.getByTestId('home-section-continue'))).toBe(true);
+    // What happened closes Home (HOME-03).
+    expect(order(screen.getByTestId('home-section-projects'), screen.getByTestId('home-section-what-happened'))).toBe(true);
     expect(document.body.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|bg-(zinc|gray|slate|neutral|black|white)|dark:|transition-all/i);
     expect(page.textContent).not.toMatch(/\b(gate|kind|hold|snapshot|frame|attention|derive|notice)\b/i);
   });

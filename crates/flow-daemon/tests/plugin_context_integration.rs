@@ -211,6 +211,8 @@ fn apply(
         updated_at_utc_ms: 0,
         available: None,
         settings: None,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     };
     let ctx = SessionRunContext {
         session_id: SessionId::new("ses_ctx"),

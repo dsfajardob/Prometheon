@@ -4029,6 +4029,8 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         protected_documents: None,
         spec_unchecked: None,
         active_nodes: None,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     };
     store.db().create_session(&session).await?;
     sqlx::query("UPDATE sessions SET spec_id = ?1, spec_version = 2 WHERE id = ?2")

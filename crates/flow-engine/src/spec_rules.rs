@@ -785,6 +785,8 @@ mod tests {
             created_at_utc_ms: 1_000,
             updated_at_utc_ms: 1_000,
             loop_guard: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         }
     }
 
@@ -958,6 +960,8 @@ mod tests {
             protected_documents: None,
             spec_unchecked: None,
             active_nodes: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         }
     }
 

@@ -283,6 +283,8 @@ pub fn draft_agent_to_provisional_profile(c: &AgentConfigFile, now: i64) -> Agen
         created_at_utc_ms: now,
         updated_at_utc_ms: now,
         loop_guard: c.loop_guard,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     }
 }
 

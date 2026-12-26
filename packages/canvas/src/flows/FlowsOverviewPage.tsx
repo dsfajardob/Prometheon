@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  AgentId,
   AgentProfile,
   BundledFlowImportResponse,
   FlowConfigFile,
@@ -41,6 +42,7 @@ import {
   ErrorBanner,
   PageContainer,
   PageHeader,
+  RelativeTime,
   SectionHeading,
   cn,
 } from '@prometheon/ui';
@@ -61,6 +63,7 @@ import { FlowTemplateGallery } from './FlowTemplateGallery';
 import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
 import { NewFlowModal } from './NewFlowModal';
 import { resolveApiBaseUrl } from '../origin';
+import { AgentAvatarStack } from '../home/RunningNowSection';
 import { RecentlyDeletedDrawer } from '../versions/RecentlyDeletedDrawer';
 import { useDefinitionUpdates } from './useDefinitionUpdates';
 
@@ -107,6 +110,8 @@ export interface FlowsOverviewPageProps {
     | undefined;
   /** Reads the template list again after an install or a way back. */
   readonly onTemplatesChanged?: (() => void | Promise<void>) | undefined;
+  /** Opens this dialog when the page mounts, as Home's New flow and Import JSON ask. */
+  readonly startWith?: FlowsStartWith | undefined;
 }
 
 interface CreatedFlowCardItem {
@@ -155,6 +160,47 @@ function pluralize(count: number, singular: string, plural: string): string {
   return `${String(count)} ${count === 1 ? singular : plural}`;
 }
 
+/** The agents a flow's graph names, each once, in node order; none without a graph. */
+export function flowAgentIds(graph: FlowGraph | null): readonly AgentId[] {
+  const ids: AgentId[] = [];
+  for (const node of graph?.nodes ?? []) {
+    const id = node.kind.Agent?.agent_id;
+    if (id !== null && id !== undefined && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/** Where Flows opens when another screen asks: the New flow or the Import JSON dialog. */
+export type FlowsStartWith = 'new_flow' | 'import_json';
+
+export interface FlowRunFactsProps {
+  readonly flowId: FlowId;
+  /** The daemon's listing of the flow: its run count and last run, when it reports them. */
+  readonly summary: FlowSummary | undefined;
+  readonly graph: FlowGraph | null;
+}
+
+/** A flow card's agents, run count and last run, each only when known: nothing is made up. */
+export function FlowRunFacts(props: FlowRunFactsProps): ReactElement | null {
+  const { flowId, summary, graph } = props;
+  const agentIds = flowAgentIds(graph);
+  const runs = summary?.session_count ?? 0;
+  const lastRun = summary?.last_run_at_utc_ms ?? null;
+  if (agentIds.length === 0 && runs === 0 && lastRun === null) return null;
+  return (
+    <span data-testid={`flow-run-facts-${flowId}`} className="flex min-w-0 items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+      <AgentAvatarStack agentIds={agentIds} testId={`flow-agents-${flowId}`} />
+      {runs > 0 ? <span data-testid={`flow-runs-${flowId}`}>{pluralize(runs, 'run', 'runs')}</span> : null}
+      {lastRun !== null ? (
+        <span className="inline-flex items-center gap-1">
+          <span>Last run</span>
+          <RelativeTime utcMs={lastRun} testId={`flow-last-run-${flowId}`} />
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function formatFlowMeta(
   stepCount: number,
   roundCount: number,
@@ -197,6 +243,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     onTemplateInstantiated,
     onDeletedItemRestored,
     onTemplatesChanged,
+    startWith,
   } = props;
   // The offers of newer shipped templates are read through the same client that imports a flow.
   const definitionUpdates = useDefinitionUpdates(harnessClient, { onChanged: onTemplatesChanged });
@@ -205,8 +252,8 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     open: false,
   });
   const [isConfirmPending, setIsConfirmPending] = useState<boolean>(false);
-  const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
-  const [isNewFlowModalOpen, setIsNewFlowModalOpen] = useState<boolean>(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(startWith === 'import_json');
+  const [isNewFlowModalOpen, setIsNewFlowModalOpen] = useState<boolean>(startWith === 'new_flow');
   const [isRecentlyDeletedOpen, setIsRecentlyDeletedOpen] = useState<boolean>(false);
   const [exportModalGraph, setExportModalGraph] = useState<FlowGraph | null>(
     null,
@@ -560,6 +607,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                       graph={item.graph}
                       fallbackNodeCount={item.nodeCount}
                     />
+                    <FlowRunFacts flowId={item.id} summary={savedFlows.find((summary) => summary.id === item.id)} graph={item.graph} />
 
                     <div className="flex items-center justify-between gap-2">
                       <p

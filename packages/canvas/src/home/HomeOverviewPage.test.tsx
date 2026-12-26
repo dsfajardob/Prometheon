@@ -17,6 +17,8 @@ import type {
   BrowseDirectoryResponse,
   GeneralSettings,
   CreateProjectRequest,
+  FlowGraph,
+  FlowNode,
   LinkedFolder,
   OpenGate,
   Project,
@@ -27,6 +29,7 @@ import {
   createEventStreamClient,
   createFlowApiClient,
   createSpec003ApiClient,
+  createBlankTurnAwareFlow,
   createStarterAgents,
   useNavigationStore,
   useAttentionStore,
@@ -47,6 +50,8 @@ import { FlowsTab, FoldersTab, ProjectHomePage } from '../workspace';
 import { SettingsGeneralPanel } from '../pages/SettingsGeneralPanel';
 import { SessionWorkspace } from '../session/SessionWorkspace';
 import { HomeOverviewPage } from './HomeOverviewPage';
+import { FlowRunFacts } from '../flows/FlowsOverviewPage';
+import { SessionTurnLine } from '../session/SessionTurnLine';
 
 function makeProject(overrides: Partial<Project> = {}): Project {
   const rootPath = overrides.root_path ?? '/Users/dev/calculadora';
@@ -233,9 +238,10 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     );
     expect(screen.queryByTestId('home-needs-you-count')).toBeNull();
 
-    expect(screen.getByTestId('home-continue-empty').textContent).toBe(
-      'No sessions yet. Start one to put an agent or a team to work.',
-    );
+    // An empty section is left out; Projects keeps its add action.
+    expect(screen.queryByTestId('home-section-continue')).toBeNull();
+    expect(screen.queryByTestId('home-section-running-now')).toBeNull();
+    expect(screen.getByTestId('home-open-project-button')).toBeTruthy();
 
     const last30 = screen.getByTestId('home-section-last-30-days');
     expect(screen.getByTestId('home-last-30-days-empty').textContent).toBe(
@@ -254,7 +260,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     // Fresh FlowWorkbench boot without pre-seeded sessions renders empty Home states cleanly
     render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
     expect(screen.getByTestId('home-needs-you-empty')).toBeTruthy();
-    expect(screen.getByTestId('home-continue-empty')).toBeTruthy();
+    expect(screen.queryByTestId('home-section-continue')).toBeNull();
     expect(screen.getByTestId('home-last-30-days-empty')).toBeTruthy();
     expect(await screen.findByTestId('projects-empty-state')).toBeTruthy();
     expect(screen.queryByTestId('nav-home-attention-count')).toBeNull();
@@ -299,9 +305,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
       });
 
       expect(screen.queryByTestId('home-continue-error')).toBeNull();
-      expect(screen.getByTestId('home-continue-empty').textContent).toBe(
-        'No sessions yet. Start one to put an agent or a team to work.',
-      );
+      expect(screen.queryByTestId('home-section-continue')).toBeNull();
     } finally {
       useSessionStore.getState().reset();
     }
@@ -844,5 +848,81 @@ describe('ActivityCalendarSection (CALENDAR-03, 1440x900)', () => {
     const cells = within(screen.getByTestId('activity-row-2026-12-02')).getAllByRole('cell').map((c) => c.textContent);
     expect(cells).toEqual([String(detail.day.sessions), String(detail.day.delivered_cards), String(detail.day.tokens), 'not reported']);
     expect(detail.sessions.reduce((n, s) => n + s.delivered_cards, 0)).toBe(Number(cells[1]));
+  });
+});
+
+describe('Home sections, flow facts and running turn avatars (HOME-03, 1440x900)', () => {
+  afterEach(() => { cleanup(); useSessionStore.getState().reset(); useAttentionStore.getState().reset(); });
+
+  const now = Date.now();
+  const running = makeSession({
+    id: 'ses_run', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora', title: 'Plot graphs', status: 'Running',
+    created_at_utc_ms: now - 20 * 60_000, updated_at_utc_ms: now,
+    turns: [
+      makeTurn({ id: 'trn_a', session_id: 'ses_run', order_index: 0, status: 'Done', started_at_utc_ms: now - 25 * 60_000 }),
+      makeTurn({
+        id: 'trn_b', session_id: 'ses_run', order_index: 1, status: 'Running', started_at_utc_ms: now - 10 * 60_000,
+        agents: [makeExec({ agent_id: 'agt_starter_backend', agent_name: 'Backend Dev', status: 'Running' }), makeExec({ agent_id: 'agt_starter_qa', agent_name: 'QA', status: 'Done' })],
+      }),
+    ],
+  });
+  const idle = (id: string, at: number): Session => makeSession({ id, title: id, status: 'Paused', created_at_utc_ms: at, updated_at_utc_ms: at, turns: [] });
+
+  it('renders Needs you, Running now, Continue (three), Projects, Flows and templates and What happened in that order', () => {
+    useAttentionStore.setState({ items: [], notices: [], activity: [{ id: 'act_1', kind: null, sentence: 'Turn 1 finished', session_title: 'Plot graphs', project_name: 'calculadora', session_id: 'ses_run', at_utc_ms: now }], loaded: true });
+    const onOpenFlows = vi.fn();
+    const onOpenFlow = vi.fn();
+    render(
+      <HomeOverviewPage
+        sessions={[running, idle('ses_1', now - 1), idle('ses_2', now - 2), idle('ses_3', now - 3), idle('ses_4', now - 4)]}
+        agents={createStarterAgents()} projects={[makeProject()]}
+        flows={[
+          { id: 'flw_ran', name: 'Ran flow', description: '', node_count: 3, edge_count: 2, updated_at_ms: 1, session_count: 4, last_run_at_utc_ms: now - 3_600_000 },
+          { id: 'flw_new', name: 'Never told', description: '', node_count: 3, edge_count: 2, updated_at_ms: 2 },
+        ]}
+        onOpenFlow={onOpenFlow} onOpenFlows={onOpenFlows}
+        onOpenSession={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()}
+      />,
+    );
+    const order = ['needs-you', 'running-now', 'continue', 'last-30-days', 'projects', 'flows', 'what-happened'].map((id) => screen.getByTestId(`home-section-${id}`));
+    order.slice(1).forEach((section, i) => {
+      expect(order[i]?.compareDocumentPosition(section)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+    expect(document.querySelector('[data-testid="home-section-needs-you"]')?.textContent).not.toMatch(/setup|checklist/i);
+
+    // Running now: turn dots, the working agent only, the progress meter and elapsed time from the first turn's start.
+    expect(screen.getByTestId('home-running-dot-ses_run-trn_a').getAttribute('data-shape')).toBe('done');
+    expect(screen.getByTestId('home-running-dot-ses_run-trn_b').getAttribute('data-shape')).toBe('running');
+    expect(screen.getByTestId('home-running-agents-ses_run-agt_starter_backend')).toBeTruthy();
+    expect(screen.queryByTestId('home-running-agents-ses_run-agt_starter_qa')).toBeNull();
+    expect(screen.getByTestId('home-running-progress-ses_run').getAttribute('aria-valuenow')).toBe('50');
+    expect(screen.getByTestId('home-running-elapsed-ses_run').textContent).toBe('25 min');
+
+    // Continue lists three; flows show the daemon's counts and nothing it did not report.
+    expect(within(screen.getByTestId('home-section-continue')).getAllByTestId(/^home-continue-card-/)).toHaveLength(3);
+    expect(screen.getByTestId('flow-runs-flw_ran').textContent).toBe('4 runs');
+    expect(screen.getByTestId('flow-last-run-flw_ran').textContent).toBe('1 hour ago');
+    expect(screen.queryByTestId('flow-run-facts-flw_new')).toBeNull();
+    fireEvent.click(within(screen.getByTestId('home-flow-flw_ran')).getByText('Ran flow'));
+    expect(onOpenFlow).toHaveBeenCalledWith('flw_ran');
+    fireEvent.click(screen.getByTestId('home-new-flow'));
+    fireEvent.click(screen.getByTestId('home-import-flow'));
+    expect(onOpenFlows.mock.calls).toEqual([['new_flow'], ['import_json']]);
+  });
+
+  it('shows the agents of a flow graph on its card, and the working agents inside a running turn circle', () => {
+    const graph: FlowGraph = { ...createBlankTurnAwareFlow(), id: 'flw_g' };
+    const agentNode = (id: string, agentId: string): FlowNode => ({
+      id, label: id, position: { x: 0, y: 0 }, inputs: [], outputs: [], kind: { Agent: { agent_id: agentId, output_globs: [] } },
+    });
+    render(<FlowRunFacts flowId={graph.id} summary={undefined} graph={{ ...graph, nodes: [agentNode('n1', 'agt_a'), agentNode('n2', 'agt_b'), agentNode('n3', 'agt_a')] }} />);
+    expect(screen.getByTestId('flow-agents-flw_g-agt_a')).toBeTruthy();
+    expect(screen.getByTestId('flow-agents-flw_g-agt_b')).toBeTruthy();
+    expect(screen.queryByTestId('flow-runs-flw_g')).toBeNull();
+    cleanup();
+
+    render(<SessionTurnLine session={running} selectedTurnId={null} onSelectTurn={vi.fn()} client={null} />);
+    expect(within(screen.getByTestId('turn-line-node-trn_b')).getByTestId('turn-line-agents-trn_b-agt_starter_backend')).toBeTruthy();
+    expect(within(screen.getByTestId('turn-line-node-trn_a')).queryByTestId(/^turn-line-agents-/)).toBeNull();
   });
 });

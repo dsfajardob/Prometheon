@@ -1,0 +1,131 @@
+import { useMemo } from 'react';
+import type { ReactElement } from 'react';
+import type { AgentId, AgentProfile, Session, SessionId, SessionViewTab, TurnStatus } from '@prometheon/contracts';
+import { computeRunningNowStrips, createWorkerApiClient, useAgentRosterStore, versionedAgentAvatarUrl } from '@prometheon/domain';
+import { IdenticonAvatar, SectionHeading, StatusIndicator } from '@prometheon/ui';
+import type { StatusShape } from '@prometheon/ui';
+import { resolveApiBaseUrl } from '../origin';
+import { useMinuteNow } from './NeedsYouSection';
+import { isTopSession } from './SessionsInside';
+
+/** The agent's own picture when it has one beside its definition; the identicon otherwise. */
+function agentAvatarSrc(agent: AgentProfile | undefined): string | undefined {
+  const file = agent?.ui_meta?.avatar_file;
+  if (agent === undefined || file === null || file === undefined || file.length === 0) return undefined;
+  return versionedAgentAvatarUrl(createWorkerApiClient(resolveApiBaseUrl()), agent.id, agent.updated_at_utc_ms);
+}
+
+export interface AgentAvatarStackProps {
+  readonly agentIds: readonly AgentId[];
+  /** The profiles to read names and pictures from; the roster when left out. */
+  readonly agents?: readonly AgentProfile[] | undefined;
+  readonly size?: number | undefined;
+  readonly max?: number | undefined;
+  readonly testId?: string | undefined;
+}
+
+/** Small overlapping avatars of the agents named, at most `max`, then "+N". Nothing without agents. */
+export function AgentAvatarStack(props: AgentAvatarStackProps): ReactElement | null {
+  const { agentIds, size = 16, max = 4, testId } = props;
+  const roster = useAgentRosterStore((state) => state.agents);
+  const agents = props.agents ?? roster;
+  if (agentIds.length === 0) return null;
+  const shown = agentIds.slice(0, max);
+  const extra = agentIds.length - shown.length;
+  return (
+    <span data-testid={testId} className="inline-flex shrink-0 items-center -space-x-1">
+      {shown.map((id) => {
+        const agent = agents.find((a) => a.id === id);
+        return (
+          <IdenticonAvatar
+            key={id}
+            seed={id}
+            name={agent?.name ?? id}
+            avatarUrl={agentAvatarSrc(agent)}
+            size={size}
+            className="rounded-full ring-1 ring-background"
+            testId={testId === undefined ? undefined : `${testId}-${id}`}
+          />
+        );
+      })}
+      {extra > 0 ? <span className="pl-1.5 text-[11px] tabular-nums text-muted-foreground">{`+${String(extra)}`}</span> : null}
+    </span>
+  );
+}
+
+/** Elapsed time to the minute, as the minute clock reads it: "12 min", "1 h 5 min". */
+function formatElapsed(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return '< 1 min';
+  return minutes < 60 ? `${String(minutes)} min` : `${String(Math.floor(minutes / 60))} h ${String(minutes % 60)} min`;
+}
+
+function turnShape(status: TurnStatus): StatusShape {
+  switch (status) {
+    case 'Done': return 'done';
+    case 'Running': return 'running';
+    case 'WaitingForYou': return 'waiting';
+    case 'Failed': return 'failed';
+    case 'Skipped': return 'skipped';
+    case 'Pending': return 'idle';
+    default: return status satisfies never;
+  }
+}
+
+export interface RunningNowSectionProps {
+  readonly sessions: readonly Session[];
+  readonly agents: readonly AgentProfile[];
+  readonly onOpenSession: (sessionId: SessionId, tab?: SessionViewTab) => void;
+}
+
+/** "Running now": one plain row per session whose work goes on; left out when none does. */
+export function RunningNowSection(props: RunningNowSectionProps): ReactElement | null {
+  const { sessions, agents, onOpenSession } = props;
+  const now = useMinuteNow();
+  const strips = useMemo(() => computeRunningNowStrips(sessions.filter(isTopSession), now), [sessions, now]);
+  if (strips.length === 0) return null;
+  return (
+    <section data-testid="home-section-running-now" aria-label="Running now" className="space-y-1">
+      <SectionHeading title="Running now" count={strips.length} />
+      <ul>
+        {strips.map((strip) => {
+          const { session } = strip;
+          const percent = Math.round(strip.progressRatio * 100);
+          return (
+            <li key={session.id} data-testid={`home-running-${session.id}`} className="flex items-center gap-3 rounded-md px-2 py-1.5 text-[13px]">
+              <StatusIndicator shape={session.status === 'Running' ? 'running' : 'waiting'} />
+              <button
+                type="button"
+                title={session.title}
+                onClick={(): void => { onOpenSession(session.id); }}
+                className="min-w-0 flex-1 cursor-pointer truncate rounded-sm text-left font-medium text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                {session.title}
+              </button>
+              <span className="hidden shrink-0 items-center gap-1 sm:flex" role="group" aria-label={`Turns of ${session.title}`}>
+                {strip.turnDots.map((dot) => (
+                  <StatusIndicator key={dot.turnId} shape={turnShape(dot.status)} testId={`home-running-dot-${session.id}-${dot.turnId}`} />
+                ))}
+              </span>
+              <AgentAvatarStack agentIds={strip.workingAgentIds} agents={agents} testId={`home-running-agents-${session.id}`} />
+              <span
+                role="progressbar"
+                aria-label={`${String(percent)}% of turns done`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent}
+                data-testid={`home-running-progress-${session.id}`}
+                className="h-1 w-16 shrink-0 overflow-hidden rounded-full bg-muted"
+              >
+                <span className="block h-full rounded-full bg-status-running" style={{ width: `${String(percent)}%` }} />
+              </span>
+              <span data-testid={`home-running-elapsed-${session.id}`} className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                {formatElapsed(strip.elapsedMs)}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
