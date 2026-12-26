@@ -10890,6 +10890,8 @@ export type SessionUsageReport = {
 	consults: ConsultCell[],
 	column_durations: ColumnDuration[],
 	gate_waits: GateWaitTime[],
+	/**  Its runs' sub-agents ("of which sub-agents"); `None` when no run started one. */
+	sub_agents?: SubAgentShare | null,
 };
 
 /**
@@ -11357,6 +11359,23 @@ export type SubAgentEnd = {
 	/**  Its whole usage as the CLI states it at its end. It replaces what its activity summed. */
 	tokens?: SubRunTokens | null,
 	model?: string | null,
+};
+
+/**
+ *  The sub-agents of a session's runs together, for "of which sub-agents" on its usage: each
+ *  run's tokens as its own standing reads them. A figure no run reported is `None`, never 0.
+ */
+export type SubAgentShare = {
+	/**  The runs that started sub-agents. */
+	runs: number,
+	/**  Their sub-agents, at every depth. */
+	sub_agents: number,
+	/**  Tokens of sub-agents already in their runs' totals (a part of the session's tokens). */
+	included_tokens?: number | null,
+	/**  Tokens of sub-agents added to their runs' totals once (also in the session's tokens). */
+	added_tokens?: number | null,
+	/**  Runs whose sub-agents' tokens are not reported, in part or at all. */
+	not_reported_runs: number,
 };
 
 /**

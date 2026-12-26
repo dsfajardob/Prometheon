@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
 import type {
   DashboardQueryParams, DashboardResponse, DashboardRow, InvocationRecord, LinkedFolder, Project, RecentConsumptionSummary,
+  SessionUsageReport,
 } from '@prometheon/contracts';
 import { createSpec002ApiClient, readDashboardState, useNavigationStore } from '@prometheon/domain';
 import type { DashboardApiClient } from '@prometheon/domain';
@@ -121,5 +122,22 @@ describe('Dashboard entry points (1440x900)', () => {
     fireEvent.click(screen.getByTestId('usage-open-dashboard'));
     expect(useNavigationStore.getState()).toMatchObject({ activePage: 'dashboard', activeSessionId: null });
     expect(opened()).toMatchObject({ level: 'session', project_id: 'prj_shop', session_id: 'ses_9' });
+  });
+
+  it("the daemon's sub-agent share names their tokens as a part and a silent run as not reported, never 0", async () => {
+    const report: SessionUsageReport = {
+      session_id: 'ses_9', incomplete_agents: [], by_agent: [], by_harness: [], by_turn: [], by_round: [], top_cards: [],
+      consults: [], column_durations: [], gate_waits: [],
+      totals: {
+        key: null, invocations: 3, tokens: { input_tokens: 9_000, output_tokens: 1_000, cached_tokens: 0 },
+        input_not_reported: 0, output_not_reported: 0, cached_not_reported: 0, duration_ms: 1_000, tool_calls: null,
+        checked_outputs: 0, valid_outputs: 0, limit_hits: 0,
+      },
+      sub_agents: { runs: 3, sub_agents: 5, included_tokens: 2_000, added_tokens: 500, not_reported_runs: 1 },
+    };
+    render(<UsageView session={makeSession({ id: 'ses_9' })} usageClient={{ sessionUsage: () => Promise.resolve(report) }} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('session-view-usage').textContent).toContain('5 sub-agents, 2.5k of these tokens, 1 run not reported');
+    });
   });
 });
