@@ -3395,7 +3395,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 
 **EPC-016**
 - SHELL: [ ]SHELL-01 [x]SHELL-02 [ ]SHELL-03 [x]SHELL-04 [ ]SHELL-05
-- HOME: [ ]HOME-01 [ ]HOME-02 [ ]HOME-03
+- HOME: [x]HOME-01 [ ]HOME-02 [ ]HOME-03
 - ACCESS: [x]ACCESS-01 [ ]ACCESS-02 [ ]ACCESS-03
 - HELP: [x]HELP-01 [ ]HELP-02 [ ]HELP-03
 - LANGUAGE: [ ]LANGUAGE-01 [ ]LANGUAGE-02 [ ]LANGUAGE-03 [ ]LANGUAGE-04 [ ]LANGUAGE-05 [ ]LANGUAGE-06 [ ]LANGUAGE-07 [ ]LANGUAGE-08
