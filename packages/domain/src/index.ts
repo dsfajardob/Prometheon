@@ -6,6 +6,7 @@ export * from './pipelineLayout';
 export * from './expandedPipeline';
 export * from './navigationStore';
 export * from './sidebarPrefs';
+export * from './keyboardShortcuts';
 export * from './flowGraphStore';
 export * from './runTelemetryStore';
 export * from './flowWorkspacePrefs';

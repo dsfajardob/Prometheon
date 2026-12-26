@@ -154,7 +154,7 @@ describe('SettingsPage (1440x900)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(screen.getByTestId('page-settings')).toBeDefined();
-    expect(navLabels()).toEqual(['Personal', 'Defaults', 'Orchestrator', 'Appearance', 'Notifications', 'Projects', 'Runtime and limits', 'Plans and prices', 'Plugins', 'Data and storage', 'About']);
+    expect(navLabels()).toEqual(['Personal', 'Defaults', 'Orchestrator', 'Appearance', 'Notifications', 'Projects', 'Runtime and limits', 'Plans and prices', 'Plugins', 'Data and storage', 'Keyboard', 'About']);
     fireEvent.click(screen.getByTestId('settings-nav-runtime'));
     expect(await screen.findByTestId('settings-section-stall-guard')).toBeDefined();
     expect(screen.queryByTestId('settings-workspace-root-input')).toBeNull();
