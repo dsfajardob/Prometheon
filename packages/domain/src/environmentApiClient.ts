@@ -129,8 +129,10 @@ export function parseEnvAuditSummary(value: unknown, field: string): EnvAuditSum
 function parseHealth(raw: unknown): DaemonHealth {
   const rec = expectRecord(raw, 'health');
   const warnings = rec['startup_warnings'] == null ? [] : expectArray(rec['startup_warnings'], 'health.startup_warnings');
+  const version = rec['version'];
   return {
     status: expectString(rec['status'], 'health.status'),
+    ...(typeof version === 'string' ? { version } : {}),
     startup_warnings: warnings.flatMap((item, i): StartupWarning[] => {
       const at = `health.startup_warnings[${String(i)}]`, w = expectRecord(item, at), path = w['path'];
       if (w['kind'] !== 'data_dir_in_git_repo') return [];

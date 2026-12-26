@@ -83,7 +83,7 @@ import type {
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton, toast } from '@prometheon/ui';
+import { ActionMenu, Button, DropdownMenuItem, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, toast } from '@prometheon/ui';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -1187,13 +1187,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       <main className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
         {activeView === undefined || diffExpanded ? null : (
           <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}><CardDetailContext value={openCardDetail}>
-            <Suspense fallback={<SessionViewFallback />}>
-              <SessionViewSlot
-                key={activeView.id}
-                Component={getLazySessionView(activeView)}
-                viewProps={viewProps}
-              />
-            </Suspense>
+            <ErrorBoundary key={activeView.id} onHome={onBackToHome} testId="session-tab-error-boundary">
+              <Suspense fallback={<SessionViewFallback />}>
+                <SessionViewSlot Component={getLazySessionView(activeView)} viewProps={viewProps} />
+              </Suspense>
+            </ErrorBoundary>
           </CardDetailContext></EstimateClientContext></SessionInvocationContext>
         )}
         {diffCard === undefined ? null : (

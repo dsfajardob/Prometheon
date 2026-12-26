@@ -57,6 +57,8 @@ export interface EventStreamListener {
   readonly onPlansChanged?: (() => void) | undefined;
   readonly onLagged?: ((lastSeq: number) => void) | undefined;
   readonly onStateChange?: ((state: WebSocketConnectionState) => void) | undefined;
+  /** The socket was lost and tries again in `delayMs` (the app's connection strip counts it down). */
+  readonly onRetryScheduled?: ((delayMs: number) => void) | undefined;
   readonly onError?: ((error: Error) => void) | undefined;
 }
 
@@ -308,6 +310,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
     const schedule = (delayMs: number): void => {
       if (disposed || timer !== null) return;
       timer = setTimeout((): void => { timer = null; open(); }, delayMs);
+      for (const l of [...listeners]) l.onRetryScheduled?.(delayMs);
     };
     const open = (): void => {
       if (disposed) return;

@@ -61,6 +61,7 @@ export * from './modelPrices';
 export * from './estimateApiClient';
 export * from './usageApiClient';
 export * from './plansStore';
+export * from './connectionStore';
 export * from './labApiClient';
 export * from './storageApiClient';
 export * from './cardKinds';

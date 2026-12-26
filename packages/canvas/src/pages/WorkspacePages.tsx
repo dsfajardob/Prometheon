@@ -81,6 +81,7 @@ import {
   Badge,
   Button,
   DropdownMenuItem,
+  ErrorBoundary,
   NodeStatusBadge,
   PageContainer,
   PageHeader,
@@ -1169,7 +1170,10 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
   }, [workerClient]);
   return (
     <LocalChatModelsProvider models={localChatModels(probe)}>
-      <WorkspacePageSwitch {...props} />
+      {/* Each page in its own boundary: a crash leaves the sidebar and the strips working. */}
+      <ErrorBoundary key={props.activePage} onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="page-error-boundary">
+        <WorkspacePageSwitch {...props} />
+      </ErrorBoundary>
     </LocalChatModelsProvider>
   );
 }
