@@ -125,3 +125,19 @@ Only sampled:
   - 10: `same-site`.
 - 11 is a follow-up: check that the EPC-018 masking list names both.
 - Browser-check findings are added to the same round.
+
+## Browser check (Opus, 2026-12-26; 22 screens x 2 themes in .worktrees/_orchestration/captures/EPC-015/)
+Added to the fix round:
+- Blocking:
+  - B1: pictures saved through save_asset get an empty artifact, so the content route serves 0 bytes.
+  - B2: a version from another session 404s, the same root as finding 3.
+  - B3: a candidate swap sends the card back and re-runs the maker CLI. Swaps must start no CLI, ask once to confirm, and leave a plain comment.
+- Before the merge:
+  - F1: a box comment can't be drawn (the picture is draggable);
+  - F2: comment anchor chips read like code;
+  - F3: the shared DialogContent scrim stops short of the bottom (no portal);
+  - F4: the Reference badge is unreadable;
+  - F5: tool-made files are listed twice;
+  - F6: studio makers show "Way not reported";
+  - F7: parseSessionTurn drops step_id (a dev bug, so the Graph shows no handover chips), plus wording, the kind filter and duplicates in the Summary.
+- Follow-ups: the shareable HTML report has no Assets part; the SVG handover thumbnail.
