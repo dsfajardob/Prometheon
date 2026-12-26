@@ -11421,7 +11421,7 @@ export type TimelineLaneSpan = {
 	invocation_id?: string | null,
 };
 
-/**  A moment on the timeline: a delivery, a limit, the start of a round. */
+/**  A moment on the timeline: a delivery, a limit, the start of a round, an asset. */
 export type TimelineMark = {
 	kind: TimelineMarkKind,
 	at_utc_ms: number,
@@ -11430,7 +11430,9 @@ export type TimelineMark = {
 	succeeded?: boolean | null,
 };
 
-export type TimelineMarkKind = "Delivery" | "Limit" | "Round";
+export type TimelineMarkKind = "Delivery" | "Limit" | "Round" | 
+/**  A picture asked for or handed in, or the files a node made kept: a quiet row. */
+"Asset";
 
 export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated" | 
 /**  Waiting in line for a place to run; not counted as working time. */
