@@ -232,7 +232,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
   ];
 
   return (
-    <main data-testid="harness-screen-shell" data-harness-id={descriptor.harness_id} className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+    <div data-testid="harness-screen-shell" data-harness-id={descriptor.harness_id} className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
       <PageContainer width="wide">
         <PageHeader
           title={descriptor.display_name}
@@ -449,6 +449,6 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
           </table>
         </section>
       </PageContainer>
-    </main>
+    </div>
   );
 }

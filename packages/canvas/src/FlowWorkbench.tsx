@@ -1373,7 +1373,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           />
           )}
 
-          <div id={MAIN_CONTENT_ID} data-live={offline ? 'offline' : 'online'} className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
+          <main id={MAIN_CONTENT_ID} data-live={offline ? 'offline' : 'online'} className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
             <ConnectionStatusStrip />
             <RecoveryBannerStrip client={resolvedSpec003Client} />
             <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />
@@ -1483,7 +1483,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 onWatchSecondScreenChange={setWatchSecondScreen}
               />
             )}
-          </div>
+          </main>
 
           <NewSessionModal
             isOpen={isNewSessionModalOpen}

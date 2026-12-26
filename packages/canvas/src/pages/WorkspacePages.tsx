@@ -676,7 +676,7 @@ function DashboardPage(props: {
   const [openTrees, toggleTree] = useOpenTrees();
 
   return (
-    <main
+    <div
       data-testid="page-dashboard"
       className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
@@ -814,7 +814,7 @@ function DashboardPage(props: {
           )}
         </section>
       </PageContainer>
-    </main>
+    </div>
   );
 }
 
@@ -844,7 +844,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
   const isLive = activeRunId !== null;
 
   return (
-    <main
+    <div
       data-testid="page-watch"
       className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
@@ -1041,7 +1041,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
           </div>
         )}
       </PageContainer>
-    </main>
+    </div>
   );
 }
 
