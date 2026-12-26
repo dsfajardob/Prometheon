@@ -118,6 +118,30 @@ pub struct PlanWorthRow {
     pub omitted: Option<PlanWorthOmitted>,
 }
 
+/// `GET /api/plans/worth`: each CLI's row, and how many known workspaces could not be read
+/// (outdated, unavailable or not made yet), whose runs the rows leave out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PlanWorthResponse {
+    pub rows: Vec<PlanWorthRow>,
+    pub workspaces_left_out: u32,
+}
+
+/// `GET /api/sessions/{id}/cost-limit`: the limit a session's billed runs are held to, and what
+/// they cost so far. Billed runs without a figure are not in `billed_usd`: the limit cannot see
+/// them, and the screen says so.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionCostLimitView {
+    /// The limit in force: the session's own when a person set one, else the app's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max_billed_usd: Option<f64>,
+    /// The limit is the session's own (a person raised it), not the app's.
+    pub own: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub billed_usd: f64,
+    pub billed_unpriced_runs: u32,
+}
+
 /// Why a plan's worth is not shown for a period, in words the screen can say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -130,6 +154,8 @@ pub enum PlanWorthOmitted {
     Filtered,
     /// The user gave no plan price for this CLI in the period.
     NoPlanPrice,
+    /// None of the CLI's plan runs in the period has a figure.
+    NotPriced,
 }
 
 /// Money over a set of runs, kept apart by how they were paid.
@@ -143,6 +169,16 @@ pub struct MoneyBreakdown {
     pub plan_api_equivalent_usd: f64,
     /// Runs without a figure (no price, or tokens not reported): the sums leave them out.
     pub unpriced_runs: u32,
+    /// Billed runs with a figure, and without one (in `unpriced_runs` too).
+    #[serde(default)]
+    pub billed_priced_runs: u32,
+    #[serde(default)]
+    pub billed_unpriced_runs: u32,
+    /// Plan runs and runs not known to be billed, with a figure and without one.
+    #[serde(default)]
+    pub plan_priced_runs: u32,
+    #[serde(default)]
+    pub plan_unpriced_runs: u32,
 }
 
 /// The billed cost limit a person sets for one session (`PUT /api/sessions/{id}/cost-limit`),
@@ -168,15 +204,7 @@ pub struct CostCeilingSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub max_session_billed_usd: Option<f64>,
-    /// Billed dollars one run may spend.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = Option<specta_typescript::Number>)]
-    pub max_run_billed_usd: Option<f64>,
-    /// Tokens one session may use, however they are paid.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = Option<specta_typescript::Number>)]
-    pub max_session_tokens: Option<u64>,
-    /// Bytes one session's artifacts may take.
+    /// Bytes one file a run keeps may take (an artifact over it is refused).
     #[serde(default = "default_artifact_limit")]
     #[specta(type = specta_typescript::Number)]
     pub artifact_limit_bytes: u64,
@@ -186,8 +214,6 @@ impl Default for CostCeilingSettings {
     fn default() -> Self {
         Self {
             max_session_billed_usd: None,
-            max_run_billed_usd: None,
-            max_session_tokens: None,
             artifact_limit_bytes: DEFAULT_ARTIFACT_LIMIT_BYTES,
         }
     }

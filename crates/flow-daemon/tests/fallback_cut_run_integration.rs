@@ -9,6 +9,8 @@
 //! a real CLI. A quota cut moves work to a fallback keeping a patch, resets only managed folders,
 //! lets a judge wait, resumes or restarts a held run, retries a consult once, and starts nothing
 //! on a held CLI (a flow node gets the quota break), and skips a fallback whose CLI is missing.
+//! A run that moved to another CLI is priced attempt by attempt and forgets the first CLI's
+//! word on billing.
 
 mod support;
 
@@ -72,6 +74,33 @@ impl CliHarnessBackend for Fake {
             ..HarnessCapabilities::default()
         }
     }
+    /// `spend <input tokens> [billed]`: what a scripted step printed.
+    fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
+        let mut words = line.split_whitespace();
+        let (Some("spend"), Some(input)) = (words.next(), words.next()) else {
+            return Vec::new();
+        };
+        let billed = words.next() == Some("billed");
+        let started = HarnessStreamEvent::SessionStarted {
+            session_id: "cli_session".into(),
+            model: None,
+            billing: billed.then_some(BillingClass::Billed),
+        };
+        let usage = HarnessStreamEvent::Usage {
+            usage: TokenUsage {
+                input_tokens: input.parse().unwrap_or(0),
+                output_tokens: 0,
+            },
+            scope: UsageScope::Delta,
+            model: None,
+            cache_write_tokens: None,
+            cached_input_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: None,
+            not_reported: None,
+        };
+        vec![started, usage]
+    }
     fn build_invocation(&self, inv: &AgentInvocation) -> HarnessCommandLine {
         let resume = inv.resume_session_id.clone().unwrap_or_default();
         HarnessCommandLine {
@@ -82,12 +111,13 @@ impl CliHarnessBackend for Fake {
     }
 }
 
-/// Knows `fake`, `alt` and `alt2`; `fake` resumes CLI sessions when `.0`.
+/// Knows `fake`, `alt` and `alt2` (and two shipped ids, for their prices); `fake` resumes CLI
+/// sessions when `.0`.
 struct Registry(bool);
 
 impl HarnessRegistry for Registry {
     fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>> {
-        let id = ["fake", "alt", "alt2"]
+        let id = ["fake", "alt", "alt2", "ClaudeCode", "Codex"]
             .into_iter()
             .find(|h| *h == id.as_str())?;
         Some(Arc::new(Fake(id, self.0 && id == "fake")))
@@ -106,6 +136,8 @@ enum Step {
     ChangeThenQuota,
     Quota,
     Ok,
+    /// Prints `spend` (see [`Fake::parse_stream_line`]), then hits its quota when `.1`.
+    Spend(&'static str, bool),
 }
 
 #[derive(Default)]
@@ -128,7 +160,7 @@ impl HarnessAdapter for Scripted {
     async fn execute(
         &self,
         req: HarnessRequest,
-        _: mpsc::Sender<RawLogChunk>,
+        logs: mpsc::Sender<RawLogChunk>,
         _: CancellationToken,
     ) -> ContractResult<HarnessOutcome> {
         let step = self.steps.lock().map_or(None, |mut s| s.pop_front());
@@ -139,7 +171,16 @@ impl HarnessAdapter for Scripted {
         if let Ok(mut seen) = self.seen.lock() {
             seen.push((harness.clone(), req.command_line.args.clone()));
         }
-        let quota = !matches!(step, Some(Step::Ok));
+        if let Some(Step::Spend(line, _)) = step {
+            let chunk = RawLogChunk {
+                node_id: req.node_id.clone(),
+                stream: LogStream::Stdout,
+                bytes: format!("{line}\n").into_bytes(),
+                timestamp_unix_ms: 0,
+            };
+            let _ = logs.send(chunk).await;
+        }
+        let quota = !matches!(step, Some(Step::Ok | Step::Spend(_, false)));
         if matches!(step, Some(Step::ChangeThenQuota)) {
             let dir = &req.workdir;
             let edit = || -> TestResult {
@@ -494,5 +535,35 @@ async fn a_held_cli_gives_a_flow_node_the_quota_break() -> TestResult {
         "{:?}",
         outcome.quota_status
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_that_moved_cli_is_priced_by_attempt_and_forgets_the_first_billing_word() -> TestResult
+{
+    let steps = [
+        Step::Spend("spend 1000000 billed", true),
+        Step::Spend("spend 1000000", false),
+    ];
+    let mut fx = fixture(&steps, false).await?;
+    fx.runner.detection = Some(support::nowhere_detection(&["ClaudeCode", "Codex"]));
+    let mut p = plan(&fx, InvocationKind::Work, &fx.managed.clone(), false)?;
+    let mut agent = serde_json::to_value(&p.agent_snapshot)?;
+    agent["provider"] = json!("ClaudeCode");
+    agent["model"] = json!("claude-opus-4-6");
+    agent["fallbacks"] = json!([{ "harness_id": "Codex", "model": "gpt-5.3-codex" }]);
+    p.agent_snapshot = serde_json::from_value(agent)?;
+    let result = run(&fx, p, true).await;
+    assert_eq!(harnesses(&fx), ["ClaudeCode", "Codex"]);
+    assert_eq!(result.error_class, None, "{:?}", result.error_message);
+    let cost = result.cost.ok_or("no cost")?;
+    // A million input tokens on Opus ($5) and a million on Codex ($1.75), each at its own
+    // price; the first CLI said "billed", the second said nothing: not known, not billed.
+    assert_eq!(cost.source, CostSource::Catalog);
+    assert!(
+        cost.cost_usd.is_some_and(|usd| (usd - 6.75).abs() < 1e-9),
+        "{cost:?}"
+    );
+    assert_eq!(cost.billing_class, BillingClass::Unknown);
     Ok(())
 }

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { LimitKind, PauseReason, Session } from '@prometheon/contracts';
-import { Spec002ApiError, moneyShown, useDisclaimerStore } from '@prometheon/domain';
-import type { PlansApiClient, UsageApiClient } from '@prometheon/domain';
+import type { LimitKind, PauseReason, Session, SessionCostLimitView } from '@prometheon/contracts';
+import { Spec002ApiError, formatDollars, useDisclaimerStore } from '@prometheon/domain';
+import type { PlansApiClient } from '@prometheon/domain';
 import {
   Alert,
   AlertDescription,
@@ -54,10 +54,9 @@ function describePauseReason(reason: Exclude<PauseReason, { reason: 'disclaimer_
   }
 }
 
-/** What a session paused at its cost limit offers: its billed money, a higher limit, or Stop. */
+/** What a session paused at its cost limit offers: its billed money and limit, a higher limit, or Stop. */
 export interface CostLimitControls {
-  readonly usageClient: Pick<UsageApiClient, 'sessionUsage'> | null;
-  readonly plansClient: Pick<PlansApiClient, 'saveSessionCostLimit'> | null;
+  readonly plansClient: Pick<PlansApiClient, 'saveSessionCostLimit' | 'sessionCostLimit'> | null;
   /** Ends the session (asks first). */
   readonly onStop: () => void;
 }
@@ -78,21 +77,22 @@ export function isPausedAtCostLimit(session: Session): boolean {
 /** The billed money so far and a higher limit for this session only, then Resume; or Stop. */
 function RaiseCostLimit(props: { readonly session: Session; readonly busy: boolean; readonly controls: CostLimitControls; readonly onResume: () => void }): ReactElement {
   const { session, busy, controls, onResume } = props;
-  const [billed, setBilled] = useState<string | null>(null);
+  const [view, setView] = useState<SessionCostLimitView | null>(null);
   const [draft, setDraft] = useState<string>('');
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   useEffect((): (() => void) | undefined => {
-    const client = controls.usageClient;
+    const client = controls.plansClient;
     if (client === null) return undefined;
     let live = true;
-    client.sessionUsage(session.id).then((report) => { if (live) setBilled(moneyShown(report.totals).billed); }, (): void => undefined);
+    client.sessionCostLimit(session.id).then((found) => { if (live) setView(found); }, (): void => undefined);
     return (): void => { live = false; };
-  }, [controls.usageClient, session.id]);
+  }, [controls.plansClient, session.id]);
   const raise = async (): Promise<void> => {
     const max = Number(draft.trim());
     const client = controls.plansClient;
     if (!Number.isFinite(max) || max <= 0) { setError('Enter an amount in dollars above 0.'); return; }
+    if (view !== null && max <= view.billed_usd) { setError(`Enter more than the ${formatDollars(view.billed_usd)} billed so far.`); return; }
     if (client === null) return;
     setSaving(true);
     setError(null);
@@ -107,9 +107,11 @@ function RaiseCostLimit(props: { readonly session: Session; readonly busy: boole
   };
   return (
     <span className="flex flex-wrap items-center gap-1.5">
-      {billed !== null ? (
+      {view !== null ? (
         <span data-testid="session-cost-limit-billed" className="text-xs text-muted-foreground">
-          Billed so far <span className="tabular-nums text-foreground">{billed}</span>
+          Billed so far <span className="tabular-nums text-foreground">{formatDollars(view.billed_usd)}</span>
+          {view.max_billed_usd == null ? null : <>{' of a '}<span className="tabular-nums text-foreground">{formatDollars(view.max_billed_usd)}</span>{' limit'}</>}
+          {view.billed_unpriced_runs > 0 ? <span className="tabular-nums">{` · ${String(view.billed_unpriced_runs)} billed ${view.billed_unpriced_runs === 1 ? 'run has' : 'runs have'} no price and ${view.billed_unpriced_runs === 1 ? 'is' : 'are'} not counted`}</span> : null}
         </span>
       ) : null}
       <Input

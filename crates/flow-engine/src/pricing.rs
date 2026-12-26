@@ -100,21 +100,65 @@ pub fn compute_run_cost(
     snapshot(Some(usd), CostSource::Catalog, price.effective_date)
 }
 
+/// The figure of a run that moved to another CLI or model, from each attempt's own figure
+/// ([`compute_run_cost`] at that attempt's model): their sum, dated by the latest price. One
+/// attempt without a figure leaves the run without one, said by that attempt's source.
+#[must_use]
+pub fn combine_attempt_costs(
+    attempts: impl IntoIterator<Item = RunCostSnapshot>,
+    billing: BillingClass,
+) -> RunCostSnapshot {
+    let mut out = RunCostSnapshot {
+        cost_usd: Some(0.0),
+        source: CostSource::Local,
+        price_date: None,
+        billing_class: billing,
+    };
+    for attempt in attempts {
+        let Some(usd) = attempt.cost_usd else {
+            return RunCostSnapshot {
+                cost_usd: None,
+                source: attempt.source,
+                price_date: None,
+                billing_class: billing,
+            };
+        };
+        out.cost_usd = out.cost_usd.map(|sum| sum + usd);
+        out.price_date = out.price_date.max(attempt.price_date);
+        out.source = match (out.source, attempt.source) {
+            (CostSource::Catalog, _) | (_, CostSource::Catalog) => CostSource::Catalog,
+            (CostSource::CliReported, _) | (_, CostSource::CliReported) => CostSource::CliReported,
+            (other, _) => other,
+        };
+    }
+    out
+}
+
 /// The money of a set of runs, kept apart by how they were paid: billed runs' cost, the
 /// API-equivalent of the plan runs and of those not known (local runs are free and add
 /// nothing), and how many runs that are not local have no figure.
 #[must_use]
 pub fn split_money<'a>(runs: impl IntoIterator<Item = &'a RunCostSnapshot>) -> MoneyBreakdown {
     let mut out = MoneyBreakdown::default();
+    let add = |n: &mut u32| *n = n.saturating_add(1);
     for run in runs {
         match (run.billing_class, run.cost_usd) {
             (BillingClass::Local, _) => {}
-            (BillingClass::Billed, Some(usd)) => out.billed_usd += usd,
+            (BillingClass::Billed, Some(usd)) => {
+                out.billed_usd += usd;
+                add(&mut out.billed_priced_runs);
+            }
             (BillingClass::Plan | BillingClass::Unknown, Some(usd)) => {
                 out.plan_api_equivalent_usd += usd;
+                add(&mut out.plan_priced_runs);
             }
-            (BillingClass::Billed | BillingClass::Plan | BillingClass::Unknown, None) => {
-                out.unpriced_runs = out.unpriced_runs.saturating_add(1);
+            (BillingClass::Billed, None) => {
+                add(&mut out.unpriced_runs);
+                add(&mut out.billed_unpriced_runs);
+            }
+            (BillingClass::Plan | BillingClass::Unknown, None) => {
+                add(&mut out.unpriced_runs);
+                add(&mut out.plan_unpriced_runs);
             }
         }
     }
@@ -145,15 +189,7 @@ pub fn compute_plan_worth(
     if filtered {
         return Err(PlanWorthOmitted::Filtered);
     }
-    let (Some(from), Some(to)) = (month_start(from_utc_ms), month_start(to_utc_ms)) else {
-        return Err(PlanWorthOmitted::NotWholeMonths);
-    };
-    if from >= to {
-        return Err(PlanWorthOmitted::NotWholeMonths);
-    }
-    if to_utc_ms > start_of_month_ms(now_utc_ms) {
-        return Err(PlanWorthOmitted::MonthNotOver);
-    }
+    let (from, to) = plan_worth_months((from_utc_ms, to_utc_ms), now_utc_ms)?;
     let mut plan_usd = 0.0;
     let (mut year, mut month) = from;
     while (year, month) < to {
@@ -169,16 +205,42 @@ pub fn compute_plan_worth(
             (year, month + 1)
         };
     }
+    // A worth worked out from no priced run is no worth; from some, it is a floor (no ratio).
+    if money.plan_priced_runs == 0 {
+        return Err(PlanWorthOmitted::NotPriced);
+    }
     let api = money.plan_api_equivalent_usd;
+    let whole = money.plan_unpriced_runs == 0;
     Ok(PlanWorthSummary {
         harness_id: harness_id.clone(),
         plan_usd: Some(plan_usd),
         api_equivalent_usd: api,
-        unpriced_runs: money.unpriced_runs,
+        unpriced_runs: money.plan_unpriced_runs,
         period_from_utc_ms: from_utc_ms,
         period_to_utc_ms: to_utc_ms,
-        multiplier: (plan_usd > 0.0).then(|| api / plan_usd),
+        multiplier: (whole && plan_usd > 0.0).then(|| api / plan_usd),
     })
+}
+
+/// The whole calendar months (UTC) of `[from, to)`, first and past the last, when the period
+/// is whole months that are over, between 1970 and 9999. Checked before any record is read.
+///
+/// # Errors
+/// [`PlanWorthOmitted::NotWholeMonths`] or [`PlanWorthOmitted::MonthNotOver`].
+pub fn plan_worth_months(
+    (from_utc_ms, to_utc_ms): (i64, i64),
+    now_utc_ms: i64,
+) -> Result<((i64, u32), (i64, u32)), PlanWorthOmitted> {
+    let (Some(from), Some(to)) = (month_start(from_utc_ms), month_start(to_utc_ms)) else {
+        return Err(PlanWorthOmitted::NotWholeMonths);
+    };
+    if from >= to || from.0 < 1970 || to.0 > 9999 {
+        return Err(PlanWorthOmitted::NotWholeMonths);
+    }
+    if start_of_month_ms(now_utc_ms).is_none_or(|this_month| to_utc_ms > this_month) {
+        return Err(PlanWorthOmitted::MonthNotOver);
+    }
+    Ok((from, to))
 }
 
 /// The day (UTC) `utc_ms` falls in, as prices are dated.
@@ -190,17 +252,17 @@ pub fn price_date_of(utc_ms: i64) -> Option<PriceDate> {
 
 /// The (year, month) a time is the first instant of, `None` when it is not a month's start.
 fn month_start(utc_ms: i64) -> Option<(i64, u32)> {
-    (utc_ms == start_of_month_ms(utc_ms)).then(|| {
+    (Some(utc_ms) == start_of_month_ms(utc_ms)).then(|| {
         let (year, month, _) = civil(utc_ms.div_euclid(DAY_MS));
         (year, month)
     })
 }
 
-/// The first instant (UTC) of the month `utc_ms` falls in.
-fn start_of_month_ms(utc_ms: i64) -> i64 {
+/// The first instant (UTC) of the month `utc_ms` falls in; `None` past what an i64 holds.
+fn start_of_month_ms(utc_ms: i64) -> Option<i64> {
     let days = utc_ms.div_euclid(DAY_MS);
     let (_, _, day) = civil(days);
-    (days - i64::from(day) + 1) * DAY_MS
+    (days - i64::from(day) + 1).checked_mul(DAY_MS)
 }
 
 /// The civil date of a day count since 1970-01-01 (Howard Hinnant's algorithm).
@@ -375,6 +437,16 @@ mod tests {
             ),
             (2.0, 1.5, 1)
         );
+        // Each class keeps its own priced and unpriced counts: a billed run without a figure
+        // is never hidden behind a priced plan run.
+        assert_eq!(
+            (
+                money.billed_priced_runs,
+                money.billed_unpriced_runs,
+                money.plan_unpriced_runs
+            ),
+            (1, 0, 1)
+        );
     }
 
     /// Days since 1970-01-01 of a civil date (the inverse of [`civil`]).
@@ -454,10 +526,37 @@ mod tests {
                 worth(ms(2026, 10), ms(2026, 12), true),
                 PlanWorthOmitted::Filtered,
             ),
+            // The far ends of an i64 are refused before any arithmetic can overflow.
+            (
+                worth(i64::MIN, ms(2026, 12), false),
+                PlanWorthOmitted::NotWholeMonths,
+            ),
+            (
+                worth(ms(2026, 10), i64::MAX, false),
+                PlanWorthOmitted::NotWholeMonths,
+            ),
         ];
         for (i, (got, why)) in omitted.into_iter().enumerate() {
             assert_eq!(got.err(), Some(why), "case {i}");
         }
+        // No priced plan run: no figure. Some unpriced: a floor, with no ratio.
+        let unpriced = RunCostSnapshot {
+            cost_usd: None,
+            ..runs[0].clone()
+        };
+        let period = (ms(2026, 10), ms(2026, 12));
+        let of = |runs: &[RunCostSnapshot]| {
+            compute_plan_worth(&claude, &prices, &split_money(runs), period, now, false)
+        };
+        assert_eq!(
+            of(&[unpriced.clone()]).err(),
+            Some(PlanWorthOmitted::NotPriced)
+        );
+        let part = of(&[runs[0].clone(), unpriced]);
+        assert_eq!(
+            part.map(|w| (w.api_equivalent_usd, w.unpriced_runs, w.multiplier)),
+            Ok((900.0, 1, None))
+        );
         Ok(())
     }
 }

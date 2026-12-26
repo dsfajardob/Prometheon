@@ -151,8 +151,11 @@ struct Trace {
     reset_at: Option<i64>,
     /// Which of the user's variables the last started CLI was given and which were held back.
     env_audit: Option<EnvAuditSummary>,
-    /// How the CLI said the run is paid (FTR-PRICING), its class only.
+    /// How the CLI said the run is paid (FTR-PRICING), its class only: the current CLI's, as
+    /// a switch to another CLI forgets what the one before said.
     billing: Option<BillingClass>,
+    /// Where each attempt's entries start in `usage`, with the CLI and model it ran on.
+    attempt_starts: Vec<(usize, HarnessId, String)>,
     /// The changes a chat reply's commands made so far, across its attempts.
     coordinator_changes: u32,
     /// Whether the chat was told that the reply runs without its commands.
@@ -460,6 +463,25 @@ impl Watch {
 }
 
 impl Trace {
+    /// Each attempt's usage with the CLI and model it ran on, oldest first.
+    fn attempts_usage(&self) -> Vec<crate::pricing_db::AttemptUsage> {
+        let ends = (self.attempt_starts.iter().skip(1).map(|(at, _, _)| *at))
+            .chain(std::iter::once(self.usage.len()));
+        (self.attempt_starts.iter().zip(ends))
+            .map(
+                |((from, harness, model), to)| crate::pricing_db::AttemptUsage {
+                    harness: harness.clone(),
+                    model: model.clone(),
+                    usage: self
+                        .usage
+                        .get(*from..to)
+                        .map(<[_]>::to_vec)
+                        .unwrap_or_default(),
+                },
+            )
+            .collect()
+    }
+
     /// A Total report replaces what the current attempt said (for that model when named, or for
     /// the whole attempt when unnamed), never what an earlier attempt used.
     fn record_usage(&mut self, entry: InvocationModelUsage, replace: UsageReplace) {
@@ -928,7 +950,7 @@ impl InvocationRunner {
                                 .map_or(&[][..], FallbackList::entries);
                             moves.current =
                                 choice_of(&moves.meant, fallbacks, &entry).unwrap_or(moves.current);
-                            trace.session_id = None;
+                            (trace.session_id, trace.billing) = (None, None);
                             self.switch_to(&mut req.plan, entry);
                         }
                     }
@@ -944,6 +966,7 @@ impl InvocationRunner {
                 moves.keep_patch(cut_back(store, &req.plan).await);
                 (moves.reason, moves.current) = (Some(class), to);
                 moves.count = moves.count.saturating_add(1);
+                trace.billing = None;
                 self.switch_to(&mut req.plan, entry);
             }
             (execution, output) = (Ok(()), None);
@@ -1023,9 +1046,16 @@ impl InvocationRunner {
             cost: None,
         };
         let audit = trace.env_audit.as_ref();
-        let priced =
-            crate::pricing_db::run_cost(self.data_dir.clone(), plan, &result, trace.billing, audit);
-        result.cost = Some(priced.await);
+        let dir = self.data_dir.clone();
+        let attempts = trace.attempts_usage();
+        let moved = (attempts.iter()).any(|a| {
+            a.harness != plan.agent_snapshot.provider || a.model != plan.agent_snapshot.model
+        });
+        result.cost = Some(if moved {
+            crate::pricing_db::run_cost_by_attempt(dir, plan, &attempts, trace.billing, audit).await
+        } else {
+            crate::pricing_db::run_cost(dir, plan, &result, trace.billing, audit).await
+        });
         let inside_ctx = InsidePersistContext {
             run_id: &plan.run_id,
             node_id: &plan.node_id,
@@ -1435,6 +1465,8 @@ impl InvocationRunner {
         let log_name = format!("{}.{}.log", &hex[..16], trace.records.len() + 1);
         (trace.turns, trace.turns_exceeded, trace.stuck) = (0, false, None);
         trace.attempt_usage_from = trace.usage.len();
+        let snap = &plan.agent_snapshot;
+        (trace.attempt_starts).push((trace.usage.len(), snap.provider.clone(), snap.model.clone()));
         let watch = self.watch(store, plan, backend.as_ref(), clock).await;
         let cancel = req.cancel.child_token();
         let (log_tx, log_rx) = mpsc::channel(256);

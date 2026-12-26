@@ -43,6 +43,18 @@ describe('Money reads as the daemon priced it (PRICING-04)', () => {
     expect(shown.notes).toEqual(['1 run not priced', '1 run: billing not confirmed', '2 runs used a tool from your library']);
   });
 
+  it('a class whose runs have no figure reads not priced and its note names the class', () => {
+    const billedUnpriced = totals({
+      money: {
+        billed_usd: 0, plan_api_equivalent_usd: 3, unpriced_runs: 2,
+        billed_priced_runs: 0, billed_unpriced_runs: 2, plan_priced_runs: 2, plan_unpriced_runs: 0,
+      },
+    });
+    const shown = moneyShown(billedUnpriced);
+    expect([shown.billed, shown.apiEquivalent]).toEqual(['not priced', '$3.00']);
+    expect(shown.notes).toEqual(['2 runs billed, not priced: not in the sum']);
+  });
+
   it('the usage view shows billed and API-equivalent side by side with the price date and the notes', async () => {
     render(<UsageView session={makeSession({ id: 'ses_1' })} usageClient={{ sessionUsage: () => Promise.resolve(report(priced)) }} />);
     await waitFor(() => { expect(screen.getByTestId('usage-billed').textContent).toBe('$1.50'); });
@@ -56,16 +68,24 @@ describe('Money reads as the daemon priced it (PRICING-04)', () => {
   it('a session paused at its cost limit shows what it billed, raises the limit then resumes, or stops', async () => {
     const session = makeSession({ id: 'ses_1', status: 'Paused', paused_at_utc_ms: 1, pause_reason: { reason: 'limit', kind: 'billed_cost' } });
     const saveSessionCostLimit = vi.fn((_id: string, max: number) => Promise.resolve({ max_billed_usd: max }));
+    const sessionCostLimit = (): Promise<{ max_billed_usd: number; own: boolean; billed_usd: number; billed_unpriced_runs: number }> =>
+      Promise.resolve({ max_billed_usd: 5, own: true, billed_usd: 6, billed_unpriced_runs: 2 });
     const onResume = vi.fn();
     const onStop = vi.fn();
     render(
       <SessionPauseBanner
         session={session} busy={false} onStopNow={vi.fn()} onResume={onResume}
-        costLimit={{ usageClient: { sessionUsage: () => Promise.resolve(report(priced)) }, plansClient: { saveSessionCostLimit }, onStop }}
+        costLimit={{ plansClient: { saveSessionCostLimit, sessionCostLimit }, onStop }}
       />,
     );
-    expect((await screen.findByTestId('session-cost-limit-billed')).textContent).toContain('$1.50');
+    const billed = (await screen.findByTestId('session-cost-limit-billed')).textContent ?? '';
+    for (const text of ['$6.00', 'of a $5.00 limit', '2 billed runs have no price and are not counted']) expect(billed).toContain(text);
     expect(screen.queryByTestId('session-pause-resume')).toBeNull();
+    // A limit at or below what is billed would not lift the pause.
+    fireEvent.change(screen.getByTestId('session-cost-limit-input'), { target: { value: '6' } });
+    fireEvent.click(screen.getByTestId('session-cost-limit-raise'));
+    expect(await screen.findByText(/more than the \$6\.00 billed/)).toBeTruthy();
+    expect(saveSessionCostLimit).not.toHaveBeenCalled();
     fireEvent.change(screen.getByTestId('session-cost-limit-input'), { target: { value: '25' } });
     fireEvent.click(screen.getByTestId('session-cost-limit-raise'));
     await waitFor(() => { expect(onResume).toHaveBeenCalledTimes(1); });
@@ -87,13 +107,24 @@ describe('Settings > Plans and prices (PRICING-04)', () => {
     await waitFor(() => { expect(savePlanPrices).toHaveBeenCalledTimes(1); });
     expect(savePlanPrices.mock.calls[0]?.[0]).toEqual([{ harness_id: 'ClaudeCode', plan_name: 'Max', monthly_usd: 100, effective_from: '2026-11-01' }]);
 
-    const planWorth = vi.fn(() => Promise.resolve([
-      { harness_id: 'ClaudeCode', summary: { harness_id: 'ClaudeCode', plan_usd: 100, api_equivalent_usd: 420, unpriced_runs: 0, period_from_utc_ms: 0, period_to_utc_ms: 1, multiplier: 4.2 } },
-      { harness_id: 'Codex', omitted: 'no_plan_price' as const },
-    ]));
+    const planWorth = vi.fn(() => Promise.resolve({
+      rows: [
+        { harness_id: 'ClaudeCode', summary: { harness_id: 'ClaudeCode', plan_usd: 100, api_equivalent_usd: 420, unpriced_runs: 0, period_from_utc_ms: 0, period_to_utc_ms: 1, multiplier: 4.2 } },
+        { harness_id: 'Pi', summary: { harness_id: 'Pi', plan_usd: 20, api_equivalent_usd: 30, unpriced_runs: 3, period_from_utc_ms: 0, period_to_utc_ms: 1, multiplier: null } },
+        { harness_id: 'Codex', omitted: 'no_plan_price' as const },
+        { harness_id: 'Hermes', omitted: 'not_priced' as const },
+      ],
+      workspaces_left_out: 1,
+    }));
     render(<PlanWorthView client={{ planWorth }} harnesses={[harness([])]} nowUtcMs={Date.UTC(2026, 11, 25)} />);
     expect((await screen.findByTestId('plan-worth-ClaudeCode')).textContent).toContain('4.2×');
+    // Some runs without a figure: a floor, with no ratio.
+    const pi = screen.getByTestId('plan-worth-Pi').textContent ?? '';
+    expect(pi).toContain('at least $30.00 on the API');
+    expect(pi).not.toContain('×');
     expect(screen.getByTestId('plan-worth-Codex').textContent).toContain('No plan price is set for this CLI.');
+    expect(screen.getByTestId('plan-worth-Hermes').textContent).toContain('None of its plan runs this month has a price.');
+    expect(screen.getByTestId('plan-worth-left-out').textContent).toContain('1 project could not be read');
     // The latest whole month that is over: November 2026.
     expect(planWorth).toHaveBeenCalledWith(Date.UTC(2026, 10, 1), Date.UTC(2026, 11, 1));
   });
