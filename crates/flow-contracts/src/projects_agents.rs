@@ -1327,6 +1327,9 @@ pub enum PromptPartOrigin {
     /// Text a plugin's context provider returned for this invocation; its part's `source` is
     /// `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
     PluginContext,
+    /// A plugin's skill text; its part's `source` is `<plugin>/<skill>`. Only its label tells
+    /// it from a library skill: the prompt's bytes are the same.
+    PluginSkill,
     MainTemplate,
     HandoffBrief,
     CardContext,
@@ -2193,6 +2196,7 @@ mod tests {
             PromptPartOrigin::LibrarySkills,
             PromptPartOrigin::PinnedContext,
             PromptPartOrigin::PluginContext,
+            PromptPartOrigin::PluginSkill,
             PromptPartOrigin::MainTemplate,
             PromptPartOrigin::HandoffBrief,
             PromptPartOrigin::CardContext,

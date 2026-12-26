@@ -43,7 +43,7 @@ use flow_engine::{
     executors::{
         NodeKindKey, SubFlowExecutor, is_visual_only_kind, subflow::SUBFLOW_NEEDS_SESSION,
     },
-    find_agents_blocked_by_local_server,
+    find_agents_blocked_by_local_server, label_plugin_skill_parts,
     library_inject::RunPlugin,
     library_scan::scan_library_tree,
     resolve_agent, resolve_effective_plugins,
@@ -4568,7 +4568,8 @@ async fn apply_workspace_library_injection(
                 runtime,
             ),
         };
-        if let Some(composed) = compose(&skills_and_rules, work_runtime) {
+        if let Some(mut composed) = compose(&skills_and_rules, work_runtime) {
+            label_plugin_skill_parts(&mut composed.parts, &asm);
             composed_prompts_out.insert(node.id.clone(), composed);
         }
         // A consult of this node gets the plugins and question rules resolved for a consult,
@@ -4580,14 +4581,16 @@ async fn apply_workspace_library_injection(
                 node_consult_grants.get(&node.id),
             );
             let skills = node_skills_and_rules(&attached, &consult_asm.plugin_skills);
-            let parts = compose(&skills, consult_runtime)
+            let mut parts = compose(&skills, consult_runtime)
                 .map(|c| c.parts)
                 .unwrap_or_default();
+            label_plugin_skill_parts(&mut parts, &consult_asm);
             consult_prompts_out.insert(node.id.clone(), parts);
         } else if !consult_runtime.is_empty() {
-            let parts = compose(&skills_and_rules, consult_runtime)
+            let mut parts = compose(&skills_and_rules, consult_runtime)
                 .map(|c| c.parts)
                 .unwrap_or_default();
+            label_plugin_skill_parts(&mut parts, &asm);
             consult_prompts_out.insert(node.id.clone(), parts);
         }
 
@@ -4857,6 +4860,87 @@ mod tests {
         let (with, without) = (compose(&with_plugin), compose(&[rule]));
         assert_eq!(with, without);
         assert!(with.0.is_some_and(|c| !c.rendered.contains("Plugin text")));
+    }
+
+    /// A plugin's skill is labelled with its plugin, while a library skill of the same name keeps
+    /// its label, and the composed prompt's bytes are the same as before the labels.
+    #[test]
+    fn plugin_skill_labels_name_their_plugin_and_leave_the_prompt_bytes_unchanged() {
+        let skill = LibraryInjectionItem {
+            item: flow_contracts::LibraryScannedItem {
+                id: flow_contracts::LibraryItemId::new("notes"),
+                source_id: flow_contracts::LibrarySourceId::new("src"),
+                kind: LibraryItemKind::Skill,
+                name: "Brain notes".to_owned(),
+                description: String::new(),
+                rel_path: String::new(),
+                env_names: Vec::new(),
+                warnings: Vec::new(),
+                enabled: true,
+                usage_count: 0,
+                cli_support: Vec::new(),
+                plugin_manifest: None,
+                content_preview: None,
+            },
+            resolved_content: Some("Library text".to_owned()),
+            resolved_root_dir: None,
+            mcp_def: None,
+        };
+        let (ws, run_id, node) = (
+            WorkspacePaths::of(Path::new("/w")),
+            RunId::from("run"),
+            NodeId::from("n"),
+        );
+        let ctx = PluginRunContext {
+            node_id: &node,
+            agent_id: None,
+            session_id: None,
+            turn_id: None,
+            kind: PluginRunKind::Work,
+            plugins: &[],
+            baseline_env_names: &[],
+        };
+        let perms = flow_contracts::ToolPermissions {
+            read: true,
+            edit: true,
+            shell: true,
+            web: true,
+            library_item_ids: Vec::new(),
+        };
+        let caps = flow_contracts::HarnessCapabilities {
+            system_prompt: true,
+            ..Default::default()
+        };
+        let attached = [skill];
+        let mut asm = assemble_library_injection(&perms, &attached, &caps, &ws, &run_id, &ctx);
+        asm.plugin_skills
+            .push(("Brain notes".to_owned(), " Plugin text ".to_owned()));
+        (asm.plugin_skill_owners).push(("Brain notes".to_owned(), PluginId::new("brain")));
+        let skills = node_skills_and_rules(&attached, &asm.plugin_skills);
+        let before = compose_agent_and_skills_without_project("Be brief.", "a", &skills, &[])
+            .unwrap_or_else(|| panic!("composed"));
+        let mut after = before.clone();
+        label_plugin_skill_parts(&mut after.parts, &asm);
+        let text = |c: &ComposedSystemPrompt| {
+            (c.parts.iter().map(|p| p.content.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
+        assert_eq!(
+            (text(&after), &after.rendered),
+            (text(&before), &before.rendered)
+        );
+        let labels: Vec<_> = (after.parts.iter())
+            .map(|p| (p.origin, p.source.as_deref()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                (PromptPartOrigin::AgentSystem, Some("a")),
+                (PromptPartOrigin::SkillsAndRules, Some("Brain notes")),
+                (PromptPartOrigin::PluginSkill, Some("brain/Brain notes")),
+            ]
+        );
     }
 
     /// A consult of a node is composed from the plugins resolved for a consult, which never hold

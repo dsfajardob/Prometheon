@@ -8428,7 +8428,12 @@ export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFo
  *  Text a plugin's context provider returned for this invocation; its part's `source` is
  *  `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
  */
-"PluginContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "PeerQuestion" | "RuntimeFooter" | 
+"PluginContext" | 
+/**
+ *  A plugin's skill text; its part's `source` is `<plugin>/<skill>`. Only its label tells
+ *  it from a library skill: the prompt's bytes are the same.
+ */
+"PluginSkill" | "MainTemplate" | "HandoffBrief" | "CardContext" | "PeerQuestion" | "RuntimeFooter" | 
 /**
  *  The project's art direction told to an asset agent: data about how its files should
  *  look, only ever in the main prompt.

@@ -209,7 +209,7 @@ pub use lab_scoring::{
 };
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, adds_hidden_char,
-    assemble_library_injection,
+    assemble_library_injection, label_plugin_skill_parts,
 };
 pub use library_scan::*;
 pub use local_models::{

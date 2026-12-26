@@ -9,35 +9,31 @@ use flow_contracts::{
 
 use crate::estimate_token_count;
 
-/// The source of one part and its originating item. `plugin_skills` names the plugin skill
-/// texts of the bundle as (skill name, plugin): such a part is the plugin's, not the library's.
-/// A plugin context part's source is `<plugin>/<provider>`, so its item is the plugin.
+/// The source of one part and its originating item. A plugin's part (its skill, or what its
+/// context provider returned) has the source `<plugin>/<name>`, so its item is the plugin.
 #[must_use]
 pub fn categorize_prompt_part(
     part: &ComposedPromptPart,
-    plugin_skills: &[(&str, &str)],
 ) -> (PromptPartSourceCategory, Option<String>) {
     use PromptPartOrigin as O;
     use PromptPartSourceCategory as C;
     let source = part.source.clone();
-    let plugin_of = |name: &str| plugin_skills.iter().find(|(skill, _)| *skill == name);
     match part.origin {
         O::AgentSystem => (C::Agent, source),
         O::ProjectInstruction | O::ProjectFolders | O::ArtDirection => (C::Project, source),
-        O::SkillsAndRules | O::LibrarySkills => match source.as_deref().and_then(plugin_of) {
-            Some((_, plugin)) => (C::PluginSkill, Some((*plugin).to_owned())),
-            None => (C::LibrarySkill, source),
-        },
+        O::SkillsAndRules | O::LibrarySkills => (C::LibrarySkill, source),
+        O::PluginSkill => (C::PluginSkill, plugin_of(source)),
         O::PinnedContext => (C::PinnedFile, source),
-        O::PluginContext => {
-            let plugin = source.map(|s| s.split('/').next().unwrap_or_default().to_owned());
-            (C::PluginContext, plugin)
-        }
+        O::PluginContext => (C::PluginContext, plugin_of(source)),
         O::MainTemplate => (C::Flow, source),
         O::HandoffBrief | O::PeerQuestion => (C::Handoff, source),
         O::CardContext => (C::Card, source),
         O::RuntimeFooter => (C::RuntimeContext, source),
     }
+}
+
+fn plugin_of(source: Option<String>) -> Option<String> {
+    source.map(|s| s.split('/').next().unwrap_or_default().to_owned())
 }
 
 /// Every part of `bundle`, system parts first, with its tokens: counted by the tokenizer whose
@@ -46,7 +42,6 @@ pub fn categorize_prompt_part(
 #[must_use]
 pub fn measure_prompt_bundle(
     bundle: &ComposedPromptBundle,
-    plugin_skills: &[(&str, &str)],
     tokenizer_hint: Option<&str>,
     tokenizers: &[&dyn PromptTokenizer],
 ) -> Vec<RecordedPromptPart> {
@@ -59,7 +54,7 @@ pub fn measure_prompt_bundle(
         .into_iter()
         .flat_map(|(section, parts)| parts.iter().map(move |part| (section, part)))
         .map(|(section, part)| {
-            let (category, item) = categorize_prompt_part(part, plugin_skills);
+            let (category, item) = categorize_prompt_part(part);
             let (tokens, method) = match tokenizer {
                 Some(t) => (t.count_tokens(&part.content), TokenCountMethod::Counted),
                 None => (
@@ -141,7 +136,6 @@ mod tests {
     fn each_origin_maps_to_its_source_and_plugin_parts_name_their_plugin() {
         use PromptPartOrigin as O;
         use PromptPartSourceCategory as C;
-        let plugins = [("Brain notes", "brain")];
         let cases = [
             (part(O::AgentSystem, None, "x"), (C::Agent, None)),
             (part(O::ProjectFolders, None, "x"), (C::Project, None)),
@@ -150,7 +144,7 @@ mod tests {
                 (C::LibrarySkill, Some("Tests first")),
             ),
             (
-                part(O::SkillsAndRules, Some("Brain notes"), "x"),
+                part(O::PluginSkill, Some("brain/Brain notes"), "x"),
                 (C::PluginSkill, Some("brain")),
             ),
             (
@@ -168,7 +162,7 @@ mod tests {
         ];
         for (p, (category, item)) in cases {
             assert_eq!(
-                categorize_prompt_part(&p, &plugins),
+                categorize_prompt_part(&p),
                 (category, item.map(str::to_owned)),
                 "{:?}",
                 p.origin
@@ -184,7 +178,7 @@ mod tests {
             warnings: Vec::new(),
         };
         let words: &dyn PromptTokenizer = &Words;
-        let counted = measure_prompt_bundle(&bundle, &[], Some("words"), &[words]);
+        let counted = measure_prompt_bundle(&bundle, Some("words"), &[words]);
         let got: Vec<_> = counted
             .iter()
             .map(|p| (p.section, p.tokens, p.method))
@@ -197,7 +191,7 @@ mod tests {
             ]
         );
         for hint in [None, Some("other")] {
-            let estimated = measure_prompt_bundle(&bundle, &[], hint, &[words]);
+            let estimated = measure_prompt_bundle(&bundle, hint, &[words]);
             let got: Vec<_> = estimated.iter().map(|p| (p.tokens, p.method)).collect();
             assert_eq!(
                 got,
