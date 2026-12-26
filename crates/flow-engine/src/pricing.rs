@@ -222,6 +222,9 @@ pub fn compute_plan_worth(
     })
 }
 
+/// A calendar month (UTC): its year and its month, 1 to 12.
+pub type YearMonth = (i64, u32);
+
 /// The whole calendar months (UTC) of `[from, to)`, first and past the last, when the period
 /// is whole months that are over, between 1970 and 9999. Checked before any record is read.
 ///
@@ -230,7 +233,7 @@ pub fn compute_plan_worth(
 pub fn plan_worth_months(
     (from_utc_ms, to_utc_ms): (i64, i64),
     now_utc_ms: i64,
-) -> Result<((i64, u32), (i64, u32)), PlanWorthOmitted> {
+) -> Result<(YearMonth, YearMonth), PlanWorthOmitted> {
     let (Some(from), Some(to)) = (month_start(from_utc_ms), month_start(to_utc_ms)) else {
         return Err(PlanWorthOmitted::NotWholeMonths);
     };
@@ -549,7 +552,7 @@ mod tests {
             compute_plan_worth(&claude, &prices, &split_money(runs), period, now, false)
         };
         assert_eq!(
-            of(&[unpriced.clone()]).err(),
+            of(std::slice::from_ref(&unpriced)).err(),
             Some(PlanWorthOmitted::NotPriced)
         );
         let part = of(&[runs[0].clone(), unpriced]);
