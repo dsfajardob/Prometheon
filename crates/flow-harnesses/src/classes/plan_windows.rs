@@ -33,7 +33,8 @@ fn event(
 }
 
 /// Claude Code's `rate_limit_event.rate_limit_info.unifiedWindows`: one window per key
-/// (`five_hour`, `seven_day`, ...), its `utilization` a share of 1. A run paid per token gets
+/// (`five_hour`, `seven_day`, ...), its `utilization` a share of 1 (over 1.0: a percent). A run
+/// paid per token gets
 /// no unified windows, so it gives none.
 pub(crate) fn claude_windows(info: &Map<String, Value>) -> Vec<HarnessStreamEvent> {
     let Some(windows) = info.get("unifiedWindows").and_then(Value::as_object) else {
@@ -47,7 +48,16 @@ pub(crate) fn claude_windows(info: &Map<String, Value>) -> Vec<HarnessStreamEven
                 "seven_day" => "7 days".to_owned(),
                 other => other.replace('_', " "),
             };
-            let used = percent(w.get("utilization"), 100.0);
+            // UNCONFIRMED scale: read as a share of 1, since the recorded run is zeroed. A value
+            // over 1.0 is taken as already a percent. Pin this when a recorded run with a
+            // non-zero share exists (never a real CLI run for it).
+            let raw = w.get("utilization").and_then(Value::as_f64);
+            let scale = if raw.is_some_and(|v| v > 1.0) {
+                1.0
+            } else {
+                100.0
+            };
+            let used = percent(w.get("utilization"), scale);
             Some(event(key.clone(), label, used, reset_ms(w.get("resetsAt"))))
         })
         .collect()
@@ -121,12 +131,12 @@ mod tests {
             seen.first(),
             Some(&sample("seven_day", "7 days", Some(0.0), None))
         );
-        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.42,"resetsAt":1797916375},"seven_day":{"utilization":1.03}}}}"#;
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.42,"resetsAt":1797916375},"seven_day":{"utilization":1.0},"opus":{"utilization":130}}}}"#;
         assert_eq!(
             parse(line),
             [
                 sample("five_hour", "5 hours", Some(42.0), Some(1_797_916_375_000)),
-                // Over the whole is kept to 100.
+                sample("opus", "opus", Some(100.0), None),
                 sample("seven_day", "7 days", Some(100.0), None),
             ]
         );
