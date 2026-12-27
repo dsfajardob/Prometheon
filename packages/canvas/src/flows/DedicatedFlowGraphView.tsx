@@ -60,6 +60,7 @@ import {
   Button,
   ErrorBanner,
   FolderPickerModal,
+  isDialogOpen,
   isEditableElementFocused,
   toast,
 } from '@prometheon/ui';
@@ -356,10 +357,7 @@ export function DedicatedFlowGraphView(
       if (isEditableElementFocused(event.target)) {
         return;
       }
-      if (
-        typeof document !== 'undefined' &&
-        document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
-      ) {
+      if (isDialogOpen()) {
         return;
       }
       const keyLower = event.key.toLowerCase();
@@ -804,6 +802,8 @@ export function DedicatedFlowGraphView(
 
   return (
     <div data-testid="dedicated-flow-graph-view" className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground">
+      {/* The flow's name is an editable field in the toolbar; screen readers get it as the page title. */}
+      <h1 className="sr-only">{flowName.trim().length > 0 ? flowName : 'Flow editor'}</h1>
       {isDraftMode ? (
         <div data-testid="builder-draft-editor-banner" className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-3 py-2 text-card-foreground">
           <div className="flex items-center gap-2">
@@ -882,7 +882,7 @@ export function DedicatedFlowGraphView(
         onToggleValidationPanel={(): void => { setIsValidationPanelOpen((prev) => !prev); }}
       />
 
-      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {bannerMessages.length > 0 ? (
           <div className="pointer-events-none absolute inset-x-0 top-14 z-40 flex justify-center px-4">
             <div className="pointer-events-auto w-full max-w-xl rounded-lg shadow-pop">
@@ -1099,7 +1099,7 @@ export function DedicatedFlowGraphView(
             />
           </div>
         ) : null}
-      </main>
+      </div>
 
       {!isDraftMode ? (
         <FlowConfigModal

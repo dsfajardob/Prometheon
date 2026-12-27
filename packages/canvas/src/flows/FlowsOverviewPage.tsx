@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  AgentId,
   AgentProfile,
   BundledFlowImportResponse,
   FlowConfigFile,
@@ -13,17 +14,21 @@ import type {
 } from '@prometheon/contracts';
 import {
   createBlankTurnAwareFlow,
+  createFlowApiClient,
+  createRetentionApiClient,
   deriveQuarantineReportFromFlowConfig,
   hasQuarantineItems,
   shouldConfirm,
   turnRoundFlowEngine,
   useAppSettingsStore,
   useFlowGraphStore,
+  useNavigationStore,
 } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
   ImportFlowResult,
   InstantiateTemplateResponse,
+  RetentionApiClient,
   VersionsApiClient,
 } from '@prometheon/domain';
 import {
@@ -41,6 +46,7 @@ import {
   ErrorBanner,
   PageContainer,
   PageHeader,
+  RelativeTime,
   SectionHeading,
   cn,
 } from '@prometheon/ui';
@@ -61,8 +67,11 @@ import { FlowTemplateGallery } from './FlowTemplateGallery';
 import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
 import { NewFlowModal } from './NewFlowModal';
 import { resolveApiBaseUrl } from '../origin';
+import { AgentAvatarStack } from '../home/RunningNowSection';
 import { RecentlyDeletedDrawer } from '../versions/RecentlyDeletedDrawer';
 import { useDefinitionUpdates } from './useDefinitionUpdates';
+import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
+import { RenameField } from '../settings/RenameField';
 
 export interface FlowsOverviewPageProps {
   readonly savedFlows: readonly FlowSummary[];
@@ -107,6 +116,10 @@ export interface FlowsOverviewPageProps {
     | undefined;
   /** Reads the template list again after an install or a way back. */
   readonly onTemplatesChanged?: (() => void | Promise<void>) | undefined;
+  /** Opens this dialog when the page mounts, as Home's New flow and Import JSON ask. */
+  readonly startWith?: FlowsStartWith | undefined;
+  /** Archived flows and the delete preview; by default the daemon's. */
+  readonly retentionClient?: RetentionApiClient | undefined;
 }
 
 interface CreatedFlowCardItem {
@@ -155,6 +168,47 @@ function pluralize(count: number, singular: string, plural: string): string {
   return `${String(count)} ${count === 1 ? singular : plural}`;
 }
 
+/** The agents a flow's graph names, each once, in node order; none without a graph. */
+export function flowAgentIds(graph: FlowGraph | null): readonly AgentId[] {
+  const ids: AgentId[] = [];
+  for (const node of graph?.nodes ?? []) {
+    const id = node.kind.Agent?.agent_id;
+    if (id !== null && id !== undefined && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/** Where Flows opens when another screen asks: the New flow or the Import JSON dialog. */
+export type FlowsStartWith = 'new_flow' | 'import_json';
+
+export interface FlowRunFactsProps {
+  readonly flowId: FlowId;
+  /** The daemon's listing of the flow: its run count and last run, when it reports them. */
+  readonly summary: FlowSummary | undefined;
+  readonly graph: FlowGraph | null;
+}
+
+/** A flow card's agents, run count and last run, each only when known: nothing is made up. */
+export function FlowRunFacts(props: FlowRunFactsProps): ReactElement | null {
+  const { flowId, summary, graph } = props;
+  const agentIds = flowAgentIds(graph);
+  const runs = summary?.session_count ?? 0;
+  const lastRun = summary?.last_run_at_utc_ms ?? null;
+  if (agentIds.length === 0 && runs === 0 && lastRun === null) return null;
+  return (
+    <span data-testid={`flow-run-facts-${flowId}`} className="flex min-w-0 items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+      <AgentAvatarStack agentIds={agentIds} testId={`flow-agents-${flowId}`} />
+      {runs > 0 ? <span data-testid={`flow-runs-${flowId}`}>{pluralize(runs, 'run', 'runs')}</span> : null}
+      {lastRun !== null ? (
+        <span className="inline-flex items-center gap-1">
+          <span>Last run</span>
+          <RelativeTime utcMs={lastRun} testId={`flow-last-run-${flowId}`} />
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function formatFlowMeta(
   stepCount: number,
   roundCount: number,
@@ -197,6 +251,8 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     onTemplateInstantiated,
     onDeletedItemRestored,
     onTemplatesChanged,
+    startWith,
+    retentionClient,
   } = props;
   // The offers of newer shipped templates are read through the same client that imports a flow.
   const definitionUpdates = useDefinitionUpdates(harnessClient, { onChanged: onTemplatesChanged });
@@ -205,8 +261,8 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     open: false,
   });
   const [isConfirmPending, setIsConfirmPending] = useState<boolean>(false);
-  const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
-  const [isNewFlowModalOpen, setIsNewFlowModalOpen] = useState<boolean>(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(startWith === 'import_json');
+  const [isNewFlowModalOpen, setIsNewFlowModalOpen] = useState<boolean>(startWith === 'new_flow');
   const [isRecentlyDeletedOpen, setIsRecentlyDeletedOpen] = useState<boolean>(false);
   const [exportModalGraph, setExportModalGraph] = useState<FlowGraph | null>(
     null,
@@ -219,6 +275,26 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
   const getFlowUseCounts = harnessClient?.getFlowUseCounts;
   const archiveFlow = harnessClient?.archiveFlow;
   const importFlowTreeBundle = harnessClient?.importFlowTreeBundle;
+
+  const showArchived = useNavigationStore((s) => s.archivedShownIn.includes('flows'));
+  const [renamingId, setRenamingId] = useState<FlowId | null>(null);
+  const [deleteItem, setDeleteItem] = useState<CreatedFlowCardItem | null>(null);
+  const baseUrl = apiBaseUrl ?? resolveApiBaseUrl();
+  const retention = useMemo<RetentionApiClient>(() => retentionClient ?? createRetentionApiClient(baseUrl), [retentionClient, baseUrl]);
+  // The saved flows, archived ones included; the cards hide those unless Show archived is on.
+  const listedFlows = savedFlows;
+  const inDaemon = (id: FlowId): boolean => listedFlows.some((summary) => summary.id === id);
+
+  const renameFlow = async (id: FlowId, name: string): Promise<string | null> => {
+    try {
+      const client = createFlowApiClient(baseUrl);
+      await client.saveFlow({ ...(await client.getFlow(id)), name });
+      await onRefreshFlows?.();
+      return null;
+    } catch (err: unknown) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  };
 
   const settings = useAppSettingsStore((s) => s.settings);
   const activeFlowIsDirty = useFlowGraphStore((s) => s.isDirty);
@@ -247,7 +323,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
       });
     }
 
-    for (const summary of savedFlows) {
+    for (const summary of listedFlows) {
       if (deletedFlowIds.has(summary.id) || byId.has(summary.id)) {
         continue;
       }
@@ -297,7 +373,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     return [...byId.values()];
   }, [
     createdFlows,
-    savedFlows,
+    listedFlows,
     deletedFlowIds,
     activeFlowId,
     activeFlowGraph,
@@ -323,7 +399,8 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
 
   const isArchived = (item: CreatedFlowCardItem): boolean =>
     archivedById.get(item.id) ??
-    (item.graph?.ui_meta?.archived_at_utc_ms ?? savedFlows.find((summary) => summary.id === item.id)?.archived_at_utc_ms ?? null) !== null;
+    (item.graph?.ui_meta?.archived_at_utc_ms ?? listedFlows.find((summary) => summary.id === item.id)?.archived_at_utc_ms ?? null) !== null;
+  const visibleItems = createdItems.filter((item) => showArchived || !isArchived(item));
 
   /** Archives a flow or brings it back; one that others still run says so. */
   const setFlowArchived = async (item: CreatedFlowCardItem, archived: boolean): Promise<void> => {
@@ -358,7 +435,8 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
       !(item.id === activeFlowId && activeFlowIsDirty)
     );
     if (!undoRestoresIt || shouldConfirm(action === 'duplicate' ? 'duplicate_flow' : 'delete_flow', settings)) {
-      setConfirmState({ open: true, action, item });
+      if (action === 'delete') setDeleteItem(item);
+      else setConfirmState({ open: true, action, item });
       return;
     }
     void (action === 'duplicate' ? onDuplicateFlow(item.graph, item.id) : onDeleteFlow(item.id));
@@ -426,10 +504,14 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
         >
           <SectionHeading
             title="Created flows"
-            count={createdItems.length}
+            count={visibleItems.length}
             countTestId="flows-created-count"
             actions={
               <>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                  <input type="checkbox" className="size-3.5 accent-primary" data-testid="flows-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('flows'); }} />
+                  Show archived
+                </label>
                 <Button
                   variant="ghost"
                   size="md"
@@ -465,13 +547,13 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
             }
           />
 
-          {createdItems.length === 0 ? (
+          {visibleItems.length === 0 ? (
             <p className="text-[13px] text-muted-foreground">
               No flows yet. Create one, or start from a template below.
             </p>
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              {createdItems.map((item) => {
+              {visibleItems.map((item) => {
                 const isActive = item.id === activeFlowId;
                 const configPath = `flows/${item.id}.json`;
                 const counts = useCounts.get(item.id);
@@ -487,9 +569,13 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 space-y-0.5">
-                        <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
-                          {item.name}
-                        </h3>
+                        {renamingId === item.id ? (
+                          <RenameField value={item.name} label="Flow name" testId={`rename-created-flow-input-${item.id}`} onSave={(name) => renameFlow(item.id, name)} onDone={(): void => { setRenamingId(null); }} />
+                        ) : (
+                          <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
+                            {item.name}
+                          </h3>
+                        )}
                         <p className="line-clamp-2 min-h-8 text-xs leading-4 text-muted-foreground">
                           {item.description.trim().length > 0
                             ? item.description
@@ -500,6 +586,11 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         ariaLabel={`More actions for ${item.name}`}
                         testId={`created-flow-menu-${item.id}`}
                       >
+                        {inDaemon(item.id) ? (
+                          <DropdownMenuItem testId={`rename-created-flow-${item.id}`} onSelect={(): void => { setRenamingId(item.id); }}>
+                            <span>Rename</span>
+                          </DropdownMenuItem>
+                        ) : null}
                         <DropdownMenuItem
                           testId={`duplicate-created-flow-${item.id}`}
                           onSelect={(): void => {
@@ -526,7 +617,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                             </span>
                           </DropdownMenuItem>
                         ) : null}
-                        {archiveFlow !== undefined && savedFlows.some((summary) => summary.id === item.id) ? (
+                        {archiveFlow !== undefined && inDaemon(item.id) ? (
                           <DropdownMenuItem
                             testId={`archive-created-flow-${item.id}`}
                             onSelect={(): void => {
@@ -535,7 +626,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           >
                             <span className="inline-flex items-center gap-2">
                               {archived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />}
-                              <span>{archived ? 'Bring back' : 'Archive'}</span>
+                              <span>{archived ? 'Unarchive' : 'Archive'}</span>
                             </span>
                           </DropdownMenuItem>
                         ) : null}
@@ -560,6 +651,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                       graph={item.graph}
                       fallbackNodeCount={item.nodeCount}
                     />
+                    <FlowRunFacts flowId={item.id} summary={listedFlows.find((summary) => summary.id === item.id)} graph={item.graph} />
 
                     <div className="flex items-center justify-between gap-2">
                       <p
@@ -657,6 +749,18 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
           />
         </div>
       ) : null}
+
+      <DeleteImpactDialog
+        target={deleteItem === null ? null : {
+          kind: 'flow', id: deleteItem.id, name: deleteItem.name,
+          // Never saved: the daemon has no copy, so nothing waits in Recently Deleted.
+          permanent: !inDaemon(deleteItem.id),
+          unsavedEdits: deleteItem.id === activeFlowId && activeFlowIsDirty,
+        }}
+        client={deleteItem !== null && inDaemon(deleteItem.id) ? retention : null}
+        onCancel={(): void => { setDeleteItem(null); }}
+        onConfirm={async (): Promise<void> => { if (deleteItem !== null) await onDeleteFlow(deleteItem.id); setDeleteItem(null); }}
+      />
 
       <FlowConfirmModal
         isOpen={confirmState.open}

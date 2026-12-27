@@ -443,6 +443,8 @@ mod tests {
             updated_at_utc_ms: 0,
             available: None,
             settings: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         }
     }
 

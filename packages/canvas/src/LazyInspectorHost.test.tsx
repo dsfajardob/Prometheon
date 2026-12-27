@@ -365,3 +365,25 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
     });
   });
 });
+
+describe('LazyInspectorHost below 1280px (ACCESS-03)', () => {
+  it('holds the focus in the whole host, mode tabs included, and the drawers inside never trap', () => {
+    window.innerWidth = 1100;
+    const node = findNodeOrThrow(useFlowGraphStore.getState().nodes, 'agent-qa');
+    render(<LazyInspectorHost node={node} registry={createDefaultPluginRegistry()} apiBaseUrl="http://127.0.0.1:4310" onClose={vi.fn()} onUpdateNode={vi.fn()} />);
+    const host = screen.getByTestId('lazy-inspector-host');
+    expect(document.activeElement).toBe(host);
+    fireEvent.click(screen.getByTestId('inspector-host-tab-config'));
+    expect(screen.getByTestId('node-config-drawer').hasAttribute('tabindex')).toBe(false);
+    const controls = Array.from(host.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])'));
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (first === undefined || last === undefined) throw new Error('no controls in the host');
+    expect(first).toBe(screen.getByTestId('inspector-host-tab-inspect'));
+    last.focus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+  });
+});

@@ -343,6 +343,16 @@ pub struct Project {
     pub available: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<ProjectSettings>,
+    /// When the project was archived; missing means it is not. Archived projects leave the
+    /// everyday lists and keep everything they hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
+    /// When the project was deleted; missing means it is not. A deleted project stays in Recently
+    /// Deleted for 7 days and can be restored until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub deleted_at_utc_ms: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1041,6 +1051,17 @@ pub struct AgentProfile {
     pub created_at_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
+    /// When the agent was archived; missing means it is not. Archived agents leave the
+    /// everyday lists and keep everything they hold (`ui_meta.archived` is the same fact as a
+    /// flag).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
+    /// When the agent was deleted; missing means it is not. A deleted agent stays in Recently
+    /// Deleted for 7 days and can be restored until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub deleted_at_utc_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

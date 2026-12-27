@@ -117,7 +117,7 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
-      <main data-testid="page-library" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+      <div data-testid="page-library" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
         <PageContainer>
           <PageHeader
             title="Library" description="Install skills, MCP servers, commands, rules, and plugins."
@@ -217,7 +217,7 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
             </div>
           </section>
         </PageContainer>
-      </main>
+      </div>
       <LibraryItemDetailDrawer
         item={selectedItemDetail} sources={sources}
         onClose={(): void => { useLibraryStore.setState({ selectedItemDetail: null }); }}

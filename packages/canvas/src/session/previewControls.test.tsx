@@ -292,6 +292,9 @@ describe('Preview settings, warning dialog, browser-launched controls, and CAS s
       />,
     );
 
+    // The hint speaks of a picture, never of the store's address scheme (calm, FIX-016-C).
+    expect(screen.getByText('Paste a picture to attach it.')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\bCAS\b/);
     const png = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'layout-bug.png', { type: 'image/png' });
     const input = screen.getByTestId('paste-comment-input');
     fireEvent.change(input, { target: { value: 'Header overlaps button at 1440px.' } });

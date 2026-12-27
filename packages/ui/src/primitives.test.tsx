@@ -33,6 +33,7 @@ import {
   Toaster,
   TokenChip,
   clearToasts,
+  isDialogOpen,
   isEditableElementFocused,
   setThemePreference,
   toast,
@@ -414,6 +415,12 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
     input.blur();
     document.body.removeChild(input);
     expect(isEditableElementFocused(document.body)).toBe(false);
+    expect(isDialogOpen()).toBe(false);
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'alertdialog');
+    document.body.appendChild(dialog);
+    expect(isDialogOpen()).toBe(true);
+    document.body.removeChild(dialog);
   });
 
   it('renders standardized shadcn Tabs, CommandDialog, and Undo Toaster cleanly', () => {

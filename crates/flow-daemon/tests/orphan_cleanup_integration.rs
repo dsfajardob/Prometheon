@@ -157,6 +157,8 @@ fn sample_session(sid: &SessionId, tid: &TurnId, run_id: &RunId) -> Session {
         repeat_state: None,
         stop: None,
         first_version_at_utc_ms: None,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     }
 }
 

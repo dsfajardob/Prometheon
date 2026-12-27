@@ -379,7 +379,6 @@ fn row_to_agent_profile(
         runtime,
         output_contract,
         budgets,
-        ui_meta,
         created_at_utc_ms,
         updated_at_utc_ms,
         loop_guard: row
@@ -387,6 +386,11 @@ fn row_to_agent_profile(
             .ok()
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok()),
+        // `ui_meta.archived` is the record; the archive route moves `updated_at` with it.
+        archived_at_utc_ms: (ui_meta.as_ref().is_some_and(|m| m.archived))
+            .then_some(updated_at_utc_ms),
+        deleted_at_utc_ms: None,
+        ui_meta,
     })
 }
 
@@ -652,7 +656,8 @@ impl DaemonDb {
         now_utc_ms: i64,
     ) -> Result<Option<WorkspaceListEntry>, ProjectsDbError> {
         let row = sqlx::query(
-            "UPDATE workspaces SET removed_at_utc_ms = NULL, name = ?2, updated_at_utc_ms = ?3
+            "UPDATE workspaces SET removed_at_utc_ms = NULL, name = ?2, updated_at_utc_ms = ?3,
+                removed_delete_branches_json = NULL
              WHERE root_path = ?1 AND removed_at_utc_ms IS NOT NULL
              RETURNING id, name, root_path, created_at_utc_ms, updated_at_utc_ms",
         )
@@ -662,6 +667,71 @@ impl DaemonDb {
         .fetch_optional(self.pool())
         .await?;
         row.as_ref().map(row_to_workspace_entry).transpose()
+    }
+
+    /// The removed workspaces with when each was removed, the newest first (Recently Deleted).
+    pub async fn list_removed_workspace_marks(
+        &self,
+    ) -> Result<Vec<(WorkspaceListEntry, i64)>, ProjectsDbError> {
+        let rows = sqlx::query(
+            "SELECT id, name, root_path, created_at_utc_ms, updated_at_utc_ms, removed_at_utc_ms
+             FROM workspaces WHERE removed_at_utc_ms IS NOT NULL
+             ORDER BY removed_at_utc_ms DESC, id ASC",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let mark = |row: &SqliteRow| -> Result<(WorkspaceListEntry, i64), ProjectsDbError> {
+            Ok((row_to_workspace_entry(row)?, row.try_get(5)?))
+        };
+        rows.iter().map(mark).collect()
+    }
+
+    /// Keeps the branches chosen at the removal of workspace `id` for its purge, with its
+    /// removed mark (none clears them).
+    pub async fn set_removed_delete_branches(
+        &self,
+        id: &ProjectId,
+        names: &[flow_contracts::ChosenBranch],
+    ) -> Result<(), ProjectsDbError> {
+        let names = (!names.is_empty())
+            .then(|| serde_json::to_string(names))
+            .transpose()?;
+        sqlx::query("UPDATE workspaces SET removed_delete_branches_json = ?2 WHERE id = ?1")
+            .bind(id.as_str())
+            .bind(names)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// The branches [`Self::set_removed_delete_branches`] kept for workspace `id`; a value that
+    /// does not read as (folder, branch) pairs is none, never all.
+    pub async fn removed_delete_branches(
+        &self,
+        id: &ProjectId,
+    ) -> Result<Vec<flow_contracts::ChosenBranch>, ProjectsDbError> {
+        let raw: Option<Option<String>> =
+            sqlx::query_scalar("SELECT removed_delete_branches_json FROM workspaces WHERE id = ?1")
+                .bind(id.as_str())
+                .fetch_optional(self.pool())
+                .await?;
+        let raw = raw.flatten();
+        Ok(raw
+            .and_then(|r| serde_json::from_str(&r).ok())
+            .unwrap_or_default())
+    }
+
+    /// Takes the removed mark off the workspace `id` (`Ok(false)` if it is not removed) and
+    /// forgets the branches chosen for its purge.
+    pub async fn restore_removed_workspace(&self, id: &ProjectId) -> Result<bool, ProjectsDbError> {
+        let done = sqlx::query(
+            "UPDATE workspaces SET removed_at_utc_ms = NULL, removed_delete_branches_json = NULL
+             WHERE id = ?1 AND removed_at_utc_ms IS NOT NULL",
+        )
+        .bind(id.as_str())
+        .execute(self.pool())
+        .await?;
+        Ok(done.rows_affected() > 0)
     }
 
     /// Deletes a removed workspace's entry for good (`Ok(false)` if there is no removed one).
@@ -847,6 +917,15 @@ impl DaemonDb {
         update_agent_in_pool(self.pool(), profile, Some(content_hash)).await
     }
 
+    /// Writes a global agent's app-owned state (its `ui_meta`, `updated_at`) and keeps the
+    /// definition file's hash: the file is not changed.
+    pub async fn update_agent_app_state(
+        &self,
+        profile: &AgentProfile,
+    ) -> Result<Option<AgentProfile>, ProjectsDbError> {
+        update_agent_in_pool(self.pool(), profile, None).await
+    }
+
     /// Stamps `content_hash` on an existing global agent row without rebuilding the row.
     pub async fn set_agent_content_hash(
         &self,
@@ -920,6 +999,23 @@ impl DaemonDb {
 
 impl WorkspaceDb {
     // ─── WORKSPACE PROJECT RECORD & LINKED FOLDERS ──────────────────────────
+
+    /// When the project of this workspace was archived (step 65); `None`: it is not.
+    pub async fn project_archived_at(&self) -> Result<Option<i64>, ProjectsDbError> {
+        let sql = "SELECT archived_at_utc_ms FROM workspace_project WHERE singleton = 1";
+        let at: Option<Option<i64>> = sqlx::query_scalar(sql).fetch_optional(self.pool()).await?;
+        Ok(at.flatten())
+    }
+
+    /// Sets (`Some`) or clears the project's archive mark; `false` when no record is written.
+    pub async fn set_project_archived(&self, at: Option<i64>) -> Result<bool, ProjectsDbError> {
+        let done =
+            sqlx::query("UPDATE workspace_project SET archived_at_utc_ms = ?1 WHERE singleton = 1")
+                .bind(at)
+                .execute(self.pool())
+                .await?;
+        Ok(done.rows_affected() > 0)
+    }
 
     /// Loads the workspace-local project settings, instructions, and linked folders, if written.
     pub async fn get_workspace_project(
@@ -1579,6 +1675,8 @@ mod tests {
             created_at_utc_ms: ts_ms,
             updated_at_utc_ms: ts_ms,
             loop_guard: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         })
     }
 

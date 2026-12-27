@@ -59,7 +59,7 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
   }
 
   return (
-    <main data-testid="harnesses-page-fallback" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+    <div data-testid="harnesses-page-fallback" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
       <PageContainer>
         <PageHeader
           title="Harness"
@@ -83,6 +83,6 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
           </p>
         )}
       </PageContainer>
-    </main>
+    </div>
   );
 }

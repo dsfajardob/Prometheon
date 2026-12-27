@@ -1,4 +1,5 @@
 import type {
+  AgentId,
   AgentProfile,
   BoardColumn,
   HandoverRecord,
@@ -16,6 +17,8 @@ import type {
   SessionTimelineSpan,
   SessionTreeRow,
   SessionTurn,
+  TurnId,
+  TurnStatus,
 } from '@prometheon/contracts';
 import { loadBuiltInStarterAgents } from './definitionRegistry';
 import { flowConfigMakesCards, recomputeSessionStatus } from './kanbanRules';
@@ -1325,4 +1328,53 @@ export function childRunsByCard(pipeline: SessionPipelineResponse, sessionId: Se
     out.set(code, [...(out.get(code) ?? []), node].sort(newer));
   }
   return out;
+}
+
+/** One running session as Home's "Running now" shows it. */
+export interface RunningNowStrip {
+  readonly session: Session;
+  /** One dot per turn, in the session's order. */
+  readonly turnDots: readonly { readonly turnId: TurnId; readonly status: TurnStatus }[];
+  /** The agents whose run is going on now, each once. */
+  readonly workingAgentIds: readonly AgentId[];
+  /** From the running turn's start to `nowMs`; `null` while no turn runs (between rounds). */
+  readonly elapsedMs: number | null;
+  /** Turns done or skipped, of all turns; 0 without turns. */
+  readonly progressRatio: number;
+}
+
+/** Work still goes on: started CLI runs finish while `Pausing`; `BetweenRounds` starts its next round by itself. */
+const RUNNING_NOW_STATUSES: readonly SessionStatus[] = ['Running', 'Pausing', 'BetweenRounds'];
+
+/** The sessions running now, in the order given, projected for Home's strips. */
+export function computeRunningNowStrips(
+  sessions: readonly Session[],
+  nowMs: number,
+): readonly RunningNowStrip[] {
+  return sessions
+    .filter((session) => RUNNING_NOW_STATUSES.includes(session.status))
+    .map((session) => {
+      const turns = session.turns.slice().sort((a, b) => a.order_index - b.order_index);
+      const workingAgentIds: AgentId[] = [];
+      let startMs: number | null = null;
+      let finished = 0;
+      for (const turn of turns) {
+        if (turn.status === 'Done' || turn.status === 'Skipped') finished += 1;
+        if (turn.status !== 'Running') continue;
+        if (turn.started_at_utc_ms != null) startMs = Math.max(startMs ?? 0, turn.started_at_utc_ms);
+        for (const agent of turn.agents) {
+          const id = agent.agent_id;
+          if (agent.status === 'Running' && id !== null && id !== undefined && !workingAgentIds.includes(id)) {
+            workingAgentIds.push(id);
+          }
+        }
+      }
+      return {
+        session,
+        turnDots: turns.map((turn) => ({ turnId: turn.id, status: turn.status })),
+        workingAgentIds,
+        elapsedMs: startMs === null ? null : Math.max(0, nowMs - startMs),
+        progressRatio: turns.length === 0 ? 0 : finished / turns.length,
+      };
+    });
 }

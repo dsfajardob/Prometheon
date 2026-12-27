@@ -7,6 +7,7 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, Blake3Hash, ContractError, ContractResult, NodeId,
+    traits::StoredBlob,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::debug;
@@ -39,6 +40,18 @@ fn sharded_blob_path(blobs_dir: &Path, hash: &Blake3Hash) -> ContractResult<Path
         .get(2..4)
         .ok_or_else(|| ContractError::InvalidInput("BLAKE3 hash too short".to_owned()))?;
     Ok(blobs_dir.join(prefix_a).join(prefix_b).join(valid))
+}
+
+/// The hash `path` holds when it is a blob's own place in `blobs_dir`, else `None`.
+fn blob_hash_at(blobs_dir: &Path, path: &Path) -> Option<Blake3Hash> {
+    let hash = Blake3Hash::new(path.file_name()?.to_str()?.to_owned());
+    let place = sharded_blob_path(blobs_dir, &hash).ok()?;
+    (place == path).then_some(hash)
+}
+
+fn utc_ms(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Pure helper extracting a safe fallback filename from a source path.
@@ -161,6 +174,7 @@ impl FsAssetStore {
 
         if tokio::fs::try_exists(&final_path).await? {
             cleanup_file_force(staging_path).await;
+            touch_blob(&final_path).await;
             return Ok(());
         }
 
@@ -186,12 +200,36 @@ impl FsAssetStore {
                     || tokio::fs::try_exists(&final_path).await.unwrap_or(false);
                 cleanup_file_force(staging_path).await;
                 if already_present {
+                    touch_blob(&final_path).await;
                     Ok(())
                 } else {
                     Err(ContractError::Io(err))
                 }
             }
         }
+    }
+}
+
+/// A blob stored again counts as written now, so a blob sweep's grace starts over and a blob
+/// just reused is never removed before its new reference is recorded (RETENTION-05). Only a
+/// plain file is touched; a blob that cannot be touched keeps its time.
+async fn touch_blob(path: &Path) {
+    let path = path.to_path_buf();
+    let touched = tokio::task::spawn_blocking(move || {
+        if !std::fs::symlink_metadata(&path)?.file_type().is_file() {
+            return Ok(());
+        }
+        let mut open = std::fs::OpenOptions::new();
+        // A blob is read-only: Windows needs the right to change its times, Unix the owner.
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::access_mode(&mut open, 0x0100);
+        #[cfg(not(windows))]
+        open.read(true);
+        open.open(&path)?.set_modified(SystemTime::now())
+    })
+    .await;
+    if !matches!(touched, Ok(Ok(()))) {
+        tracing::warn!(?touched, "a stored-again blob keeps its old time");
     }
 }
 
@@ -350,6 +388,8 @@ impl AssetStore for FsAssetStore {
             }
 
             self.install_staging_blob(&staging_path, &hash).await?;
+        } else {
+            touch_blob(&final_path).await;
         }
 
         let clean_name = if filename.is_empty() {
@@ -426,6 +466,87 @@ impl AssetStore for FsAssetStore {
 
         set_file_writable(dest_path).await?;
         Ok(())
+    }
+
+    /// Walks only the two shard levels under `blobs/`, never into a linked folder, and keeps a
+    /// plain file only where its name is a hash that belongs at that place.
+    async fn list_blobs(&self) -> ContractResult<Vec<StoredBlob>> {
+        let blobs_dir = self.blobs_dir();
+        let mut found = Vec::new();
+        let mut dirs = vec![(blobs_dir.clone(), 0_u8)];
+        while let Some((dir, depth)) = dirs.pop() {
+            let mut entries = match tokio::fs::read_dir(&dir).await {
+                Ok(entries) => entries,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(ContractError::Io(err)),
+            };
+            while let Some(entry) = entries.next_entry().await? {
+                let path = entry.path();
+                // Gone since the folder was read: a blob deleted meanwhile.
+                let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
+                    continue;
+                };
+                if depth < 2 && meta.is_dir() {
+                    dirs.push((path, depth + 1));
+                } else if depth == 2
+                    && meta.is_file()
+                    && let Some(hash) = blob_hash_at(&blobs_dir, &path)
+                {
+                    found.push(StoredBlob {
+                        hash,
+                        size_bytes: meta.len(),
+                        modified_at_utc_ms: utc_ms(meta.modified()?),
+                    });
+                }
+            }
+        }
+        found.sort_by(|a, b| a.hash.as_str().cmp(b.hash.as_str()));
+        Ok(found)
+    }
+
+    /// Unlinks the blob's file once its shard folders prove to be real folders of the store and
+    /// the file a plain file; the read-only bit is cleared first where the OS refuses to unlink
+    /// a read-only file (Windows).
+    async fn delete_blob(&self, hash: &Blake3Hash) -> ContractResult<bool> {
+        let path = sharded_blob_path(&self.blobs_dir(), hash)?;
+        let refused = || {
+            ContractError::InvalidInput(format!(
+                "'{}' is not a plain blob file inside the asset store; nothing was deleted",
+                path.display()
+            ))
+        };
+        let real = |dir: PathBuf| async move {
+            match tokio::fs::canonicalize(dir).await {
+                Ok(real) => Ok(Some(real)),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(err) => Err(ContractError::Io(err)),
+            }
+        };
+        let shard = path.parent().map(Path::to_path_buf).ok_or_else(refused)?;
+        let (Some(blobs_real), Some(shard_real)) =
+            (real(self.blobs_dir()).await?, real(shard).await?)
+        else {
+            return Ok(false);
+        };
+        let expected = sharded_blob_path(&blobs_real, hash)?;
+        if expected.parent() != Some(shard_real.as_path()) {
+            return Err(refused());
+        }
+        let meta = match tokio::fs::symlink_metadata(&path).await {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(ContractError::Io(err)),
+        };
+        if !meta.file_type().is_file() {
+            return Err(refused());
+        }
+        #[cfg(not(unix))]
+        set_file_writable(&path).await?;
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(ContractError::Io(err)),
+        }
     }
 }
 

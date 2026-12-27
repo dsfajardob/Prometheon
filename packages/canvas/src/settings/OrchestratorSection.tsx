@@ -123,7 +123,7 @@ export default function OrchestratorSection(props: SettingsSectionProps): ReactE
   };
 
   const resolved = response?.resolved ?? null;
-  const offered = agents.filter((a) => (a.project_id ?? null) === null && (a.ui_meta?.coordinator_commands?.length ?? 0) > 0);
+  const offered = agents.filter((a) => (a.project_id ?? null) === null && a.ui_meta?.archived !== true && (a.ui_meta?.coordinator_commands?.length ?? 0) > 0);
   const firstById = offered.reduce<AgentProfile | undefined>((low, a) => (low === undefined || a.id < low.id ? a : low), undefined);
   const agentById = (id: string | null | undefined): AgentProfile | undefined => agents.find((a) => a.id === id);
   // The answer's commands once it is for the agent in the form; the roster's while a change is on its way.

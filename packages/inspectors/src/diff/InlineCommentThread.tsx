@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import { mediaAnchorChip } from '@prometheon/contracts';
 import type { AssetMeasures, ReviewComment, ReviewCommentId, ReviewCommentPatch } from '@prometheon/contracts';
-import { Badge, Button, Textarea } from '@prometheon/ui';
+import { AttachmentPasteZone, Badge, Button, TextWithPictures, Textarea, useAttachmentHost, withAttachmentLinks } from '@prometheon/ui';
+import type { PastedAttachment } from '@prometheon/ui';
 
 const MAX_COMMENT_BODY_CHARS = 4_000;
 const COUNT_SHOW_THRESHOLD = 3_600;
@@ -66,6 +67,9 @@ function refusalSentence(err: unknown): string {
 export function InlineCommentComposer(props: InlineCommentComposerProps): ReactElement {
   const { label, initialValue = '', submitLabel, ariaLabel, placeholder = 'Write a comment…', testId, onSubmit, onCancel } = props;
   const [body, setBody] = useState(initialValue);
+  // Pictures pasted into the comment, sent as Markdown picture lines after its text.
+  const [pictures, setPictures] = useState<readonly PastedAttachment[]>([]);
+  const pictureHost = useAttachmentHost();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -74,17 +78,17 @@ export function InlineCommentComposer(props: InlineCommentComposerProps): ReactE
     boxRef.current?.querySelector('textarea')?.focus();
   }, []);
 
-  const charCount = body.length;
+  const charCount = withAttachmentLinks(body, pictures).length;
   const overLimit = charCount > MAX_COMMENT_BODY_CHARS;
   const showCount = charCount >= COUNT_SHOW_THRESHOLD;
 
   const submit = (): void => {
-    const trimmed = body.trim();
+    const trimmed = withAttachmentLinks(body.trim(), pictures);
     if (busy || trimmed.length === 0 || overLimit) return;
     setBusy(true);
     setError(null);
     void onSubmit(trimmed)
-      .then(() => { setBody(''); })
+      .then(() => { setBody(''); setPictures([]); })
       .catch((err: unknown) => { setError(refusalSentence(err)); })
       .finally(() => { setBusy(false); });
   };
@@ -111,16 +115,18 @@ export function InlineCommentComposer(props: InlineCommentComposerProps): ReactE
       className="my-1.5 whitespace-normal rounded-md border border-border bg-card p-2.5 font-sans text-xs text-card-foreground"
     >
       {label !== undefined ? <p className="mb-1.5 tabular-nums text-muted-foreground">{label}</p> : null}
-      <Textarea
-        ariaLabel={ariaLabel}
-        rows={2}
-        disabled={busy}
-        value={body}
-        placeholder={placeholder}
-        onChange={(e): void => { setBody(e.target.value); }}
-      />
+      <AttachmentPasteZone upload={pictureHost?.upload ?? null} attachments={pictures} onAttachmentsChange={setPictures} disabled={busy} testId="inline-comment-pictures">
+        <Textarea
+          ariaLabel={ariaLabel}
+          rows={2}
+          disabled={busy}
+          value={body}
+          placeholder={placeholder}
+          onChange={(e): void => { setBody(e.target.value); }}
+        />
+      </AttachmentPasteZone>
       <div className="mt-2 flex items-center gap-2">
-        <Button type="button" variant="primary" size="xs" disabled={busy || body.trim().length === 0 || overLimit} onClick={submit}>
+        <Button type="button" variant="primary" size="xs" disabled={busy || (body.trim().length === 0 && pictures.length === 0) || overLimit} onClick={submit}>
           {submitLabel}
         </Button>
         <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={onCancel}>
@@ -161,6 +167,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const pictureUrl = useAttachmentHost()?.url ?? null;
 
   const run = (action: () => Promise<void>): void => {
     if (busy) return;
@@ -272,13 +279,13 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
           onCancel={(): void => { setEditing(false); }}
         />
       ) : (
-        <p className="mt-1 whitespace-pre-wrap text-foreground">{comment.body}</p>
+        <TextWithPictures text={comment.body} pictureUrl={pictureUrl} className="mt-1 text-foreground" testId={`comment-body-${comment.id}`} />
       )}
 
       {answer !== null ? (
         <div data-testid={`comment-answer-${comment.id}`} className="mt-2 border-t border-border pt-1.5">
           <span className="text-[11px] text-muted-foreground">Developer</span>
-          <p className="mt-0.5 whitespace-pre-wrap text-foreground">{answer}</p>
+          <TextWithPictures text={answer} pictureUrl={pictureUrl} className="mt-0.5 text-foreground" />
         </div>
       ) : null}
 

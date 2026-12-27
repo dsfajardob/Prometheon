@@ -43,6 +43,7 @@ import type {
   StopWhen,
   TriggerId,
   TurnId,
+  UndeliveredBranch,
 } from '@prometheon/contracts';
 import {
   buildSubRunTree,
@@ -55,10 +56,12 @@ import {
   selectInvocationInside,
   selectLiveInside,
   selectLiveUnreachable,
+  selectOfflineReason,
   selectPendingTotal,
   selectSessionQuestions,
   sessionYoloSwitches,
   useAttentionStore,
+  useConnectionStore,
   useDisclaimerStore,
   useFlowGraphStore,
   useNavigationStore,
@@ -69,6 +72,8 @@ import {
   useSessionStore,
   withYoloFlips,
   createPlansApiClient,
+  createAssetCatalogApiClient,
+  createRetentionApiClient,
 } from '@prometheon/domain';
 import type {
   ChatApiClient,
@@ -77,6 +82,7 @@ import type {
   GitDeliveryApiClient,
   PictureRequestApiClient,
   QuestionApiClient,
+  RetentionApiClient,
   SessionControlAction,
   Spec002ApiClient,
   Spec003ApiClient,
@@ -84,7 +90,8 @@ import type {
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton, toast } from '@prometheon/ui';
+import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, toast } from '@prometheon/ui';
+import { projectPictureHost } from '../pictureHost';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -104,11 +111,13 @@ import {
 import { createDefaultPluginRegistry } from '../registry';
 import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
+import { OfflineGuard } from '../ConnectionStatusStrip';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseBanner';
 import { SessionRoundsBar } from './SessionRoundsBar';
 import { sessionRepeat } from './sessionFormatters';
 import { SessionTurnLine } from './SessionTurnLine';
+import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { IdentityChangedNotice } from '../home/CommitIdentityChip';
 import { DeliveryTimingSelect } from '../workspace/TargetBranchPicker';
@@ -204,6 +213,8 @@ export interface SessionWorkspaceProps {
   readonly eventStreamClient?: EventStreamClient | null | undefined;
   /** The question routes; without one, the daemon's at the API base URL. */
   readonly questionClient?: QuestionApiClient | undefined;
+  /** Archive and the delete preview; by default the daemon's. */
+  readonly retentionClient?: RetentionApiClient | undefined;
 }
 
 const lazySessionViewCache = new WeakMap<
@@ -325,6 +336,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     chatClient,
     eventStreamClient,
     questionClient,
+    retentionClient,
   } = props;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -472,6 +484,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   }, [session.id, session.status, activeTab, onChangeTab]);
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(session.title);
+  const [titleError, setTitleError] = useState<string | null>(null);
   const [addTurnOpen, setAddTurnOpen] = useState<boolean>(false);
   const [deliveryNotice, setDeliveryNotice] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const [copyDialogOpen, setCopyDialogOpen] = useState<boolean>(false);
@@ -484,7 +497,26 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const closeChat = useCallback((): void => { setChatOpen(false); }, []);
   const [chatDrafts] = useState<ChatDrafts>(() => new Map());
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
+  const retention = useMemo<RetentionApiClient>(() => retentionClient ?? createRetentionApiClient(resolvedApiBaseUrl), [retentionClient, resolvedApiBaseUrl]);
+  const [deleting, setDeleting] = useState<boolean>(false);
+  const [archivedFlip, setArchivedFlip] = useState<{ readonly id: SessionId; readonly archived: boolean } | null>(null);
+  const archived = archivedFlip?.id === session.id ? archivedFlip.archived : session.archived_at_utc_ms != null;
+  const toggleArchived = (): void => {
+    setControlError(null);
+    retention.setArchived('session', session.id, !archived).then(
+      () => { setArchivedFlip({ id: session.id, archived: !archived }); },
+      (err: unknown) => { setControlError(err instanceof Error ? err.message : String(err)); },
+    );
+  };
+  const deleteSession = async (branches: readonly UndeliveredBranch[]): Promise<void> => {
+    const store = useSessionStore.getState();
+    if (!(await store.deleteSession(session.id, spec003Client, branches.map(({ folder, branch }) => ({ folder, branch }))))) throw new Error(useSessionStore.getState().errorMessage ?? 'The session was not deleted.');
+    setDeleting(false);
+    onBackToHome();
+  };
   const promptPartsClient = useMemo(() => createPromptPartsClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
+  // Pictures pasted in the chat, an answer or a review comment go to the session's project.
+  const pictureHost = useMemo(() => projectPictureHost(session.project_id, createAssetCatalogApiClient(resolvedApiBaseUrl)), [session.project_id, resolvedApiBaseUrl]);
   // Picture requests: read again whenever the session changes, and taken from the daemon's frames.
   const pictureClient = useMemo<PictureRequestApiClient | null>(
     () => pictureClientProp ?? (effectiveClient !== null ? createPictureRequestApiClient(resolvedApiBaseUrl) : null),
@@ -551,6 +583,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   useEffect(() => useRunTelemetryStore.getState().watchLiveSession(session.id), [session.id]);
   // Whether the session's socket lost the daemon: a flag that flips rarely, never once per frame.
   const unreachable = useRunTelemetryStore(selectLiveUnreachable(session.id));
+  // While the whole app is offline its strip says so: the header does not say it again.
+  const appOffline = useConnectionStore(selectOfflineReason) !== null;
   const insideRead = useRunTelemetryStore(selectInvocationInside(inspectedInvocationId ?? ''));
   const liveInside = useRunTelemetryStore(selectLiveInside(inspectedInvocationId ?? ''));
   const watchInside = useCallback((id: string): (() => void) => useRunTelemetryStore.getState().watchInvocationInside(session.id, id), [session.id]);
@@ -588,14 +622,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const handleRenameSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     const trimmed = titleDraft.trim();
-    setEditingTitle(false);
     if (trimmed.length === 0 || trimmed === session.title) {
+      setEditingTitle(false);
       setTitleDraft(session.title);
       return;
     }
-    void useSessionStore
-      .getState()
-      .updateSession(session.id, { title: trimmed });
+    // The daemon's refusal (a taken or unsafe name) stays under the field, as on the other renames.
+    void useSessionStore.getState().updateSession(session.id, { title: trimmed }).then((updated) => {
+      if (updated !== null) { setEditingTitle(false); setTitleError(null); return; }
+      setTitleError(useSessionStore.getState().errorMessage ?? 'The name was not saved.');
+    });
   };
 
   // What the daemon confirmed, plus the flips still on their way.
@@ -758,6 +794,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
 
   return (
+    <AttachmentHostContext value={pictureHost}>
     <div
       data-testid="session-workspace"
       className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto text-foreground"
@@ -787,14 +824,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           {editingTitle ? (
             <form
               onSubmit={handleRenameSubmit}
-              className="flex items-center gap-1.5"
+              className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5"
             >
               <input
                 type="text"
                 data-testid="session-title-input"
                 value={titleDraft}
+                aria-label="Session name"
+                aria-invalid={titleError !== null}
                 onChange={(e) => {
                   setTitleDraft(e.target.value);
+                  setTitleError(null);
                 }}
                 autoFocus
                 className="h-8 w-72 rounded-md border border-input bg-field px-2.5 text-sm font-semibold text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
@@ -808,6 +848,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               >
                 <Check />
               </Button>
+              {titleError !== null ? <span role="alert" data-testid="session-title-input-error" className="basis-full text-[11px] text-status-error">{titleError}</span> : null}
             </form>
           ) : (
             <div className="flex min-w-0 items-center gap-0.5">
@@ -890,7 +931,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           </span>
 
           {/* Last, in the free room only (no basis of its own): when it comes or goes nothing else in the header moves. */}
-          {unreachable ? (
+          {unreachable && !appOffline ? (
             <span role="status" data-testid="session-not-connected" title="Not connected to the app. Trying again…" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
               Not connected to the app. Trying again…
             </span>
@@ -947,7 +988,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
                 <div className="flex flex-col gap-1">
                   <span id="session-delivery-timing-label" className="text-xs font-medium text-muted-foreground">
-                    When to deliver
+                    When to <TermHint term="delivery">deliver</TermHint>
                   </span>
                   <DeliveryTimingSelect
                     testId="session-delivery-timing"
@@ -1018,29 +1059,42 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           </Popover>
           )}
 
-          {(sessionEnded || repeats) && !canMakeTrigger ? null : (
-            <ActionMenu ariaLabel="Session options" testId="session-controls-trigger" contentTestId="session-controls-menu" align="end">
-              {canMakeTrigger ? (
-                <DropdownMenuItem testId="session-make-trigger" onSelect={handleMakeTrigger}>
-                  <Zap className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  Make a trigger from this session
+          {archived ? <Badge tone="warning" testId="session-archived">Archived</Badge> : null}
+          <ActionMenu ariaLabel="Session options" testId="session-controls-trigger" contentTestId="session-controls-menu" align="end">
+            <DropdownMenuItem testId="session-rename" onSelect={() => { setTitleDraft(session.title); setEditingTitle(true); }}>Rename</DropdownMenuItem>
+            <DropdownMenuItem testId="session-archive" onSelect={toggleArchived}>{archived ? 'Unarchive' : 'Archive'}</DropdownMenuItem>
+            {canMakeTrigger ? (
+              <DropdownMenuItem testId="session-make-trigger" onSelect={handleMakeTrigger}>
+                <Zap className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                Make a trigger from this session
+              </DropdownMenuItem>
+            ) : null}
+            {sessionEnded || repeats ? null : (
+              <>
+                <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { setConfirmControl('finish'); }}>
+                  <span className="flex flex-col">
+                    <span>Finish session</span>
+                    <span className="text-[11px] text-muted-foreground">Steps not done yet are skipped.</span>
+                  </span>
                 </DropdownMenuItem>
-              ) : null}
-              {sessionEnded || repeats ? null : (
-                <>
-                  <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { setConfirmControl('finish'); }}>
-                    <span className="flex flex-col">
-                      <span>Finish session</span>
-                      <span className="text-[11px] text-muted-foreground">Steps not done yet are skipped.</span>
-                    </span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem testId="session-control-cancel" destructive disabled={controlBusy} onSelect={() => { setConfirmControl('cancel'); }}>
-                    Cancel session
-                  </DropdownMenuItem>
-                </>
-              )}
-            </ActionMenu>
-          )}
+                <DropdownMenuItem testId="session-control-cancel" destructive disabled={controlBusy} onSelect={() => { setConfirmControl('cancel'); }}>
+                  Cancel session
+                </DropdownMenuItem>
+              </>
+            )}
+            {isChildSession ? null : (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem testId="session-delete" destructive onSelect={() => { setDeleting(true); }}>Delete</DropdownMenuItem>
+              </>
+            )}
+          </ActionMenu>
+          <DeleteImpactDialog
+            target={deleting ? { kind: 'session', id: session.id, name: session.title, stops: !sessionEnded } : null}
+            client={retention}
+            onCancel={() => { setDeleting(false); }}
+            onConfirm={deleteSession}
+          />
 
           {chatClient === undefined ? null : <SessionChatToggle open={chatOpen} onToggle={toggleChat} />}
 
@@ -1055,18 +1109,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           </Button>
 
           {canPause ? (
-            <Button
-              variant="primary"
-              size="sm"
-              testId="session-pause-resume-toggle"
-              disabled={controlBusy}
-              onClick={() => {
-                runControl('pause');
-              }}
-            >
-              <Pause />
-              Pause
-            </Button>
+            <OfflineGuard control="pause">{(offline) => (
+              <Button variant="primary" size="sm" testId="session-pause-resume-toggle" disabled={controlBusy || offline} onClick={() => { runControl('pause'); }}>
+                <Pause />
+                Pause
+              </Button>
+            )}</OfflineGuard>
           ) : null}
 
         </div>
@@ -1186,16 +1234,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       {/* Active View Panel; from 1280px the chat sits beside it, below it overlays the right edge. */}
       <div className="flex min-h-0 flex-1">
       <AnswerContext value={answerContext}>
-      <main className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
+      <div data-testid="session-view-region" className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
         {activeView === undefined || diffExpanded ? null : (
           <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}><CardDetailContext value={openCardDetail}>
-            <Suspense fallback={<SessionViewFallback />}>
-              <SessionViewSlot
-                key={activeView.id}
-                Component={getLazySessionView(activeView)}
-                viewProps={viewProps}
-              />
-            </Suspense>
+            <ErrorBoundary key={activeView.id} onHome={onBackToHome} testId="session-tab-error-boundary">
+              <Suspense fallback={<SessionViewFallback />}>
+                <SessionViewSlot Component={getLazySessionView(activeView)} viewProps={viewProps} />
+              </Suspense>
+            </ErrorBoundary>
           </CardDetailContext></EstimateClientContext></SessionInvocationContext>
         )}
         {diffCard === undefined ? null : (
@@ -1204,7 +1250,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         {pluginScope === null || diffExpanded ? null : (
           <ScopedPluginSlot slot="session_view_section" scope={pluginScope} projectId={session.project_id ?? null} entries={pluginScopes.entries} className="mx-auto max-w-4xl px-6 pb-12" />
         )}
-      </main>
+      </div>
       </AnswerContext>
       {chatOpen && chatClient !== undefined ? (
         // Its header centres "Chat" on the thread switcher (the shared drawer aligns to the top). It
@@ -1279,5 +1325,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         </div>
       ) : null}
     </div>
+    </AttachmentHostContext>
   );
 }

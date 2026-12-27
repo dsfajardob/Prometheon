@@ -333,7 +333,7 @@ async fn a_state_db_at_1_takes_the_removed_mark_and_keeps_its_projects() -> Test
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(db.pool())
         .await?;
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let listed = db.list_workspaces().await?;
     assert_eq!(
         listed.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),

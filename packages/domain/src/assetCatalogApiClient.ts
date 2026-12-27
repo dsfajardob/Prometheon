@@ -1,5 +1,5 @@
 import type {
-  AssetCatalogId, AssetCatalogRecord, AssetDetailResponse, AssetInProject, AssetMadeBy, AssetMeasures,
+  AssetCatalogId, AssetHandle, Blake3Hash, ProjectId, AssetCatalogRecord, AssetDetailResponse, AssetInProject, AssetMadeBy, AssetMeasures,
   AssetSource, AssetTaken, AssetTry, SceneFile, SceneManifest, SessionAssetsResponse, SessionId,
 } from '@prometheon/contracts';
 import { parseAssetHandle } from './apiClient';
@@ -14,6 +14,10 @@ export interface AssetCatalogApiClient {
   readonly getSessionAsset: (sessionId: SessionId, assetId: AssetCatalogId) => Promise<AssetDetailResponse>;
   /** Where the kept bytes are served, with the type the daemon read from them. */
   readonly assetContentUrl: (sessionId: SessionId, assetId: AssetCatalogId) => string;
+  /** `POST /api/assets`: a pasted or picked PNG, JPEG or WebP picture into the project's CAS; a 413 or 422 rejects with the daemon's sentence. */
+  readonly uploadProjectPicture?: ((projectId: ProjectId, file: File) => Promise<AssetHandle>) | undefined;
+  /** Where a picture of the workspace CAS is served. */
+  readonly pictureUrl?: ((hash: Blake3Hash) => string) | undefined;
 }
 
 export interface AssetsPage {
@@ -201,5 +205,11 @@ export function createAssetCatalogApiClient(baseUrl: string): AssetCatalogApiCli
     getSessionAsset: (sessionId, assetId) =>
       fetchJson(`${assetsOf(sessionId)}/${encodeURIComponent(assetId)}`, { method: 'GET' }, parseAssetDetailResponse),
     assetContentUrl: (sessionId, assetId) => `${assetsOf(sessionId)}/${encodeURIComponent(assetId)}/content`,
+    uploadProjectPicture: (projectId, file) => {
+      const query = new URLSearchParams({ project_id: projectId });
+      if (file.name.trim().length > 0) query.set('name', file.name);
+      return fetchJson(`${base}/api/assets?${query.toString()}`, { method: 'POST', body: file }, (raw) => parseAssetHandle(raw, 'asset'));
+    },
+    pictureUrl: (hash) => `${base}/api/assets/${encodeURIComponent(hash)}`,
   };
 }

@@ -21,7 +21,7 @@ use crate::{
     PluginId, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch,
     SessionCommand, SessionId, StoredEvent, StreamSource, TakeBackOutcome, TakeBackPreview,
     TakeBackRequest, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, TrackedProcessRecord,
-    WorkspacePaths,
+    UndeliveredBranch, WorkspacePaths,
     session_runtime::{ExecutionLane, PermitBypassReason},
 };
 
@@ -190,6 +190,37 @@ pub trait AssetStore: Send + Sync {
         }
         self.put_file(source_path, kind, mime, producer).await
     }
+
+    /// Every blob of the store with its size and when it was last written, for a sweep of the
+    /// blobs nothing refers to any more. Never through a link and never anything but a blob.
+    /// Changes nothing.
+    async fn list_blobs(&self) -> ContractResult<Vec<StoredBlob>> {
+        Err(ContractError::Other(
+            "this asset store does not list its blobs".to_owned(),
+        ))
+    }
+
+    /// Deletes the blob `hash` names, a plain file inside the store, read-only or not; `false`
+    /// when there is none. Never deletes a folder, a link or anything a link leads to. Whether
+    /// the blob is still referenced is the caller's decision.
+    ///
+    /// # Errors
+    /// `InvalidInput` when the blob's place holds anything but a plain file inside the store.
+    async fn delete_blob(&self, hash: &Blake3Hash) -> ContractResult<bool> {
+        let _ = hash;
+        Err(ContractError::Other(
+            "this asset store does not delete blobs".to_owned(),
+        ))
+    }
+}
+
+/// One blob of an [`AssetStore`], as [`AssetStore::list_blobs`] finds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredBlob {
+    pub hash: Blake3Hash,
+    pub size_bytes: u64,
+    /// When the blob's file was last written, in milliseconds since the Unix epoch.
+    pub modified_at_utc_ms: i64,
 }
 
 /// Tool-service wiring and the in-memory run ticket handed to a spawned harness process.
@@ -648,6 +679,38 @@ pub trait DeliveryDriver: Send + Sync {
         let _ = repo;
         Err(ContractError::Other(
             "this delivery driver does not list branches".to_owned(),
+        ))
+    }
+
+    /// The app's branches of `repo` whose names start with `prefix` (itself under
+    /// [`crate::APP_BRANCH_PREFIX`]) and that hold commits `target_branch` does not reach, each
+    /// with how many: the work a delete would lose. A branch fully contained in the target, a
+    /// symbolic ref and every branch of the user are left out. Changes nothing.
+    async fn undelivered_branches(
+        &self,
+        repo: &Path,
+        target_branch: &str,
+        prefix: &str,
+    ) -> ContractResult<Vec<UndeliveredBranch>> {
+        let _ = (repo, target_branch, prefix);
+        Err(ContractError::Other(
+            "this delivery driver does not list undelivered branches".to_owned(),
+        ))
+    }
+
+    /// Deletes those of `branches`, named by the caller, that are under
+    /// [`crate::APP_BRANCH_PREFIX`], exist, are not symbolic and are not checked out (or
+    /// rebased or bisected) in any worktree, nor a session branch whose card checkouts still
+    /// exist; returns the names it deleted. Only the branch names go: no commit, no checkout and
+    /// no other branch is touched.
+    async fn delete_app_branches(
+        &self,
+        repo: &Path,
+        branches: &[String],
+    ) -> ContractResult<Vec<String>> {
+        let _ = (repo, branches);
+        Err(ContractError::Other(
+            "this delivery driver does not delete branches".to_owned(),
         ))
     }
 

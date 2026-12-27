@@ -106,7 +106,8 @@ export function RecoveryBannerStrip(props: RecoveryBannerStripProps): ReactEleme
           {(report.unfinished_hooks ?? []).length > 0 ? '; some runs are still stopping' : ''}
         </span>
       ) : null}
-      {count > 0 ? (
+      {/* Right after a stop its counts line says it: the waiting line is not said twice. */}
+      {count > 0 && report !== null ? null : count > 0 ? (
         <span data-testid="recovery-banner-waiting" className="font-medium">
           {groups.map((g, i) => (
             <span key={g.words}>

@@ -1175,6 +1175,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/retention/recently-deleted",
+            "/api/retention/recently-deleted".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/usage",
             "/api/usage?group_by=agent".to_owned(),
             StatusCode::OK,
