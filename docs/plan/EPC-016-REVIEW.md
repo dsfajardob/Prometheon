@@ -133,3 +133,6 @@ One defect blocks: a pasted picture now stops a Claude step in some workspaces (
 - Copy a picture file in Finder and paste it into chat and a comment (10).
 - Offline: the card detail drawer's Approve and "You decide the rest" are still on (16).
 - Item 8 against a real `claude` or `codex` needs the user's yes for a paid run.
+
+## Last fix round (FIX-016-C, 2026-12-26) and close
+14 items from the fix check and the browser check (briefs/FIX-016-C.md), fast gate --rust green (vitest 2571). Accepted deviations: a small fixed-position helper in ui (`floating.ts`) instead of a portalled Popover (ui has no react-dom; no new dependency); running sessions leave Continue, so their "N inside" counts show only for waiting ones; Remove on the project page is one click like Home's (removal is undone by re-adding; "Forget for good" keeps its confirmation). epic/EPC-016-workspace-navigation is fast-forwarded to the fixed tip. It reaches dev after epic 018 (it carries RETENTION-01..03); the full gate runs again on the merged tip then.
