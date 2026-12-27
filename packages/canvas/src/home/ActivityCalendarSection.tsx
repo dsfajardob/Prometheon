@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import type { ActivityCalendarResponse, ActivityDay, ActivityDayDetail, ActivityMetric, SessionId } from '@prometheon/contracts';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { Button, SectionHeading } from '@prometheon/ui';
+import { Button, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { Locale } from '@prometheon/ui';
 
 export type ActivityCalendarClient = Pick<Spec003ApiClient, 'getActivityCalendar' | 'getActivityDay'>;
 
@@ -14,17 +15,13 @@ export interface ActivityCalendarSectionProps {
   readonly onOpenSession?: ((sessionId: SessionId) => void) | undefined;
 }
 
-const METRICS: readonly { readonly id: ActivityMetric; readonly label: string }[] = [
-  { id: 'sessions', label: 'Sessions' },
-  { id: 'delivered_cards', label: 'Delivered cards' },
-  { id: 'tokens', label: 'Tokens' },
-  { id: 'plan_share', label: 'Plan share' },
-];
+const METRICS: readonly ActivityMetric[] = ['sessions', 'delivered_cards', 'tokens', 'plan_share'];
 
 /** Shading by level: the theme's primary at rising strength, nothing at 0. */
 const LEVEL_CLASS: readonly string[] = ['bg-muted', 'bg-primary/20', 'bg-primary/45', 'bg-primary/70', 'bg-primary'];
-const WEEKDAYS: readonly string[] = ['Mon', '', 'Wed', '', 'Fri', '', ''];
-const MONTHS: readonly string[] = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** Monday, Wednesday and Friday by name (1 Jan 2024 was a Monday), the other rows blank. */
+const weekdays = (locale: Locale): readonly string[] =>
+  [0, 1, 2, 3, 4, 5, 6].map((i) => (i % 2 === 0 && i < 6 ? new Intl.DateTimeFormat(locale, { weekday: 'short', timeZone: 'UTC' }).format(Date.UTC(2024, 0, 1 + i, 12)) : ''));
 
 function level(day: ActivityDay, metric: ActivityMetric): number {
   switch (metric) {
@@ -47,28 +44,29 @@ function compact(n: number): string {
   return String(n);
 }
 
-function share(day: ActivityDay): string {
-  return day.plan_share_used == null ? 'not reported' : `${String(Math.round(day.plan_share_used * 100))}%`;
+function share(day: ActivityDay, locale: Locale): string {
+  return day.plan_share_used == null ? translate(locale, 'home.activity.notReported') : `${String(Math.round(day.plan_share_used * 100))}%`;
 }
 
 /** What a day's square says for a metric, as words. */
-export function describeDay(day: ActivityDay, metric: ActivityMetric): string {
+export function describeDay(day: ActivityDay, metric: ActivityMetric, locale: Locale = getLocale()): string {
+  const at = { day: day.day_iso };
   switch (metric) {
     case 'sessions':
-      return `${day.day_iso}: ${String(day.sessions)} ${day.sessions === 1 ? 'session' : 'sessions'}`;
+      return translate(locale, day.sessions === 1 ? 'home.activity.day.sessions.one' : 'home.activity.day.sessions.other', { ...at, n: day.sessions });
     case 'delivered_cards':
-      return `${day.day_iso}: ${String(day.delivered_cards)} delivered ${day.delivered_cards === 1 ? 'card' : 'cards'}`;
+      return translate(locale, day.delivered_cards === 1 ? 'home.activity.day.cards.one' : 'home.activity.day.cards.other', { ...at, n: day.delivered_cards });
     case 'tokens':
-      return `${day.day_iso}: ${compact(day.tokens)} tokens`;
+      return translate(locale, 'home.activity.day.tokens', { ...at, n: compact(day.tokens) });
     case 'plan_share':
-      return `${day.day_iso}: plan share ${share(day)}`;
+      return translate(locale, 'home.activity.day.planShare', { ...at, share: share(day, locale) });
     default:
       return metric satisfies never;
   }
 }
 
-function monthLabel(iso: string): string {
-  return MONTHS[Number(iso.slice(5, 7)) - 1] ?? '';
+function monthLabel(iso: string, locale: Locale): string {
+  return new Intl.DateTimeFormat(locale, { month: 'short', timeZone: 'UTC' }).format(Date.UTC(2024, Number(iso.slice(5, 7)) - 1, 15)).replace(/\.$/u, '');
 }
 
 function useCalendar(client: ActivityCalendarClient, months: number, offset: number): ActivityCalendarResponse | null {
@@ -93,6 +91,7 @@ export function ActivityCalendarSection(props: ActivityCalendarSectionProps): Re
   const [focus, setFocus] = useState<number | null>(null);
   const [selected, setSelected] = useState<ActivityDayDetail | null>(null);
   const [showTable, setShowTable] = useState(false);
+  const { t, locale } = useI18n();
   const cells = useRef(new Map<number, HTMLButtonElement>());
   const days = calendar?.days ?? [];
   const lastInRange = days.findLastIndex((d) => d.in_range);
@@ -129,11 +128,11 @@ export function ActivityCalendarSection(props: ActivityCalendarSectionProps): Re
   return (
     <section data-testid="activity-calendar" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SectionHeading title="Activity" />
-        <div role="group" aria-label="Shade days by" className="flex gap-1">
+        <SectionHeading title={t('home.activity.title')} />
+        <div role="group" aria-label={t('home.activity.shadeBy')} className="flex gap-1">
           {METRICS.map((m) => (
-            <Button key={m.id} type="button" variant="ghost" size="sm" testId={`activity-metric-${m.id}`} ariaPressed={metric === m.id} onClick={() => { setMetric(m.id); }}>
-              {m.label}
+            <Button key={m} type="button" variant="ghost" size="sm" testId={`activity-metric-${m}`} ariaPressed={metric === m} onClick={() => { setMetric(m); }}>
+              {t(`home.activity.metric.${m}`)}
             </Button>
           ))}
         </div>
@@ -143,9 +142,9 @@ export function ActivityCalendarSection(props: ActivityCalendarSectionProps): Re
           <span />
           {Array.from({ length: weeks }, (_, w) => {
             const first = days.slice(w * 7, w * 7 + 7).find((d) => d.in_range && d.day_iso.endsWith('-01'));
-            return <span key={`m${String(w)}`} className="text-[10px] leading-none text-muted-foreground">{first === undefined ? '' : monthLabel(first.day_iso)}</span>;
+            return <span key={`m${String(w)}`} className="text-[10px] leading-none text-muted-foreground">{first === undefined ? '' : monthLabel(first.day_iso, locale)}</span>;
           })}
-          {WEEKDAYS.map((label, row) => (
+          {weekdays(locale).map((label, row) => (
             <span key={`w${String(row)}`} className="text-[10px] leading-3 text-muted-foreground" style={{ gridColumn: 1, gridRow: row + 2 }}>{label}</span>
           ))}
           {days.map((day, i) => (
@@ -155,7 +154,7 @@ export function ActivityCalendarSection(props: ActivityCalendarSectionProps): Re
               ref={(el) => { if (el === null) cells.current.delete(i); else cells.current.set(i, el); }}
               data-testid={`activity-day-${day.day_iso}`}
               data-level={level(day, metric)}
-              aria-label={describeDay(day, metric)}
+              aria-label={describeDay(day, metric, locale)}
               aria-pressed={selected?.day.day_iso === day.day_iso}
               disabled={!day.in_range}
               tabIndex={i === current ? 0 : -1}
@@ -169,9 +168,9 @@ export function ActivityCalendarSection(props: ActivityCalendarSectionProps): Re
       </div>
       {selected !== null ? (
         <div data-testid="activity-day-list" className="rounded-lg border border-border bg-card p-3">
-          <p className="text-xs font-medium text-foreground tabular-nums">{describeDay(selected.day, metric)}</p>
+          <p className="text-xs font-medium text-foreground tabular-nums">{describeDay(selected.day, metric, locale)}</p>
           {selected.sessions.length === 0 ? (
-            <p className="mt-1 text-xs text-muted-foreground">Nothing happened that day.</p>
+            <p className="mt-1 text-xs text-muted-foreground">{t('home.activity.quietDay')}</p>
           ) : (
             <ul className="mt-2 space-y-1">
               {selected.sessions.map((s) => (
@@ -180,7 +179,7 @@ export function ActivityCalendarSection(props: ActivityCalendarSectionProps): Re
                     {s.title} <span className="text-muted-foreground">· {s.project_name}</span>
                   </button>
                   <span className="shrink-0 text-muted-foreground tabular-nums">
-                    {s.started ? 'started' : 'continued'} · {String(s.delivered_cards)} delivered · {compact(s.tokens)} tokens
+                    {t('home.activity.sessionLine', { state: t(s.started ? 'home.activity.started' : 'home.activity.continued'), cards: s.delivered_cards, tokens: compact(s.tokens) })}
                   </span>
                 </li>
               ))}
@@ -189,29 +188,29 @@ export function ActivityCalendarSection(props: ActivityCalendarSectionProps): Re
         </div>
       ) : null}
       <Button type="button" variant="ghost" size="sm" testId="activity-table-toggle" onClick={() => { setShowTable((v) => !v); }}>
-        {showTable ? 'Hide the table' : 'Show as a table'}
+        {t(showTable ? 'home.activity.hideTable' : 'home.activity.showTable')}
       </Button>
       {showTable ? (
         <table data-testid="activity-table" className="w-full text-xs tabular-nums">
           <thead className="text-muted-foreground">
             <tr>
-              <th scope="col" className="py-1 text-left font-normal">Day</th>
-              <th scope="col" className="py-1 text-right font-normal">Sessions</th>
-              <th scope="col" className="py-1 text-right font-normal">Delivered cards</th>
-              <th scope="col" className="py-1 text-right font-normal">Tokens</th>
-              <th scope="col" className="py-1 text-right font-normal">Plan share</th>
+              <th scope="col" className="py-1 text-left font-normal">{t('home.activity.day')}</th>
+              <th scope="col" className="py-1 text-right font-normal">{t('home.activity.metric.sessions')}</th>
+              <th scope="col" className="py-1 text-right font-normal">{t('home.activity.metric.delivered_cards')}</th>
+              <th scope="col" className="py-1 text-right font-normal">{t('home.activity.metric.tokens')}</th>
+              <th scope="col" className="py-1 text-right font-normal">{t('home.activity.metric.plan_share')}</th>
             </tr>
           </thead>
           <tbody>
             {busyDays.length === 0 ? (
-              <tr><td colSpan={5} className="py-1 text-muted-foreground">No activity in these months.</td></tr>
+              <tr><td colSpan={5} className="py-1 text-muted-foreground">{t('home.activity.none')}</td></tr>
             ) : busyDays.map((d) => (
               <tr key={d.day_iso} data-testid={`activity-row-${d.day_iso}`} className="border-t border-border">
                 <th scope="row" className="py-1 text-left font-normal text-foreground">{d.day_iso}</th>
                 <td className="py-1 text-right">{String(d.sessions)}</td>
                 <td className="py-1 text-right">{String(d.delivered_cards)}</td>
                 <td className="py-1 text-right">{String(d.tokens)}</td>
-                <td className="py-1 text-right">{share(d)}</td>
+                <td className="py-1 text-right">{share(d, locale)}</td>
               </tr>
             ))}
           </tbody>
