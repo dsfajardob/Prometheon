@@ -477,7 +477,23 @@ async fn recover(
                 let branches = chosen_project_branches(&state, &entry).await?;
                 state.workspaces.evict(&entry.root_path).await;
                 crate::project_records::delete(&state, &entry, records).await?;
-                if let Some((found, chosen)) = branches {
+                // A retry after a delete that failed midway has no store left to read them
+                // from: the pairs ticked at the delete go as they are (only the app's
+                // branches, never one in use).
+                let chosen = state.db.removed_delete_branches(&entry.id).await?;
+                let found = branches.map_or_else(
+                    || {
+                        (chosen.iter())
+                            .map(|c| UndeliveredBranch {
+                                folder: c.folder.clone(),
+                                branch: c.branch.clone(),
+                                undelivered_commits: 0,
+                            })
+                            .collect()
+                    },
+                    |(found, _)| found,
+                );
+                if !chosen.is_empty() {
                     delete_chosen(&state, found, &chosen).await;
                     state.db.set_removed_delete_branches(&entry.id, &[]).await?;
                 }

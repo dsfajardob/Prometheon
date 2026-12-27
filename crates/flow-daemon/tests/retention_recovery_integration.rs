@@ -984,36 +984,145 @@ async fn git_forgets_the_worktrees_that_were_in_the_records() -> TestResult {
     Ok(())
 }
 
-/// A delete that fails midway leaves no half store in place, says what is left, keeps the
-/// project in Recently Deleted, and a retry finishes it.
+/// The folder `repo` holds a leftover of a failed delete: its one `.prometheon-deleting-*`.
+fn leftover(repo: &Path) -> TestResult<std::path::PathBuf> {
+    let found = std::fs::read_dir(repo)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(".prometheon-deleting-"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(found.len(), 1, "{found:?}");
+    Ok(found.into_iter().next().ok_or("no leftover")?)
+}
+
+/// A delete that fails midway leaves no half store in place, says what is left (out of Git's
+/// sight), keeps the project in Recently Deleted, and a retry finishes it with the ticked
+/// branch; what was left stays where the 500 said.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_delete_that_fails_midway_keeps_the_project_and_a_retry_finishes() -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;
     let tmp = TempDir::new()?;
-    let (d, repo, pid, _) = fixture(&tmp).await?;
+    let (d, repo, pid, [sid, _]) = fixture(&tmp).await?;
+    let name = session_branch_name(&SessionId::new(sid.as_str()));
+    undelivered(&repo, &name, "b.txt")?;
     let stuck = repo.join(".prometheon/runs/stuck");
     std::fs::create_dir_all(&stuck)?;
     std::fs::write(stuck.join("f.txt"), "x")?;
     std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555))?;
-    let purge = removed(&d, &pid).await?;
+    let chosen = json!({"delete_branches": [{"folder": repo, "branch": name}]});
+    let uri = format!("/api/projects/{pid}");
+    assert_eq!(
+        call(&d, Method::DELETE, &uri, chosen).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    let purge = format!("/api/retention/purge/project/{pid}");
     let (status, answer) = purge_records(&d, &purge).await?;
-    let aside = repo.join(".prometheon-deleting");
+    let aside = leftover(&repo)?;
     let left = aside.join("runs/stuck");
     std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o755))?;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    let named = aside
+        .file_name()
+        .ok_or("name")?
+        .to_string_lossy()
+        .into_owned();
     assert!(
-        answer["detail"]
-            .as_str()
-            .unwrap_or("")
-            .contains(".prometheon-deleting"),
+        answer["detail"].as_str().unwrap_or("").contains(&named),
         "{answer}"
     );
     assert!(!repo.join(".prometheon").exists() && left.is_dir());
+    assert!(git(&repo, &["status", "--porcelain"])?.is_empty());
     assert_eq!(d.state().db.list_removed_workspaces().await?.len(), 1);
+    assert!(!git(&repo, &["branch", "--list", &name])?.is_empty());
     assert_eq!(purge_records(&d, &purge).await?.0, StatusCode::NO_CONTENT);
-    assert!(!aside.exists() && repo.join("a.txt").is_file());
+    assert!(git(&repo, &["branch", "--list", &name])?.is_empty());
+    assert!(left.is_dir() && repo.join("a.txt").is_file());
     assert!(d.state().db.list_removed_workspaces().await?.is_empty());
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A folder merely named like the aside folder is the person's: it stays.
+#[tokio::test]
+async fn a_folder_named_like_the_aside_folder_is_never_deleted() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, repo, pid, _) = fixture(&tmp).await?;
+    let theirs = repo.join(".prometheon-deleting");
+    std::fs::create_dir_all(&theirs)?;
+    std::fs::write(theirs.join("mine.txt"), "mine")?;
+    let purge = removed(&d, &pid).await?;
+    assert_eq!(purge_records(&d, &purge).await?.0, StatusCode::NO_CONTENT);
+    assert!(theirs.join("mine.txt").is_file() && !repo.join(".prometheon").exists());
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Review fix check B1: the same folder added again through the Data volume's own path is a
+/// live project on the same records.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn the_same_folder_under_another_mount_path_is_another_projects() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, repo, pid, _) = fixture(&tmp).await?;
+    let alias = Path::new("/System/Volumes/Data").join(repo.strip_prefix("/")?);
+    if !alias.join("a.txt").is_file() {
+        return Ok(());
+    }
+    let purge = removed(&d, &pid).await?;
+    second_project(&d, &alias, "Same").await?;
+    d.state().workspaces.evict(&alias).await;
+    assert_eq!(
+        refused(&purge_records(&d, &purge).await?),
+        not_this_project()
+    );
+    assert!(repo.join(".prometheon/store.db").is_file());
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Review fix check B1: the folder renamed by case, added again, renamed back.
+#[tokio::test]
+async fn the_same_folder_added_again_under_another_case_is_another_projects() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, repo, pid, _) = fixture(&tmp).await?;
+    let purge = removed(&d, &pid).await?;
+    let upper = repo.with_file_name("REPO");
+    std::fs::rename(&repo, &upper)?;
+    if repo.exists() != upper.exists() {
+        return Ok(()); // a case-sensitive volume: two names, two folders
+    }
+    second_project(&d, &upper, "Upper").await?;
+    d.state().workspaces.evict(&upper).await;
+    std::fs::rename(&upper, &repo)?;
+    assert_eq!(
+        refused(&purge_records(&d, &purge).await?),
+        not_this_project()
+    );
+    assert!(repo.join(".prometheon/store.db").is_file());
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The exclude line stays while a forgotten project's kept records are in the repository.
+#[tokio::test]
+async fn the_exclude_line_stays_for_records_kept_in_the_repository() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, repo, pid, _) = fixture(&tmp).await?;
+    let sub = second_project(&d, &repo.join("sub"), "Sub").await?;
+    let purge = removed(&d, &pid).await?;
+    assert_eq!(
+        call(&d, Method::DELETE, &purge, Value::Null).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    let purge = removed(&d, &sub).await?;
+    assert_eq!(purge_records(&d, &purge).await?.0, StatusCode::NO_CONTENT);
+    let exclude = std::fs::read_to_string(repo.join(".git/info/exclude"))?;
+    assert!(exclude.lines().any(|l| l == ".prometheon/"), "{exclude}");
+    assert!(git(&repo, &["status", "--porcelain"])?.is_empty());
     d.shutdown().await;
     Ok(())
 }

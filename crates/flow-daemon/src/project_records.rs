@@ -24,9 +24,10 @@ use crate::{
     routes::AppState,
 };
 
-/// Where the records are moved, in one step, before they are deleted: a delete that fails
-/// midway leaves no half store in place, and a retry finds what is left here.
-const ASIDE_DIR_NAME: &str = ".prometheon-deleting";
+/// The start of the folder the records are moved to, in one step, before they are deleted: a
+/// delete that fails midway leaves no half store in place. Each delete names its own
+/// (`<prefix>-<time>-<pid>`) and removes only that one; a leftover is the person's to remove.
+const ASIDE_DIR_PREFIX: &str = ".prometheon-deleting";
 
 /// The records of one removed project, proven to be its own and ready to delete: no run of its
 /// folder is active and this daemon holds its folder lock.
@@ -55,6 +56,26 @@ fn not_this_project(entry: &WorkspaceListEntry, why: &str) -> Spec002ApiError {
         entry.root_path.display()
     );
     conflict("records_not_this_project", message)
+}
+
+/// Whether `a` and `b` are one folder: the same device and inode (links followed). A path that
+/// cannot be read is not the same folder.
+#[cfg(unix)]
+fn same_folder(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        (Ok(_) | Err(_), _) => false,
+    }
+}
+
+/// Whether `a` and `b` are one folder: the same canonical path, case aside.
+#[cfg(not(unix))]
+fn same_folder(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase(),
+        (Ok(_) | Err(_), _) => false,
+    }
 }
 
 /// Whether a folder below `dir` (not following links) looks like an app data folder: it holds
@@ -108,10 +129,14 @@ pub(crate) async fn prepare(
     }
     let mut known = state.db.list_workspaces().await?;
     known.extend(state.db.list_removed_workspaces().await?);
-    if known
-        .iter()
-        .any(|o| o.id != entry.id && &o.root_path == root)
-    {
+    // The same folder, whatever the spelling of its path (another mount path, another case).
+    let others: Vec<PathBuf> = (known.into_iter())
+        .filter(|o| o.id != entry.id)
+        .map(|o| o.root_path)
+        .collect();
+    let mine = root.clone();
+    let shared = tokio::task::spawn_blocking(move || others.iter().any(|o| same_folder(o, &mine)));
+    if shared.await.unwrap_or(true) {
         return Err(not_this_project(entry, "another project uses this folder."));
     }
     let data = tokio::fs::canonicalize(&state.data_dir)
@@ -227,28 +252,23 @@ fn remove_no_follow(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Moves the records aside in one step, then deletes them; an error says what is left.
-fn move_aside_and_remove(records: &Path, aside: &Path, present: bool) -> Result<(), String> {
-    // What an earlier delete left aside goes first, so the move cannot fail on it.
-    let earlier = remove_no_follow(aside);
-    if present {
-        earlier.map_err(|err| {
-            format!(
-                "nothing was deleted: '{}', left by an earlier try, could not be removed ({err}).",
-                aside.display()
-            )
-        })?;
-        std::fs::rename(records, aside).map_err(|err| {
-            format!("nothing was deleted, they could not be moved aside ({err}).")
-        })?;
-        remove_no_follow(aside)
-    } else {
-        earlier
+/// Moves the records to `aside` in one step, then deletes them; an error says what is left.
+/// Only `aside`, named by this delete, is ever removed.
+fn move_aside_and_remove(records: &Path, aside: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(aside).is_ok() {
+        return Err(format!(
+            "nothing was deleted: '{}' is in the way. Try again.",
+            aside.display()
+        ));
     }
-    .map_err(|err| {
+    std::fs::rename(records, aside)
+        .map_err(|err| format!("nothing was deleted, they could not be moved aside ({err})."))?;
+    remove_no_follow(aside).map_err(|err| {
+        // What is left stays out of Git's sight.
+        let _ = std::fs::write(aside.join(".gitignore"), "*\n");
         format!(
-            "they were moved to '{}' and only part of them is deleted ({err}). The project stays \
-             in Recently Deleted: delete again to finish, or remove that folder yourself.",
+            "they were moved to '{}' and only part of them is deleted ({err}). Remove that \
+             folder yourself. The project stays in Recently Deleted: delete it again to finish.",
             aside.display()
         )
     })
@@ -269,11 +289,15 @@ pub(crate) async fn delete(
     } = records;
     // Freed first: its file is inside, and Windows moves no folder with an open file.
     drop(lock);
-    let (dir, aside) = (
-        paths.root.clone(),
-        paths.workspace_root.join(ASIDE_DIR_NAME),
+    let name = format!(
+        "{ASIDE_DIR_PREFIX}-{}-{}",
+        flow_contracts::now_utc_ms(),
+        std::process::id()
     );
-    tokio::task::spawn_blocking(move || move_aside_and_remove(&dir, &aside, present))
+    let (dir, aside) = (paths.root.clone(), paths.workspace_root.join(name));
+    // Absent on a retry after a delete that failed midway: nothing is left to move.
+    let moved = present.then(|| move || move_aside_and_remove(&dir, &aside));
+    tokio::task::spawn_blocking(move || moved.map_or(Ok(()), |run| run()))
         .await
         .map_err(|err| Spec002ApiError::internal(format!("delete task failed: {err}")))?
         .map_err(|why| {
@@ -319,6 +343,33 @@ async fn exclude_file_of(root: &Path) -> Option<PathBuf> {
     Some(parent.join(path.file_name()?))
 }
 
+/// Whether a `.prometheon` folder is left in any work tree of the repository holding `root`
+/// (a forgotten project's kept records too). Read while the line still hides them; any doubt
+/// answers `true`.
+async fn records_left_in_repository(root: &Path) -> bool {
+    let list = ["worktree", "list", "--porcelain"];
+    let Ok(out) = crate::session_driver::git_text(root, &list).await else {
+        return true;
+    };
+    let ignored = [
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+    ];
+    for tree in out.lines().filter_map(|l| l.strip_prefix("worktree ")) {
+        let Ok(found) = crate::session_driver::git_text(Path::new(tree), &ignored).await else {
+            return true;
+        };
+        let nested = format!("/{WORKSPACE_GIT_EXCLUDE_LINE}");
+        if (found.lines()).any(|l| l == WORKSPACE_GIT_EXCLUDE_LINE || l.ends_with(&nested)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Removes the `.prometheon/` line from the exclude file of `root`, unless another project
 /// Prometheon knows reads the same file (a folder or a worktree of the same repository).
 async fn drop_exclude_line(
@@ -345,6 +396,9 @@ async fn drop_exclude_line(
         if exclude_file_of(&other.root_path).await.as_ref() == Some(&exclude) {
             return Ok(());
         }
+    }
+    if records_left_in_repository(root).await {
+        return Ok(());
     }
     let Ok(text) = tokio::fs::read_to_string(&exclude).await else {
         return Ok(());
