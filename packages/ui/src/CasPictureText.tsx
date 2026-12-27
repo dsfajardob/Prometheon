@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import { cn } from './classNames';
+import { useI18n } from './i18n';
 
 const CAS_IMAGE = /^(?:cas:|\/api\/assets\/)([0-9a-f]{64})$/i;
 const PICTURE_LINE = /^\s*!\[([^\]\n]*)\]\(([^)\s]+)\)\s*$/;
@@ -69,11 +70,12 @@ export function TextWithPictures(props: TextWithPicturesProps): ReactElement {
 /** The stored pictures a Markdown text names, as thumbnails (under a text field, which cannot draw them). */
 export function PictureThumbnails(props: Omit<TextWithPicturesProps, 'className'>): ReactElement | null {
   const { pictureUrl } = props;
+  const { t } = useI18n();
   if (pictureUrl === null) return null;
   const pictures = splitPictureLines(props.text).flatMap((part) => (part.kind === 'picture' ? [part] : []));
   if (pictures.length === 0) return null;
   return (
-    <ul data-testid={props.testId} aria-label="Pictures in this document" className="flex flex-wrap gap-2">
+    <ul data-testid={props.testId} aria-label={t('ui.pictures.list')} className="flex flex-wrap gap-2">
       {pictures.map((picture, index) => <li key={`${picture.hash}-${String(index)}`}><Picture name={picture.name} src={pictureUrl(picture.hash)} /></li>)}
     </ul>
   );

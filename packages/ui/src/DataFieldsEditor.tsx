@@ -3,17 +3,14 @@ import { ALL_DATA_FIELD_TYPES } from '@prometheon/contracts';
 import type { DataFieldDef, DataFieldType } from '@prometheon/contracts';
 import { Button } from './Button';
 import { FieldErrorText } from './FieldErrorText';
+import { getLocale, translate, useI18n } from './i18n';
+import type { Locale } from './i18n';
 import { Input, Select, SelectItem } from './ShadcnInputs';
 
-export const DATA_FIELD_TYPE_LABELS: Readonly<Record<DataFieldType, string>> = {
-  text: 'Text',
-  number: 'Number',
-  yes_no: 'Yes / No',
-  list: 'List',
-  object: 'Object',
-  date_time: 'Date & time',
-  assets: 'Assets',
-};
+/** A field type's name, as a person reads it. */
+export function dataFieldTypeLabel(type: DataFieldType, locale: Locale = getLocale()): string {
+  return translate(locale, `ui.dataFieldType.${type}`);
+}
 
 export interface DataFieldsMarkInfo {
   readonly label: string;
@@ -23,15 +20,16 @@ export interface DataFieldsMarkInfo {
 export function formatDataFieldsMark(
   fields: readonly DataFieldDef[] | null | undefined,
 ): DataFieldsMarkInfo {
+  const locale = getLocale();
   if (fields === undefined || fields === null || fields.length === 0) {
-    return { label: 'any fields', title: undefined };
+    return { label: translate(locale, 'ui.dataFields.any'), title: undefined };
   }
   const count = fields.length;
-  const label = count === 1 ? '1 field' : `${String(count)} fields`;
+  const label = count === 1 ? translate(locale, 'ui.dataFields.one') : translate(locale, 'ui.dataFields.count', { count });
   const title = fields
     .map((field) => {
-      const name = field.name.trim().length > 0 ? field.name.trim() : '(unnamed)';
-      return `${name} (${DATA_FIELD_TYPE_LABELS[field.field_type].toLowerCase()})`;
+      const name = field.name.trim().length > 0 ? field.name.trim() : translate(locale, 'ui.dataFields.unnamed');
+      return `${name} (${dataFieldTypeLabel(field.field_type, locale).toLocaleLowerCase(locale)})`;
     })
     .join(', ');
   return { label, title };
@@ -50,11 +48,12 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
   const {
     fields,
     submitting,
-    emptyHint = 'Declare at least one field for structured JSON output.',
+    emptyHint,
     getFieldError,
     onChange,
     clearLocalErrors,
   } = props;
+  const { locale, t } = useI18n();
 
   function updateField(index: number, patch: Partial<DataFieldDef>): void {
     onChange(fields.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
@@ -79,19 +78,19 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
           <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" className="h-3.5 w-3.5">
             <path d="M8 3.25v9.5M3.25 8h9.5" />
           </svg>
-          <span>Add field</span>
+          <span>{t('ui.dataFields.add')}</span>
         </Button>
       </div>
       {fields.length === 0 ? (
-        <p className="text-[11px] leading-4 text-muted-foreground">{emptyHint}</p>
+        <p className="text-[11px] leading-4 text-muted-foreground">{emptyHint ?? t('ui.dataFields.emptyHint')}</p>
       ) : (
         <div className="space-y-2">
           <div
             aria-hidden="true"
             className="grid grid-cols-[minmax(0,1fr)_8.5rem_auto_auto] gap-2 text-[11px] font-medium text-muted-foreground @xl:grid-cols-[minmax(0,10rem)_8.5rem_auto_minmax(0,1fr)_auto]"
           >
-            <span>Name</span>
-            <span>Type</span>
+            <span>{t('ui.dataFields.nameHeader')}</span>
+            <span>{t('ui.dataFields.typeHeader')}</span>
           </div>
           {fields.map((fieldDef, index) => {
             const nameKey = `output_contract.fields[${String(index)}].name`;
@@ -102,22 +101,22 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
               <div key={index} data-testid={`data-field-row-${String(index)}`} className="space-y-1">
                 <div className="grid grid-cols-[minmax(0,1fr)_8.5rem_auto_auto] items-center gap-2 @xl:grid-cols-[minmax(0,10rem)_8.5rem_auto_minmax(0,1fr)_auto]">
                   <Input
-                    type="text" name={nameKey} ariaLabel={`Field ${String(index + 1)} name`}
+                    type="text" name={nameKey} ariaLabel={t('ui.dataFields.name', { n: index + 1 })}
                     testId={`data-field-name-${String(index)}`} disabled={submitting}
                     value={fieldDef.name} placeholder="field_name" ariaInvalid={nameErr !== undefined}
                     onChange={(e): void => { updateField(index, { name: e.currentTarget.value }); }}
                     className="font-mono"
                   />
                   <Select
-                    ariaLabel={`Field ${String(index + 1)} type`} testId={`data-field-type-${String(index)}`}
+                    ariaLabel={t('ui.dataFields.type', { n: index + 1 })} testId={`data-field-type-${String(index)}`}
                     disabled={submitting} value={fieldDef.field_type} className="w-full"
                     onValueChange={(raw): void => {
-                      const nextType = ALL_DATA_FIELD_TYPES.find((t) => t === raw);
+                      const nextType = ALL_DATA_FIELD_TYPES.find((type) => type === raw);
                       if (nextType !== undefined) updateField(index, { field_type: nextType });
                     }}
                   >
                     {ALL_DATA_FIELD_TYPES.map((value) => (
-                      <SelectItem key={value} value={value}>{DATA_FIELD_TYPE_LABELS[value]}</SelectItem>
+                      <SelectItem key={value} value={value}>{dataFieldTypeLabel(value, locale)}</SelectItem>
                     ))}
                   </Select>
                   <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-foreground">
@@ -127,18 +126,18 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
                       onChange={(e): void => { updateField(index, { required: e.currentTarget.checked }); }}
                       className="h-3.5 w-3.5 accent-primary"
                     />
-                    <span>Required</span>
+                    <span>{t('ui.dataFields.required')}</span>
                   </label>
                   <Input
-                    type="text" name={descKey} ariaLabel={`Field ${String(index + 1)} description`}
+                    type="text" name={descKey} ariaLabel={t('ui.dataFields.description', { n: index + 1 })}
                     testId={`data-field-description-${String(index)}`} disabled={submitting}
-                    value={fieldDef.description ?? ''} placeholder="Description (optional)" ariaInvalid={descErr !== undefined}
+                    value={fieldDef.description ?? ''} placeholder={t('ui.dataFields.descriptionPlaceholder')} ariaInvalid={descErr !== undefined}
                     onChange={(e): void => { const v = e.currentTarget.value; updateField(index, { description: v.length > 0 ? v : null }); }}
                     className="col-span-full row-start-2 @xl:col-span-1 @xl:row-start-1"
                   />
                   <Button
                     type="button" variant="ghost" size="icon-sm" disabled={submitting}
-                    ariaLabel={`Remove field ${String(index + 1)}`} testId={`data-field-remove-${String(index)}`}
+                    ariaLabel={t('ui.dataFields.remove', { n: index + 1 })} testId={`data-field-remove-${String(index)}`}
                     onClick={(): void => {
                       onChange(fields.filter((_, idx) => idx !== index));
                       clearLocalErrors(['output_contract.fields', nameKey, descKey]);

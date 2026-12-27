@@ -13,6 +13,7 @@ import { Button } from './Button';
 import { cn } from './classNames';
 import { useFloating } from './floating';
 import { focusablesIn, trapTab, useFocusReturn } from './focusTrap';
+import { useI18n } from './i18n';
 
 /* -------------------------------------------------------------------------- */
 /* Tabs                                                                       */
@@ -283,6 +284,7 @@ export function DialogContent(props: DialogContentProps): ReactElement {
     children,
   } = props;
   const ctx = useContext(DialogContext);
+  const { t } = useI18n();
   const panelRef = useRef<HTMLDivElement>(null);
   useFocusReturn(panelRef, (panel) => focusablesIn(panel)[0] ?? panel.parentElement);
 
@@ -325,7 +327,7 @@ export function DialogContent(props: DialogContentProps): ReactElement {
           <Button
             variant="ghost"
             size="icon-sm"
-            ariaLabel="Close dialog"
+            ariaLabel={t('ui.dialog.close')}
             onClick={(): void => {
               ctx?.onOpenChange(false);
             }}
@@ -827,6 +829,7 @@ export interface CommandInputProps {
 
 export function CommandInput(props: CommandInputProps): ReactElement {
   const ctx = useContext(CommandContext);
+  const { t } = useI18n();
   return (
     <div className="flex items-center gap-2 border-b border-border px-3 py-2">
       <svg
@@ -852,7 +855,7 @@ export function CommandInput(props: CommandInputProps): ReactElement {
         {...(props.onKeyDown !== undefined
           ? { onKeyDown: props.onKeyDown }
           : {})}
-        placeholder={props.placeholder ?? 'Search commands or agents...'}
+        placeholder={props.placeholder ?? t('ui.command.placeholder')}
         {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
         className="h-7 w-full bg-transparent text-xs text-popover-foreground placeholder:text-muted-foreground focus:outline-none"
       />
@@ -1201,6 +1204,7 @@ export function Toaster(): ReactElement | null {
     getToastsSnapshot,
     getToastsSnapshot,
   );
+  const { t } = useI18n();
 
   if (entries.length === 0) {
     return null;
@@ -1262,7 +1266,7 @@ export function Toaster(): ReactElement | null {
               <Button
                 variant="ghost"
                 size="icon-sm"
-                ariaLabel="Dismiss notification"
+                ariaLabel={t('ui.toast.dismiss')}
                 onClick={(): void => {
                   dismissToast(entry.id);
                 }}

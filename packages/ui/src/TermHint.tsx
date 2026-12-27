@@ -3,8 +3,9 @@ import type { FocusEvent, KeyboardEvent, ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
 import { useFloating } from './floating';
 import type { FloatingSide } from './floating';
-import { GLOSSARY_TERMS } from './glossary';
+import { glossaryTerm } from './glossary';
 import type { GlossaryTermId } from './glossary';
+import { useI18n } from './i18n';
 
 /** Opens the Glossary page at one term; the app shell provides it. */
 export type GlossaryNavigate = (term: GlossaryTermId) => void;
@@ -40,7 +41,8 @@ export interface TermHintProps {
  * focus. Escape closes it; "Learn more" opens the term on the Glossary page.
  */
 export function TermHint(props: TermHintProps): ReactElement {
-  const entry = GLOSSARY_TERMS[props.term];
+  const { locale, t } = useI18n();
+  const entry = glossaryTerm(props.term, locale);
   const navigate = useContext(GlossaryNavigationContext);
   const [open, setOpen] = useState<boolean>(false);
   const hintId = useId();
@@ -122,7 +124,7 @@ export function TermHint(props: TermHintProps): ReactElement {
                 }}
                 className="rounded-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
               >
-                Learn more
+                {t('glossary.learnMore')}
               </button>
             ) : null}
           </span>

@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import { cn } from './classNames';
+import { getLocale, translate } from './i18n';
 
 export interface AgentFigureArtProps {
   readonly name: string;
@@ -277,6 +278,11 @@ function renderShape(shape: SvgShape, index: number): ReactElement {
   }
 }
 
+function figureLabel(name: string): string {
+  const named = name.trim();
+  return named.length > 0 ? translate(getLocale(), 'ui.agentFigure.named', { name: named }) : translate(getLocale(), 'ui.agentFigure.unnamed');
+}
+
 export function serializeAgentFigureSvg(opts: {
   readonly name: string;
   readonly runtimeKind?: string | undefined;
@@ -284,7 +290,7 @@ export function serializeAgentFigureSvg(opts: {
 }): string {
   const safeSize = sanitizeSize(opts.size);
   const normalizedKind = normalizeRuntimeKind(opts.runtimeKind);
-  const label = opts.name.trim().length > 0 ? `${opts.name.trim()} figure` : 'Agent figure';
+  const label = figureLabel(opts.name);
   const shapes = buildFigureShapes(opts.name, normalizedKind).map(serializeShape).join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${escapeXml(label)}" width="${String(safeSize)}" height="${String(safeSize)}" viewBox="0 0 ${String(VIEWBOX_SIZE)} ${String(VIEWBOX_SIZE)}" data-runtime-kind="${escapeXml(normalizedKind)}">${shapes}</svg>`;
 }
@@ -293,7 +299,7 @@ export function AgentFigureArt(props: AgentFigureArtProps): ReactElement {
   const { name, runtimeKind, size, className, testId } = props;
   const safeSize = sanitizeSize(size);
   const normalizedKind = normalizeRuntimeKind(runtimeKind);
-  const label = name.trim().length > 0 ? `${name.trim()} figure` : 'Agent figure';
+  const label = figureLabel(name);
   const shapes = buildFigureShapes(name, normalizedKind);
 
   return (

@@ -26,7 +26,7 @@ import {
   AlertDialogTitle,
   Badge,
   Button,
-  DATA_FIELD_TYPE_LABELS,
+  dataFieldTypeLabel,
   DataFieldsEditor,
   DrawerShell,
   FieldErrorText,
@@ -114,7 +114,7 @@ export function FlowInterfaceEditorDrawer(props: FlowInterfaceEditorDrawerProps)
                     const type = ALL_DATA_FIELD_TYPES.find((each) => each === raw);
                     if (type !== undefined) setReturn(idx, { field_type: type });
                   }}>
-                  {ALL_DATA_FIELD_TYPES.map((type) => <SelectItem key={type} value={type}>{DATA_FIELD_TYPE_LABELS[type]}</SelectItem>)}
+                  {ALL_DATA_FIELD_TYPES.map((type) => <SelectItem key={type} value={type}>{dataFieldTypeLabel(type)}</SelectItem>)}
                 </Select>
                 <Button variant="ghost" size="icon-sm" ariaLabel={`Remove return ${n}`} onClick={(): void => { setReturns(returns.filter((_, at) => at !== idx)); }}>
                   <Trash2 className="size-3.5 text-muted-foreground" aria-hidden="true" />

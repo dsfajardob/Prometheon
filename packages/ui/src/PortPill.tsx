@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import type { PortDataType, PortDirection } from '@prometheon/contracts';
 import { cn } from './classNames';
+import { useI18n } from './i18n';
 
 export type UiPortDataType = PortDataType;
 
@@ -68,6 +69,7 @@ export function PortPill(props: PortPillProps): ReactElement {
     isLoopFeedback = false,
     className,
   } = props;
+  const { t } = useI18n();
 
   const typeStyle = getPortDataTypeStyle(dataType);
 
@@ -116,7 +118,7 @@ export function PortPill(props: PortPillProps): ReactElement {
             <path d="M12.5 5.5A4.75 4.75 0 1 0 12.75 9" />
             <path d="M12.5 2.75V5.5H9.75" />
           </svg>
-          <span>Loop</span>
+          <span>{t('glossary.loop.label')}</span>
         </span>
       ) : null}
     </div>
