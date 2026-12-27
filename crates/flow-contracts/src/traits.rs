@@ -830,6 +830,11 @@ pub trait PlatformServices: Send + Sync {
         None
     }
 
+    /// The user's home folder. The default knows none.
+    fn home_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
     /// Whether the user may create files in this folder. The default cannot tell.
     fn is_writable_dir(&self, _dir: &Path) -> ContractResult<bool> {
         Err(ContractError::Other(

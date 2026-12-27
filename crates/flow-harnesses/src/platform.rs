@@ -27,6 +27,9 @@ macro_rules! shared_platform_methods {
         fn os_data_dir(&self) -> Option<std::path::PathBuf> {
             $crate::platform::paths::os_data_dir()
         }
+        fn home_dir(&self) -> Option<std::path::PathBuf> {
+            $crate::platform::paths::home_dir()
+        }
         fn is_writable_dir(&self, dir: &std::path::Path) -> ContractResult<bool> {
             Ok($crate::platform::paths::is_writable_dir(dir)?)
         }
@@ -335,7 +338,7 @@ mod imp {
                             format!("child pid {pid} exceeds pid_t range"),
                         )
                     })?;
-                    (converted > 0).then_some(converted)
+                    (converted > 1).then_some(converted)
                 }
                 None => None,
             };
@@ -512,7 +515,8 @@ mod imp {
         pgid: libc::pid_t,
         signal: libc::c_int,
     ) -> std::io::Result<()> {
-        if pgid <= 0 {
+        // Never `kill(-1)`: that signals every process of the user.
+        if pgid <= 1 {
             return Ok(());
         }
         // SAFETY: `libc::kill` with a negative pid targets the isolated process group `pgid`
@@ -531,7 +535,7 @@ mod imp {
     }
 
     fn is_process_group_alive(pgid: libc::pid_t) -> bool {
-        if pgid <= 0 {
+        if pgid <= 1 {
             return false;
         }
         // SAFETY: signal 0 checks whether any process still belongs to process group `pgid`
@@ -1471,8 +1475,14 @@ fn isolate_command(command: &mut std::process::Command) {
     let _ = command;
 }
 
-/// [`PlatformServices::adopt`] of every backend.
+/// [`PlatformServices::adopt`] of every backend. A pid of 1 or less is refused: on Unix its
+/// group would be every process of the user (`kill(-1)`), and 0 is the caller's own group.
 fn adopt_tree(child_pid: u32) -> ContractResult<Box<dyn ProcessTree>> {
+    if child_pid <= 1 {
+        return Err(ContractError::InvalidInput(format!(
+            "pid {child_pid} is not a started child"
+        )));
+    }
     Ok(Box::new(ProcessTreeGuard::attach_pid(Some(child_pid))?))
 }
 

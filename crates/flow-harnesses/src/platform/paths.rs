@@ -50,6 +50,83 @@ pub fn os_data_dir() -> Option<PathBuf> {
     data_home_for(std::env::consts::OS, |name| std::env::var_os(name))
 }
 
+/// The user's home folder on `os`, read from the environment through `env`: `USERPROFILE`
+/// first on Windows (a `HOME` set by Git Bash or by the user can name another folder), `HOME`
+/// elsewhere. `None` when unset or not absolute.
+#[must_use]
+pub fn home_dir_for(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let var = |name: &str| {
+        env(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    match os {
+        "windows" => var("USERPROFILE").or_else(|| var("HOME")),
+        _ => var("HOME"),
+    }
+}
+
+/// [`home_dir_for`] on this computer.
+#[must_use]
+pub fn home_dir() -> Option<PathBuf> {
+    home_dir_for(std::env::consts::OS, |name| std::env::var_os(name))
+}
+
+/// Whether `path` is a full path on this computer's own disks: absolute, and neither a network
+/// share nor a device (`\\host\share`, `//host/share`, `\\?\…`, `\\.\…`), so looking at it never
+/// makes the OS contact another computer. A path without a drive on Windows is not absolute.
+#[must_use]
+pub fn is_local_full_path(path: &Path) -> bool {
+    let text = path.as_os_str().to_string_lossy();
+    let mut lead = text.chars().take(2).filter(|c| matches!(c, '/' | '\\'));
+    let shared = lead.next().is_some() && lead.next().is_some();
+    path.is_absolute() && !shared
+}
+
+/// `path` without the `\\?\` prefix Windows' `canonicalize` adds, which openers such as
+/// `explorer.exe` may not take (`\\?\UNC\host\share` becomes `\\host\share`). Any other path is
+/// returned as it is.
+#[must_use]
+pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) else {
+        return path;
+    };
+    match rest.strip_prefix(r"UNC\") {
+        Some(share) => PathBuf::from(format!(r"\\{share}")),
+        None => PathBuf::from(rest),
+    }
+}
+
+/// The folder kinds macOS treats as one item: `open` starts or installs them rather than show
+/// their content.
+const BUNDLE_EXTENSIONS: [&str; 14] = [
+    "app",
+    "appex",
+    "bundle",
+    "framework",
+    "kext",
+    "mpkg",
+    "pkg",
+    "plugin",
+    "prefpane",
+    "qlgenerator",
+    "saver",
+    "service",
+    "workflow",
+    "xpc",
+];
+
+/// Whether `path` names a bundle (`Tool.app` and the like), refused by openers on every OS.
+#[must_use]
+pub fn is_bundle(path: &Path) -> bool {
+    let ext = path.extension().and_then(OsStr::to_str);
+    ext.is_some_and(|ext| {
+        BUNDLE_EXTENSIONS
+            .iter()
+            .any(|b| ext.eq_ignore_ascii_case(b))
+    })
+}
+
 /// Whether files can be created in `dir`: one empty file is created in it and removed again.
 ///
 /// # Errors
@@ -141,7 +218,10 @@ pub fn has_windows_program_extension(path: &Path) -> bool {
 /// up: nothing is started or installed.
 #[must_use]
 pub fn find_on_path(name: &str, path_var: Option<&OsStr>) -> Option<PathBuf> {
-    let mut candidates = std::env::split_paths(path_var?).map(|dir| dir.join(name));
+    // A relative or empty entry would find a program in the daemon's current folder.
+    let mut candidates = std::env::split_paths(path_var?)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name));
     candidates.find(|candidate| is_executable(candidate).unwrap_or(false))
 }
 
@@ -221,6 +301,16 @@ mod tests {
         assert!(!is_executable(dir.path())?);
         assert_eq!(find_on_path("absent", Some(dir.path().as_os_str())), None);
         assert_eq!(find_on_path("tool", None), None);
+        #[cfg(unix)]
+        {
+            // The same folder named relative to the current one is never searched.
+            let here = std::env::current_dir()?;
+            let up = "../".repeat(here.components().count());
+            let relative = PathBuf::from(up).join(dir.path().strip_prefix("/")?);
+            assert!(relative.join("tool").exists());
+            let path_var = std::env::join_paths([relative, PathBuf::new()])?;
+            assert_eq!(find_on_path("tool", Some(&path_var)), None);
+        }
         for (name, runs) in [
             ("a.EXE", true),
             ("b.cmd", true),
@@ -234,5 +324,42 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn the_home_folder_and_openable_paths_follow_one_rule_on_every_os() {
+        let both = env(&[("HOME", "/git-bash/home"), ("USERPROFILE", "/Users/u")]);
+        assert_eq!(home_dir_for("windows", &both), Some("/Users/u".into()));
+        assert_eq!(home_dir_for("macos", &both), Some("/git-bash/home".into()));
+        let only_home = env(&[("HOME", "/home/u")]);
+        assert_eq!(home_dir_for("windows", only_home), Some("/home/u".into()));
+        assert_eq!(home_dir_for("linux", env(&[("HOME", "rel")])), None);
+
+        for refused in [
+            r"\\host\share\x",
+            "//host/share/x",
+            r"\\?\C:\x",
+            r"\\.\COM1",
+            "rel",
+        ] {
+            assert!(!is_local_full_path(Path::new(refused)), "{refused}");
+        }
+        let full = if cfg!(windows) {
+            r"C:\Users\u"
+        } else {
+            "/home/u"
+        };
+        assert!(is_local_full_path(Path::new(full)));
+
+        let stripped = |p: &str| without_verbatim_prefix(PathBuf::from(p));
+        assert_eq!(stripped(r"\\?\C:\Users\u"), PathBuf::from(r"C:\Users\u"));
+        assert_eq!(
+            stripped(r"\\?\UNC\host\share"),
+            PathBuf::from(r"\\host\share")
+        );
+        assert_eq!(stripped("/home/u"), PathBuf::from("/home/u"));
+
+        assert!(is_bundle(Path::new("/p/Evil.APP")) && is_bundle(Path::new("/p/x.pkg")));
+        assert!(!is_bundle(Path::new("/p/src")) && !is_bundle(Path::new("/p/app")));
     }
 }
