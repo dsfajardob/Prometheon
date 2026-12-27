@@ -191,32 +191,32 @@ export function PiScreen(props: HarnessScreenProps): ReactElement {
 export const PI_COMMAND_DISPLAYS: HarnessScreenModule['commandDisplays'] = {
   '/login': createPiBillingCommandDisplay({
     testId: 'pi-login-display',
-    badgeLabel: 'Auth & Billing',
+    badgeLabel: 'harnessBadge.authBilling',
     preferredKinds: ['facts', 'text'],
   }),
   '/status': createPiBillingCommandDisplay({
     testId: 'pi-status-display',
-    badgeLabel: 'Pi Status',
+    badgeLabel: 'harnessBadge.piStatus',
     preferredKinds: ['facts', 'text'],
   }),
   '/usage': createPiBillingCommandDisplay({
     testId: 'pi-usage-display',
-    badgeLabel: 'Usage & Tokens',
+    badgeLabel: 'harnessBadge.usageTokens',
     preferredKinds: ['facts', 'table', 'text'],
   }),
   '/model': createCommandDisplay({
     testId: 'pi-model-display',
-    badgeLabel: 'Model & Thinking',
+    badgeLabel: 'harnessBadge.modelThinking',
     preferredKinds: ['facts', 'table', 'text'],
   }),
   '/session': createCommandDisplay({
     testId: 'pi-session-display',
-    badgeLabel: 'Session Metadata',
+    badgeLabel: 'harnessBadge.sessionMeta',
     preferredKinds: ['facts', 'text'],
   }),
   '/tree': createCommandDisplay({
     testId: 'pi-tree-display',
-    badgeLabel: 'Session Tree',
+    badgeLabel: 'harnessBadge.sessionTree',
     preferredKinds: ['text', 'table', 'facts'],
   }),
 };
