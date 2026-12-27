@@ -3013,7 +3013,7 @@ export const en = {
   'plansPrices.limitsTitle': 'Limits',
   'plansPrices.local': 'Runs on this computer: its runs cost nothing.',
   'plansPrices.mbPerFile': 'MB per file a run keeps',
-  'plansPrices.modelText': 'Dollars per million tokens: input, output and cached input. A price you set is yours and dated today; a model with no price reads not priced.',
+  'plansPrices.modelText': 'Dollars per million tokens: input, output and cached input. A price you set is yours and dated today; a model with no price reads not priced. A run the CLI does not price itself is priced at the model it was started with, cache writes at the input rate.',
   'plansPrices.modelTitle': 'Model prices',
   'plansPrices.month': 'Month',
   'plansPrices.nameEach': 'Name each plan.',
@@ -5325,6 +5325,8 @@ export const en = {
   'talkLine.reverse': 'Reverse',
   'talkLine.reverseTitle': 'The peer asks this agent',
   'talkLine.whoAsks': 'Who asks',
+  // LANGUAGE-DEV: strings from the dev merge (Line B follow-up batch)
+  'summary.closeScreenshot': 'Close the screenshot',
   // LANGUAGE-SWEEP15: project tabs
   'assetRules.largest': 'Largest asset file',
   'assetRules.paths': 'Asset paths',

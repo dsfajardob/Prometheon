@@ -565,15 +565,15 @@ fn parse_claude_json(
                 .get("rate_limit_info")
                 .and_then(Value::as_object)
                 .unwrap_or(map);
-            let kind = first_non_empty_str(info, &["rateLimitType", "status", "kind"])
-                .unwrap_or("rate_limit")
+            // The window refused; a refusal that names none holds the CLI ("rate_limit").
+            let kind = first_non_empty_str(info, &["rateLimitType", "kind"])
+                .unwrap_or(flow_contracts::plans::UNNAMED_LIMIT_KIND)
                 .to_owned();
             let message = first_non_empty_str(info, &["message", "status"]).map(str::to_owned);
-            let reset_unix_ms = info
-                .get("resetsAt")
-                .and_then(Value::as_u64)
-                .map(|secs| secs.saturating_mul(1000))
-                .or_else(|| info.get("reset_unix_ms").and_then(Value::as_u64));
+            // Seconds or milliseconds, as the plan windows read them; 0 is no time.
+            let reset_unix_ms = super::plan_windows::reset_ms(info.get("resetsAt"))
+                .or_else(|| super::plan_windows::reset_ms(info.get("reset_unix_ms")))
+                .and_then(|ms| u64::try_from(ms).ok());
             // Sent whenever the plan's limit information changes: only a refusal is a hit, and a
             // status word this class does not know is none. A refusal while the run goes on with
             // extra usage is a warning.
@@ -1037,8 +1037,26 @@ mod tests {
                         reset_unix_ms,
                     },
                 },
+                // The refused window, with no share: the window the hit holds.
+                HarnessStreamEvent::PlanWindow {
+                    sample: flow_contracts::PlanWindowSample {
+                        window_key: "five_hour".to_owned(),
+                        label: "5 hours".to_owned(),
+                        used_percent: None,
+                        resets_at_utc_ms: Some(1_700_000_000_000),
+                    },
+                },
             ]
         );
+        // A refusal that names no window holds the CLI, never a window called "rejected".
+        let unnamed = ClaudeCodeHarness.parse_stream_line(
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}"#,
+            StreamSource::Stdout,
+        );
+        assert!(matches!(
+            unnamed.first(),
+            Some(HarnessStreamEvent::LimitHit { kind, .. }) if kind == "rate_limit"
+        ));
         assert_eq!(
             limit("allowed_warning"),
             vec![HarnessStreamEvent::Quota {
@@ -1047,6 +1065,24 @@ mod tests {
                 },
             }]
         );
+        // A reset in milliseconds is kept as it is, and 0 is no reset time.
+        let hit_reset = |at: &str| {
+            let line = format!(
+                r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","rateLimitType":"five_hour","resetsAt":{at}}}}}"#
+            );
+            ClaudeCodeHarness
+                .parse_stream_line(&line, StreamSource::Stdout)
+                .into_iter()
+                .find_map(|e| {
+                    if let HarnessStreamEvent::LimitHit { reset_unix_ms, .. } = e {
+                        Some(reset_unix_ms)
+                    } else {
+                        None
+                    }
+                })
+        };
+        assert_eq!(hit_reset("1700000000000"), Some(reset_unix_ms));
+        assert_eq!(hit_reset("0"), Some(None));
         for quiet in ["allowed", "a_word_from_a_later_version"] {
             assert_eq!(limit(quiet), Vec::new(), "{quiet}");
         }

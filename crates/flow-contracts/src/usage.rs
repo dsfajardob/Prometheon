@@ -217,6 +217,10 @@ pub struct UsageResponse {
     /// The groups past the read's limit, summed as one row; absent when none were left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rest: Option<UsageTotals>,
+    /// Projects whose store could not be read (older than this Prometheon, unavailable or
+    /// failing): their usage is not in these totals. Absent when every store was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stores_left_out: Option<u32>,
 }
 
 /// One cell of a session's consult matrix: the consults one agent asked of another.

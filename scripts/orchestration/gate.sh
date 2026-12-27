@@ -327,7 +327,7 @@ elif [ "$mode" = "fast" ]; then
         crates/*)
           run_rust=1
           ;;
-        tests/fixtures/*)
+        tests/fixtures/*|tests/*/fixtures/*)
           run_rust=1
           ;;
       esac
@@ -470,7 +470,7 @@ elif [ "$mode" = "fast" ] && [ "$run_rust" -eq 1 ]; then
         for f in $changed_files; do
           case "$f" in
             crates/$cr/Cargo.toml|crates/$cr/migrations/*) whole=1 ;;
-            tests/fixtures/*)
+            tests/fixtures/*|tests/*/fixtures/*)
               # the integration files that read this fixture (by its file name or its folder)
               fx="$(basename "$f")"; fd="$(basename "$(dirname "$f")")"
               hits="$(grep -l -e "$fx" -e "fixtures/$fd" crates/$cr/tests/*.rs 2>/dev/null | head -8)"

@@ -94,10 +94,10 @@ export function formatSpan(ms: number, say: PlanText = PLAN_TEXT_EN): string {
   return say('spanMinutes', { m });
 }
 
-/** The share shown for a window: none once it reset or when the CLI printed none. */
+/** The share shown for a window: full while a hit holds it, else none once it reset or when the CLI printed none. */
 export function windowShare(w: PlanWindowState): number | null {
-  if (w.reset_since === true || (w.sample.used_percent == null && w.level !== 'exhausted')) return null;
   if (w.level === 'exhausted') return 100;
+  if (w.reset_since === true) return null;
   return w.sample.used_percent ?? null;
 }
 

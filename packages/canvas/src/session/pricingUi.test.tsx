@@ -4,7 +4,7 @@ import type { HarnessOverview, ModelPrice, PlanPriceEntry, SessionUsageReport, U
 import { makeSession } from '@prometheon/domain/testing';
 import { setLocale } from '@prometheon/ui';
 import { moneyShownIn } from '../dashboard/consumptionWords';
-import { CostLimitsEditor, ModelPriceCatalogEditor, PlanPricesEditor, PlanWorthView } from '../settings/PlansPricesSection';
+import { CostLimitsEditor, ModelPriceCatalogEditor, PlanPricesEditor, PlanWorthView, withModelPrice } from '../settings/PlansPricesSection';
 import { SessionPauseBanner } from './SessionPauseBanner';
 import { UsageView } from './UsageView';
 
@@ -179,7 +179,9 @@ describe('Settings > Plans and prices (PRICING-04)', () => {
 
   it('a model with no price reads not priced and a saved price is marked as yours', async () => {
     const saveModelPrice = vi.fn((_h: string, _m: string, p: ModelPrice) => Promise.resolve({ ...p, source: 'user' as const, effective_date: '2026-12-25' }));
-    render(<ModelPriceCatalogEditor client={{ saveModelPrice }} harnesses={[harness([{ id: 'm1', label: 'Model one', efforts: [] }, { id: 'mlx', label: 'Local', efforts: [], local: true }])]} />);
+    const onSaved = vi.fn();
+    const listed = [harness([{ id: 'm1', label: 'Model one', efforts: [] }, { id: 'mlx', label: 'Local', efforts: [], local: true }])];
+    render(<ModelPriceCatalogEditor client={{ saveModelPrice }} harnesses={listed} onSaved={onSaved} />);
     expect(screen.getByTestId('model-price-ClaudeCode-mlx').textContent).toContain('Runs on this computer');
     expect(screen.queryByTestId('model-price-mlx-input')).toBeNull();
     const row = screen.getByTestId('model-price-ClaudeCode-m1');
@@ -189,6 +191,11 @@ describe('Settings > Plans and prices (PRICING-04)', () => {
     fireEvent.click(screen.getByTestId('model-price-m1-save'));
     await waitFor(() => { expect(row.textContent).toContain('yours · 2026-12-25'); });
     expect(saveModelPrice).toHaveBeenCalledWith('ClaudeCode', 'm1', { input: 3, output: 15, cached_input: null });
+    // The CLI list the app holds takes the saved price: coming back shows it with no reload.
+    const saved = { input: 3, output: 15, cached_input: null, source: 'user' as const, effective_date: '2026-12-25' };
+    expect(onSaved).toHaveBeenCalledWith('ClaudeCode', 'm1', saved);
+    const after = withModelPrice(listed, 'ClaudeCode', 'm1', saved);
+    expect(after[0]?.descriptor.models.map((m) => m.price_per_mtok ?? null)).toEqual([saved, null]);
   });
 
   it('saves the session cost limit and the artifact limit, keeping the default of 200 MB', async () => {

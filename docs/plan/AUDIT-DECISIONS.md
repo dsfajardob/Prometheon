@@ -28,3 +28,5 @@ Also from the user: the 8 risky follow-ups are fixed now (fix/audit-risky, alrea
 **Added to Line C's small gaps after the audit (2026-12-27):**
 - Antigravity's tool `step_update` yields no ToolCall, ToolResult or Unknown event. QUALITY-01 found it and pins it as an ignored KNOWN test.
 - From RETENTION-06, if epic 018's fix round doesn't take them: undelivered-branch choices on soft delete, "Show archived" on the projects and sessions lists, and the session rename refusal.
+- From Line B's follow-up review (`docs/plan/lane-b/reviews/LANEB-FOLLOWUPS.md`): USAGE 13 reaches a screen; USAGE 12 runs to the end, not the last edit; the rest of METER N6; USAGE 6 for `agy`.
+- From the INSTALL fix round: T9's "unless a flow needs it" (needs a flow-to-harness helper); FU2 (cache headers, 404 for missing assets), FU4 (archives with a top folder), FU5 (::1 opener; open the running instance), FU6, FU7, FU8, FU10. **Compile and run the Windows uninstall/update code on a Windows machine or a CI Windows runner**: it has never been compiled (libsqlite3-sys can't cross-compile here).

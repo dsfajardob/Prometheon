@@ -375,6 +375,16 @@ async fn mutual_consults_run_concurrently_and_are_recorded() -> TestResult {
     db.list_conversations("ses_1", Some("turn_x"), None, &mut none)
         .await?;
     assert!(none.conversations.is_empty());
+    // Each consult's own usage record names who asked, though neither asker has finished.
+    let askers: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT agent_id, asker_agent_id FROM usage_records
+         WHERE consult_target IS NOT NULL ORDER BY agent_id",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    let want = [("agt_a", "agt_b"), ("agt_b", "agt_a")];
+    let want = want.map(|(t, a)| (t.to_owned(), Some(a.to_owned())));
+    assert_eq!(askers, want);
     Ok(())
 }
 
