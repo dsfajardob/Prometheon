@@ -27,6 +27,10 @@ function fakeRetention(archived: readonly FlowSummary[] = []): RetentionApiClien
     setArchived: vi.fn(() => Promise.resolve()),
     listArchivedAgents: vi.fn(() => Promise.resolve([])),
     listArchivedFlows: vi.fn(() => Promise.resolve([...archived])),
+    listRecentlyDeleted: vi.fn(() => Promise.resolve([])),
+    restore: vi.fn(() => Promise.resolve()),
+    purge: vi.fn(() => Promise.resolve()),
+    cleanUpBlobs: vi.fn(() => Promise.resolve({ blobs_removed: 0, bytes_removed: 0 })),
   };
 }
 

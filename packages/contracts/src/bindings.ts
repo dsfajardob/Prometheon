@@ -1484,6 +1484,12 @@ export type BillingSignalDef = {
 
 export type Blake3Hash = string;
 
+/**  What a blob sweep removed (`POST /api/storage/gc`): the blobs no record names any more. */
+export type BlobSweepReport = {
+	blobs_removed: number,
+	bytes_removed: number,
+};
+
 export type BoardColumn = "Backlog" | "InProgress" | "ToTest" | "HumanReview" | "Done" | "Blocked";
 
 export type BreakReason = ({ DataConditionMet: {
