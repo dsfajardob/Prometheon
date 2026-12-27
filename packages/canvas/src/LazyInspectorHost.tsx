@@ -43,6 +43,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { FlowApiClient, InvocationsApiClient, PluginsApiClient, PromptPartsClient, VersionsApiClient } from '@prometheon/domain';
+import { validationErrorText } from './flows/validationWords';
 import { getOfflineBundledAgents } from './offlineDefinitions';
 import {
   NodeReplacementPanel,
@@ -578,6 +579,7 @@ export function LazyInspectorHost(
               incidentUpstreamCount={incidentCounts.upstream}
               incidentDownstreamCount={incidentCounts.downstream}
               onReplaceNode={resolvedOnReplaceNode}
+              validationText={validationErrorText}
             />
           </DrawerShell>
         ) : effectiveMode === 'config' && ConfigEditor !== undefined ? (
