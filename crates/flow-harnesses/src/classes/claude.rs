@@ -567,7 +567,7 @@ fn parse_claude_json(
                 .unwrap_or(map);
             // The window refused; a refusal that names none holds the CLI ("rate_limit").
             let kind = first_non_empty_str(info, &["rateLimitType", "kind"])
-                .unwrap_or("rate_limit")
+                .unwrap_or(flow_contracts::plans::UNNAMED_LIMIT_KIND)
                 .to_owned();
             let message = first_non_empty_str(info, &["message", "status"]).map(str::to_owned);
             // Seconds or milliseconds, as the plan windows read them; 0 is no time.

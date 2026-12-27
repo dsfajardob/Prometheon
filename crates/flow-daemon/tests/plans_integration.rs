@@ -272,6 +272,78 @@ async fn windows_a_run_printed_are_kept_on_change_and_its_limit_hit_recorded() -
     Ok(())
 }
 
+/// A refusal that names no window holds the CLI as a whole: the runner stores it with no
+/// window (never as a window called "rate_limit"), and `GET /api/plans` says the CLI is at its
+/// limit. So does a hit on a window the CLI never printed a reading of (LANEB-FOLLOWUPS take 1).
+#[tokio::test]
+async fn a_refusal_no_window_can_show_holds_the_cli_itself() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let store = WorkspaceStores::new().open(ws.path()).await?;
+    let now = now_utc_ms();
+    let hour = 3_600_000;
+    let unnamed = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected",
+        "resetsAt": (now + hour) / 1000}});
+    let adapter = Arc::new(Printed(Mutex::new(vec![unnamed.to_string()]), true, AtomicUsize::new(0)));
+    runner(adapter, "ClaudeCode")
+        .run(&store, request(plan(ws.path())?))
+        .await;
+    let pool = store.db().pool();
+    let (_, hits) = plans_db::read_plans(pool, now_utc_ms()).await?;
+    let stored: Vec<_> = (hits.iter())
+        .map(|h| (h.harness_id.as_str(), h.window_key.as_deref()))
+        .collect();
+    assert_eq!(stored, [("ClaudeCode", None)]);
+    // Codex printed only its 5-hour window, then was refused on a window it never showed.
+    let reading = PlanWindowReading {
+        harness_id: HarnessId::new("Codex"),
+        sample: PlanWindowSample {
+            window_key: "5h".into(),
+            label: "5h".into(),
+            used_percent: Some(40.0),
+            resets_at_utc_ms: Some(now + 4 * hour),
+        },
+        read_at_utc_ms: now - 60_000,
+        source: PlanReadingSource::PostRun,
+        invocation_id: None,
+    };
+    plans_db::save_readings(pool, &[reading], now).await?;
+    let hit = ProviderLimitEvent {
+        harness_id: HarnessId::new("Codex"),
+        window_key: Some("weekly_opus".into()),
+        message: None,
+        resets_at_utc_ms: Some(now + hour),
+        hit_at_utc_ms: now - 30_000,
+        invocation_id: None,
+        session_id: None,
+        tokens_before: None,
+    };
+    plans_db::record_limit(pool, &hit).await?;
+    drop(store);
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(Counting(Arc::new(AtomicUsize::new(0))));
+    let d = start_daemon_with_detector(support::accepted(config), detector).await?;
+    let project = json!({"name": "Shop", "description": "", "root_path": ws.path()});
+    let (status, _) = send(&d, Method::POST, "/api/projects", project).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, body) = send(&d, Method::GET, "/api/plans", Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let until = |cli: &str| {
+        (body["clis"].as_array().into_iter().flatten())
+            .find(|c| c["harness_id"] == json!(cli))
+            .map(|c| c["at_limit_until_utc_ms"].clone())
+    };
+    assert!(
+        until("ClaudeCode").and_then(|v| v.as_i64()).is_some_and(|t| t > now),
+        "Claude is at its limit: {body}"
+    );
+    assert_eq!(until("Codex"), Some(json!(now + hour)), "{body}");
+    Ok(())
+}
+
 /// Codex's windows come from its session record, at the end of a run that ended by itself,
 /// through the fake CLI: they reach the store.
 #[tokio::test]

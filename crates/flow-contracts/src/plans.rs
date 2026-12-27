@@ -6,6 +6,10 @@ use specta::Type;
 
 use crate::{AgentId, HarnessId, LoginState, SessionId};
 
+/// The kind of a limit hit whose CLI named no window. Such a hit holds the CLI as a whole: it is
+/// stored with no window, never as a window of this name (FTR-METER, follow-up 11).
+pub const UNNAMED_LIMIT_KIND: &str = "rate_limit";
+
 /// One window as a CLI printed it (a stream line, or its output after a run). `window_key` is
 /// the CLI's own name for the window (`5h`, `weekly`); `used_percent` is `None` when the CLI
 /// named the window without a share.
