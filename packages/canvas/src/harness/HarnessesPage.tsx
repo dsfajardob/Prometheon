@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { HarnessCommandReport, HarnessId, HarnessOverview, PluginRegistry } from '@prometheon/contracts';
 import type { HarnessConfigApiClient } from '@prometheon/domain';
-import { Button, ErrorBanner, PageContainer, PageHeader, Skeleton } from '@prometheon/ui';
+import { Button, ErrorBanner, PageContainer, PageHeader, Skeleton, getLocale, translate, useI18n } from '@prometheon/ui';
 import { ArrowLeft } from 'lucide-react';
 import { HarnessScreenShell, extractDaemonError } from './HarnessScreenShell';
 
@@ -16,6 +16,7 @@ export interface HarnessesPageProps {
 
 export function HarnessesPage(props: HarnessesPageProps): ReactElement {
   const { harnessId, harnesses, harnessClient, registry, onBack } = props;
+  const { t } = useI18n();
   const [loaded, setLoaded] = useState<{
     readonly client: HarnessConfigApiClient;
     readonly overviews: readonly HarnessOverview[];
@@ -42,7 +43,7 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
     (command: string): Promise<HarnessCommandReport> =>
       harnessClient !== undefined
         ? harnessClient.runHarnessCommand(harnessId, { command })
-        : Promise.reject(new Error('Harness command execution requires a running daemon.')),
+        : Promise.reject(new Error(translate(getLocale(), 'harnessPage.needsDaemonRun'))),
     [harnessClient, harnessId],
   );
 
@@ -62,11 +63,11 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
     <div data-testid="harnesses-page-fallback" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
       <PageContainer>
         <PageHeader
-          title="Harness"
+          title={t('harnessPage.title')}
           eyebrow={
             <Button variant="ghost" size="sm" onClick={onBack} testId="harness-back-to-agents" className="-ml-2.5">
               <ArrowLeft aria-hidden="true" />
-              <span>Back to Agents</span>
+              <span>{t('harnessScreen.back')}</span>
             </Button>
           }
         />
@@ -76,10 +77,10 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
             <Skeleton className="h-16 w-full" />
           </div>
         ) : current?.error !== null && current?.error !== undefined ? (
-          <ErrorBanner title="Failed to load harness" messages={[current.error]} testId="harness-load-error" />
+          <ErrorBanner title={t('harnessPage.loadFailed')} messages={[current.error]} testId="harness-load-error" />
         ) : (
           <p data-testid="harness-not-found" className="text-[13px] text-muted-foreground">
-            {harnessClient === undefined ? 'Harness details require a running daemon.' : `Harness "${harnessId}" was not found.`}
+            {harnessClient === undefined ? t('harnessPage.needsDaemon') : t('harnessPage.notFound', { id: harnessId })}
           </p>
         )}
       </PageContainer>

@@ -8,6 +8,7 @@ import type {
   ReportMeter,
   ReportTone,
 } from '@prometheon/contracts';
+import { getLocale, useI18n } from '@prometheon/ui';
 
 const METER_FILL_CLASS: Readonly<Record<ReportTone, string>> = {
   critical: 'bg-status-error',
@@ -42,7 +43,7 @@ export function resolveMeterTone(usedPercent: number, tone: ReportTone): ReportT
 }
 
 export function formatResetTime(utcMs: number): string {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(utcMs));
+  return new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(utcMs));
 }
 
 export function ReportMeterItem(props: {
@@ -51,8 +52,9 @@ export function ReportMeterItem(props: {
   readonly fillTestId?: string | undefined;
 }): ReactElement {
   const { meter, testId, fillTestId } = props;
+  const { t } = useI18n();
   const remaining = 100 - clampPercent(meter.used_percent);
-  const pctLabel = `${String(remaining)}% remaining`;
+  const pctLabel = t('harnessMeter.remaining', { pct: remaining });
   const tone = resolveMeterTone(meter.used_percent, meter.tone);
   const note = meter.note?.trim() ?? '';
 
@@ -78,7 +80,7 @@ export function ReportMeterItem(props: {
         />
       </div>
       {meter.resets_at_utc_ms !== undefined && meter.resets_at_utc_ms !== null ? (
-        <p className="text-xs tabular-nums text-muted-foreground">{`Resets ${formatResetTime(meter.resets_at_utc_ms)}`}</p>
+        <p className="text-xs tabular-nums text-muted-foreground">{t('harnessMeter.resets', { when: formatResetTime(meter.resets_at_utc_ms) })}</p>
       ) : note.length > 0 ? (
         <p className="text-xs text-muted-foreground">{note}</p>
       ) : null}
@@ -88,11 +90,12 @@ export function ReportMeterItem(props: {
 
 export function ReportOutcomeFooter(props: { readonly report: HarnessCommandReport }): ReactElement {
   const { report } = props;
+  const { t } = useI18n();
   const label = report.timed_out
-    ? 'Timed out'
+    ? t('harnessMeter.timedOut')
     : report.exit_code === null || report.exit_code === undefined
-      ? 'Ended by signal'
-      : `Exit code ${String(report.exit_code)}`;
+      ? t('harnessMeter.signal')
+      : t('harnessMeter.exitCode', { code: report.exit_code });
   const toneClass = report.timed_out
     ? 'text-status-warning'
     : report.exit_code === 0 ? 'text-muted-foreground' : 'text-status-error';
@@ -171,6 +174,7 @@ export function renderReportSection(section: HarnessReportSection): ReactElement
 
 export function DefaultHarnessCommandDisplay(props: HarnessCommandDisplayProps): ReactElement {
   const { report } = props;
+  const { t } = useI18n();
   return (
     <div data-testid="default-harness-command-display" className="space-y-3">
       {report.sections.length === 0 ? (
@@ -179,7 +183,7 @@ export function DefaultHarnessCommandDisplay(props: HarnessCommandDisplayProps):
             {report.raw}
           </pre>
         ) : (
-          <p className="text-xs text-muted-foreground">No output.</p>
+          <p className="text-xs text-muted-foreground">{t('harnessScreen.noOutput')}</p>
         )
       ) : (
         <div className="space-y-4">

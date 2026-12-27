@@ -3,7 +3,8 @@ import type { ReactElement } from 'react';
 import { useDisclaimerStore, useNavigationStore, useSessionStore } from '@prometheon/domain';
 import type { RecoveryAction, RecoveryClient } from '@prometheon/domain';
 import type { PauseReason, StoppedSessionNotice } from '@prometheon/contracts';
-import { Button } from '@prometheon/ui';
+import { Button, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 
 export interface RecoveryBannerStripProps {
   readonly client: RecoveryClient | null | undefined;
@@ -12,15 +13,11 @@ export interface RecoveryBannerStripProps {
 /** How many sessions the strip links by name before it counts the rest, so it stays one line. */
 const MAX_LINKS = 3;
 
-function sessionsWord(count: number): string {
-  return count === 1 ? 'session' : 'sessions';
-}
-
 /** Why a listed session waits, in the words the strip uses; empty for any other pause. */
 function waitsAfter(reason: PauseReason): string {
   switch (reason.reason) {
-    case 'restart': return ' after a restart';
-    case 'emergency_stop': return ' after an emergency stop';
+    case 'restart': return ` ${translate(getLocale(), 'recoveryBanner.afterRestart')}`;
+    case 'emergency_stop': return ` ${translate(getLocale(), 'recoveryBanner.afterStop')}`;
     case 'user': case 'quota': case 'limit': case 'failure': case 'disclaimer_required': return '';
     default: return reason satisfies never;
   }
@@ -36,9 +33,9 @@ function waitGroups(sessions: readonly StoppedSessionNotice[]): readonly { reado
   return [...counts].map(([words, count]) => ({ words, count }));
 }
 
-const FAILED_VERB: Readonly<Record<RecoveryAction, string>> = {
-  'load': 'read the stopped sessions', 'resume-all': 'resume the sessions', 'dismiss': 'dismiss the sessions',
-  'resume-triggers': 'switch triggers on', 'emergency-stop': 'stop everything',
+const FAILED_VERB: Readonly<Record<RecoveryAction, MessageKey>> = {
+  'load': 'recoveryBanner.failed.load', 'resume-all': 'recoveryBanner.failed.resumeAll', 'dismiss': 'recoveryBanner.failed.dismiss',
+  'resume-triggers': 'recoveryBanner.failed.resumeTriggers', 'emergency-stop': 'recoveryBanner.failed.emergencyStop',
 };
 
 /**
@@ -52,6 +49,7 @@ export function RecoveryBannerStrip(props: RecoveryBannerStripProps): ReactEleme
   const openSession = useNavigationStore((s) => s.openSession);
   const [busy, setBusy] = useState<boolean>(false);
   const [note, setNote] = useState<{ readonly text: string; readonly failed: boolean } | null>(null);
+  const { t, locale } = useI18n();
 
   useEffect((): void => {
     if (client !== null && client !== undefined) void useSessionStore.getState().recoveryAction('load', client);
@@ -75,10 +73,10 @@ export function RecoveryBannerStrip(props: RecoveryBannerStripProps): ReactEleme
       setBusy(false);
       const left = useSessionStore.getState().recoveryBanner?.sessions.length ?? 0;
       if (error !== null) {
-        setNote({ text: `Could not ${FAILED_VERB[action]}: ${error}`, failed: true });
+        setNote({ text: translate(getLocale(), FAILED_VERB[action], { error }), failed: true });
       } else if (action === 'resume-all' && left > 0 && !useDisclaimerStore.getState().promptOpen) {
         // A refusal for the disclaimer opened its dialog: nothing else to say here.
-        setNote({ text: `${String(left)} ${sessionsWord(left)} did not resume; resume ${left === 1 ? 'it' : 'them'} from ${left === 1 ? 'its' : 'their'} own page.`, failed: false });
+        setNote({ text: translate(getLocale(), left === 1 ? 'recoveryBanner.notResumed.one' : 'recoveryBanner.notResumed.other', { n: left }), failed: false });
       }
     });
   };
@@ -87,23 +85,23 @@ export function RecoveryBannerStrip(props: RecoveryBannerStripProps): ReactEleme
     <div
       data-testid="recovery-banner-strip"
       role="region"
-      aria-label={afterStop || report !== null ? 'Sessions waiting after an emergency stop' : 'Sessions waiting after a restart'}
+      aria-label={t(afterStop || report !== null ? 'recoveryBanner.ariaStop' : 'recoveryBanner.ariaRestart')}
       className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-muted/40 px-4 py-2 text-xs text-foreground"
     >
       {report !== null ? (
         <span data-testid="emergency-stop-counts" className="font-medium text-status-error">
-          {'Stopped everything: '}
+          {`${t('recoveryBanner.stoppedAll')} `}
           {stillPaused > 0 ? (
             <>
               <span className="tabular-nums">{stillPaused}</span>
-              {` ${sessionsWord(stillPaused)} paused, `}
+              {` ${t(stillPaused === 1 ? 'recoveryBanner.paused.one' : 'recoveryBanner.paused.other')} `}
             </>
           ) : null}
           <span className="tabular-nums">{report.cut_run_count}</span>
-          {` ${report.cut_run_count === 1 ? 'run' : 'runs'} cut in `}
-          <span className="tabular-nums">{(report.elapsed_ms / 1000).toFixed(1)}</span>
+          {` ${t(report.cut_run_count === 1 ? 'recoveryBanner.cut.one' : 'recoveryBanner.cut.other')} `}
+          <span className="tabular-nums">{formatNumber(report.elapsed_ms / 1000, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</span>
           {' s'}
-          {(report.unfinished_hooks ?? []).length > 0 ? '; some runs are still stopping' : ''}
+          {(report.unfinished_hooks ?? []).length > 0 ? t('recoveryBanner.stillStopping') : ''}
         </span>
       ) : null}
       {/* Right after a stop its counts line says it: the waiting line is not said twice. */}
@@ -111,16 +109,16 @@ export function RecoveryBannerStrip(props: RecoveryBannerStripProps): ReactEleme
         <span data-testid="recovery-banner-waiting" className="font-medium">
           {groups.map((g, i) => (
             <span key={g.words}>
-              {i > 0 ? ' and ' : ''}
+              {i > 0 ? ` ${t('recoveryBanner.and')} ` : ''}
               <span className="tabular-nums">{g.count}</span>
-              {i === 0 ? ` ${g.count === 1 ? 'session waits' : 'sessions wait'}` : ''}
+              {i === 0 ? ` ${t(g.count === 1 ? 'recoveryBanner.waits.one' : 'recoveryBanner.waits.other')}` : ''}
               {g.words}
             </span>
           ))}
-          {projects.length > 0 ? ` in ${projects.join(', ')}` : ''}
+          {projects.length > 0 ? ` ${t('recoveryBanner.inProjects', { projects: projects.join(', ') })}` : ''}
         </span>
       ) : report === null ? (
-        <span className="text-muted-foreground">Triggers wait until you switch them on.</span>
+        <span className="text-muted-foreground">{t('recoveryBanner.triggersWait')}</span>
       ) : null}
       <span className="flex min-w-0 items-center gap-x-2 overflow-hidden whitespace-nowrap">
         {banner.sessions.slice(0, MAX_LINKS).map((s) => (
@@ -133,7 +131,7 @@ export function RecoveryBannerStrip(props: RecoveryBannerStripProps): ReactEleme
         ))}
         {more > 0 ? (
           <span data-testid="recovery-banner-more" className="text-muted-foreground">
-            and <span className="tabular-nums">{more}</span> more
+            {t('recoveryBanner.and')} <span className="tabular-nums">{more}</span> {t('recoveryBanner.more')}
           </span>
         ) : null}
       </span>
@@ -143,17 +141,17 @@ export function RecoveryBannerStrip(props: RecoveryBannerStripProps): ReactEleme
       <span className="ml-auto flex items-center gap-1.5">
         {count > 0 ? (
           <Button type="button" variant="primary" size="sm" testId="recovery-banner-resume-all" disabled={busy} onClick={(): void => { act('resume-all'); }}>
-            Resume all
+            {t('recoveryBanner.resumeAll')}
           </Button>
         ) : null}
         {banner.triggers_suspended ? (
-          <Button type="button" variant="outline" size="sm" testId="recovery-banner-resume-triggers" title="Triggers wait until you switch them on" disabled={busy} onClick={(): void => { act('resume-triggers'); }}>
-            Switch triggers on
+          <Button type="button" variant="outline" size="sm" testId="recovery-banner-resume-triggers" title={t('recoveryBanner.triggersWaitTitle')} disabled={busy} onClick={(): void => { act('resume-triggers'); }}>
+            {t('recoveryBanner.resumeTriggers')}
           </Button>
         ) : null}
         {count > 0 ? (
           <Button type="button" variant="ghost" size="sm" testId="recovery-banner-dismiss" disabled={busy} onClick={(): void => { act('dismiss'); }}>
-            Dismiss
+            {t('recoveryBanner.dismiss')}
           </Button>
         ) : null}
       </span>

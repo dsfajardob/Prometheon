@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentProfile, LinkedFolder } from '@prometheon/contracts';
 import { canAgentRunShell, useDisclaimerStore } from '@prometheon/domain';
-import { Button, Dialog, DialogContent } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, useI18n } from '@prometheon/ui';
 import { Terminal } from 'lucide-react';
 
 export interface ExecutionDisclaimerPanelProps {
@@ -26,6 +26,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
   const [busy, setBusy] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
+  const { t } = useI18n();
   if (view === null || (view.status.status === 'accepted' && !showAccepted)) return null;
   const accepted = view.status.status === 'accepted';
   const { disclaimer } = view;
@@ -48,7 +49,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
         <h3 id={titleId} className="text-sm font-semibold tracking-tight text-foreground">{disclaimer.title}</h3>
         <p className="text-muted-foreground">
           {disclaimer.summary}
-          {view.status.status === 'outdated_version' ? ' The text changed since you last accepted it.' : ''}
+          {view.status.status === 'outdated_version' ? ` ${t('disclaimer.outdated')}` : ''}
         </p>
       </div>
       <dl className="grid grid-cols-2 gap-x-6 gap-y-2">
@@ -59,7 +60,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
           </div>
         ))}
       </dl>
-      {accepted ? <p data-testid="execution-disclaimer-accepted" className="text-muted-foreground">You accepted this text.</p> : (
+      {accepted ? <p data-testid="execution-disclaimer-accepted" className="text-muted-foreground">{t('disclaimer.accepted')}</p> : (
       <div className="flex items-center justify-between gap-3">
         <label className="flex items-center gap-2 text-foreground">
           <input
@@ -71,7 +72,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
             disabled={busy}
             onChange={(e): void => { setUnderstood(e.currentTarget.checked); }}
           />
-          I understand
+          {t('disclaimer.understand')}
         </label>
         <Button
           type="button"
@@ -99,6 +100,7 @@ export function ExecutionDisclaimerDialog(): ReactElement | null {
   const open = useDisclaimerStore((s) => s.promptOpen);
   const view = useDisclaimerStore((s) => s.view);
   const loadError = useDisclaimerStore((s) => s.loadError);
+  const { t } = useI18n();
   const [seenOpen, setSeenOpen] = useState<boolean>(false);
   const [returnTo, setReturnTo] = useState<HTMLElement | null>(null);
   if (open !== seenOpen) {
@@ -113,21 +115,21 @@ export function ExecutionDisclaimerDialog(): ReactElement | null {
   return createPortal(
     <div className="relative z-[60]">
     <Dialog open={open} onOpenChange={(next): void => { if (!next) close(); }}>
-      <DialogContent testId="execution-disclaimer-dialog" ariaLabel="Local execution disclaimer" className="max-w-2xl">
+      <DialogContent testId="execution-disclaimer-dialog" ariaLabel={t('disclaimer.aria')} className="max-w-2xl">
         <div className="px-5 py-5">
           {view !== null && view.status.status === 'accepted' ? (
             <ExecutionDisclaimerPanel showAccepted />
           ) : view === null && loadError !== null ? (
             <div className="flex items-center justify-between gap-3 text-xs">
               <p role="alert" data-testid="execution-disclaimer-load-error" className="text-status-error">
-                The disclaimer could not be read: {loadError}
+                {t('disclaimer.readFailed', { error: loadError })}
               </p>
               <Button type="button" variant="secondary" size="sm" testId="execution-disclaimer-retry" onClick={(): void => { void useDisclaimerStore.getState().load(); }}>
-                Try again
+                {t('disclaimer.retry')}
               </Button>
             </div>
           ) : view === null ? (
-            <p className="text-xs text-muted-foreground">Reading the disclaimer…</p>
+            <p className="text-xs text-muted-foreground">{t('disclaimer.reading')}</p>
           ) : (
             <ExecutionDisclaimerPanel primary onAccepted={close} />
           )}
@@ -154,6 +156,7 @@ const NAMED_AGENTS = 3;
  */
 export function ShellFolderWarning(props: ShellFolderWarningProps): ReactElement | null {
   const { folders, agents, testId } = props;
+  const { t } = useI18n();
   const shell = agents.filter(canAgentRunShell);
   if (folders.length === 0 || shell.length === 0) return null;
   const more = shell.length - NAMED_AGENTS;
@@ -162,9 +165,7 @@ export function ShellFolderWarning(props: ShellFolderWarningProps): ReactElement
     <p role="note" data-testid={testId} className="flex items-start gap-2 rounded-lg bg-status-warning/14 px-3.5 py-2.5 text-xs text-foreground">
       <Terminal className="mt-0.5 size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
       <span>
-        {names}
-        {more > 0 ? <> and <span className="tabular-nums">{more}</span> more</> : null}
-        {' can run shell commands in these folders as you. A folder’s access setting guides agents but does not stop a command.'}
+        {more > 0 ? t('shellWarning.more', { names, n: more }) : t('shellWarning.names', { names })}
       </span>
     </p>
   );
