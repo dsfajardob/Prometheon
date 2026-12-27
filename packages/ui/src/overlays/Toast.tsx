@@ -1,0 +1,227 @@
+import { useSyncExternalStore } from 'react';
+import type { ReactElement } from 'react';
+import { Button } from '../Button';
+import { cn } from '../classNames';
+import { useI18n } from '../i18n';
+
+export type ToastTone = 'info' | 'success' | 'warning' | 'error';
+
+export interface ToastAction {
+  readonly label: string;
+  readonly onClick: () => void;
+}
+
+export interface ToastEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly description?: string | undefined;
+  readonly tone: ToastTone;
+  readonly action?: ToastAction | undefined;
+}
+
+export interface ToastOptions {
+  readonly description?: string | undefined;
+  readonly tone?: ToastTone | undefined;
+  readonly durationMs?: number | undefined;
+  readonly action?: ToastAction | undefined;
+}
+
+type ToastListener = () => void;
+
+const toastListeners = new Set<ToastListener>();
+let toastQueue: readonly ToastEntry[] = [];
+let toastCounter = 0;
+
+function emitToastChange(): void {
+  for (const listener of toastListeners) {
+    listener();
+  }
+}
+
+export function dismissToast(id: string): void {
+  const next = toastQueue.filter((entry) => entry.id !== id);
+  if (next.length !== toastQueue.length) {
+    toastQueue = next;
+    emitToastChange();
+  }
+}
+
+export function clearToasts(): void {
+  if (toastQueue.length > 0) {
+    toastQueue = [];
+    emitToastChange();
+  }
+}
+
+function pushToast(title: string, options?: ToastOptions): string {
+  toastCounter += 1;
+  const id = `toast-${String(toastCounter)}`;
+  const entry: ToastEntry = {
+    id,
+    title,
+    description: options?.description,
+    tone: options?.tone ?? 'info',
+    action: options?.action,
+  };
+  toastQueue = [...toastQueue.slice(-3), entry];
+  emitToastChange();
+
+  const durationMs = options?.durationMs ?? 4500;
+  if (durationMs > 0 && typeof setTimeout === 'function') {
+    setTimeout(() => {
+      dismissToast(id);
+    }, durationMs);
+  }
+  return id;
+}
+
+export interface ToastApi {
+  (title: string, options?: ToastOptions): string;
+  readonly success: (title: string, options?: Omit<ToastOptions, 'tone'>) => string;
+  readonly error: (title: string, options?: Omit<ToastOptions, 'tone'>) => string;
+  readonly warning: (title: string, options?: Omit<ToastOptions, 'tone'>) => string;
+  readonly info: (title: string, options?: Omit<ToastOptions, 'tone'>) => string;
+  readonly dismiss: (id: string) => void;
+  readonly clear: () => void;
+}
+
+function toastCallable(title: string, options?: ToastOptions): string {
+  return pushToast(title, options);
+}
+
+toastCallable.success = function toastSuccess(
+  title: string,
+  options?: Omit<ToastOptions, 'tone'>,
+): string {
+  return pushToast(title, { ...options, tone: 'success' });
+};
+
+toastCallable.error = function toastError(
+  title: string,
+  options?: Omit<ToastOptions, 'tone'>,
+): string {
+  return pushToast(title, { ...options, tone: 'error' });
+};
+
+toastCallable.warning = function toastWarning(
+  title: string,
+  options?: Omit<ToastOptions, 'tone'>,
+): string {
+  return pushToast(title, { ...options, tone: 'warning' });
+};
+
+toastCallable.info = function toastInfo(
+  title: string,
+  options?: Omit<ToastOptions, 'tone'>,
+): string {
+  return pushToast(title, { ...options, tone: 'info' });
+};
+
+toastCallable.dismiss = dismissToast;
+toastCallable.clear = clearToasts;
+
+export const toast: ToastApi = toastCallable;
+
+function subscribeToasts(listener: ToastListener): () => void {
+  toastListeners.add(listener);
+  return (): void => {
+    toastListeners.delete(listener);
+  };
+}
+
+function getToastsSnapshot(): readonly ToastEntry[] {
+  return toastQueue;
+}
+
+export function Toaster(): ReactElement | null {
+  const entries = useSyncExternalStore(
+    subscribeToasts,
+    getToastsSnapshot,
+    getToastsSnapshot,
+  );
+  const { t } = useI18n();
+
+  if (entries.length === 0) {
+    return null;
+  }
+
+  return (
+    <div
+      aria-live="polite"
+      data-testid="prometheon-toaster"
+      className="pointer-events-none fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2"
+    >
+      {entries.map((entry) => {
+        const dotClass =
+          entry.tone === 'success'
+            ? 'bg-status-success'
+            : entry.tone === 'warning'
+              ? 'bg-status-warning'
+              : entry.tone === 'error'
+                ? 'bg-status-error'
+                : 'bg-status-running';
+        return (
+          <div
+            key={entry.id}
+            role="status"
+            data-testid={`toast-item-${entry.id}`}
+            className="pointer-events-auto flex items-start justify-between gap-3 rounded-lg border border-border bg-popover/95 px-3.5 py-2.5 text-popover-foreground shadow-pop backdrop-blur-md"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-2">
+              <span
+                aria-hidden="true"
+                className={cn('mt-1.5 size-2 shrink-0 rounded-full', dotClass)}
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-medium text-popover-foreground">
+                  {entry.title}
+                </p>
+                {entry.description !== undefined &&
+                entry.description.length > 0 ? (
+                  <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
+                    {entry.description}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {entry.action !== undefined ? (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  testId={`toast-action-${entry.id}`}
+                  onClick={(): void => {
+                    entry.action?.onClick();
+                    dismissToast(entry.id);
+                  }}
+                >
+                  {entry.action.label}
+                </Button>
+              ) : null}
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                ariaLabel={t('ui.toast.dismiss')}
+                onClick={(): void => {
+                  dismissToast(entry.id);
+                }}
+                className="size-6"
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={1.75}
+                  strokeLinecap="round"
+                >
+                  <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+              </Button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
