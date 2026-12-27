@@ -19,6 +19,7 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  useI18n,
 } from '@prometheon/ui';
 import { Sparkles } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
@@ -133,20 +134,21 @@ export function BuilderModalSheet(props: BuilderModalSheetProps): ReactElement |
     };
   }, [client, lockedScope, open, projectId]);
 
+  const { t } = useI18n();
   if (!open) return null;
 
   const scopeBadge =
     lockedScope.targetFlowId !== undefined
-      ? `Flow · ${lockedScope.entityTitle ?? lockedScope.targetFlowId}`
+      ? `${t('glossary.flow.label')} · ${lockedScope.entityTitle ?? lockedScope.targetFlowId}`
       : lockedScope.targetAgentId !== undefined
-        ? `Agent · ${lockedScope.entityTitle ?? lockedScope.targetAgentId}`
-        : 'New agent';
+        ? `${t('flowGraph.toolbar.agent')} · ${lockedScope.entityTitle ?? lockedScope.targetAgentId}`
+        : t('flows.builder.newAgent');
 
   return (
     <Dialog open={open} onOpenChange={(next): void => { if (!next) onClose(); }}>
       <DialogContent
         testId="builder-modal-sheet"
-        ariaLabel="Builder modal sheet"
+        ariaLabel={t('flows.builder.label')}
         className="h-[85vh] max-h-[85vh] w-[92vw] max-w-6xl"
       >
         <DialogHeader className="pr-10">
@@ -156,7 +158,7 @@ export function BuilderModalSheet(props: BuilderModalSheetProps): ReactElement |
             <Badge variant="outline" testId="builder-modal-scope-badge">{scopeBadge}</Badge>
           </div>
           <DialogDescription>
-            Design or refine this configuration with Builder, then review &amp; save when ready.
+            {t('flows.builder.description')}
           </DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-1 overflow-hidden">

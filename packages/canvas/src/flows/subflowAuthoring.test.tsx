@@ -69,7 +69,7 @@ describe('Flows that run flows: simple changes in place, the palette picker and 
   afterEach(() => { cleanup(); });
 
   const SAVE_CASES = [
-    { label: 'others run it', usages: [usage('flw_top', 'Game studio'), usage('flw_jam', 'Jam studio'), usage('flw_old', 'Old studio', 2)], warning: 'This changes Dev wherever it is used: Game studio, Jam studio.' },
+    { label: 'others run it', usages: [usage('flw_top', 'Game studio'), usage('flw_jam', 'Jam studio'), usage('flw_old', 'Old studio', 2)], warning: 'This changes Dev wherever it is used: Game studio and Jam studio.' },
     { label: 'only this flow runs it', usages: [usage('flw_top', 'Game studio')], warning: null },
   ] as const;
   it.each(SAVE_CASES)('changes only model/effort, on/off, loop max and Wait for me, and saves a new version ($label)', async ({ usages, warning }) => {

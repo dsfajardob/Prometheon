@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type { FlowGraph, FlowId, FlowTurnDef } from '@prometheon/contracts';
+import { useI18n } from '@prometheon/ui';
 
 export interface MiniFlowGraphPreviewProps {
   readonly flowId: FlowId;
@@ -11,6 +12,7 @@ export function MiniFlowGraphPreview(
   props: MiniFlowGraphPreviewProps,
 ): ReactElement {
   const { flowId, graph, fallbackNodeCount = 3 } = props;
+  const { t } = useI18n();
 
   const sortedTurns: readonly FlowTurnDef[] =
     graph !== null && (graph.ui_meta?.turns.length ?? 0) > 0
@@ -59,7 +61,7 @@ export function MiniFlowGraphPreview(
       viewBox="0 0 320 68"
       height={68}
       role="img"
-      aria-label={`Mini graph preview for ${flowId}`}
+      aria-label={t('flows.preview', { id: flowId })}
       className="h-[68px] w-full rounded-md bg-muted/60"
     >
 
