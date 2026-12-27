@@ -5863,4 +5863,15 @@ export const es: Catalog = {
   'subflowRule.stepDisallows': '\'{step}\' no admite un flujo dentro.',
   'subflowRule.targetMissing': 'No se encontró el flujo \'{flow}\' que ejecuta \'{step}\'.',
   'subflowRule.treeTooLarge': 'Este flujo ejecuta más de {max} flujos distintos dentro; se permiten como máximo {max}.',
+  // LANGUAGE-DEV2: dev merge strings
+  'projectRecords.alsoDelete': 'Eliminar también sus registros en {folder}',
+  'projectRecords.confirmHint': 'Prometheon olvida este proyecto y elimina sus registros. Esto no se puede deshacer.',
+  'projectRecords.confirmTitle': '¿Eliminar del todo los registros de {name}?',
+  'projectRecords.continue': 'Continuar',
+  'projectRecords.deleteRecords': 'Eliminar registros',
+  'projectRecords.deletedFrom': 'Lo que se elimina de {folder}',
+  'projectRecords.itsFolder': 'su carpeta',
+  'projectRecords.nextStepHint': 'Prometheon olvida este proyecto. A continuación verás qué se quita al eliminar sus registros y lo confirmarás otra vez.',
+  'projectRecords.nothingElse': 'No se toca nada más de la carpeta.',
+  'projectRecords.runWorkLost': 'Se pierde el trabajo que quede en las carpetas de ejecución dentro de .prometheon.',
 };

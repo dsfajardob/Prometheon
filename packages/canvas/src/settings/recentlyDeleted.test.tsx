@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import type { Project, RetentionDeletedItem, StorageUsageResponse } from '@prometheon/contracts';
 import { createRetentionApiClient, createSpec002ApiClient, useProjectStore } from '@prometheon/domain';
 import type { RetentionApiClient, StorageApiClient } from '@prometheon/domain';
+import { setLocale } from '@prometheon/ui';
 import DataStorageSection from './DataStorageSection';
 import { goesForGoodIn } from './RecentlyDeletedPanel';
 import { SettingsClientsContext } from './SettingsPage';
@@ -169,6 +170,32 @@ describe('Settings > Data and storage: Recently deleted and cleanup (1440x900)',
     expect(deletes()[1]).toEqual(['http://daemon.test/api/retention/purge/project/prj_b', {
       method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delete_records: true }),
     }]);
+  });
+
+  it('asks about deleting a project\'s records in plain Spanish', async () => {
+    setLocale('es');
+    try {
+      const preview = { removed: { sessions: 2, runs: 0, cards: 0, flows: 0, agents: 0, assets: 0 }, kept_folders: [], kept_delivered_commits: 0, undelivered_branches: [], restorable_until_utc_ms: 1 };
+      vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(new Response(
+        url.endsWith('/api/retention/recently-deleted') ? JSON.stringify([{ ...deleted('project', 'prj_a', 'Alpha', 6), folder: '/Users/dev/app' }]) : JSON.stringify(preview),
+        { status: 200 },
+      ))));
+      renderData(createRetentionApiClient('http://daemon.test/'));
+      fireEvent.click(await screen.findByTestId('settings-recently-deleted-purge-prj_a'));
+      const dialog = screen.getByTestId('settings-recently-deleted-purge-dialog');
+      expect(dialog.textContent).toContain('Eliminar también sus registros en /Users/dev/app/.prometheon');
+      fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-records'));
+      expect(screen.getByTestId('settings-recently-deleted-purge-confirm').textContent).toBe('Continuar');
+      fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-confirm'));
+      const gone = await screen.findByTestId('settings-recently-deleted-records-gone');
+      await waitFor(() => { expect(gone.textContent).toContain('2 sesiones'); });
+      expect(gone.textContent).toContain('Lo que se elimina de /Users/dev/app/.prometheon');
+      expect(dialog.textContent).toContain('¿Eliminar del todo los registros de Alpha?');
+      expect(dialog.textContent).toContain('Esto no se puede deshacer.');
+      expect(screen.getByTestId('settings-recently-deleted-records-confirm').textContent).toBe('Eliminar registros');
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('cleans up unused files from the storage menu and shows what went', async () => {

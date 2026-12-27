@@ -5861,4 +5861,15 @@ export const en = {
   'subflowRule.stepDisallows': '\'{step}\' does not allow a flow inside it.',
   'subflowRule.targetMissing': 'The flow \'{flow}\' that \'{step}\' runs was not found.',
   'subflowRule.treeTooLarge': 'This flow runs more than {max} different flows inside it; at most {max} are allowed.',
+  // LANGUAGE-DEV2: dev merge strings
+  'projectRecords.alsoDelete': 'Also delete its records in {folder}',
+  'projectRecords.confirmHint': 'Prometheon forgets this project and deletes its records. This cannot be undone.',
+  'projectRecords.confirmTitle': 'Delete the records of {name} for good?',
+  'projectRecords.continue': 'Continue',
+  'projectRecords.deleteRecords': 'Delete records',
+  'projectRecords.deletedFrom': 'Deleted from {folder}',
+  'projectRecords.itsFolder': 'its folder',
+  'projectRecords.nextStepHint': 'Prometheon forgets this project. Next you see what deleting its records removes, and confirm again.',
+  'projectRecords.nothingElse': 'Nothing else in the folder is touched.',
+  'projectRecords.runWorkLost': 'Work left in run folders inside .prometheon is lost.',
 };

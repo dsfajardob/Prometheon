@@ -107,12 +107,12 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
       <AlertDialog open={purging !== null} onOpenChange={(open): void => { if (!open && busy === null) closePurge(); }}>
         <AlertDialogContent testId="settings-recently-deleted-purge-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>{recordsStep ? `Delete the records of ${purging?.name ?? ''} for good?` : purging?.kind === 'project' ? t('recentlyDeleted.forgetTitle', { name: purging.name }) : t('recentlyDeleted.purgeTitle', { name: purging?.name ?? '' })}</AlertDialogTitle>
+            <AlertDialogTitle>{recordsStep ? t('projectRecords.confirmTitle', { name: purging?.name ?? '' }) : purging?.kind === 'project' ? t('recentlyDeleted.forgetTitle', { name: purging.name }) : t('recentlyDeleted.purgeTitle', { name: purging?.name ?? '' })}</AlertDialogTitle>
             <AlertDialogDescription>
               {recordsStep
-                ? 'Prometheon forgets this project and deletes its records. This cannot be undone.'
+                ? t('projectRecords.confirmHint')
                 : purging?.kind === 'project' && records
-                  ? 'Prometheon forgets this project. Next you see what deleting its records removes, and confirm again.'
+                  ? t('projectRecords.nextStepHint')
                   : purging?.kind === 'project'
                   ? t('recentlyDeleted.forgetHint')
                   : t('recentlyDeleted.purgeHint')}
@@ -134,7 +134,7 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
                 onKeyDown={(e): void => { if (e.key === 'Enter') e.preventDefault(); }}
                 onClick={(e): void => { if (e.detail <= 1 && purging !== null) void act(purging, true, true); }}
               >
-                Delete records
+                {t('projectRecords.deleteRecords')}
               </Button>
             </AlertDialogFooter>
           ) : (
@@ -148,7 +148,7 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
                   else void act(purging, true);
                 }}
               >
-                {purging?.kind === 'project' ? (records ? 'Continue' : t('recentlyDeleted.forget')) : t('recentlyDeleted.deleteForGood')}
+                {purging?.kind === 'project' ? (records ? t('projectRecords.continue') : t('recentlyDeleted.forget')) : t('recentlyDeleted.deleteForGood')}
               </Button>
             </AlertDialogFooter>
           )}
