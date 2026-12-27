@@ -1,5 +1,9 @@
 {
-  "about": "Declarative data of the daemon acceptance stories (QUALITY-02): the fake CLI, the agents, and one flow, session request and expectation per story. Read by crates/flow-daemon/tests/acceptance_stories_integration.rs and acceptance_diagnostics_integration.rs. The fake CLI is a shell script; @STATE@ is its own state folder, where it logs each call by marker (calls) and the prompts of spec writing (spec.prompts). While @STATE@/hold exists, ACC_HOLD keeps running.",
+  "about": "Declarative data of the daemon acceptance stories (QUALITY-02): the fake CLI, the agents, and one flow, session request and expectation per story. Read by crates/flow-daemon/tests/acceptance_stories_integration.rs and acceptance_diagnostics_integration.rs. The fake CLI is a shell script; @STATE@ is its own state folder, where it logs each call by marker (calls), the prompts of spec writing (spec.prompts) and of each card's build (card.prompts). Its commits use the repository's own identity (the bench sets it) and never read the developer's global or system Git config, so no signing or hook of theirs runs. @CARDS@ is planner_cards as compact JSON, what ACC_MAKE_CARDS prints. While @STATE@/hold exists, ACC_HOLD keeps running.",
+  "planner_cards": [
+    { "code": "ACC-1", "title": "Login form", "brief": "Build the login form" },
+    { "code": "ACC-2", "title": "Logout link", "brief": "Add a logout link" }
+  ],
   "cli": { "harness_id": "Hermes", "model": "hermes-default" },
   "fake_cli": [
     "#!/bin/sh",
@@ -10,10 +14,10 @@
     "*ACC_CHECK_SPEC*) log CHECK_SPEC; n=$(grep -c '^CHECK_SPEC$' \"$s/calls\")",
     "  if [ \"$n\" -ge 2 ]; then echo approved; else echo 'rejected: acceptance criteria are not measurable'; fi ;;",
     "*ACC_WRITE_SPEC*) log WRITE_SPEC; printf '%s' \"$p\" | tr '\\n' ' ' >> \"$s/spec.prompts\"; echo >> \"$s/spec.prompts\"; printf '# Spec\\n' > spec.md; echo written ;;",
-    "*ACC_BUILD_CARD*) log BUILD_CARD; echo built ;;",
-    "*ACC_MAKE_CARDS*) log MAKE_CARDS; printf '%s\\n' '[{\"code\":\"ACC-1\",\"title\":\"Login form\",\"brief\":\"Build the login form\"},{\"code\":\"ACC-2\",\"title\":\"Logout link\",\"brief\":\"Add a logout link\"}]' ;;",
+    "*ACC_BUILD_CARD*) log BUILD_CARD; printf '%s' \"$p\" | tr '\\n' ' ' >> \"$s/card.prompts\"; echo >> \"$s/card.prompts\"; echo built ;;",
+    "*ACC_MAKE_CARDS*) log MAKE_CARDS; printf '%s\\n' '@CARDS@' ;;",
     "*ACC_HOLD*) log HOLD; : > \"$s/holding\"; while [ -f \"$s/hold\" ]; do sleep 0.05; done; echo held ;;",
-    "*ACC_COMMIT*) log COMMIT; printf 'work\\n' > out.txt; git add out.txt && git -c user.name=Acceptance -c user.email=acceptance@prometheon.invalid commit -qm 'Add out.txt'; echo committed ;;",
+    "*ACC_COMMIT*) log COMMIT; printf 'work\\n' > out.txt; export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; git add out.txt && git -c commit.gpgsign=false commit -q --no-verify -m 'Add out.txt'; echo committed ;;",
     "*ACC_TOKENS_A*) log TOKENS_A; echo 'Counting tokens.'; echo '{\"type\": \"usage\", \"usage\": {\"input_tokens\": 120, \"output_tokens\": 45}}' ;;",
     "*ACC_TOKENS_B*) log TOKENS_B; echo 'Counting tokens.'; echo '{\"type\": \"usage\", \"usage\": {\"input_tokens\": 80, \"output_tokens\": 20}}' ;;",
     "*ACC_GATED*) log GATED; echo shipped ;;",
@@ -121,8 +125,9 @@
       "steps": [{ "id": "code", "title": "Code", "output_kind": "Code" }],
       "nodes": [{ "node_id": "n_code", "agent_id": "agt_acc_committer", "turn_id": "code" }],
       "links": [["start", "out", "n_code"]],
-      "session": { "title": "Git story", "brief": "Commit one file.", "yolo_enabled": true, "max_rounds": 1, "delivery_policy": "Manual" },
-      "expect": { "user_branch": "main", "file": "out.txt", "content": "work", "branch_prefix": "prometheon/", "run_branch_prefix": "prometheon/run-" }
+      "session": { "title": "Git story", "brief": "Commit one file.", "yolo_enabled": true, "max_rounds": 1 },
+      "manual_policy": "Manual",
+      "expect": { "user_branch": "main", "user_head_ref": "refs/heads/main", "file": "out.txt", "content": "work", "deliveries": 1, "outcome": "delivered", "branch_prefix": "prometheon/", "run_branch_prefix": "prometheon/run-" }
     },
     "summary_usage": {
       "flow_id": "flw_acc_usage",

@@ -1,15 +1,20 @@
-// Offline checks of the reference benchmark: its refusal and its scoring, on made-up numbers.
-// It never runs a CLI or contacts a daemon. Run: node --test scripts/benchmark-reference.test.mjs
+// Offline checks of the reference benchmark: its refusal, its scoring on made-up numbers, and
+// its run path against a stub daemon on 127.0.0.1:0 that answers canned JSON. It never runs a
+// CLI or a real daemon. Run: node --test scripts/benchmark-reference.test.mjs
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pairScreenshots, renderReport, runCostUsd, scoreRun, validateCase } from './benchmark-reference.mjs';
 
 const script = fileURLToPath(new URL('./benchmark-reference.mjs', import.meta.url));
 const shippedCase = JSON.parse(readFileSync(new URL('../tests/benchmarks/reference-case.json', import.meta.url), 'utf8'));
 const refCase = { ...shippedCase, appetite_minutes: 60, baseline_cost_usd: 3 };
+const reEscape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 test('refuses to run without --authorized, before reading or contacting anything', () => {
   for (const args of [[], ['--daemon', 'http://127.0.0.1:9', '--workspace', '/nonexistent'], ['--bogus']]) {
@@ -59,6 +64,56 @@ test('the report puts each baseline screenshot beside the new one of the same na
   const measured = { status: 'Succeeded', elapsedMinutes: 45, costUsd: 0.5 };
   const html = renderReport({ refCase, runId: 'r1', measured, score: scoreRun(measured, refCase), pairs, baselineDir: '/b', candidateDir: '/c' });
   assert.match(html, /PASS/);
-  assert.match(html, /<tr><th>home\.png<\/th><td><img src="file:\/\/\/b\/home\.png"[^>]*><\/td><td><img src="file:\/\/\/c\/home\.png"/);
+  // Built as the script builds them, so the expected links hold on Windows drives too.
+  const href = (dir) => reEscape(pathToFileURL(path.join(dir, 'home.png')).href);
+  assert.match(html, new RegExp(`<tr><th>home\\.png</th><td><img src="${href('/b')}"[^>]*></td><td><img src="${href('/c')}"`));
   assert.match(html, /<tr><th>board\.png<\/th><td><img[^>]*><\/td><td>missing<\/td>/);
+});
+
+/** A stub daemon: like the real one, it refuses a POST without the daemon's own Origin (403);
+ *  otherwise it starts run r1, reports it finished and lists one costed invocation. */
+function stubDaemon(seen) {
+  return createServer((req, res) => {
+    const origin = req.headers.origin;
+    seen.push(`${req.method} ${req.url} ${origin ?? '-'}`);
+    const own = `http://127.0.0.1:${req.socket.localPort}`;
+    const reply = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if ((req.method !== 'GET' && origin === undefined) || (origin !== undefined && origin !== own)) {
+      return reply(403, { code: 'ORIGIN_FORBIDDEN', message: 'State-changing requests require an allowed Origin header' });
+    }
+    if (req.method === 'POST' && req.url === `/api/flows/${refCase.target_flow}/runs`) return reply(202, { run_id: 'r1' });
+    if (req.url === '/api/runs/r1') return reply(200, { summary: { status: 'Succeeded', started_at_ms: 0, finished_at_ms: 600_000 } });
+    if (req.url === '/api/runs/r1/invocations') return reply(200, [{ cost_usd: 0.25 }]);
+    return reply(404, {});
+  });
+}
+
+test('an authorized run sends the daemon its own Origin and reports the scored run', async () => {
+  const seen = [];
+  const server = stubDaemon(seen);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const dir = mkdtempSync(path.join(tmpdir(), 'benchmark-test-'));
+  try {
+    const daemon = `http://127.0.0.1:${server.address().port}`;
+    const casePath = path.join(dir, 'case.json');
+    writeFileSync(casePath, JSON.stringify(refCase));
+    const out = path.join(dir, 'report.html');
+    const args = [script, '--authorized', '--daemon', daemon, '--workspace', dir, '--case', casePath, '--out', out];
+    const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000 });
+    let output = '';
+    child.stdout.on('data', (chunk) => (output += chunk));
+    child.stderr.on('data', (chunk) => (output += chunk));
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(code, 0, output);
+    assert.match(output, /^PASS: report at /);
+    assert.ok(seen.length >= 3, seen.join('\n'));
+    assert.ok(seen.every((line) => line.endsWith(` ${daemon}`)), seen.join('\n'));
+    assert.match(readFileSync(out, 'utf8'), /r1 \(Succeeded\)/);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

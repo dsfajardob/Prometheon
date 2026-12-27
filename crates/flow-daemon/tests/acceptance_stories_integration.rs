@@ -10,8 +10,10 @@
 //! data folder and workspace, over the fake CLI of `tests/acceptance/fixtures/acceptance-flow.json`
 //! (never a real CLI, no network). Every agent, flow, session request and expected number
 //! comes from that fixture. Expectations follow the specs: AGENTS.md (sessions, Steps, Board,
-//! Git isolation and result branches), `docs/api-reference.md` and the wire contracts in
-//! `crates/flow-contracts`.
+//! Git isolation and result branches), `docs/api-reference.md`, the wire contracts in
+//! `crates/flow-contracts` and, for delivery, D-057 with EPC-009 R1/R5 (only a session's
+//! Delivery writes the person's branch, under its `DeliveryPolicy`; `AfterEachCard` is the
+//! default).
 //! Every wait polls a state with a bounded deadline; none sleeps a fixed time.
 
 mod support;
@@ -29,10 +31,10 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, BoardColumn, CardExecutionState, CliProviderDetector, EventFilter, EventPayload,
-    EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState,
-    RunDetailsResponse, RunStatus, Session, SessionEvent, SessionStatus, SessionSummaryResponse,
-    SessionUsageReport, TurnStatus,
+    AgentProfile, BoardColumn, CardExecutionState, CliProviderDetector, DeliverResponse,
+    DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload, EventStore, FlowConfigFile,
+    FlowEngineBackend, HarnessDetection, HarnessId, LoginState, RunDetailsResponse, RunStatus,
+    Session, SessionEvent, SessionStatus, SessionSummaryResponse, SessionUsageReport, TurnStatus,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::persist_global_agent_profile_file_first,
@@ -98,7 +100,11 @@ impl Bench {
         let script: Vec<&str> = lines.iter().filter_map(Value::as_str).collect();
         let script = script
             .join("\n")
-            .replace("@STATE@", &state.display().to_string());
+            .replace("@STATE@", &state.display().to_string())
+            .replace(
+                "@CARDS@",
+                &serde_json::to_string(&fixture["planner_cards"])?,
+            );
         let cli = state.join("cli");
         std::fs::write(&cli, script)?;
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
@@ -107,6 +113,13 @@ impl Bench {
             git_out(&ws, &["init", "-q", "-b", "main"])?;
             git_out(&ws, &["add", "README.md"])?;
             git_out(&ws, &["commit", "-q", "-m", "base"])?;
+            // The repository's own identity, so no commit in it needs the developer's config.
+            git_out(&ws, &["config", "user.name", "Acceptance"])?;
+            git_out(
+                &ws,
+                &["config", "user.email", "acceptance@prometheon.invalid"],
+            )?;
+            git_out(&ws, &["config", "commit.gpgsign", "false"])?;
         }
         let story = fixture["stories"][story].clone();
         if !story.is_object() {
@@ -417,8 +430,8 @@ async fn story_checked_spec_retry() -> TestResult {
 }
 
 /// Card routing and completion: the plan step's cards land on the Board, each card is routed
-/// to the per-card step's agent once (its own prompt names it), each moves Backlog, In
-/// progress, Done, and the session completes.
+/// to the per-card step's agent once (its own prompt names it, and no other card), each moves
+/// Backlog, In progress, Done, and the session completes.
 #[tokio::test]
 async fn story_card_routing_and_completion() -> TestResult {
     let mut b = Bench::new("card_routing", false)?;
@@ -448,6 +461,24 @@ async fn story_card_routing_and_completion() -> TestResult {
         done.cards
     );
     b.check_calls()?;
+    // Each card's build prompt names that card and no other, once the plan step's whole
+    // output (it lists every card and is handed on to the next step) is set aside.
+    let prompts = std::fs::read_to_string(b.state.join("card.prompts"))?;
+    let handoff = serde_json::to_string(&b.fixture["planner_cards"])?;
+    let named: Vec<Vec<&str>> = (prompts.lines())
+        .map(|p| p.replace(&handoff, ""))
+        .map(|p| {
+            (want.iter().map(|(_, t)| t.as_str()))
+                .filter(|t| p.contains(t))
+                .collect()
+        })
+        .collect();
+    let mut once: Vec<&str> = named.iter().filter_map(|n| n.first().copied()).collect();
+    once.sort_unstable();
+    let mut titles: Vec<&str> = want.iter().map(|(_, t)| t.as_str()).collect();
+    titles.sort_unstable();
+    assert!(named.iter().all(|n| n.len() == 1), "{prompts}");
+    assert_eq!(once, titles, "{prompts}");
     // Each card ran once in the per-card step, as its own unit of work.
     let store = d.state().workspaces.open(&b.ws).await?;
     let build = &done.turns.last().ok_or("no per-card turn")?.id;
@@ -607,14 +638,45 @@ fn person_view(ws: &Path, prefix: &str) -> TestResult<Vec<String>> {
     ])
 }
 
-/// Local Git delivery: a session's committed work lands on an app branch under `prometheon/`
-/// and a plain run publishes `prometheon/run-<8 hex>`, listed in its `result_branches`; the
-/// person's branch, HEAD, index and working tree stay exactly as they were, with no remote.
+/// The fixture's text field `k` of the story's `expect`.
+fn text(expect: &Value, k: &str) -> String {
+    expect[k].as_str().unwrap_or_default().to_owned()
+}
+
+/// The person's branch carries the delivered work: it points at `delivered`, holds the file,
+/// HEAD still names it, the checkout is clean and no remote was added.
+fn assert_delivered(ws: &Path, expect: &Value, delivered: &str) -> TestResult {
+    let branch = text(expect, "user_branch");
+    assert_eq!(git_out(ws, &["rev-parse", &branch])?, delivered);
+    let shown = git_out(ws, &["show", &format!("{branch}:{}", text(expect, "file"))])?;
+    assert_eq!(shown, text(expect, "content"));
+    assert_eq!(
+        git_out(ws, &["symbolic-ref", "HEAD"])?,
+        text(expect, "user_head_ref")
+    );
+    let status = git_out(ws, &["status", "--porcelain", "--untracked-files=all"])?;
+    assert_eq!(status, "", "the checkout is clean");
+    assert_eq!(git_out(ws, &["remote"])?, "");
+    Ok(())
+}
+
+/// The session's delivery records.
+async fn deliveries(d: &RunningDaemon, s: &Session) -> TestResult<Vec<DeliveryRecord>> {
+    let uri = format!("/api/sessions/{}/deliveries", s.id);
+    Ok(serde_json::from_value(ok(d, Method::GET, &uri).await?)?)
+}
+
+/// Local Git delivery on request: under `Manual` a session's committed work waits on an app
+/// branch under `prometheon/` and the person's repository is untouched; asking for the delivery
+/// moves their branch, and only it, onto the work, with one record. Before that, a plain run
+/// publishes its own commit of the work as `prometheon/run-<8 hex>`, listed in its
+/// `result_branches`, and changes nothing of theirs.
 #[tokio::test]
 async fn story_local_git_delivery() -> TestResult {
     let mut b = Bench::new("git_delivery", true)?;
+    b.story["session"]["delivery_policy"] = b.story["manual_policy"].clone();
     let expect = b.expect().clone();
-    let field = |k: &str| expect[k].as_str().unwrap_or_default().to_owned();
+    let field = |k: &str| text(&expect, k);
     let (prefix, file, content) = (field("branch_prefix"), field("file"), field("content"));
     let before = person_view(&b.ws, &prefix)?;
     let user_head = git_out(&b.ws, &["rev-parse", &field("user_branch")])?;
@@ -637,6 +699,12 @@ async fn story_local_git_delivery() -> TestResult {
             })
             .collect();
         assert!(!carrying.is_empty(), "a branch carries the work: {listed}");
+        assert_eq!(
+            person_view(&b.ws, &prefix)?,
+            before,
+            "nothing moves until the delivery is asked for"
+        );
+        assert!(deliveries(&d, &s).await?.is_empty());
 
         let project = b.project.as_ref().ok_or("no project")?;
         let uri = format!(
@@ -676,17 +744,81 @@ async fn story_local_git_delivery() -> TestResult {
         );
         let shown = git_out(&b.ws, &["show", &format!("{}:{file}", published.branch)])?;
         assert_eq!(shown, content);
-
+        let brought = git_out(
+            &b.ws,
+            &["diff", "--name-only", &user_head, &published.commit],
+        )?;
+        assert_eq!(brought, file, "the run's own commit brings the file");
         assert_eq!(
             person_view(&b.ws, &prefix)?,
             before,
-            "the person's repository is untouched"
+            "a plain run leaves the person's repository as it was"
         );
-        assert_eq!(
-            git_out(&b.ws, &["rev-parse", &field("user_branch")])?,
-            user_head
-        );
-        assert_eq!(git_out(&b.ws, &["remote"])?, "");
+
+        let uri = format!("/api/sessions/{}/deliver", s.id);
+        let (st, body) = api(&d, Method::POST, &uri, json!({})).await?;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let results = body["results"].as_array().ok_or("no results")?;
+        let outcomes: Vec<&Value> = results.iter().map(|r| &r["outcome"]["outcome"]).collect();
+        assert_eq!(outcomes, [&expect["outcome"]], "{body}");
+        let answer: DeliverResponse = serde_json::from_value(body)?;
+        let delivered = match answer.results.first().map(|r| &r.outcome) {
+            Some(DeliveryOutcome::Delivered {
+                previous_head,
+                delivered_head,
+            }) => {
+                assert_eq!(previous_head, &user_head, "the delivery can be taken back");
+                delivered_head.clone()
+            }
+            other => return Err(format!("not delivered: {other:?}").into()),
+        };
+        assert_delivered(&b.ws, &expect, &delivered)?;
+        let records = deliveries(&d, &s).await?;
+        assert_eq!(Some(records.len() as u64), expect["deliveries"].as_u64());
+        let heads: Vec<(&str, &str, &str)> = (records.iter())
+            .map(|r| {
+                let (t, p, h) = (&r.target_branch, &r.previous_head, &r.delivered_head);
+                (t.as_str(), p.as_str(), h.as_str())
+            })
+            .collect();
+        let user_branch = field("user_branch");
+        let want = (user_branch.as_str(), user_head.as_str(), delivered.as_str());
+        assert_eq!(heads, [want]);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+/// Local Git delivery at the default timing (`AfterEachCard`): with no delivery policy and no
+/// request, the round's end delivers the work onto the person's branch, with one record.
+#[tokio::test]
+async fn story_local_git_delivery_at_the_default_timing() -> TestResult {
+    let mut b = Bench::new("git_delivery", true)?;
+    let expect = b.expect().clone();
+    let user_head = git_out(&b.ws, &["rev-parse", &text(&expect, "user_branch")])?;
+    let (d, s) = b.launch().await?;
+    let outcome = async {
+        let done = b
+            .wait(&d, &s, "ended", |s| {
+                matches!(s.status, SessionStatus::Completed | SessionStatus::Failed)
+            })
+            .await?;
+        assert_eq!(done.status, SessionStatus::Completed, "{:?}", done.turns);
+        let records = b
+            .until("the delivery's record", || async {
+                let read = deliveries(&d, &s).await?;
+                Ok((!read.is_empty()).then_some(read))
+            })
+            .await?;
+        assert_eq!(Some(records.len() as u64), expect["deliveries"].as_u64());
+        let [record] = records.as_slice() else {
+            return Err(format!("one delivery: {records:?}").into());
+        };
+        assert_eq!(record.target_branch, text(&expect, "user_branch"));
+        assert_eq!(record.previous_head, user_head);
+        assert_delivered(&b.ws, &expect, &record.delivered_head)?;
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;
