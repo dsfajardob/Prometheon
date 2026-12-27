@@ -1167,10 +1167,16 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> tokio::task::JoinHandl
                 _ = every.tick() => {}
             }
             Box::pin(tick(&state, state.triggers.now_utc_ms())).await;
-            // At start, then once a day: what waited 7 days in Recently Deleted is purged.
+            // At start, then once a day: what waited 7 days in Recently Deleted is purged, and
+            // the blobs no record names are swept (against the files' real times).
             if n % PURGE_EVERY_TICKS == 0 {
                 let now = state.triggers.now_utc_ms();
                 Box::pin(crate::retention::purge_expired(&state, now)).await;
+                let real_now = flow_contracts::now_utc_ms();
+                Box::pin(crate::retention_gc::sweep_known_workspaces(
+                    &state, real_now,
+                ))
+                .await;
             }
             if n % AWAKE_EVERY_TICKS == 0 {
                 keep_awake(&state).await;

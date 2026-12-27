@@ -174,6 +174,7 @@ impl FsAssetStore {
 
         if tokio::fs::try_exists(&final_path).await? {
             cleanup_file_force(staging_path).await;
+            touch_blob(&final_path).await;
             return Ok(());
         }
 
@@ -199,12 +200,36 @@ impl FsAssetStore {
                     || tokio::fs::try_exists(&final_path).await.unwrap_or(false);
                 cleanup_file_force(staging_path).await;
                 if already_present {
+                    touch_blob(&final_path).await;
                     Ok(())
                 } else {
                     Err(ContractError::Io(err))
                 }
             }
         }
+    }
+}
+
+/// A blob stored again counts as written now, so a blob sweep's grace starts over and a blob
+/// just reused is never removed before its new reference is recorded (RETENTION-05). Only a
+/// plain file is touched; a blob that cannot be touched keeps its time.
+async fn touch_blob(path: &Path) {
+    let path = path.to_path_buf();
+    let touched = tokio::task::spawn_blocking(move || {
+        if !std::fs::symlink_metadata(&path)?.file_type().is_file() {
+            return Ok(());
+        }
+        let mut open = std::fs::OpenOptions::new();
+        // A blob is read-only: Windows needs the right to change its times, Unix the owner.
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::access_mode(&mut open, 0x0100);
+        #[cfg(not(windows))]
+        open.read(true);
+        open.open(&path)?.set_modified(SystemTime::now())
+    })
+    .await;
+    if !matches!(touched, Ok(Ok(()))) {
+        tracing::warn!(?touched, "a stored-again blob keeps its old time");
     }
 }
 
@@ -363,6 +388,8 @@ impl AssetStore for FsAssetStore {
             }
 
             self.install_staging_blob(&staging_path, &hash).await?;
+        } else {
+            touch_blob(&final_path).await;
         }
 
         let clean_name = if filename.is_empty() {
