@@ -7,24 +7,29 @@ import { readDashboardState, writeDashboardState } from '@prometheon/domain';
 import type { DashboardApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge, Button,
-  NativeSelect, PageContainer, PageHeader,
+  NativeSelect, PageContainer, PageHeader, formatNumber, translate, getLocale, useI18n,
 } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { BigNumbers, ConsumptionChart, Disclosures, KpiRow } from './DashboardChartsAndKpis';
 import { DashboardTable } from './DashboardTable';
 import { saveFile } from '../workspace/ProjectDashboardTab';
 
-const PRESETS: readonly { readonly value: DashboardTimePreset; readonly label: string }[] = [
-  { value: 'today', label: 'Today' }, { value: 'last7_days', label: 'Last 7 days' },
-  { value: 'last30_days', label: 'Last 30 days' }, { value: 'last90_days', label: 'Last 90 days' },
-  { value: 'this_month', label: 'This month' }, { value: 'last_month', label: 'Last month' },
-  { value: 'all_time', label: 'All time' }, { value: 'custom', label: 'Pick days' },
+const PRESETS: readonly { readonly value: DashboardTimePreset; readonly label: MessageKey }[] = [
+  { value: 'today', label: 'dashboard.preset.today' }, { value: 'last7_days', label: 'dashboard.preset.last7' },
+  { value: 'last30_days', label: 'dashboard.preset.last30' }, { value: 'last90_days', label: 'dashboard.preset.last90' },
+  { value: 'this_month', label: 'dashboard.preset.thisMonth' }, { value: 'last_month', label: 'dashboard.preset.lastMonth' },
+  { value: 'all_time', label: 'dashboard.preset.allTime' }, { value: 'custom', label: 'dashboard.preset.custom' },
 ];
 
 /** The filters, each the field it sets and the recut whose rows are its choices. */
 const FILTERS = [
-  { field: 'harness_id', cut: 'cli', label: 'CLI' }, { field: 'model', cut: 'model', label: 'Model' },
-  { field: 'flow_id', cut: 'flow', label: 'Flow' }, { field: 'agent_id', cut: 'agent', label: 'Agent' },
-] as const satisfies readonly { readonly field: keyof DashboardQueryParams; readonly cut: DashboardCut; readonly label: string }[];
+  { field: 'harness_id', cut: 'cli', label: 'dashboard.filter.cli', any: 'dashboard.filter.anyCli' },
+  { field: 'model', cut: 'model', label: 'dashboard.filter.model', any: 'dashboard.filter.anyModel' },
+  { field: 'flow_id', cut: 'flow', label: 'dashboard.filter.flow', any: 'dashboard.filter.anyFlow' },
+  { field: 'agent_id', cut: 'agent', label: 'dashboard.filter.agent', any: 'dashboard.filter.anyAgent' },
+] as const satisfies readonly {
+  readonly field: keyof DashboardQueryParams; readonly cut: DashboardCut; readonly label: MessageKey; readonly any: MessageKey;
+}[];
 
 const DATE = 'h-8 rounded-md border border-border bg-background px-2 text-sm tabular-nums text-foreground';
 
@@ -47,6 +52,7 @@ export interface DashboardPageProps {
 /** What runs used, at four levels (all projects, a project, a folder, a session), summed live from the projects' stores. */
 export function DashboardPage(props: DashboardPageProps): ReactElement {
   const { client } = props;
+  const { locale, t } = useI18n();
   const [params, setParams] = useState<DashboardQueryParams>(() => props.initial ?? readDashboardState(typeof window === 'undefined' ? '' : window.location.search));
   const [crumbs, setCrumbs] = useState<Crumbs>({});
   const [response, setResponse] = useState<DashboardResponse | null>(null);
@@ -64,7 +70,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
     let live = true;
     client.dashboard(params).then(
       (r) => { if (live) { setResponse(r); setError(null); } },
-      (err: unknown) => { if (live) setError(err instanceof Error ? err.message : 'The dashboard could not be read'); },
+      (err: unknown) => { if (live) setError(err instanceof Error ? err.message : translate(getLocale(), 'dashboard.readFailed')); },
     );
     return () => { live = false; };
   }, [client, params, waiting]);
@@ -94,27 +100,27 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
     if (row.opens === 'session') { setCrumbs((c) => ({ ...c, session: row.label })); set({ level: 'session', session_id: row.key }); }
   };
   const level = params.level ?? 'all';
-  const trail: { readonly label: string; readonly go: () => void }[] = [{ label: 'All projects', go: goAll }];
-  if (level !== 'all') trail.push({ label: crumbs.project ?? 'Project', go: goProject });
-  if (level === 'folder' || (level === 'session' && params.folder_id)) trail.push({ label: crumbs.folder ?? 'Folder', go: goFolder });
-  if (level === 'session') trail.push({ label: crumbs.session ?? 'Session', go: () => undefined });
+  const trail: { readonly label: string; readonly go: () => void }[] = [{ label: t('dashboard.allProjects'), go: goAll }];
+  if (level !== 'all') trail.push({ label: crumbs.project ?? t('recentlyDeleted.kind.project'), go: goProject });
+  if (level === 'folder' || (level === 'session' && params.folder_id)) trail.push({ label: crumbs.folder ?? t('dashboard.folder'), go: goFolder });
+  if (level === 'session') trail.push({ label: crumbs.session ?? t('recentlyDeleted.kind.session'), go: () => undefined });
   const forget = (row: DashboardRow): void => {
     setForgetting(null);
     client?.forgetProject(row.key).then(() => { setParams((p) => ({ ...p })); },
-      (err: unknown) => { setError(err instanceof Error ? err.message : 'The project could not be forgotten'); });
+      (err: unknown) => { setError(err instanceof Error ? err.message : t('dashboard.forgetFailed')); });
   };
   const csv = (): void => {
     client?.dashboardCsv(params).then((blob) => { saveFile(blob, `consumption-${response?.from_day ?? ''}-${response?.to_day ?? ''}.csv`); },
-      (err: unknown) => { setError(err instanceof Error ? err.message : 'The CSV could not be made'); });
+      (err: unknown) => { setError(err instanceof Error ? err.message : t('dashboard.csvFailed')); });
   };
 
   return (
     <PageContainer width="wide" testId="dashboard-page">
       <PageHeader
-        title="Dashboard"
-        description="What your runs used, summed from each project's own records."
+        title={t('workspacePages.dashboard')}
+        description={t('dashboard.description')}
         eyebrow={(
-          <nav aria-label="Dashboard level"><ol className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+          <nav aria-label={t('dashboard.level')}><ol className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
             {trail.map((c, i) => (
               <li key={`${c.label}-${String(i)}`} className="flex items-center gap-1">
                 {i > 0 ? <span aria-hidden="true">›</span> : null}
@@ -127,7 +133,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
         actions={(
           <>
             {response !== null && response.active_run_count > 0 ? (
-              <Button size="sm" variant="outline" onClick={props.onWatch} disabled={props.onWatch === undefined}>Watch {response.active_run_count.toLocaleString()} running</Button>
+              <Button size="sm" variant="outline" onClick={props.onWatch} disabled={props.onWatch === undefined}>{t('dashboard.watchRunning', { n: formatNumber(response.active_run_count, locale) })}</Button>
             ) : null}
             {props.actions}
           </>
@@ -135,7 +141,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
       />
       <div className="space-y-4">
         <div className="flex flex-wrap items-end gap-3">
-          <NativeSelect id="dashboard-time" label="Days" value={params.preset ?? 'last30_days'} options={PRESETS}
+          <NativeSelect id="dashboard-time" label={t('dashboard.days')} value={params.preset ?? 'last30_days'} options={PRESETS.map((p) => ({ value: p.value, label: t(p.label) }))}
             onChange={(v) => {
               const preset = PRESETS.find((p) => p.value === v)?.value;
               // Picking days starts from the days on screen.
@@ -144,33 +150,33 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
             }} />
           {params.preset === 'custom' ? (
             <>
-              <input type="date" aria-label="From" className={DATE} value={params.from_day ?? ''} onChange={(e) => { set({ from_day: e.currentTarget.value || null }); }} />
-              <input type="date" aria-label="To" className={DATE} value={params.to_day ?? ''} onChange={(e) => { set({ to_day: e.currentTarget.value || null }); }} />
+              <input type="date" aria-label={t('dashboard.from')} className={DATE} value={params.from_day ?? ''} onChange={(e) => { set({ from_day: e.currentTarget.value || null }); }} />
+              <input type="date" aria-label={t('dashboard.to')} className={DATE} value={params.to_day ?? ''} onChange={(e) => { set({ to_day: e.currentTarget.value || null }); }} />
             </>
           ) : null}
-          <Button size="sm" variant="ghost" aria-expanded={filtersOpen} onClick={() => { setFiltersOpen(!filtersOpen); }}>Filters</Button>
-          {[...FILTERS, { field: 'trigger_id', cut: null, label: 'Trigger' } as const].map((f) => (params[f.field] ? (
+          <Button size="sm" variant="ghost" aria-expanded={filtersOpen} onClick={() => { setFiltersOpen(!filtersOpen); }}>{t('dashboard.filters')}</Button>
+          {[...FILTERS, { field: 'trigger_id', cut: null, label: 'dashboard.filter.trigger' } as const].map((f) => (params[f.field] ? (
             <Badge key={f.field} variant="outline">
-              {f.label}: {(f.cut === null ? undefined : options?.[f.cut]?.find((r) => r.key === params[f.field])?.label) ?? params[f.field]}
-              <button type="button" aria-label={`Clear the ${f.label} filter`} className="ml-1" onClick={() => { set({ [f.field]: null }); }}>×</button>
+              {t(f.label)}: {(f.cut === null ? undefined : options?.[f.cut]?.find((r) => r.key === params[f.field])?.label) ?? params[f.field]}
+              <button type="button" aria-label={t('dashboard.clearFilter', { filter: t(f.label) })} className="ml-1" onClick={() => { set({ [f.field]: null }); }}>×</button>
             </Badge>
           ) : null))}
           {response === null ? null : (
-            <span className="text-xs tabular-nums text-muted-foreground">{response.from_day} to {response.to_day}, days by this computer&apos;s clock</span>
+            <span className="text-xs tabular-nums text-muted-foreground">{t('dashboard.period', { from: response.from_day, to: response.to_day })}</span>
           )}
         </div>
         {filtersOpen ? (
-          <div className="flex flex-wrap gap-3" aria-label="Filters">
+          <div className="flex flex-wrap gap-3" aria-label={t('dashboard.filters')}>
             {FILTERS.map((f) => (
-              <NativeSelect key={f.field} id={`dashboard-filter-${f.cut}`} label={f.label} value={params[f.field] ?? ''}
+              <NativeSelect key={f.field} id={`dashboard-filter-${f.cut}`} label={t(f.label)} value={params[f.field] ?? ''}
                 disabled={options === null}
-                options={[{ value: '', label: `Any ${f.label}` }, ...(options?.[f.cut] ?? []).map((r) => ({ value: r.key, label: r.label }))]}
+                options={[{ value: '', label: t(f.any) }, ...(options?.[f.cut] ?? []).map((r) => ({ value: r.key, label: r.label }))]}
                 onChange={(v) => { set({ [f.field]: v || null }); }} />
             ))}
           </div>
         ) : null}
         {error === null ? null : <p role="alert" className="text-sm text-status-error">{error}</p>}
-        {response === null ? (client === null ? null : <p className="text-sm text-muted-foreground">Reading the projects&apos; records…</p>) : (
+        {response === null ? (client === null ? null : <p className="text-sm text-muted-foreground">{t('dashboard.reading')}</p>) : (
           <>
             <BigNumbers response={response} allTime={params.preset === 'all_time'} />
             <Disclosures omitted={response.omitted} onOpenRun={props.onOpenRun} />
@@ -189,14 +195,14 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
       <AlertDialog open={forgetting !== null} onOpenChange={(o) => { if (!o) setForgetting(null); }}>
         <AlertDialogContent testId="dashboard-forget-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>Forget {forgetting?.label ?? 'this project'} for good?</AlertDialogTitle>
+            <AlertDialogTitle>{forgetting === null ? t('dashboard.forgetThisTitle') : t('dashboard.forgetTitle', { name: forgetting.label })}</AlertDialogTitle>
             <AlertDialogDescription>
-              Prometheon forgets this removed project, and its usage totals leave the Dashboard with it. Its folder and the files in it stay where they are.
+              {t('dashboard.forgetHint')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" autoFocus onClick={() => { setForgetting(null); }}>Cancel</Button>
-            <Button variant="danger" size="sm" testId="dashboard-forget-confirm" onClick={() => { if (forgetting !== null) forget(forgetting); }}>Forget for good</Button>
+            <Button variant="secondary" size="sm" autoFocus onClick={() => { setForgetting(null); }}>{t('ui.common.cancel')}</Button>
+            <Button variant="danger" size="sm" testId="dashboard-forget-confirm" onClick={() => { if (forgetting !== null) forget(forgetting); }}>{t('dashboard.forgetForGood')}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
