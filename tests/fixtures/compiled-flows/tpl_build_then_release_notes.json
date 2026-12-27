@@ -37,6 +37,15 @@
       "loop_member_ids": []
     },
     {
+      "id": "agent-breaker",
+      "kind": "Agent",
+      "agent_id": "agt_starter_breaker",
+      "required_output": "Code",
+      "step_id": "turn_3_impl",
+      "parent_loop_id": "dev-loop",
+      "loop_member_ids": []
+    },
+    {
       "id": "agent-frontend-dev",
       "kind": "Agent",
       "agent_id": "agt_starter_frontend",
@@ -126,6 +135,7 @@
       "parent_loop_id": null,
       "loop_member_ids": [
         "agent-backend-dev",
+        "agent-breaker",
         "agent-frontend-dev",
         "agent-qa"
       ]
@@ -233,7 +243,7 @@
     {
       "source_node": "agent-backend-dev",
       "source_port": "workspace",
-      "target_node": "agent-qa",
+      "target_node": "agent-breaker",
       "target_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
@@ -242,6 +252,14 @@
       "source_node": "agent-backend-int",
       "source_port": "workspace",
       "target_node": "agent-frontend-int",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-breaker",
+      "source_port": "workspace",
+      "target_node": "agent-qa",
       "target_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
@@ -257,7 +275,7 @@
     {
       "source_node": "agent-frontend-dev",
       "source_port": "workspace",
-      "target_node": "agent-qa",
+      "target_node": "agent-breaker",
       "target_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
