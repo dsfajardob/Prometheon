@@ -33,6 +33,7 @@ import {
   ToggleGroupItem,
   formatNumber,
   getLocale,
+  translate,
   useI18n,
 } from '@prometheon/ui';
 import { Repeat, Trash2 } from 'lucide-react';
@@ -138,7 +139,9 @@ function fromDraft(draft: Draft): FlowRepeat {
 function repeatSummary(repeat: FlowRepeat | null | undefined): string | null {
   const mode = repeat?.mode;
   if (mode === undefined || mode.kind === 'once') return null;
-  return mode.kind === 'rounds' ? `${formatNumber(mode.count, getLocale())} rounds` : 'Until stopped';
+  const locale = getLocale();
+  if (mode.kind !== 'rounds') return translate(locale, 'flowRepeat.untilStopped');
+  return translate(locale, mode.count === 1 ? 'flowRepeat.summaryRounds.one' : 'flowRepeat.summaryRounds.other', { n: formatNumber(mode.count, locale) });
 }
 
 interface AmountFieldProps {
