@@ -82,3 +82,6 @@ PASS, with a fix round on `fix/020-review` (from feature/EPC-020-PLATFORM), spli
   - F10: the panel shows only what is limited or missing, with one quiet line when all is well.
   - F11: the Data folder row uses one child, and the path is font-mono text-muted-foreground.
 - **Left for Line C:** F3 (a guard that exits at once still says held), F4 (is_writable_dir has no caller), F6 (the macro's open recursion).
+
+## Fix round result (2026-12-27)
+fix/020-review at ad730702 (FIX-020-D 3ba06ef3, FIX-020-U 0338ab01). Fast gate exit 0 (tsc, vitest 2478/2478, clippy and tests for contracts, daemon selection, harnesses). Cross-target clippy for Windows and Linux passes. Orchestrator spot-check of the open route: a local full path only, canonicalized, a folder and not a bundle, under the data folder or a known workspace, with the canonical path (no verbatim prefix) handed to the opener. Accepted without a second Fable pass, since the review was PASS. Line C: a deleted parked session keeps its keep-awake share until the next wake; a folder name holding a comma given to explorer.exe on Windows.
