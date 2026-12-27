@@ -10,7 +10,7 @@ import { PlanView } from './PlanView';
 import { ReplayView } from './ReplayView';
 import { SessionGraphView } from './SessionGraphView';
 import { UsageView } from './UsageView';
-import { appetiteLabel, partialLabel } from './estimateFormat';
+import { appetiteLabel, gateWaitsNote, missingUsageText, partialLabel, provenanceLabel } from './estimateFormat';
 import {
   formatAssetInProject, formatAssetKindLabel, formatAssetMeasures, formatAssetWay, formatInsideNotice, formatLeftRunning, formatMoreProcesses, formatProcessKind, formatSessionStatusLabel, formatStartedSubAgents,
   formatSubAgentTokens, formatSubRunMode, formatSubRunStartedBy, formatSubRunStatus, formatSubRunTitle, formatTokensInteger, formatUsd,
@@ -216,6 +216,9 @@ describe('Timeline and Replay (1440x900)', () => {
         [formatAssetInProject('not_there'), 'Ya no está en la carpeta'],
         [appetiteLabel('small'), 'Pequeño'],
         [partialLabel(), 'parcial'],
+        [gateWaitsNote(), 'No se cuentan las esperas en los puntos de control'],
+        [missingUsageText(['r1', 'r2']), '2 ejecuciones no informaron uso'],
+        [provenanceLabel({ source: 'history', sample_count: 1, model: 'm1' }), 'De 1 tarjeta terminada con m1'],
         [formatSessionStatusLabel('StoppedAtLimit'), 'Detenida en el límite'],
         [formatSubRunStatus({ state: 'working', doing: { kind: 'calling', tool: 'Bash' } }).doing, 'llamando a Bash'],
         [formatInsideNotice({ code: 'started_while_off', count: 2 }), 'Los subagentes están desactivados para este agente, y inició 2'],

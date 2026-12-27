@@ -12,6 +12,7 @@ import type { CoordinatorFieldErrors, CoordinatorSettingsField } from '@promethe
 import { MAX_FALLBACKS, proposeFallbackCandidates } from '@prometheon/nodes';
 import { FIELD_CLASS, SectionHeading, SettingRow, cn, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams, SettingRowControlProps } from '@prometheon/ui';
+import { defaultCliOptionsIn } from './defaultCliWords';
 import { SettingsClientsContext } from './SettingsPage';
 
 /** What the orchestrator may do, one line per command (the compiler refuses a missing one). */
@@ -203,21 +204,21 @@ export default function OrchestratorSection(props: SettingsSectionProps): ReactE
         {row('default_harness_id', 'cli', 'CLI', t('settings.defaults.cliRowHint'), notSet(resolved?.harness_display_name), (control) => (
           <Select
             control={control} testId="settings-orchestrator-cli-select" disabled={disabled} value={form.default_harness_id ?? ''}
-            options={choices(defaultCliOptions(harnesses, form.default_harness_id ?? null), form.default_harness_id ?? '', form.default_harness_id ?? '')}
+            options={choices(defaultCliOptionsIn(defaultCliOptions(harnesses, form.default_harness_id ?? null), getLocale()), form.default_harness_id ?? '', form.default_harness_id ?? '')}
             onChange={(v): void => { save({ default_harness_id: orNull(v), model_override: null, effort_override: null }, 'default_harness_id'); }}
           />
         ))}
         {row('model_override', 'model', t('settings.entry.orchestrator-model'), t('settings.orch.modelHint'), notSet(resolved !== null ? modelLabel(resolved.harness_id, resolved.model_id) : null), (control) => (
           <Select
             control={control} testId="settings-orchestrator-model-select" disabled={disabled} value={form.model_override ?? ''}
-            options={harnessId === null ? [defaultOption()] : choices(defaultCliModelOptions(harnesses, { harness_id: harnessId, model: form.model_override ?? null }), form.model_override ?? '', form.model_override ?? '')}
+            options={harnessId === null ? [defaultOption()] : choices(defaultCliOptionsIn(defaultCliModelOptions(harnesses, { harness_id: harnessId, model: form.model_override ?? null }), getLocale()), form.model_override ?? '', form.model_override ?? '')}
             onChange={(v): void => { save({ model_override: orNull(v), effort_override: null }, 'model_override'); }}
           />
         ))}
         {row('effort_override', 'effort', t('settings.entry.orchestrator-effort'), t('settings.orch.effortHint'), notSet(resolved !== null ? response?.resolved_effort ?? t('settings.orch.modelDefault') : null), (control) => (
           <Select
             control={control} testId="settings-orchestrator-effort-select" disabled={disabled} value={form.effort_override ?? ''}
-            options={harnessId === null ? [defaultOption()] : choices(defaultCliEffortOptions(harnesses, { harness_id: harnessId, model: modelForEffort }), form.effort_override ?? '', form.effort_override ?? '')}
+            options={harnessId === null ? [defaultOption()] : choices(defaultCliOptionsIn(defaultCliEffortOptions(harnesses, { harness_id: harnessId, model: modelForEffort }), getLocale()), form.effort_override ?? '', form.effort_override ?? '')}
             onChange={(v): void => { save({ effort_override: orNull(v) }, 'effort_override'); }}
           />
         ))}

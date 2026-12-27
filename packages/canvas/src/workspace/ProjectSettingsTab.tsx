@@ -30,12 +30,14 @@ import {
   Textarea,
   ToggleGroup,
   ToggleGroupItem,
+  getLocale,
 } from '@prometheon/ui';
 import { CheckCircle2, Plus, RotateCcw, Save, X } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { PluginScopeRow, ScopedPluginSlot, defaultPluginsClient, pluginFields, pluginRows, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
 import { ProjectEnvironmentPanel } from './ProjectEnvironmentPanel';
+import { defaultCliOptionsIn } from '../settings/defaultCliWords';
 
 type PreferencesClient = Pick<WorkerApiClient, 'getSettings' | 'patchSettings' | 'getEffectivePreferences'>;
 type OverriddenKey = 'default_cli' | 'default_max_parallel_cards';
@@ -497,7 +499,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   onChange={(e): void => { const id = e.currentTarget.value; updateDraft({ cli: id.length > 0 ? { harness_id: id } : null }); }}
                   className={`${FIELD_CLASS} max-w-48`}
                 >
-                  {defaultCliOptions(harnesses, shownCli?.harness_id ?? null)
+                  {defaultCliOptionsIn(defaultCliOptions(harnesses, shownCli?.harness_id ?? null), getLocale())
                     // Automatic means "use your settings" here, so it is offered only when you have no default CLI.
                     .filter((o) => o.value !== '' || userCli.value === null).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>

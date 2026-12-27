@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { LabExperiment, LabRubric, PluginHostApi, VariantScore } from '@prometheon/contracts';
+import { setLocale } from '@prometheon/ui';
 import { PROMPT_LAB_SURFACE, createPromptLabUi } from './index';
 import type { PromptLabClient } from './PromptLabPage';
 import { RubricEditor } from './RubricEditor';
@@ -67,6 +68,24 @@ describe('Prompt Lab rubric and scores (1440x900)', () => {
     expect(dashes).toEqual(['No judge scored the rubric yet', 'No judge scored this criterion yet', 'No runs finished yet',
       'Usage or a catalog price is missing for a run', 'No passing output, or usage is missing']);
     expect(screen.getByTestId('lab-scores').textContent).not.toMatch(/winner|best/i);
+  });
+
+  it('says the scores and the rubric in Spanish, with Spanish numbers and dollars, and names as given', () => {
+    setLocale('es');
+    try {
+      render(<ScoreSummary scores={SCORES} variants={EXP.variants} rubric={RUBRIC} />);
+      const rows = screen.getAllByTestId('lab-score-row');
+      expect(rows.map((r) => r.querySelector('td')?.querySelector('span')?.textContent)).toEqual(['Versión actual', 'Shorter']);
+      const dollars = new Intl.NumberFormat('es', { style: 'currency', currency: 'USD', minimumFractionDigits: 4 }).format(0.0123);
+      for (const text of ['1 de 2', '3,50 (2 puntuados, 1 fallidos)', '1200 / 300', '2,5 s', dollars]) expect(rows[0]?.textContent).toContain(text);
+      expect(screen.getAllByTestId('lab-score-caution')[0]?.textContent).toBe('El juez no está de acuerdo con tus marcas en 2 de 3 casos.');
+      cleanup();
+      render(<RubricEditor rubric={RUBRIC} disabled={false} onSave={vi.fn()} />);
+      expect(screen.getByTestId('lab-rubric-save').textContent).toBe('Guardar rúbrica');
+      expect(screen.getByDisplayValue('Clarity')).toBeDefined();
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('scoring by judge states the runs it adds before it starts, and scores refresh after a rubric save', async () => {

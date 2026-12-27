@@ -15,6 +15,7 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
+import { getLocale, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import {
   Ban,
@@ -181,7 +182,7 @@ function summarizeFlowValue(value: FlowValue): ValueSummary {
     return {
       mode: 'Skip',
       tone: 'neutral',
-      primary: 'Skip (no payload emitted)',
+      primary: translate(getLocale(), 'nodes.input.skip'),
     };
   }
 
@@ -190,7 +191,7 @@ function summarizeFlowValue(value: FlowValue): ValueSummary {
     return {
       mode: 'Text',
       tone: 'info',
-      primary: trimmed.length > 0 ? truncateText(trimmed, 96) : '(empty text)',
+      primary: trimmed.length > 0 ? truncateText(trimmed, 96) : translate(getLocale(), 'nodes.input.emptyText'),
     };
   }
 
@@ -220,9 +221,9 @@ function summarizeFlowValue(value: FlowValue): ValueSummary {
       tone: 'warning',
       primary:
         repoPath.length === 0
-          ? '(unset repo path)'
+          ? translate(getLocale(), 'nodes.input.unsetRepo')
           : repoPath === '.'
-            ? 'Project folder'
+            ? translate(getLocale(), 'nodes.input.projectFolder')
             : repoPath,
       secondary,
     };
@@ -242,7 +243,7 @@ function summarizeFlowValue(value: FlowValue): ValueSummary {
     return {
       mode: 'Asset',
       tone: 'success',
-      primary: filename.length > 0 ? filename : '(unnamed asset)',
+      primary: filename.length > 0 ? filename : translate(getLocale(), 'nodes.input.unnamedAsset'),
       secondary: metaParts.join(' · '),
     };
   }
@@ -383,6 +384,7 @@ function createDefaultValueForMediaKind(
 
 function InputNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime, footerSlot } = props;
+  const { t } = useI18n();
   const ports = inputNodePlugin.getPorts(node);
 
   if (!('Input' in node.kind)) {
@@ -390,7 +392,7 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
       <NodeCardShell
         nodeId={node.id}
         title={node.label}
-        kindLabel="Input"
+        kindLabel={t('nodes.slot.input')}
         kindBadgeTone="info"
         accentClass={INPUT_ACCENT_CLASS}
         icon={<Inbox className="h-3 w-3" aria-hidden="true" />}
@@ -418,7 +420,7 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
     <NodeCardShell
       nodeId={node.id}
       title={node.label}
-      kindLabel="Input"
+      kindLabel={t('nodes.slot.input')}
       kindBadgeTone="info"
       accentClass="border-border bg-secondary text-secondary-foreground"
       icon={headerIcon}
@@ -488,6 +490,7 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
 
 function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   const { node, onChange } = props;
+  const { t } = useI18n();
   const inputKind = 'Input' in node.kind ? node.kind.Input : null;
   const incomingJsonKey =
     inputKind !== null &&
@@ -577,8 +580,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     if (value === 'Skip') {
       return (
         <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
-          This input is set to Skip. Select a media type above to emit a typed
-          value.
+          {t('nodes.input.skipHint')}
         </p>
       );
     }
@@ -591,7 +593,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             htmlFor={`input-text-${node.id}`}
             className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
-            {isCode ? 'Code Snippet' : 'Text Brief'}
+            {t(isCode ? 'nodes.input.codeSnippet' : 'nodes.input.textBrief')}
           </label>
           <textarea
             id={`input-text-${node.id}`}
@@ -602,8 +604,8 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             }}
             placeholder={
               isCode
-                ? '// Paste code snippet or module reference...'
-                : 'Describe your task...'
+                ? t('nodes.input.codePlaceholder')
+                : t('nodes.input.textPlaceholder')
             }
             className="w-full rounded-md border border-input bg-muted px-2.5 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
           />
@@ -660,7 +662,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               htmlFor={`input-workspace-repo-${node.id}`}
               className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
             >
-              Local Repo Path
+              {t('nodes.input.repoPath')}
             </label>
             <input
               id={`input-workspace-repo-${node.id}`}
@@ -686,7 +688,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               htmlFor={`input-workspace-ref-${node.id}`}
               className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
             >
-              Branch / Git Ref
+              {t('nodes.input.gitRef')}
             </label>
             <input
               id={`input-workspace-ref-${node.id}`}
@@ -712,7 +714,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               htmlFor={`input-workspace-sha-${node.id}`}
               className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
             >
-              Base Commit SHA
+              {t('nodes.input.baseCommit')}
             </label>
             <input
               id={`input-workspace-sha-${node.id}`}
@@ -748,11 +750,11 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               htmlFor={`input-asset-filename-${node.id}`}
               className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
             >
-              {currentMediaKind === 'Video'
-                ? 'Video Filename'
+              {t(currentMediaKind === 'Video'
+                ? 'nodes.input.videoFilename'
                 : currentMediaKind === 'Image'
-                  ? 'Image Filename'
-                  : 'Filename'}
+                  ? 'nodes.input.imageFilename'
+                  : 'nodes.input.filename')}
             </label>
             <input
               id={`input-asset-filename-${node.id}`}
@@ -780,7 +782,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               htmlFor={`input-asset-mime-${node.id}`}
               className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
             >
-              MIME Type
+              {t('nodes.input.mime')}
             </label>
             <input
               id={`input-asset-mime-${node.id}`}
@@ -836,7 +838,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 htmlFor={`input-asset-kind-${node.id}`}
                 className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
               >
-                Asset Kind
+                {t('nodes.input.assetKind')}
               </label>
               <select
                 id={`input-asset-kind-${node.id}`}
@@ -904,7 +906,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               htmlFor={`input-asset-hash-${node.id}`}
               className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
             >
-              BLAKE3 Hash
+              {t('nodes.input.hash')}
             </label>
             <input
               id={`input-asset-hash-${node.id}`}
@@ -921,7 +923,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                   currentMediaKind,
                 );
               }}
-              placeholder="blake3 hex digest"
+              placeholder={t('nodes.input.hashPlaceholder')}
               className={INPUT_FIELD_CLASS}
             />
           </div>
@@ -939,7 +941,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           htmlFor={`input-label-${node.id}`}
           className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
         >
-          Node Label
+          {t('nodes.nodeLabel')}
         </label>
         <input
           id={`input-label-${node.id}`}
@@ -957,7 +959,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 
       <div className="space-y-1.5">
         <span className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-          Input Media Type
+          {t('nodes.input.mediaType')}
         </span>
         <div className="flex flex-wrap gap-1.5">
           {INPUT_MEDIA_KINDS.map((mediaKind) => {
@@ -993,9 +995,8 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 
 export const inputNodePlugin: NodePlugin = {
   kind: 'Input',
-  displayName: 'Input',
-  description:
-    'Supplies typed workspace, text, code, image, or video inputs.',
+  get displayName(): string { return translate(getLocale(), 'nodes.slot.input'); },
+  get description(): string { return translate(getLocale(), 'nodes.palette.input'); },
   accentClass: INPUT_ACCENT_CLASS,
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = {

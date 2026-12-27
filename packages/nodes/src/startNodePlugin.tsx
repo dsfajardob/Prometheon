@@ -11,11 +11,13 @@ import type {
   PortSchema,
 } from '@prometheon/contracts';
 import { Handle, Position } from '@xyflow/react';
+import { getLocale, translate, useI18n } from '@prometheon/ui';
 import { Play } from 'lucide-react';
 import { joinClassNames } from './classNames';
 
 function StartNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime } = props;
+  const { t } = useI18n();
   const isSucceeded = runtime?.status === 'Succeeded';
 
   return (
@@ -23,7 +25,7 @@ function StartNodeCard(props: NodeCardProps): ReactElement {
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
       data-testid={`node-card-${node.id}`}
-      title="Visual flow entry — click to focus initial turn"
+      title={t('nodes.start.title')}
       className={joinClassNames(
         'prometheon-node-card relative inline-flex h-[36px] items-center gap-1.5 rounded-full border bg-card px-3 text-xs font-medium text-card-foreground transition-[border-color,box-shadow,background-color]',
         selected
@@ -55,6 +57,7 @@ function StartNodeCard(props: NodeCardProps): ReactElement {
 
 function StartNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   const { node, onChange } = props;
+  const { t } = useI18n();
 
   return (
     <div className="space-y-2">
@@ -62,7 +65,7 @@ function StartNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         htmlFor={`start-label-${node.id}`}
         className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
       >
-        Start Label
+        {t('nodes.start.label')}
       </label>
       <input
         id={`start-label-${node.id}`}
@@ -75,7 +78,7 @@ function StartNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             label: event.target.value,
           });
         }}
-        placeholder="Start"
+        placeholder={t('nodes.start.kind')}
         className="w-full rounded-md border border-input bg-muted px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
       />
     </div>
@@ -84,8 +87,8 @@ function StartNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 
 export const startNodePlugin: NodePlugin = {
   kind: 'Start',
-  displayName: 'Start',
-  description: 'Entry anchor initiating the first turn of the flow.',
+  get displayName(): string { return translate(getLocale(), 'nodes.start.kind'); },
+  get description(): string { return translate(getLocale(), 'nodes.palette.start'); },
   accentClass: 'border-border',
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = { Start: {} };

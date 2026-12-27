@@ -3,8 +3,9 @@ import type { ReactElement } from 'react';
 import type { EntityVersionSummary, PromptTarget } from '@prometheon/contracts';
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-  Button, DropdownMenuItem, toast,
+  Button, DropdownMenuItem, formatDateTime, formatNumber, getLocale, toast, translate, useI18n,
 } from '@prometheon/ui';
+import type { Locale, MessageKey } from '@prometheon/ui';
 import { lineDiff } from './PromptLabPage';
 import type { PromptLabClient } from './PromptLabPage';
 
@@ -27,25 +28,25 @@ type Change = { readonly target: PromptTarget; readonly version: EntityVersionSu
 type Row = Change & { readonly changes: readonly Change[] };
 
 /** Where a version came from, in words. */
-export function originWords(v: EntityVersionSummary): string {
+export function originWords(v: EntityVersionSummary, locale: Locale): string {
   const o = v.origin;
   if (o == null || o.kind === 'restore') {
-    if (v.restored_from != null) return `Restored from version ${String(v.restored_from)}`;
-    return o == null ? 'Edited by hand' : 'Restored';
+    if (v.restored_from != null) return translate(locale, 'promptLab.origin.restoredFrom', { n: formatNumber(v.restored_from, locale) });
+    return translate(locale, o == null ? 'promptLab.origin.byHand' : 'promptLab.origin.restored');
   }
   switch (o.kind) {
-    case 'manual_edit': return 'Edited by hand';
-    case 'original': return 'Original';
-    case 'lab_experiment': return 'From an experiment';
-    case 'accepted_proposal': return 'From an accepted proposal';
+    case 'manual_edit': return translate(locale, 'promptLab.origin.byHand');
+    case 'original': return translate(locale, 'promptLab.origin.original');
+    case 'lab_experiment': return translate(locale, 'promptLab.origin.experiment');
+    case 'accepted_proposal': return translate(locale, 'promptLab.origin.proposal');
     default: return o satisfies never;
   }
 }
 
-const TARGET_WORDS: Readonly<Record<PromptTarget['kind'], string>> = {
-  agent_system_prompt: 'System prompt', agent_main_prompt: 'Task prompt', flow_node_task: 'Step task',
+const TARGET_WORDS: Readonly<Record<PromptTarget['kind'], MessageKey>> = {
+  agent_system_prompt: 'promptLab.target.system', agent_main_prompt: 'promptLab.target.task', flow_node_task: 'promptLab.target.step',
 };
-const message = (e: unknown): string => (e instanceof Error ? e.message : 'The request failed.');
+const message = (e: unknown): string => (e instanceof Error ? e.message : translate(getLocale(), 'promptLab.requestFailed'));
 
 /** A prompt's versions, newest first, with their origin, the change to the one before and Restore. */
 export function PromptHistoryPanel(props: PromptHistoryPanelProps): ReactElement {
@@ -57,6 +58,7 @@ export function PromptHistoryPanel(props: PromptHistoryPanelProps): ReactElement
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Row | null>(null);
   const [tick, setTick] = useState(0);
+  const { locale, t } = useI18n();
 
   useEffect(() => {
     let on = true;
@@ -82,7 +84,7 @@ export function PromptHistoryPanel(props: PromptHistoryPanelProps): ReactElement
     setConfirm(null);
     const n = row.version.revision;
     client.restoreVersion(row.target, n).then(
-      () => { toast.success(`Version ${String(n)} restored as a new version`); setTick((t) => t + 1); onRestored?.(); },
+      () => { toast.success(translate(getLocale(), 'promptLab.restoredToast', { n: formatNumber(n, getLocale()) })); setTick((k) => k + 1); onRestored?.(); },
       (e: unknown) => { setError(message(e)); },
     );
   };
@@ -91,22 +93,22 @@ export function PromptHistoryPanel(props: PromptHistoryPanelProps): ReactElement
   return (
     <div className="space-y-2" data-testid={testId}>
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
-      {loaded?.wanted === wanted && rows.length === 0 && error === null ? <p className="text-xs text-muted-foreground">No saved version changed this prompt yet.</p> : null}
+      {loaded?.wanted === wanted && rows.length === 0 && error === null ? <p className="text-xs text-muted-foreground">{t('promptLab.noVersions')}</p> : null}
       {rows.map((row) => {
         const v = row.version;
         return (
           <div key={v.revision} className="space-y-1 rounded-md border border-border p-2" data-testid="prompt-version">
             <div className="flex items-center gap-2 text-xs">
-              <span className="font-medium tabular-nums">{`Version ${String(v.revision)}`}</span>
-              <span data-testid="prompt-version-origin">{originWords(v)}</span>
-              <span className="ml-auto text-muted-foreground tabular-nums">{new Date(v.saved_at_utc_ms).toLocaleString()}</span>
-              <ActionMenu ariaLabel={`More actions for version ${String(v.revision)}`} testId={`prompt-version-menu-${String(v.revision)}`}>
-                <DropdownMenuItem testId={`prompt-version-restore-${String(v.revision)}`} onSelect={(): void => { setConfirm(row); }}>Restore</DropdownMenuItem>
+              <span className="font-medium tabular-nums">{t('promptLab.version', { n: formatNumber(v.revision, locale) })}</span>
+              <span data-testid="prompt-version-origin">{originWords(v, locale)}</span>
+              <span className="ml-auto text-muted-foreground tabular-nums">{formatDateTime(v.saved_at_utc_ms, locale)}</span>
+              <ActionMenu ariaLabel={t('promptLab.versionActions', { n: formatNumber(v.revision, locale) })} testId={`prompt-version-menu-${String(v.revision)}`}>
+                <DropdownMenuItem testId={`prompt-version-restore-${String(v.revision)}`} onSelect={(): void => { setConfirm(row); }}>{t('promptLab.restore')}</DropdownMenuItem>
               </ActionMenu>
             </div>
             {row.changes.map((c) => (
               <div key={JSON.stringify(c.target)} className="space-y-1">
-                {targets.length > 1 ? <p className="text-xs text-muted-foreground" data-testid="prompt-version-target">{TARGET_WORDS[c.target.kind]}</p> : null}
+                {targets.length > 1 ? <p className="text-xs text-muted-foreground" data-testid="prompt-version-target">{t(TARGET_WORDS[c.target.kind])}</p> : null}
                 <pre className="max-h-32 overflow-auto rounded-md bg-muted/50 p-2 text-xs" data-testid="prompt-version-diff">
                   {lineDiff(c.version.prompt_change?.before ?? '', c.version.prompt_change?.after ?? '').filter((l) => l.op !== ' ').map((l, i) => (
                     <div key={i} className={l.op === '+' ? 'text-status-success' : 'text-status-error'}>{`${l.op} ${l.text}`}</div>
@@ -120,14 +122,14 @@ export function PromptHistoryPanel(props: PromptHistoryPanelProps): ReactElement
       <AlertDialog open={confirm !== null} onOpenChange={(open): void => { if (!open) setConfirm(null); }}>
         <AlertDialogContent testId="prompt-restore-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>{`Restore version ${String(confirm?.version.revision ?? '')}?`}</AlertDialogTitle>
+            <AlertDialogTitle>{t('promptLab.restoreTitle', { n: confirm === null ? '' : formatNumber(confirm.version.revision, locale) })}</AlertDialogTitle>
             <AlertDialogDescription>
-              The whole definition goes back to how it was saved in that version, saved as a new version. The versions after it are kept.
+              {t('promptLab.restoreBody')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" autoFocus onClick={(): void => { setConfirm(null); }}>Cancel</Button>
-            <Button variant="primary" size="sm" testId="prompt-restore-confirm" onClick={(): void => { if (confirm !== null) restore(confirm); }}>Restore</Button>
+            <Button variant="secondary" size="sm" autoFocus onClick={(): void => { setConfirm(null); }}>{t('ui.common.cancel')}</Button>
+            <Button variant="primary" size="sm" testId="prompt-restore-confirm" onClick={(): void => { if (confirm !== null) restore(confirm); }}>{t('promptLab.restore')}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

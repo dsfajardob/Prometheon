@@ -20,6 +20,7 @@ import { resolveApiBaseUrl } from '../origin';
 import { UndoBanner } from '../versions/UndoBanner';
 import { BuilderDraftPreview } from './BuilderDraftPreview';
 import { BuilderSaveDialog } from './BuilderSaveDialog';
+import { defaultCliOptionsIn } from '../settings/defaultCliWords';
 
 /** Why Builder chat cannot run on the default CLI, in `locale` (D-065). */
 function builderBlockedReasonIn(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[], locale: Locale): string {
@@ -63,7 +64,7 @@ function defaultCliLabel(res: DefaultCliResolution | null, harnesses: readonly H
   const t = (key: 'builder.defaultCli' | 'builder.defaultCliNone' | 'builder.defaultCliWith', which?: string): string => translate(getLocale(), key, which === undefined ? undefined : { which });
   if (res === null) return t('builder.defaultCli');
   if (cli === null) return t('builder.defaultCliNone');
-  const model = defaultCliModelOptions(harnesses, cli).find((o) => o.value === (cli.model ?? ''))?.label ?? cli.model ?? null;
+  const model = defaultCliOptionsIn(defaultCliModelOptions(harnesses, cli), getLocale()).find((o) => o.value === (cli.model ?? ''))?.label ?? cli.model ?? null;
   return t('builder.defaultCliWith', [cliDisplayName(harnesses, cli.harness_id), model].filter((p): p is string => p !== null).join(' · '));
 }
 

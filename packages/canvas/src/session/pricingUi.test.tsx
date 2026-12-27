@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HarnessOverview, ModelPrice, PlanPriceEntry, SessionUsageReport, UsageTotals } from '@prometheon/contracts';
-import { moneyShown } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import { setLocale } from '@prometheon/ui';
+import { moneyShownIn } from '../dashboard/consumptionWords';
 import { CostLimitsEditor, ModelPriceCatalogEditor, PlanPricesEditor, PlanWorthView } from '../settings/PlansPricesSection';
 import { SessionPauseBanner } from './SessionPauseBanner';
 import { UsageView } from './UsageView';
@@ -36,10 +36,10 @@ const harness = (models: HarnessOverview['descriptor']['models']): HarnessOvervi
 
 describe('Money reads as the daemon priced it (PRICING-04)', () => {
   it('reads not priced, never $0, when no record was priced', () => {
-    expect(moneyShown(totals()).billed).toBe('not priced');
-    expect(moneyShown(totals({ money: { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 4 } })).apiEquivalent).toBe('not priced');
-    expect(moneyShown(null).billed).toBe('not priced');
-    const shown = moneyShown(priced);
+    expect(moneyShownIn(totals(), 'en').billed).toBe('not priced');
+    expect(moneyShownIn(totals({ money: { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 4 } }), 'en').apiEquivalent).toBe('not priced');
+    expect(moneyShownIn(null, 'en').billed).toBe('not priced');
+    const shown = moneyShownIn(priced, 'en');
     expect([shown.billed, shown.apiEquivalent, shown.pricedAsOf]).toEqual(['$1.50', '$12.25', 'priced as of 2026-12-01']);
     expect(shown.notes).toEqual(['1 run not priced', '1 run: billing not confirmed', '2 runs used a tool from your library']);
   });
@@ -51,17 +51,17 @@ describe('Money reads as the daemon priced it (PRICING-04)', () => {
         billed_priced_runs: 0, billed_unpriced_runs: 2, plan_priced_runs: 2, plan_unpriced_runs: 0,
       },
     });
-    const shown = moneyShown(billedUnpriced);
+    const shown = moneyShownIn(billedUnpriced, 'en');
     expect([shown.billed, shown.apiEquivalent]).toEqual(['not priced', '$3.00']);
     expect(shown.notes).toEqual(['2 runs billed, not fully priced']);
     // A run that moved keeps its reported $4 as a floor: shown as "at least".
-    const floor = moneyShown(totals({
+    const floor = moneyShownIn(totals({
       invocations: 1,
       money: {
         billed_usd: 4, plan_api_equivalent_usd: 0, unpriced_runs: 1,
         billed_priced_runs: 0, billed_unpriced_runs: 1, plan_priced_runs: 0, plan_unpriced_runs: 0,
       },
-    }));
+    }), 'en');
     expect(floor.billed).toBe('at least $4.00');
   });
 
