@@ -194,7 +194,7 @@ pub struct SessionCostLimit {
     pub max_billed_usd: f64,
 }
 
-/// The default cap on what one session's artifacts may take: 200 MB.
+/// The default cap on the bytes of one file a run keeps (an artifact): 200 MB.
 pub const DEFAULT_ARTIFACT_LIMIT_BYTES: u64 = 200 * 1024 * 1024;
 
 const fn default_artifact_limit() -> u64 {

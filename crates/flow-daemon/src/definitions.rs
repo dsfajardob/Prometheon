@@ -813,7 +813,8 @@ pub struct HarnessPricing {
 
 /// Sets the user's price of `model` in `{data_dir}/harnesses/<harness>.json`, every other key of
 /// that file kept. The model must be one the merged harness file lists; the price is dated
-/// today unless it says its day.
+/// today unless it says its day. The caller holds `lock_definition_writes` over this and the
+/// registry's copy of the price.
 ///
 /// # Errors
 /// The harness or model is not known, an amount is below 0, the file holds a secret, or it
@@ -832,7 +833,10 @@ pub async fn write_model_price(
     {
         return Err("A price is 0 or more dollars per million tokens.".to_owned());
     }
-    let defs = load_harness_definitions(Some(data_dir));
+    let dir = data_dir.to_path_buf();
+    let defs = tokio::task::spawn_blocking(move || load_harness_definitions(Some(&dir)))
+        .await
+        .map_err(|e| e.to_string())?;
     let def = (defs.iter().find(|d| &d.definition.harness_id == harness))
         .ok_or_else(|| format!("No harness '{harness}'."))?;
     if !def.definition.models.iter().any(|m| m.id == model) {
