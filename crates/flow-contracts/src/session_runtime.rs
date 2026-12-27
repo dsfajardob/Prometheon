@@ -1903,6 +1903,10 @@ pub enum SessionCommand {
     /// new timing says its Done cards are due now (`DeliveryTrigger::TimingChanged`), as the
     /// delivery status bar would show them waiting. Nothing else changes.
     DeliveryTimingChanged,
+    /// Answer whether card or step work of the session has not settled: a run going (a card's,
+    /// a step's or a step check's) or a card's run about to start. Changes nothing; a spec
+    /// revision is refused while it has.
+    CheckWorkSettled,
     /// Commit the session's changed documents of record onto its own branch, when the project
     /// syncs them (DOCUMENTS-04); a failure is said on `turn_id` and never fails anything.
     CommitDocuments {

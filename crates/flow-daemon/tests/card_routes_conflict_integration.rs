@@ -248,10 +248,10 @@ async fn card_writes_with_no_version_all_land_and_a_stale_version_is_refused() -
     Ok(())
 }
 
-/// A spec revision would take cards away from a running round: 409 `session_running`, nothing
-/// changed. Paused, the session is revised.
+/// A spec revision of a session nothing of which runs (it has no flow) is taken whatever its
+/// status reads: only the session's driver says whether work goes on (AUDIT-RISKY-2).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_spec_revision_is_refused_while_the_session_runs_and_taken_when_paused() -> TestResult {
+async fn a_spec_revision_is_taken_while_nothing_runs_whatever_the_status_reads() -> TestResult {
     let (data, folder) = (TempDir::new()?, TempDir::new()?);
     let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: data.path().to_path_buf(),
@@ -286,27 +286,14 @@ async fn a_spec_revision_is_refused_while_the_session_runs_and_taken_when_paused
     )
     .await?;
     let revise = json!({"markdown_body": "# v2\n", "reset_cards": true});
-    for (status, answer) in [
-        ("Running", StatusCode::CONFLICT),
-        ("Paused", StatusCode::OK),
-    ] {
+    for status in ["Running", "Paused"] {
         let set = json!({"status": status});
         one(&daemon, Method::PATCH, &path, Some(set)).await?;
         let uri = format!("{path}/spec/revise");
         let mut answers =
             send_all(&daemon, vec![(Method::POST, uri, Some(revise.clone()))]).await?;
         let (got, body) = answers.pop().ok_or("no answer")?;
-        assert_eq!(got, answer, "{status}: {body}");
-        if got == StatusCode::CONFLICT {
-            assert_eq!(body["fields"][0]["code"], "session_running", "{body}");
-            assert_eq!(
-                body["detail"], "Pause the session to revise its spec",
-                "{body}"
-            );
-            let read = one(&daemon, Method::GET, &path, None).await?;
-            assert_eq!(read["cards"][0]["title"], "Kept", "{read}");
-            assert_eq!(read["spec_version"], session["spec_version"], "{read}");
-        }
+        assert_eq!(got, StatusCode::OK, "{status}: {body}");
     }
     daemon.shutdown().await;
     Ok(())

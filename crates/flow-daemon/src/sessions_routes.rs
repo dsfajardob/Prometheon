@@ -4324,7 +4324,8 @@ async fn ask_card_change(
             | Answer::CardDeleted(_)
             | Answer::TakenBack(_)
             | Answer::Requeued(_)
-            | Answer::TimingApplied,
+            | Answer::TimingApplied
+            | Answer::Settled(_),
         )
         | None => Err(crate::delivery_routes::unexpected()),
     }
@@ -5063,6 +5064,7 @@ async fn delete_session_card(
                 | Answer::TakenBack(_)
                 | Answer::Requeued(_)
                 | Answer::TimingApplied
+                | Answer::Settled(_)
                 | Answer::CardChanged(_),
             )
             | None => Err(crate::delivery_routes::unexpected()),
@@ -5199,6 +5201,7 @@ async fn return_card_to_backlog_inner(
                 | Answer::CardDeleted(_)
                 | Answer::TakenBack(_)
                 | Answer::TimingApplied
+                | Answer::Settled(_)
                 | Answer::CardChanged(_),
             )
             | None => return Err(crate::delivery_routes::unexpected()),
@@ -5371,6 +5374,7 @@ async fn requeue_taken_back_cards(
             | Answer::CardDeleted(_)
             | Answer::TakenBack(_)
             | Answer::TimingApplied
+            | Answer::Settled(_)
             | Answer::CardChanged(_),
         )
         | None => Err(crate::delivery_routes::unexpected()),
@@ -6596,7 +6600,7 @@ async fn revise_session_spec(
 ) -> Result<Json<ReviseSessionSpecResponse>, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
-    refuse_while_running(&session)?;
+    refuse_while_working(&state, &store, &session).await?;
     let linked_spec_id = session.spec_id.clone().ok_or_else(|| {
         unprocessable_field(
             "spec_id",
@@ -6654,7 +6658,7 @@ async fn revise_session_spec(
     let mut tries = SessionTries::new(&store, session);
     let (saved, plan, comment_turn_id) = loop {
         let session = tries.next().await?;
-        refuse_while_running(&session)?;
+        refuse_while_working(&state, &store, &session).await?;
         // Another revision that landed meanwhile is never set back to this one's version.
         if session.spec_version != read_spec_version {
             let now_at = session
@@ -6708,20 +6712,40 @@ async fn revise_session_spec(
     }))
 }
 
-/// A spec revision would take cards away from the run that goes on: 409 `session_running` while
-/// the session runs a round (or is pausing); paused or idle, it is revised.
-fn refuse_while_running(session: &Session) -> Result<(), Spec002ApiError> {
-    if !matches!(
-        session.status,
-        SessionStatus::Running | SessionStatus::Pausing
-    ) {
+/// A spec revision would take cards and turns away from work that goes on: 409
+/// `session_running` while the session's driver still has a card or a step running, whatever
+/// the status reads (a round waiting at one card's gate may run another). Paused, or waiting
+/// only at gates, it is revised; with no driver alive (or no flow to drive) nothing runs.
+async fn refuse_while_working(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    session: &Session,
+) -> Result<(), Spec002ApiError> {
+    let (drivers, sid) = (&state.session_drivers, &session.id);
+    if session.launch_snapshot.is_none() || !drivers.driving(sid) {
         return Ok(());
     }
-    let why = "Pause the session to revise its spec";
-    Err(Spec002ApiError::conflict(
-        why,
-        vec![field_err("status", "session_running", why)],
-    ))
+    let (store, runs) = (Arc::clone(store), Arc::clone(&state.run_manager));
+    let command = vec![SessionCommand::CheckWorkSettled];
+    match drivers.ask(store, runs, sid.clone(), command).await?.pop() {
+        Some(Answer::Settled(Ok(()))) => Ok(()),
+        Some(Answer::Settled(Err((code, why)))) => {
+            let field = field_err("status", code, why.clone());
+            Err(Spec002ApiError::conflict(why, vec![field]))
+        }
+        Some(
+            Answer::Delivered(_)
+            | Answer::BroughtIn(_)
+            | Answer::Tidied(_)
+            | Answer::Committed
+            | Answer::CardDeleted(_)
+            | Answer::TakenBack(_)
+            | Answer::Requeued(_)
+            | Answer::TimingApplied
+            | Answer::CardChanged(_),
+        )
+        | None => Err(crate::delivery_routes::unexpected()),
+    }
 }
 
 /// The session part of one try of [`revise_session_spec`] on `session` as read, at the spec

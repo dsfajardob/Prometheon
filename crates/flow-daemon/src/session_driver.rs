@@ -179,6 +179,8 @@ pub(crate) enum Answer {
     TimingApplied,
     /// A person's change of a card (an edit, a merge tried again) was made, or why not.
     CardChanged(Result<(), Spec002ApiError>),
+    /// No card or step work of the session is going on, or what is ([`Driver::work_settled`]).
+    Settled(Result<(), DriverRefusal>),
 }
 
 /// Why the driver changed nothing: a refusal code (a route answers it as 409) and its reason.
@@ -3431,6 +3433,8 @@ impl Driver {
             ))
         } else if let SessionCommand::EditCard { .. } | SessionCommand::MergeCard { .. } = command {
             self.change_card(command).await
+        } else if let SessionCommand::CheckWorkSettled = command {
+            Ok(Answer::Settled(self.work_settled()))
         } else if let SessionCommand::DeliveryTimingChanged = command {
             Box::pin(self.deliver_when_due(&[DeliveryTrigger::TimingChanged])).await;
             Ok(Answer::TimingApplied)
@@ -3447,6 +3451,22 @@ impl Driver {
                 "{command:?} is not delivery work"
             )))
         }
+    }
+
+    /// Whether no card or step work of the session is going on: no run is live (a card's, a
+    /// step's or a step check's), none has ended unrecorded and no card's run is about to start.
+    /// A merge is carried out inside one pass, so none goes on while the driver answers. What
+    /// the status reads is not asked: a round waiting at one card's gate may run another card.
+    fn work_settled(&self) -> Result<(), DriverRefusal> {
+        let idle = self.live.is_empty()
+            && self.running.is_empty()
+            && self.checking.is_empty()
+            && self.starts.is_empty();
+        if idle {
+            return Ok(());
+        }
+        let why = "A card or a step is still running; pause the session or let it finish first";
+        Err(("session_running", why.to_owned()))
     }
 
     async fn resume_after_questions(

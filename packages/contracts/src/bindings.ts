@@ -9759,6 +9759,12 @@ dependency?: CardDependencyEdit | null } |
  */
 { type: "delivery_timing_changed" } | 
 /**
+ *  Answer whether card or step work of the session has not settled: a run going (a card's,
+ *  a step's or a step check's) or a card's run about to start. Changes nothing; a spec
+ *  revision is refused while it has.
+ */
+{ type: "check_work_settled" } | 
+/**
  *  Commit the session's changed documents of record onto its own branch, when the project
  *  syncs them (DOCUMENTS-04); a failure is said on `turn_id` and never fails anything.
  */
