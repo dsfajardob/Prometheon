@@ -79,3 +79,4 @@ export * from './assetCatalogApiClient';
 export * from './handoversApiClient';
 export * from './artDirectionApiClient';
 export * from './mediaReviewApiClient';
+export * from './diagnosticsApiClient';
