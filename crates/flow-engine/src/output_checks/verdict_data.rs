@@ -80,23 +80,54 @@ fn json_approval(json: &Value) -> Option<bool> {
     }
 }
 
-/// A verdict in words: the first line, trimmed, its closing punctuation removed and its case
-/// ignored, is exactly one approval or rejection word or phrase. Anything else ("Ok, but the
-/// tests fail") is no verdict.
+/// A verdict in words: the first line, with its markdown emphasis and a leading `#`, `>` or `-`
+/// removed and its case ignored, starts with an approval or rejection word or phrase that is
+/// alone or followed by `.`, `!`, `:`, ` -` or ` —` and then anything ("Approved: all good").
+/// A weak word (ok, okay, yes, no, fine, sure) counts only alone on the line, at most with a
+/// closing `.` or `!`. A comma after the word, or any other text, is no verdict ("Ok, but the
+/// tests fail", "Approved, but…").
 fn word_approval(text: &str) -> Option<bool> {
-    let line = text.trim().lines().next().unwrap_or_default();
-    let line = line.trim_end_matches(['.', '!', '?', ',', ';', ':']).trim();
-    let words: Vec<String> = (line.split(|c: char| c.is_whitespace() || c == '-'))
+    let first = text.trim().lines().next().unwrap_or_default();
+    let line = without_emphasis(first.trim_start_matches(['#', '>', '-', ' ', '\t']));
+    let line = line.trim().to_lowercase();
+    let end = [".", "!", ":", " -", " \u{2014}", ","]
+        .iter()
+        .filter_map(|t| line.find(t).map(|at| (at, *t)))
+        .min_by_key(|(at, _)| *at);
+    let (head, rest) = end.map_or((line.as_str(), ""), |(at, _)| line.split_at(at));
+    let words: Vec<&str> = (head.split(|c: char| c.is_whitespace() || c == '-' || c == '_'))
         .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
         .collect();
-    match words.join("_").as_str() {
-        "approved" | "approve" | "accepted" | "accept" | "passed" | "pass" | "lgtm" | "yes"
-        | "true" | "ok" => Some(true),
+    // (what the word says, whether it is a weak word)
+    let (approves, weak) = match words.join("_").as_str() {
+        "approved" | "approve" | "accepted" | "accept" | "passed" | "pass" | "lgtm" | "true" => {
+            (true, false)
+        }
         "rejected" | "reject" | "failed" | "fail" | "changes_requested" | "send_back"
-        | "sent_back" | "revise" | "no" | "false" => Some(false),
-        _ => None,
-    }
+        | "sent_back" | "revise" | "false" => (false, false),
+        "ok" | "okay" | "yes" | "fine" | "sure" => (true, true),
+        "no" => (false, true),
+        _ => return None,
+    };
+    let reads = if weak {
+        matches!(rest, "" | "." | "!")
+    } else {
+        !rest.starts_with(',')
+    };
+    reads.then_some(approves)
+}
+
+/// `line` without markdown emphasis: every `*` and `~`, and each `_` not inside a word.
+fn without_emphasis(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let inside = |at: usize| {
+        let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+        at > 0 && word(chars.get(at - 1)) && word(chars.get(at + 1))
+    };
+    (chars.iter().enumerate())
+        .filter(|(at, c)| !matches!(c, '*' | '~') && (**c != '_' || inside(*at)))
+        .map(|(_, c)| *c)
+        .collect()
 }
 
 #[cfg(test)]
@@ -108,8 +139,18 @@ mod tests {
     fn verdict_approval_reads_words_booleans_and_fields() {
         let text = |s: &str| FlowValue::Text(s.to_owned());
         for (value, want) in [
-            (text("Approved: looks good"), None),
+            (text("Approved: looks good"), Some(true)),
+            (text("APPROVED - looks good"), Some(true)),
+            (text("Rejected: X"), Some(false)),
+            (text("## **Approved** \u{2014} ship it"), Some(true)),
+            (text("> __Changes requested__."), Some(false)),
+            (text("- changes_requested"), Some(false)),
             (text("Ok, but the tests fail"), None),
+            (text("Approved, but the tests fail"), None),
+            (text("Ok: the tests fail"), None),
+            (text("Okay."), Some(true)),
+            (text("NO"), Some(false)),
+            (text("Approved all good"), None),
             (text("rejected"), Some(false)),
             (text("Send back."), Some(false)),
             (text("  LGTM!\nShip it"), Some(true)),
@@ -137,9 +178,9 @@ mod tests {
         for (text_port, result_port, want) in [
             (text("approved\nAll 12 tests pass."), None, Some(true)),
             (text("Approved"), None, Some(true)),
-            (text("rejected: the login test fails"), None, None),
+            (text("rejected: the login test fails"), None, Some(false)),
             (text("rejected.\nThe login test fails"), None, Some(false)),
-            (text("**Approved**"), None, None),
+            (text("**Approved**"), None, Some(true)),
             (text(""), None, None),
             (text(r#"{"verdict":"approved"}"#), None, Some(true)),
             (
