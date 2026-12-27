@@ -188,19 +188,111 @@ marks what a run confirmed; the rest is from reading.
     `transition-all`; the dialog is three short sections. The native checkbox matches the rest
     of the app (`@prometheon/ui` has no checkbox); the `danger` button variant exists.
 
-## Orchestrator ruling (2026-12-27)
-Everything below goes to the fix round on `fix/018-review` (from feature/EPC-018-RETENTION), split in two: daemon (FIX-018-D) and UI (FIX-018-U).
-- B1: a purge deletes every row keyed by the tree's sessions and their runs (invocations, events, prompt_parts, run and iteration records, and the other run-keyed tables). It keeps only what is kept on purpose: usage_records day totals and session_measures. Test: after a purge, no row names the session or its runs, and the GC then removes the blob only those rows named.
-- B2: preview and purge name only the branches of the project's own sessions and runs (the branch names recorded on them), never every `prometheon/` branch of the repository. With that, fix-round item 1 is built: soft delete takes `delete_branches: [names]` (only names from the preview's list), stored with the trash record. The purge deletes only those, and the dialog and Recently Deleted pass them.
-- B3: for now the project dialog tells the truth: Prometheon forgets the project, and its sessions and files stay in `<folder>/.prometheon` and come back if the folder is added again. "Goes from the app" for a project lists only what really goes. Whether a project purge should also remove the records is a product decision put to the user. If it's "remove", it follows as its own task.
-- B4: a flow not in the daemon gets the `permanent` wording. On an open flow with unsaved edits, the dialog says the edits are lost.
-- Fix 1: the shared stores (agent roster, savedFlows, projects) read with `include_archived=true`, and each list or picker hides archived items itself, as the base did. The sidebar's Show archived works again.
-- Fix 2: archiving a session that hasn't ended answers 409 with a plain sentence, and the UI shows it.
-- Fix 3: archived sessions are filtered in SQL before the limit.
-- Fix 4: archivedFlip is tied to the project id.
-- Earlier items: Show archived on the projects and sessions lists (with Fix 1); the session rename shows the daemon's refusal; kept_rounds minimum 2 in the UI and the daemon.
-- Follow-ups taken now: F1 (one day of grace for blobs only the catalog names), F3 (`>=` in sweep_expired_trash), F4 (the dialog says an unfinished session stops), F5 (404 for an archive without a workspace_project row becomes a plain refusal; a failed removal shows its message), F6 (the flow preview names the flows that run it, and the dialog says the delete will be refused).
-- Left for Line C: F2 (one lock shared by the sweep and the store's writes; scan outside BEGIN IMMEDIATE; a delete_blob error not rolling back earlier deletes).
+## Fix check (2026-12-27)
 
-## Full gate (2026-12-27, 864737f9)
-All green: tsc, oxlint, design tokens, definitions, rustfmt, specta, workspace clippy, workspace cargo test, and vitest 2599/2599 (rerun after clearing a stale vitest cache). The fix round gets a fast gate per half, then a fix check.
+**BLOCK (1).** Checked `fix/018-review` at `abc36e53` against `feature/EPC-018-RETENTION` (five
+commits, 46 files). Every ruled item is built as ruled. The branch choice the fix built deletes
+more than was ticked when a project has two Git folders (finding 1). Five smaller findings
+follow; none of them blocks.
+
+"(probe)" marks what was run: a daemon test file with four cases and a UI test file with two,
+both deleted afterwards, and the fix's own `retention_recovery_integration` (5 passed). The rest
+was read.
+
+### Ruled items
+
+- B1: fixed (probe). After a purge no row names the session, the sessions inside it or their
+  runs. Usage day totals and `session_measures` stay; limit records stay with their links
+  cleared. The rows of a second session in the same 43 tables were unchanged. A failure forced
+  between the drop of the `session_gate_decisions` trigger and its return answered 500 and
+  rolled back whole: both triggers and every row were still there, and the next purge worked
+  (`sessions_db.rs:1484`, `:1572`).
+- B2: fixed, except for finding 1. The preview and the purge name only the branches of the
+  project's own sessions and runs (`retention.rs:280`). A name that is not on the preview's list
+  answers 422 on `delete_branches` (`retention.rs:226`). The names are checked against that list
+  again at the purge, so a foreign branch is never deleted. The choice is kept with the trash
+  record and a restore clears it. The dialog and Recently Deleted pass and show it.
+- B3: fixed. The project dialog says the project is forgotten and that its sessions and files
+  stay in `<folder>/.prometheon`; "Goes from the app" lists only the project
+  (`DeleteImpactDialog.tsx:43`, `:122`).
+- B4: fixed. A flow the daemon does not have gets the `permanent` wording
+  (`FlowsOverviewPage.tsx:757`); an open flow with unsaved edits says they are lost
+  (`DeleteImpactDialog.tsx:112`).
+- Fix 1: fixed, with the gap in finding 4. The three stores read with `include_archived=true`
+  (`agentRosterStore.ts:265`, `projectStore.ts:302`, `FlowWorkbench.tsx:409`). The sidebar's
+  Show archived works for projects and flows. Home, the Flows page, the Agents tab and the
+  project picker of the new-session form hide archived items.
+- Fix 2: fixed. An unended session answers 409 with a sentence (`retention.rs:358`) and the
+  session screen shows it.
+- Fix 3: fixed. `archived_at_utc_ms IS NULL` is in the SQL, before the limit
+  (`sessions_db.rs:925`).
+- Fix 4: fixed. The flip carries the project id (`ProjectWorkspaceView.tsx:278`).
+- Earlier items: fixed. Show archived is on the sessions list (`ProjectSessionsTab.tsx:137`,
+  `:248`) and the projects list (sidebar). A refused rename stays open with the daemon's
+  sentence (`SessionWorkspace.tsx:633`). `kept_rounds` below 2 is refused in the UI
+  (`SettingsGeneralPanel.tsx:190`) and the daemon (`settings.rs:317`); see finding 2.
+- F1: fixed. One day of grace for blobs only the catalog names, in the plan and in the recheck
+  inside the transaction (`retention_rules.rs:20`).
+- F3: fixed (`definition_trash.rs:262`).
+- F4: fixed (`DeleteImpactDialog.tsx:114`).
+- F5: fixed. A project without saved settings answers 409 with a sentence (`retention.rs:339`);
+  a failed removal shows its message in the dialog.
+- F6: fixed. The preview carries `used_by_flows` (`retention.rs:136`) and the dialog says the
+  delete is refused (`DeleteImpactDialog.tsx:166`).
+
+Also asked: the new `workspaces.removed_delete_branches_json` column is safe on an existing
+state.db (probe). It is added once, the removed project's row is intact, and a second start
+changes nothing and keeps the stored value.
+
+### New findings
+
+1. **Blocking (probe).** A tick on one folder's branch deletes the branch of the same name in
+   every folder. A session uses one branch name in all of a project's Git folders, so a project
+   with two Git folders gets two rows with the same text in the dialog (the folder is only a
+   tooltip). The dialog keys its boxes by folder and branch (`DeleteImpactDialog.tsx:38`) but
+   the callers send names only (`SessionWorkspace.tsx:513`, `ProjectWorkspaceView.tsx:560`),
+   `SoftDeleteRequest.delete_branches` holds names only (`flow-contracts/src/storage.rs:338`),
+   and `delete_chosen` matches a name in every folder (`retention.rs:260-275`). Probe: two
+   linked repositories, each with `prometheon/session-<hash>` and undelivered commits; the
+   delete sent that name once; the purge deleted the branch in both. The unticked row's commits
+   are gone, against "These branches stay unless you tick them." Fix: send and keep folder and
+   branch together, or show one box per name that names every folder it deletes from. The two
+   rows also share one `data-testid` (`DeleteImpactDialog.tsx:149`).
+
+2. Non-blocking (probe). A settings file that already holds `kept_rounds: 1` (the app accepted
+   1 until this fix) makes every later settings write answer 422 "Keep at least 2 rounds.", also
+   a write of another field, because the merged file is checked (`settings.rs:317-323`; the
+   set-aside at `:410` only catches values that do not parse). Compaction still keeps 1 round
+   meanwhile (`round_compaction.rs:45`). Reading a stored 1 as 2 would close it.
+
+3. Non-blocking (probe). The new state.db step is numbered 3 in its comment (`db.rs:1329`) but
+   `DAEMON_SCHEMA_VERSION` is still 2 (`db.rs:155`), though its doc says to raise it with each
+   numbered step. So `user_version` stays 2, no backup is made before the column is added, and
+   the note at `db.rs:1350` still ends at step 2. The upgrade itself is safe.
+
+4. Non-blocking. Archived agents are offered again where the feature branch hid them, because
+   the roster now holds them and these pickers do not filter: "Add agent" in the new-session
+   form (`NewSessionModal.tsx:1696`, fed by `FlowWorkbench.tsx:1517`), and the agent pickers at
+   `OrchestratorSection.tsx:126`, `ProjectEnvironmentPanel.tsx:211` and `BuilderPage.tsx:411`.
+   The base showed them there too, so this is "as the base did", but the ruling asks each
+   picker to hide them. Settings > Projects lists archived projects with no mark
+   (`ProjectsSection.tsx:84`). Home and the new-session project picker are clean.
+
+5. Non-blocking. The branches ticked at a project's removal are deleted only by "Delete now" in
+   Recently Deleted (`retention.rs:425`). Nothing purges a removed project by itself (accepted
+   deviation 8), and the Dashboard's "Forget for good" forgets the project without reading the
+   choice (`projects_routes.rs:926-937`). A store that cannot be opened at the purge also skips
+   them. The branches stay in each case, so nothing is lost, but the dialog had said they go.
+
+6. Non-blocking. `RetentionApiClient.purge` still sends `delete_branches` and its comment says
+   the branches named are deleted (`retentionApiClient.ts:27`, `:92`;
+   `RecentlyDeletedPanel.tsx:54`). The daemon ignores that body and uses the stored choice.
+
+## Orchestrator ruling on the fix check (2026-12-27)
+One last fix task, FIX-018-E, on fix/018-review. Take all six:
+- **1, blocking:** a branch choice is the pair (folder, branch), from the preview's own list. It is stored and matched as that pair, and the purge deletes the branch only in that folder. The dialog keys the ticks by folder+branch. Wire: `delete_branches` items become `{ folder, branch }` objects, or a `folder\tbranch` form if an object breaks compatibility; keep it optional. Test: two Git folders with the same branch name; ticking one deletes only that one.
+- **2:** a stored kept_rounds below 2 is read as 2. Writes that don't touch it never answer 422 because of the stored value.
+- **3:** raise DAEMON_SCHEMA_VERSION for the new state.db step, and fix the numbering in its comment and test, as the existing steps do.
+- **4:** archived agents are hidden in every picker, as the feature branch did: the four the check names, including "Add agent" in the new-session form.
+- **5:** the 7-day purge of a removed project deletes its ticked branches too, not only "Delete now".
+- **6:** the daemon's purge honours the body's `delete_branches` only for names stored at delete. Otherwise the client stops sending it. Choose one, and keep the comment true.
