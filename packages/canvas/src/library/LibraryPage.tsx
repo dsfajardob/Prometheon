@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   BrowseDirectoryResponse, CheckDirectoryResponse, LibraryItemKind,
-  LibraryScannedItem, LibrarySourceRecord, LocalMcpServerConfig, ProjectId,
+  LibraryScannedItem, LibrarySourceKind, LibrarySourceRecord, LocalMcpServerConfig, ProjectId,
 } from '@prometheon/contracts';
 import { createLibraryApiClient, selectFilteredLibraryItems, useLibraryStore } from '@prometheon/domain';
 import type { LibraryApiClient, LibraryKindFilter } from '@prometheon/domain';
@@ -10,7 +10,7 @@ import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle, Badge, Button, Empty, EmptyContent,
   EmptyDescription, EmptyHeader, EmptyTitle, ErrorBanner, Input, PageContainer,
-  PageHeader, SectionHeading, useI18n,
+  PageHeader, SectionHeading, formatNumber, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { LibraryInstallModal } from './LibraryInstallModal';
@@ -26,6 +26,8 @@ export interface LibraryPageProps {
 
 const KIND_FILTERS: readonly LibraryKindFilter[] = ['all', 'Skill', 'McpServer', 'Plugin', 'Command', 'Rule', 'AgentTemplate', 'CustomAgent'];
 const kindFilterKey = (value: LibraryKindFilter): MessageKey => `library.filter.${value}`;
+const kindKey = (kind: LibraryItemKind): MessageKey => `library.kind.${kind}`;
+const sourceKindKey = (kind: LibrarySourceKind): MessageKey => `library.sourceKind.${kind}`;
 
 const parseEnvNames = (raw: string): string[] =>
   raw.split(/[\s,]+/).map((s) => s.trim().toUpperCase()).filter((s) => /^[A-Z_][A-Z0-9_]*$/.test(s));
@@ -41,7 +43,7 @@ function LibraryItemRow(props: { readonly item: LibraryScannedItem; readonly onS
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="truncate text-xs font-medium text-card-foreground">{item.name}</span>
-          <Badge tone={item.kind === 'Plugin' ? 'accent' : 'neutral'}>{item.kind}</Badge>
+          <Badge tone={item.kind === 'Plugin' ? 'accent' : 'neutral'}>{t(kindKey(item.kind))}</Badge>
           {item.kind === 'Plugin' && item.enabled ? <Badge tone="success">{t('library.enabled')}</Badge> : null}
           {item.warnings.length > 0 ? <Badge tone="warning">{t('library.warnings', { n: item.warnings.length })}</Badge> : null}
         </div>
@@ -61,7 +63,7 @@ function SourceActionsBar(props: {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
-        <Badge tone="info">{source.kind}</Badge>
+        <Badge tone="info">{t(sourceKindKey(source.kind))}</Badge>
         <span className="truncate font-mono text-xs font-medium text-foreground">{source.location}</span>
         {source.pinned_commit ? <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{source.pinned_commit.slice(0, 7)}</span> : null}
       </div>
@@ -77,7 +79,7 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
   const { activeProjectId, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
   const client = useMemo(() => props.libraryClient ?? createLibraryApiClient({ baseUrl: '' }), [props.libraryClient]);
   const store = useLibraryStore();
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const { sources, localMcpServers, items, activePreview, activeUpdateDiff, selectedItemDetail, searchQuery, kindFilter, groupBy, loading, error, deleteConflictAgents } = store;
   const [installOpen, setInstallOpen] = useState<boolean>(false);
   const [diffOpen, setDiffOpen] = useState<boolean>(false);
@@ -184,7 +186,7 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
                   ) : null}
                   {groupedByKind.map(([kind, list]) => (
                     <section key={kind} className="space-y-2">
-                      <SectionHeading title={`${kind} (${String(list.length)})`} />
+                      <SectionHeading title={`${t(kindKey(kind))} (${formatNumber(list.length, locale)})`} />
                       <div className="space-y-1.5">{list.map((item) => <LibraryItemRow key={item.id} item={item} onSelect={openItem} />)}</div>
                     </section>
                   ))}
