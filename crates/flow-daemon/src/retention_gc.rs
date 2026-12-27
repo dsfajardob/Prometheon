@@ -8,7 +8,8 @@
 //! The blob sweep (EPC-018 RETENTION-05). A workspace's asset store keeps a blob while any
 //! record of its store names it, and for [`BLOB_GC_GRACE_MS`] after the blob was written or
 //! stored again (a dedupe hit touches it), so a write that has not recorded its reference yet
-//! keeps its blob. Run by the daemon at start and daily on the triggers tick, and by
+//! keeps its blob; a day when only the `assets` catalog names it (an upload whose text is saved
+//! later). Run by the daemon at start and daily on the triggers tick, and by
 //! `POST /api/storage/gc`; never by a GET.
 //!
 //! A reference is any hash in any text of the store's tables, the `assets` catalog aside
@@ -90,15 +91,32 @@ async fn db_references(conn: &mut SqliteConnection) -> Result<BTreeSet<String>, 
     Ok(found)
 }
 
-/// The blobs of `blobs` (hash, last write) past the grace at `now` that `refs` does not name.
+/// The hashes the `assets` catalog names, lower-cased.
+async fn catalog_hashes(conn: &mut SqliteConnection) -> Result<BTreeSet<String>, DaemonError> {
+    let rows: Vec<String> = sqlx::query_scalar("SELECT hash FROM assets")
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(rows.into_iter().map(|h| h.to_ascii_lowercase()).collect())
+}
+
+/// The records' references and the catalog's hashes of `conn`'s store.
+async fn names(
+    conn: &mut SqliteConnection,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), DaemonError> {
+    Ok((db_references(conn).await?, catalog_hashes(conn).await?))
+}
+
+/// The blobs of `blobs` (hash, last write) past the grace at `now` that `refs` does not name
+/// (`refs.1`: the catalog's hashes, which have the longer grace).
 fn eligible(
     blobs: impl IntoIterator<Item = (Blake3Hash, i64)>,
-    refs: &BTreeSet<String>,
+    refs: &(BTreeSet<String>, BTreeSet<String>),
     now: i64,
 ) -> Vec<Blake3Hash> {
     let facts: Vec<BlobFacts> = (blobs.into_iter())
         .map(|(hash, written_at_utc_ms)| BlobFacts {
-            db_references: u64::from(refs.contains(hash.as_str())),
+            db_references: u64::from(refs.0.contains(hash.as_str())),
+            catalogued: refs.1.contains(hash.as_str()),
             hash,
             written_at_utc_ms,
         })
@@ -116,7 +134,7 @@ pub async fn plan_sweep(store: &WorkspaceStore, now: i64) -> Result<Vec<Blake3Ha
     if blobs.is_empty() {
         return Ok(Vec::new());
     }
-    let refs = db_references(&mut *store.db().pool().acquire().await?).await?;
+    let refs = names(&mut *store.db().pool().acquire().await?).await?;
     let blobs = blobs.into_iter().map(|b| (b.hash, b.modified_at_utc_ms));
     Ok(eligible(blobs, &refs, now))
 }
@@ -147,7 +165,7 @@ pub async fn remove_unreferenced(
     }
     let cas = store.asset_store().inner();
     let mut tx = store.db().pool().begin_with("BEGIN IMMEDIATE").await?;
-    let refs = db_references(&mut tx).await?;
+    let refs = names(&mut tx).await?;
     for hash in candidates {
         let Some((size, written)) = blob_facts(cas, hash).await else {
             continue;

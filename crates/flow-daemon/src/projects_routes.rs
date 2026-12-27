@@ -864,9 +864,12 @@ async fn update_project(
     Ok(Json(build_project_from_parts(updated_entry, record, true)))
 }
 
+/// Removes a project (Recently Deleted); the body may choose undelivered branches of the
+/// delete preview for its purge (`SoftDeleteRequest`).
 async fn delete_project(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    body: axum::body::Bytes,
 ) -> Result<StatusCode, Spec002ApiError> {
     let project_id = ProjectId::new(id);
     let Some(entry) = state.db.get_workspace(&project_id).await? else {
@@ -874,6 +877,18 @@ async fn delete_project(
             "Project '{project_id}' not found"
         )));
     };
+    let chosen = crate::retention::parse_chosen(&body)?;
+    match state.workspaces.lookup(&entry.root_path).await? {
+        WorkspaceLookup::Open(store) if !chosen.is_empty() => {
+            let sessions = store.db().list_sessions(None).await?;
+            let pid = Some(&project_id);
+            crate::retention::check_chosen(&state, &store, pid, &sessions, true, &chosen).await?;
+        }
+        WorkspaceLookup::Open(_)
+        | WorkspaceLookup::Unavailable(_)
+        | WorkspaceLookup::Uninitialized(_)
+        | WorkspaceLookup::Outdated(_) => crate::retention::refuse_unlisted(&chosen, &[])?,
+    }
     if let Err(active_run_id) = state.run_manager.evict_workspace(&entry.root_path).await {
         let message = format!(
             "Project '{}' has an active run ('{active_run_id}') and cannot be deleted until the run finishes or is cancelled",
@@ -899,6 +914,7 @@ async fn delete_project(
             "Project '{project_id}' not found"
         )));
     }
+    (state.db.set_removed_delete_branches(&project_id, &chosen)).await?;
     state.workspaces.evict(&entry.root_path).await;
     Ok(StatusCode::NO_CONTENT)
 }

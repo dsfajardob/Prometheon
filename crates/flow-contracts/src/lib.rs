@@ -273,9 +273,9 @@ pub use storage::{
     DeleteImpactPreview, FLOW_FILE_SCHEMA_VERSION, PROJECT_SETTINGS_SCHEMA_VERSION,
     RestoreBackupRequest, RestoreBackupResponse, RestorePreview, RestoreReplacementCounts,
     RetentionDeletedItem, RetentionItemKind, SESSION_TEMPLATE_FILE_SCHEMA_VERSION,
-    SETTINGS_SCHEMA_VERSION, StorageSettingsResponse, StorageUsageBreakdown, StorageUsageCategory,
-    StorageUsageCategoryEntry, StorageUsageResponse, StorageVersionHeader, UndeliveredBranch,
-    UnknownKeys, UpdateStorageSettingsRequest,
+    SETTINGS_SCHEMA_VERSION, SoftDeleteRequest, StorageSettingsResponse, StorageUsageBreakdown,
+    StorageUsageCategory, StorageUsageCategoryEntry, StorageUsageResponse, StorageVersionHeader,
+    UndeliveredBranch, UnknownKeys, UpdateStorageSettingsRequest,
 };
 pub use studio::*;
 pub use tools::{

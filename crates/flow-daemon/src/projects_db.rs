@@ -656,7 +656,8 @@ impl DaemonDb {
         now_utc_ms: i64,
     ) -> Result<Option<WorkspaceListEntry>, ProjectsDbError> {
         let row = sqlx::query(
-            "UPDATE workspaces SET removed_at_utc_ms = NULL, name = ?2, updated_at_utc_ms = ?3
+            "UPDATE workspaces SET removed_at_utc_ms = NULL, name = ?2, updated_at_utc_ms = ?3,
+                removed_delete_branches_json = NULL
              WHERE root_path = ?1 AND removed_at_utc_ms IS NOT NULL
              RETURNING id, name, root_path, created_at_utc_ms, updated_at_utc_ms",
         )
@@ -685,10 +686,46 @@ impl DaemonDb {
         rows.iter().map(mark).collect()
     }
 
-    /// Takes the removed mark off the workspace `id` (`Ok(false)` if it is not removed).
+    /// Keeps the branches chosen at the removal of workspace `id` for its purge, with its
+    /// removed mark (none clears them).
+    pub async fn set_removed_delete_branches(
+        &self,
+        id: &ProjectId,
+        names: &[String],
+    ) -> Result<(), ProjectsDbError> {
+        let names = (!names.is_empty())
+            .then(|| serde_json::to_string(names))
+            .transpose()?;
+        sqlx::query("UPDATE workspaces SET removed_delete_branches_json = ?2 WHERE id = ?1")
+            .bind(id.as_str())
+            .bind(names)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// The branches [`Self::set_removed_delete_branches`] kept for workspace `id`.
+    pub async fn removed_delete_branches(
+        &self,
+        id: &ProjectId,
+    ) -> Result<Vec<String>, ProjectsDbError> {
+        let raw: Option<Option<String>> =
+            sqlx::query_scalar("SELECT removed_delete_branches_json FROM workspaces WHERE id = ?1")
+                .bind(id.as_str())
+                .fetch_optional(self.pool())
+                .await?;
+        let raw = raw.flatten();
+        Ok(raw
+            .map(|r| serde_json::from_str(&r))
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    /// Takes the removed mark off the workspace `id` (`Ok(false)` if it is not removed) and
+    /// forgets the branches chosen for its purge.
     pub async fn restore_removed_workspace(&self, id: &ProjectId) -> Result<bool, ProjectsDbError> {
         let done = sqlx::query(
-            "UPDATE workspaces SET removed_at_utc_ms = NULL
+            "UPDATE workspaces SET removed_at_utc_ms = NULL, removed_delete_branches_json = NULL
              WHERE id = ?1 AND removed_at_utc_ms IS NOT NULL",
         )
         .bind(id.as_str())
