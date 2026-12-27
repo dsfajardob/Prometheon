@@ -2,46 +2,25 @@ import { useContext, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { AppSettings, ConfirmableAction, DateStyle, HourCycle, SettingsSectionProps, StartPage } from '@prometheon/contracts';
 import { shouldConfirm, useAppSettingsStore, withConfirmation } from '@prometheon/domain';
-import { FIELD_CLASS, SectionHeading, SettingRow } from '@prometheon/ui';
-import type { SettingRowControlProps } from '@prometheon/ui';
+import { FIELD_CLASS, LanguagePicker, SectionHeading, SettingRow, formatDate, setLocale, useI18n } from '@prometheon/ui';
+import type { Locale, MessageKey, SettingRowControlProps } from '@prometheon/ui';
 import { SettingsClientsContext } from './SettingsPage';
 
 const DISPLAY_NAME_MAX = 80;
 
 interface Choice<T extends string> { readonly value: T; readonly label: string }
 
-const HOUR_CYCLE_OPTIONS: readonly Choice<HourCycle>[] = [
-  { value: 'h24', label: '24-hour' },
-  { value: 'h12', label: '12-hour' },
-];
+const HOUR_CYCLES: readonly HourCycle[] = ['h24', 'h12'];
 /** Under the labels the sidebar gives these screens. */
-const START_PAGE_OPTIONS: readonly Choice<StartPage>[] = [
-  { value: 'home', label: 'Home' },
-  { value: 'dashboard', label: 'Dashboard' },
-  { value: 'watch', label: 'Watch' },
-  { value: 'agents', label: 'Agents' },
-  { value: 'library', label: 'Library' },
-  { value: 'flows', label: 'Flows' },
-  { value: 'builder', label: 'Builder' },
-];
+const START_PAGES: readonly StartPage[] = ['home', 'dashboard', 'watch', 'agents', 'library', 'flows', 'builder'];
 
-/** The actions that may go ahead without asking, each with the way to undo it (D-069). */
-const ASK_BEFORE_ROWS: readonly { readonly action: ConfirmableAction; readonly label: string; readonly hint: string }[] = [
-  { action: 'duplicate_flow', label: 'Duplicating a flow', hint: 'To undo, delete the copy.' },
-  { action: 'delete_flow', label: 'Deleting a flow', hint: 'To undo, press Undo on the notice or restore it from Recently deleted.' },
-  { action: 'delete_nodes', label: 'Deleting several nodes', hint: 'To undo, press Undo on the notice or use Undo on the canvas.' },
-];
+/** The actions that may go ahead without asking, each with the way to undo it (D-069): `settings.personal.ask.<action>` and its `.hint`. */
+const ASK_BEFORE_ACTIONS: readonly ConfirmableAction[] = ['duplicate_flow', 'delete_flow', 'delete_nodes'];
 
-/** Each date style written as today's date. */
-function dateStyleOptions(today: Date): readonly Choice<DateStyle>[] {
-  const month = new Intl.DateTimeFormat('en', { month: 'short' }).format(today);
-  const [y, m, d] = [today.getFullYear(), today.getMonth() + 1, today.getDate()];
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  return [
-    { value: 'day_month_year', label: `${String(d)} ${month} ${String(y)}` },
-    { value: 'month_day_year', label: `${month} ${String(d)}, ${String(y)}` },
-    { value: 'iso', label: `${String(y)}-${pad(m)}-${pad(d)}` },
-  ];
+/** Each date style written as today's date, in the app's language. */
+function dateStyleOptions(today: Date, locale: Locale): readonly Choice<DateStyle>[] {
+  const styles: readonly DateStyle[] = ['day_month_year', 'month_day_year', 'iso'];
+  return styles.map((value) => ({ value, label: formatDate(today.getTime(), locale, { dateStyle: value }) }));
 }
 
 /** What an unset format shows: the one the browser's locale gives, as the app applies it. */
@@ -76,6 +55,9 @@ export default function PersonalSection(props: SettingsSectionProps): ReactEleme
   const { workerClient } = useContext(SettingsClientsContext);
   const settings = useAppSettingsStore((s) => s.settings);
   const fieldErrors = useAppSettingsStore((s) => s.fieldErrors);
+  const { locale, t } = useI18n();
+  const options = <T extends string>(values: readonly T[], key: (value: T) => MessageKey): readonly Choice<T>[] =>
+    values.map((value) => ({ value, label: t(key(value)) }));
   const disabled = workerClient == null;
   const save = (changes: AppSettings): void => {
     if (workerClient != null) void useAppSettingsStore.getState().patch(workerClient, changes);
@@ -95,18 +77,19 @@ export default function PersonalSection(props: SettingsSectionProps): ReactEleme
   const hourCycle = settings.locale?.hour_cycle ?? null;
   const dateStyle = settings.locale?.date_style ?? null;
   const startPage = settings.start_page ?? null;
+  const language = settings.locale?.language ?? null;
   const shown = <T extends string>(value: T | null, fallback: T): T => (value !== null && value !== 'system' ? value : fallback);
 
   return (
     <div className="flex max-w-2xl flex-col" data-testid="settings-section-personal">
       <SettingRow
-        label="Display name" description="Shown on the cards and notes you write. Leave it empty to be named You."
+        label={t('settings.personal.displayName')} description={t('settings.personal.displayNameHint')}
         source={savedName.length > 0 ? 'user' : 'app_default'} onReset={(): void => { save({ profile: null }); }}
         error={fieldErrors['profile']} testId="settings-display-name" focused={focusedEntryId === 'display-name'}
       >
         {(control) => (
           <input
-            {...control} type="text" maxLength={DISPLAY_NAME_MAX} placeholder="You" data-testid="settings-display-name-input"
+            {...control} type="text" maxLength={DISPLAY_NAME_MAX} placeholder={t('settings.personal.you')} data-testid="settings-display-name-input"
             disabled={disabled} value={nameDraft} onChange={(e): void => { setNameDraft(e.currentTarget.value); }}
             onBlur={commitName} onKeyDown={(e): void => { if (e.key === 'Enter') commitName(); }}
             className={`${FIELD_CLASS} w-48`}
@@ -114,44 +97,52 @@ export default function PersonalSection(props: SettingsSectionProps): ReactEleme
         )}
       </SettingRow>
       <SettingRow
-        label="Time format" source={hourCycle !== null ? 'user' : 'app_default'}
+        label={t('settings.personal.timeFormat')} source={hourCycle !== null ? 'user' : 'app_default'}
         onReset={(): void => { save({ locale: { hour_cycle: null } }); }} testId="settings-time-format" focused={focusedEntryId === 'time-format'}
       >
         {(control) => (
           <ChoiceSelect
             control={control} testId="settings-time-format-select" disabled={disabled} value={shown(hourCycle, localeHourCycle())}
-            options={HOUR_CYCLE_OPTIONS} onChange={(value): void => { save({ locale: { hour_cycle: value } }); }}
+            options={options(HOUR_CYCLES, (cycle) => (cycle === 'h12' ? 'settings.personal.h12' : 'settings.personal.h24'))} onChange={(value): void => { save({ locale: { hour_cycle: value } }); }}
           />
         )}
       </SettingRow>
       <SettingRow
-        label="Date format" source={dateStyle !== null ? 'user' : 'app_default'}
+        label={t('settings.personal.dateFormat')} source={dateStyle !== null ? 'user' : 'app_default'}
         onReset={(): void => { save({ locale: { date_style: null } }); }} testId="settings-date-format" focused={focusedEntryId === 'date-format'}
       >
         {(control) => (
           <ChoiceSelect
             control={control} testId="settings-date-format-select" disabled={disabled} value={shown(dateStyle, localeDateStyle())}
-            options={dateStyleOptions(new Date())} onChange={(value): void => { save({ locale: { date_style: value } }); }}
+            options={dateStyleOptions(new Date(), locale)} onChange={(value): void => { save({ locale: { date_style: value } }); }}
           />
         )}
       </SettingRow>
       <SettingRow
-        label="Start screen" description="The screen the app opens on."
+        label={t('language.label')} description={t('settings.personal.languageHint')}
+        source={language !== null ? 'user' : 'app_default'} testId="settings-language" focused={focusedEntryId === 'language'}
+        onReset={(): void => { save({ locale: { language: null } }); setLocale(null); }}
+      >
+        {(control) => <LanguagePicker {...control} testId="settings-language-select" disabled={disabled} onChange={(next): void => { save({ locale: { language: next } }); }} />}
+      </SettingRow>
+      <SettingRow
+        label={t('settings.personal.startScreen')} description={t('settings.personal.startScreenHint')}
         source={startPage !== null ? 'user' : 'app_default'} onReset={(): void => { save({ start_page: null }); }}
         testId="settings-start-screen" focused={focusedEntryId === 'start-screen'}
       >
         {(control) => (
           <ChoiceSelect
             control={control} testId="settings-start-screen-select" disabled={disabled} value={startPage ?? 'home'}
-            options={START_PAGE_OPTIONS} onChange={(value): void => { save({ start_page: value }); }}
+            options={options(START_PAGES, (page) => `shell.page.${page}`)} onChange={(value): void => { save({ start_page: value }); }}
           />
         )}
       </SettingRow>
       <p className="py-3 text-xs text-muted-foreground" data-testid="settings-git-identity-note">
-        Commits use each repository&apos;s own Git identity; your display name never reaches Git.
+        {t('settings.personal.gitNote')}
       </p>
-      <SectionHeading title="Ask before" hint="Only actions you can undo are listed; every other action always asks." className="mt-4" />
-      {ASK_BEFORE_ROWS.map((row) => {
+      <SectionHeading title={t('settings.personal.askBefore')} hint={t('settings.personal.askBeforeHint')} className="mt-4" />
+      {ASK_BEFORE_ACTIONS.map((action) => {
+        const row = { action, label: t(`settings.personal.ask.${action}`), hint: t(`settings.personal.ask.${action}.hint`) };
         const ask = shouldConfirm(row.action, settings);
         const setAsk = (next: boolean): void => {
           const skip = withConfirmation(settings, row.action, next);

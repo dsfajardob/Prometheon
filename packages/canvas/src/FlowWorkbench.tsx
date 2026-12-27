@@ -50,6 +50,7 @@ import {
   selectAttentionCount,
   turnRoundFlowEngine,
   useAgentRosterStore,
+  useAppSettingsStore,
   useAttentionStore,
   useCatalogStore,
   useConnectionStore,
@@ -80,10 +81,10 @@ import type {
 } from '@prometheon/domain';
 import { LimitHoldsProvider } from '@prometheon/nodes';
 import {
-  AgentAvatarUrlsContext, ErrorBoundary, GLOSSARY_TERMS, GlossaryNavigationProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
-  TooltipProvider, useAnnounceTransition,
+  AgentAvatarUrlsContext, ErrorBoundary, GlossaryNavigationProvider, I18nProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
+  TooltipProvider, glossaryTerms, setLocale, translate, useAnnounceTransition, useI18n,
 } from '@prometheon/ui';
-import type { GlossaryTermId } from '@prometheon/ui';
+import type { GlossaryTermId, Locale } from '@prometheon/ui';
 import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
@@ -1350,28 +1351,34 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     ],
   );
 
+  const { locale } = useI18n();
+  const setLanguage = (next: Locale): void => {
+    setLocale(next);
+    if (workerClient != null) void useAppSettingsStore.getState().patch(workerClient, { locale: { language: next } });
+  };
   // What the daemon's search does not index: templates (used as their card's Use does) and harness screens.
   const paletteEntries = useMemo<readonly PaletteEntry[]>(() => [
     ...flowTemplates.map((template): PaletteEntry => ({
-      id: `template-${template.id}`, group: 'Templates', label: template.name, keywords: [template.name, 'template'], hint: 'Use template',
+      id: `template-${template.id}`, group: translate(locale, 'palette.templates'), label: template.name, keywords: [template.name, 'template'], hint: translate(locale, 'palette.useTemplate'),
       onSelect: (): void => { handleUseFlowTemplate(template); setActivePage('flows'); },
     })),
     ...rosterHarnesses.map(({ descriptor }): PaletteEntry => ({
-      id: `harness-${descriptor.harness_id}`, group: 'Harness screens', label: descriptor.display_name,
-      keywords: [descriptor.display_name, descriptor.harness_id, descriptor.binary_name, 'harness'], hint: 'Open screen',
+      id: `harness-${descriptor.harness_id}`, group: translate(locale, 'palette.harnessScreens'), label: descriptor.display_name,
+      keywords: [descriptor.display_name, descriptor.harness_id, descriptor.binary_name, 'harness'], hint: translate(locale, 'palette.openScreen'),
       onSelect: (): void => { useNavigationStore.getState().openHarness(descriptor.harness_id); },
     })),
     // Each glossary term opens where its hint's Learn more goes.
-    ...Object.values(GLOSSARY_TERMS).map((term): PaletteEntry => ({
-      id: `glossary-${term.id}`, group: 'Glossary', label: `Glossary: ${term.label}`, keywords: [term.label, 'glossary'], hint: 'Explain',
+    ...Object.values(glossaryTerms(locale)).map((term): PaletteEntry => ({
+      id: `glossary-${term.id}`, group: translate(locale, 'shell.page.glossary'), label: translate(locale, 'palette.glossaryTerm', { term: term.label }), keywords: [term.label, 'glossary'], hint: translate(locale, 'palette.explain'),
       onSelect: (): void => { openGlossaryTerm(term.id); },
     })),
-  ], [flowTemplates, rosterHarnesses, handleUseFlowTemplate, setActivePage]);
+  ], [flowTemplates, rosterHarnesses, handleUseFlowTemplate, setActivePage, locale]);
 
   const effectiveRenderSessionWorkspace =
     renderSessionWorkspace ?? defaultRenderSessionWorkspace;
 
   return (
+    <I18nProvider>
     <ThemeProvider>
       <TooltipProvider>
         <AgentAvatarUrlsContext value={agentAvatarUrls}>
@@ -1538,6 +1545,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               openSession(item.session_id, item.turn_id == null ? undefined : 'turn');
             }}
             onOpenHit={openSearchHit}
+            onSetLanguage={setLanguage}
             entries={paletteEntries}
           />
           <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
@@ -1562,5 +1570,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         </AgentAvatarUrlsContext>
       </TooltipProvider>
     </ThemeProvider>
+    </I18nProvider>
   );
 }

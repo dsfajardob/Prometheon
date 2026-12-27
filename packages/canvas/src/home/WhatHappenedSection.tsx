@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import type { SessionId } from '@prometheon/contracts';
 import { useAttentionStore } from '@prometheon/domain';
-import { SectionHeading } from '@prometheon/ui';
+import { SectionHeading, useI18n } from '@prometheon/ui';
 import { formatAge, useMinuteNow } from './NeedsYouSection';
 
 export interface WhatHappenedSectionProps {
@@ -13,10 +13,11 @@ export function WhatHappenedSection(props: WhatHappenedSectionProps): ReactEleme
   const { onOpenSession } = props;
   const activity = useAttentionStore((state) => state.activity);
   const now = useMinuteNow();
+  const { t } = useI18n();
   if (activity.length === 0) return null;
   return (
-    <section data-testid="home-section-what-happened" aria-label="What happened" className="space-y-1">
-      <SectionHeading title="What happened" />
+    <section data-testid="home-section-what-happened" aria-label={t('home.last30.whatHappened')} className="space-y-1">
+      <SectionHeading title={t('home.last30.whatHappened')} />
       <ul>
         {activity.map((row) => {
           const sessionId = row.session_id ?? '';

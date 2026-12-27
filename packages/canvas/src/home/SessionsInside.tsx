@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Session, SessionId } from '@prometheon/contracts';
 import { useAttentionStore } from '@prometheon/domain';
+import { useI18n } from '@prometheon/ui';
 import { ChevronRight } from 'lucide-react';
 import { formatSessionStatusDotClass } from '../session/sessionFormatters';
 
@@ -92,9 +93,10 @@ export function SessionsInsideCount(props: {
   readonly onToggle?: (() => void) | undefined;
 }): ReactElement | null {
   const { inside, testId, open = false, onToggle } = props;
+  const { t } = useI18n();
   if (inside === undefined) return null;
-  const count = `${String(inside.rows.length)} inside`;
-  const waiting = inside.waiting > 0 ? <span className="text-status-warning">{` · ${String(inside.waiting)} waiting`}</span> : null;
+  const count = t('home.inside.count', { count: inside.rows.length });
+  const waiting = inside.waiting > 0 ? <span className="text-status-warning">{` · ${t('home.inside.waiting', { count: inside.waiting })}`}</span> : null;
   if (onToggle === undefined) {
     return <span data-testid={testId} className="shrink-0 text-xs tabular-nums text-muted-foreground">{count}{waiting}</span>;
   }
@@ -120,14 +122,15 @@ export function SessionsInsideCount(props: {
 export function FlowStepSegments(props: { readonly top: Session; readonly inside: SessionsInsideOf | undefined }): ReactElement | null {
   const { top, inside } = props;
   const steps = (top.launch_snapshot?.flow.subflow_nodes ?? []).filter((step) => step.enabled !== false);
+  const { t } = useI18n();
   if (steps.length === 0) return null;
   return (
-    <div role="group" aria-label={`Flows ${top.title} runs`} className="hidden shrink-0 items-center gap-1 sm:flex">
+    <div role="group" aria-label={t('home.inside.runs', { title: top.title })} className="hidden shrink-0 items-center gap-1 sm:flex">
       {steps.map((step) => {
         const runs = (inside?.rows ?? []).filter((s) => s.child_of?.parent_session_id === top.id && s.child_of.parent_node_id === step.node_id);
         const done = runs.filter((s) => s.status === 'Completed').length;
         const label = step.label.trim().length > 0 ? step.label.trim() : step.node_id;
-        const words = runs.length === 0 ? `${label}: not started yet` : `${label}: ${String(done)} of ${String(runs.length)} done`;
+        const words = runs.length === 0 ? t('home.inside.notStarted', { label }) : t('home.inside.done', { label, done, total: runs.length });
         return (
           <span
             key={step.node_id}
