@@ -140,7 +140,8 @@ describe('Flows inside in Timeline, Replay and Home (1440x900)', () => {
       id: 'prj_1', name: 'calc', description: '', root_path: '/tmp/calc', asset_output_subdir: 'outputs', linked_folders: [], core_instruction: '', created_at_utc_ms: 1, updated_at_utc_ms: 1, available: true,
     };
     const sessions: Session[] = [
-      TOP,
+      // Waiting, so listed under Continue (a running one is under Running now only).
+      { ...TOP, status: 'NeedsYou' },
       makeSession({ id: 'ses_c1', status: 'Completed', created_at_utc_ms: at(10), child_of: link('ses_top', 1, 'studio') }),
       makeSession({ id: 'ses_c2', status: 'Running', created_at_utc_ms: at(20), child_of: link('ses_top', 1, 'studio') }),
       makeSession({ id: 'ses_g', status: 'NeedsYou', created_at_utc_ms: at(50), child_of: link('ses_c2', 2, 'qa') }),
