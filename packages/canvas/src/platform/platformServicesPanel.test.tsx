@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { AppSettings, GeneralSettings, KeepAwakeStatus, PlatformCapabilities } from '@prometheon/contracts';
 import { parsePlatformCapabilities, useAppSettingsStore } from '@prometheon/domain';
 import type { PlatformApiClient } from '@prometheon/domain';
+import { setLocale } from '@prometheon/ui';
 import { SettingsGeneralPanel } from '../pages/SettingsGeneralPanel';
 import { BrowserOnlyNotificationsNotice, PlatformServicesPanel } from './PlatformServicesPanel';
 
@@ -63,6 +64,20 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('PlatformServicesPanel', () => {
+  it('speaks Spanish', async () => {
+    setLocale('es');
+    try {
+      const { client } = fakeClient(SUPPORTED);
+      render(<PlatformServicesPanel client={client} getDataFolder={() => Promise.resolve('/data/prometheon')} />);
+      expect((await screen.findByTestId('platform-all-available')).textContent).toBe(' Todo lo que usa esta app está disponible en este equipo.');
+      expect(screen.getByTestId('platform-os').textContent).toContain('Prometheon funciona en macOS.');
+      expect(screen.getByTestId('platform-services-panel').textContent).toContain('Este equipo');
+      expect((await screen.findByTestId('platform-open-data-folder')).textContent).toBe('Abrir la carpeta de datos');
+    } finally {
+      setLocale(null);
+    }
+  });
+
   it('says in one quiet line that everything is available, with no service rows and no auto-install', async () => {
     const { client } = fakeClient(SUPPORTED);
     render(<PlatformServicesPanel client={client} getDataFolder={() => Promise.resolve('/data/prometheon')} />);

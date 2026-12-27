@@ -255,7 +255,7 @@ function getNavPageMeta(page: AppPage): NavPageMeta {
       };
     case 'diagnostics':
       return {
-        label: 'Diagnostics',
+        label: 'shell.page.diagnostics',
         testId: 'nav-item-diagnostics',
         icon: <Stethoscope className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };

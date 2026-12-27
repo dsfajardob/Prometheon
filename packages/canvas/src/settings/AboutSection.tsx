@@ -31,9 +31,9 @@ export default function AboutSection(props: SettingsSectionProps): ReactElement 
       <SettingRow label={t('settings.entry.about-address')} source="app_default" testId="settings-about-address" focused={focusedEntryId === 'about-address'}>
         <span className="font-mono text-xs text-foreground" data-testid="settings-about-address-value">{resolveApiBaseUrl()}</span>
       </SettingRow>
-      <SettingRow label="Diagnostics" description="Check Git, the CLIs, the port and the data folder." source="app_default" testId="settings-about-diagnostics" focused={focusedEntryId === 'about-diagnostics'}>
+      <SettingRow label={t('settings.entry.about-diagnostics')} description={t('settings.about.diagnosticsHint')} source="app_default" testId="settings-about-diagnostics" focused={focusedEntryId === 'about-diagnostics'}>
         <Button type="button" size="sm" variant="secondary" testId="settings-open-diagnostics" onClick={(): void => { useNavigationStore.getState().setActivePage('diagnostics'); }}>
-          Open diagnostics
+          {t('settings.about.openDiagnostics')}
         </Button>
       </SettingRow>
     </div>

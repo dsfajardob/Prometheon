@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { DiagnosticCheckItem, DiagnosticsReport } from '@prometheon/contracts';
 import type { DiagnosticsApiClient } from '@prometheon/domain';
+import { setLocale } from '@prometheon/ui';
 import { DiagnosticsPage } from './DiagnosticsPage';
 
 const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
@@ -72,6 +73,20 @@ describe('DiagnosticsPage (1440x900)', () => {
     fireEvent.click(screen.getByTestId('diagnostics-actions'));
     fireEvent.click(screen.getByTestId('diagnostics-copy-path'));
     await waitFor(() => { expect(writeText).toHaveBeenLastCalledWith(DATA_OK.subject); });
+  });
+
+  it('speaks Spanish around the daemon\'s own sentences', async () => {
+    setLocale('es');
+    try {
+      render(<DiagnosticsPage client={fakeClient(report('warning', { port: { ...PORT_OK, severity: 'warning', summary: 'Port 8421 is taken.' } }))} />);
+      await screen.findByTestId('diagnostics-check-git-0');
+      expect(screen.getByTestId('diagnostics-overall').textContent).toBe('Aviso');
+      expect(screen.getByTestId('diagnostics-group-data_dir').textContent).toContain('Carpeta de datos');
+      expect(screen.getByTestId('diagnostics-rerun').textContent).toBe('Volver a comprobar');
+      expect(screen.getByTestId('diagnostics-check-port-0').textContent).toContain('Port 8421 is taken.');
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('shows the error and no checks when the report cannot be read', async () => {
