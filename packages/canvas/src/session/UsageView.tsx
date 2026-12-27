@@ -12,7 +12,6 @@ import {
   createUsageApiClient,
   NOT_REPORTED,
   formatReported,
-  moneyShown,
   reportedTotal,
   useAgentRosterStore,
   useSessionStore,
@@ -31,6 +30,7 @@ import { SessionInvocationContext } from './SessionWorkspace';
 import { childSessionState, openTreeSession, rowsInside, useSessionTree } from './SessionTreeBreadcrumb';
 import { resolveApiBaseUrl } from '../origin';
 import { openDashboard } from '../dashboard/dashboardLinks';
+import { moneyShownIn } from '../dashboard/consumptionWords';
 
 const NO_INVOCATIONS: readonly InvocationRecord[] = [];
 
@@ -110,7 +110,7 @@ interface TotalsTableProps {
 /** One SQL breakdown: a count not reported reads so; a valid-output share is never made up. */
 function TotalsTable(props: TotalsTableProps): ReactElement | null {
   const { rows, label, money } = props;
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   if (rows.length === 0) return null;
   return (
     <section className="space-y-1" data-testid={props.testId}>
@@ -133,7 +133,7 @@ function TotalsTable(props: TotalsTableProps): ReactElement | null {
           <tbody className="tabular-nums text-foreground">
             {rows.map((row) => {
               const name = label(row.key);
-              const shown = moneyShown(row);
+              const shown = moneyShownIn(row, locale);
               return (
                 <tr key={row.key ?? ''} className="border-t border-border transition-colors hover:bg-accent/50">
                   <td className="px-3 py-2 font-medium">{name}</td>
@@ -206,7 +206,7 @@ function subAgentHint(share: SubAgentShare | null | undefined, counted: number, 
 
 export function UsageView(props: UsageViewProps): ReactElement {
   const { session } = props;
-  const { t: tr } = useI18n();
+  const { locale, t: tr } = useI18n();
 
   const harnesses = useAgentRosterStore((state) => state.harnesses);
   const agents = useAgentRosterStore((state) => state.agents);
@@ -267,7 +267,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
     const card = session.cards.find((c) => c.id === id);
     return card === undefined ? (id ?? tr('usage.noCard')) : `${card.code} ${card.title}`;
   };
-  const money = moneyShown(report?.totals);
+  const money = moneyShownIn(report?.totals, locale);
   const incompleteNames = [...new Set([...usage.incompleteAgentNames, ...(report?.incomplete_agents ?? []).map(agentName)])];
 
   return (

@@ -4,12 +4,13 @@ import type {
   CostCeilingSettings, HarnessOverview, ModelPrice, PlanPriceEntry, PlanWorthResponse, SettingsSectionProps,
 } from '@prometheon/contracts';
 import {
-  PLAN_WORTH_OMITTED_TEXT, Spec002ApiError, createPlansApiClient, formatDollars, pastWholeMonths, useAgentRosterStore,
+  PLAN_WORTH_OMITTED_TEXT, Spec002ApiError, createPlansApiClient, pastWholeMonths, useAgentRosterStore,
 } from '@prometheon/domain';
 import type { PlansApiClient, WorkerApiClient } from '@prometheon/domain';
 import { Badge, Button, Input, NativeSelect, useI18n } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { SettingsClientsContext } from './SettingsPage';
+import { dollarsIn } from '../dashboard/consumptionWords';
 
 /** The daemon's artifact limit when the settings do not set one (200 MB). */
 export const DEFAULT_ARTIFACT_LIMIT_MB = 200;
@@ -137,6 +138,7 @@ export function PlanWorthView(props: { readonly client: Pick<PlansApiClient, 'pl
   }, [client, month]);
   const rows = worth?.rows ?? null;
   const leftOut = worth?.workspaces_left_out ?? 0;
+  const { locale } = useI18n();
   const name = (id: string): string => harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? id;
   return (
     <div className="flex flex-col gap-3" data-testid="plan-worth-view">
@@ -155,8 +157,8 @@ export function PlanWorthView(props: { readonly client: Pick<PlansApiClient, 'pl
               <span className="w-32 font-medium text-foreground">{name(row.harness_id)}</span>
               {row.summary != null ? (
                 <>
-                  <span className="tabular-nums text-foreground">{`${row.summary.plan_usd == null ? 'no plan price' : formatDollars(row.summary.plan_usd)} paid`}</span>
-                  <span className="tabular-nums text-foreground">{`${row.summary.unpriced_runs > 0 ? 'at least ' : ''}${formatDollars(row.summary.api_equivalent_usd)} on the API`}</span>
+                  <span className="tabular-nums text-foreground">{`${row.summary.plan_usd == null ? 'no plan price' : dollarsIn(row.summary.plan_usd, locale)} paid`}</span>
+                  <span className="tabular-nums text-foreground">{`${row.summary.unpriced_runs > 0 ? 'at least ' : ''}${dollarsIn(row.summary.api_equivalent_usd, locale)} on the API`}</span>
                   {row.summary.multiplier != null ? <Badge tone="accent"><span className="tabular-nums">{`${row.summary.multiplier.toFixed(1)}×`}</span></Badge> : null}
                   {row.summary.unpriced_runs > 0 ? <span className="tabular-nums text-muted-foreground">{`${String(row.summary.unpriced_runs)} runs not priced`}</span> : null}
                 </>

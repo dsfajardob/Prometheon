@@ -5,7 +5,7 @@ import type {
   AgentId, InspectableBlobRef, InvocationDetailResponse, InvocationPromptPartsResponse, PromptPartOrigin, PromptPartRecord,
   PromptSection,
 } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn, getLocale } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn, formatNumber, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { INLINE_TRUNCATION_THRESHOLD_BYTES, buildAssetUrl, formatBytes, resolveBlobDownloadUrl } from './AssetAndDiffPanel';
 import { LiveActivitySection } from './LiveActivitySection';
@@ -191,6 +191,7 @@ function BlobPayloadNotice(props: {
 export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps): ReactElement {
   const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, inside, initialTab, loadPromptParts, onClose } = props;
   const running = liveActivity != null;
+  const { locale, t } = useI18n();
   const targetId = invocationId ?? givenDetail?.id ?? null;
   const hasMatchingProp = givenDetail != null && (invocationId == null || givenDetail.id === invocationId);
   const [loaded, setLoaded] = useState<DetailLoadState>({ kind: 'idle' });
@@ -245,8 +246,8 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
     return (
       <div className="space-y-2" data-testid={`invocation-prompt-${section}`}>
         <h4 className="text-xs font-medium text-muted-foreground">{heading}</h4>
-        {items.length === 0 ? <p className="text-xs text-muted-foreground">None recorded.</p> : items.map((part, idx) => {
-          const [originLabel, originTone] = [promptOriginLabel(part.origin, getLocale()), ORIGIN_TONE[part.origin]], sourceLabel = formatPartSource(part.origin, part.source, names);
+        {items.length === 0 ? <p className="text-xs text-muted-foreground">{t('invocation.noneRecorded')}</p> : items.map((part, idx) => {
+          const [originLabel, originTone] = [promptOriginLabel(part.origin, locale), ORIGIN_TONE[part.origin]], sourceLabel = formatPartSource(part.origin, part.source, names);
           const partId = `invocation-prompt-${section}-${String(idx)}`;
           const partBlob = makeHashBlob(part.blob_hash, part.size_bytes ?? INLINE_TRUNCATION_THRESHOLD_BYTES, part.truncated === true || (part.size_bytes ?? 0) > INLINE_TRUNCATION_THRESHOLD_BYTES);
           return (
@@ -319,7 +320,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                     <Badge tone="info" className="tabular-nums" testId="invocation-iteration">{`Iteration ${String(detail.iteration)}`}</Badge>
                     <span data-testid="invocation-duration" className="font-mono tabular-nums text-muted-foreground">{formatDuration(detail.duration_ms)}</span>
                     {tokensReported ? <TokenChip inputTokens={detail.input_tokens} outputTokens={detail.output_tokens} testId="invocation-tokens" /> : <span data-testid="invocation-tokens-unreported" className="text-muted-foreground">Tokens not reported</span>}
-                    {detail.cost_usd != null ? <span className="font-mono tabular-nums text-muted-foreground">{`$${detail.cost_usd.toFixed(4)}`}</span> : null}
+                    {detail.cost_usd != null ? <span className="font-mono tabular-nums text-muted-foreground">{formatNumber(detail.cost_usd, locale, { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 })}</span> : null}
                   </div>
                   {detail.moved != null ? <p data-testid="invocation-moved" className="text-muted-foreground">{`Fallback from ${detail.moved.meant_model || detail.moved.meant_harness_id} to ${detail.moved.model || detail.moved.harness_id}`}</p> : null}
                   {detail.parent_invocation_id != null && onInspectInvocation !== undefined ? <Button variant="secondary" size="xs" onClick={(): void => { onInspectInvocation(detail.parent_invocation_id ?? ''); }} testId="invocation-parent-jump">Inspect parent invocation</Button> : null}
@@ -328,8 +329,8 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
               </Panel>
               <Panel title="Prompt parts" testId="invocation-prompt-parts-panel">
                 <div className="space-y-4">
-                  {renderSectionParts('system', 'System prompt')}
-                  {renderSectionParts('main', 'Main prompt')}
+                  {renderSectionParts('system', t('promptSources.systemPrompt'))}
+                  {renderSectionParts('main', t('promptSources.mainPrompt'))}
                   {detail.prompt_blob != null ? <BlobPayloadNotice blob={detail.prompt_blob} label="Full prompt" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-prompt-blob" /> : null}
                 </div>
               </Panel>

@@ -19,6 +19,7 @@ import {
   PageHeader,
   Panel,
   SectionHeading,
+  formatDateTime,
   formatNumber,
   getLocale,
   translate,
@@ -38,7 +39,6 @@ import { FolderUnavailableNote } from './FolderUnavailableNote';
 import {
   buildInputClassName,
   extractSubmissionError,
-  formatUtcTimestamp,
   getFolderAccessMeta,
   getPrimaryFolder,
   mergeFieldErrors,
@@ -642,7 +642,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                               tone={accessMeta.tone}
                               testId={`project-access-badge-${project.id}`}
                             >
-                              {accessMeta.label}
+                              {t(primaryAccess === 'ReadOnly' ? 'projectHome.access.readOnly' : 'projectHome.access.readWrite')}
                             </Badge>
 
                             <span
@@ -654,7 +654,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                                 aria-hidden="true"
                               />
                               <span>
-                                {t('projectHome.updated', { when: formatUtcTimestamp(project.updated_at_utc_ms) })}
+                                {t('projectHome.updated', { when: project.updated_at_utc_ms > 0 ? formatDateTime(project.updated_at_utc_ms, locale) : '—' })}
                               </span>
                             </span>
                           </div>

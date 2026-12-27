@@ -28,9 +28,10 @@ import {
   useAgentAvatarUrls,
   exportAgentPerformanceCardPicture,
   formatDataFieldsMark,
+  formatNumber,
   useI18n,
 } from '@prometheon/ui';
-import type { MessageKey } from '@prometheon/ui';
+import type { Locale, MessageKey, UseI18nResult } from '@prometheon/ui';
 import { Copy, Download, FlaskConical, Pencil, Plus, RotateCw, Terminal, Trash2, TriangleAlert, X } from 'lucide-react';
 import {
   findHarnessOverview,
@@ -155,6 +156,7 @@ function cardFrame(isAssetWorker: boolean): { readonly border: string; readonly 
 }
 
 function formatRuntimePill(
+  t: UseI18nResult['t'],
   runtime: AgentRuntimeConfig,
   harnesses: readonly HarnessOverview[],
 ): string {
@@ -177,8 +179,8 @@ function formatRuntimePill(
     case 'custom_program': {
       const framework = runtime.recognized_framework?.trim();
       return framework !== undefined && framework.length > 0
-        ? `Custom · ${framework}`
-        : 'Custom Program';
+        ? t('agentCard.customFramework', { framework })
+        : t('agentCard.customProgram');
     }
     default:
       return runtime satisfies never;
@@ -251,15 +253,15 @@ function resolveFigureKind(
   return kind === 'cli_harness' && card.category === 'Artist' ? 'asset_worker' : kind;
 }
 
-function formatCardPlanHealth(card: AgentPerformanceCardPayload): string {
+function formatCardPlanHealth(card: AgentPerformanceCardPayload, t: UseI18nResult['t'], locale: Locale): string {
   if (
     !card.plan_health.reported ||
     card.plan_health.remaining_percent === undefined ||
     card.plan_health.remaining_percent === null
   ) {
-    return 'Not reported';
+    return t('agentCard.notReported');
   }
-  const pct = `${String(Math.round(card.plan_health.remaining_percent))}% left`;
+  const pct = t('agentCard.percentLeft', { pct: formatNumber(Math.round(card.plan_health.remaining_percent), locale) });
   const win = card.plan_health.window_label?.trim();
   return win !== undefined && win.length > 0 ? `${win} · ${pct}` : pct;
 }
@@ -271,21 +273,21 @@ function formatLevelTierRange(tier: AgentLevelTier): string {
   return `${String(tier.min_runs)}+`;
 }
 
-function formatToolsSummary(runtime: AgentRuntimeConfig): string {
+function formatToolsSummary(runtime: AgentRuntimeConfig, t: UseI18nResult['t']): string {
   if (runtime.runtime_kind !== 'cli_harness') {
-    return runtime.recognized_framework?.trim() || 'Custom program';
+    return runtime.recognized_framework?.trim() || t('agentCard.customProgram');
   }
   const active: string[] = [];
-  if (runtime.tools.read) active.push('read');
-  if (runtime.tools.edit) active.push('edit');
-  if (runtime.tools.shell) active.push('shell');
-  if (runtime.tools.web) active.push('web');
-  return active.length > 0 ? active.join(', ') : 'none';
+  if (runtime.tools.read) active.push(t('agentCard.tool.read'));
+  if (runtime.tools.edit) active.push(t('agentCard.tool.edit'));
+  if (runtime.tools.shell) active.push(t('agentCard.tool.shell'));
+  if (runtime.tools.web) active.push(t('agentCard.tool.web'));
+  return active.length > 0 ? active.join(', ') : t('agentCard.tool.none');
 }
 
 export function AgentCard(props: AgentCardProps): ReactElement {
   const avatarUrls = useAgentAvatarUrls();
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const {
     agent,
     harnesses = [],
@@ -389,7 +391,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   const runtimeSummary =
     cliRuntime !== null
       ? resolveProviderDisplayName(harnesses, cliRuntime.provider)
-      : formatRuntimePill(agent.runtime, harnesses);
+      : formatRuntimePill(t, agent.runtime, harnesses);
 
   const canDropLibraryItem = !compact && onAttachLibraryItem !== undefined;
   const isPickedAlreadyAttached =
@@ -837,7 +839,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] leading-4 text-muted-foreground">
             <span
               data-testid={`agent-runtime-pill-${agent.id}`}
-              title={formatRuntimePill(agent.runtime, harnesses)}
+              title={formatRuntimePill(t, agent.runtime, harnesses)}
               className="inline-flex min-w-0 items-center gap-1"
             >
               <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -874,7 +876,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                   className="tabular-nums"
                   testId={`agent-card-level-${agent.id}`}
                 >
-                  {`Lv.${String(performanceCard.level_info.level)} · ${performanceCard.level_info.title}`}
+                  {t('agentCard.levelTitle', { level: formatNumber(performanceCard.level_info.level, locale), title: performanceCard.level_info.title })}
                 </Badge>
               ) : null}
             </span>
@@ -927,7 +929,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted-foreground">{t('agentCard.tools')}</span>
               <span className="font-mono text-card-foreground">
-                {formatToolsSummary(agent.runtime)}
+                {formatToolsSummary(agent.runtime, t)}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -971,7 +973,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                         : 'text-muted-foreground',
                     )}
                   >
-                    <span>{`Lv.${String(tier.level)} ${tier.title}`}</span>
+                    <span>{t('agentCard.levelTier', { level: formatNumber(tier.level, locale), title: tier.title })}</span>
                     <span className="font-mono">
                       {formatLevelTierRange(tier)}
                     </span>
@@ -1027,7 +1029,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                     data-testid={`agent-card-plan-health-${agent.id}`}
                     className="font-medium tabular-nums text-card-foreground"
                   >
-                    {formatCardPlanHealth(performanceCard)}
+                    {formatCardPlanHealth(performanceCard, t, locale)}
                   </span>
                 </div>
                 <div
@@ -1039,7 +1041,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                       {performanceCard.record.success_rate_pct !== undefined &&
                       performanceCard.record.success_rate_pct !== null ? (
                         <span className="font-medium tabular-nums text-card-foreground">
-                          {`Success ${String(Math.round(performanceCard.record.success_rate_pct.value))}% (n=${String(performanceCard.record.success_rate_pct.sample_count)})`}
+                          {t('agentCard.success', { pct: formatNumber(Math.round(performanceCard.record.success_rate_pct.value), locale), n: formatNumber(performanceCard.record.success_rate_pct.sample_count, locale) })}
                         </span>
                       ) : null}
                       {performanceCard.record.median_duration_ms !== undefined &&
