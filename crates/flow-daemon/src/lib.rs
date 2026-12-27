@@ -110,6 +110,7 @@ pub mod picture_requests_db;
 pub mod picture_requests_routes;
 pub mod plans_db;
 pub mod plans_routes;
+pub mod platform_routes;
 pub mod plugin_check;
 pub mod plugin_context;
 pub mod plugin_definitions;
@@ -172,10 +173,10 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::Router;
 use flow_contracts::{
-    CliProviderDetector, HarnessAdapter, HarnessRegistry, ProcessWatchPolicy,
+    CliProviderDetector, HarnessAdapter, HarnessRegistry, PlatformServices, ProcessWatchPolicy,
     traits::ProcessRegistrySink,
 };
-use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector};
+use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector, native_platform_services};
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -385,11 +386,42 @@ pub async fn start_daemon_as(
     config: DaemonConfig,
     origin: LockOrigin,
 ) -> Result<RunningDaemon, DaemonError> {
+    start_platform_daemon(config, native_platform_services(), origin).await
+}
+
+/// Same as [`start_daemon`] over `platform` in place of this computer's own services: every
+/// CLI, folder probe, keep-awake guard, notification and opener goes through it.
+pub async fn start_daemon_with_platform(
+    config: DaemonConfig,
+    platform: Arc<dyn PlatformServices>,
+) -> Result<RunningDaemon, DaemonError> {
+    start_platform_daemon(config, platform, LockOrigin::Daemon).await
+}
+
+async fn start_platform_daemon(
+    config: DaemonConfig,
+    platform: Arc<dyn PlatformServices>,
+    origin: LockOrigin,
+) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
-    let detector = Arc::new(HostCliProviderDetector::from_registry(Arc::clone(
-        &harness_registry,
-    )));
-    start_daemon_inner(config, harness_registry, detector, origin, None).await
+    let detector = HostCliProviderDetector::from_registry(Arc::clone(&harness_registry))
+        .with_platform(Arc::clone(&platform));
+    let start = (
+        harness_registry,
+        Arc::new(detector) as Arc<dyn CliProviderDetector>,
+    );
+    start_daemon_inner(config, start, origin, None, platform).await
+}
+
+/// Same as [`start_daemon_with_detector`] over `platform`: for tests with a fake of both.
+pub async fn start_daemon_with_detector_and_platform(
+    config: DaemonConfig,
+    provider_detector: Arc<dyn CliProviderDetector>,
+    platform: Arc<dyn PlatformServices>,
+) -> Result<RunningDaemon, DaemonError> {
+    let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
+    let start = (harness_registry, provider_detector);
+    start_daemon_inner(config, start, LockOrigin::Daemon, None, platform).await
 }
 
 /// Same as [`start_daemon`] with a detector that searches no folder, so no CLI on this computer
@@ -407,14 +439,9 @@ pub async fn start_daemon_with_detector(
     provider_detector: Arc<dyn CliProviderDetector>,
 ) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
-    start_daemon_inner(
-        config,
-        harness_registry,
-        provider_detector,
-        LockOrigin::Daemon,
-        None,
-    )
-    .await
+    let start = (harness_registry, provider_detector);
+    let platform = native_platform_services();
+    start_daemon_inner(config, start, LockOrigin::Daemon, None, platform).await
 }
 
 /// Same as [`start_daemon_with_detector`] with the triggers reading `clock` from their first
@@ -426,22 +453,17 @@ pub async fn start_daemon_with_clock(
     clock: Arc<dyn triggers_service::TriggerClock>,
 ) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
-    start_daemon_inner(
-        config,
-        harness_registry,
-        provider_detector,
-        LockOrigin::Daemon,
-        Some(clock),
-    )
-    .await
+    let start = (harness_registry, provider_detector);
+    let platform = native_platform_services();
+    start_daemon_inner(config, start, LockOrigin::Daemon, Some(clock), platform).await
 }
 
 async fn start_daemon_inner(
     config: DaemonConfig,
-    harness_registry: Arc<dyn HarnessRegistry>,
-    provider_detector: Arc<dyn CliProviderDetector>,
+    (harness_registry, provider_detector): (Arc<dyn HarnessRegistry>, Arc<dyn CliProviderDetector>),
     origin: LockOrigin,
     trigger_clock: Option<Arc<dyn triggers_service::TriggerClock>>,
+    platform: Arc<dyn PlatformServices>,
 ) -> Result<RunningDaemon, DaemonError> {
     // Refused before the data directory, the lock or any socket is touched.
     let bind_ip = security::loopback_bind_ip(&config.host)?;
@@ -485,6 +507,7 @@ async fn start_daemon_inner(
     )));
     let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(
         HeadlessHarnessAdapter::with_registry(Arc::clone(&harness_registry))
+            .with_platform(Arc::clone(&platform))
             .with_process_registry(Arc::clone(&process_registry) as Arc<dyn ProcessRegistrySink>),
     );
     let process_watch_policy: Arc<dyn ProcessWatchPolicy> =
@@ -493,6 +516,7 @@ async fn start_daemon_inner(
         ));
     let watched_harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(
         HeadlessHarnessAdapter::with_registry(Arc::clone(&harness_registry))
+            .with_platform(Arc::clone(&platform))
             .with_process_registry(Arc::clone(&process_registry) as Arc<dyn ProcessRegistrySink>)
             .with_process_watch(process_watch_policy),
     );
@@ -576,7 +600,15 @@ async fn start_daemon_inner(
     }
 
     // A plan limit hold that clears wakes the sessions YOLO parked on it.
-    let session_drivers = session_driver::SessionDrivers::default();
+    // The keep-awake and notification preferences in effect from the start; every settings
+    // write updates them.
+    let hub = platform_routes::PlatformHub::new(platform, Arc::clone(&attention));
+    hub.apply_settings(
+        &settings::read_user_settings(&config.data_dir)
+            .await
+            .unwrap_or_default(),
+    );
+    let session_drivers = session_driver::SessionDrivers::with_platform(Arc::new(hub));
     let (mut cleared, drivers) = (limit_holds.cleared(), session_drivers.clone());
     let stop = shutdown_token.clone();
     tokio::spawn(async move {
