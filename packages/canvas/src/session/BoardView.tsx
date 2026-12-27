@@ -63,6 +63,7 @@ import { CardEditDialog } from './CardEditDialog';
 import { CardDetailContext } from './CardDetailDrawer';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { motionDuration } from '../settings/applySettings';
+import { OfflineGuard } from '../ConnectionStatusStrip';
 import { AnswerContext } from './AnswerGatePanel';
 import { AllBoardsView, BoardScopeToggle, CardChildHistory, useNestedBoards } from './ChildFlowsPanel';
 
@@ -1069,16 +1070,18 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           </Button>
                         ) : reviewGate !== null ? (
                           <div className="flex items-center gap-1">
-                            <Button
-                              variant="secondary"
-                              size="xs"
-                              testId={`board-approve-${card.code}`}
-                              disabled={reviewBusy}
-                              onClick={() => { void decideOnBoard(reviewGate, { decision: 'approve' }); }}
-                              className="bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
-                            >
-                              Approve
-                            </Button>
+                            <OfflineGuard control="card-approve">{(offline) => (
+                              <Button
+                                variant="secondary"
+                                size="xs"
+                                testId={`board-approve-${card.code}`}
+                                disabled={reviewBusy || offline}
+                                onClick={() => { void decideOnBoard(reviewGate, { decision: 'approve' }); }}
+                                className="bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
+                              >
+                                Approve
+                              </Button>
+                            )}</OfflineGuard>
                             {gateCanSendBack(reviewGate) ? (
                               <Button
                                 variant="ghost"

@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import { cn } from '@prometheon/ui';
+import { casPictureHash, cn } from '@prometheon/ui';
 import { buildAssetUrl } from '../AssetAndDiffPanel';
 import { MermaidDiagramBlock } from './MermaidDiagramBlock';
 
@@ -24,9 +24,6 @@ const TABLE_ROW = /^\s*\|/;
 const TABLE_RULE = /^\s*\|?\s*:?-{2,}/;
 const INLINE = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*]+\*|_[^_]+_)|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)/g;
 const SAFE_LINK = /^(https?:|mailto:)/i;
-const CAS_IMAGE = /^(?:cas:|\/api\/assets\/)([0-9a-f]{64})$/i;
-const SCRIPT_BLOCK = /<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi;
-const HTML_TAG = /<\/?[a-z][^>]*>/gi;
 
 function tableCells(line: string): string[] {
   return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
@@ -37,15 +34,13 @@ function isBlockStart(lines: readonly string[], index: number): boolean {
   return HEADING.test(line) || LIST_ITEM.test(line) || FENCE.test(line) || (TABLE_ROW.test(line) && TABLE_RULE.test(lines[index + 1] ?? ''));
 }
 
-/** Only an image in the workspace's asset store loads; any other address is refused. */
+/** Only an image in the workspace's asset store loads (`casPictureHash`, the one rule); any other address is refused. */
 export function resolveImageSource(src: string, apiBaseUrl: string): string | null {
-  const base = apiBaseUrl.replace(/\/+$/, '');
-  const local = base.length > 0 && src.startsWith(`${base}/`) ? src.slice(base.length) : src;
-  const hash = CAS_IMAGE.exec(local)?.[1];
-  return hash === undefined ? null : buildAssetUrl(apiBaseUrl, hash);
+  const hash = casPictureHash(src, apiBaseUrl);
+  return hash === null ? null : buildAssetUrl(apiBaseUrl, hash);
 }
 
-/** Splits markdown into headings, fenced code, lists and paragraphs. Pure; never produces HTML. */
+/** Splits markdown into headings, fenced code, lists and paragraphs. Pure; never produces HTML: a tag in prose is drawn as text. */
 export function parseMarkdownBlocks(markdown: string): readonly MarkdownBlock[] {
   const blocks: MarkdownBlock[] = [];
   const usedIds = new Map<string, number>();
@@ -108,18 +103,13 @@ export function parseMarkdownBlocks(markdown: string): readonly MarkdownBlock[] 
   return blocks;
 }
 
-/** Raw HTML is never rendered: script and style blocks go, other tags are dropped. */
-function plainText(text: string): string {
-  return text.replace(SCRIPT_BLOCK, '').replace(HTML_TAG, '');
-}
-
 function renderInline(text: string, apiBaseUrl: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   let last = 0;
   for (const match of text.matchAll(INLINE)) {
     const at = match.index;
     if (at > last) {
-      nodes.push(plainText(text.slice(last, at)));
+      nodes.push(text.slice(last, at));
     }
     const [whole, code, strong, em, alt, src, label, href] = match;
     const key = String(at);
@@ -132,21 +122,21 @@ function renderInline(text: string, apiBaseUrl: string): ReactNode[] {
     } else if (src !== undefined) {
       const url = resolveImageSource(src, apiBaseUrl);
       nodes.push(url !== null
-        ? <img key={key} src={url} alt={plainText(alt ?? '')} className="my-2 max-w-full rounded-md" />
+        ? <img key={key} src={url} alt={alt ?? ''} className="my-2 max-w-full rounded-md" />
         : <span key={key} data-testid="markdown-blocked-image" className="text-muted-foreground">{`Image not loaded: ${src}`}</span>);
     } else if (label !== undefined && href !== undefined && SAFE_LINK.test(href)) {
       nodes.push(
         <a key={key} href={href} target="_blank" rel="noopener noreferrer" className="text-primary underline decoration-primary/40 underline-offset-2">
-          {plainText(label)}
+          {label}
         </a>,
       );
     } else {
-      nodes.push(label !== undefined && href !== undefined ? `${plainText(label)} (${href})` : plainText(whole));
+      nodes.push(label !== undefined && href !== undefined ? `${label} (${href})` : whole);
     }
     last = at + whole.length;
   }
   if (last < text.length) {
-    nodes.push(plainText(text.slice(last)));
+    nodes.push(text.slice(last));
   }
   return nodes;
 }

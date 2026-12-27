@@ -604,7 +604,10 @@ export function LazyInspectorHost(
           </DrawerShell>
         ) : activeInspector !== undefined ? (
           // A crashing inspector panel stays inside its own boundary; the graph beside it keeps working.
-          <ErrorBoundary key={`${activeInspector.id}:${node.id}`} onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="inspector-error-boundary">
+          <ErrorBoundary
+            key={`${activeInspector.id}:${node.id}`} title="This panel stopped working." secondary={{ label: 'Close panel', onClick: onClose }}
+            onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="inspector-error-boundary"
+          >
           <Suspense
             fallback={
               <InspectorSuspenseFallback

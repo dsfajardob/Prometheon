@@ -443,6 +443,12 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   }, [expandedProjectIds, triggersClient]);
 
   const drag = useRef<{ readonly startX: number; readonly startWidth: number } | null>(null);
+  // A drag saves the width once, when it ends, not at every pointer move.
+  const endDrag = (): void => {
+    if (drag.current === null) return;
+    drag.current = null;
+    useNavigationStore.getState().setSidebarWidth(useNavigationStore.getState().sidebarWidthPx);
+  };
 
   return (
     <aside
@@ -465,10 +471,10 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           }}
           onPointerMove={(event): void => {
             const start = drag.current;
-            if (start !== null) useNavigationStore.getState().setSidebarWidth(start.startWidth + event.clientX - start.startX);
+            if (start !== null) useNavigationStore.getState().setSidebarWidth(start.startWidth + event.clientX - start.startX, false);
           }}
-          onPointerUp={(): void => { drag.current = null; }}
-          onPointerCancel={(): void => { drag.current = null; }}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
           onKeyDown={(event): void => {
             const step = event.key === 'ArrowRight' ? RESIZE_STEP_PX : event.key === 'ArrowLeft' ? -RESIZE_STEP_PX : 0;
             if (step === 0) return;

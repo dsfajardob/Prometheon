@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { ReactElement } from 'react';
 import type { AppPage } from '@prometheon/domain';
 import { SHORTCUT_SCOPE_LABELS, resolveShortcut, shortcutsByScope, singleKeyShortcutsEnabled } from '@prometheon/domain';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, isEditableElementFocused } from '@prometheon/ui';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, isDialogOpen, isEditableElementFocused } from '@prometheon/ui';
 
 /** The modifier key's name where the app runs: ⌘ on a Mac, Ctrl elsewhere. */
 export function modifierKeyLabel(): string {
@@ -38,7 +38,7 @@ export function useAppShortcuts(handlers: AppShortcutHandlers): void {
       const result = resolveShortcut({
         key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey,
         editable: isEditableElementFocused(event.target),
-        dialogOpen: document.querySelector('[role="dialog"], [role="alertdialog"]') !== null,
+        dialogOpen: isDialogOpen(),
       }, pendingGo, singleKeyShortcutsEnabled());
       clearTimer();
       pendingGo = result.pendingGo;
@@ -65,6 +65,21 @@ export function useAppShortcuts(handlers: AppShortcutHandlers): void {
       window.removeEventListener('keydown', onKey, true);
     };
   }, []);
+}
+
+const openRequests = new Set<() => void>();
+
+/** Opens the shell's one shortcuts list (the sidebar's Help menu asks for it this way). */
+export function openKeyboardShortcuts(): void {
+  for (const listener of openRequests) listener();
+}
+
+/** The shell, which draws the one `KeyboardShortcutsModal`, answers `openKeyboardShortcuts` with `onOpen`. */
+export function useOpenKeyboardShortcutsRequest(onOpen: () => void): void {
+  useEffect(() => {
+    openRequests.add(onOpen);
+    return (): void => { openRequests.delete(onOpen); };
+  }, [onOpen]);
 }
 
 /** One shortcut's key caps; `Mod` reads as the platform's modifier. */

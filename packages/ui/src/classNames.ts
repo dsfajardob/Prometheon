@@ -24,6 +24,11 @@ export function cn(...parts: readonly ClassValue[]): string {
 export const FIELD_CLASS: string =
   'h-8 rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
 
+/** A dialog or an alert dialog is open: single keys and Escape belong to it. */
+export function isDialogOpen(): boolean {
+  return typeof document !== 'undefined' && document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
+}
+
 export function isEditableElementFocused(
   target?: EventTarget | null,
 ): boolean {

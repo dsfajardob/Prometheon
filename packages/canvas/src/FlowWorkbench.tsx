@@ -80,7 +80,7 @@ import type {
 } from '@prometheon/domain';
 import { LimitHoldsProvider } from '@prometheon/nodes';
 import {
-  ErrorBoundary, GLOSSARY_TERMS, GlossaryNavigationProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
+  AgentAvatarUrlsContext, ErrorBoundary, GLOSSARY_TERMS, GlossaryNavigationProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
   TooltipProvider, useAnnounceTransition,
 } from '@prometheon/ui';
 import type { GlossaryTermId } from '@prometheon/ui';
@@ -97,7 +97,8 @@ import { createDefaultPluginRegistry } from './registry';
 import { GlobalCommandPalette } from './search/GlobalCommandPalette';
 import type { PaletteEntry } from './search/GlobalCommandPalette';
 import type { FlowsStartWith } from './flows/FlowsOverviewPage';
-import { KeyboardShortcutsModal, useAppShortcuts } from './search/KeyboardShortcutsModal';
+import { KeyboardShortcutsModal, useAppShortcuts, useOpenKeyboardShortcutsRequest } from './search/KeyboardShortcutsModal';
+import { daemonAgentAvatarUrls } from './agentAvatarUrls';
 import { NewSessionModal, SessionWorkspace } from './session';
 import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from './versions/UndoBanner';
 
@@ -193,11 +194,10 @@ export function ShellAnnouncements(): null {
     const session = state.sessions.find((s) => s.id === sessionId);
     return session?.turns.find((t) => t.id === session.active_turn_id) ?? null;
   });
-  useAnnounceTransition(turn === null ? '' : `${turn.id}:${turn.status}`, turn === null ? '' : `Turn “${turn.title}” ${TURN_WORDS[turn.status]}.`);
+  useAnnounceTransition(turn === null ? '' : `${turn.id}:${turn.status}`, turn === null ? '' : `Turn “${turn.title}” ${TURN_WORDS[turn.status]}.`, sessionId ?? '');
   const offline = useConnectionStore((state) => state.reach === 'offline');
+  // "Back online" is said by its toast, which is read out: said once, never twice.
   useAnnounceTransition(offline ? 'offline' : 'reachable', offline ? 'Offline: live views are paused.' : '');
-  const caughtUpAt = useConnectionStore((state) => state.caughtUpAtUtcMs);
-  useAnnounceTransition(String(caughtUpAt), 'Back online. Caught up on what happened while the daemon was away.');
   return null;
 }
 
@@ -233,6 +233,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     () => apiBaseUrl ?? resolveApiBaseUrl(),
     [apiBaseUrl],
   );
+  const agentAvatarUrls = useMemo(() => daemonAgentAvatarUrls(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
 
   const resolvedApiClient = useMemo<FlowApiClient>(
     () => apiClient ?? createFlowApiClient(resolvedApiBaseUrl),
@@ -495,12 +496,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   }, [healthClient, resolvedApiBaseUrl, resolvedApiClient, clientVersion]);
   const offline = useConnectionStore((state) => state.reach === 'offline');
   // From 1024 to 1199px the sidebar is its icon rail; it opens again when the window grows back.
+  // Only crossing 1200px folds or unfolds it, as view state: the person's own toggle wins in between.
   useEffect(() => {
-    let folded = false;
+    let wasNarrow: boolean | null = null;
     const fit = (): void => {
-      const nav = useNavigationStore.getState(), narrow = window.innerWidth < 1200;
-      if (narrow && !nav.sidebarCollapsed) { folded = true; nav.setSidebarCollapsed(true); }
-      else if (!narrow && folded) { folded = false; nav.setSidebarCollapsed(false); }
+      const narrow = window.innerWidth < 1200;
+      if (narrow === wasNarrow) return;
+      wasNarrow = narrow;
+      useNavigationStore.getState().fitSidebarToWindow(narrow);
     };
     fit();
     window.addEventListener('resize', fit);
@@ -1264,9 +1267,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   // The shell's shortcuts (one registry, ACCESS-02): the palette jumps where a screen's own control goes.
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const showShortcuts = useCallback((): void => { setShortcutsOpen(true); }, []);
+  useOpenKeyboardShortcutsRequest(showShortcuts);
   useAppShortcuts({
     onPalette: () => { setPaletteOpen((was) => !was); },
-    onShortcuts: () => { setShortcutsOpen(true); },
+    onShortcuts: showShortcuts,
     onSidebar: toggleSidebarFromKeyboard,
     onGo: setActivePage,
   });
@@ -1369,6 +1374,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   return (
     <ThemeProvider>
       <TooltipProvider>
+        <AgentAvatarUrlsContext value={agentAvatarUrls}>
         <GlossaryNavigationProvider onOpenTerm={openGlossaryTerm}>
         <LimitHoldsProvider holds={limitHolds} loadInvocation={invocationsClient?.getInvocation ?? null}>
         <PlanWindowsContext.Provider value={planWindows}>
@@ -1395,7 +1401,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             <ExecutionDisclaimerDialog />
             <LimitHoldStrip client={limitsClient} harnesses={rosterHarnesses} agents={rosterAgents} catalog={savedCatalog} />
             {activePage === 'flows' ? (
-              <ErrorBoundary key={`flows-${flowsSubView}`} onHome={(): void => { setActivePage('home'); }} testId="page-error-boundary">
+              <ErrorBoundary key={`flows-${flowsSubView}`} resetKey={flowId} page onHome={(): void => { setActivePage('home'); }} testId="page-error-boundary">
               {flowsSubView === 'directory' ? (
                 <FlowsOverviewPage
                   savedFlows={savedFlows}
@@ -1553,6 +1559,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         </PlanWindowsContext.Provider>
         </LimitHoldsProvider>
         </GlossaryNavigationProvider>
+        </AgentAvatarUrlsContext>
       </TooltipProvider>
     </ThemeProvider>
   );

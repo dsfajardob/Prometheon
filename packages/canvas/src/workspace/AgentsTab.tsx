@@ -90,6 +90,7 @@ import {
   PageContainer,
   PageHeader,
   SectionHeading,
+  agentAvatarSrc,
 } from '@prometheon/ui';
 import { AgentPluginsSection } from '../plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './ProjectAgentsOverridesView';
@@ -2288,13 +2289,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                               agent={agent}
                               harnesses={resolvedHarnesses}
                               performanceCard={cardsByAgentId[agent.id] ?? null}
-                              avatarUrl={
-                                agent.avatar_cas_hash != null && pictureHost !== null
-                                  ? pictureHost.url(agent.avatar_cas_hash)
-                                  : agent.ui_meta?.avatar_file
-                                    ? resolveAvatarUrl(agent.id, agent.updated_at_utc_ms)
-                                    : undefined
-                              }
+                              avatarUrl={agentAvatarSrc(agent, { picture: pictureHost?.url ?? null, file: resolveAvatarUrl })}
                               viewMode={viewMode}
                               showCategory={false}
                               scopeLabel={

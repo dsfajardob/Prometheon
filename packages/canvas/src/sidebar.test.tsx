@@ -132,6 +132,9 @@ describe('AppSidebar project tree (1440x900)', () => {
     fireEvent.pointerDown(handle, { clientX: 300, pointerId: 2 });
     fireEvent.pointerMove(handle, { clientX: 900, pointerId: 2 });
     expect(handle.getAttribute('aria-valuenow')).toBe('360');
+    // Saved once, when the drag ends.
+    expect(window.localStorage.getItem(SIDEBAR_PREFS_STORAGE_KEY)).toContain('"sidebarWidthPx":300');
+    fireEvent.pointerUp(handle, { clientX: 900, pointerId: 2 });
     expect(window.localStorage.getItem(SIDEBAR_PREFS_STORAGE_KEY)).toContain('"sidebarWidthPx":360');
   });
 

@@ -1337,8 +1337,8 @@ export interface RunningNowStrip {
   readonly turnDots: readonly { readonly turnId: TurnId; readonly status: TurnStatus }[];
   /** The agents whose run is going on now, each once. */
   readonly workingAgentIds: readonly AgentId[];
-  /** From the first turn's start, or the session's creation, to `nowMs`. */
-  readonly elapsedMs: number;
+  /** From the running turn's start to `nowMs`; `null` while no turn runs (between rounds). */
+  readonly elapsedMs: number | null;
   /** Turns done or skipped, of all turns; 0 without turns. */
   readonly progressRatio: number;
 }
@@ -1356,14 +1356,12 @@ export function computeRunningNowStrips(
     .map((session) => {
       const turns = session.turns.slice().sort((a, b) => a.order_index - b.order_index);
       const workingAgentIds: AgentId[] = [];
-      let startMs = session.created_at_utc_ms;
+      let startMs: number | null = null;
       let finished = 0;
       for (const turn of turns) {
-        if (turn.started_at_utc_ms !== null && turn.started_at_utc_ms !== undefined) {
-          startMs = Math.min(startMs, turn.started_at_utc_ms);
-        }
         if (turn.status === 'Done' || turn.status === 'Skipped') finished += 1;
         if (turn.status !== 'Running') continue;
+        if (turn.started_at_utc_ms != null) startMs = Math.max(startMs ?? 0, turn.started_at_utc_ms);
         for (const agent of turn.agents) {
           const id = agent.agent_id;
           if (agent.status === 'Running' && id !== null && id !== undefined && !workingAgentIds.includes(id)) {
@@ -1375,7 +1373,7 @@ export function computeRunningNowStrips(
         session,
         turnDots: turns.map((turn) => ({ turnId: turn.id, status: turn.status })),
         workingAgentIds,
-        elapsedMs: Math.max(0, nowMs - startMs),
+        elapsedMs: startMs === null ? null : Math.max(0, nowMs - startMs),
         progressRatio: turns.length === 0 ? 0 : finished / turns.length,
       };
     });

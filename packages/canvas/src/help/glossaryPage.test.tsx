@@ -4,6 +4,7 @@ import { useDisclaimerStore, useNavigationStore, useSessionStore } from '@promet
 import { makeSession } from '@prometheon/domain/testing';
 import { GLOSSARY_TERMS, TermHint } from '@prometheon/ui';
 import { FlowWorkbench } from '../FlowWorkbench';
+import { openKeyboardShortcuts } from '../search/KeyboardShortcutsModal';
 import { filterGlossaryTerms } from './GlossaryPage';
 
 const BASE = 'http://127.0.0.1:4310';
@@ -90,6 +91,12 @@ describe('Glossary page and Help menu at 1440x900 (HELP-02)', () => {
     expect(await screen.findByTestId('execution-disclaimer-dialog')).toBeTruthy();
     act(() => { useDisclaimerStore.getState().closePrompt(); });
     pick('help-menu-shortcuts');
-    expect(screen.getByTestId('keyboard-shortcuts-modal')).toBeTruthy();
+    // The shell's one list: the footer asks for it, it draws no second one.
+    expect(screen.getAllByTestId('keyboard-shortcuts-modal')).toHaveLength(1);
+    fireEvent.keyDown(document.activeElement ?? window, { key: 'Escape' });
+    await flush();
+    expect(screen.queryByTestId('keyboard-shortcuts-modal')).toBeNull();
+    act(() => { openKeyboardShortcuts(); });
+    expect(screen.getAllByTestId('keyboard-shortcuts-modal')).toHaveLength(1);
   });
 });

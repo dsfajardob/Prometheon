@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import { mediaAnchorChip } from '@prometheon/contracts';
 import type { AssetMeasures, ReviewComment, ReviewCommentId, ReviewCommentPatch } from '@prometheon/contracts';
-import { AttachmentPasteZone, Badge, Button, Textarea, useAttachmentHost, withAttachmentLinks } from '@prometheon/ui';
+import { AttachmentPasteZone, Badge, Button, TextWithPictures, Textarea, useAttachmentHost, withAttachmentLinks } from '@prometheon/ui';
 import type { PastedAttachment } from '@prometheon/ui';
 
 const MAX_COMMENT_BODY_CHARS = 4_000;
@@ -167,6 +167,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const pictureUrl = useAttachmentHost()?.url ?? null;
 
   const run = (action: () => Promise<void>): void => {
     if (busy) return;
@@ -278,13 +279,13 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
           onCancel={(): void => { setEditing(false); }}
         />
       ) : (
-        <p className="mt-1 whitespace-pre-wrap text-foreground">{comment.body}</p>
+        <TextWithPictures text={comment.body} pictureUrl={pictureUrl} className="mt-1 text-foreground" testId={`comment-body-${comment.id}`} />
       )}
 
       {answer !== null ? (
         <div data-testid={`comment-answer-${comment.id}`} className="mt-2 border-t border-border pt-1.5">
           <span className="text-[11px] text-muted-foreground">Developer</span>
-          <p className="mt-0.5 whitespace-pre-wrap text-foreground">{answer}</p>
+          <TextWithPictures text={answer} pictureUrl={pictureUrl} className="mt-0.5 text-foreground" />
         </div>
       ) : null}
 

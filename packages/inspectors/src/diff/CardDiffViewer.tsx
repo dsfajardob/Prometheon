@@ -55,6 +55,8 @@ export interface CardDiffViewerProps {
   readonly onDeleteComment?: ((commentId: ReviewCommentId) => Promise<void>) | undefined;
   /** Optional catalog/diff-pair lookups and candidate-swap callback for media files in this diff. */
   readonly media?: CardDiffMediaSupport | undefined;
+  /** The Keyboard setting, read at each key press: off, `C`, `J` and `K` do nothing. Without it they answer. */
+  readonly singleKeysEnabled?: (() => boolean) | undefined;
 }
 
 const CHUNK_ROWS = 200;
@@ -245,7 +247,7 @@ function Chunk({ chunkKey, register, children }: ChunkProps): ReactElement {
 
 /** The card review screen's diff: a file tree, unified or split hunks, viewed marks, more lines. */
 export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
-  const { diff, onLoadLines, onLoadFileDiff, rawUrl, onViewedChange, storageKey, comments, onCreateComment, onUpdateComment, onDeleteComment, media } = props;
+  const { diff, onLoadLines, onLoadFileDiff, rawUrl, onViewedChange, storageKey, comments, onCreateComment, onUpdateComment, onDeleteComment, media, singleKeysEnabled } = props;
   const files = useMemo(
     () => [...diff.files].sort((a, b) => dirOf(a.path).localeCompare(dirOf(b.path)) || a.path.localeCompare(b.path)),
     [diff.files],
@@ -339,6 +341,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableElementFocused(event.target)) return;
+      if (singleKeysEnabled?.() === false) return;
       if (event.key === 'c' && onCreateComment !== undefined) {
         const source = event.target instanceof Element ? event.target : document.activeElement;
         const lineEl = source instanceof Element ? source.closest<HTMLElement>('[data-diff-new-line]') : null;
@@ -359,7 +362,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     };
     window.addEventListener('keydown', onKey);
     return (): void => { window.removeEventListener('keydown', onKey); };
-  }, [diff.head_sha, files, goTo, onCreateComment]);
+  }, [diff.head_sha, files, goTo, onCreateComment, singleKeysEnabled]);
 
   const changeMode = (next: string): void => {
     const value: ViewMode = next === 'split' ? 'split' : 'unified';

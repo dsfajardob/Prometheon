@@ -1,14 +1,15 @@
+import { useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
-import type { AgentProfile, CreateAgentProfileRequest, PostChatMessageRequest, Project, UpdateAgentProfileRequest, UserQuestion } from '@prometheon/contracts';
+import type { AgentProfile, CreateAgentProfileRequest, PostChatMessageRequest, Project, ProjectSpecDetail, UpdateAgentProfileRequest, UpdateProjectSpecRequest, UserQuestion } from '@prometheon/contracts';
 import { createFakeQuestionApiClient, createStarterAgents, useChatStore, useQuestionStore } from '@prometheon/domain';
 import type { ChatApiClient } from '@prometheon/domain';
 import { makeHarnessOverviewsFromDefinitions } from '@prometheon/domain/testing';
 import { AgentProfileForm } from '@prometheon/nodes';
-import { AttachmentHostContext } from '@prometheon/ui';
-import type { AttachmentHost } from '@prometheon/ui';
+import { AttachmentHostContext, AttachmentPasteZone } from '@prometheon/ui';
+import type { AttachmentHost, PastedAttachment } from '@prometheon/ui';
 import { AnswerContext, AnswerGatePanel } from './session/AnswerGatePanel';
 import { SessionChatDrawer } from './session/SessionChatDrawer';
 import { SpecsTab } from './workspace/SpecsTab';
@@ -19,7 +20,7 @@ const LINK = `![shot.png](cas:${HASH})`;
 const picture = (name: string, type = 'image/png'): File => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], name, { type });
 const urlOf = (input: RequestInfo | URL | undefined): string => (typeof input === 'string' ? input : input instanceof URL ? input.href : (input?.url ?? ''));
 const paste = (target: Element, file: File): void => {
-  fireEvent.paste(target, { clipboardData: { files: [file], items: [{ kind: 'file', getAsFile: () => file }] } });
+  fireEvent.paste(target, { clipboardData: { files: [file], items: [{ kind: 'file', getAsFile: () => file }], getData: () => '' } });
 };
 
 function fakeHost(): AttachmentHost & { readonly upload: ReturnType<typeof vi.fn<AttachmentHost['upload']>> } {
@@ -100,6 +101,51 @@ describe('pasted pictures (1440x900)', () => {
     expect(postMessage.mock.calls[0]?.[1].attachments?.map((file) => [file.name, file.kind])).toEqual([['shot.png', 'Image']]);
     expect(host.upload).toHaveBeenCalledTimes(2);
     expect(FORBIDDEN.test(document.body.innerHTML)).toBe(false);
+  });
+
+  it('saves a picture into the spec document it was pasted in, not the one open at Save', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(() => Promise.resolve(new Response(JSON.stringify({ hash: HASH, kind: 'Image', mime: 'image/png', size_bytes: 4, filename: 'shot.png', producer_node: 'upload' }), { status: 201 }))));
+    const project: Project = { id: 'prj_1', name: 'P', description: '', root_path: '/w', asset_output_subdir: 'outputs', linked_folders: [], core_instruction: DEFAULT_CORE_INSTRUCTION, created_at_utc_ms: 1, updated_at_utc_ms: 1 };
+    const spec = { id: 'spc_1', project_id: 'prj_1', title: 'Spec', status: 'Draft' as const, current_version: 1, updated_at_utc_ms: 1 };
+    const detail: ProjectSpecDetail = { spec, versions: [{ id: 'spv_1', spec_id: 'spc_1', version: 1, markdown_body: 'Req', author_label: 'user', created_at_utc_ms: 1, documents: [{ path: 'requirements.md', content: 'Req' }, { path: 'design.md', content: `Design\n${LINK}` }] }] };
+    const onUpdateSpec = vi.fn<(id: string, request: UpdateProjectSpecRequest) => Promise<ProjectSpecDetail | null>>(() => Promise.resolve(detail));
+    render(<SpecsTab project={project} specs={[spec]} activeSpecDetail={detail} includeArchived={false} onToggleIncludeArchived={vi.fn()} onSelectSpec={vi.fn()} onCreateSpec={vi.fn(() => Promise.resolve(null))} onUpdateSpec={onUpdateSpec} onCopyToProject={vi.fn(() => Promise.resolve(null))} />);
+    paste(screen.getByTestId('spec-editor-body'), picture('shot.png'));
+    await screen.findByTestId(`attachment-chip-${HASH}`);
+    fireEvent.click(screen.getByTestId('spec-doc-tab-design.md'));
+    expect(screen.queryByTestId(`attachment-chip-${HASH}`)).toBeNull();
+    // The document's stored picture line is drawn as the picture under the text field.
+    expect(within(screen.getByTestId('spec-editor-picture-lines')).getByRole('img', { name: 'shot.png' }).getAttribute('src')).toMatch(new RegExp(`/api/assets/${HASH}$`));
+    fireEvent.click(screen.getByTestId('spec-save-version-button'));
+    await waitFor(() => { expect(onUpdateSpec).toHaveBeenCalledTimes(1); });
+    expect(onUpdateSpec.mock.calls[0]?.[1]).toMatchObject({ documents: [{ path: 'requirements.md', content: `Req\n${LINK}` }, { path: 'design.md', content: `Design\n${LINK}` }] });
+  });
+
+  it('leaves a paste that holds text alone, and adds late uploads to the list as it is then', async () => {
+    const pending: ((stored: PastedAttachment) => void)[] = [];
+    const upload = vi.fn<AttachmentHost['upload']>(() => new Promise((resolve) => { pending.push(resolve); }));
+    function Zone(): ReactElement {
+      const [list, setList] = useState<readonly PastedAttachment[]>([]);
+      return <AttachmentPasteZone upload={upload} attachments={list} onAttachmentsChange={setList}><textarea aria-label="Body" /></AttachmentPasteZone>;
+    }
+    render(<Zone />);
+    const body = screen.getByLabelText('Body');
+    const file = picture('cells.png');
+    const withText = createEvent.paste(body, { clipboardData: { files: [file], items: [], getData: () => 'a\tb' } });
+    fireEvent(body, withText);
+    expect(withText.defaultPrevented).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+
+    paste(body, picture('one.png'));
+    paste(body, picture('two.png'));
+    const second = pending[1], first = pending[0];
+    act(() => { second?.({ hash: 'b'.repeat(64), name: 'two.png' }); });
+    await screen.findByTestId(`attachment-chip-${'b'.repeat(64)}`);
+    // A chip removed while another upload runs does not come back with it.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove two.png' }));
+    act(() => { first?.({ hash: HASH, name: 'one.png' }); });
+    await screen.findByTestId(`attachment-chip-${HASH}`);
+    expect(screen.queryByTestId(`attachment-chip-${'b'.repeat(64)}`)).toBeNull();
   });
 
   it('uploads a project agent picture to avatar_cas_hash with a live preview, and resets to the identicon', async () => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { Button } from './Button';
-import { cn, isEditableElementFocused } from './classNames';
+import { cn, isDialogOpen, isEditableElementFocused } from './classNames';
 import { trapTab, useFocusReturn } from './focusTrap';
 
 export interface DrawerShellProps {
@@ -96,10 +96,7 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
       if (openDrawers.at(-1) !== self || isEditableElementFocused(event.target)) {
         return;
       }
-      if (
-        typeof document !== 'undefined' &&
-        document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
-      ) {
+      if (isDialogOpen()) {
         return;
       }
       event.preventDefault();

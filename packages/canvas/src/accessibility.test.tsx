@@ -1,3 +1,4 @@
+import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project } from '@prometheon/contracts';
@@ -41,6 +42,7 @@ const SCREENS: readonly (readonly [string, () => Promise<void>])[] = [
   ['Plans', go('plans')],
   ['Glossary', go('glossary')],
   ['Settings', go('settings')],
+  ['Compare sessions', go('compare')],
 ];
 
 beforeEach(() => {
@@ -73,6 +75,18 @@ describe('accessibility at 1440x900 (ACCESS-03)', () => {
       expect(failures).toEqual([]);
     }, 60_000);
   }
+
+  it('a page that crashed keeps one main and one h1: its sentence', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const Boom = (): ReactElement => { throw new Error('page broke'); };
+    render(<FlowWorkbench apiBaseUrl={BASE} renderSessionWorkspace={() => <Boom />} />);
+    await flush();
+    act(() => { useSessionStore.getState().setSessions([SESSION]); useNavigationStore.getState().openSession(SESSION.id); });
+    await flush();
+    expect(screen.getByTestId('page-error-boundary')).toBeTruthy();
+    expect(seriousFindings(auditAccessibility(document))).toEqual([]);
+    expect(document.querySelector('h1')?.textContent).toBe('Something went wrong on this screen.');
+  });
 
   it('the skip link moves the focus into the one main landmark', async () => {
     render(<FlowWorkbench apiBaseUrl={BASE} />);

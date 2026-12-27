@@ -24,6 +24,8 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   IdenticonAvatar,
+  agentAvatarSrc,
+  useAgentAvatarUrls,
   exportAgentPerformanceCardPicture,
   formatDataFieldsMark,
 } from '@prometheon/ui';
@@ -276,6 +278,7 @@ function formatToolsSummary(runtime: AgentRuntimeConfig): string {
 }
 
 export function AgentCard(props: AgentCardProps): ReactElement {
+  const avatarUrls = useAgentAvatarUrls();
   const {
     agent,
     harnesses = [],
@@ -436,9 +439,11 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   const hasUploadedAvatar =
     (agent.avatar_cas_hash?.trim() ?? '').length > 0 ||
     (uiMeta?.avatar_file?.trim() ?? '').length > 0;
+  // Without a given address, the app's own (a card drawn on a flow canvas).
+  const shownAvatarUrl = avatarUrl ?? (avatarUrls === null ? undefined : agentAvatarSrc(agent, avatarUrls));
   const resolvedAvatarUrl =
-    hasUploadedAvatar && avatarUrl != null && avatarUrl.trim().length > 0
-      ? avatarUrl
+    hasUploadedAvatar && shownAvatarUrl != null && shownAvatarUrl.trim().length > 0
+      ? shownAvatarUrl
       : null;
 
   const avatarElement: ReactElement =

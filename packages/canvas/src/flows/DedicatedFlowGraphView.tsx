@@ -60,6 +60,7 @@ import {
   Button,
   ErrorBanner,
   FolderPickerModal,
+  isDialogOpen,
   isEditableElementFocused,
   toast,
 } from '@prometheon/ui';
@@ -356,10 +357,7 @@ export function DedicatedFlowGraphView(
       if (isEditableElementFocused(event.target)) {
         return;
       }
-      if (
-        typeof document !== 'undefined' &&
-        document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
-      ) {
+      if (isDialogOpen()) {
         return;
       }
       const keyLower = event.key.toLowerCase();

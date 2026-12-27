@@ -9,17 +9,19 @@ export interface ErrorStateProps {
   readonly onRetry: () => void;
   /** Quiet actions beside Try again. */
   readonly actions?: ReactNode;
+  /** It stands for a whole page: its sentence is the page's one `h1`. */
+  readonly page?: boolean | undefined;
   readonly children?: ReactNode;
   readonly testId?: string | undefined;
 }
 
 /** A failed load: one sentence and Try again, the only primary action. */
 export function ErrorState(props: ErrorStateProps): ReactElement {
-  const { title = 'This did not load.', onRetry, actions, children, testId } = props;
+  const { title = 'This did not load.', onRetry, actions, page = false, children, testId } = props;
   return (
     <Empty testId={testId ?? 'error-state'}>
       <EmptyHeader>
-        <EmptyTitle>{title}</EmptyTitle>
+        {page ? <h1 className="text-sm font-semibold tracking-tight text-foreground">{title}</h1> : <EmptyTitle>{title}</EmptyTitle>}
       </EmptyHeader>
       <EmptyContent>
         <Button variant="primary" size="sm" onClick={onRetry}>
@@ -36,6 +38,14 @@ export interface ErrorBoundaryProps {
   readonly children: ReactNode;
   /** Leaves the broken screen for Home. */
   readonly onHome: () => void;
+  /** In place of Home: the way out of a part of a screen (a panel's "Close panel"). */
+  readonly secondary?: { readonly label: string; readonly onClick: () => void } | undefined;
+  /** The one sentence; a page's by default. */
+  readonly title?: string | undefined;
+  /** It stands for a whole page: its sentence is the page's `h1`. */
+  readonly page?: boolean | undefined;
+  /** What is open in it (a page and the id of its session, project or flow): when it changes, a crash is let go. */
+  readonly resetKey?: string | undefined;
   readonly testId?: string | undefined;
 }
 
@@ -66,6 +76,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     console.error('Prometheon screen crashed', error, info.componentStack);
   }
 
+  override componentDidUpdate(previous: ErrorBoundaryProps): void {
+    if (this.state.failed && previous.resetKey !== this.props.resetKey) this.reset();
+  }
+
   private readonly reset = (): void => {
     this.setState({ error: null, failed: false });
   };
@@ -75,9 +89,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       return this.props.children;
     }
     const details = describeError(this.state.error);
+    const { secondary, onHome } = this.props;
     return (
       <ErrorState
-        title="Something went wrong on this screen."
+        title={this.props.title ?? 'Something went wrong on this screen.'}
+        page={this.props.page}
         onRetry={this.reset}
         testId={this.props.testId ?? 'error-boundary'}
         actions={
@@ -86,10 +102,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             size="sm"
             onClick={(): void => {
               this.reset();
-              this.props.onHome();
+              (secondary?.onClick ?? onHome)();
             }}
           >
-            Home
+            {secondary?.label ?? 'Home'}
           </Button>
         }
       >

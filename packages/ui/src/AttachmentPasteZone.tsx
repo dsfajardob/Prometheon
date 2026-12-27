@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, Context, ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
 
@@ -47,6 +47,8 @@ export interface AttachmentPasteZoneProps {
   readonly upload: AttachmentUpload | null;
   readonly attachments: readonly PastedAttachment[];
   readonly onAttachmentsChange: (next: readonly PastedAttachment[]) => void;
+  /** Which list `attachments` is (one zone over several documents): an upload ends in the list it was pasted into. */
+  readonly listKey?: string | undefined;
   readonly disabled?: boolean | undefined;
   readonly testId?: string | undefined;
   readonly className?: string | undefined;
@@ -58,23 +60,31 @@ export interface AttachmentPasteZoneProps {
  * removed chip only leaves the list; the stored picture stays until it is collected.
  */
 export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactElement {
-  const { upload, attachments, onAttachmentsChange, disabled = false, testId = 'attachment-paste-zone', className, children } = props;
+  const { upload, attachments, onAttachmentsChange, listKey = '', disabled = false, testId = 'attachment-paste-zone', className, children } = props;
   const [uploading, setUploading] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
+  // Each list as it is now: an upload that ends late adds to it, never to the list as it was at its paste.
+  const latest = useRef(new Map<string, readonly PastedAttachment[]>());
+  useEffect(() => { latest.current.set(listKey, attachments); }, [listKey, attachments]);
 
   const onPaste = (event: ClipboardEvent<HTMLDivElement>): void => {
     if (event.defaultPrevented || disabled) return;
     const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'));
-    if (images.length === 0) return;
+    // Cells from a spreadsheet or text from a document come with a rendered picture: the text is pasted.
+    if (images.length === 0 || event.clipboardData.getData('text/plain').trim().length > 0) return;
     event.preventDefault();
     if (upload === null) { setNotice(STRINGS.noProject); return; }
     const accepted = images.filter((file) => PICTURE_TYPES.includes(file.type));
     setNotice(accepted.length < images.length ? STRINGS.unsupported : null);
-    let added: readonly PastedAttachment[] = attachments;
+    const key = listKey;
     for (const file of accepted) {
       setUploading((count) => count + 1);
       void upload(file)
-        .then((stored) => { added = [...added, stored]; onAttachmentsChange(added); })
+        .then((stored) => {
+          const next = [...(latest.current.get(key) ?? []).filter((kept) => kept.hash !== stored.hash), stored];
+          latest.current.set(key, next);
+          onAttachmentsChange(next);
+        })
         .catch((err: unknown) => { setNotice(err instanceof Error && err.message.trim().length > 0 ? err.message : STRINGS.failed); })
         .finally(() => { setUploading((count) => count - 1); });
     }

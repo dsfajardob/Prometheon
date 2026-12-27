@@ -255,9 +255,10 @@ describe('useNavigationStore', () => {
       { turnId: 'trn_3', status: 'Skipped' },
     ]);
     expect(strip?.workingAgentIds).toEqual(['dev']);
-    expect(strip?.elapsedMs).toBe(90_000);
+    // From the running turn's start, not the session's creation.
+    expect(strip?.elapsedMs).toBe(20_000);
     expect(strip?.progressRatio).toBe(0.5);
-    expect(empty).toMatchObject({ turnDots: [], workingAgentIds: [], elapsedMs: 0, progressRatio: 0 });
+    expect(empty).toMatchObject({ turnDots: [], workingAgentIds: [], elapsedMs: null, progressRatio: 0 });
   });
 
   it('counts sessions whose work still goes on as running now', () => {

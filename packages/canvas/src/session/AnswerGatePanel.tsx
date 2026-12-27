@@ -5,6 +5,7 @@ import { isQuestionPending, selectCardQuestions, selectTurnQuestions, useQuestio
 import type { QuestionApiClient } from '@prometheon/domain';
 import { AttachmentPasteZone, Button, Textarea, useAttachmentHost, withAttachmentLinks } from '@prometheon/ui';
 import type { PastedAttachment } from '@prometheon/ui';
+import { OfflineGuard } from '../ConnectionStatusStrip';
 import { MessageCircleQuestionMark } from 'lucide-react';
 
 /** The contract's `QUESTION_TEXT_MAX_CHARS`, counted in code points as the daemon counts. */
@@ -218,9 +219,11 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
             })}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="primary" size="sm" testId="answer-send" disabled={busy || answers.length === 0} onClick={() => { send(false); }}>
-              Send answers
-            </Button>
+            <OfflineGuard control="answer-submit">{(offline) => (
+              <Button variant="primary" size="sm" testId="answer-send" disabled={busy || offline || answers.length === 0} onClick={() => { send(false); }}>
+                Send answers
+              </Button>
+            )}</OfflineGuard>
             <Button variant="ghost" size="sm" testId="answer-you-decide-rest" disabled={busy} onClick={() => { send(true); }}>
               You decide the rest
             </Button>

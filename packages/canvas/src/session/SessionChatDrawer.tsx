@@ -2,11 +2,11 @@ import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ClipboardEvent, KeyboardEvent, ReactElement } from 'react';
 import type { AgentAttribution, ChatId, ChatLimits, ChatMentionTarget, ChatMessage, ChatMessageId, ChatRole, HarnessOverview, SessionId } from '@prometheon/contracts';
 import {
-  findSecretPatternMatches, getModelsForProvider, selectChatMessages, selectChatSession, selectChatThread, selectIsAwaitingReply,
+  findSecretPatternMatches, getModelsForProvider, selectChatMessages, selectChatSession, selectChatThread, selectIsAwaitingReply, singleKeyShortcutsEnabled,
   useAgentRosterStore, useChatStore, useConnectionStore, useNavigationStore, useSessionStore,
 } from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, EventStreamClient } from '@prometheon/domain';
-import { AttachmentPasteZone, Button, DrawerShell, FIELD_CLASS, PICTURE_TYPES, Select, SelectItem, TermHint, cn, isEditableElementFocused, useAttachmentHost } from '@prometheon/ui';
+import { AttachmentPasteZone, Button, DrawerShell, FIELD_CLASS, PICTURE_TYPES, Select, SelectItem, TermHint, cn, isDialogOpen, isEditableElementFocused, useAttachmentHost } from '@prometheon/ui';
 import type { AttachmentUpload, PastedAttachment } from '@prometheon/ui';
 import { MessageSquare, Paperclip, Plus, X } from 'lucide-react';
 import { readAttachment } from './NewSessionModal';
@@ -222,7 +222,7 @@ export function SessionChatToggle(props: { readonly open: boolean; readonly onTo
       if (isEditableElementFocused(event.target)) return;
       const source = event.target instanceof Element ? event.target : document.activeElement;
       if (source?.closest(`[data-diff-new-line], ${CHAT_AREA}`) != null) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+      if (isDialogOpen() || !singleKeyShortcutsEnabled()) return;
       event.preventDefault();
       onToggle();
     };
@@ -663,7 +663,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
                 {STRINGS.chars(chars, limits?.max_chars ?? 0)}
               </span>
             ) : null}
-            <OfflineGuard>{() => (
+            <OfflineGuard control="chat-send">{() => (
               <Button variant="secondary" size="sm" testId="chat-send" disabled={!canSend} onClick={() => { void send(); }}>
                 {STRINGS.send}
               </Button>

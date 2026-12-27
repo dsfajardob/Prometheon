@@ -1,19 +1,12 @@
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { AgentId, AgentProfile, Session, SessionId, SessionViewTab, TurnStatus } from '@prometheon/contracts';
-import { computeRunningNowStrips, createWorkerApiClient, useAgentRosterStore, versionedAgentAvatarUrl } from '@prometheon/domain';
-import { IdenticonAvatar, SectionHeading, StatusIndicator } from '@prometheon/ui';
+import { computeRunningNowStrips, useAgentRosterStore } from '@prometheon/domain';
+import { IdenticonAvatar, SectionHeading, StatusIndicator, agentAvatarSrc, useAgentAvatarUrls } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
-import { resolveApiBaseUrl } from '../origin';
+import { daemonAgentAvatarUrls } from '../agentAvatarUrls';
 import { useMinuteNow } from './NeedsYouSection';
 import { isTopSession } from './SessionsInside';
-
-/** The agent's own picture when it has one beside its definition; the identicon otherwise. */
-function agentAvatarSrc(agent: AgentProfile | undefined): string | undefined {
-  const file = agent?.ui_meta?.avatar_file;
-  if (agent === undefined || file === null || file === undefined || file.length === 0) return undefined;
-  return versionedAgentAvatarUrl(createWorkerApiClient(resolveApiBaseUrl()), agent.id, agent.updated_at_utc_ms);
-}
 
 export interface AgentAvatarStackProps {
   readonly agentIds: readonly AgentId[];
@@ -29,6 +22,8 @@ export function AgentAvatarStack(props: AgentAvatarStackProps): ReactElement | n
   const { agentIds, size = 16, max = 4, testId } = props;
   const roster = useAgentRosterStore((state) => state.agents);
   const agents = props.agents ?? roster;
+  const given = useAgentAvatarUrls();
+  const urls = useMemo(() => given ?? daemonAgentAvatarUrls(), [given]);
   if (agentIds.length === 0) return null;
   const shown = agentIds.slice(0, max);
   const extra = agentIds.length - shown.length;
@@ -41,7 +36,7 @@ export function AgentAvatarStack(props: AgentAvatarStackProps): ReactElement | n
             key={id}
             seed={id}
             name={agent?.name ?? id}
-            avatarUrl={agentAvatarSrc(agent)}
+            avatarUrl={agentAvatarSrc(agent, urls)}
             size={size}
             className="rounded-full ring-1 ring-background"
             testId={testId === undefined ? undefined : `${testId}-${id}`}
@@ -53,11 +48,13 @@ export function AgentAvatarStack(props: AgentAvatarStackProps): ReactElement | n
   );
 }
 
-/** Elapsed time to the minute, as the minute clock reads it: "12 min", "1 h 5 min". */
-function formatElapsed(ms: number): string {
+/** Elapsed time to the minute, as the minute clock reads it: "12 min", "1 h 5 min", "3 d 2 h". */
+export function formatElapsed(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
   if (minutes < 1) return '< 1 min';
-  return minutes < 60 ? `${String(minutes)} min` : `${String(Math.floor(minutes / 60))} h ${String(minutes % 60)} min`;
+  if (minutes < 60) return `${String(minutes)} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${String(hours)} h ${String(minutes % 60)} min` : `${String(Math.floor(hours / 24))} d ${String(hours % 24)} h`;
 }
 
 function turnShape(status: TurnStatus): StatusShape {
@@ -119,8 +116,8 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
               >
                 <span className="block h-full rounded-full bg-status-running" style={{ width: `${String(percent)}%` }} />
               </span>
-              <span data-testid={`home-running-elapsed-${session.id}`} className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-                {formatElapsed(strip.elapsedMs)}
+              <span data-testid={`home-running-elapsed-${session.id}`} title="Since the running turn started" className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                {strip.elapsedMs === null ? null : formatElapsed(strip.elapsedMs)}
               </span>
             </li>
           );

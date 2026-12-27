@@ -1,11 +1,10 @@
-import { useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { useConnectionStore, useDisclaimerStore, useNavigationStore } from '@prometheon/domain';
 import type { ConnectionReach } from '@prometheon/domain';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, StatusIndicator, ThemeToggle } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
 import { CircleQuestionMark, Gauge, Settings } from 'lucide-react';
-import { KeyboardShortcutsModal } from './search/KeyboardShortcutsModal';
+import { openKeyboardShortcuts } from './search/KeyboardShortcutsModal';
 
 const REACH: Readonly<Record<ConnectionReach, { readonly shape: StatusShape; readonly label: string }>> = {
   online: { shape: 'done', label: 'Local server: connected' },
@@ -28,7 +27,6 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
   const { compact, children } = props;
   const activePage = useNavigationStore((state) => state.activePage);
   const reach = useConnectionStore((state) => state.reach);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const link = (item: typeof PLANS_LINK | typeof SETTINGS_LINK): ReactElement => (
     <button
       key={item.page} type="button" data-testid={item.testId} aria-label={item.label} title={item.label}
@@ -67,11 +65,10 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
           <div role="menu" aria-label="Help" className="flex flex-col gap-0.5">
             <DropdownMenuItem testId="help-menu-glossary" onSelect={(): void => { useNavigationStore.getState().openGlossary(null); }}>Glossary</DropdownMenuItem>
             <DropdownMenuItem testId="help-menu-disclaimer" onSelect={(): void => { useDisclaimerStore.getState().openPrompt(); }}>Execution disclaimer</DropdownMenuItem>
-            <DropdownMenuItem testId="help-menu-shortcuts" onSelect={(): void => { setShortcutsOpen(true); }}>Keyboard shortcuts</DropdownMenuItem>
+            <DropdownMenuItem testId="help-menu-shortcuts" onSelect={openKeyboardShortcuts}>Keyboard shortcuts</DropdownMenuItem>
           </div>
         </DropdownMenuContent>
       </DropdownMenu>
-      <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       <ThemeToggle compact />
       {link(SETTINGS_LINK)}
     </div>

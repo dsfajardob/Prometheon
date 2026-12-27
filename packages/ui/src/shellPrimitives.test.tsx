@@ -120,4 +120,27 @@ describe('ErrorBoundary (SHELL-02)', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(beacon).not.toHaveBeenCalled();
   });
+
+  it('a panel boundary offers its own way out in place of Home, and a new reset key lets a crash go', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const onHome = vi.fn(), onClose = vi.fn();
+    function Panel(props: { readonly id: string }): ReactElement {
+      if (props.id === 'a') throw new Error('panel broke');
+      return <p>Panel {props.id}</p>;
+    }
+    const panel = (id: string): ReactElement => (
+      <ErrorBoundary onHome={onHome} title="This panel stopped working." secondary={{ label: 'Close panel', onClick: onClose }} resetKey={id}>
+        <Panel id={id} />
+      </ErrorBoundary>
+    );
+    const { rerender } = render(panel('a'));
+    expect(screen.getByText('This panel stopped working.').tagName).toBe('H3');
+    expect(screen.queryByRole('button', { name: 'Home' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onHome).not.toHaveBeenCalled();
+    rerender(panel('a'));
+    rerender(panel('b'));
+    expect(screen.getByText('Panel b')).toBeDefined();
+  });
 });

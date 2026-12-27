@@ -105,6 +105,7 @@ import {
 import { createDefaultPluginRegistry } from '../registry';
 import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
+import { OfflineGuard } from '../ConnectionStatusStrip';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseBanner';
 import { SessionRoundsBar } from './SessionRoundsBar';
@@ -1058,18 +1059,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           </Button>
 
           {canPause ? (
-            <Button
-              variant="primary"
-              size="sm"
-              testId="session-pause-resume-toggle"
-              disabled={controlBusy}
-              onClick={() => {
-                runControl('pause');
-              }}
-            >
-              <Pause />
-              Pause
-            </Button>
+            <OfflineGuard control="pause">{(offline) => (
+              <Button variant="primary" size="sm" testId="session-pause-resume-toggle" disabled={controlBusy || offline} onClick={() => { runControl('pause'); }}>
+                <Pause />
+                Pause
+              </Button>
+            )}</OfflineGuard>
           ) : null}
 
         </div>
