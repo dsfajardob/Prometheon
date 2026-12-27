@@ -349,6 +349,16 @@ pub struct SoftDeleteRequest {
     pub delete_branches: Option<Vec<ChosenBranch>>,
 }
 
+/// Optional body of `DELETE /api/retention/purge/{kind}/{id}`. With `delete_records`, a
+/// project's purge also deletes its records, `<folder>/.prometheon`, for good; nothing else in
+/// the folder is touched. Only the person sets it, in Recently Deleted; the 7-day purge never
+/// does, so by default a purged project's records stay in its folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PurgeRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_records: Option<bool>,
+}
+
 /// What Recently Deleted holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -376,6 +386,9 @@ pub struct RetentionDeletedItem {
     /// The branches chosen at the delete that its purge deletes too, each in its folder only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_branches: Option<Vec<ChosenBranch>>,
+    /// A deleted project's folder, which holds its records in `.prometheon`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
 }
 
 /// What a blob sweep removed (`POST /api/storage/gc`): the blobs no record names any more.

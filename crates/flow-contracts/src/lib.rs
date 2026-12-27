@@ -271,7 +271,7 @@ pub use storage::{
     AGENT_FILE_SCHEMA_VERSION, BACKUP_ARCHIVE_VERSION, BackupArchiveEntry, BackupArchiveManifest,
     BackupContentCounts, BlobSweepReport, ChosenBranch, CreateBackupRequest, CreateBackupResponse,
     DAILY_BACKUP_INTERVAL_MS, DaemonSettingsFile, DailyBackupSchedule, DeleteImpactCounts,
-    DeleteImpactPreview, FLOW_FILE_SCHEMA_VERSION, PROJECT_SETTINGS_SCHEMA_VERSION,
+    DeleteImpactPreview, FLOW_FILE_SCHEMA_VERSION, PROJECT_SETTINGS_SCHEMA_VERSION, PurgeRequest,
     RestoreBackupRequest, RestoreBackupResponse, RestorePreview, RestoreReplacementCounts,
     RetentionDeletedItem, RetentionItemKind, SESSION_TEMPLATE_FILE_SCHEMA_VERSION,
     SETTINGS_SCHEMA_VERSION, SoftDeleteRequest, StorageSettingsResponse, StorageUsageBreakdown,
