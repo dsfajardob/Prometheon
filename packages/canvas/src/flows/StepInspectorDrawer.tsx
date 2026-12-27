@@ -7,7 +7,6 @@ import {
   isCardWorkStep,
   nodeContracts,
   stepAfterCadence,
-  stepNameRefusal,
   stepSegment,
   stepWaitsForMe,
 } from '@prometheon/contracts';
@@ -58,6 +57,7 @@ import {
 } from 'lucide-react';
 import { DisableImpactConfirmModal } from './DisableImpactConfirmModal';
 import { QuestionPolicyField } from './FlowDefaultPinsDialog';
+import { stepNameRefusalText } from './validationWords';
 import { AssetOutputPathOverride, withOutputPath } from '../workspace/ProjectAgentsOverridesView';
 
 const STEP_OUTPUT_KIND_OPTIONS: readonly OutputKind[] = [
@@ -831,7 +831,7 @@ export function StepInspectorDrawer(
               aria-describedby={titleError !== null ? 'step-inspector-title-error' : undefined}
               onChange={(event): void => {
                 setTitleDraft(event.currentTarget.value);
-                setTitleError(stepNameRefusal(event.currentTarget.value, otherStepNames));
+                setTitleError(stepNameRefusalText(event.currentTarget.value, otherStepNames));
               }}
               onBlur={(): void => { commitTitle(false); }}
               onKeyDown={(event): void => {

@@ -1,11 +1,11 @@
 import {
   ASSET_CANDIDATES_DEFAULT, ASSET_TRIES_DEFAULT, breakRuleFindings, breakRuleProblems, CANONICAL_PORTS, CONTEXT_ROOTS, FLOW_INPUT_SOURCE,
-  flowHasCardSteps, getNodeKindTag, isPortCompatible, mixedStepProblems, nodeContracts, nodeInStep, quotedName,
-  repeatProblems, repeatProblemText, stepIdProblem, stepLastNodes, stepNameError, stepNameTakenError, subflowNodeProblems,
-  TALK_LINE_INTO_SUBFLOW, trimStepText, validateDataFields,
+  dataFieldFindings, dataFieldFindingText, flowHasCardSteps, flowInterfaceFindings, getNodeKindTag, isPortCompatible, mixedStepFindings,
+  mixedStepProblems, nodeContracts, nodeInStep, quotedName, repeatProblems, repeatProblemText, stepIdProblem, stepLastNodes, stepNameError,
+  stepNameProblem, stepNameTakenError, subflowNodeFindings, subflowNodeProblems, TALK_LINE_INTO_SUBFLOW, trimStepText,
 } from '@prometheon/contracts';
 import type {
-  AgentId, AgentProfile, BreakRuleFinding, CatalogModelEntry, FlowEdge, FlowGraph, FlowNode, FlowTurnDef,
+  AgentId, AgentProfile, BreakRuleFinding, CatalogModelEntry, DataFieldFinding, FlowEdge, FlowInterfaceFinding, MixedStepFinding, StepNameProblem, SubflowNodeFinding, FlowGraph, FlowNode, FlowTurnDef,
   HarnessDescriptor, HarnessId, HarnessModelDef, NodeId, OutputContract, OutputKind, RepeatProblem, StepId,
   ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
 } from '@prometheon/contracts';
@@ -21,13 +21,18 @@ export type ValidationWordsKey =
   | 'missing_start' | 'start_target' | 'missing_node_turn' | 'unknown_turn_node' | 'unknown_turn_talk' | 'unknown_required' | 'requires_later'
   | 'requires_cycle' | 'incompatible_output' | 'fan_out' | 'verdict_edge' | 'branches' | 'router_verdict' | 'router_default' | 'parent_loop'
   | 'loop_iters' | 'loop_into_step' | 'loop_crosses' | 'loop_spans' | 'agent_not_chosen' | 'unknown_agent' | 'harness_not_installed'
-  | 'lacks_vision' | 'custom_disabled' | 'duplicate_agent' | 'self_talk' | 'talk_endpoint' | 'talk_into_subflow' | 'isolated';
+  | 'step_name_taken' | 'lacks_vision' | 'custom_disabled' | 'duplicate_agent' | 'self_talk' | 'talk_endpoint' | 'talk_into_subflow' | 'isolated';
 
 /** What a validation problem says, as data: names, ids and kinds stay as written; the canvas puts the rest into words. */
 export type ValidationWords =
   | { readonly kind: 'base'; readonly error: ValidationError }
   | { readonly kind: 'repeat'; readonly problem: RepeatProblem }
   | { readonly kind: 'break_rule'; readonly finding: BreakRuleFinding }
+  | { readonly kind: 'step_name'; readonly problem: StepNameProblem; readonly step: string }
+  | { readonly kind: 'mixed_step'; readonly finding: MixedStepFinding }
+  | { readonly kind: 'data_field'; readonly finding: DataFieldFinding; readonly owner: 'code' | 'agent'; readonly label: string }
+  | { readonly kind: 'subflow_node'; readonly finding: SubflowNodeFinding }
+  | { readonly kind: 'flow_interface'; readonly finding: FlowInterfaceFinding }
   | { readonly kind: 'text'; readonly key: ValidationWordsKey; readonly params: Readonly<Record<string, string | number>> };
 
 /** One diagnostic of `validateFlowFindings` with its words; `null` where another module says it. */
@@ -504,9 +509,11 @@ function stepProblems(graph: FlowGraph, disabled: (n: FlowNode) => boolean): Val
     const name = trimStepText(step.title);
     // A name that breaks the rule only warns in a flow; one name twice is an error.
     const why = stepNameError(name);
-    if (why !== null) report('warning', 'step_name_invalid', `${why} (step '${name.length > 0 ? name : step.id}')`);
+    const nameProblem = stepNameProblem(name);
+    const shown = name.length > 0 ? name : step.id;
+    if (why !== null) report('warning', 'step_name_invalid', `${why} (step '${shown}')`, nameProblem === null ? null : { kind: 'step_name', problem: nameProblem, step: shown });
     const folded = name.toLowerCase();
-    if (name.length > 0 && names.has(folded)) report('error', 'step_name_taken', stepNameTakenError(name));
+    if (name.length > 0 && names.has(folded)) report('error', 'step_name_taken', stepNameTakenError(name), say('step_name_taken', { name }));
     if (name.length > 0) names.add(folded);
     const idProblem = stepIdProblem(step.id);
     if (idProblem === 'no_leading_letter') report('error', 'step_id_invalid', `Step '${name}': its id '${step.id}' must start with a letter`, say('step_id_letter', { name, id: step.id }));
@@ -596,13 +603,13 @@ function contextProblems(graph: FlowGraph, agents: ReadonlyMap<AgentId, AgentPro
     if ('Code' in n.kind && n.kind.Code.data_fields != null) {
       const label = quotedName(n.label.trim() || n.id);
       if (n.kind.Code.output_kind !== 'Data') add({ severity: 'error', code: 'code_fields_without_data', message: `The code node '${label}' lists fields but does not return data`, node_id: n.id }, say('code_fields_without_data', { label }));
-      else for (const why of Object.values(validateDataFields(n.kind.Code.data_fields))) add({ severity: 'error', code: 'code_fields_invalid', message: `Code node '${label}': ${why}`, node_id: n.id });
+      else for (const field of dataFieldFindings(n.kind.Code.data_fields)) add({ severity: 'error', code: 'code_fields_invalid', message: `Code node '${label}': ${dataFieldFindingText(field)}`, node_id: n.id }, { kind: 'data_field', finding: field, owner: 'code', label });
     }
     const agent = 'Agent' in n.kind && n.kind.Agent.agent_id != null ? agents.get(n.kind.Agent.agent_id) : undefined;
     const own = agent?.output_contract;
     if (agent !== undefined && own?.kind === 'data' && own.fields != null) {
       const agentName = quotedName(agent.name);
-      for (const why of Object.values(validateDataFields(own.fields))) add({ severity: 'warning', code: 'agent_fields_invalid', message: `Agent '${agentName}': ${why}`, node_id: n.id });
+      for (const field of dataFieldFindings(own.fields)) add({ severity: 'warning', code: 'agent_fields_invalid', message: `Agent '${agentName}': ${dataFieldFindingText(field)}`, node_id: n.id }, { kind: 'data_field', finding: field, owner: 'agent', label: agentName });
     }
     if (contracts.has(n.id) && CONTEXT_ROOTS.includes(n.id)) add({ severity: 'warning', code: 'context_name_shadowed', message: `The node id '${n.id}' is also a reserved name, so nothing can read its output by name`, node_id: n.id }, say('context_name_shadowed', { id: n.id }));
   }
@@ -682,9 +689,18 @@ export function validateFlowFindings(graph: FlowGraph, context: SemanticValidati
   const off = (n: FlowNode): boolean => isDisabled(n, context.disabledNodes);
   // Then where a step marked before or after the card rounds stands (twin of `mixed_flow::mixed_step_problems`).
   for (const f of stepProblems(graph, off)) keep(f);
-  for (const d of mixedStepProblems(turns)) keep({ diagnostic: d, words: null });
+  const mixed = mixedStepFindings(turns);
+  mixedStepProblems(turns).forEach((d, i) => { const finding = mixed[i]; keep({ diagnostic: d, words: finding === undefined ? null : { kind: 'mixed_step', finding } }); });
   for (const f of contextProblems(graph, agentMap, off)) keep(f);
-  for (const d of subflowNodeProblems(graph, agentMap, off)) keep({ diagnostic: d, words: null });
+  // The node problems come first, then those of the flow's interface (as `subflowNodeProblems` lists them).
+  const nodeFound = subflowNodeFindings(graph, agentMap, off);
+  const iface = graph.ui_meta?.interface;
+  const ifaceFound = iface != null ? flowInterfaceFindings(iface, nodeContracts(graph, agentMap, off)) : [];
+  subflowNodeProblems(graph, agentMap, off).forEach((d, i) => {
+    const node = nodeFound[i];
+    const own = ifaceFound[i - nodeFound.length];
+    keep({ diagnostic: d, words: node !== undefined ? { kind: 'subflow_node', finding: node } : own !== undefined ? { kind: 'flow_interface', finding: own } : null });
+  });
   // How the flow repeats (twin of the engine's `repeat_problems` and `break_rule_problems`).
   const repeat = graph.ui_meta?.repeat;
   if (repeat != null) {
