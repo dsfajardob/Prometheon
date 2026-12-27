@@ -209,7 +209,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   const experiments = loaded?.host === host ? loaded.experiments : [];
   const targets = loaded?.host === host ? loaded.targets : [];
   const exp = view?.experiment ?? null;
-  const current = exp === null ? undefined : targets.find((t) => sameTarget(t.target, exp.target));
+  const current = exp === null ? undefined : targets.find((x) => sameTarget(x.target, exp.target));
   const judges = targets.filter((x) => x.target.kind === 'agent_system_prompt');
   const busy = running || pending !== null;
   const experimentFinished = !running && (view?.cells.some((c) => c.status.kind === 'succeeded' || c.status.kind === 'failed') ?? false);
