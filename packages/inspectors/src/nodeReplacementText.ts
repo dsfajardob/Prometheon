@@ -46,6 +46,11 @@ export function replacementMessageText(message: NodeReplacementMessage): string 
     case 'boundary': return tr('nodeReplace.msg.boundary');
     case 'input_label': return tr('nodeReplace.inputLabel', { mode: modeWord(message.mode) });
     case 'loop_subtitle': return tr('nodeReplace.loopSubtitle');
+    case 'no_compatible_ports': return tr('nodeReplace.msg.noPorts', { source: message.source, target: message.target });
+    case 'node_missing': return tr('nodeReplace.msg.nodeMissing', { node: message.node });
+    case 'replace_with_boundary': return tr('nodeReplace.msg.withBoundary');
+    case 'cannot_replace': return tr('nodeReplace.msg.cannotReplace', { node: message.node });
+    case 'candidate_missing': return tr('nodeReplace.msg.candidateMissing', { candidate: message.candidate });
     default: return message satisfies never;
   }
 }

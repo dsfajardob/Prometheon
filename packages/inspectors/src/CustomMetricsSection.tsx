@@ -96,7 +96,7 @@ function renderIncompleteMetrics(
 function renderKpiGrid(kpis: readonly CustomAgentKpi[]): ReactElement {
   return (
     <div data-testid="custom-metrics-kpis" className="space-y-1.5">
-      <p className="text-[11px] font-medium text-muted-foreground">KPIs</p>
+      <p className="text-[11px] font-medium text-muted-foreground">{translate(getLocale(), 'customMetrics.kpis')}</p>
       <dl className="grid grid-cols-2 gap-2">
         {kpis.map((kpi, index) => (
           <div
