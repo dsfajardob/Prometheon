@@ -623,7 +623,7 @@ export function StepInspectorDrawer(
     }
 
     return rows;
-  }, [edges, memberNodes, nodes, orderedSteps, rosterAgents]);
+  }, [edges, memberNodes, nodes, orderedSteps, rosterAgents, t]);
 
   const conversationTurns = step.conversation_turns ?? null;
   const isConversationMode =
