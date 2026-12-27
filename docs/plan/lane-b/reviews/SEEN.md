@@ -153,3 +153,6 @@ One fix round on feature/EPC-021-SEEN, then an orchestrator check against the na
   - Follow-up taken now: one line on the screen says the count covers what Prometheon wrote, not what the CLI adds.
   - A test for step 63 → 64 keeping rows.
 - **For Line A (RETENTION):** the permanent purge deletes `prompt_parts` rows with their invocations.
+
+### Orchestrator check of the fix round (Line A, 2026-12-26) — PASS
+Fix range 662eb121..a44382b7 (feature tip ccc36e7c); fast gate --rust green (vitest 2494, clippy, cargo test, specta). Every ruled item has its named test. Answers: (a) yes, the shared words per family ("Project", "Handoff") are what was ruled, with the source badges naming the exact origin; (b) yes, a plain run's brief is handed-in text and counts as Handoff; (c) review items 12-14 go to Line B's backlog. Deviation accepted: no index dropped, since each now serves a query and a test pins it. Merged into dev.

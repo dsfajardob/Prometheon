@@ -3438,7 +3438,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - PLATFORM: [x]PLATFORM-01 [x]PLATFORM-02 [ ]PLATFORM-03 [ ]PLATFORM-04 [ ]PLATFORM-05
 
 **EPC-021**
-- SEEN: [ ]SEEN-01 [ ]SEEN-02 [ ]SEEN-03
+- SEEN: [x]SEEN-01 [x]SEEN-02 [x]SEEN-03
 
 **EPC-022**
 - BREAKER: [x]BREAKER-01 [ ]BREAKER-02 [ ]BREAKER-03
