@@ -1338,6 +1338,10 @@ pub enum PromptPartOrigin {
     /// The project's art direction told to an asset agent: data about how its files should
     /// look, only ever in the main prompt.
     ArtDirection,
+    /// Text handed into a slot of the node's prompt template (an input port's value, or the
+    /// run's brief), as the CLI got it; its part's `source` is the slot's name. The template's
+    /// own words stay [`PromptPartOrigin::MainTemplate`].
+    HandedInput,
 }
 
 /// Which prompt slot a [`PromptPartRecord`] belongs to.
@@ -2203,6 +2207,7 @@ mod tests {
             PromptPartOrigin::PeerQuestion,
             PromptPartOrigin::RuntimeFooter,
             PromptPartOrigin::ArtDirection,
+            PromptPartOrigin::HandedInput,
         ];
         let part = |origin| ComposedPromptPart {
             origin,

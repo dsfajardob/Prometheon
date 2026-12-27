@@ -368,9 +368,9 @@ pub struct AssembledLibraryInjection {
     /// Effective plugins' skill texts as (name, text), for prompt composers that build the
     /// system prompt themselves; the same texts are in the two prompt fields above.
     pub plugin_skills: Vec<(String, String)>,
-    /// The plugin that owns each skill of `plugin_skills`, by name ("Plugin tools", the helper
-    /// paragraph, has none).
-    pub plugin_skill_owners: Vec<(String, PluginId)>,
+    /// The plugin that owns each skill of `plugin_skills`, at the same index: two plugins may
+    /// name a skill alike ("Plugin tools", the helper paragraph, has none).
+    pub plugin_skill_owners: Vec<Option<PluginId>>,
     /// Enabled plugins whose MCP server was not attached: the run environment is one map per
     /// node, so at most one plugin server (the first by plugin id) runs per node.
     pub withheld_plugin_servers: Vec<PluginId>,
@@ -378,18 +378,17 @@ pub struct AssembledLibraryInjection {
 
 /// Labels the composed system parts that are a plugin's skill text as
 /// [`PromptPartOrigin::PluginSkill`] with the source `<plugin>/<skill>`, so the prompt names the
-/// plugin as their source. Plugin skills follow the library's, so each plugin skill takes the
-/// last unlabelled skill part with its name and text: a library skill of the same name keeps
-/// its origin. Only labels change, never a part's text, so the prompt's bytes are the same.
+/// plugin as their source. Plugin skills follow the library's, so from the last one back each
+/// plugin skill takes the last unlabelled skill part with its name and text: a library skill of
+/// the same name keeps its origin, and each plugin's skill its own plugin. Only labels change,
+/// never a part's text, so the prompt's bytes are the same.
 pub fn label_plugin_skill_parts(
     parts: &mut [ComposedPromptPart],
     injection: &AssembledLibraryInjection,
 ) {
-    for (name, text) in &injection.plugin_skills {
-        let Some((_, plugin)) = (injection.plugin_skill_owners.iter()).find(|(n, _)| n == name)
-        else {
-            continue;
-        };
+    let owned = (injection.plugin_skills.iter()).zip(&injection.plugin_skill_owners);
+    let owned = owned.filter_map(|(skill, owner)| Some((skill, owner.as_ref()?)));
+    for ((name, text), plugin) in owned.rev() {
         let part = parts.iter_mut().rev().find(|p| {
             p.origin == PromptPartOrigin::SkillsAndRules
                 && p.source.as_deref() == Some(name.trim())
@@ -648,8 +647,7 @@ pub fn assemble_library_injection_with_grants(
                     );
                     if !filtered.trim().is_empty() {
                         add_skill(&m.plugin_id, &entry.item.name, &filtered, &mut sections);
-                        plugin_skill_owners
-                            .push((entry.item.name.clone(), PluginId::new(m.plugin_id.as_str())));
+                        plugin_skill_owners.push(Some(PluginId::new(m.plugin_id.as_str())));
                         plugin_skills.push((entry.item.name.clone(), filtered));
                     }
                 }
@@ -668,6 +666,7 @@ pub fn assemble_library_injection_with_grants(
     if let Some(paragraph) = helper {
         sections.push(paragraph.clone());
         plugin_skills.push(("Plugin tools".to_owned(), paragraph));
+        plugin_skill_owners.push(None);
     }
     let joined = sections.join("\n\n");
     let (system_prompt_append, task_prompt_prepend) = if harness_capabilities.system_prompt {
@@ -1044,7 +1043,7 @@ mod tests {
         );
         assert_eq!(
             one.plugin_skill_owners,
-            vec![("knowledge".to_owned(), PluginId::new("knowledge"))]
+            vec![Some(PluginId::new("knowledge"))]
         );
         let names = &one.mcp_servers[0].env_names;
         assert!(

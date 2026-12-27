@@ -1,13 +1,16 @@
 //! How many tokens each source put into one invocation's prompts (SEEN): pure, no I/O.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use flow_contracts::{
     ComposedPromptBundle, ComposedPromptPart, PromptPartOrigin, PromptPartSourceCategory,
     PromptSection, PromptSourceShare, PromptTokenizer, RecordedPromptPart, TokenCountMethod,
 };
 
-use crate::estimate_token_count;
+use crate::{
+    estimate_token_count,
+    project_rules::{HANDED_BACK_SLOT, render_template_with_lookup},
+};
 
 /// The source of one part and its originating item. A plugin's part (its skill, or what its
 /// context provider returned) has the source `<plugin>/<name>`, so its item is the plugin.
@@ -26,7 +29,7 @@ pub fn categorize_prompt_part(
         O::PinnedContext => (C::PinnedFile, source),
         O::PluginContext => (C::PluginContext, plugin_of(source)),
         O::MainTemplate => (C::Flow, source),
-        O::HandoffBrief | O::PeerQuestion => (C::Handoff, source),
+        O::HandoffBrief | O::PeerQuestion | O::HandedInput => (C::Handoff, source),
         O::CardContext => (C::Card, source),
         O::RuntimeFooter => (C::RuntimeContext, source),
     }
@@ -74,28 +77,100 @@ pub fn measure_prompt_bundle(
         .collect()
 }
 
+/// A node's main template as its CLI gets it, split for the record (SEEN): the template's own
+/// words as one [`PromptPartOrigin::MainTemplate`] part, then one
+/// [`PromptPartOrigin::HandedInput`] part per slot `handed` names (a loop's handed-back slot
+/// always is), in the order the template names them, with the text the slot was filled with.
+/// A slot `apart` names reads empty: its text is a part of its own already. Any other slot
+/// reads its value from `vars`, the values the node's prompt is rendered with
+/// ([`crate::project_rules::node_prompt_variables`] and the run's own), as
+/// [`crate::project_rules::render_node_prompt`] renders them. A template that renders empty
+/// sends the prompt input, which is then the one handed part. The parts' sources are left unset.
+#[must_use]
+pub fn split_main_template(
+    template: &str,
+    vars: &HashMap<&str, String>,
+    handed: impl Fn(&str) -> bool,
+    apart: impl Fn(&str) -> bool,
+) -> Vec<ComposedPromptPart> {
+    let first_round = (vars.get("iteration")).is_none_or(|i| i.parse::<u32>().unwrap_or(0) <= 1);
+    let is_handed = |key: &str| key.starts_with(HANDED_BACK_SLOT) || handed(key);
+    let mut slots: Vec<String> = Vec::new();
+    let own = render_template_with_lookup(template, |key| {
+        if is_handed(key) {
+            slots.push(key.to_owned());
+            Some("")
+        } else if apart(key) || (first_round && key.starts_with(HANDED_BACK_SLOT)) {
+            Some("")
+        } else {
+            vars.get(key).map(String::as_str)
+        }
+    });
+    let own = own.trim_matches(['\r', '\n']);
+    let part = |origin, source: Option<&str>, content: &str| ComposedPromptPart {
+        origin,
+        source: source.map(str::to_owned),
+        content: content.to_owned(),
+    };
+    let mut parts: Vec<ComposedPromptPart> = Vec::new();
+    if !own.trim().is_empty() {
+        parts.push(part(PromptPartOrigin::MainTemplate, None, own));
+    }
+    for key in &slots {
+        let shown = (first_round && key.starts_with(HANDED_BACK_SLOT))
+            .then_some("")
+            .or_else(|| vars.get(key.as_str()).map(String::as_str))
+            .unwrap_or_default();
+        if !shown.trim().is_empty() {
+            parts.push(part(PromptPartOrigin::HandedInput, Some(key), shown));
+        }
+    }
+    let input = flow_contracts::ports::HARNESS_IN_PROMPT;
+    match vars.get(input).filter(|p| !p.trim().is_empty()) {
+        Some(prompt) if parts.is_empty() => {
+            vec![part(PromptPartOrigin::HandedInput, Some(input), prompt)]
+        }
+        Some(_) | None => parts,
+    }
+}
+
 /// The parts summed by source and item, largest first; each share's percent of all the
 /// tokens, 0 when there are none.
 #[must_use]
 pub fn aggregate_prompt_source_shares(parts: &[RecordedPromptPart]) -> Vec<PromptSourceShare> {
-    let total: u64 = parts.iter().map(|p| p.tokens).fold(0, u64::saturating_add);
+    let sums = parts.iter().map(|part| PromptSourceShare {
+        category: part.category,
+        item: part.item.clone(),
+        tokens: part.tokens,
+        parts: 1,
+        percent: 0.0,
+        estimated: part.method == TokenCountMethod::Estimated,
+    });
+    merge_prompt_source_shares(sums)
+}
+
+/// Sums that were made apart (one store's, or one part's each) merged by source and item,
+/// largest first, each with its percent of all the tokens (0 when there are none).
+#[must_use]
+pub fn merge_prompt_source_shares(
+    sums: impl IntoIterator<Item = PromptSourceShare>,
+) -> Vec<PromptSourceShare> {
     let mut by_source: BTreeMap<(PromptPartSourceCategory, Option<String>), PromptSourceShare> =
         BTreeMap::new();
-    for part in parts {
+    for sum in sums {
         let share = by_source
-            .entry((part.category, part.item.clone()))
+            .entry((sum.category, sum.item.clone()))
             .or_insert_with(|| PromptSourceShare {
-                category: part.category,
-                item: part.item.clone(),
                 tokens: 0,
                 parts: 0,
-                percent: 0.0,
                 estimated: false,
+                ..sum.clone()
             });
-        share.tokens = share.tokens.saturating_add(part.tokens);
-        share.parts = share.parts.saturating_add(1);
-        share.estimated |= part.method == TokenCountMethod::Estimated;
+        share.tokens = share.tokens.saturating_add(sum.tokens);
+        share.parts = share.parts.saturating_add(sum.parts);
+        share.estimated |= sum.estimated;
     }
+    let total: u64 = (by_source.values().map(|s| s.tokens)).fold(0, u64::saturating_add);
     let mut shares: Vec<PromptSourceShare> = by_source.into_values().collect();
     for share in &mut shares {
         #[allow(clippy::cast_precision_loss)]
@@ -201,6 +276,55 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// The flow step counts the template's own words; the text handed into a slot is a part of
+    /// its own, a slot whose text is recorded apart reads empty, and an empty render sends the
+    /// prompt input (SEEN review 8).
+    #[test]
+    fn a_template_splits_into_its_own_words_and_the_text_handed_into_its_slots() {
+        let vars: HashMap<&str, String> = HashMap::from([
+            ("brief", "Port the parser to Rust".to_owned()),
+            ("session.context", "Earlier notes".to_owned()),
+            ("iteration", "2".to_owned()),
+            ("handed_back.verdict", "\n\n## Found\nTwo bugs".to_owned()),
+        ]);
+        let handed = |k: &str| k == "brief";
+        let apart = |k: &str| k == "session.context";
+        let template =
+            "Execute {{brief}} in round {{iteration}}.\n{{session.context}}{{handed_back.verdict}}";
+        let got: Vec<_> = split_main_template(template, &vars, handed, apart)
+            .into_iter()
+            .map(|p| (p.origin, p.source, p.content))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    PromptPartOrigin::MainTemplate,
+                    None,
+                    "Execute  in round 2.".to_owned()
+                ),
+                (
+                    PromptPartOrigin::HandedInput,
+                    Some("brief".to_owned()),
+                    "Port the parser to Rust".to_owned()
+                ),
+                (
+                    PromptPartOrigin::HandedInput,
+                    Some("handed_back.verdict".to_owned()),
+                    "\n\n## Found\nTwo bugs".to_owned()
+                ),
+            ]
+        );
+        let prompt_only = HashMap::from([("prompt", "Just this".to_owned())]);
+        let got = split_main_template("{{brief}}", &prompt_only, handed, apart);
+        assert_eq!(
+            got.iter()
+                .map(|p| (p.origin, p.content.as_str()))
+                .collect::<Vec<_>>(),
+            [(PromptPartOrigin::HandedInput, "Just this")]
+        );
     }
 
     #[test]
