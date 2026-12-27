@@ -315,6 +315,7 @@ export {
   formatCurrency,
   formatDate,
   formatDateTime,
+  formatDurationShort,
   formatNumber,
   formatRelative,
   formatTime,

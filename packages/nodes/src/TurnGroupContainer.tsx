@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type { FlowTurnDef } from '@prometheon/contracts';
+import { useI18n } from '@prometheon/ui';
 import { Pencil, Plus } from 'lucide-react';
 import { joinClassNames } from './classNames';
 
@@ -147,6 +148,7 @@ export function TurnGroupContainer(
     addAgentDisabled = false,
     onRenameTurn,
   } = props;
+  const { t } = useI18n();
 
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(turn.title);
@@ -161,7 +163,7 @@ export function TurnGroupContainer(
     memberCount > 0;
   const secondaryLine =
     subtitle ??
-    `${String(memberCount)} ${memberCount === 1 ? 'node' : 'nodes'}`;
+    t(memberCount === 1 ? 'nodes.step.nodes.one' : 'nodes.step.nodes.other', { count: memberCount });
   const fallbackOutputBadge =
     outputBadgeLabel ??
     (turn.output_name !== undefined &&
@@ -176,7 +178,7 @@ export function TurnGroupContainer(
     (turn.conversation_turns !== undefined &&
     turn.conversation_turns !== null &&
     turn.conversation_turns >= 1
-      ? `Conversation · ${String(turn.conversation_turns)} ${turn.conversation_turns === 1 ? 'turn' : 'turns'}`
+      ? t(turn.conversation_turns === 1 ? 'nodes.step.conversation.one' : 'nodes.step.conversation.other', { count: turn.conversation_turns })
       : undefined);
   const hasConsultAgents =
     consultAgentNames !== undefined && consultAgentNames.length > 0;
@@ -270,7 +272,7 @@ export function TurnGroupContainer(
               type="text"
               autoFocus
               data-testid={`turn-group-rename-input-${turn.id}`}
-              aria-label={`Step name for ${turn.title}`}
+              aria-label={t('nodes.step.nameFor', { title: turn.title })}
               aria-invalid={renameError !== null}
               aria-describedby={renameError !== null ? `turn-group-rename-error-${turn.id}` : undefined}
               value={titleDraft}
@@ -344,7 +346,7 @@ export function TurnGroupContainer(
                 <button
                   type="button"
                   data-testid={`turn-group-rename-btn-${turn.id}`}
-                  aria-label={`Rename turn ${turn.title}`}
+                  aria-label={t('nodes.step.rename', { title: turn.title })}
                   onMouseDown={(event) => {
                     event.stopPropagation();
                   }}
@@ -368,13 +370,13 @@ export function TurnGroupContainer(
             disabled={addAgentDisabled}
             aria-label={
               addAgentDisabled
-                ? 'Define an agent first'
-                : `Add agent to ${turn.title}`
+                ? t('nodes.step.defineAgent')
+                : t('nodes.step.addAgent', { title: turn.title })
             }
             title={
               addAgentDisabled
-                ? 'Define an agent first'
-                : `Add agent to ${turn.title}`
+                ? t('nodes.step.defineAgent')
+                : t('nodes.step.addAgent', { title: turn.title })
             }
             onMouseDown={(event) => {
               event.stopPropagation();
@@ -402,7 +404,7 @@ export function TurnGroupContainer(
           className="flex flex-1 items-center justify-center py-3"
         >
           <div className="rounded-xl border border-dashed border-border bg-card/65 px-3.5 py-2.5 text-center text-[11px] leading-4 text-muted-foreground">
-            Drop an agent here or click + Agent
+            {t('nodes.step.empty')}
           </div>
         </div>
       ) : null}
@@ -417,7 +419,7 @@ export function TurnGroupContainer(
               data-testid={`turn-group-consults-${turn.id}`}
               className="pointer-events-auto flex flex-wrap items-center gap-1.5"
             >
-              <span className="sr-only">Consults: </span>
+              <span className="sr-only">{t('nodes.step.consults')}</span>
               {consultAgentNames.map((agentName, index) => (
                 <span
                   key={`${turn.id}-consult-${agentName}`}
@@ -443,11 +445,11 @@ export function TurnGroupContainer(
           ) : fallbackOutputBadge !== undefined ? (
             <span
               data-testid={`step-output-badge-${turn.id}`}
-              title={`Step output: ${fallbackOutputBadge}`}
+              title={t('nodes.step.outputTitle', { output: fallbackOutputBadge })}
               className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10px] leading-4 text-foreground/80"
             >
               <span className="font-sans text-[9.5px] text-muted-foreground">
-                Out:
+                {t('nodes.step.out')}
               </span>
               <span>{fallbackOutputBadge}</span>
               <span aria-hidden="true" className="text-muted-foreground">

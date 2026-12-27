@@ -5,7 +5,7 @@ import type {
   FlowValue, InvocationRecord, LogLineEntry, NodeExecutionSnapshot, OutputCheckResult, OutputKind,
   OutputRendererPlugin, OutputRendererProps, PluginRegistry, RunId, RunStatus, TrialRunView,
 } from '@prometheon/contracts';
-import { DrawerShell, ErrorBanner, RunStatusBadge, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, getLocale, translate, useI18n } from '@prometheon/ui';
+import { DrawerShell, ErrorBanner, RunStatusBadge, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, formatDurationShort, getLocale, translate, useI18n } from '@prometheon/ui';
 import { CustomMetricsSection } from './CustomMetricsSection';
 import type { PluginTraceEntry } from './CustomMetricsSection';
 import { STARTER_OUTPUT_RENDERER_PLUGINS, defaultOutputRendererPlugin } from './outputs';
@@ -48,10 +48,7 @@ function extractTrialOutputValue(kind: OutputKind, outputs?: Readonly<Record<str
 
 function formatDuration(started?: number, finished?: number | null, status?: RunStatus): string {
   if (started === undefined || finished == null) return status === 'Queued' || status === 'Running' ? translate(getLocale(), 'trialPanel.inProgress') : '—';
-  const ms = Math.max(0, finished - started);
-  if (ms < 1000) return `${String(Math.round(ms))}ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  return `${String(Math.floor(ms / 60_000))}m ${String(Math.round((ms % 60_000) / 1000))}s`;
+  return formatDurationShort(Math.max(0, finished - started), getLocale());
 }
 
 function renderContractStatus(check: OutputCheckResult | null, status: RunStatus): ReactElement {

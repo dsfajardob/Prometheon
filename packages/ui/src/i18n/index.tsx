@@ -89,6 +89,17 @@ export function translate(locale: Locale, key: MessageKey, params?: MessageParam
   });
 }
 
+/** A short span of time, "850ms", "2.4s" or "1m 3s" in English, with the units and decimal mark of `locale`. */
+export function formatDurationShort(ms: number, locale: Locale): string {
+  if (!Number.isFinite(ms) || ms < 0) return translate(locale, 'duration.short.ms', { n: 0 });
+  if (ms < 1000) return translate(locale, 'duration.short.ms', { n: Math.round(ms) });
+  if (ms < 60_000) {
+    const n = new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(ms / 1000);
+    return translate(locale, 'duration.short.s', { n });
+  }
+  return translate(locale, 'duration.short.min', { m: Math.floor(ms / 60_000), s: Math.round((ms % 60_000) / 1000) });
+}
+
 export interface UseI18nResult {
   readonly locale: Locale;
   readonly t: (key: MessageKey, params?: MessageParams) => string;
