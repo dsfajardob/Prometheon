@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type { TestCaseEntry, TestCaseState, TestIterationDelta, TestRunReport } from '@prometheon/contracts';
+import { formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 
 export interface TestResultsPanelProps {
   readonly runs: readonly TestRunReport[];
@@ -10,8 +11,8 @@ export interface TestResultsPanelProps {
 export function formatTestDeltaLabel(delta: TestIterationDelta | null | undefined): string | null {
   if (delta === null || delta === undefined) return null;
   const parts: string[] = [];
-  if (delta.fixed > 0) parts.push(`${String(delta.fixed)} fixed`);
-  if (delta.broken > 0) parts.push(`${String(delta.broken)} broke`);
+  if (delta.fixed > 0) parts.push(translate(getLocale(), 'testResults.fixed', { count: delta.fixed }));
+  if (delta.broken > 0) parts.push(translate(getLocale(), 'testResults.broke', { count: delta.broken }));
   return parts.length > 0 ? parts.join(', ') : null;
 }
 
@@ -26,9 +27,9 @@ function stateRank(state: TestCaseState): number {
 
 function entryStateMeta(state: TestCaseState): { readonly label: string; readonly dotClass: string; readonly textClass: string } {
   switch (state) {
-    case 'failed': return { label: 'Failed', dotClass: 'bg-status-error', textClass: 'text-status-error' };
-    case 'passed': return { label: 'Passed', dotClass: 'bg-status-success', textClass: 'text-status-success' };
-    case 'skipped': return { label: 'Skipped', dotClass: 'bg-status-idle', textClass: 'text-muted-foreground' };
+    case 'failed': return { label: translate(getLocale(), 'invocation.failed'), dotClass: 'bg-status-error', textClass: 'text-status-error' };
+    case 'passed': return { label: translate(getLocale(), 'testResults.passed'), dotClass: 'bg-status-success', textClass: 'text-status-success' };
+    case 'skipped': return { label: translate(getLocale(), 'testResults.skipped'), dotClass: 'bg-status-idle', textClass: 'text-muted-foreground' };
     default: { const unreachable: never = state; return unreachable; }
   }
 }
@@ -37,7 +38,8 @@ function formatEntryDuration(ms: number | null | undefined): string | null {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return null;
   if (ms < 1_000) return `${String(Math.round(ms))} ms`;
   const seconds = ms / 1_000;
-  return `${seconds >= 10 ? seconds.toFixed(1) : seconds.toFixed(2)} s`;
+  const digits = seconds >= 10 ? 1 : 2;
+  return `${formatNumber(seconds, getLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits })} s`;
 }
 
 function sortEntriesFailuresFirst(entries: readonly TestCaseEntry[]): readonly TestCaseEntry[] {
@@ -65,13 +67,14 @@ function TestRunBlock(props: {
   readonly separated: boolean;
 }): ReactElement {
   const { run, compact, prefix, separated } = props;
+  const { t } = useI18n();
   const deltaLabel = formatTestDeltaLabel(run.delta);
   const deltaHasBreakage = (run.delta?.broken ?? 0) > 0;
   const statusLabel = run.passed
-    ? 'Passed'
+    ? t('testResults.passed')
     : run.exit_code !== null && run.exit_code !== undefined
-      ? `Failed · exit ${String(run.exit_code)}`
-      : 'Failed';
+      ? t('testResults.failedExit', { code: run.exit_code })
+      : t('invocation.failed');
   const sortedEntries = run.parsed ? sortEntriesFailuresFirst(run.entries) : [];
 
   const entriesList = (
@@ -101,7 +104,7 @@ function TestRunBlock(props: {
 
   const rawOutputBlock = (
     <pre data-testid={`${prefix}-raw-${run.id}`} className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 p-2.5 font-mono text-[11px] text-foreground">
-      {run.raw_output !== null && run.raw_output !== undefined && run.raw_output.length > 0 ? run.raw_output : 'No test output captured.'}
+      {run.raw_output !== null && run.raw_output !== undefined && run.raw_output.length > 0 ? run.raw_output : t('testResults.noOutput')}
     </pre>
   );
 
@@ -118,12 +121,12 @@ function TestRunBlock(props: {
         ) : null}
         {run.parsed ? (
           <span data-testid={`${prefix}-counts-${run.id}`} className="text-[11px] tabular-nums text-muted-foreground">
-            {run.failed_count > 0 ? <><span className="font-medium text-status-error">{String(run.failed_count)} failed</span>{' · '}</> : null}
-            {`${String(run.passed_count)}/${String(run.total_count)} passed`}
-            {run.skipped_count > 0 ? ` · ${String(run.skipped_count)} skipped` : null}
+            {run.failed_count > 0 ? <><span className="font-medium text-status-error">{t('testResults.failedCount', { count: run.failed_count })}</span>{' · '}</> : null}
+            {t('testResults.passedOf', { passed: run.passed_count, total: run.total_count })}
+            {run.skipped_count > 0 ? ` · ${t('testResults.skippedCount', { count: run.skipped_count })}` : null}
           </span>
         ) : null}
-        <span data-testid={`${prefix}-run-id-${run.id}`} title={`Originating run ${run.run_id}`} className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+        <span data-testid={`${prefix}-run-id-${run.id}`} title={t('testResults.originRun', { id: run.run_id })} className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
           {run.run_id}
         </span>
       </div>
@@ -131,21 +134,21 @@ function TestRunBlock(props: {
         <p className="truncate font-mono text-[11px] tabular-nums text-muted-foreground" title={run.command}>
           {run.command}
           {run.runner_format !== null && run.runner_format !== undefined ? ` · ${run.runner_format}` : ''}
-          {run.iteration > 0 ? ` · iter ${String(run.iteration)}` : ''}
+          {run.iteration > 0 ? ` · ${t('testResults.iter', { n: run.iteration })}` : ''}
         </p>
       ) : null}
       {run.parsed ? (
         sortedEntries.length > 0 ? (
           compact ? (
             <details className="text-[11px]">
-              <summary className="cursor-pointer tabular-nums text-muted-foreground">{String(sortedEntries.length)} {sortedEntries.length === 1 ? 'test' : 'tests'}</summary>
+              <summary className="cursor-pointer tabular-nums text-muted-foreground">{t(sortedEntries.length === 1 ? 'testResults.tests.one' : 'testResults.tests.other', { count: sortedEntries.length })}</summary>
               <div className="mt-1.5">{entriesList}</div>
             </details>
           ) : entriesList
         ) : null
       ) : compact ? (
         <details className="text-[11px]">
-          <summary className="cursor-pointer text-muted-foreground">Raw output</summary>
+          <summary className="cursor-pointer text-muted-foreground">{t('testResults.raw')}</summary>
           <div className="mt-1.5">{rawOutputBlock}</div>
         </details>
       ) : rawOutputBlock}
@@ -156,6 +159,7 @@ function TestRunBlock(props: {
 /** Presentational panel for persisted check-command and JUnit XML test runs. */
 export function TestResultsPanel(props: TestResultsPanelProps): ReactElement {
   const { runs, compact = false, testIdPrefix = 'test-results' } = props;
+  const { t } = useI18n();
   if (runs.length === 0) return <></>;
   const { latest, previous } = partitionRuns(runs);
   const visible = compact ? latest.slice(0, 1) : latest;
@@ -166,7 +170,7 @@ export function TestResultsPanel(props: TestResultsPanelProps): ReactElement {
       ))}
       {!compact && previous.length > 0 ? (
         <details data-testid={`${testIdPrefix}-previous`} className="border-t border-border pt-2">
-          <summary className="cursor-pointer text-[11px] tabular-nums text-muted-foreground">Previous runs ({String(previous.length)})</summary>
+          <summary className="cursor-pointer text-[11px] tabular-nums text-muted-foreground">{t('testResults.previous', { count: previous.length })}</summary>
           <div className="mt-2 space-y-2">
             {previous.map((run, idx) => (
               <TestRunBlock key={run.id} run={run} compact={false} prefix={testIdPrefix} separated={idx > 0} />

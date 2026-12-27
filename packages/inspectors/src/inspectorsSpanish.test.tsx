@@ -7,7 +7,10 @@ import { CodeNodeInspector } from './CodeNodeInspector';
 import { SubFlowNodeInspector } from './SubFlowNodeInspector';
 import { NodeReplacementPanel } from './NodeReplacementPanel';
 import { InlineCommentThread, formatLineRange } from './diff/InlineCommentThread';
-import { mediaAnchorChipText } from './diff/mediaAnchorText';
+import { mediaAnchorChipText, mediaAnchorDetailText } from './diff/mediaAnchorText';
+import { describeRunFailure } from './outputs/RunFailureSummary';
+import { formatTestDeltaLabel } from './outputs/TestResultsPanel';
+import { parseMermaidFlowchart } from './outputs/MermaidDiagramBlock';
 import { replacementMessageText } from './nodeReplacementText';
 import { XtermLogViewer } from './XtermLogViewer';
 
@@ -69,5 +72,25 @@ describe('inspector panels in Spanish (1440x900)', () => {
     expect(mediaAnchorChipText({ kind: 'candidate_choice', try_id: 't1', candidate_index: 1 }).label).toBe('Candidato 2');
     render(<XtermLogViewer nodeId="n1" logs={[]} />);
     expect(screen.getByText('Terminal en directo')).toBeTruthy();
+  });
+});
+
+describe('last inspector panels in Spanish (1440x900)', () => {
+  it('says run failures, test deltas, media anchor details and diagram problems in both languages', () => {
+    const failed = { status: 'Failed', error: null, breakReason: 'MaxIterationsReached', quotaStatus: 'Healthy' } as const;
+    const rows: readonly (readonly [() => string | null, string, string])[] = [
+      [(): string | null => describeRunFailure(failed, 0),
+        'This step reached its round limit without finishing, so Prometheon stopped this step; allow more rounds or adjust the step.',
+        'Este paso llegó a su límite de rondas sin terminar, así que Prometheon detuvo este paso; permite más rondas o ajusta el paso.'],
+      [(): string | null => formatTestDeltaLabel({ fixed: 2, broken: 1 }), '2 fixed, 1 broke', '2 arregladas, 1 rotas'],
+      [(): string => mediaAnchorDetailText({ kind: 'media_timestamp', start_ms: 1500 }, { duration_ms: 60_000 }), 'timestamp 00:01.500 of 01:00.000', 'instante 00:01.500 de 01:00.000'],
+      [(): string => (parseMermaidFlowchart('').ok ? '' : 'empty'), 'empty', 'empty'],
+      [(): string => replacementMessageText({ code: 'no_compatible_ports', source: 'A', target: 'B' }), 'No compatible data ports between "A" and "B".', 'No hay puertos de datos compatibles entre "A" y "B".'],
+    ];
+    for (const [say, english] of rows) expect(say()).toBe(english);
+    setLocale('es');
+    for (const [say, , spanish] of rows) expect(say()).toBe(spanish);
+    const parsed = parseMermaidFlowchart('');
+    expect(parsed.ok ? null : parsed.reason).toBe('El diagrama está vacío.');
   });
 });

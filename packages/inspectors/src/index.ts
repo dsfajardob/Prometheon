@@ -67,6 +67,7 @@ export type {
   WorkspaceSnapshotEntry,
 } from './AssetAndDiffPanel';
 export { NodeReplacementPanel } from './NodeReplacementPanel';
+export { replacementMessageText } from './nodeReplacementText';
 export type {
   NodeReplacementEvaluationView,
   NodeReplacementPanelProps,
