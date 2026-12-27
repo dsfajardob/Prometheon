@@ -3,10 +3,9 @@ import type { ReactElement } from 'react';
 import type {
   BigNumberDelta, DashboardChartMetric, DashboardKpi, DashboardResponse, OmittedRunSummary,
 } from '@prometheon/contracts';
-import { formatDollars } from '@prometheon/domain';
 import { Button, ToggleGroup, ToggleGroupItem, formatNumber, translate, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey } from '@prometheon/ui';
-import { moneyFiguresIn, tokensShownIn } from './consumptionWords';
+import { dollarsIn, moneyFiguresIn, tokensShownIn } from './consumptionWords';
 
 /** What the chart can plot, one at a time: tokens, one money figure (never both together) or sessions. */
 export const METRIC_LABEL: Readonly<Record<DashboardChartMetric, MessageKey>> = {
@@ -19,8 +18,8 @@ export const METRIC_LABEL: Readonly<Record<DashboardChartMetric, MessageKey>> = 
 export const METRICS: readonly DashboardChartMetric[] = ['tokens', 'billed_usd', 'api_equivalent_usd', 'sessions'];
 
 const isMoney = (metric: DashboardChartMetric): boolean => metric === 'billed_usd' || metric === 'api_equivalent_usd';
-export const formatMetric = (metric: DashboardChartMetric, n: number): string =>
-  isMoney(metric) ? formatDollars(n) : Math.round(n).toLocaleString();
+export const formatMetric = (metric: DashboardChartMetric, n: number, locale: Locale): string =>
+  isMoney(metric) ? dollarsIn(n, locale) : formatNumber(Math.round(n), locale);
 
 function change(delta: BigNumberDelta, locale: Locale): string {
   if (delta.previous == null) return translate(locale, 'dashboard.change.nothingBefore');
@@ -35,10 +34,10 @@ function change(delta: BigNumberDelta, locale: Locale): string {
 function tileValue(r: DashboardResponse, metric: DashboardChartMetric, current: number, locale: Locale): string {
   const runs = r.runs ?? 0;
   switch (metric) {
-    case 'tokens': return r.runs == null ? formatMetric(metric, current) : tokensShownIn(Math.round(current), runs, r.tokens_not_reported, locale);
-    case 'billed_usd': return r.money == null ? formatMetric(metric, current) : moneyFiguresIn(r.money, runs, locale).billed;
-    case 'api_equivalent_usd': return r.money == null ? formatMetric(metric, current) : moneyFiguresIn(r.money, runs, locale).apiEquivalent;
-    case 'sessions': return formatMetric(metric, current);
+    case 'tokens': return r.runs == null ? formatMetric(metric, current, locale) : tokensShownIn(Math.round(current), runs, r.tokens_not_reported, locale);
+    case 'billed_usd': return r.money == null ? formatMetric(metric, current, locale) : moneyFiguresIn(r.money, runs, locale).billed;
+    case 'api_equivalent_usd': return r.money == null ? formatMetric(metric, current, locale) : moneyFiguresIn(r.money, runs, locale).apiEquivalent;
+    case 'sessions': return formatMetric(metric, current, locale);
     default: return metric satisfies never;
   }
 }
@@ -156,7 +155,7 @@ export function ConsumptionChart(props: {
 }): ReactElement {
   const { response: r, metric } = props;
   const uid = useId().replace(/:/g, '');
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const totals = new Map<string, { label: string; sum: number }>();
   for (const part of r.chart.flatMap((p) => p.parts)) totals.set(part.key, { label: part.label, sum: (totals.get(part.key)?.sum ?? 0) + part.value });
   const series = [...totals.entries()].sort((a, b) => b[1].sum - a[1].sum);
@@ -202,7 +201,7 @@ export function ConsumptionChart(props: {
             {r.chart.map((p) => (
               <tr key={p.start_day}>
                 <td>{p.start_day}</td>
-                {series.map(([key]) => <td key={key} className="text-right">{formatMetric(metric, p.parts.find((part) => part.key === key)?.value ?? 0)}</td>)}
+                {series.map(([key]) => <td key={key} className="text-right">{formatMetric(metric, p.parts.find((part) => part.key === key)?.value ?? 0, locale)}</td>)}
               </tr>
             ))}
           </tbody>
