@@ -1,5 +1,5 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
-import { Badge } from '@prometheon/ui';
+import { Badge, useI18n } from '@prometheon/ui';
 import { TriangleAlert } from 'lucide-react';
 import { joinClassNames } from '../classNames';
 import type { AgentFormValues, AgentNamedItem } from './shared';
@@ -18,6 +18,7 @@ export function SkillsAndToolsSection(
   props: SkillsAndToolsSectionProps,
 ): ReactElement {
   const { values, submitting, librarySkills, mcpServers, mcpSupported = true, setValues } = props;
+  const { t } = useI18n();
 
   function handleToolToggle(
     toolKey: 'read' | 'edit' | 'shell' | 'web',
@@ -34,10 +35,10 @@ export function SkillsAndToolsSection(
 
   return (
     <section className="space-y-4">
-      <h2 className="text-sm font-semibold tracking-tight text-foreground">Skills and tools</h2>
+      <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('agentDialogs.tools.title')}</h2>
 
       <div className="space-y-1.5">
-        <p className="text-xs font-medium text-foreground">Skills</p>
+        <p className="text-xs font-medium text-foreground">{t('agentDialogs.tools.skills')}</p>
         {librarySkills.length > 0 ? (
           <div className="flex flex-wrap gap-1.5">
             {librarySkills.map((skill) => {
@@ -76,40 +77,32 @@ export function SkillsAndToolsSection(
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">
-            No skills in the library yet.
+            {t('agentDialogs.tools.noSkills')}
           </p>
         )}
       </div>
 
       <fieldset className="space-y-2.5">
         <legend className="text-xs font-medium text-foreground">
-          Permissions
+          {t('agentDialogs.tools.permissions')}
         </legend>
         <div className="flex flex-col gap-2">
           {(
             [
               {
                 key: 'read',
-                label: 'Read',
-                description: 'Read and search files',
                 id: 'agent-tool-read',
               },
               {
                 key: 'edit',
-                label: 'Edit',
-                description: 'Create and change files',
                 id: 'agent-tool-edit',
               },
               {
                 key: 'shell',
-                label: 'Shell',
-                description: 'Run commands',
                 id: 'agent-tool-shell',
               },
               {
                 key: 'web',
-                label: 'Web',
-                description: 'Search and fetch from the web',
                 id: 'agent-tool-web',
               },
             ] as const
@@ -132,10 +125,10 @@ export function SkillsAndToolsSection(
                   className="h-3.5 w-3.5 accent-primary"
                 />
                 <span className="font-medium text-foreground">
-                  {item.label}
+                  {t(`agentDialogs.tools.${item.key}`)}
                 </span>
                 <span className="text-muted-foreground">
-                  {item.description}
+                  {t(`agentDialogs.tools.${item.key}.description`)}
                 </span>
               </label>
             );
@@ -153,10 +146,7 @@ export function SkillsAndToolsSection(
               aria-hidden="true"
             />
             <span>
-              With Shell this agent can run any command you can, with your
-              permissions. It is not in a sandbox on any CLI: commands can
-              read, change or delete files anywhere on this machine, also in
-              folders linked as read only.
+              {t('agentDialogs.tools.shellWarning')}
             </span>
           </div>
         ) : null}
@@ -165,9 +155,9 @@ export function SkillsAndToolsSection(
 
       {/* MCP servers */}
       <div data-testid="agent-mcp-servers" aria-disabled={!mcpSupported} className={mcpSupported ? 'space-y-1.5' : 'space-y-1.5 opacity-50'}>
-        <p className="text-xs font-medium text-foreground">MCP servers</p>
+        <p className="text-xs font-medium text-foreground">{t('agentDialogs.tools.mcp')}</p>
         {!mcpSupported ? (
-          <p className="text-xs text-muted-foreground">This CLI does not take MCP servers.</p>
+          <p className="text-xs text-muted-foreground">{t('agentDialogs.tools.mcpUnsupported')}</p>
         ) : mcpServers.length > 0 ? (
           <div className="flex flex-wrap gap-1.5">
             {mcpServers.map((server) => (
@@ -178,7 +168,7 @@ export function SkillsAndToolsSection(
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">
-            No MCP servers registered yet.
+            {t('agentDialogs.tools.noMcp')}
           </p>
         )}
       </div>

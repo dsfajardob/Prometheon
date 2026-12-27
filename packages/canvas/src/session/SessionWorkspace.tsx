@@ -124,7 +124,7 @@ import { IdentityChangedNotice } from '../home/CommitIdentityChip';
 import { DeliveryTimingSelect } from '../workspace/TargetBranchPicker';
 import { DeliveryStatusBar } from './DeliveryStatusBar';
 import { CopyToProjectModal } from './CopyToProjectModal';
-import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
+import { partialLabel, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardDetailContext, CardDetailDrawer } from './CardDetailDrawer';
@@ -889,7 +889,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 {isPartial(session.current_estimate) ? (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span title={t('session.partialHint')}>{PARTIAL_LABEL}</span>
+                    <span title={t('session.partialHint')}>{partialLabel()}</span>
                   </>
                 ) : null}
               </>

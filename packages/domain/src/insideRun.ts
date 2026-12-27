@@ -31,20 +31,19 @@ export type InsideReadState =
 /** What one session event changes: a sub-agent as it stands now, or a process left running. */
 export type InsideChange = { readonly subRun: SubRunRead } | { readonly process: RunProcessRead };
 
-/** The words of each stored state; also the states this client knows. */
-export const SUB_RUN_STATE_WORDS: Readonly<Record<SubRunState, string>> = {
-  starting: 'Starting', working: 'Working', done: 'Done', failed: 'Failed', stopped_with_run: 'Stopped with its run',
-  end_not_reported: 'End not reported',
+// The wire words this client knows, one list per field. A screen says them in its language (canvas
+// sessionFormatters); a word not in its list reads as `null`.
+export const SUB_RUN_STATES: Readonly<Record<SubRunState, true>> = {
+  starting: true, working: true, done: true, failed: true, stopped_with_run: true, end_not_reported: true,
 };
-/** "Waited for": its starter waited for it; "Ran beside": it ran beside its starter. */
-export const SUB_RUN_MODE_WORDS: Readonly<Record<SubRunMode, string>> = { sync: 'Waited for', background: 'Ran beside' };
-export const PROCESS_KIND_WORDS: Readonly<Record<ProcessKind, string>> = {
-  cli: 'the CLI itself', tool_server: 'tool server', shell: 'shell', git: 'git', tests: 'tests', package_manager: 'package manager',
-  build: 'build', server: 'server', program: 'program',
+/** `sync`: its starter waited for it; `background`: it ran beside its starter. */
+export const SUB_RUN_MODES: Readonly<Record<SubRunMode, true>> = { sync: true, background: true };
+export const PROCESS_KINDS: Readonly<Record<ProcessKind, true>> = {
+  cli: true, tool_server: true, shell: true, git: true, tests: true, package_manager: true, build: true, server: true, program: true,
 };
-/** The words beside the run's own tokens, by how they stand to its sub-agents. */
-export const SUB_AGENT_TOKEN_WORDS: Readonly<Record<SubAgentTokenAccounting, string>> = {
-  included_in_parent: 'of which sub-agents', added_separately: 'with its sub-agents', not_reported: 'sub-agents not reported',
+/** How the run's own tokens stand to its sub-agents'. */
+export const SUB_AGENT_TOKEN_ACCOUNTINGS: Readonly<Record<SubAgentTokenAccounting, true>> = {
+  included_in_parent: true, added_separately: true, not_reported: true,
 };
 
 /** Mirror of `SubRunState::is_active`: started and not ended. */
@@ -52,76 +51,58 @@ export function isActiveSubRunState(state: SubRunState): boolean {
   return state === 'starting' || state === 'working';
 }
 
-export function subRunStateLabel(state: SubRunState | null): string | null {
-  return state === null ? null : SUB_RUN_STATE_WORDS[state];
+/** The name to show: its name, else its kind as the CLI names it; `null`: neither, the screen says "Sub-agent". */
+export function subRunName(subRun: SubRunRead): string | null {
+  return subRun.name ?? subRun.kind ?? null;
 }
 
-export function subRunModeLabel(mode: SubRunMode | null): string | null {
-  return mode === null ? null : SUB_RUN_MODE_WORDS[mode];
-}
+/** Who started it: the run's own agent (at the top), or the sub-agent above it. */
+export type SubRunStarter = { readonly kind: 'agent' } | { readonly kind: 'sub_agent'; readonly subRun: SubRunRead };
 
-export function processKindLabel(kind: ProcessKind | null): string | null {
-  return kind === null ? null : PROCESS_KIND_WORDS[kind];
-}
-
-/** "Left running" for a process alive when its run ended; `null` otherwise. */
-export function processLeftRunningLabel(process: RunProcessRead): string | null {
-  return process.left_running ? 'Left running' : null;
-}
-
-/** "12 more not listed" under the processes; `null` when every one is listed. */
-export function moreProcessesLabel(more: number): string | null {
-  return more > 0 ? `${String(more)} more not listed` : null;
-}
-
-/** "started 3 sub-agents"; `null` when it started none. */
-export function startedSubAgentsLabel(count: number): string | null {
-  return count > 0 ? `started ${String(count)} ${count === 1 ? 'sub-agent' : 'sub-agents'}` : null;
-}
-
-/** The name to show: its name, else its kind as the CLI names it, else "Sub-agent". */
-export function subRunTitle(subRun: SubRunRead): string {
-  return subRun.name ?? subRun.kind ?? 'Sub-agent';
-}
-
-/** "Started by <name>": the sub-agent above it, or the run's own agent at the top; `null`: its starter is not in the list. */
-export function subRunStartedBy(subRuns: readonly SubRunRead[], subRun: SubRunRead, agentName: string): string | null {
+/** Who started it; `null`: its starter is not in the list. */
+export function subRunStarter(subRuns: readonly SubRunRead[], subRun: SubRunRead): SubRunStarter | null {
   const parentId = subRun.parent_sub_run_id ?? null;
-  if (parentId === null) return `Started by ${agentName}`;
+  if (parentId === null) return { kind: 'agent' };
   const parent = subRuns.find((r) => r.id === parentId);
-  return parent === undefined ? null : `Started by ${subRunTitle(parent)}`;
+  return parent === undefined ? null : { kind: 'sub_agent', subRun: parent };
 }
 
-/** What a sub-agent at work does, from the live picture: "thinking", "calling <tool>", or `null` (just "Working"). */
-export function subRunDoingLabel(state: LiveWorkerState): string | null {
+/** What a sub-agent at work does, from the live picture; the screen says it in its language. */
+export type SubRunDoing = { readonly kind: 'thinking' } | { readonly kind: 'calling'; readonly tool: string };
+
+/** Thinking, or calling a tool; `null`: nothing more than "Working". */
+export function subRunDoing(state: LiveWorkerState): SubRunDoing | null {
   switch (state.kind) {
-    case 'thinking': return 'thinking';
-    case 'tool_call': return `calling ${state.tool_name}`;
+    case 'thinking': return { kind: 'thinking' };
+    case 'tool_call': return { kind: 'calling', tool: state.tool_name };
     case 'starting': case 'writing': case 'waiting_answer': case 'waiting_plan': case 'checking_output': case 'stuck': return null;
     default: return state satisfies never;
   }
 }
 
-export interface SubRunStatusWords {
-  /** "Starting", "Working", "Done", …; `null`: not known, nothing is shown. */
-  readonly state: string | null;
-  /** While at work: "thinking" or "calling <tool>". */
-  readonly doing: string | null;
+export interface SubRunStatus {
+  /** Its state; `null`: not known, nothing is shown. */
+  readonly state: SubRunState | null;
+  /** While at work: thinking, or calling a tool. */
+  readonly doing: SubRunDoing | null;
 }
 
 /** Where a sub-agent stands: its stored state, or while it is at work the live picture laid over it. */
-export function subRunStatusWords(subRun: SubRunRead, live: SubRunLive | null): SubRunStatusWords {
-  if (live === null || (subRun.state !== null && !isActiveSubRunState(subRun.state))) return { state: subRunStateLabel(subRun.state), doing: null };
-  return live.state.kind === 'starting' ? { state: 'Starting', doing: null } : { state: 'Working', doing: subRunDoingLabel(live.state) };
+export function subRunStatus(subRun: SubRunRead, live: SubRunLive | null): SubRunStatus {
+  if (live === null || (subRun.state !== null && !isActiveSubRunState(subRun.state))) return { state: subRun.state, doing: null };
+  if (live.state.kind === 'starting') return { state: 'starting', doing: null };
+  return { state: 'working', doing: subRunDoing(live.state) };
 }
 
-/** The sentences said with the list: why it is empty, and the sub-agents started while they were turned off. */
-export function insideNotices(inside: InvocationInsideRead): readonly string[] {
-  if (!inside.recorded) return ['Not recorded for this run'];
+/** What is said with the list: why it is empty, and the sub-agents started while they were turned off. */
+export type InsideNotice = { readonly code: 'not_recorded' } | { readonly code: 'cli_silent' } | { readonly code: 'started_while_off'; readonly count: number };
+
+export function insideNotices(inside: InvocationInsideRead): readonly InsideNotice[] {
+  if (!inside.recorded) return [{ code: 'not_recorded' }];
   const count = inside.usage?.sub_agents ?? inside.sub_runs?.length ?? 0;
-  const notes: string[] = [];
-  if (!inside.cli_reports_sub_agents && count === 0) notes.push('This CLI does not report its sub-agents');
-  if (inside.started_while_off) notes.push(`Sub-agents are turned off for this agent, and it started ${String(count)}`);
+  const notes: InsideNotice[] = [];
+  if (!inside.cli_reports_sub_agents && count === 0) notes.push({ code: 'cli_silent' });
+  if (inside.started_while_off) notes.push({ code: 'started_while_off', count });
   return notes;
 }
 
@@ -134,8 +115,8 @@ export function subRunTokensTotal(tokens: SubRunTokens | null | undefined): numb
 }
 
 export interface SubAgentTokensPart {
-  /** "of which sub-agents", "with its sub-agents" or "sub-agents not reported". */
-  readonly label: string;
+  /** How the run counts them; an unknown word reads as `not_reported`. The screen says it in words. */
+  readonly accounting: SubAgentTokenAccounting;
   /** The sub-agents' tokens, a part of the run's own figure; `null`: not reported, said in words. */
   readonly tokens: number | null;
 }
@@ -146,10 +127,10 @@ export function subAgentTokensPart(usage: SubAgentUsageRead | null | undefined):
   switch (usage.accounting) {
     case 'included_in_parent':
     case 'added_separately':
-      return { label: SUB_AGENT_TOKEN_WORDS[usage.accounting], tokens: subRunTokensTotal(usage.tokens) };
+      return { accounting: usage.accounting, tokens: subRunTokensTotal(usage.tokens) };
     case 'not_reported':
     case null:
-      return { label: SUB_AGENT_TOKEN_WORDS.not_reported, tokens: null };
+      return { accounting: 'not_reported', tokens: null };
     default:
       return usage.accounting satisfies never;
   }

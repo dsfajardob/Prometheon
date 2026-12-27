@@ -1,5 +1,5 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
-import { PromptTextarea } from '@prometheon/ui';
+import { PromptTextarea, useI18n } from '@prometheon/ui';
 import { AGENT_PROMPT_VARIABLES } from './helpers';
 import type { AgentFormValues } from './shared';
 
@@ -21,33 +21,33 @@ export function PromptsSection(props: PromptsSectionProps): ReactElement {
     setValues,
     clearLocalErrors,
   } = props;
+  const { t } = useI18n();
 
   const promptsAreEmpty =
     values.systemPrompt.trim() === '' && values.mainPrompt.trim() === '';
 
   return (
     <section className="space-y-4">
-      <h2 className="text-sm font-semibold tracking-tight text-foreground">Prompts</h2>
+      <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('agentDialogs.prompts.title')}</h2>
 
       {promptsAreEmpty ? (
         <div
           data-testid="agent-empty-prompts-notice"
           className="text-[13px] text-muted-foreground"
         >
-          Empty prompts keep this CLI&apos;s native built-in behavior without
-          overriding its system prompt.
+          {t('agentDialogs.prompts.empty')}
         </div>
       ) : null}
 
       <PromptTextarea
         id="agent-system-prompt"
         name="runtime.system_prompt"
-        label="System prompt"
+        label={t('agentDialogs.prompts.system')}
         rows={4}
         showMetrics
         disabled={submitting}
         value={values.systemPrompt}
-        placeholder="System instructions for this agent..."
+        placeholder={t('agentDialogs.prompts.systemPlaceholder')}
         error={systemPromptError}
         onChange={(nextValue): void => {
           setValues((prev) => ({ ...prev, systemPrompt: nextValue }));
@@ -58,14 +58,14 @@ export function PromptsSection(props: PromptsSectionProps): ReactElement {
       <PromptTextarea
         id="agent-main-prompt"
         name="runtime.main_prompt"
-        label="Main prompt"
+        label={t('agentDialogs.prompts.main')}
         rows={5}
         showMetrics
         disabled={submitting}
         value={values.mainPrompt}
         variables={AGENT_PROMPT_VARIABLES}
-        placeholder="Task prompt template (supports {{brief}}, {{workspace_path}})..."
-        hint="The template of every run. Click a variable chip to insert it at the cursor."
+        placeholder={t('agentDialogs.prompts.mainPlaceholder')}
+        hint={t('agentDialogs.prompts.mainHint')}
         error={mainPromptError}
         onChange={(nextValue): void => {
           setValues((prev) => ({ ...prev, mainPrompt: nextValue }));

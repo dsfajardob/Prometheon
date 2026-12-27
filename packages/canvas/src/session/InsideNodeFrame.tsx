@@ -3,14 +3,17 @@ import type { CSSProperties, ReactElement, RefObject, SyntheticEvent } from 'rea
 import { createPortal } from 'react-dom';
 import type { InsideChangedEvent, SessionId, SubRunState } from '@prometheon/contracts';
 import {
-  buildSubRunTree, insideNotices, isActiveSubRunState, selectInvocationInside, selectLiveInside, subRunStatusWords, subRunTitle,
+  buildSubRunTree, insideNotices, isActiveSubRunState, selectInvocationInside, selectLiveInside, subRunStatus,
   subRunTokensTotal, useRunTelemetryStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
-import { Button, isEditableElementFocused } from '@prometheon/ui';
+import { Button, getLocale, isEditableElementFocused, translate } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { useStoreApi } from '@xyflow/react';
 import { ChevronDown } from 'lucide-react';
-import { formatDurationCompact, formatTokensCompact } from './sessionFormatters';
+import { formatDurationCompact, formatInsideNotice, formatSubRunStatus, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 // The sub-agents of one run on an agent of the session Graph (FTR-INSIDE): a count beside the live
 // badge and a read-only frame drawn over the canvas. The count reads only what the store already
@@ -74,13 +77,13 @@ function placeFrame(frame: HTMLElement | null, anchor: HTMLElement | null): void
 function SubAgentRow(props: { readonly node: SubRunTreeNode; readonly testId: string }): ReactElement {
   const { node, testId } = props;
   const subRun = node.subRun;
-  const words = subRunStatusWords(subRun, node.live);
+  const words = formatSubRunStatus(subRunStatus(subRun, node.live));
   const active = node.live !== null || (subRun.state !== null && isActiveSubRunState(subRun.state));
   const tone: SubAgentTone = active ? 'working' : toneOf(subRun.state);
   const ended = subRun.ended_at_utc_ms;
   const total = subRunTokensTotal(subRun.tokens);
   // While it works its tokens are not in yet; once it ended, a missing figure is said in words, never as 0.
-  const tokens = active ? null : total === null ? 'Tokens not reported' : `${formatTokensCompact(total)} tok`;
+  const tokens = active ? null : total === null ? tr('insideRun.tokensNotReported') : tr('ui.tokens.total', { count: formatTokensCompact(total) });
   const meta = [words.state, words.doing, typeof ended === 'number' ? formatDurationCompact(ended - subRun.started_at_utc_ms) : null, tokens]
     .filter((part): part is string => part !== null);
   const action = node.live?.last_action ?? subRun.task ?? null;
@@ -88,7 +91,7 @@ function SubAgentRow(props: { readonly node: SubRunTreeNode; readonly testId: st
     <li data-testid={`${testId}-row-${subRun.id}`} className="min-w-0">
       <div className="flex min-w-0 items-center gap-1.5 text-xs">
         <span aria-hidden="true" data-tone={tone} className={`size-1.5 shrink-0 rounded-full ${TONE_CLASS[tone]}`} />
-        <span className="min-w-0 truncate font-medium">{subRunTitle(subRun)}</span>
+        <span className="min-w-0 truncate font-medium">{formatSubRunTitle(subRun)}</span>
       </div>
       {meta.length > 0 ? <div data-testid={`${testId}-meta-${subRun.id}`} className="truncate pl-3 text-[11px] tabular-nums text-muted-foreground">{meta.join(' · ')}</div> : null}
       {action !== null ? <div className="truncate pl-3 text-[11px] text-muted-foreground">{action}</div> : null}
@@ -96,7 +99,7 @@ function SubAgentRow(props: { readonly node: SubRunTreeNode; readonly testId: st
         <ul className="mt-1 space-y-1.5 pl-3">{node.children.map((child) => <SubAgentRow key={child.subRun.id} node={child} testId={testId} />)}</ul>
       ) : null}
       {node.hiddenBelow > 0 ? (
-        <div data-testid={`${testId}-more-${subRun.id}`} className="pl-3 text-[11px] tabular-nums text-muted-foreground">{`and ${String(node.hiddenBelow)} more inside`}</div>
+        <div data-testid={`${testId}-more-${subRun.id}`} className="pl-3 text-[11px] tabular-nums text-muted-foreground">{tr('insideRun.andMore', { n: node.hiddenBelow })}</div>
       ) : null}
     </li>
   );
@@ -104,19 +107,19 @@ function SubAgentRow(props: { readonly node: SubRunTreeNode; readonly testId: st
 
 function FrameBody(props: { readonly read: InsideReadState | undefined; readonly live: InsideChangedEvent | undefined; readonly testId: string; readonly onRetry: () => void }): ReactElement {
   const { read, live, testId, onRetry } = props;
-  if (read === undefined || read.status === 'loading') return <p className="text-xs text-muted-foreground">Reading the sub-agents…</p>;
+  if (read === undefined || read.status === 'loading') return <p className="text-xs text-muted-foreground">{tr('timeline.subReading')}</p>;
   if (read.status === 'failed') {
     return (
       <div className="flex items-center justify-between gap-2">
-        <p data-testid={`${testId}-failed`} className="text-xs text-muted-foreground">The sub-agents could not be read.</p>
-        <Button variant="secondary" size="xs" testId={`${testId}-retry`} onClick={onRetry}>Try again</Button>
+        <p data-testid={`${testId}-failed`} className="text-xs text-muted-foreground">{tr('timeline.subFailed')}</p>
+        <Button variant="secondary" size="xs" testId={`${testId}-retry`} onClick={onRetry}>{tr('insideRun.tryAgain')}</Button>
       </div>
     );
   }
   const tree = buildSubRunTree(read.inside.sub_runs ?? [], live?.working ?? [], FRAME_LEVELS);
-  const notices = insideNotices(read.inside);
+  const notices = insideNotices(read.inside).map(formatInsideNotice);
   // Never an empty frame: a run that started none says so.
-  const sentences = notices.length === 0 && tree.length === 0 ? ['It started no sub-agents'] : notices;
+  const sentences = notices.length === 0 && tree.length === 0 ? [tr('timeline.subNone')] : notices;
   return (
     <div className="space-y-2">
       {sentences.map((sentence) => <p key={sentence} data-testid={`${testId}-notice`} className="text-xs text-muted-foreground">{sentence}</p>)}

@@ -50,7 +50,6 @@ const PAGES: readonly (readonly [AppPage, string | null, readonly string[]])[] =
   ['plans', 'Planes', ['Plans', 'Prices are read from the daemon.']],
   ['dashboard', 'Panel', ['Dashboard', 'Usage by session', 'Compare sessions', 'Billed', 'not priced', 'not reported', 'Days', 'Filters']],
   ['watch', 'Seguimiento', ['Watch', 'Second screen', 'No agent is at work right now.', '0 agents at work']],
-  // The agent category names ("Dev", "Artist", …) come with AgentCard (LANGUAGE-SWEEP2).
   ['agents', 'Agentes', ['Agents', 'Global agent library', 'List', 'Cards', 'New agent by chat', '+ New agent', 'Open the Library']],
   ['library', 'Biblioteca', ['Library', 'Your library is empty', 'Install', 'Local MCP servers', 'Add MCP']],
   ['builder', 'Empieza una conversación con Builder', ['New chat', 'Include archived', 'No builder chats yet.', 'Send', 'Draft preview', 'Open in editor']],
@@ -62,13 +61,12 @@ const VIEWS: readonly (readonly [SessionViewTab, readonly string[], readonly str
   ['summary', ['Lo que se pidió', 'Panel de rondas', 'Fijar métrica'], ['What was asked', 'Copy as Markdown', 'Round dashboard', 'Pin metric'], [BRIEF]],
   ['turn', ['Agentes', 'Conversación', 'Actividad'], ['Agents', 'Conversation', 'Activity', 'Edit turn', 'Send'], [TURN, AGENT, OUTPUT]],
   ['board', ['Añadir tarjeta', 'En curso', 'Hecho'], ['Add card', 'In progress', 'Done', 'Human review'], [CARD, 'Backlog']],
-  // TODO(LANGUAGE-07): Plan, Graph, Usage, Assets, Timeline and Replay are being translated; only what stays as written is checked.
-  ['plan', [], [], []],
-  ['graph', [], [], [AGENT]],
-  ['usage', [], [], [AGENT]],
-  ['assets', [], [], []],
-  ['timeline', [], [], [AGENT]],
-  ['replay', [], [], [TURN]],
+  ['plan', ['Agrupar por carpeta'], ['Group by folder', 'Implement selected'], []],
+  ['graph', ['Enfocar', 'Todos los turnos', 'Pausas'], ['Focus', 'All turns', 'Follow', 'Tidy'], [AGENT]],
+  ['usage', ['Totales', 'Tiempo real', 'Tarjetas hechas'], ['Totals', 'Wall time', 'Cards done', 'Open in the dashboard'], [AGENT]],
+  ['assets', ['Por flujo', 'Todos los tipos'], ['By flow', 'Every kind'], []],
+  ['timeline', ['Como tabla', 'Respuesta a una pregunta'], ['As a table', 'Answer to a question', 'Agent'], [AGENT]],
+  ['replay', ['Reproducir', 'Revisar ejecuciones', 'Tarjetas completadas'], ['Play', 'Review runs', 'Completed cards'], [TURN]],
 ];
 
 const shown = (text: string): number => screen.queryAllByText(text).length;

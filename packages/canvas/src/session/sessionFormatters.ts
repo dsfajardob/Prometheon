@@ -17,6 +17,10 @@ import type {
   SessionCard,
   SessionStatus,
   SessionTurn,
+  ProcessKind,
+  SubAgentTokenAccounting,
+  SubRunMode,
+  SubRunState,
   SummaryAgentUsage,
   SummaryFallback,
   TurnOutputSpec,
@@ -25,6 +29,8 @@ import type {
 } from '@prometheon/contracts';
 import { resolveRepeat } from '@prometheon/contracts';
 import { getModelsForProvider, sessionStandParts } from '@prometheon/domain';
+import type { InsideNotice, SubRunDoing, SubRunRead, SubRunStarter, SubRunStatus } from '@prometheon/domain';
+import { subRunName } from '@prometheon/domain';
 import { formatDate as formatLocaleDate, formatNumber, getLocale, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
@@ -225,6 +231,17 @@ export function formatTurnStatusLabel(status: TurnStatus): string {
   }
 }
 
+const SESSION_STATUS_KEYS: Readonly<Record<SessionStatus, MessageKey>> = {
+  BetweenRounds: 'workspacePages.sessionStatus.BetweenRounds', BlockedNeedsYou: 'workspacePages.sessionStatus.BlockedNeedsYou', Cancelled: 'status.cancelled',
+  Completed: 'workspacePages.sessionStatus.Completed', Failed: 'status.failed', NeedsYou: 'workspacePages.sessionStatus.NeedsYou', Paused: 'workspacePages.sessionStatus.Paused',
+  Pausing: 'workspacePages.sessionStatus.Pausing', Running: 'status.running', Stopped: 'workspacePages.sessionStatus.Stopped', StoppedAtLimit: 'workspacePages.sessionStatus.StoppedAtLimit',
+};
+
+/** A session's status in words, in the language in force. */
+export function formatSessionStatusLabel(status: SessionStatus): string {
+  return tr(SESSION_STATUS_KEYS[status]);
+}
+
 /** What an agent at work does now, in the language in force ("Thinking", "Using Bash", …). */
 export function formatLiveStateLabel(state: LiveWorkerState): string {
   return state.kind === 'tool_call' ? tr('live.state.tool_call', { tool: state.tool_name }) : tr(`live.state.${state.kind}`);
@@ -388,35 +405,13 @@ export function formatBoardColumnLabel(column: BoardColumn): string {
   }
 }
 
+const ASSET_KIND_KEYS: Readonly<Record<AssetKind, MessageKey>> = {
+  Text: 'assets.kind.text', Code: 'assets.kind.code', Image: 'assets.kind.image', Video: 'assets.kind.video', Model3d: 'assets.kind.model3d', Log: 'assets.kind.log',
+  Binary: 'assets.kind.binary', Audio: 'assets.kind.audio', Font: 'assets.kind.font', Scene: 'assets.kind.scene', Data: 'assets.kind.data',
+};
+
 export function formatAssetKindLabel(kind: AssetKind): string {
-  switch (kind) {
-    case 'Text':
-      return 'Text';
-    case 'Code':
-      return 'Code';
-    case 'Image':
-      return 'Image';
-    case 'Video':
-      return 'Video';
-    case 'Model3d':
-      return '3D Model';
-    case 'Log':
-      return 'Log';
-    case 'Binary':
-      return 'Binary';
-    case 'Audio':
-      return 'Sound';
-    case 'Font':
-      return 'Font';
-    case 'Scene':
-      return 'Scene';
-    case 'Data':
-      return 'Data';
-    default: {
-      const unreachable: never = kind;
-      return unreachable;
-    }
-  }
+  return tr(ASSET_KIND_KEYS[kind]);
 }
 
 /** What the app read from a kept file: "1024 × 512", "0:12", "12 files"; null when nothing is known. */
@@ -425,7 +420,7 @@ export function formatAssetMeasures(measures: AssetMeasures | null | undefined):
   const { width_px: width, height_px: height, duration_ms: ms, file_count: files } = measures ?? {};
   if (typeof width === 'number' && typeof height === 'number') parts.push(`${String(width)} × ${String(height)}`);
   if (typeof ms === 'number' && ms > 0) parts.push(formatLiveElapsed(Math.max(1_000, ms)));
-  if (typeof files === 'number') parts.push(files === 1 ? '1 file' : `${String(files)} files`);
+  if (typeof files === 'number') parts.push(tr(files === 1 ? 'assets.files.one' : 'assets.files.other', { n: files }));
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
@@ -433,15 +428,15 @@ export function formatAssetMeasures(measures: AssetMeasures | null | undefined):
 export function formatAssetWay(way: AssetWay): string {
   switch (way) {
     case 'template':
-      return 'Template';
+      return tr('newSession.template');
     case 'picture':
-      return "Its CLI's picture maker";
+      return tr('assets.way.picture');
     case 'by_hand':
-      return 'By hand';
+      return tr('assets.way.byHand');
     case 'code':
-      return 'Code';
+      return tr('assets.kind.code');
     case 'tool':
-      return 'A tool from the Library';
+      return tr('assets.way.tool');
     default:
       return way satisfies never;
   }
@@ -470,9 +465,9 @@ export function formatAssetSource(source: AssetSource): { readonly way: string; 
 export function formatAssetInProject(state: AssetInProject): string | null {
   switch (state) {
     case 'changed':
-      return 'Changed in the folder since';
+      return tr('assets.changedSince');
     case 'not_there':
-      return 'Not in the folder now';
+      return tr('assets.notInFolder');
     case 'same':
     case 'not_checked':
       return null;
@@ -481,6 +476,65 @@ export function formatAssetInProject(state: AssetInProject): string | null {
       return unreachable;
     }
   }
+}
+
+/** A sub-agent's state in words; `null` when it is not known. */
+export function formatSubRunState(state: SubRunState | null): string | null {
+  return state === null ? null : tr(`insideRun.state.${state}`);
+}
+
+export function formatSubRunMode(mode: SubRunMode | null): string | null {
+  return mode === null ? null : tr(`insideRun.mode.${mode}`);
+}
+
+/** Where a sub-agent stands, in words: its state, and while at work what it does. */
+export function formatSubRunStatus(status: SubRunStatus): { readonly state: string | null; readonly doing: string | null } {
+  return { state: formatSubRunState(status.state), doing: formatSubRunDoing(status.doing) };
+}
+
+/** "thinking" or "calling <tool>"; `null`: nothing more than "Working". */
+export function formatSubRunDoing(doing: SubRunDoing | null): string | null {
+  return doing === null ? null : doing.kind === 'thinking' ? tr('insideRun.thinking') : tr('insideRun.calling', { tool: doing.tool });
+}
+
+/** Its name, else its kind as the CLI names it, else "Sub-agent". */
+export function formatSubRunTitle(subRun: SubRunRead): string {
+  return subRunName(subRun) ?? tr('insideRun.untitled');
+}
+
+/** "Started by <name>": the run's agent or the sub-agent above it; `null`: its starter is not in the list. */
+export function formatSubRunStartedBy(starter: SubRunStarter | null, agentName: string): string | null {
+  if (starter === null) return null;
+  return tr('insideRun.startedBy', { name: starter.kind === 'agent' ? agentName : formatSubRunTitle(starter.subRun) });
+}
+
+/** "started 3 sub-agents"; `null` when it started none. */
+export function formatStartedSubAgents(count: number): string | null {
+  return count > 0 ? tr(count === 1 ? 'insideRun.startedSub.one' : 'insideRun.startedSub.other', { n: count }) : null;
+}
+
+/** A watched process's kind in words; `null` when it is not known. */
+export function formatProcessKind(kind: ProcessKind | null): string | null {
+  return kind === null ? null : tr(`insideRun.process.${kind}`);
+}
+
+/** "Left running" for a process alive when its run ended; `null` otherwise. */
+export function formatLeftRunning(leftRunning: boolean): string | null {
+  return leftRunning ? tr('insideRun.leftRunning') : null;
+}
+
+/** "12 more not listed" under the processes; `null` when every one is listed. */
+export function formatMoreProcesses(more: number): string | null {
+  return more > 0 ? tr('insideRun.moreProcesses', { n: more }) : null;
+}
+
+/** The words beside the run's own tokens, by how they stand to its sub-agents. */
+export function formatSubAgentTokens(accounting: SubAgentTokenAccounting): string {
+  return tr(`insideRun.tokens.${accounting}`);
+}
+
+export function formatInsideNotice(notice: InsideNotice): string {
+  return notice.code === 'started_while_off' ? tr('insideRun.startedWhileOff', { n: notice.count }) : tr(notice.code === 'not_recorded' ? 'insideRun.notRecorded' : 'insideRun.cliSilent');
 }
 
 export interface SessionSummaryExtra {
