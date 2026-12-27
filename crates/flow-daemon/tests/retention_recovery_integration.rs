@@ -1144,3 +1144,73 @@ async fn records_are_not_deleted_while_a_run_works_in_the_folder() -> TestResult
     d.shutdown().await;
     Ok(())
 }
+
+/// Kept records under a name Git quotes (`diseño/`) still keep the exclude line.
+#[tokio::test]
+async fn the_exclude_line_stays_for_kept_records_under_a_quoted_name() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, repo, pid, _) = fixture(&tmp).await?;
+    let kept = second_project(&d, &repo.join("diseño"), "Diseño").await?;
+    let purge = removed(&d, &kept).await?;
+    assert_eq!(
+        call(&d, Method::DELETE, &purge, Value::Null).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(repo.join("diseño/.prometheon/store.db").is_file());
+    let purge = removed(&d, &pid).await?;
+    assert_eq!(purge_records(&d, &purge).await?.0, StatusCode::NO_CONTENT);
+    let exclude = std::fs::read_to_string(repo.join(".git/info/exclude"))?;
+    assert!(exclude.lines().any(|l| l == ".prometheon/"), "{exclude}");
+    assert!(git(&repo, &["status", "--porcelain"])?.is_empty());
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A retry deletes a ticked branch of a second folder whose worktree was inside the records:
+/// Git forgets that worktree first.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_retry_deletes_a_ticked_branch_whose_worktree_was_in_the_records() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = TempDir::new()?;
+    let (d, repo, pid, [sid, _]) = fixture(&tmp).await?;
+    let second = repo.with_file_name("second");
+    repo_at(&second)?;
+    let folder = json!({"path": second, "label": "Second", "is_primary_output": false, "access": "ReadWrite", "description": ""});
+    let uri = format!("/api/projects/{pid}/folders");
+    let (status, body) = call(&d, Method::POST, &uri, folder).await?;
+    assert!(status.is_success(), "{body}");
+    let branch = session_branch_name(&SessionId::new(sid.as_str()));
+    undelivered(&second, &branch, "b.txt")?;
+    let inside = repo.join(".prometheon/worktrees/w2");
+    git(
+        &second,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            inside.to_str().ok_or("path")?,
+            &branch,
+        ],
+    )?;
+    let stuck = repo.join(".prometheon/runs/stuck");
+    std::fs::create_dir_all(&stuck)?;
+    std::fs::write(stuck.join("f.txt"), "x")?;
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555))?;
+    let chosen = json!({"delete_branches": [{"folder": second, "branch": branch}]});
+    let uri = format!("/api/projects/{pid}");
+    let (status, body) = call(&d, Method::DELETE, &uri, chosen).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let purge = format!("/api/retention/purge/project/{pid}");
+    assert_eq!(
+        purge_records(&d, &purge).await?.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let left = leftover(&repo)?.join("runs/stuck");
+    std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o755))?;
+    assert!(!git(&second, &["branch", "--list", &branch])?.is_empty());
+    assert_eq!(purge_records(&d, &purge).await?.0, StatusCode::NO_CONTENT);
+    assert!(git(&second, &["branch", "--list", &branch])?.is_empty());
+    d.shutdown().await;
+    Ok(())
+}

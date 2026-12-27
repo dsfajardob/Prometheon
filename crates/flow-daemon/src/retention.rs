@@ -494,6 +494,14 @@ async fn recover(
                     |(found, _)| found,
                 );
                 if !chosen.is_empty() {
+                    // A retry pruned only the root: Git first forgets, in each ticked branch's
+                    // folder, the worktrees that were inside the records.
+                    let folders: BTreeSet<&Path> =
+                        chosen.iter().map(|c| c.folder.as_path()).collect();
+                    for folder in folders {
+                        let prune = ["worktree", "prune"];
+                        let _ = crate::session_driver::git_text(folder, &prune).await;
+                    }
                     delete_chosen(&state, found, &chosen).await;
                     state.db.set_removed_delete_branches(&entry.id, &[]).await?;
                 }

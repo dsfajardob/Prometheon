@@ -362,13 +362,16 @@ async fn records_left_in_repository(root: &Path) -> bool {
         "--ignored",
         "--exclude-standard",
         "--directory",
+        "-z",
     ];
     for tree in out.lines().filter_map(|l| l.strip_prefix("worktree ")) {
         let Ok(found) = crate::session_driver::git_text(Path::new(tree), &ignored).await else {
             return true;
         };
         let nested = format!("/{WORKSPACE_GIT_EXCLUDE_LINE}");
-        if (found.lines()).any(|l| l == WORKSPACE_GIT_EXCLUDE_LINE || l.ends_with(&nested)) {
+        // NUL-separated, so a name Git would quote (`diseño/`) is read as it is.
+        let mut entries = found.split('\0');
+        if entries.any(|l| l == WORKSPACE_GIT_EXCLUDE_LINE || l.ends_with(&nested)) {
             return true;
         }
     }
