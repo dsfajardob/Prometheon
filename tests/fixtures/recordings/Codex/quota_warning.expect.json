@@ -1,0 +1,7 @@
+{
+  "exit_code": 0,
+  "quota": "warning",
+  "events": [
+    "quota|limit_hit|unknown|unknown_event"
+  ]
+}

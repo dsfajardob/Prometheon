@@ -162,17 +162,17 @@ fn start_reports_git_and_harnesses_serves_the_spa_and_stops_its_own_daemon() -> 
         assert_eq!(status, 200, "{body}");
         let report: DiagnosticsReport = serde_json::from_str(&body)?;
         assert_eq!(git_item(&report), Some(git_severity), "{body}");
-        // The CLI is named as the person knows it, and the app's own report leaves out the
-        // port and the server, which can only be green while it answers.
+        // The item's subject is the harness id (the contract's `subject`), its summary names
+        // the CLI as the person knows it, and the app's own report leaves out the port and
+        // the server, which can only be green while it answers.
         let claude = report
             .checks
             .iter()
-            .find(|c| c.subject.as_deref() == Some("claude"));
+            .find(|c| c.subject.as_deref() == Some("ClaudeCode"));
         assert!(
             claude.is_some_and(|c| c.summary.starts_with("Claude Code is installed")),
             "{body}"
         );
-        assert!(!body.contains("ClaudeCode"), "{body}");
         assert!(
             report
                 .checks

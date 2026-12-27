@@ -1,0 +1,1 @@
+Synthetic: plain text as tests/fixtures/streams/hermes.txt; Hermes was never recorded.
