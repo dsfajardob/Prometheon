@@ -121,8 +121,11 @@ ${pairs.length === 0 ? '<p>No screenshots on either side.</p>' : `<table><tr><th
 `;
 }
 
+/** One daemon call. Every request carries the daemon's own Origin: the daemon refuses a
+ *  state-changing request without one, and Node's fetch sends none by itself. */
 async function api(daemon, route, init) {
-  const response = await fetch(new URL(route, daemon), init);
+  const headers = { ...init?.headers, origin: new URL(daemon).origin };
+  const response = await fetch(new URL(route, daemon), { ...init, headers });
   if (!response.ok) throw new Error(`${init?.method ?? 'GET'} ${route}: ${response.status} ${await response.text()}`);
   return response.json();
 }
