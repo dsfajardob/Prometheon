@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DefaultCliResolution, HarnessCapabilities, HarnessOverview } from '@prometheon/contracts';
-import { defaultCliStatusLine, newAgentFallbackNote } from './defaultCliRules';
+import { defaultCliStatusLine, newAgentFallback } from './defaultCliRules';
 
 const CAPS: HarnessCapabilities = {
   structured_stream: true, system_prompt: true, resume: false, fork: false, reasoning_stream: false, mcp: true, sub_agents: false,
@@ -16,19 +16,20 @@ const resolution = (over: Partial<DefaultCliResolution>): DefaultCliResolution =
   status: 'ready', source: 'user', can_run_builder: true, effective: { harness_id: 'Alpha', model: 'Alpha-m1' }, ...over,
 });
 
-describe('newAgentFallbackNote (D-065)', () => {
+describe('newAgentFallback (D-065)', () => {
+  const alpha = { cli: 'Alpha CLI', model: 'Alpha M1', effort: null };
   it.each([
-    ['not installed', resolution({ status: 'not_installed', chosen: { harness_id: 'Beta' } }), 'Beta CLI is not installed. This agent starts from Alpha CLI · Alpha M1 instead.'],
-    ['model gone', resolution({ status: 'model_unavailable', chosen: { harness_id: 'Alpha', model: 'old-m' } }), 'Alpha CLI no longer offers old-m. This agent starts from Alpha CLI · Alpha M1 instead.'],
+    ['not installed', resolution({ status: 'not_installed', chosen: { harness_id: 'Beta' } }), { problem: { kind: 'not_installed', cli: 'Beta CLI' }, effective: alpha }],
+    ['model gone', resolution({ status: 'model_unavailable', chosen: { harness_id: 'Alpha', model: 'old-m' } }), { problem: { kind: 'model_unavailable', cli: 'Alpha CLI', model: 'old-m' }, effective: alpha }],
     ['ready', resolution({}), null],
     ['nothing installed', resolution({ status: 'none_installed', effective: null }), null],
   ] as const)('%s', (_name, res, expected) => {
-    expect(newAgentFallbackNote(res, HARNESSES)).toBe(expected);
+    expect(newAgentFallback(res, HARNESSES)).toEqual(expected);
   });
 
-  it('shares its first sentence with the Settings line', () => {
+  it('shares its problem with the Settings line', () => {
     const res = resolution({ status: 'not_installed', chosen: { harness_id: 'Beta' } });
-    expect(defaultCliStatusLine(res, HARNESSES).text.startsWith('Beta CLI is not installed. ')).toBe(true);
-    expect(newAgentFallbackNote(null, HARNESSES)).toBeNull();
+    expect(defaultCliStatusLine(res, HARNESSES).problem).toEqual(newAgentFallback(res, HARNESSES)?.problem);
+    expect(newAgentFallback(null, HARNESSES)).toBeNull();
   });
 });

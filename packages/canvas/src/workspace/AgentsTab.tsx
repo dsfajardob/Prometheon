@@ -24,7 +24,7 @@ import {
   exportAgentProfileJson,
   extractConcurrencyConflict,
   mapApiErrorsToFields,
-  newAgentFallbackNote,
+  newAgentFallback,
   parseAndValidateAgentConfigJson,
   useAgentRosterStore,
   useAppSettingsStore,
@@ -98,6 +98,7 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
+import { newAgentFallbackNoteIn } from '../settings/defaultCliWords';
 import { AgentPluginsSection } from '../plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './ProjectAgentsOverridesView';
 import {
@@ -454,7 +455,7 @@ function triggerJsonFileDownload(fileName: string, jsonContent: string): void {
 }
 
 export function AgentsTab(props: AgentsTabProps): ReactElement {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const {
     projectId,
     agents,
@@ -839,8 +840,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   // D-065: the form says so when it starts from another CLI than the chosen default.
   const defaultCliResolution = useAppSettingsStore((s) => (isProjectContext ? s.projectEffective[projectId]?.default_cli : undefined) ?? s.effective?.default_cli ?? null);
   const newAgentCliNote = useMemo<string | undefined>(
-    () => newAgentFallbackNote(defaultCliResolution, resolvedHarnesses) ?? undefined,
-    [defaultCliResolution, resolvedHarnesses],
+    () => newAgentFallbackNoteIn(newAgentFallback(defaultCliResolution, resolvedHarnesses), locale) ?? undefined,
+    [defaultCliResolution, resolvedHarnesses, locale],
   );
   const hasSettingsClient = workerClient !== undefined || harnessClient !== undefined;
   useEffect((): void => {

@@ -15,6 +15,7 @@ import type { DefaultCliOption } from '@prometheon/domain';
 import { Button, FIELD_CLASS, SectionHeading, SettingRow, useI18n } from '@prometheon/ui';
 import { YoloSwitchesPopover } from '../session/YoloSwitchesPopover';
 import { BuilderKeysSettings } from './BuilderKeysSettings';
+import { defaultCliOptionsIn, defaultCliStatusText } from './defaultCliWords';
 import { SettingsClientsContext } from './SettingsPage';
 
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
@@ -26,12 +27,13 @@ function Select(props: {
   readonly control?: { readonly id: string; readonly 'aria-labelledby': string; readonly 'aria-describedby': string | undefined } | undefined;
 }): ReactElement {
   const { value, options, onChange, disabled, testId, ariaLabel, control } = props;
+  const { locale } = useI18n();
   return (
     <select
       {...control} aria-label={ariaLabel} data-testid={testId} disabled={disabled} value={value}
       onChange={(e): void => { onChange(e.currentTarget.value); }} className={`${FIELD_CLASS} max-w-48`}
     >
-      {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      {defaultCliOptionsIn(options, locale).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
     </select>
   );
 }
@@ -46,7 +48,7 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
   const resolution = useAppSettingsStore((s) => s.effective?.default_cli ?? null);
   const fieldErrors = useAppSettingsStore((s) => s.fieldErrors);
   const [checking, setChecking] = useState<boolean>(false);
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const savedCards = settings.default_max_parallel_cards ?? null;
   const [cardsDraft, setCardsDraft] = useState<string>(savedCards !== null ? String(savedCards) : '');
   const [cardsError, setCardsError] = useState<string | null>(null);
@@ -131,7 +133,7 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
         {line !== null ? (
           <div className="flex flex-col gap-1 text-xs" data-testid="settings-default-cli-status" data-status={resolution?.status}>
             <div className="flex items-center gap-3">
-              <p role={line.tone === 'muted' ? undefined : 'status'} className={TONE_CLASS[line.tone]}>{line.text}</p>
+              <p role={line.tone === 'muted' ? undefined : 'status'} className={TONE_CLASS[line.tone]}>{defaultCliStatusText(line, locale)}</p>
               {line.checkAgain && harnessClient !== undefined ? (
                 <Button variant="secondary" size="xs" disabled={checking || disabled} testId="settings-default-cli-check" onClick={(): void => { void checkAgain(); }}>
                   {t(checking ? 'settings.defaults.checking' : 'settings.defaults.checkAgain')}
