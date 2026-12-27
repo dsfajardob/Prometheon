@@ -4,11 +4,16 @@
 
 ```text
 Install Prometheon on this computer by following INSTALL-WITH-AN-AGENT.md in the Prometheon
-repository. Install it for my user only from a release archive (scripts/install.sh or
-scripts/install.ps1), run `prometheon doctor --json` and explain anything that is not ok, then
-start it with `prometheon start`. Ask me first before any sign-in, any download over 200 MB, and
-any sudo or administrator command. Never store or print API keys, tokens or passwords. Don't run
-paid CLIs to test it, and never pass --remove-data.
+repository you are in; if you are not in one, ask me for its address and never search for it.
+Install it for my user only from a release archive (scripts/install.sh or scripts/install.ps1)
+after checking it against the release's SHA256SUMS; if it is already installed, use `prometheon
+update` and ask me before stopping it. Run `prometheon doctor --json` and explain
+anything that is not ok, and don't fix it without asking me: with no CLI installed it reports an
+error, which is expected. Then start it with `prometheon start` in the background (it keeps
+running) and tell me the address. Ask me first before any sign-in, any download of something you
+will run, installing any other software, and any sudo or administrator command; the commands doctor
+suggests are for me to approve. Never store or print API keys, tokens or passwords. Don't run paid
+CLIs to test it, never pass --remove-data, and never pass --yes unless I said yes to its list.
 ```
 
 **Prometheon** is a cross-platform (**macOS**, **Windows**, **Linux**) desktop and web orchestrator for CLI-based LLM harnesses (`claude`, `codex`, `agy`, `pi`, `hermes`, `opencode`) and coded agents.
