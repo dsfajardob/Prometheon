@@ -66,8 +66,9 @@ pub fn may_mark_data_dir(data_dir: &Path) -> bool {
         Err(err) => err.kind() == std::io::ErrorKind::NotFound,
         Ok(mut entries) => entries.next().is_none(),
     };
-    // A default folder that is a link may point at anyone's folder: only `fresh` marks it.
-    fresh || (default.as_deref() == Some(data_dir) && !is_link(data_dir))
+    // A default folder that is a link may point at anyone's folder: only `fresh` marks it. The
+    // default path itself is checked, as `<default>/` given here would follow the link.
+    fresh || default.is_some_and(|default| default == data_dir && !is_link(&default))
 }
 
 /// Writes the data folder's marker when `allowed` and nothing has that name yet; an existing

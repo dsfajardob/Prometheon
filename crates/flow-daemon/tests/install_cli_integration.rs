@@ -781,15 +781,23 @@ fn a_linked_default_data_folder_is_never_marked() -> TestResult {
     std::fs::create_dir_all(default.parent().ok_or("no parent")?)?;
     std::os::unix::fs::symlink(&project, &default)?;
 
-    let mut daemon = Daemon(bare(&["start", "--no-open", "--port", "0"]).spawn()?);
-    wait_for_daemon(&mut daemon, &project)?;
-    assert!(bare(&["stop"]).output()?.status.success());
-    let started = Instant::now();
-    while daemon.0.try_wait()?.is_none() {
-        assert!(started.elapsed() < Duration::from_secs(60), "still running");
-        std::thread::sleep(Duration::from_millis(100));
+    // Started bare, and with the default given as `<default>/`, which a link check on the
+    // given path would follow.
+    let slashed = format!("{}/", default.display());
+    let runs: [&[&str]; 2] = [&[], &["--data-dir", &slashed]];
+    for extra in runs {
+        let start = [&["start", "--no-open", "--port", "0"][..], extra].concat();
+        let mut daemon = Daemon(bare(&start).spawn()?);
+        wait_for_daemon(&mut daemon, &project)?;
+        let stop = [&["stop"][..], extra].concat();
+        assert!(bare(&stop).output()?.status.success());
+        let started = Instant::now();
+        while daemon.0.try_wait()?.is_none() {
+            assert!(started.elapsed() < Duration::from_secs(60), "still running");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!project.join(DATA_MARKER_FILE).exists(), "{extra:?}");
     }
-    assert!(!project.join(DATA_MARKER_FILE).exists());
     Ok(())
 }
 
