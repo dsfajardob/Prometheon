@@ -7,6 +7,7 @@ import type {
   AgentProfile,
   AttemptEnd,
   CardMoveReason,
+  CreateSessionRequest,
   FlowConfigFile,
   InvocationDetailResponse,
   InvocationRecord,
@@ -38,6 +39,7 @@ import type {
 import { ConversationsClientContext } from './ConversationThreadsPanel';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { SessionWorkspace } from './SessionWorkspace';
+import { setNodeEnabled } from './launchFormHelpers';
 import { TurnView } from './TurnView';
 import {
   makeCard,
@@ -1633,5 +1635,49 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     await screen.findByTestId('live-activity-section');
     expect(screen.getByTestId('live-activity-state').textContent).toBe('Writing');
     expect(spec003Client.getInvocationDetail).not.toHaveBeenCalled();
+  });
+});
+
+describe('the off-by-default Breaker in a session of the standard team (1440x900)', () => {
+  afterEach(() => {
+    cleanup();
+    useAgentRosterStore.getState().reset();
+  });
+
+  it('is left out of the loop while off, and the launch switch that turns it on puts it among the loop workers', () => {
+    expect(window.innerWidth).toBe(1440);
+    // The launch's standard per-node switch: on records `enabled: true`, off puts it back.
+    const empty: CreateSessionRequest = { title: '', brief: '', yolo_enabled: false, turns: [] };
+    const on = setNodeEnabled(empty, 'agent-breaker', true);
+    expect(on.node_overrides).toEqual([{ node_id: 'agent-breaker', changes: { enabled: true } }]);
+    expect(on.disabled_node_ids).toEqual([]);
+    const off = setNodeEnabled(on, 'agent-breaker', false);
+    expect([off.node_overrides, off.disabled_node_ids]).toEqual([[], ['agent-breaker']]);
+
+    useAgentRosterStore.setState({ agents: createStarterAgents(1_765_000_000_000) });
+    const base = makeStarterCalcSession();
+    const offView = render(<GraphHarness session={base} initialTurnId="trn_calc_3" />);
+    expect(screen.queryByTestId('graph-turn-agent-trn_calc_3-agt_starter_breaker')).toBeNull();
+    offView.unmount();
+
+    const breaker = makeExec({ agent_id: 'agt_starter_breaker', agent_name: 'Breaker', agent_role: 'Adversarial Tester' });
+    const withBreaker: Session = {
+      ...base,
+      turns: base.turns.map((t) =>
+        t.id === 'trn_calc_3' ? { ...t, agents: [...t.agents.slice(0, 2), breaker, ...t.agents.slice(2)] } : t,
+      ),
+    };
+    const view = render(<GraphHarness session={withBreaker} initialTurnId="trn_calc_3" />);
+    const agent = screen.getByTestId('graph-turn-agent-trn_calc_3-agt_starter_breaker');
+    // Its answer is code, not a verdict: it works in the loop and QA still checks.
+    expect(screen.getByTestId('session-graph-loop-workers-trn_calc_3').textContent).toContain('Breaker');
+    const verifiers = screen.getByTestId('session-graph-loop-verifiers-trn_calc_3').textContent;
+    expect(verifiers).toContain('QA');
+    expect(verifiers).not.toContain('Breaker');
+    const tokenViolation = /#[0-9a-f]{3,6}|-(zinc|slate|gray|neutral)-|-(black|white)\b|dark:|transition-all/;
+    for (const el of [agent, ...agent.querySelectorAll('*')]) {
+      expect(el.getAttribute('class') ?? '').not.toMatch(tokenViolation);
+    }
+    view.unmount();
   });
 });
