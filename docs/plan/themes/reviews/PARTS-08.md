@@ -1,6 +1,6 @@
 # EPC-025 review: PARTS-08
 
-Reviewed 2026-12-27 against the row PARTS-08 of `docs/plan/LINE-C-THEMES-BUILD.md` §F.4 and `docs/plan/themes/TASK-RULES.md`. Diff `dev...task/PARTS-08`, tip `580375c7`, merge base `3889021d`. `packages/` is the same on `dev` and at the merge base.
+Reviewed 2026-12-27 against the row PARTS-08 of `docs/plan/LINE-C-THEMES-BUILD.md` §F.4 and `docs/plan/themes/TASK-RULES.md`. Diff `dev...task/PARTS-08`, tip `580375c7`, merge base `3889021d`. When reviewed, `dev` was at `b1a7669b`, where `packages/` is the same as at the merge base. `dev` has since taken `97c04462` (the Line C split contracts), which touches neither `ShadcnOverlays.tsx` nor `overlays/`; `git merge-tree dev task/PARTS-08` is clean.
 
 | Task | Tip | Verdict |
 |---|---|---|
