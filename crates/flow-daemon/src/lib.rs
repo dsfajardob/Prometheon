@@ -43,6 +43,7 @@ pub mod change_sets_db;
 pub mod change_sets_routes;
 pub mod chat_db;
 pub mod chat_routes;
+pub mod cli;
 pub mod code_executor;
 pub mod code_routes;
 pub mod concurrency_pool;
@@ -64,6 +65,7 @@ pub mod definition_updates;
 pub mod definitions;
 pub mod delivery_db;
 pub mod delivery_routes;
+pub mod diagnostics;
 pub mod diff_routes;
 pub mod disclaimer;
 pub mod emergency_stop;
@@ -236,7 +238,7 @@ impl Default for DaemonConfig {
         Self {
             data_dir: PathBuf::from(".flow-data"),
             host: "127.0.0.1".to_owned(),
-            port: 3000,
+            port: cli::DEFAULT_PORT,
             static_dir: None,
             allowed_origins: Vec::new(),
             git_config_global: None,
@@ -293,6 +295,11 @@ impl RunningDaemon {
     /// Returns a cloned [`Router`] backed by this daemon's live [`AppState`].
     pub fn router(&self) -> Router {
         self.router.clone()
+    }
+
+    /// Resolves once `POST /api/daemon/stop` (`prometheon stop`) asked this daemon to stop.
+    pub async fn stop_requested(&self) {
+        self.state.install.stop_requested.cancelled().await;
     }
 
     /// Waits until the start-up pass that upgrades older workspace stores is over.
@@ -620,6 +627,8 @@ async fn start_daemon_inner(
         environment,
         attention,
         chat_dispatch: Arc::default(),
+        // Git is probed once here, so `GET /api/diagnostics` starts no process.
+        install: Arc::new(diagnostics::InstallState::probe().await),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state).await;
