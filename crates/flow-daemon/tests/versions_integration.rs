@@ -317,6 +317,7 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             interface: None,
             archived_at_utc_ms: None,
             given: None,
+            deleted_at_utc_ms: None,
         }),
     }
 }

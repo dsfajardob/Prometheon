@@ -20,6 +20,7 @@ import { CardDiffPage } from './CardDiffPage';
 import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { AnswerGatePanel } from './AnswerGatePanel';
 import { formatDateTimeStamp } from './sessionFormatters';
+import { OfflineGuard } from '../ConnectionStatusStrip';
 import { resolveApiBaseUrl } from '../origin';
 
 export interface CardReviewPanelProps {
@@ -319,9 +320,11 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
       {openGate !== null ? (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="primary" size="sm" testId="card-review-merge" disabled={busy} onClick={() => { decide({ decision: 'approve' }); }}>
-              {identityName !== null ? `Merge as ${identityName}` : 'Merge'}
-            </Button>
+            <OfflineGuard control="card-approve">{(offline) => (
+              <Button variant="primary" size="sm" testId="card-review-merge" disabled={busy || offline} onClick={() => { decide({ decision: 'approve' }); }}>
+                {identityName !== null ? `Merge as ${identityName}` : 'Merge'}
+              </Button>
+            )}</OfflineGuard>
             {gateCanSendBack(openGate) && !sendBackOpen ? (
               <Button variant="secondary" size="sm" testId="card-review-send-back" disabled={busy} onClick={() => { setSendBackOpen(true); }}>
                 {draftCount > 0 ? (
@@ -437,23 +440,25 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
             <Button variant="ghost" size="sm" autoFocus testId="card-review-open-comments-cancel" disabled={busy} onClick={() => { setOpenCommentsDialog(null); }}>
               Cancel
             </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              testId="card-review-open-comments-confirm"
-              disabled={busy}
-              onClick={() => {
-                decide(
-                  { decision: 'approve' },
-                  {
-                    ...(openCommentsDialog !== null && openCommentsDialog.open > 0 ? { confirmOpenComments: true } : {}),
-                    confirmDrafts: true,
-                  },
-                );
-              }}
-            >
-              Merge anyway
-            </Button>
+            <OfflineGuard control="card-approve">{(offline) => (
+              <Button
+                variant="primary"
+                size="sm"
+                testId="card-review-open-comments-confirm"
+                disabled={busy || offline}
+                onClick={() => {
+                  decide(
+                    { decision: 'approve' },
+                    {
+                      ...(openCommentsDialog !== null && openCommentsDialog.open > 0 ? { confirmOpenComments: true } : {}),
+                      confirmDrafts: true,
+                    },
+                  );
+                }}
+              >
+                Merge anyway
+              </Button>
+            )}</OfflineGuard>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

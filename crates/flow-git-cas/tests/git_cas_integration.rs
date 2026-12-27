@@ -2702,3 +2702,179 @@ async fn export_bundle_cut_keeps_out_a_commit_a_tag_or_remote_still_reaches_afte
     assert_eq!(bundle_prerequisites(&out).await?, vec![root.commit_sha]);
     Ok(())
 }
+
+#[tokio::test]
+async fn blob_sweep_lists_and_unlinks_only_plain_readonly_blobs_inside_the_store() -> TestResult {
+    let dir = TempDir::new()?;
+    let store = FsAssetStore::new(dir.path().join("assets"));
+    let node = NodeId::from("sweeper");
+    let before = now_unix_ms();
+    let kept = (store.put_bytes(b"kept", "a.txt", AssetKind::Text, "text/plain", &node)).await?;
+    let gone = (store.put_bytes(b"gone!", "b.txt", AssetKind::Text, "text/plain", &node)).await?;
+    let after = now_unix_ms();
+    let gone_path = store.blob_path(&gone.hash)?;
+    assert!(
+        tokio::fs::metadata(&gone_path)
+            .await?
+            .permissions()
+            .readonly()
+    );
+
+    // Links at a blob's place, and a shard folder that is a link, both lead outside the store.
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut links: Vec<(Blake3Hash, PathBuf)> = Vec::new();
+    #[cfg(unix)]
+    for (bytes, link_the_shard) in [(&b"outside file"[..], false), (b"outside shard", true)] {
+        let hash = Blake3Hash::new(blake3::hash(bytes).to_hex().to_string());
+        let (a, b) = (&hash.as_str()[0..2], &hash.as_str()[2..4]);
+        let outside_dir = dir.path().join(format!("outside-{a}{b}"));
+        tokio::fs::create_dir_all(&outside_dir).await?;
+        let outside = outside_dir.join(hash.as_str());
+        tokio::fs::write(&outside, bytes).await?;
+        let shard = store.root_dir().join("blobs").join(a).join(b);
+        if link_the_shard {
+            tokio::fs::create_dir_all(store.root_dir().join("blobs").join(a)).await?;
+            std::os::unix::fs::symlink(&outside_dir, &shard)?;
+        } else {
+            tokio::fs::create_dir_all(&shard).await?;
+            std::os::unix::fs::symlink(&outside, shard.join(hash.as_str()))?;
+        }
+        links.push((hash, outside));
+    }
+
+    let listed = store.list_blobs().await?;
+    let mut expected = vec![(kept.hash.clone(), 4), (gone.hash.clone(), 5)];
+    expected.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+    let seen: Vec<(Blake3Hash, u64)> = (listed.iter())
+        .map(|blob| (blob.hash.clone(), blob.size_bytes))
+        .collect();
+    assert_eq!(seen, expected, "links are never listed");
+    for blob in &listed {
+        let at = blob.modified_at_utc_ms;
+        assert!(
+            at >= before - 2_000 && at <= after + 2_000,
+            "{at} not in {before}..{after}"
+        );
+    }
+
+    for (hash, outside) in &links {
+        assert!(store.delete_blob(hash).await.is_err(), "a link is refused");
+        assert!(
+            tokio::fs::try_exists(outside).await?,
+            "what a link leads to stays"
+        );
+    }
+    assert!(store.delete_blob(&gone.hash).await?);
+    assert!(!tokio::fs::try_exists(&gone_path).await?);
+    assert!(
+        !store.delete_blob(&gone.hash).await?,
+        "a missing blob is no error"
+    );
+    let shard = gone_path.parent().ok_or("no shard")?;
+    assert!(tokio::fs::metadata(shard).await?.is_dir(), "folders stay");
+    let left: Vec<Blake3Hash> = (store.list_blobs().await?.into_iter())
+        .map(|blob| blob.hash)
+        .collect();
+    assert_eq!(left, vec![kept.hash.clone()]);
+    for (hash, _) in &links {
+        let place = store.root_dir().join("blobs");
+        let link = place.join(&hash.as_str()[0..2]).join(&hash.as_str()[2..4]);
+        assert!(
+            tokio::fs::symlink_metadata(link.join(hash.as_str()))
+                .await
+                .is_ok()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn undelivered_app_branches_are_listed_and_only_named_free_ones_deleted() -> TestResult {
+    let dir = TempDir::new()?;
+    let repo = dir.path().join("repo");
+    init_temp_git_repo(&repo).await?;
+    let base = run_git_test(&repo, &["rev-parse", "main"]).await?;
+    let mut heads = std::collections::BTreeMap::new();
+    for (branch, commits) in [
+        ("prometheon/session-aaaaaaaa", 2),
+        ("prometheon/session-bbbbbbbb", 1),
+        ("prometheon/card-aaaaaaaa-done", 0),
+        ("prometheon/run-11111111/node", 1),
+        ("feature/prometheon/session-cccccccc", 1),
+    ] {
+        let mut head = base.clone();
+        for n in 0..commits {
+            let msg = format!("{branch} {n}");
+            let args = ["commit-tree", "main^{tree}", "-p", &head, "-m", &msg];
+            head = run_git_test(&repo, &args).await?;
+        }
+        run_git_test(&repo, &["branch", branch, &head]).await?;
+        heads.insert(branch, head);
+    }
+    let open = dir.path().join("open-run");
+    let open_arg = open.to_str().ok_or("path")?;
+    run_git_test(
+        &repo,
+        &["worktree", "add", open_arg, "prometheon/run-11111111/node"],
+    )
+    .await?;
+
+    let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+    let listed = driver
+        .undelivered_branches(&repo, "main", "prometheon/")
+        .await?;
+    let listed: Vec<(&str, u32)> = (listed.iter())
+        .map(|b| (b.branch.as_str(), b.undelivered_commits))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("prometheon/run-11111111/node", 1),
+            ("prometheon/session-aaaaaaaa", 2),
+            ("prometheon/session-bbbbbbbb", 1),
+        ],
+        "a delivered app branch and every user branch are left out"
+    );
+    let one = driver
+        .undelivered_branches(&repo, "main", "prometheon/session-b")
+        .await?;
+    assert_eq!(one.len(), 1);
+    assert!(
+        (driver.undelivered_branches(&repo, "main", "feature/"))
+            .await
+            .is_err()
+    );
+
+    let named = [
+        "prometheon/session-aaaaaaaa",
+        "prometheon/run-11111111/node",
+        "feature/prometheon/session-cccccccc",
+        "main",
+    ]
+    .map(str::to_owned);
+    let deleted = driver.delete_app_branches(&repo, &named).await?;
+    assert_eq!(deleted, ["prometheon/session-aaaaaaaa"]);
+    let left = run_git_test(&repo, &["for-each-ref", "--format=%(refname:short)"]).await?;
+    let left: Vec<&str> = left.lines().collect();
+    assert_eq!(
+        left,
+        [
+            "feature/prometheon/session-cccccccc",
+            "main",
+            "prometheon/card-aaaaaaaa-done",
+            "prometheon/run-11111111/node",
+            "prometheon/session-bbbbbbbb",
+        ],
+        "the checked-out, unnamed and user branches stay"
+    );
+    let gone_head = heads.get("prometheon/session-aaaaaaaa").ok_or("head")?;
+    run_git_test(
+        &repo,
+        &["cat-file", "-e", &format!("{gone_head}^{{commit}}")],
+    )
+    .await?;
+    assert!(tokio::fs::try_exists(open.join("src/lib.rs")).await?);
+    assert_eq!(run_git_test(&repo, &["status", "--porcelain"]).await?, "");
+    assert_eq!(run_git_test(&repo, &["rev-parse", "main"]).await?, base);
+    Ok(())
+}

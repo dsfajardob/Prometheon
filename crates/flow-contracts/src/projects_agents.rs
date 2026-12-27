@@ -343,6 +343,16 @@ pub struct Project {
     pub available: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<ProjectSettings>,
+    /// When the project was archived; missing means it is not. Archived projects leave the
+    /// everyday lists and keep everything they hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
+    /// When the project was deleted; missing means it is not. A deleted project stays in Recently
+    /// Deleted for 7 days and can be restored until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub deleted_at_utc_ms: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1041,6 +1051,17 @@ pub struct AgentProfile {
     pub created_at_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
+    /// When the agent was archived; missing means it is not. Archived agents leave the
+    /// everyday lists and keep everything they hold (`ui_meta.archived` is the same fact as a
+    /// flag).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
+    /// When the agent was deleted; missing means it is not. A deleted agent stays in Recently
+    /// Deleted for 7 days and can be restored until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub deleted_at_utc_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1327,6 +1348,9 @@ pub enum PromptPartOrigin {
     /// Text a plugin's context provider returned for this invocation; its part's `source` is
     /// `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
     PluginContext,
+    /// A plugin's skill text; its part's `source` is `<plugin>/<skill>`. Only its label tells
+    /// it from a library skill: the prompt's bytes are the same.
+    PluginSkill,
     MainTemplate,
     HandoffBrief,
     CardContext,
@@ -1335,6 +1359,10 @@ pub enum PromptPartOrigin {
     /// The project's art direction told to an asset agent: data about how its files should
     /// look, only ever in the main prompt.
     ArtDirection,
+    /// Text handed into a slot of the node's prompt template (an input port's value, or the
+    /// run's brief), as the CLI got it; its part's `source` is the slot's name. The template's
+    /// own words stay [`PromptPartOrigin::MainTemplate`].
+    HandedInput,
 }
 
 /// Which prompt slot a [`PromptPartRecord`] belongs to.
@@ -2193,12 +2221,14 @@ mod tests {
             PromptPartOrigin::LibrarySkills,
             PromptPartOrigin::PinnedContext,
             PromptPartOrigin::PluginContext,
+            PromptPartOrigin::PluginSkill,
             PromptPartOrigin::MainTemplate,
             PromptPartOrigin::HandoffBrief,
             PromptPartOrigin::CardContext,
             PromptPartOrigin::PeerQuestion,
             PromptPartOrigin::RuntimeFooter,
             PromptPartOrigin::ArtDirection,
+            PromptPartOrigin::HandedInput,
         ];
         let part = |origin| ComposedPromptPart {
             origin,

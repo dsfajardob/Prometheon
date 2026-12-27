@@ -765,6 +765,8 @@ mod tests {
             created_at_utc_ms: 1,
             updated_at_utc_ms: 1,
             loop_guard: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         }
     }
 

@@ -22,6 +22,7 @@ import { ChevronRight } from 'lucide-react';
 import { buildConversationLabeler, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
 import { formatClockTime, formatDurationCompact, formatTokensCompact } from './sessionFormatters';
 import { ScreenshotGallery } from './SummaryView';
+import { OfflineGuard } from '../ConnectionStatusStrip';
 
 /** One remembered width for every card's detail drawer. */
 export const CARD_DETAIL_DRAWER_KEY = 'prometheon.card-detail.drawer-width.v1';
@@ -271,7 +272,9 @@ function ReviewTab(props: { readonly session: Session; readonly card: SessionCar
       <ReviewAdvicePanel advice={advice ?? []} />
       <section aria-label="Decision" className="space-y-2 border-t border-border pt-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="primary" size="sm" testId="card-detail-approve" disabled={!canDecide || busy} onClick={() => { decide({ decision: 'approve' }); }}>Approve</Button>
+          <OfflineGuard control="card-approve">{(offline) => (
+            <Button variant="primary" size="sm" testId="card-detail-approve" disabled={!canDecide || busy || offline} onClick={() => { decide({ decision: 'approve' }); }}>Approve</Button>
+          )}</OfflineGuard>
           <Button variant="secondary" size="sm" testId="card-detail-send-back" disabled={!canDecide || busy || (gate !== null && !gateCanSendBack(gate))} onClick={() => { setSendBack(''); }}>Send back</Button>
           {canDecide ? null : <span data-testid="card-detail-review-closed" className="text-muted-foreground">You decide here once the card waits in human review.</span>}
         </div>

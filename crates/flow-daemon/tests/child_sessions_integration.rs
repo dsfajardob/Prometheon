@@ -959,9 +959,11 @@ async fn deleting_a_top_session_stops_its_whole_tree_first_and_leaves_no_cli() -
     let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
         return Err("workspace not open".into());
     };
-    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
-        .fetch_one(store.db().pool())
-        .await?;
+    // The tree waits in Recently Deleted: no session of it is live.
+    let left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE deleted_at_utc_ms IS NULL")
+            .fetch_one(store.db().pool())
+            .await?;
     assert_eq!(left, 0);
     let kid = std::fs::read_to_string(&pid).ok();
     assert!(!kid.is_some_and(|p| group_alive(p.trim()).unwrap_or(true)));

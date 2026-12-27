@@ -57,6 +57,13 @@ export interface EventStreamListener {
   readonly onPlansChanged?: (() => void) | undefined;
   readonly onLagged?: ((lastSeq: number) => void) | undefined;
   readonly onStateChange?: ((state: WebSocketConnectionState) => void) | undefined;
+  /**
+   * The socket closed and tries again in `delayMs` (the app's connection strip counts it down).
+   * `lagged`: the daemon closed it for falling behind (1013) and it reopens at the tail; the daemon never went away.
+   */
+  readonly onRetryScheduled?: ((delayMs: number, cause: 'lost' | 'lagged') => void) | undefined;
+  /** A socket opened; `replayed`: it asked for what it missed (`since_seq`). Told just before `connected`. */
+  readonly onOpened?: ((replayed: boolean) => void) | undefined;
   readonly onError?: ((error: Error) => void) | undefined;
 }
 
@@ -305,16 +312,18 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
       state = next;
       for (const l of [...listeners]) l.onStateChange?.(next);
     };
-    const schedule = (delayMs: number): void => {
+    const schedule = (delayMs: number, cause: 'lost' | 'lagged' = 'lost'): void => {
       if (disposed || timer !== null) return;
       timer = setTimeout((): void => { timer = null; open(); }, delayMs);
+      for (const l of [...listeners]) l.onRetryScheduled?.(delayMs, cause);
     };
     const open = (): void => {
       if (disposed) return;
       setState('connecting');
       replayDone = null;
       const since = reconnectCursor();
-      const cursor = tailNextOpen ? 'tail=true' : (since > 0 ? `since_seq=${String(since)}` : '');
+      const replays = !tailNextOpen && since > 0;
+      const cursor = tailNextOpen ? 'tail=true' : (replays ? `since_seq=${String(since)}` : '');
       // The global stream always asks for the attention frames; they carry no cursor.
       const query = [isGlobal ? 'attention=1' : '', cursor].filter((part) => part !== '').join('&');
       const current = factory(query === '' ? basePath : `${basePath}?${query}`);
@@ -323,6 +332,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
         if (disposed || socket !== current) return;
         attempts = 0;
         tailNextOpen = false;
+        for (const l of [...listeners]) l.onOpened?.(replays);
         setState('connected');
         for (const [id, count] of follows) {
           if (count > 0 && current.readyState === WS_OPEN) current.send(serializeWsClientCommand({ follow: id } satisfies WsClientCommand));
@@ -376,7 +386,7 @@ export function createEventStreamClient(options: CreateEventStreamClientOptions)
           tailNextOpen = true;
           setState('disconnected');
           for (const l of [...listeners]) l.onLagged?.(laggedSeq);
-          schedule(laggedDelayMs);
+          schedule(laggedDelayMs, 'lagged');
           return;
         }
         // Past its attempts the socket says it cannot reach the daemon and keeps trying at its longest delay.

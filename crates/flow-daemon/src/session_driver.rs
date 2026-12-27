@@ -73,6 +73,7 @@ use flow_engine::{
             regression_of,
         },
         lifecycle::{GuardUsage, Lifecycle, LifecycleRequest, is_ended, transition},
+        next_round_wait_ms,
         restore::{checkpoint_unit, logged_rounds},
         rounds::{
             AfterStep, RoundPlan, StepFacts, after_step, limit_reason, round_ending, round_plan,
@@ -2828,7 +2829,8 @@ impl Driver {
 
     /// Holds back `round` of a session that repeats (`Some`: no round started). A stop the
     /// person asked for after the round that ended is applied first (`Some(true)`: decided
-    /// again). Before its planned time, the end of the round before plus the wait, the session
+    /// again). Before its planned time, the end of the round before plus the wait (its delay, or
+    /// the backoff after failed rounds in a row when longer: [`next_round_wait_ms`]), the session
     /// is between rounds: that round closes, the time is stored once and the driver is woken
     /// then (`Some(false)`). `None`: the round starts now.
     async fn hold_round(&mut self, round: u32) -> Result<Option<bool>, DaemonError> {
@@ -2846,11 +2848,15 @@ impl Driver {
         }
         let at = match repeat.next_round_at_utc_ms {
             Some(at) => at,
-            None if delay == 0 => return Ok(None),
             None => {
-                // The round that ended closes now: the wait counts from its end.
+                // The round that ended closes now: the wait counts from its end, and grows
+                // after failed rounds in a row (RETENTION-05).
                 Box::pin(self.end_round(round.saturating_sub(1))).await?;
-                now_utc_ms().saturating_add(i64::try_from(delay).unwrap_or(i64::MAX))
+                let wait = next_round_wait_ms(delay, self.state.failed_in_a_row);
+                if wait == 0 {
+                    return Ok(None);
+                }
+                now_utc_ms().saturating_add(i64::try_from(wait).unwrap_or(i64::MAX))
             }
         };
         if at <= now_utc_ms() {

@@ -55,6 +55,8 @@ export interface PageHeaderProps {
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
   readonly titleTestId?: string | undefined;
+  /** 2 for a section of a screen that already has its h1 (a project tab); 1 by default. */
+  readonly level?: 1 | 2 | undefined;
 }
 
 /** Single page-title block. No icon tile, no divider rule underneath. */
@@ -68,7 +70,9 @@ export function PageHeader(props: PageHeaderProps): ReactElement {
     className,
     testId,
     titleTestId,
+    level = 1,
   } = props;
+  const Heading = level === 1 ? 'h1' : 'h2';
   return (
     <header
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
@@ -80,14 +84,14 @@ export function PageHeader(props: PageHeaderProps): ReactElement {
       <div className="min-w-0 flex-1">
         {eyebrow !== undefined ? <div className="mb-2">{eyebrow}</div> : null}
         <div className="flex min-w-0 items-center gap-2.5">
-          <h1
+          <Heading
             {...(titleTestId !== undefined
               ? { 'data-testid': titleTestId }
               : {})}
             className="truncate text-xl font-semibold tracking-tight text-foreground"
           >
             {title}
-          </h1>
+          </Heading>
           {meta}
         </div>
         {description !== undefined ? (

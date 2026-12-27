@@ -128,6 +128,9 @@ struct ListSessionsQuery {
     limit: Option<u32>,
     /// `true` lists only top sessions (no session inside another); omitted lists all.
     top: Option<bool>,
+    /// `true` lists archived sessions too; they are left out by default.
+    #[serde(default)]
+    include_archived: bool,
 }
 
 /// One page of a list across the workspaces: `project_id` holds it to one, `cursor` is the
@@ -232,6 +235,7 @@ async fn sessions_page(
     cursor: Option<&str>,
     limit: u32,
     top_only: bool,
+    include_archived: bool,
 ) -> Result<flow_contracts::PagedResponse<Session>, Spec002ApiError> {
     let after = keyset(cursor)?;
     let mut sessions = Vec::new();
@@ -243,6 +247,7 @@ async fn sessions_page(
             .await?;
         sessions.extend(read.into_iter().map(crate::card_git::present_card_git));
     }
+    sessions.retain(|s| include_archived || s.archived_at_utc_ms.is_none());
     sessions.sort_by(|a, b| {
         b.updated_at_utc_ms
             .cmp(&a.updated_at_utc_ms)
@@ -1522,6 +1527,27 @@ async fn put_launch_blob(
         .map_err(|err| Spec002ApiError::internal(err.to_string()))
 }
 
+/// The name of the daemon's own stored copy of a finished-spec brief among the launch's files.
+const LAUNCH_SPEC_NAME: &str = "spec.md";
+
+/// The files the person attached at launch, without the daemon's own copy of a finished-spec
+/// brief: that copy is the brief itself, pushed last by [`store_launch_blobs`].
+pub(crate) fn attached_by_person(session: &Session) -> &[SessionAttachment] {
+    let Some(launch) = session.launch_snapshot.as_ref() else {
+        return &[];
+    };
+    let files = launch.attachments.as_deref().unwrap_or_default();
+    let spec_copy = launch.input_is_spec == Some(true)
+        && !session.brief.trim().is_empty()
+        && files
+            .last()
+            .is_some_and(|f| f.name == LAUNCH_SPEC_NAME && matches!(f.kind, AssetKind::Text));
+    match files.split_last() {
+        Some((_, before)) if spec_copy => before,
+        Some(_) | None => files,
+    }
+}
+
 /// Puts the launch's flow, project settings, attachments and (when the brief is a finished
 /// spec) the brief into the workspace CAS. Blobs are content-addressed and get no metadata
 /// row here, so a blob of a launch that fails later is harmless and reused by the next one.
@@ -1546,7 +1572,7 @@ async fn store_launch_blobs(
     let mut files = files;
     if req.input_is_spec == Some(true) && !brief.trim().is_empty() {
         let spec = SessionAttachment {
-            name: "spec.md".to_owned(),
+            name: LAUNCH_SPEC_NAME.to_owned(),
             path: String::new(),
             kind: AssetKind::Text,
             hash: None,
@@ -1788,13 +1814,22 @@ async fn list_sessions(
         .effective_limit();
         let top_only = query.top == Some(true);
         let cursor = query.cursor.as_deref();
-        let page = sessions_page(&state, project_id.as_ref(), cursor, limit, top_only).await?;
-        return Ok(Json(page).into_response());
+        let archived = query.include_archived;
+        let page = sessions_page(
+            &state,
+            project_id.as_ref(),
+            cursor,
+            limit,
+            top_only,
+            archived,
+        );
+        return Ok(Json(page.await?).into_response());
     }
 
     let sessions = list_sessions_across_workspaces(&state, project_id.as_ref()).await?;
     let top_only = query.top == Some(true);
     let sessions = (sessions.into_iter()).filter(|s| !top_only || s.child_of.is_none());
+    let sessions = sessions.filter(|s| query.include_archived || s.archived_at_utc_ms.is_none());
     // A gone card branch shows as no branch, as on every route answering a session.
     let sessions = sessions.map(crate::card_git::present_card_git);
     Ok(Json(sessions.collect::<Vec<_>>()).into_response())
@@ -2221,6 +2256,8 @@ pub(crate) async fn launch_session(
         protected_documents: None,
         spec_unchecked: None,
         active_nodes: None,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     };
 
     let turns_to_skip = select_turns_to_skip_for_spec(
@@ -2764,18 +2801,41 @@ async fn delete_session(
     for inside in tree.iter().skip(1) {
         Box::pin(cut_before_delete(&state, &store, inside)).await;
     }
-    if !db.delete_session(&session_id).await? {
+    // A soft delete (RETENTION-04): the tree waits in Recently Deleted for 7 days with all it
+    // holds; its usage is kept as day totals only when it is purged.
+    let now = state.triggers.clock().now_utc_ms();
+    if !db.set_session_mark(&session_id, true, Some(now)).await? {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     }
-    // Their card checkouts go with them (their branches stay); one with changes is kept.
-    // Their stored diffs go too; the session branches stay.
+    // Their clean card checkouts go (their branches stay, so nothing is lost); one with
+    // changes is kept.
     for one in &tree {
         remove_session_card_worktrees(&store, &state.run_manager, one).await;
-        crate::change_sets_routes::remove_session_changes(store.paths(), &one.id).await;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Purges the deleted (or live) top session `session_id` with every session inside it for
+/// good: their finished runs are kept as day totals first, their stored diffs go. Their
+/// branches stay. `false` when there is no such session.
+pub(crate) async fn purge_session(
+    state: &AppState,
+    store: &WorkspaceStore,
+    session_id: &SessionId,
+) -> Result<bool, Spec002ApiError> {
+    let tree = store.db().session_tree_with_deleted(session_id).await?;
+    let now = state.triggers.clock().now_utc_ms();
+    let offset = crate::triggers_service::utc_offset_minutes(state, now).await;
+    if !store.db().delete_session(session_id, offset).await? {
+        return Ok(false);
+    }
+    for one in &tree {
+        remove_session_card_worktrees(store, &state.run_manager, one).await;
+        crate::change_sets_routes::remove_session_changes(store.paths(), &one.id).await;
+    }
+    Ok(true)
 }
 
 /// Cuts what runs of `session` before it is deleted: one that has not ended is cancelled (its

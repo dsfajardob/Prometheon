@@ -5,7 +5,7 @@ import { CONTEXT_FILE_ACCEPT, CONTEXT_FILE_MAX_BYTES, useProjectStore } from '@p
 import type { ContextFilesApiClient, Spec002ApiClient } from '@prometheon/domain';
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge,
-  Button, DropdownMenuItem, ErrorBanner, Panel,
+  Button, DropdownMenuItem, ErrorBanner, Panel, TermHint,
 } from '@prometheon/ui';
 import { Paperclip, Pin } from 'lucide-react';
 
@@ -110,7 +110,7 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
                 <th className="py-1.5 font-medium">Type</th>
                 <th className="py-1.5 text-right font-medium">Size</th>
                 <th className="py-1.5 font-medium">Text</th>
-                <th className="py-1.5 font-medium">Pinned</th>
+                <th className="py-1.5 font-medium"><TermHint term="pin">Pinned</TermHint></th>
                 <th className="py-1.5"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>

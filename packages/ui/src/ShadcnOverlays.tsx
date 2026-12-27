@@ -4,7 +4,6 @@ import {
   useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -12,6 +11,8 @@ import {
 import type { KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react';
 import { Button } from './Button';
 import { cn } from './classNames';
+import { useFloating } from './floating';
+import { focusablesIn, trapTab, useFocusReturn } from './focusTrap';
 
 /* -------------------------------------------------------------------------- */
 /* Tabs                                                                       */
@@ -267,13 +268,6 @@ export interface DialogContentProps {
   readonly children: ReactNode;
 }
 
-const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-function focusablesIn(panel: HTMLElement): readonly HTMLElement[] {
-  return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
-}
-
 /**
  * The open dialog keeps the focus: it starts where the caller put it (`autoFocus`) or on the
  * first control, Tab and Shift+Tab go round inside, and on close it goes back to the control
@@ -290,36 +284,10 @@ export function DialogContent(props: DialogContentProps): ReactElement {
   } = props;
   const ctx = useContext(DialogContext);
   const panelRef = useRef<HTMLDivElement>(null);
-  // Read while the dialog first renders, before any control of it takes the focus.
-  const [opener] = useState<Element | null>(() => document.activeElement);
-
-  useLayoutEffect(() => {
-    const panel = panelRef.current;
-    if (panel !== null && !panel.contains(document.activeElement)) (focusablesIn(panel)[0] ?? panel.parentElement)?.focus();
-    return (): void => {
-      const active = document.activeElement;
-      const lost = active === null || active === document.body || (panel?.contains(active) ?? false);
-      if (lost && opener instanceof HTMLElement && opener.isConnected) opener.focus();
-    };
-  }, [opener]);
+  useFocusReturn(panelRef, (panel) => focusablesIn(panel)[0] ?? panel.parentElement);
 
   const keepFocusInside = (event: KeyboardEvent<HTMLDivElement>): void => {
-    const panel = panelRef.current;
-    if (event.key !== 'Tab' || panel === null) return;
-    // A dialog opened inside this one keeps its own Tab.
-    event.stopPropagation();
-    const controls = focusablesIn(panel);
-    const first = controls[0];
-    const last = controls[controls.length - 1];
-    if (first === undefined || last === undefined) {
-      event.preventDefault();
-      return;
-    }
-    const active = document.activeElement;
-    if (event.shiftKey ? active === first || !panel.contains(active) : active === last || !panel.contains(active)) {
-      event.preventDefault();
-      (event.shiftKey ? last : first).focus();
-    }
+    trapTab(event, panelRef.current);
   };
 
   return (
@@ -1021,6 +989,7 @@ export function TooltipProvider(props: TooltipProviderProps): ReactElement {
 interface TooltipContextValue {
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
+  readonly anchorRef: RefObject<HTMLSpanElement | null>;
 }
 
 const TooltipContext = createContext<TooltipContextValue | null>(null);
@@ -1031,9 +1000,11 @@ export interface TooltipProps {
 
 export function Tooltip(props: TooltipProps): ReactElement {
   const [open, setOpen] = useState<boolean>(false);
+  const anchorRef = useRef<HTMLSpanElement>(null);
   return (
-    <TooltipContext.Provider value={{ open, setOpen }}>
+    <TooltipContext.Provider value={{ open, setOpen, anchorRef }}>
       <span
+        ref={anchorRef}
         className="relative inline-flex"
         onMouseEnter={(): void => {
           setOpen(true);
@@ -1068,16 +1039,21 @@ export function TooltipContent(
   props: TooltipContentProps,
 ): ReactElement | null {
   const ctx = useContext(TooltipContext);
-  if (ctx === null || !ctx.open) {
+  const { side = 'bottom', className, children } = props;
+  const fallbackAnchor = useRef<HTMLSpanElement>(null);
+  const open = ctx?.open ?? false;
+  // Fixed and kept in the window: a tooltip by the window's edge is never cut off.
+  const { floatingRef, style } = useFloating<HTMLSpanElement>(ctx?.anchorRef ?? fallbackAnchor, open, side === 'top' ? 'above' : 'below', { center: true });
+  if (!open) {
     return null;
   }
-  const { side = 'bottom', className, children } = props;
   return (
     <span
+      ref={floatingRef}
+      style={style}
       role="tooltip"
       className={cn(
-        'pointer-events-none absolute left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-md border border-border bg-popover px-2 py-1 text-[11px] font-medium whitespace-nowrap text-popover-foreground shadow-pop',
-        side === 'top' ? 'bottom-full mb-1.5' : 'top-full mt-1.5',
+        'pointer-events-none z-50 flex w-max max-w-80 items-center gap-1.5 rounded-md border border-border bg-popover px-2 py-1 text-[11px] font-medium text-popover-foreground shadow-pop',
         className,
       )}
     >

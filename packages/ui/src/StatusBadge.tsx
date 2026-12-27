@@ -32,92 +32,187 @@ interface StatusPresentation {
   readonly dotClass: string;
 }
 
-function getRunStatusPresentation(status: UiRunStatus): StatusPresentation {
+interface ShapedPresentation {
+  readonly tone: BadgeTone;
+  readonly label: string;
+  readonly shape: StatusShape;
+}
+
+/** One geometric shape per state, so a state reads without its color. */
+export type StatusShape =
+  | 'running'
+  | 'done'
+  | 'waiting'
+  | 'blocked'
+  | 'failed'
+  | 'skipped'
+  | 'stuck'
+  | 'idle';
+
+export interface StatusIndicatorProps {
+  readonly shape: StatusShape;
+  readonly className?: string | undefined;
+  readonly testId?: string | undefined;
+}
+
+const STROKE = {
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 2,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+} as const;
+
+function shapeColor(shape: StatusShape): string {
+  switch (shape) {
+    case 'running':
+      return 'text-status-running animate-pulse';
+    case 'done':
+      return 'text-status-success';
+    case 'failed':
+      return 'text-status-error';
+    case 'blocked':
+    case 'stuck':
+      return 'text-status-warning';
+    case 'waiting':
+    case 'skipped':
+    case 'idle':
+      return 'text-status-idle';
+    default:
+      return shape satisfies never;
+  }
+}
+
+function shapeArt(shape: StatusShape): ReactElement {
+  switch (shape) {
+    case 'running':
+      return <circle cx={6} cy={6} r={5} fill="currentColor" />;
+    case 'done':
+      return <path d="M2 6.5 4.8 9.2 10 3" {...STROKE} />;
+    case 'waiting':
+      return (
+        <>
+          <circle cx={6} cy={6} r={4.5} {...STROKE} strokeWidth={1.5} />
+          <path d="M6 1.5a4.5 4.5 0 0 0 0 9Z" fill="currentColor" />
+        </>
+      );
+    case 'blocked':
+      return <rect x={1.5} y={1.5} width={9} height={9} rx={1.5} fill="currentColor" />;
+    case 'failed':
+      return <path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" {...STROKE} />;
+    case 'skipped':
+      return <rect x={1.5} y={5} width={9} height={2} rx={1} fill="currentColor" />;
+    case 'stuck':
+      return <path d="M6 1.2 11 10.5H1Z" fill="currentColor" />;
+    case 'idle':
+      return <circle cx={6} cy={6} r={4.25} {...STROKE} strokeWidth={1.5} />;
+    default:
+      return shape satisfies never;
+  }
+}
+
+/** A small shape in its semantic status color; only `running` pulses. */
+export function StatusIndicator(props: StatusIndicatorProps): ReactElement {
+  const { shape, className, testId } = props;
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 12 12"
+      data-shape={shape}
+      {...(testId !== undefined ? { 'data-testid': testId } : {})}
+      className={cn('size-2.5 shrink-0', shapeColor(shape), className)}
+    >
+      {shapeArt(shape)}
+    </svg>
+  );
+}
+
+function getRunStatusPresentation(status: UiRunStatus): ShapedPresentation {
   switch (status) {
     case 'Queued':
       return {
         tone: 'neutral',
         label: 'Queued',
-        dotClass: 'bg-status-idle',
+        shape: 'waiting',
       };
     case 'Running':
       return {
         tone: 'info',
         label: 'Running',
-        dotClass: 'bg-status-running animate-pulse',
+        shape: 'running',
       };
     case 'Succeeded':
       return {
         tone: 'success',
         label: 'Succeeded',
-        dotClass: 'bg-status-success',
+        shape: 'done',
       };
     case 'Failed':
       return {
         tone: 'danger',
         label: 'Failed',
-        dotClass: 'bg-status-error',
+        shape: 'failed',
       };
     case 'Cancelled':
       return {
         tone: 'neutral',
         label: 'Cancelled',
-        dotClass: 'bg-status-idle',
+        shape: 'skipped',
       };
     case 'Interrupted':
       return {
         tone: 'warning',
         label: 'Interrupted',
-        dotClass: 'bg-status-warning',
+        shape: 'stuck',
       };
     default:
       return status satisfies never;
   }
 }
 
-function getNodeStatusPresentation(status: UiNodeStatus): StatusPresentation {
+function getNodeStatusPresentation(status: UiNodeStatus): ShapedPresentation {
   switch (status) {
     case 'Pending':
       return {
         tone: 'neutral',
         label: 'Pending',
-        dotClass: 'bg-status-idle',
+        shape: 'idle',
       };
     case 'Running':
       return {
         tone: 'info',
         label: 'Running',
-        dotClass: 'bg-status-running animate-pulse',
+        shape: 'running',
       };
     case 'Succeeded':
       return {
         tone: 'success',
         label: 'Succeeded',
-        dotClass: 'bg-status-success',
+        shape: 'done',
       };
     case 'Skipped':
       return {
         tone: 'neutral',
         label: 'Skipped',
-        dotClass: 'bg-status-idle',
+        shape: 'skipped',
       };
     case 'Failed':
       return {
         tone: 'danger',
         label: 'Failed',
-        dotClass: 'bg-status-error',
+        shape: 'failed',
       };
     case 'Cancelled':
       return {
         tone: 'neutral',
         label: 'Cancelled',
-        dotClass: 'bg-status-idle',
+        shape: 'skipped',
       };
     case 'RolledBack':
       return {
         tone: 'warning',
         label: 'Rolled Back',
-        dotClass: 'bg-status-warning',
+        shape: 'blocked',
       };
     default:
       return status satisfies never;
@@ -158,13 +253,7 @@ export function RunStatusBadge(props: RunStatusBadgeProps): ReactElement {
       tone={presentation.tone}
       {...(testId !== undefined ? { testId } : {})}
     >
-      <span
-        aria-hidden="true"
-        className={cn(
-          'size-2 shrink-0 rounded-full',
-          presentation.dotClass,
-        )}
-      />
+      <StatusIndicator shape={presentation.shape} />
       <span>{presentation.label}</span>
     </Badge>
   );
@@ -179,13 +268,7 @@ export function NodeStatusBadge(props: NodeStatusBadgeProps): ReactElement {
       tone={presentation.tone}
       {...(testId !== undefined ? { testId } : {})}
     >
-      <span
-        aria-hidden="true"
-        className={cn(
-          'size-2 shrink-0 rounded-full',
-          presentation.dotClass,
-        )}
-      />
+      <StatusIndicator shape={presentation.shape} />
       <span>{presentation.label}</span>
     </Badge>
   );

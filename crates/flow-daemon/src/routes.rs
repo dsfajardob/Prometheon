@@ -694,6 +694,8 @@ pub fn build_router(
         .merge(crate::search_routes::search_router())
         .merge(crate::usage_routes::usage_router())
         .merge(crate::plans_routes::plans_router())
+        .merge(crate::consumption_routes::consumption_router())
+        .merge(crate::retention::retention_router())
         .merge(harness_templates_router())
         .merge(flow_configs_router())
         .merge(crate::flow_tree_routes::flow_tree_router())
@@ -715,6 +717,7 @@ pub fn build_router(
         .merge(local_models_router())
         .merge(crate::catalog_routes::catalog_router())
         .merge(avatar_router())
+        .merge(crate::asset_upload_routes::asset_upload_router())
         .merge(trial_router())
         .merge(custom_agents_router())
         .merge(history_router())
@@ -817,16 +820,29 @@ async fn api_not_found() -> DaemonError {
 }
 
 /// `GET /api/health`: `status` is `ok` while the daemon answers, with the warnings found at
-/// start (none listed when there are none).
+/// start (none listed when there are none), the daemon's version and its clock.
 async fn health_check(State(state): State<AppState>) -> Json<flow_contracts::DaemonHealth> {
     Json(flow_contracts::DaemonHealth {
         status: "ok".to_owned(),
         startup_warnings: state.environment.warnings.clone(),
+        version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        server_time_utc_ms: Some(flow_contracts::now_utc_ms()),
     })
 }
 
-async fn list_flows(State(state): State<AppState>) -> Result<Json<Vec<FlowSummary>>, DaemonError> {
+#[derive(Debug, Deserialize)]
+struct ListFlowsQuery {
+    #[serde(default)]
+    include_archived: bool,
+}
+
+/// The flows; an archived one only with `include_archived=true`.
+async fn list_flows(
+    State(state): State<AppState>,
+    Query(query): Query<ListFlowsQuery>,
+) -> Result<Json<Vec<FlowSummary>>, DaemonError> {
     let mut summaries = state.db.list_flows().await?;
+    summaries.retain(|f| query.include_archived || f.archived_at_utc_ms.is_none());
     if summaries.is_empty() {
         return Ok(Json(summaries));
     }

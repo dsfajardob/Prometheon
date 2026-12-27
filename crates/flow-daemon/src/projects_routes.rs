@@ -75,6 +75,8 @@ struct ListSpecsQuery {
 #[derive(Debug, Deserialize)]
 struct ListAgentsQuery {
     project_id: Option<String>,
+    #[serde(default)]
+    include_archived: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,6 +98,7 @@ pub fn spec002_router() -> Router<AppState> {
                 .patch(update_project)
                 .delete(delete_project),
         )
+        .route("/projects/{id}/forget", post(forget_project))
         .route(
             "/projects/{id}/folders",
             get(list_project_folders).post(create_project_folder),
@@ -200,6 +203,8 @@ pub(crate) fn build_project_from_parts(
         updated_at_utc_ms: entry.updated_at_utc_ms.max(record.updated_at_utc_ms),
         available: Some(available),
         settings: record.settings,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     }
 }
 
@@ -242,6 +247,7 @@ async fn hydrate_project_readonly(
                     default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id)
                 });
             let mut project = build_project_from_parts(entry, record, true);
+            project.archived_at_utc_ms = store.db().project_archived_at().await?;
             refresh_project_folders_readonly(&mut project).await;
             Ok(project)
         }
@@ -374,13 +380,18 @@ async fn find_spec_across_workspaces(
 
 // ─── PROJECTS ───────────────────────────────────────────────────────────────
 
+/// The projects; an archived one only with `include_archived=true`.
 async fn list_projects(
     State(state): State<AppState>,
+    Query(query): Query<ListSpecsQuery>,
 ) -> Result<Json<Vec<Project>>, Spec002ApiError> {
     let entries = state.db.list_workspaces().await?;
     let mut projects = Vec::with_capacity(entries.len());
     for entry in entries {
-        projects.push(hydrate_project_readonly(&state, entry).await?);
+        let project = hydrate_project_readonly(&state, entry).await?;
+        if query.include_archived || project.archived_at_utc_ms.is_none() {
+            projects.push(project);
+        }
     }
     Ok(Json(projects))
 }
@@ -459,20 +470,37 @@ async fn create_project(
     };
 
     let now = now_utc_ms();
-    let entry = WorkspaceListEntry {
-        id: ProjectId::generate(),
-        name: trimmed_name.to_owned(),
-        root_path: inspection.canonical_path.clone(),
-        created_at_utc_ms: now,
-        updated_at_utc_ms: now,
+    // A removed project's folder added again comes back as itself, its totals with it.
+    let root = &inspection.canonical_path;
+    let readded = state
+        .db
+        .unremove_workspace_at(root, trimmed_name, now)
+        .await?;
+    let entry = match &readded {
+        Some(entry) => entry.clone(),
+        None => {
+            let entry = WorkspaceListEntry {
+                id: ProjectId::generate(),
+                name: trimmed_name.to_owned(),
+                root_path: root.clone(),
+                created_at_utc_ms: now,
+                updated_at_utc_ms: now,
+            };
+            state.db.create_workspace(&entry).await?
+        }
     };
-
-    state.db.create_workspace(&entry).await?;
+    let undo = async |state: &AppState| {
+        if readded.is_some() {
+            let _ = state.db.mark_workspace_removed(&entry.id, now).await;
+        } else {
+            let _ = state.db.delete_workspace(&entry.id).await;
+        }
+    };
 
     let store = match open_project_store_for_write(&state, &entry.root_path).await {
         Ok(store) => store,
         Err(err) => {
-            let _ = state.db.delete_workspace(&entry.id).await;
+            undo(&state).await;
             return Err(err);
         }
     };
@@ -514,7 +542,7 @@ async fn create_project(
             if let Err(err) = store.db().upsert_workspace_project(&record).await {
                 drop(store);
                 state.workspaces.evict(&entry.root_path).await;
-                let _ = state.db.delete_workspace(&entry.id).await;
+                undo(&state).await;
                 return Err(err.into());
             }
             record
@@ -522,7 +550,7 @@ async fn create_project(
         Err(err) => {
             drop(store);
             state.workspaces.evict(&entry.root_path).await;
-            let _ = state.db.delete_workspace(&entry.id).await;
+            undo(&state).await;
             return Err(err.into());
         }
     };
@@ -860,13 +888,36 @@ async fn delete_project(
             }],
         ));
     }
-    let deleted = state.db.delete_workspace(&project_id).await?;
-    if !deleted {
+    // The entry stays, marked removed: its store is still summed in the consumption dashboard
+    // until it is forgotten for good.
+    let removed = state
+        .db
+        .mark_workspace_removed(&project_id, now_utc_ms())
+        .await?;
+    if !removed {
         return Err(Spec002ApiError::not_found(format!(
             "Project '{project_id}' not found"
         )));
     }
     state.workspaces.evict(&entry.root_path).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Forgets a removed project for good (the UI asks first): its entry goes, and with it its
+/// share of the consumption dashboard. Its folder and store on disk are not touched.
+async fn forget_project(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, Spec002ApiError> {
+    let project_id = ProjectId::new(id);
+    let removed = state.db.list_removed_workspaces().await?;
+    let Some(entry) = removed.into_iter().find(|e| e.id == project_id) else {
+        let why = format!("No removed project '{project_id}' to forget");
+        return Err(Spec002ApiError::not_found(why));
+    };
+    if state.db.forget_removed_workspace(&project_id).await? {
+        state.workspaces.evict(&entry.root_path).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2081,9 +2132,9 @@ async fn list_agents(
         .filter(|value| !value.is_empty())
         .map(ProjectId::from);
 
-    Ok(Json(
-        list_agents_for_scope(&state, project_id.as_ref()).await?,
-    ))
+    let mut agents = list_agents_for_scope(&state, project_id.as_ref()).await?;
+    agents.retain(|a| query.include_archived || a.archived_at_utc_ms.is_none());
+    Ok(Json(agents))
 }
 
 pub(crate) fn append_agent_security_errors<T: serde::Serialize>(
@@ -2296,6 +2347,9 @@ async fn create_agent(
         };
     crate::library_routes::check_agent_lib_ids(&state, req.project_id.as_ref(), &req.runtime)
         .await?;
+    if let Some(hash) = req.avatar_cas_hash.as_deref() {
+        check_avatar_blob(&state, target_entry.as_ref(), hash).await?;
+    }
 
     let now = now_utc_ms();
     let profile = AgentProfile {
@@ -2311,6 +2365,8 @@ async fn create_agent(
         created_at_utc_ms: now,
         updated_at_utc_ms: now,
         loop_guard: req.loop_guard,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     };
 
     let (created, rev) =
@@ -2366,6 +2422,11 @@ async fn update_agent(
     }
     crate::library_routes::check_agent_lib_ids(&state, existing.project_id.as_ref(), &req.runtime)
         .await?;
+    if let Some(hash) = (req.avatar_cas_hash.as_deref())
+        .filter(|hash| existing.avatar_cas_hash.as_deref() != Some(*hash))
+    {
+        check_avatar_blob(&state, entry_opt.as_ref(), hash).await?;
+    }
     let runtime = locked_agent_runtime(&existing.runtime, req.runtime)?;
 
     let existing_avatar_file = existing
@@ -2404,6 +2465,8 @@ async fn update_agent(
         created_at_utc_ms: existing.created_at_utc_ms,
         updated_at_utc_ms: now_utc_ms().max(existing.created_at_utc_ms.saturating_add(1)),
         loop_guard: req.loop_guard.or(existing.loop_guard),
+        archived_at_utc_ms: existing.archived_at_utc_ms,
+        deleted_at_utc_ms: existing.deleted_at_utc_ms,
     };
 
     let (saved, new_rev) = save_agent(
@@ -2416,6 +2479,39 @@ async fn update_agent(
     )
     .await?;
     Ok((etag_header(new_rev), Json(saved)).into_response())
+}
+
+/// A picture an agent names by its CAS address: only a project agent may name one, and only one
+/// stored in its own project's workspace. A global agent's picture is part of its definition
+/// (its picture file beside it), never a blob of some project. Anything else is a 422 on
+/// `avatar_cas_hash`.
+async fn check_avatar_blob(
+    state: &AppState,
+    entry_opt: Option<&WorkspaceListEntry>,
+    hash: &str,
+) -> Result<(), Spec002ApiError> {
+    use flow_contracts::AssetStore as _;
+    let refused = |code: &str, message: &str| {
+        Spec002ApiError::unprocessable(
+            message.to_owned(),
+            vec![FieldValidationError {
+                field: "avatar_cas_hash".to_owned(),
+                code: code.to_owned(),
+                message: message.to_owned(),
+            }],
+        )
+    };
+    let Some(entry) = entry_opt else {
+        let message = "A global agent keeps its picture beside its definition: upload it as the agent's picture file instead.";
+        return Err(refused("avatar_global_agent", message));
+    };
+    let store = open_project_store_for_write(state, &entry.root_path).await?;
+    let hash = flow_contracts::Blake3Hash::new(hash);
+    if store.asset_store().blob_path(&hash).is_ok() {
+        return Ok(());
+    }
+    let message = "Upload the picture to this project first: it holds no picture at this address.";
+    Err(refused("avatar_not_stored", message))
 }
 
 /// Deletes an agent profile. For global agents, removes `{data_dir}/agents/{id}.json` first and

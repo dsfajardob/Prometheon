@@ -41,6 +41,8 @@ import {
   Button,
   DropdownMenuItem,
   SectionHeading,
+  TextWithPictures,
+  useAttachmentHost,
 } from '@prometheon/ui';
 import { AnswerContext } from './AnswerGatePanel';
 import {
@@ -377,6 +379,7 @@ function ServerFacts(props: { readonly report: SessionSummaryReport; readonly co
 }
 
 export function SummaryView(props: SummaryViewProps): ReactElement {
+  const pictureUrl = useAttachmentHost()?.url ?? null;
   const {
     session,
     questionClient,
@@ -878,10 +881,10 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
                   <p className="whitespace-pre-wrap break-words font-medium text-foreground">
                     {question.prompt_text}
                   </p>
-                  <p className="whitespace-pre-wrap break-words text-secondary-foreground">
-                    <span className="text-muted-foreground">{STRINGS.answerPrefix}</span>
-                    {answer}
-                  </p>
+                  <div className="flex gap-1 text-secondary-foreground">
+                    <span className="shrink-0 whitespace-pre text-muted-foreground">{STRINGS.answerPrefix}</span>
+                    <TextWithPictures text={answer} pictureUrl={pictureUrl} className="min-w-0" testId={`summary-decided-answer-${question.id}`} />
+                  </div>
                   <p
                     data-testid={`summary-decided-by-${question.id}`}
                     className="text-[11px] text-muted-foreground"

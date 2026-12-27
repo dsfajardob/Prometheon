@@ -38,6 +38,7 @@ import {
 import {
   createAgentCardsApiClient,
   createCustomAgentsApiClient,
+  createRetentionApiClient,
   createSpec002ApiClient,
   createSpec003ApiClient,
   createTrialsApiClient,
@@ -49,6 +50,7 @@ import {
   type CustomAgentsApiClient,
   type HarnessConfigApiClient,
   type LibraryApiClient,
+  type RetentionApiClient,
   type Spec002ApiClient,
   type Spec003ApiClient,
   type TrialsApiClient,
@@ -59,6 +61,9 @@ import {
 import { TrialRunPanel } from '@prometheon/inspectors';
 import { BuilderModalSheet } from '../builder';
 import { resolveApiBaseUrl } from '../origin';
+import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
+import { RenameField } from '../settings/RenameField';
+import { projectPictureHost } from '../pictureHost';
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { createDefaultPluginRegistry } from '../registry';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
@@ -72,6 +77,7 @@ import {
 import type { AgentNamedItem } from '@prometheon/nodes';
 import {
   ActionMenu,
+  AttachmentHostContext,
   Badge,
   Button,
   Dialog,
@@ -88,6 +94,7 @@ import {
   PageContainer,
   PageHeader,
   SectionHeading,
+  agentAvatarSrc,
 } from '@prometheon/ui';
 import { AgentPluginsSection } from '../plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './ProjectAgentsOverridesView';
@@ -157,6 +164,8 @@ export interface AgentsTabProps {
   readonly agentCardsClient?: AgentCardsApiClient | undefined;
   readonly customAgentsClient?: CustomAgentsApiClient | undefined;
   readonly builderClient?: BuilderApiClient | undefined;
+  /** Archive, archived agents and the delete preview; by default the daemon's. */
+  readonly retentionClient?: RetentionApiClient | undefined;
   readonly onAgentRestored?:
     | ((agentId: AgentId, detail: EntityVersionDetail) => void | Promise<void>)
     | undefined;
@@ -461,7 +470,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onLoadStarterAgents,
     onOpenHarness,
     harnessClient,
-    workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, libraryClient, agentCardsClient, customAgentsClient, builderClient, onAgentRestored, registry,
+    workerClient, projectRootPath, trialsClient, spec002Client, spec003Client, versionsClient, libraryClient, agentCardsClient, customAgentsClient, builderClient, onAgentRestored, registry, retentionClient,
     hideLibraryPanel = false,
   } = props;
   const savedCatalog = useCatalogStore((state) => state.saved);
@@ -475,6 +484,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const resolvedLibraryClient = useMemo<LibraryApiClient>(() => libraryClient ?? createLibraryApiClient({ baseUrl: apiBaseUrl }), [apiBaseUrl, libraryClient]);
   const resolvedAgentCardsClient = useMemo<AgentCardsApiClient>(() => agentCardsClient ?? createAgentCardsApiClient({ baseUrl: apiBaseUrl }), [agentCardsClient, apiBaseUrl]);
   const resolvedCustomAgentsClient = useMemo<CustomAgentsApiClient>(() => customAgentsClient ?? createCustomAgentsApiClient({ baseUrl: apiBaseUrl }), [apiBaseUrl, customAgentsClient]);
+  const retention = useMemo<RetentionApiClient>(() => retentionClient ?? createRetentionApiClient(apiBaseUrl), [apiBaseUrl, retentionClient]);
+  const [archivedAgents, setArchivedAgents] = useState<readonly AgentProfile[]>([]);
+  const [renamingAgentId, setRenamingAgentId] = useState<AgentId | null>(null);
+  const [deletingAgent, setDeletingAgent] = useState<AgentProfile | null>(null);
   const cardsByAgentId = useAgentCardsStore((s) => s.cardsByAgentId);
   const loadAgentCards = useAgentCardsStore((s) => s.loadAgentCards);
   const libraryItems = useLibraryStore((s) => s.items);
@@ -675,21 +688,31 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
 
   const resolvedRegistry = useMemo<PluginRegistry>(() => registry ?? createDefaultPluginRegistry(), [registry]);
 
+  // The daemon lists archived agents only when asked: they are read while they are shown.
+  const archivedScope = projectId !== null && projectId.trim().length > 0 ? projectId : undefined;
+  useEffect(() => {
+    if (!showArchived) return undefined;
+    let cancelled = false;
+    retention.listArchivedAgents(archivedScope).then((list) => { if (!cancelled) setArchivedAgents(list); }, () => undefined);
+    return (): void => { cancelled = true; };
+  }, [showArchived, retention, archivedScope]);
+
   const effectiveAgents = useMemo<readonly AgentProfile[]>(() => {
-    if (sessionImportedAgents.length === 0) {
+    const extra = [...sessionImportedAgents, ...(showArchived ? archivedAgents : [])];
+    if (extra.length === 0) {
       return agents;
     }
     const byId = new Map<AgentId, AgentProfile>();
     for (const agent of agents) {
       byId.set(agent.id, agent);
     }
-    for (const imported of sessionImportedAgents) {
+    for (const imported of extra) {
       if (!byId.has(imported.id)) {
         byId.set(imported.id, imported);
       }
     }
     return [...byId.values()];
-  }, [agents, sessionImportedAgents]);
+  }, [agents, sessionImportedAgents, showArchived, archivedAgents]);
 
   const templateAgents = useMemo<readonly AgentProfile[]>(() => {
     const offlineAgents = getOfflineBundledAgents(harnessClient);
@@ -814,6 +837,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   }, [harnessClient]);
 
   const isProjectContext = projectId !== null && projectId.trim().length > 0;
+  // A project agent's picture goes to the project's CAS (avatar_cas_hash).
+  const pictureHost = useMemo(() => (isProjectContext ? projectPictureHost(projectId) : null), [isProjectContext, projectId]);
   // A new agent starts from the default CLI in force: the project's when created in a project, else the user's.
   const userDefaultCli = useAppSettingsStore((s) => s.effective?.default_cli.effective ?? null);
   const projectDefaultCli = useAppSettingsStore((s) => (isProjectContext ? s.projectEffective[projectId]?.default_cli.effective : undefined));
@@ -1344,6 +1369,29 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     }
   }
 
+  async function archiveAgent(agent: AgentProfile, archived: boolean): Promise<void> {
+    setRosterErrors([]);
+    try {
+      await retention.setArchived('agent', agent.id, archived);
+      syncLoadedAgent(await resolvedSpec002Client.getAgent(agent.id), false);
+    } catch (err: unknown) {
+      setRosterErrors(collectRosterErrorMessages(err));
+    }
+  }
+
+  /** Renames in place; the daemon's refusal (a taken name) is answered under the field. */
+  async function renameAgent(agent: AgentProfile, name: string): Promise<string | null> {
+    const req: UpdateAgentProfileRequest = { ...toUpdatePayload(agent), name };
+    const prevRev = readAgentRevision(agent.id);
+    try {
+      const updated = prevRev !== null ? await onUpdateAgent(agent.id, req, { ifMatchRevision: prevRev }) : await onUpdateAgent(agent.id, req);
+      if (updated !== undefined && updated !== null) { applySavedAgentUpdate(updated, prevRev, false); return null; }
+      return collectStoreAgentErrors()[0] ?? null;
+    } catch (err: unknown) {
+      return extractFormErrors(err)['name'] ?? collectRosterErrorMessages(err)[0] ?? 'The name was not saved.';
+    }
+  }
+
   const syncLoadedAgent = (loaded: AgentProfile, updateEditor: boolean): void => {
     const rev = resolvedSpec002Client.getAgentRevision?.(loaded.id) ?? null;
     if (rev !== null) useAgentRosterStore.getState().setAgentRevision(loaded.id, rev);
@@ -1641,6 +1689,21 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     />
   );
 
+  const deleteDialogElement: ReactElement = (
+    <DeleteImpactDialog
+      target={deletingAgent === null ? null : { kind: 'agent', id: deletingAgent.id, name: deletingAgent.name, permanent: (deletingAgent.project_id ?? null) !== null }}
+      client={retention}
+      onCancel={(): void => { setDeletingAgent(null); }}
+      onConfirm={async (): Promise<void> => {
+        if (deletingAgent === null) return;
+        const gone = deletingAgent;
+        // A refusal (the agent is in use) is told by the roster's error banner.
+        const deleted = await runDeleteAgent(gone);
+        setDeletingAgent(null);
+        if (deleted) setEditorState((prev) => (prev !== null && prev.mode === 'edit' && prev.agent.id === gone.id ? null : prev));
+      }}
+    />
+  );
   const versionsDrawerElement: ReactElement | null =
     versionsAgent !== null ? (
       <div className="h-full shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30">
@@ -1763,6 +1826,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             </div>
           </div>
 
+          <AttachmentHostContext value={pictureHost}>
           <CustomAgentActionsProvider
             value={{
               onLoadCustomCode: (agentId) =>
@@ -1847,18 +1911,16 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             onDelete={
               editorState.mode === 'edit'
                 ? (selected): void => {
-                    void runDeleteAgent(selected).then((deleted) => {
-                      if (deleted) {
-                        setEditorState(null);
-                      }
-                    });
+                    setDeletingAgent(selected);
                   }
                 : undefined
             }
             />
           </CustomAgentActionsProvider>
+          </AttachmentHostContext>
         </div>
         {versionsDrawerElement}
+        {deleteDialogElement}
         {trialDrawerElement}
         {testAgentDialogElement}
         {recoveryOverlayElement}
@@ -2276,17 +2338,18 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                                       item !== undefined,
                                   )
                               : [];
+                          if (renamingAgentId === agent.id) {
+                            return (
+                              <RenameField key={agent.id} value={agent.name} label="Agent name" testId={`agent-rename-input-${agent.id}`} onSave={(name) => renameAgent(agent, name)} onDone={(): void => { setRenamingAgentId(null); }} />
+                            );
+                          }
                           return (
                             <AgentCard
                               key={agent.id}
                               agent={agent}
                               harnesses={resolvedHarnesses}
                               performanceCard={cardsByAgentId[agent.id] ?? null}
-                              avatarUrl={
-                                agent.ui_meta?.avatar_file
-                                  ? resolveAvatarUrl(agent.id, agent.updated_at_utc_ms)
-                                  : undefined
-                              }
+                              avatarUrl={agentAvatarSrc(agent, { picture: pictureHost?.url ?? null, file: resolveAvatarUrl })}
                               viewMode={viewMode}
                               showCategory={false}
                               scopeLabel={
@@ -2306,9 +2369,9 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                               onDuplicate={(selected): void => {
                                 void runDuplicateAgent(selected);
                               }}
-                              onDelete={(selected): void => {
-                                void runDeleteAgent(selected);
-                              }}
+                              onDelete={setDeletingAgent}
+                              onRename={(selected): void => { setRenamingAgentId(selected.id); }}
+                              onArchive={(selected, archived): void => { void archiveAgent(selected, archived); }}
                               updateOffer={agentOffer(agent.id)}
                               onInstallUpdate={setInstallAgent}
                               onQuickModelChange={(
@@ -2360,6 +2423,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       </div>
 
       {versionsDrawerElement}
+      {deleteDialogElement}
       {recentlyDeletedDrawerElement}
       {trialDrawerElement}
       {testAgentDialogElement}

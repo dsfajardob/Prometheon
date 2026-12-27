@@ -533,6 +533,10 @@ fn row_to_session(
     let mut session: Session = serde_json::from_str(&session_json)?;
     // Written once outside the session's JSON: the column is the record.
     session.first_version_at_utc_ms = col_first_version;
+    // The archive and delete marks are their columns (step 65), never the JSON.
+    let mark = |col: &str| row.try_get::<Option<i64>, _>(col).ok().flatten();
+    session.archived_at_utc_ms = mark("archived_at_utc_ms");
+    session.deleted_at_utc_ms = mark("deleted_at_utc_ms");
     // The launch snapshot is written once at insert; the column wins over later rewrites.
     if let Some(raw) = col_snapshot {
         session.launch_snapshot = Some(serde_json::from_str(&raw)?);
@@ -909,12 +913,19 @@ impl WorkspaceDb {
         page: Option<SessionPage>,
     ) -> Result<Vec<Session>, DaemonError> {
         let tail = if page.is_some() { "LIMIT ?3" } else { "" };
+        // A deleted session waits in Recently Deleted: no list shows it.
+        let live = "deleted_at_utc_ms IS NULL";
+        let filter = if filter.is_empty() {
+            format!("WHERE {live}")
+        } else {
+            format!("{filter} AND {live}")
+        };
         let ids = format!(
             "SELECT id FROM sessions {filter} ORDER BY updated_at_utc_ms DESC, id ASC {tail}"
         );
         let sql = format!(
             "SELECT session_json, spec_id, spec_version, launch_snapshot_json,
-             first_version_at_utc_ms
+             first_version_at_utc_ms, archived_at_utc_ms, deleted_at_utc_ms
              FROM sessions {filter}
              ORDER BY updated_at_utc_ms DESC, id ASC {tail}"
         );
@@ -956,19 +967,111 @@ impl WorkspaceDb {
         Ok(sessions)
     }
 
-    /// Loads a [`Session`] by [`SessionId`], or `None` if absent.
+    /// Loads a [`Session`] by [`SessionId`], or `None` if absent or deleted.
     pub async fn get_session(
         &self,
         id: &SessionId,
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Option<Session>, DaemonError> {
-        let row = sqlx::query(
-            "SELECT session_json, spec_id, spec_version, launch_snapshot_json,
-             first_version_at_utc_ms
-             FROM sessions
-             WHERE id = ?1",
+        self.read_session(id, project_override, false).await
+    }
+
+    /// The session `id` and every session inside it (`top_session_id`), deleted or not.
+    pub async fn session_tree_with_deleted(
+        &self,
+        id: &SessionId,
+    ) -> Result<Vec<Session>, DaemonError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1 ORDER BY created_at_utc_ms",
         )
         .bind(id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        let mut tree = Vec::with_capacity(ids.len());
+        for one in ids {
+            tree.extend(self.read_session(&SessionId::new(one), None, true).await?);
+        }
+        Ok(tree)
+    }
+
+    /// Sets (`Some`) or clears the archive mark (or with `deleted`, the soft-delete mark of a
+    /// top session) of `id` and every session inside it; `false` when none changed. Nothing
+    /// else changes: a restore gets back all they held.
+    pub async fn set_session_mark(
+        &self,
+        id: &SessionId,
+        deleted: bool,
+        at: Option<i64>,
+    ) -> Result<bool, DaemonError> {
+        let sql = if deleted {
+            "UPDATE sessions SET deleted_at_utc_ms = ?2 WHERE (id = ?1 OR top_session_id = ?1)
+             AND (deleted_at_utc_ms IS NULL) = (?2 IS NOT NULL)
+             AND EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND parent_session_id IS NULL)"
+        } else {
+            "UPDATE sessions SET archived_at_utc_ms = ?2
+             WHERE (id = ?1 OR top_session_id = ?1) AND deleted_at_utc_ms IS NULL"
+        };
+        let done = sqlx::query(sql).bind(id.as_str()).bind(at);
+        Ok(done.execute(self.pool()).await?.rows_affected() > 0)
+    }
+
+    /// The deleted top sessions: id, title and when each was deleted, the newest first.
+    pub async fn list_deleted_sessions(
+        &self,
+    ) -> Result<Vec<(SessionId, String, i64)>, DaemonError> {
+        let rows: Vec<(String, Option<String>, i64)> = sqlx::query_as(
+            "SELECT id, json_extract(session_json, '$.title'), deleted_at_utc_ms FROM sessions
+             WHERE deleted_at_utc_ms IS NOT NULL AND parent_session_id IS NULL
+             ORDER BY deleted_at_utc_ms DESC, id ASC",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let rows = rows.into_iter();
+        Ok(rows
+            .map(|(id, title, at)| (SessionId::new(id), title.unwrap_or_default(), at))
+            .collect())
+    }
+
+    /// The archive and delete marks of every marked session, by id, for search hits.
+    pub async fn session_marks(
+        &self,
+    ) -> Result<HashMap<String, (Option<i64>, Option<i64>)>, DaemonError> {
+        let rows: Vec<(String, Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT id, archived_at_utc_ms, deleted_at_utc_ms FROM sessions
+             WHERE archived_at_utc_ms IS NOT NULL OR deleted_at_utc_ms IS NOT NULL",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().map(|(id, a, d)| (id, (a, d))).collect())
+    }
+
+    /// How many agent runs the sessions `ids` hold (every session's with `None`).
+    pub async fn count_session_runs(&self, ids: Option<&[SessionId]>) -> Result<u32, DaemonError> {
+        let list = ids.map(|ids| serde_json::to_string(&ids)).transpose()?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM invocations
+             WHERE ?1 IS NULL OR session_id IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(list)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    async fn read_session(
+        &self,
+        id: &SessionId,
+        project_override: Option<(&ProjectId, &str)>,
+        with_deleted: bool,
+    ) -> Result<Option<Session>, DaemonError> {
+        let row = sqlx::query(
+            "SELECT session_json, spec_id, spec_version, launch_snapshot_json,
+             first_version_at_utc_ms, archived_at_utc_ms, deleted_at_utc_ms
+             FROM sessions
+             WHERE id = ?1 AND (?2 OR deleted_at_utc_ms IS NULL)",
+        )
+        .bind(id.as_str())
+        .bind(with_deleted)
         .fetch_optional(self.pool())
         .await?;
 
@@ -1317,9 +1420,15 @@ impl WorkspaceDb {
     /// Deletes a [`Session`], every session inside it (whose `top_session_id` it is), their
     /// `session_folders` bindings, the files they collected with their tries and picture
     /// requests, and the handovers of its tree with their folders (HANDOVER-03), in one
-    /// transaction. Returns `true` if the session's own row was removed.
-    pub async fn delete_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
+    /// transaction. Its finished runs are kept as day totals first (`usage_kept`, the local day
+    /// at `offset_minutes`). Returns `true` if the session's own row was removed.
+    pub async fn delete_session(
+        &self,
+        id: &SessionId,
+        offset_minutes: i32,
+    ) -> Result<bool, DaemonError> {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        crate::usage_kept::keep_tree_usage(&mut tx, id, offset_minutes).await?;
         let handed: Vec<(String, String)> = sqlx::query_as(
             "DELETE FROM handovers
              WHERE ?1 IN (top_session_id, parent_session_id, child_session_id)
@@ -2419,6 +2528,8 @@ mod tests {
             protected_documents: None,
             spec_unchecked: None,
             active_nodes: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         };
 
         db.create_session(&session).await?;
@@ -2473,7 +2584,7 @@ mod tests {
             assert!(!raw.contains(key), "{key} in {raw}");
         }
 
-        assert!(db.delete_session(&sid).await?);
+        assert!(db.delete_session(&sid, 0).await?);
         let sf_after: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM session_folders WHERE session_id = ?1")
                 .bind(sid.as_str())
@@ -2654,7 +2765,7 @@ mod tests {
         assert_eq!(ro.count_open_review_comments(&sid, &card_a).await?, 0);
 
         // Deleting the session deletes all of its comments across cards.
-        assert!(db.delete_session(&sid).await?);
+        assert!(db.delete_session(&sid, 0).await?);
         assert!(ro.list_review_comments(&sid, &card_a).await?.is_empty());
         assert!(ro.list_review_comments(&sid, &card_b).await?.is_empty());
         Ok(())

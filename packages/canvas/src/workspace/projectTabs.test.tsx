@@ -1804,6 +1804,28 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     vi.restoreAllMocks();
   });
 
+  it('removes the project from its own page, files left on disk (browser check 5)', async () => {
+    const project = makeProject({});
+    const onRemoveProject = vi.fn(() => Promise.resolve());
+    render(
+      <ProjectWorkspaceView
+        project={project} activeTab="flows" onBackToProjects={vi.fn()} onRemoveProject={onRemoveProject}
+        projectFlows={[]} agents={[]} harnesses={[]} specs={[]} activeSpecDetail={null} includeArchivedSpecs={false} sessions={[]}
+        onAssignFlowSlot={vi.fn()} onRunSingleAgentFlow={vi.fn()} onRefreshHarnesses={vi.fn()}
+        onCreateAgent={vi.fn().mockResolvedValue(null)} onUpdateAgent={vi.fn().mockResolvedValue(null)} onDuplicateAgent={vi.fn().mockResolvedValue(null)}
+        onDeleteAgent={vi.fn().mockResolvedValue(true)} onToggleIncludeArchivedSpecs={vi.fn()} onSelectSpec={vi.fn().mockResolvedValue(null)}
+        onCreateSpec={vi.fn().mockResolvedValue(null)} onUpdateSpec={vi.fn().mockResolvedValue(null)} onCopySpecToProject={vi.fn().mockResolvedValue(null)}
+        onSaveInstruction={vi.fn().mockResolvedValue(project)} onUpdateFolders={vi.fn().mockResolvedValue(project)}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('workspace-project-menu'));
+    expect(screen.getByTestId('workspace-remove-project').textContent).toContain('Files stay on disk');
+    fireEvent.click(screen.getByTestId('workspace-remove-project'));
+    expect(onRemoveProject).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('delete-impact-confirm'));
+    await waitFor(() => { expect(onRemoveProject).toHaveBeenCalledTimes(1); });
+  });
+
   it('renders the 7-tab bar (Sessions..Settings, no Knowledge tab) and surfaces documents_folder in InstructionTab', () => {
     const project = makeProject({
       settings: {

@@ -5,9 +5,10 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
-import type { ComponentType, LazyExoticComponent, ReactElement } from 'react';
+import type { ComponentType, KeyboardEvent, LazyExoticComponent, ReactElement } from 'react';
 import { describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
@@ -27,6 +28,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   createFlowApiClient,
+  createPromptPartsClient,
   createVersionsApiClient,
   evaluateNodeReplacements,
   mayCarryStopsYolo,
@@ -37,9 +39,10 @@ import {
   usePluginsStore,
   useProjectStore,
   useRunTelemetryStore,
+  useNavigationStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { FlowApiClient, InvocationsApiClient, PluginsApiClient, VersionsApiClient } from '@prometheon/domain';
+import type { FlowApiClient, InvocationsApiClient, PluginsApiClient, PromptPartsClient, VersionsApiClient } from '@prometheon/domain';
 import { getOfflineBundledAgents } from './offlineDefinitions';
 import {
   NodeReplacementPanel,
@@ -49,7 +52,7 @@ import {
 import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './workspace/ProjectAgentsOverridesView';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
-import { Button, DrawerShell, toast } from '@prometheon/ui';
+import { Button, DrawerShell, ErrorBoundary, toast, trapTab, useFocusReturn } from '@prometheon/ui';
 import {
   ArrowLeftRight,
   Copy,
@@ -80,6 +83,8 @@ export interface LazyInspectorHostProps {
   readonly flowsClient?: Pick<FlowApiClient, 'listFlows'> | undefined;
   /** Reads a flow's saved versions; defaults to the daemon at `apiBaseUrl`. */
   readonly versionsClient?: Pick<VersionsApiClient, 'listVersions'> | undefined;
+  /** Reads an invocation's prompt parts by source; defaults to the daemon at `apiBaseUrl`. */
+  readonly promptPartsClient?: Pick<PromptPartsClient, 'invocationParts'> | undefined;
 }
 
 type InspectorHostMode = 'inspect' | 'config' | 'replace';
@@ -102,6 +107,17 @@ function getLazyInspectorComponent(
   const next = lazy(() => plugin.loadComponent());
   lazyInspectorCache.set(plugin.id, next);
   return next;
+}
+
+/** Below 1280px the inspector covers the canvas (DESIGN §5): the host then holds the focus. */
+function useOverlaysCanvas(): boolean {
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 1280);
+  useEffect(() => {
+    const fit = (): void => { setNarrow(window.innerWidth < 1280); };
+    window.addEventListener('resize', fit);
+    return (): void => { window.removeEventListener('resize', fit); };
+  }, []);
+  return narrow;
 }
 
 function InspectorSuspenseFallback(props: {
@@ -207,6 +223,11 @@ export function LazyInspectorHost(
     runWorkspace,
   } = props;
 
+  const overlay = useOverlaysCanvas();
+  // Overlaying, the whole host is the trapped surface: its mode tabs and actions sit inside it,
+  // so the drawers within stay docked (a trap of their own would leave the tabs out).
+  const hostRef = useRef<HTMLDivElement>(null);
+  useFocusReturn(hostRef, overlay ? (panel): HTMLElement => panel : null);
   // Subscribes exclusively to the selected node's runtime snapshot and logs.
   const runtime = useRunTelemetryStore(selectNodeRuntime(node.id));
   const logs = useRunTelemetryStore(selectNodeLogs(node.id));
@@ -267,6 +288,7 @@ export function LazyInspectorHost(
   const isFlowStep = 'SubFlow' in node.kind;
   const flowsClient = useMemo(() => props.flowsClient ?? createFlowApiClient(apiBaseUrl), [props.flowsClient, apiBaseUrl]);
   const versionsClient = useMemo(() => props.versionsClient ?? createVersionsApiClient(apiBaseUrl), [props.versionsClient, apiBaseUrl]);
+  const promptPartsClient = useMemo(() => props.promptPartsClient ?? createPromptPartsClient(apiBaseUrl), [props.promptPartsClient, apiBaseUrl]);
   const [availableFlows, setAvailableFlows] = useState<readonly FlowSummary[]>([]);
   useEffect(() => {
     if (!isFlowStep) return undefined;
@@ -381,6 +403,10 @@ export function LazyInspectorHost(
 
   return (
     <div
+      ref={hostRef}
+      {...(overlay
+        ? { tabIndex: -1, onKeyDown: (event: KeyboardEvent<HTMLDivElement>): void => { trapTab(event, hostRef.current); } }
+        : {})}
       data-testid="lazy-inspector-host"
       data-node-id={node.id}
       className="flex h-full max-w-[46vw] shrink-0 flex-col bg-background text-foreground"
@@ -581,6 +607,11 @@ export function LazyInspectorHost(
             </FlowStepsProvider>
           </DrawerShell>
         ) : activeInspector !== undefined ? (
+          // A crashing inspector panel stays inside its own boundary; the graph beside it keeps working.
+          <ErrorBoundary
+            key={`${activeInspector.id}:${node.id}`} title="This panel stopped working." secondary={{ label: 'Close panel', onClick: onClose }}
+            onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="inspector-error-boundary"
+          >
           <Suspense
             fallback={
               <InspectorSuspenseFallback
@@ -604,13 +635,16 @@ export function LazyInspectorHost(
               loadToolCalls: invocationsClient?.listToolCalls ?? null,
               invocationId: runtime?.invocationId ?? null,
               loadInvocation: invocationsClient?.getInvocation ?? null,
+              loadPromptParts: promptPartsClient.invocationParts,
               showBrainWriteGrant: activeGrants.brainWrite,
               showKnowledgeGrant: activeGrants.knowledgeEnabled,
               availableFlows,
               loadFlowVersions,
               projectFolders,
+              overlay,
             })}
           </Suspense>
+          </ErrorBoundary>
         ) : (
           <DrawerShell
             title={resolvedNodeTitle}

@@ -273,6 +273,13 @@ pub struct DaemonHealth {
     pub status: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub startup_warnings: Vec<StartupWarning>,
+    /// The daemon's version: a page served by an older daemon offers to reload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The daemon's clock when it answered, for relative times in the browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub server_time_utc_ms: Option<i64>,
 }
 
 #[cfg(test)]

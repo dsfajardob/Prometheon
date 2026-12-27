@@ -209,6 +209,8 @@ fn build_cloned_agent(
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
         loop_guard: None,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     };
 
     PlannedAgentCreation { config, profile }
@@ -388,6 +390,7 @@ mod tests {
                     price_per_mtok: None,
                     supports_vision: None,
                     local: None,
+                    tokenizer: None,
                 }],
                 default_model: Some("claude-sonnet-4-6".to_owned()),
                 install_hint: None,
@@ -409,6 +412,7 @@ mod tests {
                     price_per_mtok: None,
                     supports_vision: None,
                     local: None,
+                    tokenizer: None,
                 }],
                 default_model: Some("gpt-5.4".to_owned()),
                 install_hint: None,
@@ -659,6 +663,8 @@ mod tests {
             created_at_utc_ms: 1,
             updated_at_utc_ms: 1,
             loop_guard: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         };
         let descriptors = sample_descriptors();
         let installed = BTreeSet::from([HarnessId::new("Codex")]);

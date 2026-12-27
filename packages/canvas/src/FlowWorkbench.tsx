@@ -20,17 +20,22 @@ import type {
   RecentlyDeletedItem,
   RunEvent,
   RunProjectFlowRequest,
+  RunStatus,
   SearchHit,
   Session,
   StartRunResponse,
+  TurnStatus,
 } from '@prometheon/contracts';
 import { PlanWindowsContext } from '@prometheon/contracts';
 import { usePlanMeterView } from './plans/PlanMeterStrip';
+import { DashboardClientContext } from './dashboard/dashboardLinks';
 import {
   FlowApiError,
   createBlankTurnAwareFlow,
   createChatApiClient,
   createDisclaimerApiClient,
+  createDashboardApiClient,
+  createEnvironmentApiClient,
   createEstimateApiClient,
   createFlowApiClient,
   createGitDeliveryApiClient,
@@ -49,6 +54,7 @@ import {
   useAgentRosterStore,
   useAttentionStore,
   useCatalogStore,
+  useConnectionStore,
   useDisclaimerStore,
   useFlowGraphStore,
   useNavigationStore,
@@ -61,6 +67,7 @@ import type {
   ArtifactsApiClient,
   AttentionStoreState,
   DisclaimerApiClient,
+  EnvironmentApiClient,
   InvocationsApiClient,
   LimitsApiClient,
   FlowApiClient,
@@ -74,18 +81,26 @@ import type {
   WorkerApiClient,
 } from '@prometheon/domain';
 import { LimitHoldsProvider } from '@prometheon/nodes';
-import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
+import {
+  AgentAvatarUrlsContext, ErrorBoundary, GLOSSARY_TERMS, GlossaryNavigationProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
+  TooltipProvider, useAnnounceTransition,
+} from '@prometheon/ui';
+import type { GlossaryTermId } from '@prometheon/ui';
+import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
 import { ExecutionDisclaimerDialog } from './trust/ExecutionDisclaimerPanel';
-import { AppSidebar } from './AppSidebar';
+import { AppSidebar, toggleSidebarFromKeyboard } from './AppSidebar';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
 import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
 import { createDefaultPluginRegistry } from './registry';
-import { GlobalCommandPalette, useGlobalShortcuts } from './search/GlobalCommandPalette';
-import { KeyboardShortcutsModal } from './search/KeyboardShortcutsModal';
+import { GlobalCommandPalette } from './search/GlobalCommandPalette';
+import type { PaletteEntry } from './search/GlobalCommandPalette';
+import type { FlowsStartWith } from './flows/FlowsOverviewPage';
+import { KeyboardShortcutsModal, useAppShortcuts, useOpenKeyboardShortcutsRequest } from './search/KeyboardShortcutsModal';
+import { daemonAgentAvatarUrls } from './agentAvatarUrls';
 import { NewSessionModal, SessionWorkspace } from './session';
 import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from './versions/UndoBanner';
 
@@ -116,6 +131,10 @@ export interface FlowWorkbenchProps {
     | ((session: Session) => ReactElement)
     | undefined;
   readonly onOpenNewSessionModal?: (() => void) | undefined;
+  /** Reads the daemon's version (`GET /api/health`); defaults to the daemon at `apiBaseUrl`. */
+  readonly healthClient?: Pick<EnvironmentApiClient, 'getHealth'> | undefined;
+  /** The version this page was built as; defaults to the build's own. */
+  readonly clientVersion?: string | null | undefined;
 }
 
 type FlowsSubView = 'directory' | 'graph';
@@ -157,6 +176,38 @@ function normalizeLoadedFlowLayout(graph: FlowGraph): FlowGraph {
   return withAnchors;
 }
 
+const RUN_WORDS: Readonly<Record<RunStatus, string>> = {
+  Queued: 'is queued', Running: 'is running', Succeeded: 'finished', Failed: 'failed', Cancelled: 'was stopped', Interrupted: 'was interrupted',
+};
+const TURN_WORDS: Readonly<Record<TurnStatus, string>> = {
+  Pending: 'is waiting to start', Running: 'is running', WaitingForYou: 'is waiting for you', Done: 'is done', Skipped: 'was skipped', Failed: 'failed',
+};
+
+/**
+ * What the live region says: a run's, the open session's turn's and the connection's state when it
+ * changes. Only states are read, never a clock or a stream line, so nothing is said each second.
+ */
+export function ShellAnnouncements(): null {
+  const runId = useRunTelemetryStore((state) => state.activeRunId);
+  const runStatus = useRunTelemetryStore((state) => state.runStatus);
+  useAnnounceTransition(`${runId ?? ''}:${runStatus ?? ''}`, runStatus === null ? '' : `The run ${RUN_WORDS[runStatus]}.`);
+  const sessionId = useNavigationStore((state) => state.activeSessionId);
+  const turn = useSessionStore((state) => {
+    const session = state.sessions.find((s) => s.id === sessionId);
+    return session?.turns.find((t) => t.id === session.active_turn_id) ?? null;
+  });
+  useAnnounceTransition(turn === null ? '' : `${turn.id}:${turn.status}`, turn === null ? '' : `Turn “${turn.title}” ${TURN_WORDS[turn.status]}.`, sessionId ?? '');
+  const offline = useConnectionStore((state) => state.reach === 'offline');
+  // "Back online" is said by its toast, which is read out: said once, never twice.
+  useAnnounceTransition(offline ? 'offline' : 'reachable', offline ? 'Offline: live views are paused.' : '');
+  return null;
+}
+
+/** A term's Learn more and its palette row: the Glossary page at that term. */
+function openGlossaryTerm(term: GlossaryTermId): void {
+  useNavigationStore.getState().openGlossary(term);
+}
+
 export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const {
     apiBaseUrl,
@@ -176,12 +227,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
+    healthClient,
+    clientVersion,
   } = props;
 
   const resolvedApiBaseUrl = useMemo<string>(
     () => apiBaseUrl ?? resolveApiBaseUrl(),
     [apiBaseUrl],
   );
+  const agentAvatarUrls = useMemo(() => daemonAgentAvatarUrls(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
 
   const resolvedApiClient = useMemo<FlowApiClient>(
     () => apiClient ?? createFlowApiClient(resolvedApiBaseUrl),
@@ -214,6 +268,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const estimateClient = useMemo(() => createEstimateApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
+  const consumptionClient = useMemo(() => createDashboardApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   const chatClient = useMemo(() => createChatApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   const chatStreamClient = useMemo(() => resolvedApiClient.eventStreamClient?.() ?? null, [resolvedApiClient]);
 
@@ -332,10 +387,12 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [disconnectRunStream, resolvedApiClient],
   );
 
+  const [flowsStartWith, setFlowsStartWith] = useState<FlowsStartWith | null>(null);
   useEffect(() => {
     return useNavigationStore.subscribe((state, prevState) => {
       if (prevState.activePage === 'flows' && state.activePage !== 'flows') {
         setFlowsSubView('directory');
+        setFlowsStartWith(null);
       }
     });
   }, []);
@@ -431,6 +488,30 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     () => useAttentionStore.getState().watch(resolvedSpec003Client, resolvedApiClient.eventStreamClient?.() ?? null),
     [resolvedSpec003Client, resolvedApiClient],
   );
+  // Offline, catch-up and version prompts follow the same global socket's reconnects.
+  useEffect(() => {
+    const health = healthClient ?? createEnvironmentApiClient(resolvedApiBaseUrl);
+    return useConnectionStore.getState().watch({
+      stream: resolvedApiClient.eventStreamClient?.() ?? null,
+      readHealth: () => health.getHealth(),
+      clientVersion: clientVersion === undefined ? readBuildVersion() : clientVersion,
+    });
+  }, [healthClient, resolvedApiBaseUrl, resolvedApiClient, clientVersion]);
+  const offline = useConnectionStore((state) => state.reach === 'offline');
+  // From 1024 to 1199px the sidebar is its icon rail; it opens again when the window grows back.
+  // Only crossing 1200px folds or unfolds it, as view state: the person's own toggle wins in between.
+  useEffect(() => {
+    let wasNarrow: boolean | null = null;
+    const fit = (): void => {
+      const narrow = window.innerWidth < 1200;
+      if (narrow === wasNarrow) return;
+      wasNarrow = narrow;
+      useNavigationStore.getState().fitSidebarToWindow(narrow);
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return (): void => { window.removeEventListener('resize', fit); };
+  }, []);
   // The tab counts it as the sidebar does, without rendering the app again.
   useEffect(() => {
     const showCount = (state: AttentionStoreState): void => {
@@ -632,6 +713,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   }, [setActivePage]);
 
   const handleBackToFlows = useCallback((): void => {
+    setFlowsStartWith(null);
     setFlowsSubView('directory');
   }, []);
 
@@ -864,31 +946,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [disconnectRunStream, loadFlow],
   );
 
-  const handleApplyProjectRepo = useCallback(
-    (project: Project): void => {
-      useFlowGraphStore.getState().applyProjectRepoPath(project.root_path);
-      setFlowsSubView('graph');
-      setActivePage('flows');
-    },
-    [setActivePage],
-  );
-
-  const handleCreateNewFlowForProject = useCallback(
-    (project: Project): void => {
-      disconnectRunStream();
-      useRunTelemetryStore.getState().reset();
-      setApiErrors([]);
-      loadFlow(createBlankTurnAwareFlow(undefined, project.root_path));
-      setFlowsSubView('graph');
-      setActivePage('flows');
-    },
-    [disconnectRunStream, loadFlow, setActivePage],
-  );
-
   const handleOpenFlows = useCallback((): void => {
     setFlowsSubView('directory');
     setActivePage('flows');
   }, [setActivePage]);
+  // The dialog Home asked Flows to open; the page reads it once as it mounts, and leaving Flows forgets it.
+  const handleOpenFlowsWith = useCallback((startWith: FlowsStartWith): void => {
+    setFlowsStartWith(startWith);
+    handleOpenFlows();
+  }, [handleOpenFlows]);
 
   const handleOpenWatch = useCallback((): void => {
     setActivePage('watch');
@@ -1201,13 +1267,17 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const effectiveOpenNewSessionModal =
     onOpenNewSessionModal ?? defaultOpenNewSessionModal;
 
-  // Cmd/Ctrl-K and `?` (SEARCH-04): the palette jumps where a screen's own control goes.
+  // The shell's shortcuts (one registry, ACCESS-02): the palette jumps where a screen's own control goes.
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  useGlobalShortcuts(
-    () => { setPaletteOpen((was) => !was); },
-    () => { setShortcutsOpen(true); },
-  );
+  const showShortcuts = useCallback((): void => { setShortcutsOpen(true); }, []);
+  useOpenKeyboardShortcutsRequest(showShortcuts);
+  useAppShortcuts({
+    onPalette: () => { setPaletteOpen((was) => !was); },
+    onShortcuts: showShortcuts,
+    onSidebar: toggleSidebarFromKeyboard,
+    onGo: setActivePage,
+  });
   const searchClient = useMemo(() => createSearchApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   const paletteSearch = useCallback((q: string) => searchClient.search({ q }), [searchClient]);
   const needsYou = useAttentionStore((state) => state.items);
@@ -1283,40 +1353,60 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     ],
   );
 
+  // What the daemon's search does not index: templates (used as their card's Use does) and harness screens.
+  const paletteEntries = useMemo<readonly PaletteEntry[]>(() => [
+    ...flowTemplates.map((template): PaletteEntry => ({
+      id: `template-${template.id}`, group: 'Templates', label: template.name, keywords: [template.name, 'template'], hint: 'Use template',
+      onSelect: (): void => { handleUseFlowTemplate(template); setActivePage('flows'); },
+    })),
+    ...rosterHarnesses.map(({ descriptor }): PaletteEntry => ({
+      id: `harness-${descriptor.harness_id}`, group: 'Harness screens', label: descriptor.display_name,
+      keywords: [descriptor.display_name, descriptor.harness_id, descriptor.binary_name, 'harness'], hint: 'Open screen',
+      onSelect: (): void => { useNavigationStore.getState().openHarness(descriptor.harness_id); },
+    })),
+    // Each glossary term opens where its hint's Learn more goes.
+    ...Object.values(GLOSSARY_TERMS).map((term): PaletteEntry => ({
+      id: `glossary-${term.id}`, group: 'Glossary', label: `Glossary: ${term.label}`, keywords: [term.label, 'glossary'], hint: 'Explain',
+      onSelect: (): void => { openGlossaryTerm(term.id); },
+    })),
+  ], [flowTemplates, rosterHarnesses, handleUseFlowTemplate, setActivePage]);
+
   const effectiveRenderSessionWorkspace =
     renderSessionWorkspace ?? defaultRenderSessionWorkspace;
 
   return (
     <ThemeProvider>
       <TooltipProvider>
+        <AgentAvatarUrlsContext value={agentAvatarUrls}>
+        <GlossaryNavigationProvider onOpenTerm={openGlossaryTerm}>
         <LimitHoldsProvider holds={limitHolds} loadInvocation={invocationsClient?.getInvocation ?? null}>
         <PlanWindowsContext.Provider value={planWindows}>
+        <DashboardClientContext.Provider value={consumptionClient}>
         <div
           data-testid="flow-workbench"
           className="flex h-screen w-screen overflow-hidden bg-background text-foreground"
         >
+          <SkipToContentLink />
 {chromeless ? null : (
           <AppSidebar
             savedFlows={savedFlows}
             activeFlowId={flowId}
             onSelectFlow={handleSelectSavedFlow}
-            onCreateNewFlowForProject={handleCreateNewFlowForProject}
-            onApplyProjectRepo={handleApplyProjectRepo}
             onSelectWorkspaceProject={handleSelectWorkspaceProject}
             onOpenAgentLibrary={handleOpenAgentLibrary}
             spec002Client={resolvedSpec002Client}
-            onBrowseDirectory={handleBrowseDirectory}
-            onCreateDirectory={handleCreateDirectory}
           />
           )}
 
-          <div className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
+          <main id={MAIN_CONTENT_ID} data-live={offline ? 'offline' : 'online'} className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
+            <ConnectionStatusStrip />
             <RecoveryBannerStrip client={resolvedSpec003Client} />
             <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />
             <ExecutionDisclaimerDialog />
             <LimitHoldStrip client={limitsClient} harnesses={rosterHarnesses} agents={rosterAgents} catalog={savedCatalog} />
             {activePage === 'flows' ? (
-              flowsSubView === 'directory' ? (
+              <ErrorBoundary key={`flows-${flowsSubView}`} resetKey={flowId} page onHome={(): void => { setActivePage('home'); }} testId="page-error-boundary">
+              {flowsSubView === 'directory' ? (
                 <FlowsOverviewPage
                   savedFlows={savedFlows}
                   createdFlows={createdFlows}
@@ -1342,6 +1432,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   onTemplateInstantiated={handleTemplateInstantiated}
                   onTemplatesChanged={handleReloadTemplates}
                   onRefreshFlows={handleRefreshSavedFlows}
+                  startWith={flowsStartWith ?? undefined}
                 />
               ) : (
                 <DedicatedFlowGraphView
@@ -1384,7 +1475,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   onDeleteNode={removeNode}
                   onDismissBanner={handleDismissBanner}
                 />
-              )
+              )}
+              </ErrorBoundary>
             ) : (
               <WorkspacePages
                 activePage={activePage}
@@ -1402,6 +1494,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 storageClient={storageClient}
                 registry={resolvedRegistry}
                 onOpenFlows={handleOpenFlows}
+                onOpenFlowsWith={handleOpenFlowsWith}
                 onOpenWatch={handleOpenWatch}
                 onSelectFlow={handleSelectSavedFlow}
                 onSelectWorkspaceProject={handleSelectWorkspaceProject}
@@ -1415,7 +1508,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 onWatchSecondScreenChange={setWatchSecondScreen}
               />
             )}
-          </div>
+          </main>
 
           <NewSessionModal
             isOpen={isNewSessionModalOpen}
@@ -1449,6 +1542,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               openSession(item.session_id, item.turn_id == null ? undefined : 'turn');
             }}
             onOpenHit={openSearchHit}
+            entries={paletteEntries}
           />
           <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
           <VersionRecoveryOverlay
@@ -1463,9 +1557,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             onUndoError={(err): void => { setApiErrors(formatApiErrorMessages(err, 'Failed to undo.')); }}
           />
           <Toaster />
+          <LiveAnnouncer />
+          <ShellAnnouncements />
         </div>
+        </DashboardClientContext.Provider>
         </PlanWindowsContext.Provider>
         </LimitHoldsProvider>
+        </GlossaryNavigationProvider>
+        </AgentAvatarUrlsContext>
       </TooltipProvider>
     </ThemeProvider>
   );

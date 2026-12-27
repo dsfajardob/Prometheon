@@ -352,11 +352,7 @@ describe('Starter Flow Template Gallery, NewFlowModal & Home Integration (1440x9
       />,
     );
 
-    const starterSection = screen.getByTestId('home-section-starter-templates');
-    expect(
-      within(starterSection).getByTestId('home-starter-templates-count')
-        .textContent,
-    ).toBe('3');
+    const starterSection = screen.getByTestId('home-section-flows');
     expect(
       within(starterSection).getByTestId('flow-template-card-tpl_small_fix'),
     ).toBeTruthy();

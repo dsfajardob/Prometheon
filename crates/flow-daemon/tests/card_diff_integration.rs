@@ -478,6 +478,10 @@ async fn a_cards_diff_lines_raw_file_and_viewed_marks_are_served() -> TestResult
         .0,
         StatusCode::NO_CONTENT
     );
+    // A delete waits in Recently Deleted; its purge takes the marks.
+    let purge = format!("/api/retention/purge/session/{sid}");
+    let purged = call(&d, Method::DELETE, &purge, Value::Null).await?.0;
+    assert_eq!(purged, StatusCode::NO_CONTENT);
     assert!(marks().await?.is_empty());
     Ok(())
 }
