@@ -102,7 +102,7 @@ import { EstimateRanges } from './EstimateRanges';
 import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatAppetiteMinutes } from './estimateFormat';
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
-import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
+import { DeliveryTimingSelect, TargetBranchPicker, branchReadError, deliveryTimingLabel, folderHasGit } from '../workspace/TargetBranchPicker';
 import { AssetOutputPathOverride, deriveActivePluginGrants, withOutputPath } from '../workspace/ProjectAgentsOverridesView';
 import { EnvironmentStartLine, sessionHarnessIds } from '../workspace/ProjectEnvironmentPanel';
 
@@ -1470,7 +1470,7 @@ function NewSessionModalBody(
                   <span className="shrink-0 font-medium text-foreground">{tr('newSession.whereWorkGoes')}</span>
                   <span data-testid="new-session-delivery-summary" className="min-w-0 flex-1 truncate text-muted-foreground">
                     {[
-                      DELIVERY_TIMING_LABELS[shownTiming],
+                      deliveryTimingLabel(shownTiming),
                       ...deliveryFolders.map((f) => `${f.label} → ${targetBranchByFolderId[f.id] || tr('newSession.itsDefaultBranch')}`),
                     ].join(' · ')}
                   </span>

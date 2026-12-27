@@ -9,9 +9,9 @@ import {
   ActionMenu, Badge, Button,
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
   DropdownMenuItem, ErrorBanner, FIELD_CLASS, FieldErrorText, FolderPickerModal, NativeSelect, PageContainer,
-  Panel, SectionHeading, SettingRow,
+  Panel, SectionHeading, SettingRow, getLocale, translate, useI18n,
 } from '@prometheon/ui';
-import type { NativeSelectOption } from '@prometheon/ui';
+import type { MessageKey, MessageParams, NativeSelectOption } from '@prometheon/ui';
 import {
   CheckCircle2, Folder, FolderPlus, GitBranch, HardDrive, Lock, Pencil, Plus, RefreshCw, Save, ShieldCheck, Terminal, Trash2, Unlock, X,
 } from 'lucide-react';
@@ -24,9 +24,11 @@ import { DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit
 import type { AssetRulesDraft } from './shared';
 import { FolderUsageLine, useFolderUsage } from '../dashboard/dashboardLinks';
 import {
-  assetRulesToDraft, buildInputClassName, checkAssetRulesDraft, extractSubmissionError, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
+  assetRulesToDraft, buildInputClassName, checkAssetRulesDraft, extractSubmissionError, folderLinkState, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
   linkedFolderToInput, mergeFieldErrors, normalizeIgnoredCopyPath, parseFolderAccessMode, resolveOutputSinkPreview, validateIgnoredCopyPath,
 } from './shared';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface FoldersTabProps {
   readonly project: Project;
@@ -113,6 +115,7 @@ const NO_AGENTS: readonly AgentProfile[] = [];
 const DEFAULT_DOCUMENTS_PATH = 'docs/';
 
 export function FoldersTab(props: FoldersTabProps): ReactElement {
+  useI18n();
   const {
     project,
     saving = false,
@@ -297,9 +300,9 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     if (trimmed.length === 0) {
       setLocalFieldErrors({
         asset_output_subdir:
-          'Asset output subfolder is required (use "." for project root).',
+          tr('folders.subdirRequired'),
       });
-      setLocalErrorMessage('Please specify a valid asset output subfolder.');
+      setLocalErrorMessage(tr('folders.subdirInvalid'));
       return;
     }
 
@@ -366,7 +369,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
   // Git init is offered only on a writable linked folder that is not a Git repository.
   function offersGitInit(folder: LinkedFolder): boolean {
-    return apiClient?.initFolderGit !== undefined && folder.access === 'ReadWrite' && folder.is_writable_on_disk && getFolderLinkStatusMeta(folder).label === 'Non-Git';
+    return apiClient?.initFolderGit !== undefined && folder.access === 'ReadWrite' && folder.is_writable_on_disk && folderLinkState(folder) === 'non_git';
   }
 
   async function createViaApiOrUpdate(req: LinkedFolderInput): Promise<'linked' | 'failed'> {
@@ -389,10 +392,10 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
     const validationErrors: Record<string, string> = {};
     if (trimmedPath.length === 0) {
-      validationErrors['path'] = 'Folder path is required.';
+      validationErrors['path'] = tr('folders.pathRequired');
     }
     if (trimmedLabel.length === 0) {
-      validationErrors['label'] = 'Folder label is required.';
+      validationErrors['label'] = tr('folders.labelRequired');
     }
 
     if (Object.keys(validationErrors).length > 0) {
@@ -463,8 +466,8 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   async function submitDialog(): Promise<void> {
     if (!assetRules.ok) return;
     const errs: Record<string, string> = {};
-    if (dialogDraft.path.trim().length === 0) errs['path'] = 'Folder path is required.';
-    if (dialogDraft.label.trim().length === 0) errs['label'] = 'Folder label is required.';
+    if (dialogDraft.path.trim().length === 0) errs['path'] = tr('folders.pathRequired');
+    if (dialogDraft.label.trim().length === 0) errs['label'] = tr('folders.labelRequired');
     if (Object.keys(errs).length > 0) { setLocalFieldErrors(errs); return; }
     handleDismissError(); setDialogSaving(true);
     const trimmedPreviewCmd = dialogDraft.previewCommand.trim();
@@ -540,7 +543,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
       ((): Promise<BrowseDirectoryResponse> =>
         Promise.reject(
           new Error(
-            'Unable to reach the local daemon to browse folders. Start the daemon or enter a folder path directly.',
+            tr('folders.noDaemon'),
           ),
         )),
     [onBrowseDirectory],
@@ -566,25 +569,24 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
       <PageContainer width="wide" className="gap-6 [&>*]:max-w-5xl">
         <div className="flex min-w-0 flex-col gap-1">
           <SectionHeading
-            title="Folders"
+            title={tr('folders.title')}
             count={displayedFolders.length}
           />
           <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
-            Where deliverables and generated assets land, plus extra reference
-            or output folders every agent is told about.
+            {tr('folders.intro')}
           </p>
         </div>
 
         <ShellFolderWarning folders={displayedFolders} agents={agents} testId="folders-shell-warning" />
 
         <ErrorBanner
-          title="Folder Configuration Error"
+          title={tr('folders.errorTitle')}
           messages={errorBannerMessages}
           onDismiss={handleDismissError}
           testId="folders-error-banner"
         />
 
-        <Panel title="Project root" testId="primary-folder-panel">
+        <Panel title={tr('folders.root')} testId="primary-folder-panel">
           <div className="space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1 space-y-2">
@@ -612,12 +614,12 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   {isPrimaryWritableOnDisk ? (
                     <Badge tone="success" testId="primary-writable-indicator">
                       <Unlock className="h-3 w-3" aria-hidden="true" />
-                      <span>Writable on disk</span>
+                      <span>{tr('folders.writable')}</span>
                     </Badge>
                   ) : (
                     <Badge tone="danger" testId="primary-writable-indicator">
                       <Lock className="h-3 w-3" aria-hidden="true" />
-                      <span>Read-only on disk</span>
+                      <span>{tr('folders.readOnly')}</span>
                     </Badge>
                   )}
 
@@ -635,7 +637,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                       className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
                     >
                       <HardDrive className="h-3 w-3" aria-hidden="true" />
-                      <span>Non-Git workspace</span>
+                      <span>{tr('folders.nonGitWorkspace')}</span>
                     </span>
                   )}
                 </div>
@@ -654,7 +656,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                     htmlFor="folders-asset-output-subdir"
                     className="text-xs font-medium text-foreground"
                   >
-                    Asset output subfolder
+                    {tr('folders.subdir')}
                   </label>
                   <input
                     id="folders-asset-output-subdir"
@@ -693,7 +695,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   className="shrink-0"
                 >
                   <Save className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{savingSubdir ? 'Saving...' : 'Save subfolder'}</span>
+                  <span>{savingSubdir ? tr('folders.saving') : tr('folders.saveSubdir')}</span>
                 </Button>
               </div>
 
@@ -702,7 +704,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   id="folders-subdir-hint"
                   className="text-[11px] leading-4 text-muted-foreground"
                 >
-                  Standalone generated assets materialize under{' '}
+                  {tr('folders.subdirHint')}{' '}
                   <span className="font-mono break-all text-foreground">
                     {outputSinkPreview}
                   </span>
@@ -715,7 +717,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                     className="inline-flex items-center gap-1 text-[11px] text-status-success"
                   >
                     <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                    <span>Subfolder saved</span>
+                    <span>{tr('folders.subdirSaved')}</span>
                   </span>
                 ) : null}
               </div>
@@ -729,8 +731,8 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
             <div className="border-t border-border" data-testid="folders-delivery">
               <SettingRow
-                label="When work is delivered"
-                description="When a session's finished work goes into each folder's target branch. A session can change it when it starts."
+                label={tr('folders.deliveryLabel')}
+                description={tr('folders.deliveryHint')}
                 source={shownSettings.delivery_policy != null ? 'project' : 'app_default'}
                 inProject
                 testId="folders-delivery-timing"
@@ -740,8 +742,8 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                 )}
               </SettingRow>
               <SettingRow
-                label="Tidy up the app's branches after delivery"
-                description="Deletes card and session branches once Git shows they are merged into the target."
+                label={tr('folders.tidyLabel')}
+                description={tr('folders.tidyHint')}
                 source={shownSettings.tidy_up != null ? 'project' : 'app_default'}
                 inProject
                 testId="folders-tidy-up"
@@ -761,8 +763,8 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                 )}
               </SettingRow>
               <SettingRow
-                label="Sync spec documents to the repository"
-                description="Off: a session's documents stay in its own storage and the repository gets only the work. On: declared spec documents are copied into the folder below and back."
+                label={tr('folders.docsLabel')}
+                description={tr('folders.docsHint')}
                 source={shownSettings.documents_of_record != null ? 'project' : 'app_default'}
                 inProject
                 testId="folders-documents-sync"
@@ -784,8 +786,8 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               {docsSync ? (
                 <>
                   <SettingRow
-                    label="Documents go to"
-                    description="A writable Git folder of this project."
+                    label={tr('folders.docsFolder')}
+                    description={tr('folders.docsFolderHint')}
                     source={shownSettings.documents_folder_id != null ? 'project' : 'app_default'}
                     inProject
                     testId="folders-documents-folder"
@@ -799,13 +801,13 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                         className={FIELD_CLASS}
                         onChange={(e): void => { const v = e.currentTarget.value; void saveSettings({ documents_folder_id: v.length > 0 ? v : null }); }}
                       >
-                        <option value="">First writable folder</option>
+                        <option value="">{tr('folders.firstWritable')}</option>
                         {docsFolders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
                       </select>
                     )}
                   </SettingRow>
                   <SettingRow
-                    label="Path inside the folder"
+                    label={tr('folders.docsPath')}
                     source={shownSettings.documents_folder != null ? 'project' : 'app_default'}
                     inProject
                     error={docsPathError}
@@ -832,22 +834,22 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
         </Panel>
 
         <Panel
-          title="Linked folders"
+          title={tr('folders.linked')}
           testId="linked-folders-panel"
           headerRight={
             <div className="flex items-center gap-1.5">
-              <Button type="button" variant="ghost" size="xs" testId="folders-identity-check" title="Read who Git commits as in each folder again" onClick={identity.checkAgain}>
-                <RefreshCw className="h-3 w-3" aria-hidden="true" /><span>Check again</span>
+              <Button type="button" variant="ghost" size="xs" testId="folders-identity-check" title={tr('folders.checkAgainHint')} onClick={identity.checkAgain}>
+                <RefreshCw className="h-3 w-3" aria-hidden="true" /><span>{tr('folders.checkAgain')}</span>
               </Button>
               <Button type="button" variant="secondary" size="xs" disabled={isBusy} testId="add-folder-dialog-button" onClick={(): void => openFolderDialog()}>
-                <Plus className="h-3 w-3" aria-hidden="true" /><span>Add folder</span>
+                <Plus className="h-3 w-3" aria-hidden="true" /><span>{tr('folders.add')}</span>
               </Button>
             </div>
           }
         >
           {displayedFolders.length === 0 ? (
             <p className="text-[13px] text-muted-foreground">
-              No linked folders configured for this workspace yet.
+              {tr('folders.none')}
             </p>
           ) : (
             <div className="-my-1" data-testid="linked-folders-list">
@@ -888,7 +890,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                             tone="info"
                             testId={`linked-folder-primary-badge-${folder.id}`}
                           >
-                            Primary output
+                            {tr('folders.primary')}
                           </Badge>
                         ) : null}
                         <Badge
@@ -902,7 +904,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                         </Badge>
                         {targetBranch !== null && targetBranch.trim().length > 0 ? (
                           <Badge variant="outline" testId={`linked-folder-target-branch-${folder.id}`}>
-                            <GitBranch className="h-3 w-3" aria-hidden="true" /><span>Target: {targetBranch}</span>
+                            <GitBranch className="h-3 w-3" aria-hidden="true" /><span>{tr('folders.target', { branch: targetBranch })}</span>
                           </Badge>
                         ) : hasFolderGit ? (
                           <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
@@ -921,7 +923,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                                 : 'neutral'
                             }
                           >
-                            Read-only on disk
+                            {tr('folders.readOnly')}
                           </Badge>
                         ) : null}
                       </div>
@@ -936,7 +938,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
                       {checkCmd !== null && checkCmd.trim().length > 0 ? (
                         <p data-testid={`linked-folder-check-cmd-${folder.id}`} className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                          <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" /><span>Check:</span><code className="font-mono text-foreground">{checkCmd}</code>
+                          <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('folders.check')}</span><code className="font-mono text-foreground">{checkCmd}</code>
                         </p>
                       ) : null}
 
@@ -948,7 +950,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
                       {previewCmd.length > 0 || previewPath.length > 0 ? (
                         <p data-testid={`linked-folder-preview-cmd-${folder.id}`} className="inline-flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                          <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" /><span>Preview:</span>
+                          <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('folders.preview')}</span>
                           {previewCmd.length > 0 ? <code className="font-mono text-foreground">{previewCmd}</code> : null}
                           {previewPath.length > 0 ? <code className="font-mono text-foreground">{previewPath}</code> : null}
                         </p>
@@ -956,11 +958,11 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                       {needsPreviewAccept ? (
                         <div data-testid={`linked-folder-proposed-preview-${folder.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-2 text-[11px]">
                           <div className="min-w-0 flex-1 space-y-0.5">
-                            <span className="font-medium text-status-warning">{proposedPreviewCmd.length > 0 ? 'Proposed preview command' : 'Accept preview command before running'}</span>
+                            <span className="font-medium text-status-warning">{proposedPreviewCmd.length > 0 ? tr('folders.proposedPreview') : tr('folders.acceptBefore')}</span>
                             <code className="block font-mono text-foreground break-all">{pendingPreviewCmd}</code>
                           </div>
                           <Button type="button" variant="secondary" size="xs" disabled={isBusy} testId={`accept-folder-preview-${folder.id}`} onClick={(): void => { void acceptPreviewCommand(folder); }}>
-                            {acceptingPreviewId === folder.id ? 'Accepting...' : 'Accept preview command'}
+                            {acceptingPreviewId === folder.id ? tr('folders.accepting') : tr('folders.acceptPreview')}
                           </Button>
                         </div>
                       ) : null}
@@ -976,24 +978,24 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       <Button type="button" variant="ghost" size="xs" disabled={isBusy} testId={`preflight-trigger-${folder.id}`} onClick={(): void => { if (openPreflightId === folder.id) { setOpenPreflightId(null); } else { void runPreflight(folder.id); } }}>
-                        <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /><span>Can agents work here?</span>
+                        <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /><span>{tr('folders.canWork')}</span>
                       </Button>
                       {offersGitInit(folder) ? (
                         <Button type="button" variant="ghost" size="xs" disabled={isBusy} testId={`git-init-offer-${folder.id}`} onClick={(): void => setGitInitFolder(folder)}>
-                          <GitBranch className="h-3.5 w-3.5" aria-hidden="true" /><span>Set up Git</span>
+                          <GitBranch className="h-3.5 w-3.5" aria-hidden="true" /><span>{tr('folders.setUpGit')}</span>
                         </Button>
                       ) : null}
                       {isRemoving ? (
                         <span className="text-[11px] text-muted-foreground">
-                          Removing...
+                          {tr('folders.removing')}
                         </span>
                       ) : (
                         <ActionMenu
-                          ariaLabel={`More actions for folder ${folder.label}`}
+                          ariaLabel={tr('folders.moreActions', { label: folder.label })}
                           testId={`linked-folder-menu-${folder.id}`}
                         >
                           <DropdownMenuItem disabled={isBusy} testId={`edit-linked-folder-${folder.id}`} onSelect={(): void => openFolderDialog(folder)}>
-                            <span>Edit folder</span><Pencil aria-hidden="true" />
+                            <span>{tr('folders.edit')}</span><Pencil aria-hidden="true" />
                           </DropdownMenuItem>
                           {!folder.is_primary_output ? (
                             <DropdownMenuItem
@@ -1004,7 +1006,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                                 void runRemoveLinkedFolder(folder.id);
                               }}
                             >
-                              <span>Remove folder</span>
+                              <span>{tr('folders.remove')}</span>
                               <Trash2 aria-hidden="true" />
                             </DropdownMenuItem>
                           ) : null}
@@ -1029,7 +1031,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           )}
         </Panel>
 
-        <Panel title="Link a folder" testId="link-folder-panel">
+        <Panel title={tr('folders.link')} testId="link-folder-panel">
           <form
             onSubmit={handleAddFolderSubmit}
             noValidate
@@ -1042,7 +1044,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   htmlFor="link-folder-path"
                   className="flex items-center gap-1 text-xs font-medium text-foreground"
                 >
-                  <span>Folder path</span>
+                  <span>{tr('folders.path')}</span>
                   <span aria-hidden="true" className="text-status-error">
                     *
                   </span>
@@ -1080,7 +1082,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                     }}
                     className="shrink-0"
                   >
-                    Browse...
+                    {tr('folders.browse')}
                   </Button>
                 </div>
                 <FieldErrorText
@@ -1095,7 +1097,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   htmlFor="link-folder-label"
                   className="flex items-center gap-1 text-xs font-medium text-foreground"
                 >
-                  <span>Label</span>
+                  <span>{tr('folders.label')}</span>
                   <span aria-hidden="true" className="text-status-error">
                     *
                   </span>
@@ -1111,7 +1113,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                     setNewLabel(event.currentTarget.value);
                     clearLocalFieldError('label');
                   }}
-                  placeholder="e.g., Shared Assets"
+                  placeholder={tr('folders.labelPlaceholder')}
                   aria-invalid={linkLabelError !== undefined}
                   {...(linkLabelError !== undefined
                     ? { 'aria-describedby': 'link-folder-label-error' }
@@ -1127,13 +1129,13 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
               <NativeSelect
                 id="link-folder-access"
-                label="Access mode"
+                label={tr('folders.access')}
                 value={newAccess}
                 onChange={handleAccessChange}
                 options={FOLDER_ACCESS_OPTIONS}
                 disabled={isBusy}
                 error={linkAccessError}
-                hint="ReadWrite requires the target directory to be writable on disk."
+                hint={tr('folders.accessHint')}
                 testId="link-folder-access"
               />
 
@@ -1142,7 +1144,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   htmlFor="link-folder-description"
                   className="text-xs font-medium text-foreground"
                 >
-                  Description
+                  {tr('folders.description')}
                 </label>
                 <input
                   id="link-folder-description"
@@ -1154,7 +1156,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                     setNewDescription(event.currentTarget.value);
                     clearLocalFieldError('description');
                   }}
-                  placeholder="Optional guidance for how agents should use this folder"
+                  placeholder={tr('folders.descriptionPlaceholder')}
                   aria-invalid={linkDescriptionError !== undefined}
                   {...(linkDescriptionError !== undefined
                     ? { 'aria-describedby': 'link-folder-description-error' }
@@ -1187,7 +1189,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               >
                 <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
-                  {addingFolder ? 'Linking folder...' : 'Link folder'}
+                  {addingFolder ? tr('folders.linking') : tr('folders.linkButton')}
                 </span>
               </Button>
             </div>
@@ -1209,28 +1211,28 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent testId="folder-editor-dialog" className="max-w-xl overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{dialogDraft.editingId !== null ? 'Edit linked folder' : 'Add linked folder'}</DialogTitle>
-            <DialogDescription>Configure folder path, target branch, check command, hooks, and copied files.</DialogDescription>
+            <DialogTitle>{dialogDraft.editingId !== null ? tr('folders.editTitle') : tr('folders.addTitle')}</DialogTitle>
+            <DialogDescription>{tr('folders.dialogHint')}</DialogDescription>
           </DialogHeader>
           <form data-testid="folder-editor-form" onSubmit={(e: FormEvent<HTMLFormElement>): void => { e.preventDefault(); void submitDialog(); }} className="space-y-3 px-5 py-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="flex flex-col gap-1 sm:col-span-2">
-                  <label htmlFor="dialog-folder-path" className="text-xs font-medium text-foreground">Folder path</label>
+                  <label htmlFor="dialog-folder-path" className="text-xs font-medium text-foreground">{tr('folders.path')}</label>
                   <div className="flex items-center gap-2">
                     <input id="dialog-folder-path" data-testid="dialog-folder-path" type="text" value={dialogDraft.path} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, path: v })); clearLocalFieldError('path'); }} className={buildInputClassName(linkPathError !== undefined, 'font-mono text-xs')} />
-                    <Button type="button" variant="secondary" size="md" disabled={dialogSaving} testId="dialog-folder-browse-button" onClick={(): void => setPickerTarget('dialog')}>Browse...</Button>
+                    <Button type="button" variant="secondary" size="md" disabled={dialogSaving} testId="dialog-folder-browse-button" onClick={(): void => setPickerTarget('dialog')}>{tr('folders.browse')}</Button>
                   </div>
                   <FieldErrorText message={linkPathError} testId="dialog-folder-path-error" />
                 </div>
                 <div className="flex flex-col gap-1">
-                  <label htmlFor="dialog-folder-label" className="text-xs font-medium text-foreground">Label</label>
+                  <label htmlFor="dialog-folder-label" className="text-xs font-medium text-foreground">{tr('folders.label')}</label>
                   <input id="dialog-folder-label" data-testid="dialog-folder-label" type="text" value={dialogDraft.label} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, label: v })); clearLocalFieldError('label'); }} className={buildInputClassName(linkLabelError !== undefined)} />
                   <FieldErrorText message={linkLabelError} testId="dialog-folder-label-error" />
                 </div>
-                <NativeSelect id="dialog-folder-access" label="Access mode" value={dialogDraft.access} onChange={(raw: string): void => { const parsed = parseFolderAccessMode(raw); if (parsed !== null) setDialogDraft((p) => ({ ...p, access: parsed })); }} options={FOLDER_ACCESS_OPTIONS} disabled={dialogSaving || dialogDraft.isPrimary} testId="dialog-folder-access" />
+                <NativeSelect id="dialog-folder-access" label={tr('folders.access')} value={dialogDraft.access} onChange={(raw: string): void => { const parsed = parseFolderAccessMode(raw); if (parsed !== null) setDialogDraft((p) => ({ ...p, access: parsed })); }} options={FOLDER_ACCESS_OPTIONS} disabled={dialogSaving || dialogDraft.isPrimary} testId="dialog-folder-access" />
                 {editedFolder !== undefined ? (
                   <div className="flex flex-col gap-1">
-                    <span className="text-xs font-medium text-foreground">Default target branch</span>
+                    <span className="text-xs font-medium text-foreground">{tr('folders.defaultTarget')}</span>
                     <TargetBranchPicker
                       folder={editedFolder}
                       value={dialogDraft.defaultTargetBranch}
@@ -1238,46 +1240,46 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                       loading={loadingBranches}
                       error={branchErrorByFolderId[editedFolder.id]}
                       onRetry={(): void => loadBranches(editedFolder.id)}
-                      noneLabel="None (use repo default)"
+                      noneLabel={tr('folders.noneTarget')}
                       testIdPrefix="branch-selector"
                       onChange={(b): void => setDialogDraft((p) => ({ ...p, defaultTargetBranch: b }))}
                     />
                   </div>
                 ) : null}
                 <div className="flex flex-col gap-1">
-                  <label htmlFor="dialog-folder-check-command" className="text-xs font-medium text-foreground">Check command</label>
+                  <label htmlFor="dialog-folder-check-command" className="text-xs font-medium text-foreground">{tr('folders.checkCommand')}</label>
                   <input id="dialog-folder-check-command" data-testid="dialog-folder-check-command" type="text" value={dialogDraft.checkCommand} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, checkCommand: v })); }} placeholder="e.g., cargo test" className={buildInputClassName(false, 'font-mono text-xs')} />
                 </div>
                 <div className="flex flex-col gap-1">
-                  <label htmlFor="dialog-folder-junit-report-path" className="text-xs font-medium text-foreground">JUnit XML report path</label>
+                  <label htmlFor="dialog-folder-junit-report-path" className="text-xs font-medium text-foreground">{tr('folders.junit')}</label>
                   <input id="dialog-folder-junit-report-path" data-testid="dialog-folder-junit-report-path" type="text" value={dialogDraft.junitReportPath} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, junitReportPath: v })); clearLocalFieldError('junit_report_path'); }} placeholder="e.g., target/junit.xml" className={buildInputClassName(linkJunitPathError !== undefined, 'font-mono text-xs')} />
                   <FieldErrorText message={linkJunitPathError} testId="dialog-folder-junit-report-path-error" />
                 </div>
                 <div className="flex flex-col gap-1">
-                  <label htmlFor="dialog-folder-preview-command" className="text-xs font-medium text-foreground">Preview command</label>
+                  <label htmlFor="dialog-folder-preview-command" className="text-xs font-medium text-foreground">{tr('folders.previewCommand')}</label>
                   <input id="dialog-folder-preview-command" data-testid="dialog-folder-preview-command" type="text" value={dialogDraft.previewCommand} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, previewCommand: v })); clearLocalFieldError('preview_command'); }} placeholder="e.g., pnpm dev --port $PORT" className={buildInputClassName(linkPreviewCommandError !== undefined, 'font-mono text-xs')} />
                   <FieldErrorText message={linkPreviewCommandError} testId="dialog-folder-preview-command-error" />
                 </div>
                 <div className="flex flex-col gap-1">
-                  <label htmlFor="dialog-folder-preview-path" className="text-xs font-medium text-foreground">Preview URL or file path</label>
+                  <label htmlFor="dialog-folder-preview-path" className="text-xs font-medium text-foreground">{tr('folders.previewPath')}</label>
                   <input id="dialog-folder-preview-path" data-testid="dialog-folder-preview-path" type="text" value={dialogDraft.previewPath} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, previewPath: v })); clearLocalFieldError('preview_path'); }} placeholder="e.g., / or index.html" className={buildInputClassName(linkPreviewPathError !== undefined, 'font-mono text-xs')} />
                   <FieldErrorText message={linkPreviewPathError} testId="dialog-folder-preview-path-error" />
                 </div>
               </div>
               <div className="flex flex-col gap-1">
-                <label htmlFor="dialog-folder-description" className="text-xs font-medium text-foreground">Description</label>
+                <label htmlFor="dialog-folder-description" className="text-xs font-medium text-foreground">{tr('folders.description')}</label>
                 <input id="dialog-folder-description" data-testid="dialog-folder-description" type="text" value={dialogDraft.description} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, description: v })); }} className={buildInputClassName(false)} />
               </div>
               <FolderAssetRulesFields draft={dialogDraft} checked={assetRules} disabled={dialogSaving} onChange={(patch): void => setDialogDraft((p) => ({ ...p, ...patch }))} />
               <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
-                <label className="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" role="switch" aria-checked={dialogDraft.hooksEnabled} checked={dialogDraft.hooksEnabled} data-testid="dialog-folder-hooks-toggle" onChange={(e: ChangeEvent<HTMLInputElement>): void => { const c = e.currentTarget.checked; setDialogDraft((p) => ({ ...p, hooksEnabled: c })); }} /><span>Run Git hooks</span></label>
-                <label className="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" role="switch" aria-checked={dialogDraft.allowSubmoduleCommits} checked={dialogDraft.allowSubmoduleCommits} data-testid="dialog-folder-submodules-toggle" onChange={(e: ChangeEvent<HTMLInputElement>): void => { const c = e.currentTarget.checked; setDialogDraft((p) => ({ ...p, allowSubmoduleCommits: c })); }} /><span>Allow submodule commits</span></label>
+                <label className="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" role="switch" aria-checked={dialogDraft.hooksEnabled} checked={dialogDraft.hooksEnabled} data-testid="dialog-folder-hooks-toggle" onChange={(e: ChangeEvent<HTMLInputElement>): void => { const c = e.currentTarget.checked; setDialogDraft((p) => ({ ...p, hooksEnabled: c })); }} /><span>{tr('folders.hooks')}</span></label>
+                <label className="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" role="switch" aria-checked={dialogDraft.allowSubmoduleCommits} checked={dialogDraft.allowSubmoduleCommits} data-testid="dialog-folder-submodules-toggle" onChange={(e: ChangeEvent<HTMLInputElement>): void => { const c = e.currentTarget.checked; setDialogDraft((p) => ({ ...p, allowSubmoduleCommits: c })); }} /><span>{tr('folders.submodules')}</span></label>
               </div>
               <div className="space-y-1.5 border-t border-border pt-3">
-                <label htmlFor="ignored-files-input" className="text-xs font-medium text-foreground">Ignored files to copy into worktrees</label>
+                <label htmlFor="ignored-files-input" className="text-xs font-medium text-foreground">{tr('folders.ignored')}</label>
                 <div className="flex items-center gap-2">
-                  <input id="ignored-files-input" data-testid="ignored-files-input" type="text" value={ignoredDraft} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setIgnoredDraft(v); setIgnoredError(v.trim().length > 0 ? validateIgnoredCopyPath(v) : null); }} placeholder="e.g., .env.local or config/dev.json" aria-invalid={ignoredError !== null} className={buildInputClassName(ignoredError !== null, 'font-mono text-xs')} />
-                  <Button type="button" variant="secondary" size="sm" disabled={ignoredError !== null || ignoredDraft.trim().length === 0} testId="ignored-files-add-button" onClick={handleAddIgnoredPath}>Add</Button>
+                  <input id="ignored-files-input" data-testid="ignored-files-input" type="text" value={ignoredDraft} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setIgnoredDraft(v); setIgnoredError(v.trim().length > 0 ? validateIgnoredCopyPath(v) : null); }} placeholder={tr('folders.ignoredPlaceholder')} aria-invalid={ignoredError !== null} className={buildInputClassName(ignoredError !== null, 'font-mono text-xs')} />
+                  <Button type="button" variant="secondary" size="sm" disabled={ignoredError !== null || ignoredDraft.trim().length === 0} testId="ignored-files-add-button" onClick={handleAddIgnoredPath}>{tr('folders.addPath')}</Button>
                 </div>
                 <FieldErrorText message={ignoredError ?? undefined} testId="ignored-files-error" />
                 {dialogDraft.ignoredFilesToCopy.length > 0 ? (
@@ -1285,15 +1287,15 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                     {dialogDraft.ignoredFilesToCopy.map((relPath, idx) => (
                       <span key={relPath} data-testid={`ignored-file-item-${String(idx)}`} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted px-2 py-0.5 font-mono text-[11px] text-foreground">
                         <span>{relPath}</span>
-                        <button type="button" aria-label={`Remove ${relPath}`} data-testid={`ignored-file-remove-${String(idx)}`} onClick={(): void => setDialogDraft((p) => ({ ...p, ignoredFilesToCopy: p.ignoredFilesToCopy.filter((item) => item !== relPath) }))} className="text-muted-foreground hover:text-foreground"><X className="h-3 w-3" aria-hidden="true" /></button>
+                        <button type="button" aria-label={tr('folders.removePath', { path: relPath })} data-testid={`ignored-file-remove-${String(idx)}`} onClick={(): void => setDialogDraft((p) => ({ ...p, ignoredFilesToCopy: p.ignoredFilesToCopy.filter((item) => item !== relPath) }))} className="text-muted-foreground hover:text-foreground"><X className="h-3 w-3" aria-hidden="true" /></button>
                       </span>
                     ))}
                   </div>
                 ) : null}
               </div>
               <DialogFooter className="px-0 pb-0">
-                <Button type="button" variant="secondary" size="sm" disabled={dialogSaving} testId="folder-editor-cancel" onClick={(): void => setDialogOpen(false)}>Cancel</Button>
-                <Button type="submit" variant="primary" size="sm" disabled={dialogSaving || !assetRules.ok} testId="folder-editor-submit">{dialogSaving ? 'Saving...' : dialogDraft.editingId !== null ? 'Save changes' : 'Add folder'}</Button>
+                <Button type="button" variant="secondary" size="sm" disabled={dialogSaving} testId="folder-editor-cancel" onClick={(): void => setDialogOpen(false)}>{tr('ui.common.cancel')}</Button>
+                <Button type="submit" variant="primary" size="sm" disabled={dialogSaving || !assetRules.ok} testId="folder-editor-submit">{dialogSaving ? tr('folders.saving') : dialogDraft.editingId !== null ? tr('folders.saveChanges') : tr('folders.add')}</Button>
               </DialogFooter>
           </form>
         </DialogContent>
@@ -1301,7 +1303,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
       <FolderPickerModal
         isOpen={pickerTarget !== null}
-        title="Select Linked Folder"
+        title={tr('folders.pickerTitle')}
         initialPath={
           pickerTarget === 'dialog' && dialogDraft.path.trim().length > 0
             ? dialogDraft.path.trim()

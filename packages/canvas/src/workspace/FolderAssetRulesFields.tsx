@@ -1,6 +1,6 @@
 import type { ChangeEvent, ReactElement } from 'react';
 import { ASSET_FILE_LIMIT_MAX_BYTES, ASSET_FILE_LIMIT_MIN_BYTES, ASSET_FILE_MAX_BYTES, DEFAULT_ASSET_PATHS } from '@prometheon/contracts';
-import { Field, FieldDescription, FieldErrorText, FieldLabel, Input, Textarea } from '@prometheon/ui';
+import { Field, FieldDescription, FieldErrorText, FieldLabel, Input, Textarea, useI18n } from '@prometheon/ui';
 import { ASSET_RULES_MB } from './shared';
 import type { AssetRulesDraft, CheckedAssetRules } from './shared';
 
@@ -15,10 +15,11 @@ export interface FolderAssetRulesFieldsProps {
 /** A linked folder's asset rules in its dialog: where files that are not text belong, and how large one may be. */
 export function FolderAssetRulesFields(props: FolderAssetRulesFieldsProps): ReactElement {
   const { draft, checked, disabled, onChange } = props;
+  const { t } = useI18n();
   return (
     <div data-testid="folder-asset-rules" className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_9rem]">
       <Field invalid={checked.pathsError !== null} disabled={disabled}>
-        <FieldLabel htmlFor="dialog-folder-asset-paths">Asset paths</FieldLabel>
+        <FieldLabel htmlFor="dialog-folder-asset-paths">{t('assetRules.paths')}</FieldLabel>
         <Textarea
           id="dialog-folder-asset-paths"
           testId="dialog-folder-asset-paths"
@@ -31,11 +32,11 @@ export function FolderAssetRulesFields(props: FolderAssetRulesFieldsProps): Reac
           onChange={(e: ChangeEvent<HTMLTextAreaElement>): void => onChange({ assetPaths: e.currentTarget.value })}
           className="font-mono"
         />
-        <FieldDescription id="dialog-folder-asset-paths-hint">One pattern per line.</FieldDescription>
+        <FieldDescription id="dialog-folder-asset-paths-hint">{t('assetRules.pathsHint')}</FieldDescription>
         <FieldErrorText message={checked.pathsError} testId="dialog-folder-asset-paths-error" />
       </Field>
       <Field invalid={checked.sizeError !== null} disabled={disabled}>
-        <FieldLabel htmlFor="dialog-folder-max-file-mb">Largest asset file</FieldLabel>
+        <FieldLabel htmlFor="dialog-folder-max-file-mb">{t('assetRules.largest')}</FieldLabel>
         <div className="flex items-center gap-2">
           <Input
             id="dialog-folder-max-file-mb"

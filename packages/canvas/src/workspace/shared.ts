@@ -8,7 +8,10 @@ import type {
   ProjectSpecStatus,
 } from '@prometheon/contracts';
 import { Spec002ApiError, mapApiErrorsToFields } from '@prometheon/domain';
-import type { BadgeTone } from '@prometheon/ui';
+import { getLocale, translate } from '@prometheon/ui';
+import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface StatusDisplayMeta {
   readonly label: string;
@@ -120,16 +123,24 @@ export function parseFolderAccessMode(raw: string): FolderAccessMode | null {
   }
 }
 
+/** Where a linked folder stands: the daemon's link status, else what its fields say. */
+export type FolderLinkState = 'not_found' | 'not_writable' | 'non_git' | 'ready';
+
+export function folderLinkState(folder: LinkedFolder): FolderLinkState {
+  if (folder.link_status === 'NotFound') return 'not_found';
+  if (folder.link_status === 'NotWritable') return 'not_writable';
+  if (folder.link_status === 'NonGit') return 'non_git';
+  if (folder.link_status === 'Ready') return 'ready';
+  if (!folder.is_writable_on_disk && folder.access === 'ReadWrite') return 'not_writable';
+  if (folder.is_git_repo === false || (folder.is_git_repo !== true && (folder.git_branch ?? '').trim().length === 0)) return 'non_git';
+  return 'ready';
+}
+
+const LINK_TONES: Readonly<Record<FolderLinkState, BadgeTone>> = { not_found: 'danger', not_writable: 'danger', non_git: 'neutral', ready: 'success' };
+
 export function getFolderLinkStatusMeta(folder: LinkedFolder): StatusDisplayMeta {
-  if (folder.link_status === 'NotFound') return { label: 'Not found', tone: 'danger' };
-  if (folder.link_status === 'NotWritable') return { label: 'Not writable', tone: 'danger' };
-  if (folder.link_status === 'NonGit') return { label: 'Non-Git', tone: 'neutral' };
-  if (folder.link_status === 'Ready') return { label: 'Ready', tone: 'success' };
-  if (!folder.is_writable_on_disk && folder.access === 'ReadWrite') return { label: 'Not writable', tone: 'danger' };
-  if (folder.is_git_repo === false || (folder.is_git_repo !== true && (folder.git_branch ?? '').trim().length === 0)) {
-    return { label: 'Non-Git', tone: 'neutral' };
-  }
-  return { label: 'Ready', tone: 'success' };
+  const state = folderLinkState(folder);
+  return { label: tr(`folderLink.${state}`), tone: LINK_TONES[state] };
 }
 
 export function normalizeIgnoredCopyPath(raw: string): string {
@@ -138,14 +149,14 @@ export function normalizeIgnoredCopyPath(raw: string): string {
 
 export function validateIgnoredCopyPath(raw: string): string | null {
   const t = raw.trim();
-  if (t.length === 0) return 'Enter a relative path inside the folder.';
-  if (t.startsWith('/') || t.startsWith('\\') || /^[A-Za-z]:/.test(t)) return 'Absolute paths are not allowed; use a path relative to the folder.';
-  if (t.split(/[/\\]/).includes('..')) return 'Parent directory traversal ("..") is not allowed.';
-  if (!isSafeRelativePath(t)) return 'Enter a valid relative path inside the folder.';
+  if (t.length === 0) return tr('ignoredPath.empty');
+  if (t.startsWith('/') || t.startsWith('\\') || /^[A-Za-z]:/.test(t)) return tr('ignoredPath.absolute');
+  if (t.split(/[/\\]/).includes('..')) return tr('ignoredPath.parent');
+  if (!isSafeRelativePath(t)) return tr('ignoredPath.invalid');
   const norm = normalizeIgnoredCopyPath(t);
-  if (norm.length === 0) return 'Enter a valid relative path inside the folder.';
+  if (norm.length === 0) return tr('ignoredPath.invalid');
   if (norm.split('/').some((s) => s.toLowerCase() === '.git' || s.toLowerCase() === '.prometheon')) {
-    return 'Internal .git and .prometheon paths cannot be added.';
+    return tr('ignoredPath.internal');
   }
   return null;
 }
@@ -243,7 +254,7 @@ export function extractSubmissionError(err: unknown): ExtractedSubmissionError {
     };
   }
   return {
-    errorMessage: 'An unexpected error occurred.',
+    errorMessage: tr('workspace.unexpectedError'),
     fieldErrors: {},
   };
 }
