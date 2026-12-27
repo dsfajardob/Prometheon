@@ -7,6 +7,7 @@ import type {
   NodeKindTag,
 } from '@prometheon/contracts';
 import { useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
+import type { MessageKey } from '@prometheon/ui';
 import { OfflineGuard } from './ConnectionStatusStrip';
 import {
   ActionMenu,
@@ -15,8 +16,10 @@ import {
   DropdownMenuItem,
   RunStatusBadge,
   TokenChip,
+  formatNumber,
   isDialogOpen,
   isEditableElementFocused,
+  useI18n,
 } from '@prometheon/ui';
 import {
   ArrowLeft,
@@ -110,6 +113,7 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
   const runStatus = useRunTelemetryStore((state) => state.runStatus);
   const totalTokens = useRunTelemetryStore((state) => state.totalTokens);
   const wsState = useRunTelemetryStore((state) => state.wsState);
+  const { t } = useI18n();
 
   const isRunActive = runStatus === 'Queued' || runStatus === 'Running';
   const canRun = !isRunActive && !isStartingRun && !hasValidationErrors;
@@ -132,7 +136,7 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
             data-testid="toolbar-run-status"
             className="text-xs text-muted-foreground"
           >
-            Idle
+            {t('flowGraph.toolbar.idle')}
           </span>
         )}
 
@@ -153,11 +157,11 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
           size="md"
           disabled={!canCancel}
           onClick={onCancel}
-          title="Cancel active run"
+          title={t('flowGraph.toolbar.cancelTitle')}
           testId="toolbar-cancel"
         >
           <Square aria-hidden="true" />
-          <span>{isCancellingRun ? 'Cancelling...' : 'Cancel'}</span>
+          <span>{isCancellingRun ? t('flowGraph.toolbar.cancelling') : t('ui.common.cancel')}</span>
         </Button>
       ) : null}
 
@@ -169,11 +173,11 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
           size="md"
           disabled={!canRun || offline}
           onClick={onRun}
-          title={hasValidationErrors ? 'Fix graph validation issues before running' : 'Execute current flow'}
+          title={hasValidationErrors ? t('flowGraph.toolbar.runBlocked') : t('flowGraph.toolbar.runTitle')}
           testId="toolbar-run"
         >
           <Play aria-hidden="true" />
-          <span>{isStartingRun ? 'Starting...' : 'Run'}</span>
+          <span>{isStartingRun ? t('flowGraph.toolbar.starting') : t('flowGraph.toolbar.run')}</span>
         </Button>
       )}</OfflineGuard>
     </div>
@@ -229,6 +233,8 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   const storeCanRedo = useFlowGraphStore((state) => state.redoStack.length > 0);
   const storeUndo = useFlowGraphStore((state) => state.undoGraphMutation);
   const storeRedo = useFlowGraphStore((state) => state.redoGraphMutation);
+  const { locale, t } = useI18n();
+  const count = (n: number, one: MessageKey, other: MessageKey): string => t(n === 1 ? one : other, { count: formatNumber(n, locale) });
 
   const resolvedCanUndo = canUndo ?? storeCanUndo;
   const resolvedCanRedo = canRedo ?? storeCanRedo;
@@ -254,10 +260,8 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
 
   const validationLabel =
     validationErrorCount === 0
-      ? 'Valid'
-      : validationErrorCount === 1
-        ? '1 issue'
-        : `${String(validationErrorCount)} issues`;
+      ? t('flowGraph.toolbar.valid')
+      : count(validationErrorCount, 'flowGraph.toolbar.issues.one', 'flowGraph.toolbar.issues.other');
 
   return (
     <header
@@ -271,12 +275,12 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               variant="ghost"
               size="md"
               onClick={onBackToFlows}
-              title="Back to all flows"
+              title={t('flowGraph.toolbar.back')}
               testId="back-to-flows-directory"
               className="px-2"
             >
               <ArrowLeft aria-hidden="true" />
-              <span>Flows</span>
+              <span>{t('flows.title')}</span>
             </Button>
           ) : (
             <span className="px-1 text-sm font-semibold tracking-tight text-foreground">
@@ -290,20 +294,20 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
 
           <input
             type="text"
-            aria-label="Flow name"
+            aria-label={t('flowGraph.toolbar.name')}
             data-testid="toolbar-flow-name"
             value={name}
             onChange={(event): void => {
               setMetadata(event.target.value, description);
             }}
-            placeholder="Untitled flow"
-            title="Rename flow"
+            placeholder={t('flowGraph.toolbar.untitled')}
+            title={t('flowGraph.toolbar.rename')}
             className="h-8 w-40 rounded-md border border-transparent bg-transparent px-2 text-sm font-semibold tracking-tight text-foreground placeholder:text-muted-foreground transition-colors hover:border-input focus:border-ring focus:bg-field focus:ring-2 focus:ring-ring/25 focus:outline-none xl:w-56"
           />
 
           {isDirty ? (
             <Badge tone="warning" testId="toolbar-dirty-badge">
-              Unsaved
+              {t('flowGraph.toolbar.unsaved')}
             </Badge>
           ) : null}
 
@@ -312,44 +316,44 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               variant={showCatalog ? 'secondary' : 'ghost'}
               size="md"
               onClick={onToggleCatalog}
-              title="Toggle flows catalog & templates"
+              title={t('flowGraph.toolbar.catalogTitle')}
               testId="toolbar-toggle-catalog"
             >
               <Layers aria-hidden="true" />
-              <span>Catalog</span>
+              <span>{t('flowGraph.toolbar.catalog')}</span>
             </Button>
           ) : null}
 
-          <div role="group" aria-label="Canvas history and layout actions" className="ml-1 flex items-center gap-1">
-            <Button variant="ghost" size="sm" disabled={!resolvedCanUndo} onClick={(): void => { resolvedOnUndo(); }} ariaLabel="Undo" title="Undo (⌘Z)" testId="toolbar-undo-btn">
+          <div role="group" aria-label={t('flowGraph.toolbar.history')} className="ml-1 flex items-center gap-1">
+            <Button variant="ghost" size="sm" disabled={!resolvedCanUndo} onClick={(): void => { resolvedOnUndo(); }} ariaLabel={t('flowGraph.toolbar.undo')} title={t('flowGraph.toolbar.undoTitle')} testId="toolbar-undo-btn">
               <Undo2 aria-hidden="true" />
             </Button>
-            <Button variant="ghost" size="sm" disabled={!resolvedCanRedo} onClick={(): void => { resolvedOnRedo(); }} ariaLabel="Redo" title="Redo (⌘⇧Z / Ctrl+Y)" testId="toolbar-redo-btn">
+            <Button variant="ghost" size="sm" disabled={!resolvedCanRedo} onClick={(): void => { resolvedOnRedo(); }} ariaLabel={t('flowGraph.toolbar.redo')} title={t('flowGraph.toolbar.redoTitle')} testId="toolbar-redo-btn">
               <Redo2 aria-hidden="true" />
             </Button>
-            <Button variant="secondary" size="sm" disabled={!canGroupAsLoop || onGroupAsLoop === undefined} onClick={onGroupAsLoop} title="Group selected nodes in a loop" testId="toolbar-group-as-loop-btn">
+            <Button variant="secondary" size="sm" disabled={!canGroupAsLoop || onGroupAsLoop === undefined} onClick={onGroupAsLoop} title={t('flowGraph.toolbar.groupTitle')} testId="toolbar-group-as-loop-btn">
               <Repeat aria-hidden="true" />
-              <span>Group as loop</span>
+              <span>{t('flowGraph.toolbar.group')}</span>
             </Button>
-            <Button variant="ghost" size="sm" disabled={onFitView === undefined} onClick={onFitView} title="Fit graph in viewport (F)" testId="toolbar-fit-btn">
+            <Button variant="ghost" size="sm" disabled={onFitView === undefined} onClick={onFitView} title={t('flowGraph.toolbar.fitTitle')} testId="toolbar-fit-btn">
               <Maximize2 aria-hidden="true" />
-              <span>Fit</span>
+              <span>{t('flowGraph.toolbar.fit')}</span>
             </Button>
             {onOpenAllFrames !== undefined && onFoldAllFrames !== undefined ? (
               <>
-                <Button variant="ghost" size="sm" onClick={onOpenAllFrames} title="Open every flow inside this one" testId="toolbar-open-all-frames">
+                <Button variant="ghost" size="sm" onClick={onOpenAllFrames} title={t('flowGraph.toolbar.openAllTitle')} testId="toolbar-open-all-frames">
                   <UnfoldVertical aria-hidden="true" />
-                  <span>Open all</span>
+                  <span>{t('flowGraph.toolbar.openAll')}</span>
                 </Button>
-                <Button variant="ghost" size="sm" onClick={onFoldAllFrames} title="Fold every flow inside this one" testId="toolbar-fold-all-frames">
+                <Button variant="ghost" size="sm" onClick={onFoldAllFrames} title={t('flowGraph.toolbar.foldAllTitle')} testId="toolbar-fold-all-frames">
                   <FoldVertical aria-hidden="true" />
-                  <span>Fold all</span>
+                  <span>{t('flowGraph.toolbar.foldAll')}</span>
                 </Button>
               </>
             ) : null}
-            <Button variant={hideTalkLines ? 'ghost' : 'secondary'} size="sm" ariaPressed={hideTalkLines} disabled={onToggleHideTalkLines === undefined} onClick={onToggleHideTalkLines} title={hideTalkLines ? 'Show talk lines' : 'Hide talk lines'} testId="toolbar-toggle-talk-lines">
+            <Button variant={hideTalkLines ? 'ghost' : 'secondary'} size="sm" ariaPressed={hideTalkLines} disabled={onToggleHideTalkLines === undefined} onClick={onToggleHideTalkLines} title={hideTalkLines ? t('flowGraph.toolbar.talkLinesShow') : t('flowGraph.toolbar.talkLinesHide')} testId="toolbar-toggle-talk-lines">
               {hideTalkLines ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
-              <span>Talk lines</span>
+              <span>{t('flowGraph.toolbar.talkLines')}</span>
             </Button>
           </div>
         </div>
@@ -364,7 +368,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
           secondaryActions={
             <>
               <ActionMenu
-                ariaLabel="More flow actions"
+                ariaLabel={t('flowGraph.toolbar.more')}
                 testId="toolbar-more-actions"
               >
                 {onOpenConfigModal !== undefined ? (
@@ -374,7 +378,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                   >
                     <span className="inline-flex items-center gap-2">
                       <FileCode2 aria-hidden="true" />
-                      <span>Config JSON</span>
+                      <span>{t('flowGraph.toolbar.configJson')}</span>
                     </span>
                   </DropdownMenuItem>
                 ) : null}
@@ -385,7 +389,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                   >
                     <span className="inline-flex items-center gap-2">
                       <Pin aria-hidden="true" />
-                      <span>Session defaults</span>
+                      <span>{t('flowGraph.toolbar.sessionDefaults')}</span>
                     </span>
                   </DropdownMenuItem>
                 ) : null}
@@ -393,7 +397,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                   <DropdownMenuItem testId="toolbar-flow-interface" onSelect={onOpenInterface}>
                     <span className="inline-flex items-center gap-2">
                       <ArrowLeftRight aria-hidden="true" />
-                      <span>Takes & returns</span>
+                      <span>{t('flowGraph.toolbar.takesReturns')}</span>
                     </span>
                   </DropdownMenuItem>
                 ) : null}
@@ -404,7 +408,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                   >
                     <span className="inline-flex items-center gap-2">
                       <History aria-hidden="true" />
-                      <span>Version history</span>
+                      <span>{t('flowGraph.toolbar.versionHistory')}</span>
                     </span>
                   </DropdownMenuItem>
                 ) : null}
@@ -414,7 +418,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                 >
                   <span className="inline-flex items-center gap-2">
                     <RefreshCw aria-hidden="true" />
-                    <span>Refresh saved flows</span>
+                    <span>{t('flowGraph.toolbar.refresh')}</span>
                   </span>
                 </DropdownMenuItem>
               </ActionMenu>
@@ -424,11 +428,11 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                 size="md"
                 disabled={isSaving}
                 onClick={onSave}
-                title="Save flow (⌘S)"
+                title={t('flowGraph.toolbar.saveTitle')}
                 testId="toolbar-save"
               >
                 <Save aria-hidden="true" />
-                <span>{isSaving ? 'Saving...' : 'Save'}</span>
+                <span>{isSaving ? t('flowGraph.toolbar.saving') : t('flowGraph.toolbar.save')}</span>
               </Button>
             </>
           }
@@ -439,11 +443,11 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
         <div className="flex h-10 items-center justify-between gap-3 px-3">
           <div className="flex items-center gap-2">
             <span className="text-xs font-medium text-muted-foreground">
-              Nodes
+              {t('flowGraph.toolbar.nodes')}
             </span>
             <div
               role="group"
-              aria-label="Node palette"
+              aria-label={t('flowGraph.toolbar.nodePalette')}
               className="flex items-center gap-1.5"
             >
               <Button
@@ -458,7 +462,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                   className="h-3.5 w-3.5 text-muted-foreground"
                   aria-hidden="true"
                 />
-                <span>Input</span>
+                <span>{t('flowGraph.toolbar.input')}</span>
               </Button>
               <Button
                 variant="secondary"
@@ -472,7 +476,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                   className="h-3.5 w-3.5 text-muted-foreground"
                   aria-hidden="true"
                 />
-                <span>Agent</span>
+                <span>{t('flowGraph.toolbar.agent')}</span>
               </Button>
               <Button
                 variant="secondary"
@@ -486,18 +490,18 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                   className="h-3.5 w-3.5 text-status-warning"
                   aria-hidden="true"
                 />
-                <span>Loop</span>
+                <span>{t('glossary.loop.label')}</span>
               </Button>
             </div>
 
             <div className="h-4 w-px bg-border" aria-hidden="true" />
 
             <span className="text-xs font-medium text-muted-foreground">
-              Connect with
+              {t('flowGraph.toolbar.connectWith')}
             </span>
             <div
               role="group"
-              aria-label="Edge mode"
+              aria-label={t('flowGraph.toolbar.edgeMode')}
               className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
             >
               <button
@@ -517,7 +521,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                 }
               >
                 <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                <span>Forward</span>
+                <span>{t('flowGraph.toolbar.forward')}</span>
               </button>
               <button
                 type="button"
@@ -536,7 +540,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                 }
               >
                 <MessageSquare className="h-3 w-3" aria-hidden="true" />
-                <span>Conversation</span>
+                <span>{t('flowGraph.toolbar.conversation')}</span>
               </button>
               <button
                 type="button"
@@ -552,7 +556,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                 }
               >
                 <Repeat className="h-3 w-3" aria-hidden="true" />
-                <span>LoopBack</span>
+                <span>{t('flowGraph.toolbar.loopBack')}</span>
               </button>
             </div>
           </div>
@@ -562,7 +566,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               data-testid="toolbar-graph-counts"
               className="font-mono text-[11px] tabular-nums text-muted-foreground"
             >
-              {`${String(nodeCount)} ${nodeCount === 1 ? 'node' : 'nodes'} · ${String(edgeCount)} ${edgeCount === 1 ? 'edge' : 'edges'}`}
+              {`${count(nodeCount, 'flows.nodes.one', 'flows.nodes.other')} · ${count(edgeCount, 'flowGraph.toolbar.edges.one', 'flowGraph.toolbar.edges.other')}`}
             </span>
             <Badge
               tone={hasValidationErrors ? 'danger' : 'success'}

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { UsageTotals } from '@prometheon/contracts';
-import { createUsageApiClient, moneyShown, useSessionStore } from '@prometheon/domain';
+import { createUsageApiClient, useSessionStore } from '@prometheon/domain';
 import type { UsageApiClient } from '@prometheon/domain';
-import { StatTile } from '@prometheon/ui';
+import { StatTile, useI18n } from '@prometheon/ui';
+import { moneyShownIn } from '../dashboard/consumptionWords';
 import { resolveApiBaseUrl } from '../origin';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
@@ -31,7 +32,8 @@ export function useRecentUsageTotals(changedAt: number, client?: UsageApiClient 
 
 /** "Cost" over the last 30 days: what billed runs cost, and what plan runs would cost on the API. */
 export function RecentMoneyTile(props: { readonly totals: UsageTotals | null }): ReactElement {
-  const shown = moneyShown(props.totals);
-  const hint = [`${shown.apiEquivalent} API-equivalent`, ...shown.notes].join(' · ');
-  return <StatTile label="Billed" value={shown.billed} hint={hint} valueTestId="recent-billed" />;
+  const { locale, t } = useI18n();
+  const shown = moneyShownIn(props.totals, locale);
+  const hint = [t('consumption.apiEquivalentFigure', { value: shown.apiEquivalent }), ...shown.notes].join(' · ');
+  return <StatTile label={t('dashboard.col.billed')} value={shown.billed} hint={hint} valueTestId="recent-billed" />;
 }

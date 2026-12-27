@@ -3,8 +3,11 @@ import type { ReactElement } from 'react';
 import type { GitInitPreview, LinkedFolder } from '@prometheon/contracts';
 import { Spec002ApiError } from '@prometheon/domain';
 import {
-  Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner,
+  Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner, getLocale, translate, useI18n,
 } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 /** How many of the preview's files the modal lists before "and N more". */
 const SHOWN_FILES = 6;
@@ -29,7 +32,7 @@ interface InitError {
 
 function toInitError(err: unknown): InitError {
   return {
-    message: err instanceof Error ? err.message : 'Git init failed.',
+    message: err instanceof Error ? err.message : tr('gitInit.failed'),
     missingIdentity: err instanceof Spec002ApiError && err.fields.some((f) => f.code === 'missing_git_identity'),
   };
 }
@@ -37,6 +40,7 @@ function toInitError(err: unknown): InitError {
 /** Shows what Git init would commit and the proposed `.gitignore` before anything is written. */
 export function GitInitConfirmModal(props: GitInitConfirmModalProps): ReactElement {
   const { folder, onPreview, onConfirm, onInitialized, onClose } = props;
+  useI18n();
   const [preview, setPreview] = useState<GitInitPreview | null>(null);
   const [unchecked, setUnchecked] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState<InitError | null>(null);
@@ -79,29 +83,27 @@ export function GitInitConfirmModal(props: GitInitConfirmModalProps): ReactEleme
     <Dialog open onOpenChange={(open): void => { if (!open && !saving) onClose(); }}>
       <DialogContent testId="git-init-modal" className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>Set up Git in {folder.label}?</DialogTitle>
-          <DialogDescription>Nothing is written until you confirm.</DialogDescription>
+          <DialogTitle>{tr('gitInit.title', { folder: folder.label })}</DialogTitle>
+          <DialogDescription>{tr('gitInit.nothingYet')}</DialogDescription>
         </DialogHeader>
         <div className="space-y-4 px-5 py-4 text-xs text-foreground">
-          {preview === null && error === null ? <p className="text-muted-foreground">Looking at the folder...</p> : null}
+          {preview === null && error === null ? <p className="text-muted-foreground">{tr('gitInit.looking')}</p> : null}
           {preview !== null ? (
             <div data-testid="git-init-modal-files" className="space-y-2">
-              <p>
-                The first commit will hold <strong className="tabular-nums">{String(preview.file_count)}</strong> files on
-                branch <code className="font-mono">{preview.proposed_branch}</code>;{' '}
-                <span className="tabular-nums">{String(preview.ignored_count)}</span> ignored files stay out.
+              <p className="tabular-nums">
+                {tr('gitInit.firstCommit', { files: preview.file_count, branch: preview.proposed_branch, ignored: preview.ignored_count })}
               </p>
               {preview.sample_files.length > 0 ? (
                 <ul className="space-y-0.5 font-mono text-[11px] text-muted-foreground">
                   {preview.sample_files.slice(0, SHOWN_FILES).map((f) => <li key={f}>{f}</li>)}
-                  {moreFiles > 0 ? <li className="font-sans tabular-nums">and {String(moreFiles)} more</li> : null}
+                  {moreFiles > 0 ? <li className="font-sans tabular-nums">{tr('gitInit.more', { n: moreFiles })}</li> : null}
                 </ul>
               ) : null}
             </div>
           ) : null}
           {proposal.length > 0 ? (
             <fieldset data-testid="git-init-modal-gitignore" className="space-y-1.5">
-              <legend className="mb-1.5 font-medium">Add to a new .gitignore</legend>
+              <legend className="mb-1.5 font-medium">{tr('gitInit.gitignore')}</legend>
               {proposal.map((line) => (
                 <label key={line} className="flex cursor-pointer items-center gap-2">
                   <input
@@ -117,18 +119,18 @@ export function GitInitConfirmModal(props: GitInitConfirmModalProps): ReactEleme
               ))}
             </fieldset>
           ) : null}
-          {error !== null ? <ErrorBanner title="Git was not set up" messages={[error.message]} testId="git-init-modal-error" /> : null}
+          {error !== null ? <ErrorBanner title={tr('gitInit.notSetUp')} messages={[error.message]} testId="git-init-modal-error" /> : null}
           {error?.missingIdentity === true ? (
             <div className="space-y-1">
-              <p className="text-muted-foreground">Git needs your name and email. Run these in a terminal, then try again:</p>
+              <p className="text-muted-foreground">{tr('gitInit.identity')}</p>
               <pre data-testid="git-init-identity-commands" className="select-all rounded-md bg-muted p-2 font-mono text-[11px]">{IDENTITY_COMMANDS}</pre>
             </div>
           ) : null}
         </div>
         <DialogFooter>
-          <Button type="button" variant="secondary" size="sm" disabled={saving} testId="git-init-modal-cancel" onClick={onClose}>Cancel</Button>
+          <Button type="button" variant="secondary" size="sm" disabled={saving} testId="git-init-modal-cancel" onClick={onClose}>{tr('ui.common.cancel')}</Button>
           <Button type="button" variant="primary" size="sm" disabled={saving || preview === null} testId="git-init-modal-confirm" onClick={(): void => { void confirm(); }}>
-            {saving ? 'Creating...' : 'Create Git repository'}
+            {saving ? tr('gitInit.creating') : tr('gitInit.create')}
           </Button>
         </DialogFooter>
       </DialogContent>

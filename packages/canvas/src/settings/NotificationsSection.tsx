@@ -9,24 +9,12 @@ import {
   useAppSettingsStore,
 } from '@prometheon/domain';
 import type { NotificationPermissionState } from '@prometheon/domain';
-import { Button, SettingRow } from '@prometheon/ui';
+import { Button, SettingRow, useI18n } from '@prometheon/ui';
 import type { SettingRowControlProps } from '@prometheon/ui';
 import { SettingsClientsContext } from './SettingsPage';
 
 const notifier = createDesktopNotifier(browserNotificationPort());
 
-const PERMISSION_TEXT: Readonly<Record<NotificationPermissionState, string>> = {
-  granted: 'Allowed',
-  denied: 'Blocked in the browser',
-  default: 'Not asked yet',
-  unsupported: 'Not available here',
-};
-
-const KIND_LABELS: Readonly<Record<NotificationKind, string>> = {
-  needs_you: 'Something needs you',
-  session_ended: 'A session ended',
-  quota_exhausted: 'A CLI is out of quota or everybody waits for a plan',
-};
 
 const SWITCH_CLASS = 'size-4 accent-primary disabled:opacity-50';
 
@@ -48,6 +36,7 @@ export default function NotificationsSection(props: SettingsSectionProps): React
   const prefs = resolveNotificationPreferences(saved);
   const [permission, setPermission] = useState<NotificationPermissionState>(notifier.permission);
   const disabled = workerClient == null;
+  const { t } = useI18n();
   // The daemon merges the group key by key, so only the changed key is sent.
   const save = (changes: NotificationPreferences): void => {
     if (workerClient != null) void useAppSettingsStore.getState().patch(workerClient, { notifications: changes });
@@ -61,14 +50,14 @@ export default function NotificationsSection(props: SettingsSectionProps): React
   return (
     <div className="flex max-w-2xl flex-col" data-testid="settings-section-notifications">
       <SettingRow
-        label="Desktop notifications" description="Shown by your browser while Prometheon is open. Off until you turn them on."
+        label={t('settings.entry.notifications-enabled')} description={t('settings.notify.enabledHint')}
         source={saved?.enabled != null ? 'user' : 'app_default'} testId="settings-notifications-enabled" focused={focusedEntryId === 'notifications-enabled'}
       >
         {(control) => (
           <div className="flex items-center gap-3">
-            <span className="text-sm text-muted-foreground" data-testid="settings-notifications-permission">{PERMISSION_TEXT[permission]}</span>
+            <span className="text-sm text-muted-foreground" data-testid="settings-notifications-permission">{t(`settings.notify.permission.${permission}`)}</span>
             {permission === 'default' && (
-              <Button variant="ghost" size="sm" testId="settings-notifications-ask" onClick={(): void => { void ask(); }}>Ask the browser</Button>
+              <Button variant="ghost" size="sm" testId="settings-notifications-ask" onClick={(): void => { void ask(); }}>{t('settings.notify.ask')}</Button>
             )}
             <Switch
               control={control} checked={prefs.enabled} disabled={disabled} testId="settings-notifications-enabled-switch"
@@ -78,7 +67,7 @@ export default function NotificationsSection(props: SettingsSectionProps): React
         )}
       </SettingRow>
       <SettingRow
-        label="Notify me when" description="Nothing is shown while you are looking at that session."
+        label={t('settings.entry.notifications-kinds')} description={t('settings.notify.kindsHint')}
         source={saved?.kinds != null ? 'user' : 'app_default'} testId="settings-notifications-kinds" focused={focusedEntryId === 'notifications-kinds'}
       >
         <div className="flex flex-col gap-2">
@@ -88,13 +77,13 @@ export default function NotificationsSection(props: SettingsSectionProps): React
                 checked={prefs.kinds.includes(kind)} disabled={disabled || !prefs.enabled} testId={`settings-notifications-kind-${kind}`}
                 onChange={(on): void => { toggleKind(kind, on); }}
               />
-              {KIND_LABELS[kind]}
+              {t(`settings.notify.kind.${kind}`)}
             </label>
           ))}
         </div>
       </SettingRow>
       <SettingRow
-        label="Sound" description="A short chime with each notification."
+        label={t('settings.entry.notifications-sound')} description={t('settings.notify.soundHint')}
         source={saved?.sound != null ? 'user' : 'app_default'} testId="settings-notifications-sound" focused={focusedEntryId === 'notifications-sound'}
       >
         {(control) => (
@@ -109,7 +98,7 @@ export default function NotificationsSection(props: SettingsSectionProps): React
           variant="outline" size="sm" testId="settings-notifications-test" disabled={permission !== 'granted'}
           onClick={(): void => { notifier.sendTest(prefs.sound); }}
         >
-          Send a test
+          {t('settings.notify.test')}
         </Button>
       </div>
     </div>

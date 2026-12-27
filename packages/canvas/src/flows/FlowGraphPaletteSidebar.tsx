@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
-import { getFlowNodeAgentId, validateSubflowTree } from '@prometheon/contracts';
+import { getFlowNodeAgentId, subflowTreeFindings } from '@prometheon/contracts';
 import type {
   AgentCardMove,
   AgentLevelTier,
@@ -23,7 +23,8 @@ import {
   usePluginsStore,
 } from '@prometheon/domain';
 import type { FlowApiClient } from '@prometheon/domain';
-import { AgentPerformanceCardPreview, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@prometheon/ui';
+import { AgentPerformanceCardPreview, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import {
   Bot,
   Diamond,
@@ -37,6 +38,7 @@ import {
 } from 'lucide-react';
 import { FlowChoiceList } from './FromFlowsWizardModal';
 import { groupPluginAgents } from './paletteHelpers';
+import { formatSubflowTreeFinding } from './subflowProblemWords';
 
 export const FLOW_PALETTE_MIME_TYPE: string =
   'application/prometheon-flow-palette';
@@ -82,10 +84,10 @@ export function subflowPickReason(
   flows: ReadonlyMap<FlowId, SubflowRulesFlow>,
 ): string | null {
   const probe: SubflowRulesFlow = { ...top, turns: [], agents: [], subflow_nodes: [{ node_id: 'picked', label: '', flow_id: candidate, output_kind: needs }] };
-  const found = validateSubflowTree(probe, (id) => flows.get(id));
+  const found = subflowTreeFindings(probe, (id) => flows.get(id));
   for (const code of REFUSED_HERE) {
     const hit = found.find((each) => each.code === code);
-    if (hit !== undefined) return hit.message;
+    if (hit !== undefined) return formatSubflowTreeFinding(hit);
   }
   return null;
 }
@@ -94,19 +96,20 @@ type FlowPicker =
   | { readonly state: 'reading' | 'failed' }
   | { readonly state: 'ready'; readonly list: readonly FlowSummary[]; readonly flows: ReadonlyMap<FlowId, SubflowRulesFlow> };
 
-const DEFAULT_SCALE_TIERS: readonly AgentLevelTier[] = [
-  { level: 1, title: 'Rookie', min_runs: 0, max_runs: 4 },
-  { level: 2, title: 'Regular', min_runs: 5, max_runs: 19 },
-  { level: 3, title: 'Seasoned', min_runs: 20, max_runs: 49 },
-  { level: 4, title: 'Veteran', min_runs: 50, max_runs: 99 },
-  { level: 5, title: 'Anchor', min_runs: 100, max_runs: null },
+const DEFAULT_SCALE_TIERS: readonly (Omit<AgentLevelTier, 'title'> & { readonly title: MessageKey })[] = [
+  { level: 1, title: 'palette.level.rookie', min_runs: 0, max_runs: 4 },
+  { level: 2, title: 'palette.level.regular', min_runs: 5, max_runs: 19 },
+  { level: 3, title: 'palette.level.seasoned', min_runs: 20, max_runs: 49 },
+  { level: 4, title: 'palette.level.veteran', min_runs: 50, max_runs: 99 },
+  { level: 5, title: 'palette.level.anchor', min_runs: 100, max_runs: null },
 ];
 
 function synthesizeOfflineAgentCard(
   agent: AgentProfile,
 ): AgentPerformanceCardPayload {
+  const locale = getLocale();
   const moves: AgentCardMove[] = [];
-  let providerLabel = 'Custom Program';
+  let providerLabel = translate(locale, 'palette.customProgram');
   let modelLabel: string | null = null;
   let effortLabel: string | null = null;
 
@@ -121,10 +124,10 @@ function synthesizeOfflineAgentCard(
         ? agent.runtime.effort.trim()
         : null;
     const { tools } = agent.runtime;
-    if (tools.read) moves.push({ id: 'read', label: 'Read files', kind: 'tool' });
-    if (tools.edit) moves.push({ id: 'edit', label: 'Edit files', kind: 'tool' });
-    if (tools.shell) moves.push({ id: 'shell', label: 'Run shell', kind: 'tool' });
-    if (tools.web) moves.push({ id: 'web', label: 'Web search', kind: 'tool' });
+    if (tools.read) moves.push({ id: 'read', label: translate(locale, 'palette.move.read'), kind: 'tool' });
+    if (tools.edit) moves.push({ id: 'edit', label: translate(locale, 'palette.move.edit'), kind: 'tool' });
+    if (tools.shell) moves.push({ id: 'shell', label: translate(locale, 'palette.move.shell'), kind: 'tool' });
+    if (tools.web) moves.push({ id: 'web', label: translate(locale, 'palette.move.web'), kind: 'tool' });
     for (const itemId of tools.library_item_ids) {
       const trimmed = itemId.trim();
       if (trimmed.length > 0) {
@@ -153,10 +156,10 @@ function synthesizeOfflineAgentCard(
     avatar_file: agent.ui_meta?.avatar_file ?? null,
     level_info: {
       level: 1,
-      title: 'Rookie',
+      title: translate(locale, 'palette.level.rookie'),
       completed_real_runs: 0,
       next_level_at_runs: 5,
-      scale_tiers: [...DEFAULT_SCALE_TIERS],
+      scale_tiers: DEFAULT_SCALE_TIERS.map((tier) => ({ ...tier, title: translate(locale, tier.title) })),
     },
     record: {
       total_real_runs: 0,
@@ -181,8 +184,8 @@ function synthesizeOfflineAgentCard(
 
 interface PaletteNodeOption {
   readonly kind: FlowPaletteNodeKind;
-  readonly label: string;
-  readonly subtitle: string;
+  readonly label: MessageKey;
+  readonly subtitle: MessageKey;
   readonly testId: string;
   readonly icon: ReactElement;
 }
@@ -190,8 +193,8 @@ interface PaletteNodeOption {
 const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
   {
     kind: 'Input',
-    label: 'Input',
-    subtitle: 'Workspace / Text / Code / Image / Video',
+    label: 'inspector.kind.Input',
+    subtitle: 'palette.sub.Input',
     testId: 'palette-add-input',
     icon: (
       <FileInput
@@ -202,15 +205,15 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
   },
   {
     kind: 'Agent',
-    label: 'Agent',
-    subtitle: 'Any CLI harness',
+    label: 'inspector.kind.Agent',
+    subtitle: 'palette.sub.Agent',
     testId: 'palette-add-harness',
     icon: <Bot className="h-3.5 w-3.5 text-primary" aria-hidden="true" />,
   },
   {
     kind: 'LoopController',
-    label: 'Loop',
-    subtitle: 'Repeat agents in rounds',
+    label: 'inspector.kind.LoopController',
+    subtitle: 'palette.sub.LoopController',
     testId: 'palette-add-loop',
     icon: (
       <Repeat
@@ -221,8 +224,8 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
   },
   {
     kind: 'Router',
-    label: 'Router',
-    subtitle: 'Branch on conditions',
+    label: 'inspector.kind.Router',
+    subtitle: 'palette.sub.Router',
     testId: 'palette-add-router',
     icon: (
       <GitFork
@@ -233,15 +236,15 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
   },
   {
     kind: 'SubFlow',
-    label: 'Flow',
-    subtitle: 'Run another flow as one step',
+    label: 'inspector.kind.SubFlow',
+    subtitle: 'palette.sub.SubFlow',
     testId: 'palette-add-flow',
     icon: <Workflow className="h-3.5 w-3.5 text-primary" aria-hidden="true" />,
   },
   {
     kind: 'AutoGate',
-    label: 'Auto gate',
-    subtitle: 'Route on an automatic decision',
+    label: 'palette.node.autoGate',
+    subtitle: 'palette.sub.AutoGate',
     testId: 'palette-add-gate',
     icon: (
       <Diamond
@@ -333,6 +336,7 @@ export function FlowGraphPaletteSidebar(
     subflowStep,
     onAddSubFlow,
   } = props;
+  const { t } = useI18n();
   const [picker, setPicker] = useState<FlowPicker | null>(null);
   const topFlowId = useFlowGraphStore((state) => state.flowId);
   const topFlowName = useFlowGraphStore((state) => state.name);
@@ -503,8 +507,8 @@ export function FlowGraphPaletteSidebar(
                     className="shrink-0 text-[9.5px] tabular-nums text-muted-foreground"
                   >
                     {usedTurnCount === 1
-                      ? 'In 1 step'
-                      : `In ${String(usedTurnCount)} steps`}
+                      ? t('palette.inSteps.one', { n: usedTurnCount })
+                      : t('palette.inSteps.other', { n: usedTurnCount })}
                   </span>
                 ) : null}
               </div>
@@ -515,9 +519,9 @@ export function FlowGraphPaletteSidebar(
             <button
               type="button"
               data-testid={`palette-agent-card-toggle-${agent.id}`}
-              aria-label={`Preview ${agent.name} performance card`}
+              aria-label={t('palette.previewAria', { name: agent.name })}
               aria-expanded={isCardOpen}
-              title={`Preview ${agent.name} card`}
+              title={t('palette.preview', { name: agent.name })}
               onClick={(event): void => {
                 event.stopPropagation();
                 setExpandedCardAgentId((prev) =>
@@ -532,8 +536,8 @@ export function FlowGraphPaletteSidebar(
             <button
               type="button"
               data-testid={`palette-click-agent-${agent.id}`}
-              aria-label={`Add ${agent.name} to graph`}
-              title={`Add ${agent.name} to graph`}
+              aria-label={t('palette.add', { name: agent.name })}
+              title={t('palette.add', { name: agent.name })}
               onClick={(): void => {
                 onAddAgent(agent);
               }}
@@ -566,15 +570,15 @@ export function FlowGraphPaletteSidebar(
   return (
     <aside
       data-testid="flow-graph-palette-sidebar"
-      aria-label="Flow nodes and agents palette"
+      aria-label={t('palette.aria')}
       className="prometheon-sidebar-scroll flex h-full w-56 shrink-0 flex-col gap-5 overflow-y-auto border-r border-sidebar-border bg-sidebar px-2 pt-3 pb-2 text-sidebar-foreground"
     >
       {/* Section A: Nodes */}
-      <section aria-label="Nodes palette" className="space-y-1">
+      <section aria-label={t('palette.nodesAria')} className="space-y-1">
         <div className="flex items-center justify-between px-2">
-          <h2 className="text-xs font-medium text-muted-foreground">Nodes</h2>
+          <h2 className="text-xs font-medium text-muted-foreground">{t('palette.nodes')}</h2>
           <span className="text-[11px] text-muted-foreground/70">
-            Drag or click
+            {t('palette.dragOrClick')}
           </span>
         </div>
 
@@ -601,10 +605,10 @@ export function FlowGraphPaletteSidebar(
                 {option.icon}
                 <div className="min-w-0">
                   <div className="truncate text-xs font-medium text-sidebar-foreground">
-                    {option.label}
+                    {t(option.label)}
                   </div>
                   <div className="truncate text-[10px] text-muted-foreground">
-                    {option.subtitle}
+                    {t(option.subtitle)}
                   </div>
                 </div>
               </div>
@@ -619,11 +623,11 @@ export function FlowGraphPaletteSidebar(
 
       {/* Section B: Agents */}
       <section
-        aria-label="Agents palette"
+        aria-label={t('palette.agentsAria')}
         className="flex min-h-0 flex-1 flex-col space-y-1.5"
       >
         <div className="flex items-baseline gap-2 px-2">
-          <h2 className="text-xs font-medium text-muted-foreground">Agents</h2>
+          <h2 className="text-xs font-medium text-muted-foreground">{t('palette.agents')}</h2>
           <span className="text-[11px] tabular-nums text-muted-foreground/70">
             {String(availableAgents.length)}
           </span>
@@ -636,13 +640,13 @@ export function FlowGraphPaletteSidebar(
           />
           <input
             type="text"
-            aria-label="Search palette agents"
+            aria-label={t('palette.searchAria')}
             data-testid="palette-agent-search"
             value={searchQuery}
             onChange={(event): void => {
               setSearchQuery(event.target.value);
             }}
-            placeholder="Filter agents..."
+            placeholder={t('palette.filter')}
             className="h-7 w-full rounded-md border border-transparent bg-transparent pr-2 pl-7 text-xs text-sidebar-foreground placeholder:text-muted-foreground transition-colors hover:bg-accent/60 focus:border-ring focus:bg-field focus:ring-2 focus:ring-ring/25 focus:outline-none"
           />
         </div>
@@ -651,7 +655,7 @@ export function FlowGraphPaletteSidebar(
           {cliHarnesses.length > 0 ? (
             <div className="space-y-0.5">
               <div className="px-2 pt-1 text-[11px] text-muted-foreground/80">
-                CLI harnesses
+                {t('palette.cliHarnesses')}
               </div>
               <div>
                 {cliHarnesses.map((agent) => renderAgentRow(agent))}
@@ -662,7 +666,7 @@ export function FlowGraphPaletteSidebar(
           {roleAndCustomAgents.length > 0 ? (
             <div className="space-y-0.5">
               <div className="px-2 pt-1 text-[11px] text-muted-foreground/80">
-                Role agents
+                {t('palette.roleAgents')}
               </div>
               <div>
                 {roleAndCustomAgents.map((agent) => renderAgentRow(agent))}
@@ -684,8 +688,8 @@ export function FlowGraphPaletteSidebar(
           {filteredAgents.length === 0 ? (
             <p className="px-2 py-2 text-[13px] text-muted-foreground">
               {availableAgents.length === 0
-                ? 'No agents defined yet.'
-                : `No agents match "${searchQuery.trim()}".`}
+                ? t('palette.noAgents')
+                : t('palette.noMatch', { query: searchQuery.trim() })}
             </p>
           ) : null}
         </div>
@@ -694,9 +698,9 @@ export function FlowGraphPaletteSidebar(
       <Dialog open={picker !== null} onOpenChange={(open): void => { if (!open) setPicker(null); }}>
         <DialogContent testId="palette-flow-picker">
           <DialogHeader>
-            <DialogTitle>Which flow?</DialogTitle>
+            <DialogTitle>{t('palette.whichFlow')}</DialogTitle>
             <DialogDescription>
-              {subflowStep != null ? `It runs as one step inside ${subflowStep.title}.` : 'It runs as one step of this flow.'}
+              {subflowStep != null ? t('palette.runsInside', { step: subflowStep.title }) : t('palette.runsHere')}
             </DialogDescription>
           </DialogHeader>
           <div className="flex min-h-0 flex-col px-5 py-4">
@@ -715,7 +719,7 @@ export function FlowGraphPaletteSidebar(
                 }}
               />
             ) : (
-              <p className="text-xs text-muted-foreground">{picker?.state === 'failed' ? 'The flows could not be read.' : 'Reading the flows…'}</p>
+              <p className="text-xs text-muted-foreground">{picker?.state === 'failed' ? t('palette.flowsFailed') : t('palette.flowsReading')}</p>
             )}
           </div>
         </DialogContent>

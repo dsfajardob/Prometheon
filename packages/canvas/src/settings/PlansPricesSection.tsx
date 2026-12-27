@@ -1,19 +1,23 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
-  CostCeilingSettings, HarnessOverview, ModelPrice, PlanPriceEntry, PlanWorthResponse, SettingsSectionProps,
+  CostCeilingSettings, HarnessOverview, ModelPrice, PlanPriceEntry, PlanWorthOmitted, PlanWorthResponse, SettingsSectionProps,
 } from '@prometheon/contracts';
 import {
-  PLAN_WORTH_OMITTED_TEXT, Spec002ApiError, createPlansApiClient, formatDollars, pastWholeMonths, useAgentRosterStore,
+  Spec002ApiError, createPlansApiClient, pastWholeMonths, useAgentRosterStore,
 } from '@prometheon/domain';
 import type { PlansApiClient, WorkerApiClient } from '@prometheon/domain';
-import { Badge, Button, Input, NativeSelect } from '@prometheon/ui';
+import { Badge, Button, Input, NativeSelect, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { SettingsClientsContext } from './SettingsPage';
+import { dollarsIn } from '../dashboard/consumptionWords';
 
 /** The daemon's artifact limit when the settings do not set one (200 MB). */
 export const DEFAULT_ARTIFACT_LIMIT_MB = 200;
 const MB = 1024 * 1024;
+
+const omittedKey = (why: PlanWorthOmitted): MessageKey => `plansPrices.omitted.${why}`;
 
 const errorText = (err: unknown, fallback: string): string =>
   err instanceof Spec002ApiError ? (err.fields[0]?.message ?? err.detail) : fallback;
@@ -46,13 +50,14 @@ export function PlanPricesEditor(props: { readonly client: Pick<PlansApiClient, 
   const [rows, setRows] = useState<readonly PlanDraft[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
+  const { t } = useI18n();
   useEffect((): (() => void) => {
     let live = true;
     client.planPrices().then((found) => {
       if (!live) return;
       setSaved(found.map(toDraft));
       setRows(found.map(toDraft));
-    }, (): void => { if (live) setError('The plan prices could not be read.'); });
+    }, (): void => { if (live) setError(translate(getLocale(), 'plansPrices.readFailed')); });
     return (): void => { live = false; };
   }, [client]);
   const dirty = JSON.stringify(rows) !== JSON.stringify(saved);
@@ -65,9 +70,9 @@ export function PlanPricesEditor(props: { readonly client: Pick<PlansApiClient, 
     const entries: PlanPriceEntry[] = [];
     for (const row of rows) {
       const usd = Number(row.monthlyUsd.trim());
-      if (!Number.isFinite(usd) || usd < 0 || row.monthlyUsd.trim() === '') { setError('Enter a monthly price of $0 or more.'); return; }
-      if (!/^\d{4}-\d{2}$/.test(row.fromMonth)) { setError('Enter the month the price starts as YYYY-MM.'); return; }
-      if (row.planName.trim() === '') { setError('Name each plan.'); return; }
+      if (!Number.isFinite(usd) || usd < 0 || row.monthlyUsd.trim() === '') { setError(t('plansPrices.badMonthly')); return; }
+      if (!/^\d{4}-\d{2}$/.test(row.fromMonth)) { setError(t('plansPrices.badMonth')); return; }
+      if (row.planName.trim() === '') { setError(t('plansPrices.nameEach')); return; }
       entries.push({ harness_id: row.harnessId, plan_name: row.planName.trim(), monthly_usd: usd, effective_from: `${row.fromMonth}-01` });
     }
     setSaving(true);
@@ -77,31 +82,31 @@ export function PlanPricesEditor(props: { readonly client: Pick<PlansApiClient, 
       setRows(stored.map(toDraft));
       onSaved?.();
     } catch (err: unknown) {
-      setError(errorText(err, 'The plan prices could not be saved.'));
+      setError(errorText(err, t('plansPrices.saveFailed')));
     } finally {
       setSaving(false);
     }
   };
   return (
     <div className="flex flex-col gap-3" data-testid="plan-prices-editor">
-      <Heading id="plan-prices" title="Plan prices" text="What you pay each month for a CLI's plan. Optional: it is only used to say what a plan was worth." />
-      {rows.length === 0 ? <p className="text-xs text-muted-foreground">No plan prices.</p> : null}
+      <Heading id="plan-prices" title={t('plansPrices.title')} text={t('plansPrices.text')} />
+      {rows.length === 0 ? <p className="text-xs text-muted-foreground">{t('plansPrices.none')}</p> : null}
       {rows.map((row, i) => (
         <div key={`plan-${String(i)}`} className="flex flex-wrap items-end gap-2">
-          <NativeSelect id={`plan-cli-${String(i)}`} label="CLI" value={row.harnessId} options={options} onChange={(value): void => { change(i, { harnessId: value }); }} className="w-40" />
+          <NativeSelect id={`plan-cli-${String(i)}`} label={t('plansPrices.cli')} value={row.harnessId} options={options} onChange={(value): void => { change(i, { harnessId: value }); }} className="w-40" />
           <label className="flex flex-col gap-1 text-xs text-foreground">
-            <span>Plan</span>
-            <Input value={row.planName} ariaLabel="Plan name" testId={`plan-name-${String(i)}`} className="h-8 w-36 text-xs" onChange={(e): void => { change(i, { planName: e.target.value }); }} />
+            <span>{t('plansPrices.plan')}</span>
+            <Input value={row.planName} ariaLabel={t('plansPrices.planName')} testId={`plan-name-${String(i)}`} className="h-8 w-36 text-xs" onChange={(e): void => { change(i, { planName: e.target.value }); }} />
           </label>
           <label className="flex flex-col gap-1 text-xs text-foreground">
-            <span>Per month ($)</span>
-            <Input type="number" min={0} step={1} value={row.monthlyUsd} ariaLabel="Monthly price in dollars" testId={`plan-usd-${String(i)}`} className="h-8 w-24 text-xs tabular-nums" onChange={(e): void => { change(i, { monthlyUsd: e.target.value }); }} />
+            <span>{t('plansPrices.perMonth')}</span>
+            <Input type="number" min={0} step={1} value={row.monthlyUsd} ariaLabel={t('plansPrices.perMonthLabel')} testId={`plan-usd-${String(i)}`} className="h-8 w-24 text-xs tabular-nums" onChange={(e): void => { change(i, { monthlyUsd: e.target.value }); }} />
           </label>
           <label className="flex flex-col gap-1 text-xs text-foreground">
-            <span>From (YYYY-MM)</span>
-            <Input value={row.fromMonth} ariaLabel="Month the price starts" testId={`plan-from-${String(i)}`} className="h-8 w-24 text-xs tabular-nums" onChange={(e): void => { change(i, { fromMonth: e.target.value }); }} />
+            <span>{t('plansPrices.from')}</span>
+            <Input value={row.fromMonth} ariaLabel={t('plansPrices.fromLabel')} testId={`plan-from-${String(i)}`} className="h-8 w-24 text-xs tabular-nums" onChange={(e): void => { change(i, { fromMonth: e.target.value }); }} />
           </label>
-          <Button type="button" size="sm" variant="ghost" testId={`plan-remove-${String(i)}`} onClick={(): void => { setRows((prev) => prev.filter((_, j) => j !== i)); }}>Remove</Button>
+          <Button type="button" size="sm" variant="ghost" testId={`plan-remove-${String(i)}`} onClick={(): void => { setRows((prev) => prev.filter((_, j) => j !== i)); }}>{t('plansPrices.remove')}</Button>
         </div>
       ))}
       <div className="flex gap-2">
@@ -112,9 +117,9 @@ export function PlanPricesEditor(props: { readonly client: Pick<PlansApiClient, 
             setRows((prev) => [...prev, { harnessId: options[0]?.value ?? '', planName: '', monthlyUsd: '', fromMonth: thisMonth }]);
           }}
         >
-          Add a plan price
+          {t('plansPrices.add')}
         </Button>
-        {dirty ? <Button type="button" size="sm" variant="primary" testId="plan-prices-save" disabled={saving} onClick={(): void => { void save(); }}>Save</Button> : null}
+        {dirty ? <Button type="button" size="sm" variant="primary" testId="plan-prices-save" disabled={saving} onClick={(): void => { void save(); }}>{t('plans.save')}</Button> : null}
       </div>
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
     </div>
@@ -124,7 +129,9 @@ export function PlanPricesEditor(props: { readonly client: Pick<PlansApiClient, 
 /** What each plan was worth in a whole past month, or why it is not shown. */
 export function PlanWorthView(props: { readonly client: Pick<PlansApiClient, 'planWorth'>; readonly harnesses: readonly HarnessOverview[]; readonly nowUtcMs: number }): ReactElement {
   const { client, harnesses, nowUtcMs } = props;
+  const { locale, t } = useI18n();
   const months = useMemo(() => pastWholeMonths(nowUtcMs, 3), [nowUtcMs]);
+  const monthLabel = (fromUtcMs: number): string => new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(fromUtcMs);
   const [monthIndex, setMonthIndex] = useState<number>(0);
   const month = months[monthIndex] ?? months[0];
   const [worth, setWorth] = useState<PlanWorthResponse | null>(null);
@@ -140,14 +147,14 @@ export function PlanWorthView(props: { readonly client: Pick<PlansApiClient, 'pl
   const name = (id: string): string => harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? id;
   return (
     <div className="flex flex-col gap-3" data-testid="plan-worth-view">
-      <Heading id="plan-worth" title="What your plans were worth" text="The API price of the runs each plan covered, over a whole calendar month that is over." />
+      <Heading id="plan-worth" title={t('plansPrices.worthTitle')} text={t('plansPrices.worthText')} />
       <NativeSelect
-        id="plan-worth-month" label="Month" value={String(monthIndex)} className="w-48"
-        options={months.map((m, i) => ({ value: String(i), label: m.label }))}
+        id="plan-worth-month" label={t('plansPrices.month')} value={String(monthIndex)} className="w-48"
+        options={months.map((m, i) => ({ value: String(i), label: monthLabel(m.fromUtcMs) }))}
         onChange={(value): void => { setMonthIndex(Number(value)); }}
       />
       {rows === null ? null : rows.length === 0 ? (
-        <p className="text-xs text-muted-foreground">Add a plan price to see what a plan was worth.</p>
+        <p className="text-xs text-muted-foreground">{t('plansPrices.worthEmpty')}</p>
       ) : (
         <ul className="flex flex-col gap-1.5 text-xs">
           {rows.map((row) => (
@@ -155,13 +162,13 @@ export function PlanWorthView(props: { readonly client: Pick<PlansApiClient, 'pl
               <span className="w-32 font-medium text-foreground">{name(row.harness_id)}</span>
               {row.summary != null ? (
                 <>
-                  <span className="tabular-nums text-foreground">{`${row.summary.plan_usd == null ? 'no plan price' : formatDollars(row.summary.plan_usd)} paid`}</span>
-                  <span className="tabular-nums text-foreground">{`${row.summary.unpriced_runs > 0 ? 'at least ' : ''}${formatDollars(row.summary.api_equivalent_usd)} on the API`}</span>
-                  {row.summary.multiplier != null ? <Badge tone="accent"><span className="tabular-nums">{`${row.summary.multiplier.toFixed(1)}×`}</span></Badge> : null}
-                  {row.summary.unpriced_runs > 0 ? <span className="tabular-nums text-muted-foreground">{`${String(row.summary.unpriced_runs)} runs not priced`}</span> : null}
+                  <span className="tabular-nums text-foreground">{t('plansPrices.paid', { value: row.summary.plan_usd == null ? t('plansPrices.noPlanPrice') : dollarsIn(row.summary.plan_usd, locale) })}</span>
+                  <span className="tabular-nums text-foreground">{t(row.summary.unpriced_runs > 0 ? 'plansPrices.onApiAtLeast' : 'plansPrices.onApi', { value: dollarsIn(row.summary.api_equivalent_usd, locale) })}</span>
+                  {row.summary.multiplier != null ? <Badge tone="accent"><span className="tabular-nums">{`${formatNumber(row.summary.multiplier, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}×`}</span></Badge> : null}
+                  {row.summary.unpriced_runs > 0 ? <span className="tabular-nums text-muted-foreground">{t(row.summary.unpriced_runs === 1 ? 'plansPrices.runsNotPriced.one' : 'plansPrices.runsNotPriced.other', { n: formatNumber(row.summary.unpriced_runs, locale) })}</span> : null}
                 </>
               ) : (
-                <span className="text-muted-foreground">{row.omitted == null ? '' : PLAN_WORTH_OMITTED_TEXT[row.omitted]}</span>
+                <span className="text-muted-foreground">{row.omitted == null ? '' : t(omittedKey(row.omitted))}</span>
               )}
             </li>
           ))}
@@ -169,7 +176,7 @@ export function PlanWorthView(props: { readonly client: Pick<PlansApiClient, 'pl
       )}
       {leftOut > 0 ? (
         <p data-testid="plan-worth-left-out" className="text-xs tabular-nums text-muted-foreground">
-          {`${String(leftOut)} ${leftOut === 1 ? 'project' : 'projects'} could not be read: their runs are left out.`}
+          {t(leftOut === 1 ? 'plansPrices.leftOut.one' : 'plansPrices.leftOut.other', { n: formatNumber(leftOut, locale) })}
         </p>
       ) : null}
     </div>
@@ -201,13 +208,14 @@ function ModelPriceRow(props: { readonly harnessId: string; readonly modelId: st
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
   const dirty = JSON.stringify(draft) !== JSON.stringify(rateDraft(price));
+  const { t } = useI18n();
   const save = async (): Promise<void> => {
     const input = Number(draft.input.trim());
     const output = Number(draft.output.trim());
     const cached = draft.cached.trim() === '' ? null : Number(draft.cached.trim());
     const bad = (n: number | null): boolean => n !== null && (!Number.isFinite(n) || n < 0);
     if (draft.input.trim() === '' || draft.output.trim() === '' || bad(input) || bad(output) || bad(cached)) {
-      setError('Enter dollars per million tokens, 0 or more.');
+      setError(t('plansPrices.badRate'));
       return;
     }
     setSaving(true);
@@ -218,7 +226,7 @@ function ModelPriceRow(props: { readonly harnessId: string; readonly modelId: st
       setDraft(rateDraft(stored));
       onSaved?.(harnessId, modelId, stored);
     } catch (err: unknown) {
-      setError(errorText(err, 'The price could not be saved.'));
+      setError(errorText(err, t('plansPrices.priceSaveFailed')));
     } finally {
       setSaving(false);
     }
@@ -233,17 +241,17 @@ function ModelPriceRow(props: { readonly harnessId: string; readonly modelId: st
   return (
     <li data-testid={`model-price-${harnessId}-${modelId}`} className="flex flex-wrap items-center gap-2 text-xs">
       <span className="w-44 truncate text-foreground" title={modelId}>{label}</span>
-      {rate('input', 'input')}
-      {rate('output', 'output')}
-      {rate('cached', 'cached input')}
+      {rate('input', t('plansPrices.rate.input'))}
+      {rate('output', t('plansPrices.rate.output'))}
+      {rate('cached', t('plansPrices.rate.cached'))}
       {price == null ? (
-        <span className="text-muted-foreground">not priced</span>
+        <span className="text-muted-foreground">{t('consumption.notPriced')}</span>
       ) : (
         <Badge tone={price.source === 'user' ? 'accent' : 'neutral'}>
-          <span className="tabular-nums">{`${price.source === 'user' ? 'yours' : 'provider list'}${price.effective_date == null ? '' : ` · ${price.effective_date}`}`}</span>
+          <span className="tabular-nums">{`${t(price.source === 'user' ? 'plansPrices.yours' : 'plansPrices.providerList')}${price.effective_date == null ? '' : ` · ${price.effective_date}`}`}</span>
         </Badge>
       )}
-      {dirty ? <Button type="button" size="sm" variant="secondary" testId={`model-price-${modelId}-save`} disabled={saving} onClick={(): void => { void save(); }}>Save</Button> : null}
+      {dirty ? <Button type="button" size="sm" variant="secondary" testId={`model-price-${modelId}-save`} disabled={saving} onClick={(): void => { void save(); }}>{t('plans.save')}</Button> : null}
       {error !== null ? <span role="alert" className="text-status-error">{error}</span> : null}
     </li>
   );
@@ -253,9 +261,10 @@ function ModelPriceRow(props: { readonly harnessId: string; readonly modelId: st
 export function ModelPriceCatalogEditor(props: { readonly harnesses: readonly HarnessOverview[]; readonly client: Pick<PlansApiClient, 'saveModelPrice'>; readonly onSaved?: ModelPriceSaved | undefined }): ReactElement {
   const { harnesses, client, onSaved } = props;
   const withModels = harnesses.filter((h) => h.descriptor.models.length > 0);
+  const { t } = useI18n();
   return (
     <div className="flex flex-col gap-3" data-testid="model-price-editor">
-      <Heading id="model-prices" title="Model prices" text="Dollars per million tokens: input, output and cached input. A price you set is yours and dated today; a model with no price reads not priced. A run the CLI does not price itself is priced at the model it was started with, cache writes at the input rate." />
+      <Heading id="model-prices" title={t('plansPrices.modelTitle')} text={t('plansPrices.modelText')} />
       {withModels.map((h) => (
         <div key={h.descriptor.harness_id} className="flex flex-col gap-1.5">
           <p className="text-xs font-medium text-muted-foreground">{h.descriptor.display_name}</p>
@@ -264,7 +273,7 @@ export function ModelPriceCatalogEditor(props: { readonly harnesses: readonly Ha
               m.local === true ? (
                 <li key={m.id} data-testid={`model-price-${h.descriptor.harness_id}-${m.id}`} className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="w-44 truncate text-foreground" title={m.id}>{m.label}</span>
-                  <span className="text-muted-foreground">Runs on this computer: its runs cost nothing.</span>
+                  <span className="text-muted-foreground">{t('plansPrices.local')}</span>
                 </li>
               ) : (
                 <ModelPriceRow key={m.id} harnessId={h.descriptor.harness_id} modelId={m.id} label={m.label} price={m.price_per_mtok} client={client} onSaved={onSaved} />
@@ -291,21 +300,22 @@ export function CostLimitsEditor(props: { readonly workerClient: Pick<WorkerApiC
   const [draft, setDraft] = useState<LimitDraft>(() => limitDraft(null));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
+  const { t } = useI18n();
   useEffect((): (() => void) => {
     let live = true;
     workerClient.getSettings().then((s) => {
       if (!live) return;
       setStored(s.cost_limits ?? null);
       setDraft(limitDraft(s.cost_limits));
-    }, (): void => { if (live) setError('The settings could not be read.'); });
+    }, (): void => { if (live) setError(translate(getLocale(), 'plansPrices.settingsReadFailed')); });
     return (): void => { live = false; };
   }, [workerClient]);
   const dirty = JSON.stringify(draft) !== JSON.stringify(limitDraft(stored));
   const save = async (): Promise<void> => {
     const usd = draft.sessionUsd.trim() === '' ? null : Number(draft.sessionUsd.trim());
     const mb = Number(draft.artifactMb.trim());
-    if (usd !== null && (!Number.isFinite(usd) || usd <= 0)) { setError('Enter a session limit above $0, or leave it empty for none.'); return; }
-    if (!Number.isInteger(mb) || mb < 1) { setError('Enter the artifact limit in whole MB of 1 or more.'); return; }
+    if (usd !== null && (!Number.isFinite(usd) || usd <= 0)) { setError(t('plansPrices.badSessionLimit')); return; }
+    if (!Number.isInteger(mb) || mb < 1) { setError(t('plansPrices.badArtifactLimit')); return; }
     setSaving(true);
     setError(null);
     try {
@@ -313,25 +323,25 @@ export function CostLimitsEditor(props: { readonly workerClient: Pick<WorkerApiC
       setStored(next.cost_limits ?? null);
       setDraft(limitDraft(next.cost_limits));
     } catch (err: unknown) {
-      setError(errorText(err, 'The limits could not be saved.'));
+      setError(errorText(err, t('plansPrices.limitsSaveFailed')));
     } finally {
       setSaving(false);
     }
   };
   return (
     <div className="flex flex-col gap-3" data-testid="cost-limits-editor">
-      <Heading id="cost-limits" title="Limits" text="A session pauses when its billed runs reach its limit; you can raise it for that session. Runs on a plan do not count." />
+      <Heading id="cost-limits" title={t('plansPrices.limitsTitle')} text={t('plansPrices.limitsText')} />
       <label className="flex items-center gap-2 text-xs text-foreground">
-        <span className="w-40">Session cost limit</span>
-        <Input type="number" min={0} step={1} value={draft.sessionUsd} placeholder="none" ariaLabel="Session cost limit in dollars" ariaInvalid={error !== null} testId="cost-limit-session-usd" className="h-8 w-24 text-xs tabular-nums" onChange={(e): void => { const text = e.target.value; setDraft((p) => ({ ...p, sessionUsd: text })); setError(null); }} />
-        <span className="text-muted-foreground">dollars billed</span>
+        <span className="w-40">{t('plansPrices.sessionLimit')}</span>
+        <Input type="number" min={0} step={1} value={draft.sessionUsd} placeholder={t('plansPrices.noneLimit')} ariaLabel={t('plansPrices.sessionLimitLabel')} ariaInvalid={error !== null} testId="cost-limit-session-usd" className="h-8 w-24 text-xs tabular-nums" onChange={(e): void => { const text = e.target.value; setDraft((p) => ({ ...p, sessionUsd: text })); setError(null); }} />
+        <span className="text-muted-foreground">{t('plansPrices.dollarsBilled')}</span>
       </label>
       <label className="flex items-center gap-2 text-xs text-foreground">
-        <span className="w-40">Artifact limit</span>
-        <Input type="number" min={1} step={1} value={draft.artifactMb} ariaLabel="Artifact limit in MB" ariaInvalid={error !== null} testId="cost-limit-artifact-mb" className="h-8 w-24 text-xs tabular-nums" onChange={(e): void => { const text = e.target.value; setDraft((p) => ({ ...p, artifactMb: text })); setError(null); }} />
-        <span className="text-muted-foreground">MB per file a run keeps</span>
+        <span className="w-40">{t('plansPrices.artifactLimit')}</span>
+        <Input type="number" min={1} step={1} value={draft.artifactMb} ariaLabel={t('plansPrices.artifactLimitLabel')} ariaInvalid={error !== null} testId="cost-limit-artifact-mb" className="h-8 w-24 text-xs tabular-nums" onChange={(e): void => { const text = e.target.value; setDraft((p) => ({ ...p, artifactMb: text })); setError(null); }} />
+        <span className="text-muted-foreground">{t('plansPrices.mbPerFile')}</span>
       </label>
-      {dirty ? <div><Button type="button" size="sm" variant="secondary" testId="cost-limits-save" disabled={saving} onClick={(): void => { void save(); }}>Save</Button></div> : null}
+      {dirty ? <div><Button type="button" size="sm" variant="secondary" testId="cost-limits-save" disabled={saving} onClick={(): void => { void save(); }}>{t('plans.save')}</Button></div> : null}
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
     </div>
   );
@@ -349,9 +359,10 @@ export default function PlansPricesSection(props: SettingsSectionProps): ReactEl
   );
   const [revision, setRevision] = useState<number>(0);
   const [nowUtcMs] = useState<number>(() => Date.now());
+  const { t } = useI18n();
   // Each editor saves on its own; nothing here is held back from a section switch.
   useEffect((): void => { onDirtyChange(false); }, [onDirtyChange]);
-  if (client === null) return <p className="text-xs text-muted-foreground">Prices are read from the daemon.</p>;
+  if (client === null) return <p className="text-xs text-muted-foreground">{t('plansPrices.fromDaemon')}</p>;
   return (
     <div className="flex flex-col gap-10">
       <section data-testid="settings-section-plan-prices" aria-labelledby="settings-section-plan-prices-heading">

@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react';
 import { SVG_DIFF_TEXT_MAX_BYTES, isPassiveRasterImageMime } from '@prometheon/contracts';
 import type { AssetDiffPair, AssetDiffSide, SpecDiffLineKind } from '@prometheon/contracts';
-import { Badge, Button, ToggleGroup, ToggleGroupItem } from '@prometheon/ui';
+import { Badge, Button, ToggleGroup, ToggleGroupItem, useI18n } from '@prometheon/ui';
 import { formatBytes } from '../AssetAndDiffPanel';
 import { DIFF_LINE_CLASS, DiffLineRow } from './UnifiedDiffViewer';
 
@@ -47,6 +47,7 @@ function sideCaption(label: string, side: AssetDiffSide): string {
 /** Before/after raster comparison (slider and side-by-side), Added/Removed badges, and plain-text SVG diff toggle. */
 export function MediaCompareSlider(props: MediaCompareSliderProps): ReactElement {
   const { pair, resolveSideUrl, initialMode = 'slider', renderAfterSurface, testId = 'media-compare' } = props;
+  const { t } = useI18n();
   const [mode, setMode] = useState<MediaCompareMode>(initialMode);
   const [percent, setPercent] = useState<number>(50);
   const [dragging, setDragging] = useState<boolean>(false);
@@ -102,17 +103,17 @@ export function MediaCompareSlider(props: MediaCompareSliderProps): ReactElement
   return (
     <div data-testid={testId} className="space-y-2.5">
       <div className="flex flex-wrap items-center gap-2">
-        {pair.change === 'added' ? <Badge tone="success" testId="media-compare-badge">Added</Badge> : null}
-        {pair.change === 'removed' ? <Badge tone="danger" testId="media-compare-badge">Removed</Badge> : null}
+        {pair.change === 'added' ? <Badge tone="success" testId="media-compare-badge">{t('mediaCompare.added')}</Badge> : null}
+        {pair.change === 'removed' ? <Badge tone="danger" testId="media-compare-badge">{t('mediaCompare.removed')}</Badge> : null}
         {canCompareRaster ? (
-          <ToggleGroup value={mode} onValueChange={(next): void => { setMode(next === 'side-by-side' ? 'side-by-side' : 'slider'); }} ariaLabel="Comparison layout">
-            <ToggleGroupItem value="slider" testId="media-compare-mode-slider">Slider</ToggleGroupItem>
-            <ToggleGroupItem value="side-by-side" testId="media-compare-mode-side-by-side">Side by side</ToggleGroupItem>
+          <ToggleGroup value={mode} onValueChange={(next): void => { setMode(next === 'side-by-side' ? 'side-by-side' : 'slider'); }} ariaLabel={t('mediaCompare.layout')}>
+            <ToggleGroupItem value="slider" testId="media-compare-mode-slider">{t('mediaCompare.slider')}</ToggleGroupItem>
+            <ToggleGroupItem value="side-by-side" testId="media-compare-mode-side-by-side">{t('mediaCompare.sideBySide')}</ToggleGroupItem>
           </ToggleGroup>
         ) : null}
         {hasSvg && hasSvgText ? (
           <Button variant={showSvgDiff ? 'primary' : 'secondary'} size="xs" ariaPressed={showSvgDiff} testId="media-compare-svg-toggle" onClick={(): void => { setShowSvgDiff((prev) => !prev); }}>
-            {showSvgDiff ? 'Hide SVG diff' : 'Plain-text SVG diff'}
+            {t(showSvgDiff ? 'mediaCompare.hideSvg' : 'mediaCompare.showSvg')}
           </Button>
         ) : null}
         {canCompareRaster && mode === 'slider' ? (
@@ -120,12 +121,12 @@ export function MediaCompareSlider(props: MediaCompareSliderProps): ReactElement
         ) : null}
       </div>
 
-      {pair.change === 'added' ? renderSingleSide(pair.after, 'after', 'After') : null}
-      {pair.change === 'removed' ? renderSingleSide(pair.before, 'before', 'Before') : null}
+      {pair.change === 'added' ? renderSingleSide(pair.after, 'after', t('mediaCompare.after')) : null}
+      {pair.change === 'removed' ? renderSingleSide(pair.before, 'before', t('mediaCompare.before')) : null}
       {pair.change === 'modified' && canCompareRaster && mode === 'side-by-side' ? (
         <div data-testid="media-compare-side-by-side" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {renderSingleSide(pair.before, 'before', 'Before')}
-          {renderSingleSide(pair.after, 'after', 'After')}
+          {renderSingleSide(pair.before, 'before', t('mediaCompare.before'))}
+          {renderSingleSide(pair.after, 'after', t('mediaCompare.after'))}
         </div>
       ) : null}
       {pair.change === 'modified' && canCompareRaster && mode === 'slider' ? (
@@ -139,10 +140,10 @@ export function MediaCompareSlider(props: MediaCompareSliderProps): ReactElement
         >
           <img src={resolveSideUrl(pair.after, 'after')} alt={`After: ${pair.after.relative_path}`} draggable={false} className="block max-h-96 max-w-full object-contain" />
           <img src={resolveSideUrl(pair.before, 'before')} alt={`Before: ${pair.before.relative_path}`} draggable={false} style={{ clipPath: `inset(0 ${String(100 - percent)}% 0 0)` }} className="pointer-events-none absolute inset-0 h-full w-full object-contain" />
-          <span className="pointer-events-none absolute left-2 top-2 rounded-sm bg-popover/90 px-1.5 py-0.5 text-[10px] font-medium text-popover-foreground">Before</span>
-          <span className="pointer-events-none absolute right-2 top-2 rounded-sm bg-popover/90 px-1.5 py-0.5 text-[10px] font-medium text-popover-foreground">After</span>
+          <span className="pointer-events-none absolute left-2 top-2 rounded-sm bg-popover/90 px-1.5 py-0.5 text-[10px] font-medium text-popover-foreground">{t('mediaCompare.before')}</span>
+          <span className="pointer-events-none absolute right-2 top-2 rounded-sm bg-popover/90 px-1.5 py-0.5 text-[10px] font-medium text-popover-foreground">{t('mediaCompare.after')}</span>
           <div
-            role="slider" tabIndex={0} data-testid="media-compare-handle" aria-label="Before and after split"
+            role="slider" tabIndex={0} data-testid="media-compare-handle" aria-label={t('mediaCompare.split')}
             aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} onKeyDown={onHandleKeyDown}
             style={{ left: `${String(percent)}%` }}
             className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

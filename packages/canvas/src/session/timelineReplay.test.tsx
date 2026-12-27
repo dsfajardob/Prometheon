@@ -1,10 +1,20 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactElement } from 'react';
-import type { ReplayFrame, SessionTimelineResponse, SessionViewProps } from '@prometheon/contracts';
+import type { ReplayFrame, SessionTimelineResponse, SessionViewProps, SubRunRecord } from '@prometheon/contracts';
 import { createSpec003ApiClient, replayStateAt, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
+import { setLocale } from '@prometheon/ui';
+import { AssetsView } from './AssetsView';
+import { PlanView } from './PlanView';
 import { ReplayView } from './ReplayView';
+import { SessionGraphView } from './SessionGraphView';
+import { UsageView } from './UsageView';
+import { appetiteLabel, gateWaitsNote, missingUsageText, partialLabel, provenanceLabel } from './estimateFormat';
+import {
+  formatAssetInProject, formatAssetKindLabel, formatAssetMeasures, formatAssetWay, formatInsideNotice, formatLeftRunning, formatMoreProcesses, formatProcessKind, formatSessionStatusLabel, formatStartedSubAgents,
+  formatSubAgentTokens, formatSubRunMode, formatSubRunStartedBy, formatSubRunStatus, formatSubRunTitle, formatTokensInteger, formatUsd,
+} from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { TimelineView } from './TimelineView';
 
@@ -171,5 +181,77 @@ describe('Timeline and Replay (1440x900)', () => {
   it('keeps every node, card and value of the frames up to a moment', () => {
     const at = replayStateAt(FRAMES, T0 + 5_000);
     expect([at.shown, at.nodes.get('node_dev'), at.cards.get('crd_1'), at.values.length, at.roundLines.length]).toEqual([3, 'Running', 'ToTest', 0, 1]);
+  });
+
+  it('speaks Spanish in the Plan, Graph, Usage, Assets, Timeline and Replay views', async () => {
+    installClient();
+    setLocale('es');
+    try {
+      const views: readonly (readonly [ReactElement, readonly string[]])[] = [
+        [<PlanView key="plan" {...viewProps} />, ['Cadena más larga', 'Agrupar por carpeta']],
+        [<SessionGraphView key="graph" session={session} selectedTurnId={null} onSelectTurn={noop} onOpenTurnTab={noop} onOpenAddTurn={noop} />, ['Enfocar', 'Todos los turnos', 'Pausas']],
+        [<UsageView key="usage" session={session} usageClient={{ sessionUsage: () => Promise.reject(new Error('offline')) }} />, ['Totales', 'Tiempo real', 'Todavía no se ha ejecutado nada en esta sesión.']],
+        [<AssetsView key="assets" {...viewProps} />, ['Por flujo', 'Todos los tipos']],
+        [<TimelineView key="timeline" {...viewProps} />, ['Respuesta a una pregunta', 'Como tabla', 'Agente']],
+        [<ReplayView key="replay" {...viewProps} />, ['Reproducir', 'Revisar ejecuciones', 'Tarjetas completadas']],
+      ];
+      for (const [view, words] of views) {
+        const { container, unmount } = render(view);
+        await waitFor(() => { for (const w of words) expect(container.textContent).toContain(w); });
+        unmount();
+      }
+      expect([formatTokensInteger(12_345), formatUsd(1.5)]).toEqual(['12.345', '1,50\u00a0US$']);
+    } finally {
+      setLocale(null);
+    }
+  });
+
+  it('names asset kinds, ways, sizes and session states in Spanish', () => {
+    setLocale('es');
+    try {
+      const cases: readonly (readonly [string | null, string])[] = [
+        [formatAssetKindLabel('Model3d'), 'Modelo 3D'],
+        [formatAssetMeasures({ width_px: 4, height_px: 2, file_count: 2 }), '4 × 2 · 2 archivos'],
+        [formatAssetWay('by_hand'), 'A mano'],
+        [formatAssetInProject('not_there'), 'Ya no está en la carpeta'],
+        [appetiteLabel('small'), 'Pequeño'],
+        [partialLabel(), 'parcial'],
+        [gateWaitsNote(), 'No se cuentan las esperas en los puntos de control'],
+        [missingUsageText(['r1', 'r2']), '2 ejecuciones no informaron uso'],
+        [provenanceLabel({ source: 'history', sample_count: 1, model: 'm1' }), 'De 1 tarjeta terminada con m1'],
+        [formatSessionStatusLabel('StoppedAtLimit'), 'Detenida en el límite'],
+        [formatSubRunStatus({ state: 'working', doing: { kind: 'calling', tool: 'Bash' } }).doing, 'llamando a Bash'],
+        [formatInsideNotice({ code: 'started_while_off', count: 2 }), 'Los subagentes están desactivados para este agente, y inició 2'],
+      ];
+      expect(cases.map(([got]) => got)).toEqual(cases.map(([, want]) => want));
+    } finally {
+      setLocale(null);
+    }
+  });
+
+  it('words the sub-agent and process codes in English and in Spanish', () => {
+    const subRunOf = (id: string): SubRunRecord => ({ id, invocation_id: 'inv', depth: 1, state: 'done', mode: 'sync', started_at_utc_ms: 1, tokens_incomplete: false });
+    const words = (): readonly (string | null)[] => [
+      formatSubRunMode('sync'), formatSubRunMode('background'), formatSubRunMode(null), formatProcessKind('cli'), formatProcessKind('package_manager'),
+      formatProcessKind(null), formatLeftRunning(true), formatLeftRunning(false), formatMoreProcesses(12), formatMoreProcesses(0),
+      formatStartedSubAgents(3), formatStartedSubAgents(1), formatStartedSubAgents(0), formatSubRunTitle({ ...subRunOf('sr_c'), name: null, kind: null }),
+      formatSubRunStartedBy({ kind: 'agent' }, 'Agent'), formatSubRunStartedBy({ kind: 'sub_agent', subRun: { ...subRunOf('sr_a'), name: 'reader' } }, 'Agent'),
+      formatSubRunStartedBy(null, 'Agent'), formatSubAgentTokens('included_in_parent'), formatSubAgentTokens('not_reported'),
+    ];
+    expect(words()).toEqual([
+      'Waited for', 'Ran beside', null, 'the CLI itself', 'package manager', null, 'Left running', null, '12 more not listed', null,
+      'started 3 sub-agents', 'started 1 sub-agent', null, 'Sub-agent', 'Started by Agent', 'Started by reader', null, 'of which sub-agents',
+      'sub-agents not reported',
+    ]);
+    setLocale('es');
+    try {
+      expect(words()).toEqual([
+        'Se le esperó', 'Corrió al lado', null, 'el propio CLI', 'gestor de paquetes', null, 'Siguió en marcha', null, '12 más sin listar', null,
+        'inició 3 subagentes', 'inició 1 subagente', null, 'Subagente', 'Iniciado por Agent', 'Iniciado por reader', null, 'de ellos, subagentes',
+        'subagentes sin informar',
+      ]);
+    } finally {
+      setLocale(null);
+    }
   });
 });

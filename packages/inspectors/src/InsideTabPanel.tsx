@@ -4,7 +4,8 @@ import type {
   InsideChangedEvent, InvocationInsideResponse, InvocationSubAgentUsage, LiveWorkerState, ProcessCommandLineRequest, ProcessCommandLineResponse,
   ProcessKind, RunProcessRecord, SubAgentTokenAccounting, SubRunDetailResponse, SubRunLive, SubRunMode, SubRunRecord, SubRunState, SubRunTokens,
 } from '@prometheon/contracts';
-import { Badge, Button, Popover, PopoverContent, cn } from '@prometheon/ui';
+import { Badge, Button, Popover, PopoverContent, cn, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Check, ChevronRight, Copy } from 'lucide-react';
 
 // The Inside tab of a run's inspector: the sub-agents the run started, the questions it asked and
@@ -72,40 +73,32 @@ export interface InsideTabPanelProps {
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
 }
 
-const STATE_STYLE: Readonly<Record<SubRunState, readonly [string, string]>> = {
-  starting: ['Starting', 'bg-status-running animate-pulse'], working: ['Working', 'bg-status-running animate-pulse'],
-  done: ['Done', 'bg-status-success'], failed: ['Failed', 'bg-status-error'],
-  stopped_with_run: ['Stopped with its run', 'bg-status-idle'], end_not_reported: ['End not reported', 'bg-status-idle'],
+const STATE_TONE: Readonly<Record<SubRunState, string>> = {
+  starting: 'bg-status-running animate-pulse', working: 'bg-status-running animate-pulse', done: 'bg-status-success', failed: 'bg-status-error',
+  stopped_with_run: 'bg-status-idle', end_not_reported: 'bg-status-idle',
 };
-const MODE_WORDS: Readonly<Record<SubRunMode, string>> = { sync: 'Waited for', background: 'Ran beside' };
-const KIND_WORDS: Readonly<Record<ProcessKind, string>> = {
-  cli: 'the CLI itself', tool_server: 'tool server', shell: 'shell', git: 'git', tests: 'tests', package_manager: 'package manager',
-  build: 'build', server: 'server', program: 'program',
-};
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+const stateWord = (state: SubRunState): string => tr(`insideRun.state.${state}`);
+const modeWord = (mode: SubRunMode): string => tr(`insideRun.mode.${mode}`);
+const kindWord = (kind: ProcessKind): string => tr(`insideRun.process.${kind}`);
 const TREE_DEPTH = 3;
 const INDENT: readonly string[] = ['pl-2', 'pl-6', 'pl-10', 'pl-14'];
 const CLIP_CHARS = 600;
 const CLIP_LINES = 12;
-const NOT_REPORTED = "Sub-agents' tokens not reported";
 const ROW = 'flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pr-2 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
-const NUMBER = new Intl.NumberFormat('en-US');
 const HOVER_OPEN_MS = 500;
 const HOVER_CLOSE_MS = 150;
-const ENDED_COMMAND = 'The command of a process that has ended is not kept.';
-const UNREAD_COMMAND = 'The command of this process could not be read.';
-const COMMAND_FOOT = 'Read just now and kept nowhere. Known keys and NAME=value values at its end are hidden.';
 /** Lanes for the sub-agents a sub-agent started, in its timeline; the rest are counted. */
 const TIMELINE_CHILDREN = 4;
 /** A bar is never thinner than this, in percent of the axis. */
 const MIN_BAR_PCT = 2;
 
-const count = (n: number): string => NUMBER.format(n);
+const count = (n: number): string => formatNumber(n, getLocale());
 const indent = (level: number): string => INDENT[Math.min(level, INDENT.length) - 1] ?? '';
 const isActive = (state: SubRunState | null): boolean => state === 'starting' || state === 'working';
-const titleOf = (r: InsideSubRun): string => r.name ?? r.kind ?? 'Sub-agent';
+const titleOf = (r: InsideSubRun): string => r.name ?? r.kind ?? tr('insideRun.untitled');
 const clock = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const present = (v: string | null): v is string => v !== null;
-const plural = (n: number, one: string, many: string): string => `${count(n)} ${n === 1 ? one : many}`;
 
 function duration(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -123,16 +116,17 @@ function tokensTotal(t: SubRunTokens | null | undefined): number | null {
 /** The sub-agents' tokens beside the run's own, and whether the CLI counted them in its total or the app added them. */
 function subAgentTokens(usage: InsideUsage | null | undefined, runTokens: number | null): string {
   const sub = tokensTotal(usage?.tokens);
-  if (usage == null || sub === null) return NOT_REPORTED;
-  const part = usage.reported < usage.sub_agents ? ` (${String(usage.reported)} of ${String(usage.sub_agents)} reported)` : '';
+  if (usage == null || sub === null) return tr('insideTab.tokensNotReported');
+  const part = usage.reported < usage.sub_agents ? ` ${tr('insideTab.partReported', { reported: usage.reported, total: usage.sub_agents })}` : '';
+  const figures = { sub: count(sub), run: count(runTokens ?? 0) };
   switch (usage.accounting) {
     case 'included_in_parent':
-      return `${runTokens === null ? `Sub-agents ${count(sub)} tokens, inside the run's total` : `${count(runTokens)} tokens, of which sub-agents ${count(sub)}`}${part}`;
+      return `${tr(runTokens === null ? 'insideTab.tokens.includedOnly' : 'insideTab.tokens.included', figures)}${part}`;
     case 'added_separately':
-      return `${runTokens === null ? `Sub-agents ${count(sub)} tokens, added to the run's total` : `${count(runTokens)} tokens with its sub-agents (${count(sub)} added)`}${part}`;
+      return `${tr(runTokens === null ? 'insideTab.tokens.addedOnly' : 'insideTab.tokens.added', figures)}${part}`;
     case 'not_reported':
     case null:
-      return NOT_REPORTED;
+      return tr('insideTab.tokensNotReported');
     default:
       return usage.accounting satisfies never;
   }
@@ -140,8 +134,8 @@ function subAgentTokens(usage: InsideUsage | null | undefined, runTokens: number
 
 function doing(state: LiveWorkerState): string | null {
   switch (state.kind) {
-    case 'thinking': return 'thinking';
-    case 'tool_call': return `calling ${state.tool_name}`;
+    case 'thinking': return tr('insideRun.thinking');
+    case 'tool_call': return tr('insideRun.calling', { tool: state.tool_name });
     case 'starting': case 'writing': case 'waiting_answer': case 'waiting_plan': case 'checking_output': case 'stuck': return null;
     default: return state satisfies never;
   }
@@ -150,10 +144,10 @@ function doing(state: LiveWorkerState): string | null {
 /** Its stored state in words, or while it is at work the live picture laid over it. */
 function stateWords(node: InsideTreeNode): string | null {
   const { subRun, live } = node;
-  if (live === null) return subRun.state === null ? null : STATE_STYLE[subRun.state][0];
-  if (live.state.kind === 'starting') return 'Starting';
+  if (live === null) return subRun.state === null ? null : stateWord(subRun.state);
+  if (live.state.kind === 'starting') return stateWord('starting');
   const now = doing(live.state);
-  return now === null ? 'Working' : `Working, ${now}`;
+  return now === null ? stateWord('working') : tr('insideTab.workingDoing', { doing: now });
 }
 
 /** A text of the run, cut to a few lines with "Show more"; shown as text, never as HTML. */
@@ -166,7 +160,7 @@ function BoundedText(props: { readonly label: string; readonly text: string; rea
     <div className="min-w-0 space-y-0.5">
       <h5 className="font-medium text-muted-foreground">{label}</h5>
       <p data-testid={testId} className="whitespace-pre-wrap break-words text-foreground">{cut && !full ? `${head}…` : text}</p>
-      {cut ? <Button variant="link" size="xs" className="px-0" onClick={(): void => { setFull(!full); }} testId={`${testId}-more`}>{full ? 'Show less' : 'Show more'}</Button> : null}
+      {cut ? <Button variant="link" size="xs" className="px-0" onClick={(): void => { setFull(!full); }} testId={`${testId}-more`}>{tr(full ? 'insideTab.showLess' : 'insideTab.showMore')}</Button> : null}
     </div>
   );
 }
@@ -179,13 +173,13 @@ function SubRunDetail(props: { readonly detail: InsideSubRunDetail; readonly tes
   const { detail, testId } = props;
   const prompt = detail.sub_run.prompt ?? '', result = detail.sub_run.result ?? '', transcript = detail.transcript ?? '';
   const calls = detail.tool_calls ?? [];
-  if (prompt.length + result.length + transcript.length + calls.length === 0) return <p className="text-muted-foreground">Nothing more was recorded for it.</p>;
+  if (prompt.length + result.length + transcript.length + calls.length === 0) return <p className="text-muted-foreground">{tr('insideTab.nothingMore')}</p>;
   return (
     <>
-      {prompt.length > 0 ? <BoundedText label="Prompt" text={prompt} testId={`${testId}-prompt`} /> : null}
+      {prompt.length > 0 ? <BoundedText label={tr('insideTab.prompt')} text={prompt} testId={`${testId}-prompt`} /> : null}
       {calls.length > 0 ? (
         <div className="space-y-0.5">
-          <h5 className="font-medium text-muted-foreground">Tool calls <span className="tabular-nums">{count(calls.length)}</span></h5>
+          <h5 className="font-medium text-muted-foreground">{tr('insideTab.toolCallsTitle')} <span className="tabular-nums">{count(calls.length)}</span></h5>
           <ol className="max-h-40 space-y-0.5 overflow-y-auto">
             {calls.map((call) => (
               <li key={call.seq} className="flex min-w-0 items-baseline gap-2">
@@ -197,8 +191,8 @@ function SubRunDetail(props: { readonly detail: InsideSubRunDetail; readonly tes
           </ol>
         </div>
       ) : null}
-      {transcript.length > 0 ? <BoundedText label="What it wrote" text={transcript} testId={`${testId}-transcript`} /> : null}
-      {result.length > 0 ? <BoundedText label="Result" text={result} testId={`${testId}-result`} /> : null}
+      {transcript.length > 0 ? <BoundedText label={tr('insideTab.whatItWrote')} text={transcript} testId={`${testId}-transcript`} /> : null}
+      {result.length > 0 ? <BoundedText label={tr('insideTab.result')} text={result} testId={`${testId}-result`} /> : null}
     </>
   );
 }
@@ -226,14 +220,14 @@ function SubRunTimeline(props: Omit<RowProps, 'node' | 'level' | 'loadSubRun'> &
   const end = Math.max(runSpan?.endedAtMs ?? Math.max(...known), start + 1);
   const at = (ms: number): number => Math.min(100, Math.max(0, ((ms - start) / (end - start)) * 100));
   const lane = (r: InsideSubRun): Lane => ({
-    id: r.id, label: titleOf(r), from: r.started_at_utc_ms, to: r.ended_at_utc_ms ?? null, tone: r.state === null ? 'bg-status-idle' : STATE_STYLE[r.state][1],
+    id: r.id, label: titleOf(r), from: r.started_at_utc_ms, to: r.ended_at_utc_ms ?? null, tone: r.state === null ? 'bg-status-idle' : STATE_TONE[r.state],
   });
   const lanes: readonly Lane[] = [
-    { id: 'main', label: agentName ?? 'Main agent', from: start, to: end, tone: 'bg-muted-foreground/40' }, lane(subRun), ...started.slice(0, TIMELINE_CHILDREN).map(lane),
+    { id: 'main', label: agentName ?? tr('insideTab.mainAgent'), from: start, to: end, tone: 'bg-muted-foreground/40' }, lane(subRun), ...started.slice(0, TIMELINE_CHILDREN).map(lane),
   ];
   return (
     <div data-testid={`${testId}-timeline`} className="space-y-1">
-      <h5 className="font-medium text-muted-foreground">Timeline</h5>
+      <h5 className="font-medium text-muted-foreground">{tr('session.view.timeline')}</h5>
       {lanes.map((l) => {
         const left = Math.min(at(l.from), 100 - MIN_BAR_PCT);
         const width = Math.max(MIN_BAR_PCT, at(l.to ?? end) - left);
@@ -242,14 +236,14 @@ function SubRunTimeline(props: Omit<RowProps, 'node' | 'level' | 'loadSubRun'> &
             <span title={l.label} className="truncate text-muted-foreground">{l.label}</span>
             <span className="relative h-1.5 rounded-full bg-border">
               <span
-                data-testid={`${testId}-lane-${l.id}`} title={l.to === null ? 'Still working' : duration(l.to - l.from)}
+                data-testid={`${testId}-lane-${l.id}`} title={l.to === null ? tr('insideTab.stillWorking') : duration(l.to - l.from)}
                 style={{ left: `${left.toFixed(1)}%`, width: `${width.toFixed(1)}%` }} className={cn('absolute inset-y-0 rounded-full', l.tone)}
               />
             </span>
           </div>
         );
       })}
-      {started.length > TIMELINE_CHILDREN ? <p className="tabular-nums text-muted-foreground">{`${count(started.length - TIMELINE_CHILDREN)} more not shown`}</p> : null}
+      {started.length > TIMELINE_CHILDREN ? <p className="tabular-nums text-muted-foreground">{tr('insideTab.moreNotShown', { n: count(started.length - TIMELINE_CHILDREN) })}</p> : null}
     </div>
   );
 }
@@ -272,15 +266,16 @@ function SubRunRow(props: RowProps): ReactElement {
   const facts = [
     stateWords(node),
     ended === null ? null : duration(ended - subRun.started_at_utc_ms),
-    calls === null ? null : plural(calls, 'tool call', 'tool calls'),
-    active ? null : tokens === null ? 'Not reported' : `${count(tokens)} tokens${subRun.tokens_incomplete ? ', incomplete' : ''}`,
+    calls === null ? null : tr(calls === 1 ? 'insideTab.toolCalls.one' : 'insideTab.toolCalls.other', { n: count(calls) }),
+    active ? null : tokens === null ? tr('ui.agentCard.notReported') : tr(subRun.tokens_incomplete ? 'insideTab.tokensIncomplete' : 'insideTab.tokensN', { n: count(tokens) }),
   ].filter(present);
   // Its kind beside the name the CLI gave it (the title is the kind when it has no name).
   const kind = subRun.name != null && subRun.kind != null && subRun.kind !== subRun.name ? subRun.kind : null;
   const task = subRun.task ?? null;
   const parentId = subRun.parent_sub_run_id ?? null;
   const parent = parentId === null ? undefined : subRuns.find((r) => r.id === parentId);
-  const startedBy = parentId === null ? `Started by ${agentName ?? "the run's agent"}` : parent === undefined ? null : `Started by ${titleOf(parent)}`;
+  const startedBy = parentId === null ? tr('insideRun.startedBy', { name: agentName ?? tr('insideTab.runAgent') })
+    : parent === undefined ? null : tr('insideRun.startedBy', { name: titleOf(parent) });
   const title = titleOf(subRun), testId = `inside-sub-run-${subRun.id}`;
   return (
     <li data-testid={testId} data-level={level} className="min-w-0">
@@ -288,7 +283,7 @@ function SubRunRow(props: RowProps): ReactElement {
         type="button" aria-expanded={open} aria-controls={open ? detailId : undefined} data-testid={`${testId}-open`}
         onClick={(): void => { setOpen(!open); if (!open && detail.kind === 'idle') load(); }} className={cn(ROW, 'flex-wrap', indent(level))}
       >
-        <span aria-hidden="true" className={cn('size-2 shrink-0 rounded-full', subRun.state === null ? 'bg-status-idle' : STATE_STYLE[subRun.state][1])} />
+        <span aria-hidden="true" className={cn('size-2 shrink-0 rounded-full', subRun.state === null ? 'bg-status-idle' : STATE_TONE[subRun.state])} />
         <span title={title} className="min-w-0 flex-1 truncate font-medium text-foreground">
           {title}{kind !== null ? <span data-testid={`${testId}-kind`} className="ml-1.5 font-normal text-muted-foreground">{kind}</span> : null}
         </span>
@@ -298,18 +293,18 @@ function SubRunRow(props: RowProps): ReactElement {
       {open ? (
         <div id={detailId} data-testid={`${testId}-detail`} className={cn('my-1 min-w-0 space-y-2 rounded-md bg-muted/50 py-2 pr-2.5', indent(level + 1))}>
           <p className="text-muted-foreground">
-            {[startedBy, subRun.mode === null ? null : MODE_WORDS[subRun.mode]].filter(present).join(' · ')}
+            {[startedBy, subRun.mode === null ? null : modeWord(subRun.mode)].filter(present).join(' · ')}
             {subRun.model != null ? <span className="ml-2 font-mono">{subRun.model}</span> : null}
           </p>
-          <p className="tabular-nums text-muted-foreground">{`Started ${clock(subRun.started_at_utc_ms)}${ended === null ? '' : ` · ended ${clock(ended)}`}`}</p>
+          <p className="tabular-nums text-muted-foreground">{`${tr('insideTab.startedAt', { time: clock(subRun.started_at_utc_ms) })}${ended === null ? '' : ` · ${tr('insideTab.endedAt', { time: clock(ended) })}`}`}</p>
           <SubRunTimeline subRun={subRun} subRuns={subRuns} agentName={agentName} runSpan={runSpan} testId={testId} />
           {detail.kind === 'ready' ? <SubRunDetail detail={detail.detail} testId={testId} />
             : detail.kind === 'failed' ? (
               <div className="flex flex-wrap items-center gap-2">
-                <p className="text-muted-foreground">This sub-agent could not be read.</p>
-                <Button variant="secondary" size="xs" onClick={load} testId={`${testId}-retry`}>Try again</Button>
+                <p className="text-muted-foreground">{tr('insideTab.subFailed')}</p>
+                <Button variant="secondary" size="xs" onClick={load} testId={`${testId}-retry`}>{tr('insideRun.tryAgain')}</Button>
               </div>
-            ) : <p className="text-muted-foreground">Reading this sub-agent…</p>}
+            ) : <p className="text-muted-foreground">{tr('insideTab.subReading')}</p>}
         </div>
       ) : null}
       {node.children.length > 0 ? (
@@ -317,16 +312,16 @@ function SubRunRow(props: RowProps): ReactElement {
           {node.children.map((child) => <SubRunRow key={child.subRun.id} {...props} node={child} level={level + 1} />)}
         </ul>
       ) : null}
-      {node.hiddenBelow > 0 ? <p data-testid={`${testId}-more`} className={cn('py-1 tabular-nums text-muted-foreground', indent(level + 1))}>{`${count(node.hiddenBelow)} more inside`}</p> : null}
+      {node.hiddenBelow > 0 ? <p data-testid={`${testId}-more`} className={cn('py-1 tabular-nums text-muted-foreground', indent(level + 1))}>{tr('insideTab.moreInside', { n: count(node.hiddenBelow) })}</p> : null}
     </li>
   );
 }
 
 /** How a process ended, in words; `ended_by: run` is a forecast made before the run's cleanup, said as one. */
 function processEnd(p: InsideProcess): readonly [string, string] | null {
-  if (!p.left_running) return ['Ended during the run', 'It had ended before the run did.'];
-  if (p.ended_by === 'run') return ['Expected to end with its run', "Still running when the run ended; the run's cleanup ends it. Not confirmed."];
-  if (p.ended_by === 'orphan_cleanup') return ["Ended later by the app's cleanup", 'Still running when the run ended, and ended afterwards.'];
+  if (!p.left_running) return [tr('insideTab.end.during'), tr('insideTab.end.duringHint')];
+  if (p.ended_by === 'run') return [tr('insideTab.end.withRun'), tr('insideTab.end.withRunHint')];
+  if (p.ended_by === 'orphan_cleanup') return [tr('insideTab.end.cleanup'), tr('insideTab.end.cleanupHint')];
   return null;
 }
 
@@ -339,11 +334,11 @@ function CommandBody(props: { readonly state: CommandState; readonly testId: str
   const { state, testId } = props;
   const [copied, setCopied] = useState<boolean>(false);
   if (state.status !== 'shown') {
-    const sentence = state.status === 'reading' ? 'Reading its command…' : state.status === 'ended' ? ENDED_COMMAND : state.sentence;
+    const sentence = state.status === 'reading' ? tr('insideTab.command.reading') : state.status === 'ended' ? tr('insideTab.command.ended') : state.sentence;
     return <p data-testid={`${testId}-sentence`} className={state.status === 'reading' ? 'text-muted-foreground' : 'text-foreground'}>{sentence}</p>;
   }
   const { arguments: args, cut, more } = state.command;
-  const facts = [cut ? 'Cut at its end' : null, more > 0 ? `${count(more)} more not shown` : null].filter(present);
+  const facts = [cut ? tr('insideTab.command.cut') : null, more > 0 ? tr('insideTab.moreNotShown', { n: count(more) }) : null].filter(present);
   const copy = (): void => { navigator.clipboard?.writeText(args.map(shellWord).join(' ')).then(() => { setCopied(true); }, () => undefined); };
   return (
     <>
@@ -352,12 +347,12 @@ function CommandBody(props: { readonly state: CommandState; readonly testId: str
         <p data-testid={`${testId}-text`} className="max-h-40 min-w-0 flex-1 overflow-y-auto break-words font-mono leading-5 text-foreground">
           {args.map((arg, i) => <span key={`${String(i)}-${arg}`} className="mr-1 inline-block max-w-full rounded-sm bg-muted px-1 [overflow-wrap:anywhere]">{arg}</span>)}
         </p>
-        <Button variant="ghost" size="icon-sm" ariaLabel={copied ? 'Copied' : 'Copy command'} onClick={copy} testId={`${testId}-copy`}>
+        <Button variant="ghost" size="icon-sm" ariaLabel={copied ? tr('output.copied') : tr('insideTab.command.copy')} onClick={copy} testId={`${testId}-copy`}>
           {copied ? <Check aria-hidden="true" className="size-3.5" /> : <Copy aria-hidden="true" className="size-3.5" />}
         </Button>
       </div>
       {facts.length > 0 ? <p className="tabular-nums text-muted-foreground">{facts.join(' · ')}</p> : null}
-      <p className="text-muted-foreground">{COMMAND_FOOT}</p>
+      <p className="text-muted-foreground">{tr('insideTab.command.foot')}</p>
     </>
   );
 }
@@ -381,7 +376,7 @@ function ProcessCommand(props: { readonly process: InsideProcess; readonly ended
     if (ended) { setState({ status: 'ended' }); return; }
     setState({ status: 'reading' });
     const settle = (next: CommandState): void => { if (opening.current === n) setState(next); };
-    read().then(settle, () => { settle({ status: 'refused', sentence: UNREAD_COMMAND }); });
+    read().then(settle, () => { settle({ status: 'refused', sentence: tr('insideTab.command.unread') }); });
   };
   const close = (): void => { clearTimeout(timer.current); opening.current += 1; setOpened(null); setState({ status: 'reading' }); };
   // A click pins a popover the pointer opened; Enter does the same as a click, and nothing twice.
@@ -399,7 +394,7 @@ function ProcessCommand(props: { readonly process: InsideProcess; readonly ended
           onClick={toggle} onKeyDown={(e): void => { if (e.key === 'Enter') { e.preventDefault(); toggle(); } }}
           className="block max-w-full truncate rounded-sm font-mono text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
         >
-          {p.command.length > 0 ? p.command : 'Unnamed program'}
+          {p.command.length > 0 ? p.command : tr('insideTab.unnamedProgram')}
         </button>
         <PopoverContent className="w-80 space-y-1.5" testId={`${testId}-command`}>
           <CommandBody state={state} testId={`${testId}-command`} />
@@ -453,9 +448,9 @@ function ProcessList(props: ProcessListProps): ReactElement {
     <section data-testid="inside-processes" className="space-y-1 border-t border-border pt-3">
       <button type="button" aria-expanded={open} onClick={(): void => { setOpen(!open); }} data-testid="inside-processes-toggle" className={cn(ROW, 'pl-1')}>
         <ChevronRight aria-hidden="true" className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open ? 'rotate-90' : '')} />
-        <span className="font-medium text-foreground">Processes</span>
+        <span className="font-medium text-foreground">{tr('insideTab.processes')}</span>
         <span className="tabular-nums text-muted-foreground">{count(processes.length + more)}</span>
-        {left > 0 ? <span className="tabular-nums text-muted-foreground">{`· ${count(left)} left running`}</span> : null}
+        {left > 0 ? <span className="tabular-nums text-muted-foreground">{`· ${tr('insideTab.leftRunningCount', { n: count(left) })}`}</span> : null}
       </button>
       {open ? (
         <ul className="space-y-0.5">
@@ -467,15 +462,15 @@ function ProcessList(props: ProcessListProps): ReactElement {
                   process={p} ended={p.ended_by != null || (!running && !p.left_running)}
                   read={(): Promise<InsideCommandRead> => readCommand({ pid: p.pid, first_seen_utc_ms: p.first_seen_utc_ms })}
                 />
-                {p.kind !== null ? <span className="shrink-0 text-muted-foreground">{KIND_WORDS[p.kind]}</span> : null}
+                {p.kind !== null ? <span className="shrink-0 text-muted-foreground">{kindWord(p.kind)}</span> : null}
                 <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{duration((running && p.ended_by == null ? Math.max(now, p.last_seen_utc_ms) : p.last_seen_utc_ms) - p.first_seen_utc_ms)}</span>
                 {running ? null : end === null
-                  ? <Badge tone="warning" title="Still running when its run ended, outside the run's cleanup" testId={`inside-process-${String(p.pid)}-left`}>Left running</Badge>
+                  ? <Badge tone="warning" title={tr('insideTab.leftRunningHint')} testId={`inside-process-${String(p.pid)}-left`}>{tr('insideRun.leftRunning')}</Badge>
                   : <span title={end[1]} className="shrink-0 text-muted-foreground">{end[0]}</span>}
               </li>
             );
           })}
-          {more > 0 ? <li data-testid="inside-processes-more" className="py-1 pl-2 tabular-nums text-muted-foreground">{`${count(more)} more not listed`}</li> : null}
+          {more > 0 ? <li data-testid="inside-processes-more" className="py-1 pl-2 tabular-nums text-muted-foreground">{tr('insideRun.moreProcesses', { n: count(more) })}</li> : null}
         </ul>
       ) : null}
     </section>
@@ -489,27 +484,27 @@ function InsideContent(props: InsideTabPanelProps & { readonly inside: InsideRea
   const total = Math.max(inside.usage?.sub_agents ?? 0, subRuns.length);
   const working = source.live?.active_subagents ?? subRuns.filter((r) => isActive(r.state)).length;
   const tree = inside.recorded ? source.buildTree(subRuns, source.live?.working ?? [], TREE_DEPTH) : [];
-  const empty = !inside.recorded ? 'Not recorded for this run'
-    : total > 0 ? null : inside.cli_reports_sub_agents ? 'This run started no sub-agents' : 'This CLI does not report its sub-agents';
+  const empty = !inside.recorded ? tr('insideRun.notRecorded')
+    : total > 0 ? null : tr(inside.cli_reports_sub_agents ? 'insideTab.startedNone' : 'insideRun.cliSilent');
   return (
     <div data-testid="inside-tab-panel" className="min-w-0 space-y-3 text-xs">
       {empty !== null ? <p data-testid="inside-empty" className="text-muted-foreground">{empty}</p> : (
         <p data-testid="inside-summary" className="tabular-nums text-foreground">
-          {[`${count(total)} ${total === 1 ? 'sub-agent' : 'sub-agents'}`, working > 0 ? `${count(working)} still working` : null, subAgentTokens(inside.usage, runTokens)].filter(present).join(' · ')}
+          {[tr(total === 1 ? 'watch.subAgents.one' : 'watch.subAgents.other', { n: count(total) }), working > 0 ? tr('insideTab.stillWorkingCount', { n: count(working) }) : null, subAgentTokens(inside.usage, runTokens)].filter(present).join(' · ')}
         </p>
       )}
-      {inside.recorded && inside.started_while_off ? <p data-testid="inside-turned-off" className="text-muted-foreground">Sub-agents are turned off for this agent, and it started <span className="tabular-nums">{count(total)}</span></p> : null}
+      {inside.recorded && inside.started_while_off ? <p data-testid="inside-turned-off" className="tabular-nums text-muted-foreground">{tr('insideRun.startedWhileOff', { n: count(total) })}</p> : null}
       {tree.length > 0 ? (
-        <ul aria-label="Sub-agents" className="space-y-0.5">
+        <ul aria-label={tr('replay.subAgents')} className="space-y-0.5">
           {tree.map((node) => <SubRunRow key={node.subRun.id} node={node} level={1} subRuns={subRuns} agentName={agentName} runSpan={runSpan ?? null} loadSubRun={source.loadSubRun} />)}
         </ul>
       ) : null}
       {questions.length > 0 && onInspectInvocation !== undefined ? (
         <div data-testid="inside-questions" className="flex flex-wrap items-center gap-x-1">
-          <span className="text-muted-foreground">Questions it asked</span>
+          <span className="text-muted-foreground">{tr('insideTab.questionsAsked')}</span>
           {questions.map((id, i) => (
-            <Button key={id} variant="link" size="xs" ariaLabel={`Open question ${String(i + 1)}`} onClick={(): void => { onInspectInvocation(id); }} testId={`inside-question-${id}`}>
-              {`Question ${String(i + 1)}`}
+            <Button key={id} variant="link" size="xs" ariaLabel={tr('insideTab.openQuestion', { n: i + 1 })} onClick={(): void => { onInspectInvocation(id); }} testId={`inside-question-${id}`}>
+              {tr('insideTab.question', { n: i + 1 })}
             </Button>
           ))}
         </div>
@@ -525,12 +520,12 @@ function WatchedInside(props: InsideTabPanelProps & { readonly onRetry: () => vo
   const { invocationId, source, onRetry } = props;
   const { read, watch } = source;
   useEffect(() => watch(invocationId), [watch, invocationId]);
-  if (read === undefined || read.status === 'loading') return <p data-testid="inside-loading" className="text-xs text-muted-foreground">Reading what happened inside this run…</p>;
+  if (read === undefined || read.status === 'loading') return <p data-testid="inside-loading" className="text-xs text-muted-foreground">{tr('insideTab.reading')}</p>;
   if (read.status === 'failed') {
     return (
       <div data-testid="inside-error" className="flex flex-wrap items-center gap-2 text-xs">
-        <p className="text-muted-foreground">What happened inside this run could not be read.</p>
-        <Button variant="secondary" size="xs" onClick={onRetry} testId="inside-retry">Try again</Button>
+        <p className="text-muted-foreground">{tr('insideTab.failed')}</p>
+        <Button variant="secondary" size="xs" onClick={onRetry} testId="inside-retry">{tr('insideRun.tryAgain')}</Button>
       </div>
     );
   }
@@ -539,6 +534,8 @@ function WatchedInside(props: InsideTabPanelProps & { readonly onRetry: () => vo
 
 /** The Inside tab: watched while it is shown, its watch stopped when it is hidden or the drawer closes; "Try again" starts it anew. */
 export function InsideTabPanel(props: InsideTabPanelProps): ReactElement {
+  // The tab words itself through the language in force; reading it here redraws the tab when it changes.
+  useI18n();
   const [attempt, setAttempt] = useState<number>(0);
   return <WatchedInside key={attempt} {...props} onRetry={(): void => { setAttempt((n) => n + 1); }} />;
 }

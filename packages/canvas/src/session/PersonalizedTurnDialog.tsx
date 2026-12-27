@@ -13,8 +13,11 @@ import type {
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
 import { X } from 'lucide-react';
-import { Button, FIELD_CLASS } from '@prometheon/ui';
+import { Button, FIELD_CLASS, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { useSessionStore } from '@prometheon/domain';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 const LABEL_CLASS = 'text-xs font-medium text-muted-foreground';
 
@@ -40,11 +43,11 @@ export interface PersonalizedTurnDialogProps {
 function requirementDescription(req: TurnOutputRequirement): string {
   switch (req) {
     case 'None':
-      return 'No output — exploratory, discussion, or side-effect turn';
+      return tr('turnDialog.req.none');
     case 'Optional':
-      return 'Optional output — may or may not emit an output based on what is done';
+      return tr('turnDialog.req.optional');
     case 'Required':
-      return 'Required output — this turn produces a concrete deliverable';
+      return tr('turnDialog.req.required');
     default: {
       const unreachable: never = req;
       return unreachable;
@@ -64,6 +67,7 @@ function PersonalizedTurnDialogBody(
     onCreateTurn,
     onUpdateTurn,
   } = props;
+  useI18n();
 
   const isEditing =
     mode === 'edit' && initialTurn !== null && initialTurn !== undefined;
@@ -216,10 +220,10 @@ function PersonalizedTurnDialogBody(
               id="personalized-turn-dialog-title"
               className="text-sm font-semibold tracking-tight text-popover-foreground"
             >
-              {isEditing ? 'Edit personalized turn' : 'Add personalized turn'}
+              {tr(isEditing ? 'turnDialog.editTitle' : 'turnDialog.addTitle')}
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Whether it requires an output, may emit one, or emits none.
+              {tr('turnDialog.subtitle')}
             </p>
           </div>
           <Button
@@ -227,7 +231,7 @@ function PersonalizedTurnDialogBody(
             size="icon-sm"
             onClick={onClose}
             disabled={submitting}
-            ariaLabel="Close turn dialog"
+            ariaLabel={tr('turnDialog.close')}
           >
             <X className="size-4" />
           </Button>
@@ -242,7 +246,7 @@ function PersonalizedTurnDialogBody(
           <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
           <div className="grid grid-cols-3 gap-3">
             <label className="col-span-2 block">
-              <span className={LABEL_CLASS}>Title</span>
+              <span className={LABEL_CLASS}>{tr('cardEdit.title')}</span>
               <input
                 type="text"
                 required
@@ -251,12 +255,12 @@ function PersonalizedTurnDialogBody(
                 onChange={(e) => {
                   setTitle(e.target.value);
                 }}
-                placeholder="e.g. Spike, Implementation, Asset Polish"
+                placeholder={tr('turnDialog.titlePlaceholder')}
                 className={`${FIELD_CLASS} mt-1 w-full`}
               />
             </label>
             <label className="block">
-              <span className={LABEL_CLASS}>Round</span>
+              <span className={LABEL_CLASS}>{tr('turnDialog.round')}</span>
               <input
                 type="number"
                 min={0}
@@ -273,7 +277,7 @@ function PersonalizedTurnDialogBody(
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
               <span className={LABEL_CLASS}>
-                Requires
+                {tr('turnDialog.requires')}
               </span>
               <input
                 type="text"
@@ -282,13 +286,13 @@ function PersonalizedTurnDialogBody(
                 onChange={(e) => {
                   setRequiresText(e.target.value);
                 }}
-                placeholder="e.g. Cards that left the loop"
+                placeholder={tr('turnDialog.requiresPlaceholder')}
                 className={`${FIELD_CLASS} mt-1 w-full`}
               />
             </label>
             <label className="block">
               <span className={LABEL_CLASS}>
-                Loop group label (optional)
+                {tr('turnDialog.loopLabel')}
               </span>
               <input
                 type="text"
@@ -297,7 +301,7 @@ function PersonalizedTurnDialogBody(
                 onChange={(e) => {
                   setLoopLabel(e.target.value);
                 }}
-                placeholder="e.g. dev-loop"
+                placeholder={tr('turnDialog.loopPlaceholder')}
                 className={`${FIELD_CLASS} mt-1 w-full`}
               />
             </label>
@@ -305,7 +309,7 @@ function PersonalizedTurnDialogBody(
 
           <div className="space-y-2">
             <span className={LABEL_CLASS}>
-              Output expectation
+              {tr('turnDialog.outputExpectation')}
             </span>
             <div className="grid grid-cols-3 gap-2">
               {ALL_TURN_OUTPUT_REQUIREMENTS.map((req) => {
@@ -326,7 +330,7 @@ function PersonalizedTurnDialogBody(
                     }
                   >
                     <div className="text-xs font-medium text-foreground">
-                      {req}
+                      {tr(`turnDialog.reqName.${req}`)}
                     </div>
                     <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
                       {requirementDescription(req)}
@@ -341,7 +345,7 @@ function PersonalizedTurnDialogBody(
             <div className="grid grid-cols-3 gap-3">
               <label className="block">
                 <span className={LABEL_CLASS}>
-                  Output kind
+                  {tr('turnDialog.outputKind')}
                 </span>
                 <select
                   data-testid="turn-dialog-output-kind"
@@ -365,7 +369,7 @@ function PersonalizedTurnDialogBody(
               </label>
               <label className="col-span-2 block">
                 <span className={LABEL_CLASS}>
-                  Expected output description
+                  {tr('turnDialog.outputDesc')}
                 </span>
                 <input
                   type="text"
@@ -374,7 +378,7 @@ function PersonalizedTurnDialogBody(
                   onChange={(e) => {
                     setOutputDesc(e.target.value);
                   }}
-                  placeholder="Describe what output may be produced"
+                  placeholder={tr('turnDialog.outputDescPlaceholder')}
                   className={`${FIELD_CLASS} mt-1 w-full`}
                 />
               </label>
@@ -392,20 +396,19 @@ function PersonalizedTurnDialogBody(
               className="size-3.5 accent-primary"
             />
             <span>
-              Wait for me (optional): hold before this turn starts until you
-              continue, from the turn or Home &rarr; Needs you
+              {tr('turnDialog.waitForMe')}
             </span>
           </label>
           {waitIsOpen && !humanGate ? (
             <p role="status" data-testid="turn-dialog-open-wait" className="text-xs text-muted-foreground">
-              This turn waits for you now: decide it first, then turn the wait off.
+              {tr('turnDialog.waitOpen')}
             </p>
           ) : null}
 
           {!isEditing ? (
             <div className="space-y-2">
               <span className={LABEL_CLASS}>
-                Assigned agents
+                {tr('turnDialog.agents')}
               </span>
               <div className="flex flex-wrap gap-1.5">
                 {agents.map((agent) => {
@@ -447,12 +450,12 @@ function PersonalizedTurnDialogBody(
                   onChange={(e) => {
                     setCustomAgentName(e.target.value);
                   }}
-                  placeholder="Add custom agent name..."
-                  aria-label="Custom agent name"
+                  placeholder={tr('turnDialog.customPlaceholder')}
+                  aria-label={tr('turnDialog.customLabel')}
                   className={`${FIELD_CLASS} flex-1`}
                 />
                 <Button variant="secondary" onClick={addCustomAgent}>
-                  Add agent
+                  {tr('turnDialog.addAgent')}
                 </Button>
               </div>
             </div>
@@ -461,7 +464,7 @@ function PersonalizedTurnDialogBody(
 
           <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
             <Button variant="ghost" onClick={onClose} disabled={submitting}>
-              Cancel
+              {tr('ui.common.cancel')}
             </Button>
             <Button
               type="submit"
@@ -469,7 +472,7 @@ function PersonalizedTurnDialogBody(
               testId="turn-dialog-submit"
               disabled={submitting || title.trim().length === 0}
             >
-              {isEditing ? 'Save turn' : 'Add turn'}
+              {tr(isEditing ? 'turnDialog.save' : 'turnDialog.add')}
             </Button>
           </div>
         </form>

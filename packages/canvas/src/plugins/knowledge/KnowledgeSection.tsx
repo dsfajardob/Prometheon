@@ -1,7 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginSurfaceProps, PluginToolResult, Value } from '@prometheon/contracts';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Panel, StatTile } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Panel, StatTile, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { Locale } from '@prometheon/ui';
 import { AlertTriangle, Database, Network, RefreshCw } from 'lucide-react';
 import type { KnowledgeNoteBacklink, KnowledgeNoteItem, KnowledgeNoteLink } from './KnowledgeGraphView';
 
@@ -106,30 +107,32 @@ function parseKnowledgeStatus(raw: Value | null): KnowledgeStatus | null {
   };
 }
 
-const formatUtcTime = (ms: number | null): string =>
-  ms === null || !Number.isFinite(ms) ? 'Never' : `${new Date(ms).toISOString().slice(0, 10)} ${new Date(ms).toISOString().slice(11, 19)} UTC`;
+const formatUtcTime = (ms: number | null, locale: Locale): string =>
+  ms === null || !Number.isFinite(ms) ? translate(locale, 'knowledge.never') : `${new Date(ms).toISOString().slice(0, 10)} ${new Date(ms).toISOString().slice(11, 19)} UTC`;
 
 function formatActionOutcome(actionId: 'reindex' | 'build_vector_index', res: PluginToolResult): { readonly ok: boolean; readonly text: string } {
-  const label = actionId === 'reindex' ? 'Re-index' : 'Build vector index';
+  const locale = getLocale();
+  const say = (key: 'failed' | 'cancelled' | 'finished' | 'timed_out' | 'output_too_large'): string =>
+    translate(locale, actionId === 'reindex' ? `knowledge.reindex.${key}` : `knowledge.vectors.${key}`);
   if (res.outcome === 'failed') return { ok: false, text: res.message };
-  if (res.outcome !== 'ok') return { ok: false, text: `${label} ${res.outcome.replaceAll('_', ' ')}.` };
+  if (res.outcome !== 'ok') return { ok: false, text: say(res.outcome) };
   let rec = asObj(res.content);
   if (rec === null && typeof res.content === 'string') {
     try { rec = asObj(JSON.parse(res.content)); } catch { /* plain text */ }
   }
   const st = asStr(rec?.['status']);
   if (res.is_error || st === 'error' || st === 'disabled' || st === 'unavailable') {
-    return { ok: false, text: asStr(rec?.['reason']) ?? asStr(rec?.['message']) ?? (asStr(res.content) ?? `${label} failed.`) };
+    return { ok: false, text: asStr(rec?.['reason']) ?? asStr(rec?.['message']) ?? (asStr(res.content) ?? say('failed')) };
   }
-  if (st === 'cancelled') return { ok: false, text: `${label} was cancelled.` };
+  if (st === 'cancelled') return { ok: false, text: say('cancelled') };
   if (actionId === 'reindex') {
     const notes = asNum(rec?.['notes']), links = asNum(rec?.['links']);
-    if (notes !== undefined && links !== undefined) return { ok: true, text: `Re-indexed ${String(notes)} notes and ${String(links)} links.` };
+    if (notes !== undefined && links !== undefined) return { ok: true, text: translate(locale, 'knowledge.reindexed', { notes: formatNumber(notes, locale), links: formatNumber(links, locale) }) };
   } else {
     const embedded = asNum(rec?.['embedded']);
-    if (embedded !== undefined) return { ok: true, text: `Built vector index: ${String(embedded)} embedded, ${String(asNum(rec?.['deleted']) ?? 0)} deleted.` };
+    if (embedded !== undefined) return { ok: true, text: translate(locale, 'knowledge.vectorsBuilt', { embedded: formatNumber(embedded, locale), deleted: formatNumber(asNum(rec?.['deleted']) ?? 0, locale) }) };
   }
-  return { ok: true, text: `${label} finished.` };
+  return { ok: true, text: say('finished') };
 }
 
 export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
@@ -141,6 +144,7 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
   const [actionResult, setActionResult] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const { locale, t } = useI18n();
 
   useEffect(() => {
     let active = true;
@@ -170,7 +174,7 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
         setError(null);
         setStatus(parsed);
       })
-      .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : 'Failed to load Knowledge status.'); })
+      .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : translate(getLocale(), 'knowledge.loadFailed')); })
       .finally(() => { if (active) setLoading(false); });
     return (): void => { active = false; };
   }, [loadJson, refreshTick, reloadNonce]);
@@ -183,36 +187,36 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
       setActionResult(formatActionOutcome(actionId, await host.runAction(actionId, {})));
       setReloadNonce((n) => n + 1);
     } catch (err: unknown) {
-      setActionResult({ ok: false, text: err instanceof Error ? err.message : 'Knowledge action failed.' });
+      setActionResult({ ok: false, text: err instanceof Error ? err.message : translate(getLocale(), 'knowledge.actionFailed') });
     } finally { setBusyAction(null); }
   }, [host]);
 
-  const displayError = error ?? (loadJson === undefined ? 'Knowledge status storage is unavailable in this host.' : null);
-  const modeLabel = status?.mode === 'graph_and_vectors' ? 'Graph and vectors' : 'Graph';
+  const displayError = error ?? (loadJson === undefined ? t('knowledge.unavailable') : null);
+  const modeLabel = t(status?.mode === 'graph_and_vectors' ? 'knowledge.mode.vectors' : 'knowledge.mode.graph');
   const vectorUnusable = status !== null && status.vector_configured && !status.vector_status.ok;
   const vectorReason = status?.vector_status.reason ?? (status?.vector_status.behind_by !== undefined && status.vector_status.behind_by > 0
-    ? `Vector index is behind by ${String(status.vector_status.behind_by)} ${status.vector_status.behind_by === 1 ? 'chunk' : 'chunks'}.`
-    : 'Vector search is currently unavailable.');
+    ? t(status.vector_status.behind_by === 1 ? 'knowledge.behind.one' : 'knowledge.behind.other', { n: formatNumber(status.vector_status.behind_by, locale) })
+    : t('knowledge.vectorsUnavailable'));
   const totalGaps = status !== null ? status.unresolved_links.length + status.orphan_notes.length + status.stale_notes.length : 0;
 
   return (
     <Panel testId="knowledge-section" className="flex flex-col gap-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-sm font-semibold tracking-tight text-card-foreground">Knowledge</h3>
+          <h3 className="text-sm font-semibold tracking-tight text-card-foreground">{t('knowledge.title')}</h3>
           {status !== null ? <Badge tone={status.vector_configured ? (status.vector_status.ok ? 'info' : 'warning') : 'neutral'} testId="knowledge-mode">{modeLabel}</Badge> : null}
-          {status !== null ? <span className="text-xs text-muted-foreground tabular-nums" data-testid="knowledge-last-indexed">Last indexed {formatUtcTime(status.indexed_at_utc_ms)}</span> : null}
+          {status !== null ? <span className="text-xs text-muted-foreground tabular-nums" data-testid="knowledge-last-indexed">{t('knowledge.lastIndexed', { when: formatUtcTime(status.indexed_at_utc_ms, locale) })}</span> : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {status?.vector_configured === true ? (
             <Button variant="outline" size="sm" disabled={busyAction !== null} testId="knowledge-build-vectors-btn" onClick={(): void => { void handleRunAction('build_vector_index'); }}>
               <Database aria-hidden="true" />
-              {busyAction === 'build_vector_index' ? 'Building…' : 'Build vector index'}
+              {t(busyAction === 'build_vector_index' ? 'knowledge.building' : 'knowledge.buildVectors')}
             </Button>
           ) : null}
           <Button variant="primary" size="sm" disabled={busyAction !== null} testId="knowledge-reindex-btn" onClick={(): void => { void handleRunAction('reindex'); }}>
             <RefreshCw aria-hidden="true" />
-            {busyAction === 'reindex' ? 'Re-indexing…' : 'Re-index'}
+            {t(busyAction === 'reindex' ? 'knowledge.reindexing' : 'knowledge.reindex')}
           </Button>
         </div>
       </div>
@@ -221,37 +225,37 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
       {actionResult !== null ? <p role="status" data-testid="knowledge-action-result" className={`text-xs ${actionResult.ok ? 'text-status-success' : 'text-status-error'}`}>{actionResult.text}</p> : null}
       {vectorUnusable ? (
         <Alert variant="warning" testId="knowledge-vector-warning">
-          <AlertTitle className="flex items-center gap-1.5"><AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />Vectors unavailable — answering from graph only</AlertTitle>
+          <AlertTitle className="flex items-center gap-1.5"><AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />{t('knowledge.graphOnly')}</AlertTitle>
           <AlertDescription>{vectorReason}</AlertDescription>
         </Alert>
       ) : null}
 
       {loading && status === null ? (
-        <p className="py-4 text-xs text-muted-foreground">Loading knowledge status…</p>
+        <p className="py-4 text-xs text-muted-foreground">{t('knowledge.loading')}</p>
       ) : status === null ? (
-        <p className="py-2 text-xs text-muted-foreground" data-testid="knowledge-empty">No knowledge index built yet. Run Re-index to scan notes in this project.</p>
+        <p className="py-2 text-xs text-muted-foreground" data-testid="knowledge-empty">{t('knowledge.empty')}</p>
       ) : (
         <>
           <div className="grid grid-cols-3 gap-3">
-            <StatTile label="Notes" value={status.notes_count} valueTestId="knowledge-notes-count" />
-            <StatTile label="Links" value={status.links_count} valueTestId="knowledge-links-count" />
-            <StatTile label="Tags" value={status.tags_count} valueTestId="knowledge-tags-count" />
+            <StatTile label={t('knowledge.notes')} value={status.notes_count} valueTestId="knowledge-notes-count" />
+            <StatTile label={t('knowledge.links')} value={status.links_count} valueTestId="knowledge-links-count" />
+            <StatTile label={t('knowledge.tags')} value={status.tags_count} valueTestId="knowledge-tags-count" />
           </div>
 
           <section className="flex flex-col gap-3 border-t border-border pt-3" data-testid="knowledge-gaps">
             <div className="flex items-baseline gap-2">
-              <h4 className="text-xs font-semibold tracking-tight text-card-foreground">Gaps</h4>
-              <span className="text-xs text-muted-foreground tabular-nums" data-testid="knowledge-gaps-count">{String(totalGaps)}</span>
+              <h4 className="text-xs font-semibold tracking-tight text-card-foreground">{t('knowledge.gaps')}</h4>
+              <span className="text-xs text-muted-foreground tabular-nums" data-testid="knowledge-gaps-count">{formatNumber(totalGaps, locale)}</span>
             </div>
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
               <div className="flex flex-col gap-1.5" data-testid="knowledge-gaps-unresolved">
-                <span className="text-[11px] font-medium text-muted-foreground">Unresolved links <span className="tabular-nums">({String(status.unresolved_links.length)})</span></span>
-                {status.unresolved_links.length === 0 ? <p className="text-xs text-muted-foreground">None</p> : (
+                <span className="text-[11px] font-medium text-muted-foreground">{t('knowledge.unresolved')} <span className="tabular-nums">({formatNumber(status.unresolved_links.length, locale)})</span></span>
+                {status.unresolved_links.length === 0 ? <p className="text-xs text-muted-foreground">{t('knowledge.none')}</p> : (
                   <ul className="flex flex-col gap-1 text-xs">
                     {status.unresolved_links.map((item) => (
                       <li key={`${item.from_path}->${item.target}`} className="truncate">
                         <span className="font-mono text-foreground">{item.target}</span>
-                        <span className="text-muted-foreground"> in </span>
+                        <span className="text-muted-foreground"> {t('knowledge.in')} </span>
                         <span className="font-mono text-muted-foreground">{item.from_path}</span>
                       </li>
                     ))}
@@ -259,8 +263,8 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
                 )}
               </div>
               <div className="flex flex-col gap-1.5" data-testid="knowledge-gaps-orphans">
-                <span className="text-[11px] font-medium text-muted-foreground">Notes nothing links to <span className="tabular-nums">({String(status.orphan_notes.length)})</span></span>
-                {status.orphan_notes.length === 0 ? <p className="text-xs text-muted-foreground">None</p> : (
+                <span className="text-[11px] font-medium text-muted-foreground">{t('knowledge.orphans')} <span className="tabular-nums">({formatNumber(status.orphan_notes.length, locale)})</span></span>
+                {status.orphan_notes.length === 0 ? <p className="text-xs text-muted-foreground">{t('knowledge.none')}</p> : (
                   <ul className="flex flex-col gap-1 text-xs">
                     {status.orphan_notes.map((item) => (
                       <li key={item.id}>
@@ -273,8 +277,8 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
                 )}
               </div>
               <div className="flex flex-col gap-1.5" data-testid="knowledge-gaps-stale">
-                <span className="text-[11px] font-medium text-muted-foreground">Stale notes <span className="tabular-nums">({String(status.stale_notes.length)})</span></span>
-                {status.stale_notes.length === 0 ? <p className="text-xs text-muted-foreground">None</p> : (
+                <span className="text-[11px] font-medium text-muted-foreground">{t('knowledge.stale')} <span className="tabular-nums">({formatNumber(status.stale_notes.length, locale)})</span></span>
+                {status.stale_notes.length === 0 ? <p className="text-xs text-muted-foreground">{t('knowledge.none')}</p> : (
                   <ul className="flex flex-col gap-1 text-xs">
                     {status.stale_notes.map((item) => (
                       <li key={item.id} className="truncate">
@@ -291,8 +295,8 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
           {status.notes.length > 0 ? (
             <section className="flex flex-col gap-2 border-t border-border pt-3" data-testid="knowledge-notes-list">
               <div className="flex items-baseline justify-between gap-2">
-                <h4 className="text-xs font-semibold tracking-tight text-card-foreground">Notes</h4>
-                <span className="text-[11px] text-muted-foreground">Select a note to view its 2-hop graph</span>
+                <h4 className="text-xs font-semibold tracking-tight text-card-foreground">{t('knowledge.notes')}</h4>
+                <span className="text-[11px] text-muted-foreground">{t('knowledge.selectNote')}</span>
               </div>
               <ul className="divide-y divide-border">
                 {status.notes.map((note) => (
@@ -303,8 +307,8 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
                         <span className="ml-2 font-mono text-[11px] text-muted-foreground">{note.path}</span>
                       </div>
                       <div className="flex shrink-0 items-center gap-3 text-[11px] text-muted-foreground tabular-nums">
-                        <span>{String(note.outgoing_links.length)} out</span>
-                        <span>{String(note.backlinks.length)} in</span>
+                        <span>{t('knowledge.out', { n: formatNumber(note.outgoing_links.length, locale) })}</span>
+                        <span>{t('knowledge.inCount', { n: formatNumber(note.backlinks.length, locale) })}</span>
                         <Network aria-hidden="true" className="size-3.5 text-muted-foreground" />
                       </div>
                     </button>
@@ -317,7 +321,7 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
       )}
 
       {selectedNoteId !== null && status !== null ? (
-        <Suspense fallback={<p className="text-xs text-muted-foreground">Loading note graph…</p>}>
+        <Suspense fallback={<p className="text-xs text-muted-foreground">{t('knowledge.loadingGraph')}</p>}>
           <LazyKnowledgeGraphView noteId={selectedNoteId} notes={status.notes} onClose={(): void => { setSelectedNoteId(null); }} />
         </Suspense>
       ) : null}

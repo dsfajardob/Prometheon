@@ -202,6 +202,8 @@ describe('startApplyingSettings', () => {
       const client = fakeClient({});
       stop = startApplyingSettings(client);
       await useAppSettingsStore.getState().load(client);
+      // The format is resolved; the stamp itself is written by the real Intl, in the locale's words.
+      Object.defineProperty(Intl, 'DateTimeFormat', { value: real, configurable: true, writable: true });
       // Local time, in a zone pinned for the test (UTC-5 all year): 21:07 UTC is 04:07 PM.
       vi.stubEnv('TZ', 'America/Bogota');
       expect(formatDateTimeStamp(Date.UTC(2026, 0, 5, 21, 7))).toBe('Jan 5, 2026 at 04:07 PM');

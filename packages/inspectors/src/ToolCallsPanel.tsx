@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Blake3Hash, ToolCallRecord } from '@prometheon/contracts';
-import { Badge, Panel, cn } from '@prometheon/ui';
+import { Badge, Panel, cn, useI18n } from '@prometheon/ui';
 
 export interface ToolCallsPanelProps {
   readonly invocationId: string | null;
@@ -43,19 +43,20 @@ export function ToolCallsPanel(props: ToolCallsPanelProps): ReactElement | null 
     );
     return (): void => { live = false; };
   }, [invocationId, loadToolCalls]);
+  const { t } = useI18n();
 
   if (invocationId === null || loadToolCalls === null) {
     return null;
   }
 
   return (
-    <Panel title="Tool calls" testId="inspector-tool-calls-panel">
+    <Panel title={t('toolCalls.title')} testId="inspector-tool-calls-panel">
       {state.kind === 'loading' ? (
-        <p className="text-xs text-muted-foreground">Loading tool calls…</p>
+        <p className="text-xs text-muted-foreground">{t('toolCalls.loading')}</p>
       ) : state.kind === 'failed' ? (
         <p className="text-xs text-status-error">{state.message}</p>
       ) : state.calls.length === 0 ? (
-        <p className="text-xs text-muted-foreground">This invocation called no tools.</p>
+        <p className="text-xs text-muted-foreground">{t('toolCalls.none')}</p>
       ) : (
         <ol className="space-y-3">
           {state.calls.map((call) => (
@@ -68,7 +69,7 @@ export function ToolCallsPanel(props: ToolCallsPanelProps): ReactElement | null 
               <div className="flex items-center gap-2">
                 <span className="font-mono tabular-nums text-muted-foreground">{`#${String(call.seq)}`}</span>
                 <span className="font-mono font-medium text-foreground">{call.tool}</span>
-                {call.is_error ? <Badge tone="danger" testId="tool-call-error">Error</Badge> : null}
+                {call.is_error ? <Badge tone="danger" testId="tool-call-error">{t('invocation.errorBadge')}</Badge> : null}
                 <span className="ml-auto font-mono tabular-nums text-muted-foreground">{`${String(call.duration_ms)} ms`}</span>
               </div>
               <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-muted px-2 py-1.5 font-mono text-[11px] text-foreground">
@@ -85,7 +86,7 @@ export function ToolCallsPanel(props: ToolCallsPanelProps): ReactElement | null 
                   data-testid="tool-call-blob-link"
                   className="text-primary underline-offset-4 hover:underline"
                 >
-                  Truncated · open the full result
+                  {t('toolCalls.truncated')}
                 </a>
               ) : null}
             </li>

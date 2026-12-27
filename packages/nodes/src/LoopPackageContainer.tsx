@@ -18,11 +18,16 @@ import {
   NodeStatusBadge,
   QuotaStatusBadge,
   TokenChip,
+  formatNumber,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import type { UiQuotaKind } from '@prometheon/ui';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
 import { ArrowLeftRight, Plus } from 'lucide-react';
 import { joinClassNames } from './classNames';
+import { loopEndConditionText } from './loopEndConditionText';
 import {
   extractQuotaUiProps,
   formatBreakReason,
@@ -42,25 +47,24 @@ export interface LoopPackageContainerProps {
   readonly subflowMemberCount?: number | undefined;
 }
 
-const NUMBER_FORMATTER: Intl.NumberFormat = new Intl.NumberFormat('en-US');
-
 interface PositionedPort {
   readonly port: PortSpec;
   readonly topPercent: number;
 }
 
 function formatTokenBudgetSummary(policy: LoopPolicy): string {
+  const locale = getLocale();
   const parts: string[] = [];
   if (
     policy.max_loop_tokens !== null &&
     policy.max_loop_tokens !== undefined
   ) {
-    parts.push(`${NUMBER_FORMATTER.format(policy.max_loop_tokens)} loop tok`);
+    parts.push(translate(locale, 'nodes.loop.loopTokens', { count: formatNumber(policy.max_loop_tokens, locale) }));
   }
   if (policy.max_run_tokens !== null && policy.max_run_tokens !== undefined) {
-    parts.push(`${NUMBER_FORMATTER.format(policy.max_run_tokens)} run tok`);
+    parts.push(translate(locale, 'nodes.loop.runTokens', { count: formatNumber(policy.max_run_tokens, locale) }));
   }
-  return parts.length > 0 ? parts.join(' · ') : 'Unlimited tokens';
+  return parts.length > 0 ? parts.join(' · ') : translate(locale, 'nodes.loop.unlimitedTokens');
 }
 
 function formatPredicateSummary(predicate: DataPredicate): string {
@@ -78,12 +82,9 @@ function formatPredicateSummary(predicate: DataPredicate): string {
 
 function formatPackagedStepLabel(count: number): string {
   if (count <= 0) {
-    return 'Empty grid';
+    return translate(getLocale(), 'nodes.loop.emptyGrid');
   }
-  if (count === 1) {
-    return '1 step packaged';
-  }
-  return `${String(count)} steps packaged`;
+  return translate(getLocale(), count === 1 ? 'nodes.loop.steps.one' : 'nodes.loop.steps.other', { count });
 }
 
 function sanitizeStepCount(raw: number | undefined): number {
@@ -220,6 +221,7 @@ export function LoopPackageContainer(
     onAddStepInsideLoop,
     subflowMemberCount,
   } = props;
+  const { t } = useI18n();
 
   const resolvedPorts =
     node.inputs.length === 0 && node.outputs.length === 0
@@ -239,31 +241,31 @@ export function LoopPackageContainer(
   const loopMemberIds = node.ui_meta?.loop_member_ids ?? [];
   const loopMemberCount = loopMemberIds.length;
   const flowMemberCount = sanitizeStepCount(subflowMemberCount);
-  const passWord = flowMemberCount > 0 ? 'pass' : 'round';
+  const passWord = t(flowMemberCount > 0 ? 'nodes.loop.pass' : 'nodes.loop.round');
 
   const activeBreakGuards: string[] = [];
   if (policy !== null && endCondition !== null) {
     activeBreakGuards.push(
-      `${String(policy.max_iterations)} ${flowMemberCount > 0 ? 'passes' : 'rounds'}`,
+      t(flowMemberCount > 0 ? 'nodes.loop.passes' : 'nodes.loop.rounds', { count: policy.max_iterations }),
     );
     if (
       policy.max_duration_ms !== null &&
       policy.max_duration_ms !== undefined
     ) {
-      activeBreakGuards.push('timeout');
+      activeBreakGuards.push(t('nodes.loop.guard.timeout'));
     }
     if (
       (policy.max_loop_tokens !== null &&
         policy.max_loop_tokens !== undefined) ||
       (policy.max_run_tokens !== null && policy.max_run_tokens !== undefined)
     ) {
-      activeBreakGuards.push('token cap');
+      activeBreakGuards.push(t('nodes.loop.guard.tokens'));
     }
     if (endCondition.count > 0) {
-      activeBreakGuards.push(endCondition.text);
+      activeBreakGuards.push(loopEndConditionText(endCondition));
     }
     if (policy.break_on_quota_warning) {
-      activeBreakGuards.push('quota');
+      activeBreakGuards.push(t('nodes.loop.guard.quota'));
     }
   }
 
@@ -311,9 +313,9 @@ export function LoopPackageContainer(
     policy.max_duration_ms !== null &&
     policy.max_duration_ms !== undefined
       ? formatDurationMs(policy.max_duration_ms)
-      : 'No timeout';
+      : t('nodes.loop.noTimeout');
   const tokenBudgetText =
-    policy !== null ? formatTokenBudgetSummary(policy) : 'Unlimited tokens';
+    policy !== null ? formatTokenBudgetSummary(policy) : t('nodes.loop.unlimitedTokens');
 
   const containerMinStyle =
     minWidth !== undefined || minHeight !== undefined
@@ -367,7 +369,7 @@ export function LoopPackageContainer(
               data-testid={`loop-flow-count-${node.id}`}
               className="shrink-0 text-[10px] leading-4 tabular-nums text-muted-foreground"
             >
-              {`${String(flowMemberCount)} ${flowMemberCount === 1 ? 'flow' : 'flows'}`}
+              {t(flowMemberCount === 1 ? 'nodes.loop.flows.one' : 'nodes.loop.flows.other', { count: flowMemberCount })}
             </span>
           ) : null}
         </div>
@@ -394,7 +396,7 @@ export function LoopPackageContainer(
                   </span>
                   <div
                     role="progressbar"
-                    aria-label="Loop iteration progress"
+                    aria-label={t('nodes.loop.progress')}
                     aria-valuemin={0}
                     aria-valuemax={maxIterations}
                     aria-valuenow={Math.min(currentIteration, maxIterations)}
@@ -455,7 +457,7 @@ export function LoopPackageContainer(
               className="nodrag nopan inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border bg-secondary px-2 py-0.5 text-[10px] font-medium leading-4 text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
             >
               <Plus className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span>Agent</span>
+              <span>{t('nodes.loop.agent')}</span>
             </button>
           ) : null}
 
@@ -476,7 +478,7 @@ export function LoopPackageContainer(
           </span>
           {loopMemberCount > 0 ? (
             <span data-testid={`loop-member-count-${node.id}`}>
-              {`${String(loopMemberCount)} ${loopMemberCount === 1 ? 'agent' : 'agents'} in loop`}
+              {t(loopMemberCount === 1 ? 'nodes.loop.agents.one' : 'nodes.loop.agents.other', { count: loopMemberCount })}
             </span>
           ) : null}
           {runtime === undefined && maxIterations !== undefined ? (
@@ -486,7 +488,7 @@ export function LoopPackageContainer(
               </span>
               <div
                 role="progressbar"
-                aria-label="Loop iteration progress"
+                aria-label={t('nodes.loop.progress')}
                 aria-valuemin={0}
                 aria-valuemax={maxIterations}
                 aria-valuenow={Math.min(currentIteration, maxIterations)}
@@ -505,19 +507,19 @@ export function LoopPackageContainer(
           {policy !== null ? (
             <>
               <span data-testid={`loop-max-iters-${node.id}`}>
-                {`max ${String(policy.max_iterations)} ${policy.max_iterations === 1 ? 'round' : 'rounds'}`}
+                {t(policy.max_iterations === 1 ? 'nodes.loop.maxRounds.one' : 'nodes.loop.maxRounds.other', { count: policy.max_iterations })}
               </span>
               <span data-testid={`loop-timeout-${node.id}`}>{timeoutText}</span>
               <span data-testid={`loop-token-budget-${node.id}`}>
                 {tokenBudgetText}
               </span>
               <span data-testid={`loop-predicate-count-${node.id}`}>
-                {`${String(predicateCount)} ${predicateCount === 1 ? 'predicate' : 'predicates'}`}
+                {t(predicateCount === 1 ? 'nodes.loop.predicates.one' : 'nodes.loop.predicates.other', { count: predicateCount })}
               </span>
               <span data-testid={`loop-quota-warn-policy-${node.id}`}>
                 {policy.break_on_quota_warning
-                  ? 'Break on quota warn'
-                  : 'Quota warn: continue'}
+                  ? t('nodes.loop.quotaBreak')
+                  : t('nodes.loop.quotaContinue')}
               </span>
               {firstPredicate !== undefined ? (
                 <span data-testid={`loop-predicate-preview-${node.id}`}>
@@ -525,7 +527,7 @@ export function LoopPackageContainer(
                 </span>
               ) : endCondition !== null && endCondition.hasExitWhen ? (
                 <span data-testid={`loop-predicate-preview-${node.id}`}>
-                  {endCondition.text}
+                  {loopEndConditionText(endCondition)}
                 </span>
               ) : null}
             </>
@@ -547,8 +549,7 @@ export function LoopPackageContainer(
               className="pointer-events-none absolute inset-0 flex items-center justify-center px-16 py-10"
             >
               <div className="max-w-sm rounded-xl border border-dashed border-border bg-card/90 px-4 py-3 text-center text-xs leading-relaxed text-muted-foreground">
-                No steps packaged in this loop yet — click + Add Step or wire
-                continue → Harness → feedback
+                {t('nodes.loop.emptyHint')}
               </div>
             </div>
           ) : null}

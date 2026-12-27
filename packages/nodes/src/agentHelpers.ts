@@ -10,6 +10,7 @@ import type {
   HarnessOverview,
   OutputKind,
 } from '@prometheon/contracts';
+import { getLocale, translate } from '@prometheon/ui';
 
 export interface OutputKindBadgeStyle {
   readonly label: string;
@@ -215,81 +216,26 @@ export interface AgentCategoryMeta {
   readonly badgeClassName: string;
 }
 
+/** A category's words in the language in force; its icon and colors stay. */
+function categoryMeta(id: AgentCategory, shortIcon: string, badgeClassName: string): AgentCategoryMeta {
+  const label = (): string => translate(getLocale(), `agentCategory.${id}`);
+  return {
+    id, shortIcon, badgeClassName,
+    get label(): string { return label(); },
+    get displayBadge(): string { return shortIcon === '' ? label() : `${shortIcon} ${label()}`; },
+    get description(): string { return translate(getLocale(), `agentCategory.${id}.description`); },
+  };
+}
+
 const CATEGORY_META_MAP: Readonly<Record<AgentCategory, AgentCategoryMeta>> = {
-  None: {
-    id: 'None',
-    label: 'None',
-    shortIcon: '',
-    displayBadge: 'None',
-    description: 'Uncategorized agent without a specific library group.',
-    badgeClassName: 'border-border bg-secondary text-secondary-foreground',
-  },
-  Cli: {
-    id: 'Cli',
-    label: 'CLI',
-    shortIcon: '>_',
-    displayBadge: '>_ CLI',
-    description:
-      'Raw coding CLI with its own built-in behavior and no custom prompt.',
-    badgeClassName:
-      'border-status-running/35 bg-status-running/10 text-status-running',
-  },
-  Dev: {
-    id: 'Dev',
-    label: 'Dev',
-    shortIcon: '</>',
-    displayBadge: '</> Dev',
-    description:
-      'Software engineering, architecture, and implementation agents.',
-    badgeClassName: 'border-primary/35 bg-primary/10 text-primary',
-  },
-  Artist: {
-    id: 'Artist',
-    label: 'Artist',
-    shortIcon: '🎨',
-    displayBadge: '🎨 Artist',
-    description:
-      'Visual assets, 3D models, shaders, UI illustration, and media creation.',
-    badgeClassName:
-      'border-status-error/35 bg-status-error/10 text-status-error',
-  },
-  Product: {
-    id: 'Product',
-    label: 'Product',
-    shortIcon: '📋',
-    displayBadge: '📋 Product',
-    description:
-      'Product specs, requirements, roadmaps, and acceptance criteria.',
-    badgeClassName:
-      'border-status-accent/35 bg-status-accent/10 text-status-accent',
-  },
-  Qa: {
-    id: 'Qa',
-    label: 'QA',
-    shortIcon: '🛡',
-    displayBadge: '🛡 QA',
-    description: 'Testing, verification, code review, and quality verdicts.',
-    badgeClassName:
-      'border-status-success/35 bg-status-success/10 text-status-success',
-  },
-  Research: {
-    id: 'Research',
-    label: 'Research',
-    shortIcon: '🔍',
-    displayBadge: '🔍 Research',
-    description: 'Codebase exploration, technical spikes, and synthesis.',
-    badgeClassName:
-      'border-status-warning/35 bg-status-warning/10 text-status-warning',
-  },
-  Writer: {
-    id: 'Writer',
-    label: 'Writer',
-    shortIcon: '✍',
-    displayBadge: '✍ Writer',
-    description: 'Documentation, changelogs, and technical writing.',
-    badgeClassName:
-      'border-status-running/35 bg-status-running/10 text-status-running',
-  },
+  None: categoryMeta('None', '', 'border-border bg-secondary text-secondary-foreground'),
+  Cli: categoryMeta('Cli', '>_', 'border-status-running/35 bg-status-running/10 text-status-running'),
+  Dev: categoryMeta('Dev', '</>', 'border-primary/35 bg-primary/10 text-primary'),
+  Artist: categoryMeta('Artist', '🎨', 'border-status-error/35 bg-status-error/10 text-status-error'),
+  Product: categoryMeta('Product', '📋', 'border-status-accent/35 bg-status-accent/10 text-status-accent'),
+  Qa: categoryMeta('Qa', '🛡', 'border-status-success/35 bg-status-success/10 text-status-success'),
+  Research: categoryMeta('Research', '🔍', 'border-status-warning/35 bg-status-warning/10 text-status-warning'),
+  Writer: categoryMeta('Writer', '✍', 'border-status-running/35 bg-status-running/10 text-status-running'),
 };
 
 export const AGENT_CATEGORIES_META: readonly AgentCategoryMeta[] = [

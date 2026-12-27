@@ -8,7 +8,7 @@ import type {
   GitSnapshot,
   NodeRuntimeState,
 } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, Panel } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, Panel, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { UnifiedDiffViewer } from './outputs/UnifiedDiffViewer';
 
@@ -196,6 +196,7 @@ function WorkspaceSnapshotCard(
 ): ReactElement {
   const { entry, apiBaseUrl } = props;
   const { portId, snapshot } = entry;
+  const { t } = useI18n();
   const diffAsset =
     snapshot.diff_asset !== undefined && snapshot.diff_asset !== null
       ? snapshot.diff_asset
@@ -220,7 +221,7 @@ function WorkspaceSnapshotCard(
         if (!response.ok) {
           return Promise.reject(
             new Error(
-              `Failed to load diff asset (HTTP ${String(response.status)})`,
+              translate(getLocale(), 'assetPanel.diffHttp', { status: response.status }),
             ),
           );
         }
@@ -239,7 +240,7 @@ function WorkspaceSnapshotCard(
           return;
         }
         const message =
-          err instanceof Error ? err.message : 'Failed to load diff patch';
+          err instanceof Error ? err.message : translate(getLocale(), 'assetPanel.diffFailed');
         setResolvedFetch({
           url: diffUrl,
           state: { kind: 'error', message },
@@ -263,7 +264,7 @@ function WorkspaceSnapshotCard(
       case 'idle':
         return (
           <p className="text-xs text-muted-foreground">
-            No diff patch attached for this snapshot.
+            {t('assetPanel.noDiff')}
           </p>
         );
       case 'loading':
@@ -272,13 +273,13 @@ function WorkspaceSnapshotCard(
             data-testid={`diff-loading-${portId}`}
             className="font-mono text-xs text-muted-foreground"
           >
-            Loading diff patch...
+            {t('assetPanel.diffLoading')}
           </p>
         );
       case 'error':
         return (
           <ErrorBanner
-            title="Diff Preview Unavailable"
+            title={t('assetPanel.diffUnavailable')}
             messages={[fetchState.message]}
           />
         );
@@ -302,7 +303,7 @@ function WorkspaceSnapshotCard(
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <Badge tone="warning">Workspace</Badge>
+          <Badge tone="warning">{t('assetPanel.workspace')}</Badge>
           <span className="font-mono text-xs font-medium text-card-foreground">
             {portId}
           </span>
@@ -315,21 +316,21 @@ function WorkspaceSnapshotCard(
       </div>
 
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
-        <dt className="text-muted-foreground">Hidden Ref</dt>
+        <dt className="text-muted-foreground">{t('assetPanel.hiddenRef')}</dt>
         <dd
           className="truncate font-mono text-status-running"
           title={snapshot.hidden_ref}
         >
           {snapshot.hidden_ref}
         </dd>
-        <dt className="text-muted-foreground">Commit SHA</dt>
+        <dt className="text-muted-foreground">{t('assetPanel.commit')}</dt>
         <dd
           className="truncate font-mono text-card-foreground"
           title={snapshot.commit_sha}
         >
           {snapshot.commit_sha}
         </dd>
-        <dt className="text-muted-foreground">Repo Root</dt>
+        <dt className="text-muted-foreground">{t('assetPanel.repoRoot')}</dt>
         <dd
           className="truncate font-mono text-card-foreground"
           title={snapshot.repo_root}
@@ -353,6 +354,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
   const { source, handle } = entry;
   const assetUrl = buildAssetUrl(apiBaseUrl, handle.hash);
   const canPreviewText = isTextPreviewableAsset(handle.kind, handle.mime);
+  const { t } = useI18n();
 
   const [previewOpen, setPreviewOpen] = useState<boolean>(false);
   const [resolvedPreview, setResolvedPreview] = useState<{
@@ -372,7 +374,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
         if (!response.ok) {
           return Promise.reject(
             new Error(
-              `Failed to load asset preview (HTTP ${String(response.status)})`,
+              translate(getLocale(), 'assetPanel.previewHttp', { status: response.status }),
             ),
           );
         }
@@ -391,7 +393,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
           return;
         }
         const message =
-          err instanceof Error ? err.message : 'Failed to load asset preview';
+          err instanceof Error ? err.message : translate(getLocale(), 'assetPanel.previewFailed');
         setResolvedPreview({
           url: assetUrl,
           state: { kind: 'error', message },
@@ -429,14 +431,14 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
       case 'loading':
         return (
           <p className="mt-2 font-mono text-xs text-muted-foreground">
-            Loading asset preview...
+            {t('assetPanel.previewLoading')}
           </p>
         );
       case 'error':
         return (
           <div className="mt-2">
             <ErrorBanner
-              title="Asset Preview Failed"
+              title={t('assetPanel.previewError')}
               messages={[previewState.message]}
             />
           </div>
@@ -453,12 +455,11 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
               data-testid={`asset-preview-${handle.hash}`}
               className="max-h-56 overflow-auto rounded-md bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words"
             >
-              {shownText.length > 0 ? shownText : '(empty asset)'}
+              {shownText.length > 0 ? shownText : t('assetPanel.emptyAsset')}
             </pre>
             {isTruncated ? (
               <p className="text-[11px] tabular-nums text-muted-foreground">
-                Preview truncated to 64 KB. Download the asset to inspect the
-                full content.
+                {t('assetPanel.truncated')}
               </p>
             ) : null}
           </div>
@@ -507,7 +508,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
         <div className="flex items-center gap-1.5">
           {handle.kind === 'Scene' ? (
             <a href={assetUrl} target="_blank" rel="noopener noreferrer" data-testid={`asset-scene-open-${handle.hash}`} className="inline-flex h-7 items-center justify-center rounded-md bg-primary-solid px-2.5 text-xs font-medium text-primary-solid-foreground transition-opacity hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
-              Open in new tab
+              {t('assetPanel.openTab')}
             </a>
           ) : null}
           {canPreviewText ? (
@@ -517,7 +518,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
               onClick={handleTogglePreview}
               testId={`asset-preview-btn-${handle.hash}`}
             >
-              {previewOpen ? 'Hide Preview' : 'Preview'}
+              {t(previewOpen ? 'assetPanel.hidePreview' : 'assetPanel.preview')}
             </Button>
           ) : null}
           <a
@@ -526,7 +527,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
             data-testid={`asset-download-${handle.hash}`}
             className="inline-flex h-7 items-center justify-center rounded-md bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
           >
-            Download
+            {t('invocation.download')}
           </a>
         </div>
       </div>
@@ -548,13 +549,13 @@ export function AssetAndDiffPanel(props: AssetAndDiffPanelProps): ReactElement {
   const { runtime, apiBaseUrl } = props;
   const snapshots = extractWorkspaceSnapshots(runtime);
   const assets = extractAssetHandles(runtime);
+  const { t } = useI18n();
 
   if (snapshots.length === 0 && assets.length === 0) {
     return (
-      <Panel title="Diffs & Assets" testId="asset-diff-empty">
+      <Panel title={t('inspector.tab.assets')} testId="asset-diff-empty">
         <p className="text-xs leading-relaxed text-muted-foreground">
-          No workspace snapshots or CAS assets have been produced by this node
-          yet.
+          {t('assetPanel.empty')}
         </p>
       </Panel>
     );
@@ -564,7 +565,7 @@ export function AssetAndDiffPanel(props: AssetAndDiffPanelProps): ReactElement {
     <div data-testid="asset-and-diff-panel" className="space-y-4">
       {snapshots.length > 0 ? (
         <Panel
-          title={`Git Snapshots (${String(snapshots.length)})`}
+          title={t('assetPanel.snapshots', { count: snapshots.length })}
           className="tabular-nums"
           testId="git-snapshots-panel"
         >
@@ -582,7 +583,7 @@ export function AssetAndDiffPanel(props: AssetAndDiffPanelProps): ReactElement {
 
       {assets.length > 0 ? (
         <Panel
-          title={`CAS Assets (${String(assets.length)})`}
+          title={t('assetPanel.assets', { count: assets.length })}
           className="tabular-nums"
           testId="cas-assets-panel"
         >

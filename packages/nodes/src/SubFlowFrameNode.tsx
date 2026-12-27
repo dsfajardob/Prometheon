@@ -1,7 +1,8 @@
 import { memo } from 'react';
 import type { ComponentType, MouseEvent, ReactElement, ReactNode } from 'react';
 import type { FlowNode, NodeCardProps, NodeId, OutputKind, PortSpec } from '@prometheon/contracts';
-import { Badge } from '@prometheon/ui';
+import { Badge, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
 import { ChevronDown, ChevronRight, Workflow } from 'lucide-react';
@@ -91,6 +92,8 @@ export type SubFlowFrameNodeProps = {
   readonly live?: SubFlowFrameLive | undefined;
 };
 
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+
 function stopped(action: (() => void) | undefined): (event: MouseEvent) => void {
   return (event: MouseEvent): void => {
     event.stopPropagation();
@@ -119,7 +122,7 @@ function portHandle(nodeId: string, port: PortSpec, index: number, direction: 'I
 /** What the frame takes and returns, in one line after its flow's name. */
 function interfaceLine(props: SubFlowFrameNodeProps): string {
   const returns = props.returns.length > 0 ? props.returns : [props.outputKind.toLowerCase()];
-  return [props.flowName, props.takes.length > 0 ? `takes ${props.takes.join(', ')}` : null, `returns ${returns.join(', ')}`]
+  return [props.flowName, props.takes.length > 0 ? tr('nodes.subflow.takes', { list: props.takes.join(', ') }) : null, tr('nodes.subflow.returns', { list: returns.join(', ') })]
     .filter((part): part is string => part !== null).join(' · ');
 }
 
@@ -128,7 +131,7 @@ function LiveParts(props: { readonly frameId: string; readonly live: SubFlowFram
   return (
     <>
       {live.cards.length > 0 ? (
-        <div role="group" aria-label="Cards it works on" data-testid={`subflow-frame-cards-${frameId}`} className="flex flex-wrap items-center gap-1 px-2.5 pb-1.5">
+        <div role="group" aria-label={tr('nodes.subflow.cards')} data-testid={`subflow-frame-cards-${frameId}`} className="flex flex-wrap items-center gap-1 px-2.5 pb-1.5">
           {live.cards.map((card) => (
             <button
               key={card.code} type="button" aria-pressed={card.selected} data-testid={`subflow-frame-card-${frameId}-${card.code}`} onClick={stopped(() => { live.onSelectCard(card.code); })}
@@ -142,7 +145,7 @@ function LiveParts(props: { readonly frameId: string; readonly live: SubFlowFram
       ) : null}
       {live.nodes.map((n) => (
         <button
-          key={n.id} type="button" data-testid={`subflow-frame-node-${frameId}-${n.id}`} data-light={n.light} title={`Inspect ${n.label}`} onClick={stopped(() => { live.onOpenNode(n.id); })}
+          key={n.id} type="button" data-testid={`subflow-frame-node-${frameId}-${n.id}`} data-light={n.light} title={tr('nodes.subflow.inspect', { name: n.label })} onClick={stopped(() => { live.onOpenNode(n.id); })}
           style={{ left: `${String(n.x)}px`, top: `${String(n.y)}px`, width: `${String(n.width)}px` }}
           className="nodrag nopan absolute flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-3 text-left text-xs font-medium text-card-foreground shadow-card transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
@@ -182,6 +185,8 @@ function FrameBox(props: { readonly frameId: string; readonly box: SubFlowFrameB
 
 /** Stateless: the canvas that draws it hands it every value and every action. */
 export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
+  // Subscribes to the language, so a switch redraws the frame even under the memoized view (LANGUAGE-FIX).
+  useI18n();
   const { frameId, nodeId, title, open, zoomTier, focused, selected = false, live } = props;
   const portNodeId = nodeId ?? frameId;
   // From far an open frame says only its name, large enough to read, over its steps drawn as bars.
@@ -189,14 +194,14 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
   const header = (
     <div className="flex shrink-0 items-start gap-1.5 px-2.5 pt-2 pb-1.5">
       <button
-        type="button" data-testid={`subflow-frame-chevron-${frameId}`} aria-expanded={open} aria-label={open ? `Fold ${title}` : `Open ${title}`}
+        type="button" data-testid={`subflow-frame-chevron-${frameId}`} aria-expanded={open} aria-label={tr(open ? 'nodes.subflow.fold' : 'nodes.subflow.open', { title })}
         onClick={stopped(props.onToggleOpen)}
         className="nodrag nopan inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         {open ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}
       </button>
       <button
-        type="button" data-testid={`subflow-frame-header-${frameId}`} aria-pressed={focused} title={live === undefined ? 'Click to focus this flow, double-click to open it' : 'Open what this session did'}
+        type="button" data-testid={`subflow-frame-header-${frameId}`} aria-pressed={focused} title={tr(live === undefined ? 'nodes.subflow.focusHint' : 'nodes.subflow.openSession')}
         onClick={stopped(props.onFocus)} onDoubleClick={stopped(props.onOpenFlow)}
         className="nodrag nopan min-w-0 flex-1 cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
@@ -207,12 +212,12 @@ export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
             {subflowVersionLabel(props.pinnedVersion)}
           </Badge>
           {props.needs.length > 0 && !far ? (
-            <Badge tone="warning" testId={`subflow-frame-needs-${frameId}`} className="px-1.5 py-0 text-[11px]">{`Needs ${props.needs.join(', ')}`}</Badge>
+            <Badge tone="warning" testId={`subflow-frame-needs-${frameId}`} className="px-1.5 py-0 text-[11px]">{tr('nodes.subflow.needs', { list: props.needs.join(', ') })}</Badge>
           ) : null}
           {live?.atWork != null ? <Badge tone="info" testId={`subflow-frame-at-work-${frameId}`} className="px-1.5 py-0 text-[11px] tabular-nums">{`${String(live.atWork)} at work`}</Badge> : null}
           {live?.assetCount != null && live.assetCount > 0 ? (
             <Badge tone="neutral" testId={`subflow-frame-assets-${frameId}`} className="px-1.5 py-0 text-[11px] tabular-nums">
-              {`${String(live.assetCount)} ${live.assetCount === 1 ? 'asset' : 'assets'}`}
+              {tr(live.assetCount === 1 ? 'nodes.subflow.assets.one' : 'nodes.subflow.assets.other', { count: live.assetCount })}
             </Badge>
           ) : null}
         </span>
@@ -274,9 +279,10 @@ export type SubFlowInnerFlowNode = Node<SubFlowInnerNodeData, 'prometheon-subflo
 export const SubFlowInnerFlowNodeView: ComponentType<NodeProps<SubFlowInnerFlowNode>> = memo(function SubFlowInnerFlowNodeView(
   props: NodeProps<SubFlowInnerFlowNode>,
 ): ReactElement {
+  useI18n();
   const { node, Card, onOpenFlow } = props.data;
   return (
-    <div data-testid={`subflow-inner-${node.id}`} title="Double-click to open its flow" onClick={stopped(undefined)} onDoubleClick={stopped(onOpenFlow)}>
+    <div data-testid={`subflow-inner-${node.id}`} title={tr('nodes.subflow.openFlow')} onClick={stopped(undefined)} onDoubleClick={stopped(onOpenFlow)}>
       <Card node={node} selected={false} runtime={undefined} />
     </div>
   );

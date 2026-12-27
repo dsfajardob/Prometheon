@@ -11,8 +11,11 @@ import type {
 import { CHILD_SESSION_EVENT_TYPES, createHandoversApiClient, useSessionStore } from '@prometheon/domain';
 import type { HandoversApiClient } from '@prometheon/domain';
 import { loadHandoverDrawer } from '@prometheon/inspectors';
-import { toast } from '@prometheon/ui';
+import { getLocale, toast, translate } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 // What the flow steps of a session (its child sessions) handed back: read from the daemon
 // (`GET /api/sessions/{id}/handovers`, and `/tree` for status and cards), again whenever the
@@ -72,7 +75,7 @@ export function useSessionHandovers(session: Session, withTree: boolean): Sessio
         if (live) setLoaded({ sessionId: session.id, rows: answer?.rows ?? NO_ROWS, byChild: new Map(records.map((r) => [r.child_session_id, r])), error: null });
       },
       (err: unknown) => {
-        const error = err instanceof Error ? err.message : 'What the flow steps handed back could not be read.';
+        const error = err instanceof Error ? err.message : tr('childHandovers.unread');
         if (live) setLoaded((prev) => (prev?.sessionId === session.id ? { ...prev, error } : { sessionId: session.id, rows: NO_ROWS, byChild: NO_HANDOVERS, error }));
       },
     );
@@ -154,7 +157,7 @@ export function HandoverDrawerHost(props: {
     setWriting(true);
     void handovers.client.writeHandoverText(childId).then(
       (saved) => { handovers.put(saved); },
-      (err: unknown) => { toast.error(err instanceof Error ? err.message : 'The note could not be written as text.'); },
+      (err: unknown) => { toast.error(err instanceof Error ? err.message : tr('childHandovers.notWritten')); },
     ).finally(() => { setWriting(false); });
   };
   return (

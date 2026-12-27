@@ -1,6 +1,8 @@
 import { useContext } from 'react';
 import type { ReactElement } from 'react';
-import { PlanWindowsContext, WINDOW_NOT_REPORTED, planRing, windowShare } from '@prometheon/contracts';
+import { PlanWindowsContext, planRing, windowShare } from '@prometheon/contracts';
+import type { PlanText } from '@prometheon/contracts';
+import { useI18n } from '@prometheon/ui';
 import { TriangleAlert } from 'lucide-react';
 
 const TONE_TEXT = {
@@ -17,7 +19,9 @@ const TONE_TEXT = {
  * nothing.
  */
 export function PlanMeterRing(props: { readonly harnessId: string | null; readonly testId?: string | undefined }): ReactElement | null {
-  const ring = planRing(useContext(PlanWindowsContext), props.harnessId);
+  const { t } = useI18n();
+  const say: PlanText = (code, params) => t(`plans.text.${code}`, params);
+  const ring = planRing(useContext(PlanWindowsContext), props.harnessId, say);
   if (ring === null) return null;
   const shown = ring.tone === 'amber' || ring.tone === 'red' ? ring.percent : null;
   return (
@@ -41,14 +45,15 @@ export function PlanMeterRing(props: { readonly harnessId: string | null; readon
 export function PlanWindowsLine(props: { readonly harnessId: string; readonly testId?: string | undefined }): ReactElement | null {
   const view = useContext(PlanWindowsContext);
   const own = (view?.windows ?? []).filter((w) => w.harness_id === props.harnessId);
+  const { t } = useI18n();
   if (own.length === 0) return null;
   const parts = own.map((w) => {
     const share = windowShare(w);
-    return `${w.sample.label} ${share === null ? WINDOW_NOT_REPORTED : `${String(Math.round(share))}%`}`;
+    return `${w.sample.label} ${share === null ? t('plans.text.notReported') : `${String(Math.round(share))}%`}`;
   });
   return (
     <p {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})} className="truncate text-[11px] tabular-nums text-muted-foreground">
-      {`Plan: ${parts.join(' · ')}`}
+      {t('plans.line', { parts: parts.join(' · ') })}
     </p>
   );
 }

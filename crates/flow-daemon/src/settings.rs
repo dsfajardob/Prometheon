@@ -1073,6 +1073,7 @@ mod tests {
                 Some("notifications.volume"),
             ),
             (serde_json::json!({"appearance": {"theme": null}}), None),
+            (serde_json::json!({"locale": {"language": "es"}}), None),
         ];
         for (patch, expected) in cases {
             let parsed = parse_settings_object(&patch).map_err(|_| "the patch must parse")?;

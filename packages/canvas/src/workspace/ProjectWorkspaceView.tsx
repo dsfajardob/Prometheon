@@ -30,7 +30,7 @@ import type {
   Spec003ApiClient,
   RetentionApiClient,
 } from '@prometheon/domain';
-import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator } from '@prometheon/ui';
+import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, useI18n } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { RenameField } from '../settings/RenameField';
@@ -140,65 +140,50 @@ export interface ProjectWorkspaceViewProps {
   readonly retentionClient?: RetentionApiClient | undefined;
 }
 
-interface WorkspaceTabMeta {
-  readonly label: string;
-  readonly icon: ReactElement;
-}
-
-function getWorkspaceTabMeta(tab: ProjectWorkspaceTab): WorkspaceTabMeta {
+function getWorkspaceTabIcon(tab: ProjectWorkspaceTab): { readonly icon: ReactElement } {
   switch (tab) {
     case 'sessions':
       return {
-        label: 'Sessions',
         icon: (
           <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         ),
       };
     case 'dashboard':
       return {
-        label: 'Dashboard',
         icon: <LayoutDashboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'triggers':
       return {
-        label: 'Triggers',
         icon: <Timer className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'flows':
       return {
-        label: 'Flows',
         icon: <Workflow className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'agents':
       return {
-        label: 'Agents',
         icon: <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'specs':
       return {
-        label: 'Specs',
         icon: <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'instruction':
       return {
-        label: 'Instruction',
         icon: <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'art-direction':
       return {
-        label: 'Art direction',
         icon: <Palette className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'folders':
       return {
-        label: 'Folders',
         icon: (
           <FolderGit2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         ),
       };
     case 'settings':
       return {
-        label: 'Settings',
         icon: <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     default:
@@ -270,6 +255,7 @@ export function ProjectWorkspaceView(
 
   const [uncontrolledTab, setUncontrolledTab] =
     useState<ProjectWorkspaceTab>('flows');
+  const { t } = useI18n();
   const [renaming, setRenaming] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
   // Tied to the project: the next project shown starts from its own mark.
@@ -282,7 +268,7 @@ export function ProjectWorkspaceView(
     if (onUpdateProject === undefined) return null;
     if ((await onUpdateProject({ name })) !== null) return null;
     const { fieldErrors, errorMessage } = useProjectStore.getState();
-    return fieldErrors['name'] ?? errorMessage ?? 'The name was not saved.';
+    return fieldErrors['name'] ?? errorMessage ?? t('project.renameFailed');
   };
   const toggleArchived = (): void => {
     setMenuError(null);
@@ -491,11 +477,11 @@ export function ProjectWorkspaceView(
               className="-ml-2.5"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Back to Home</span>
+              <span>{t('project.backHome')}</span>
             </Button>
 
             {renaming ? (
-              <RenameField value={project.name} label="Project name" testId="workspace-project-rename-input" onSave={renameProject} onDone={(): void => { setRenaming(false); }} />
+              <RenameField value={project.name} label={t('project.nameLabel')} testId="workspace-project-rename-input" onSave={renameProject} onDone={(): void => { setRenaming(false); }} />
             ) : (
               <h1
                 data-testid="workspace-project-name"
@@ -504,7 +490,7 @@ export function ProjectWorkspaceView(
                 {project.name}
               </h1>
             )}
-            {archived ? <Badge tone="warning" testId="workspace-project-archived">Archived</Badge> : null}
+            {archived ? <Badge tone="warning" testId="workspace-project-archived">{t('project.archivedBadge')}</Badge> : null}
 
             <span
               data-testid="workspace-root-path-badge"
@@ -531,22 +517,22 @@ export function ProjectWorkspaceView(
               ) : (
                 <>
                   <HardDrive className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>Non-Git</span>
+                  <span>{t('shell.sidebar.nonGit')}</span>
                 </>
               )}
             </span>
 
-            <ActionMenu ariaLabel={`More actions for ${project.name}`} testId="workspace-project-menu" className="ml-auto">
+            <ActionMenu ariaLabel={t('project.moreActions', { name: project.name })} testId="workspace-project-menu" className="ml-auto">
               {onUpdateProject !== undefined ? (
-                <DropdownMenuItem testId="workspace-rename-project" onSelect={(): void => { setRenaming(true); }}>Rename</DropdownMenuItem>
+                <DropdownMenuItem testId="workspace-rename-project" onSelect={(): void => { setRenaming(true); }}>{t('retention.rename')}</DropdownMenuItem>
               ) : null}
-              <DropdownMenuItem testId="workspace-archive-project" onSelect={toggleArchived}>{archived ? 'Unarchive' : 'Archive'}</DropdownMenuItem>
+              <DropdownMenuItem testId="workspace-archive-project" onSelect={toggleArchived}>{archived ? t('retention.unarchive') : t('retention.archive')}</DropdownMenuItem>
               {onRemoveProject !== undefined ? (
                 <>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem destructive testId="workspace-remove-project" onSelect={(): void => { setDeleting(true); }}>
-                    <span>Delete</span>
-                    <span className="text-[11px] text-muted-foreground">Files stay on disk</span>
+                    <span>{t('retention.delete')}</span>
+                    <span className="text-[11px] text-muted-foreground">{t('project.filesStay')}</span>
                   </DropdownMenuItem>
                 </>
               ) : null}
@@ -559,7 +545,7 @@ export function ProjectWorkspaceView(
               onConfirm={async (branches): Promise<void> => {
                 // A refusal stays in the dialog with the daemon's words.
                 if ((await onRemoveProject?.(branches.map(({ folder, branch }) => ({ folder, branch })))) === false) {
-                  throw new Error(useProjectStore.getState().errorMessage ?? 'The project was not deleted.');
+                  throw new Error(useProjectStore.getState().errorMessage ?? t('project.deleteFailed'));
                 }
                 setDeleting(false);
               }}
@@ -569,12 +555,12 @@ export function ProjectWorkspaceView(
           {/* Focused Workspace Tabs */}
           <nav
             role="tablist"
-            aria-label="Project workspace sections"
+            aria-label={t('project.sections')}
             data-testid="project-workspace-tablist"
             className="-ml-3 flex flex-wrap items-center gap-1"
           >
             {PROJECT_WORKSPACE_TABS.map((tab) => {
-              const meta = getWorkspaceTabMeta(tab);
+              const meta = getWorkspaceTabIcon(tab);
               const isSelected = activeTab === tab;
               return (
                 <button
@@ -595,7 +581,7 @@ export function ProjectWorkspaceView(
                   }
                 >
                   {meta.icon}
-                  <span>{meta.label}</span>
+                  <span>{t(`project.tab.${tab}`)}</span>
                 </button>
               );
             })}

@@ -275,25 +275,14 @@ export function createTakeBackApiClient(baseUrl: string): TakeBackApiClient {
   };
 }
 
-const TAKE_BACK_SENTENCES = {
-  already_taken_back: 'This delivery was already taken back.',
-  changes_in_the_way: 'Uncommitted changes in the checkout of the target branch are in the way. Commit or put them aside, then try again.',
-  later_commits_conflict: 'Later commits change the same lines, so this delivery cannot be taken back cleanly.',
-  take_back_refused: 'This delivery cannot be taken back now.',
-  session_busy: 'A step of the session is running. Take it back once it has finished.',
+// The daemon's refusal codes; the canvas words each one.
+const TAKE_BACK_CODES = {
+  already_taken_back: true, changes_in_the_way: true, later_commits_conflict: true, take_back_refused: true, session_busy: true,
 } as const;
 
-const BACK_TO_BACKLOG_SENTENCES = {
-  not_taken_back: 'Only cards whose delivery was taken back can go back to the Backlog.',
-  card_running: 'The card is running. Stop it first, then send it back to the Backlog.',
-  card_has_commits: 'The card branch has commits that are not in the session. Delete or merge them first.',
-  uncommitted_changes: 'The card folder has uncommitted changes.',
-  card_branch_moved: 'The card branch changed since it was read. Reload the session and try again.',
-  card_branch_in_use: 'The card branch is open in another checkout. Close it there, then try again.',
-  session_ended: 'This session has ended. Start a new session to redo these cards.',
-  no_round_left: 'This session has used all its rounds. Start a new session to redo these cards.',
-  session_branch_gone: 'The session branch was tidied away. Start a new session to redo these cards.',
-  session_not_reverted: 'The session branch still holds the work that was taken back, so the cards cannot start again from it.',
+const BACK_TO_BACKLOG_CODES = {
+  not_taken_back: true, card_running: true, card_has_commits: true, uncommitted_changes: true, card_branch_moved: true,
+  card_branch_in_use: true, session_ended: true, no_round_left: true, session_branch_gone: true, session_not_reverted: true,
 } as const;
 
 /**
@@ -304,39 +293,44 @@ export function hasRoundLeft(currentRound: number, maxRounds: number | null): bo
   return maxRounds === null || currentRound < maxRounds;
 }
 
-export type TakeBackRefusalCode = keyof typeof TAKE_BACK_SENTENCES;
-export type BackToBacklogRefusalCode = keyof typeof BACK_TO_BACKLOG_SENTENCES;
+export type TakeBackRefusalCode = keyof typeof TAKE_BACK_CODES;
+export type BackToBacklogRefusalCode = keyof typeof BACK_TO_BACKLOG_CODES;
+/** A known refusal, or no daemon to ask, or no answer from it. */
+export type RefusalCode = TakeBackRefusalCode | BackToBacklogRefusalCode | 'no_daemon' | 'no_answer';
 
-/** A 409 the daemon answered with a known refusal code: one plain sentence, and the daemon's own words. */
+/** A 409 the daemon answered with a known refusal code, and the daemon's own words. */
 export interface DeliveryRefusal<C extends string> {
   readonly code: C;
-  readonly sentence: string;
   readonly detail: string;
 }
 
-function parseRefusal<C extends string>(err: unknown, sentences: Readonly<Record<C, string>>): DeliveryRefusal<C> | null {
+function parseRefusal<C extends string>(err: unknown, codes: Readonly<Record<C, true>>): DeliveryRefusal<C> | null {
   if (!(err instanceof Spec002ApiError) || err.status !== 409) return null;
   const code = err.fields[0]?.code;
-  const isKnown = (k: string | undefined): k is C => k !== undefined && Object.keys(sentences).includes(k);
-  return isKnown(code) ? { code, sentence: sentences[code], detail: err.detail } : null;
+  const isKnown = (k: string | undefined): k is C => k !== undefined && Object.keys(codes).includes(k);
+  return isKnown(code) ? { code, detail: err.detail } : null;
 }
 
 export function parseTakeBackRefusal(err: unknown): DeliveryRefusal<TakeBackRefusalCode> | null {
-  return parseRefusal(err, TAKE_BACK_SENTENCES);
+  return parseRefusal(err, TAKE_BACK_CODES);
 }
 
 export function parseBackToBacklogRefusal(err: unknown): DeliveryRefusal<BackToBacklogRefusalCode> | null {
-  return parseRefusal(err, BACK_TO_BACKLOG_SENTENCES);
+  return parseRefusal(err, BACK_TO_BACKLOG_CODES);
 }
 
-/** What to show for a failed action: the known refusal's sentence with the daemon's detail, else the daemon's message. */
+/**
+ * What to show for a failed action: a known refusal's code (the canvas words it) with the daemon's
+ * detail, else (`code` null) the daemon's own message in `said`.
+ */
 export interface RefusalText {
-  readonly sentence: string;
+  readonly code: RefusalCode | null;
+  readonly said: string;
   readonly detail: string | null;
 }
 
-export function refusalText(err: unknown, refusal: DeliveryRefusal<string> | null): RefusalText {
-  if (refusal !== null) return { sentence: refusal.sentence, detail: refusal.detail.trim().length > 0 && refusal.detail !== refusal.sentence ? refusal.detail : null };
-  if (err instanceof Spec002ApiError) return { sentence: err.detail, detail: null };
-  return { sentence: err instanceof Error ? err.message : 'The daemon did not answer.', detail: null };
+export function refusalText(err: unknown, refusal: DeliveryRefusal<RefusalCode> | null): RefusalText {
+  if (refusal !== null) return { code: refusal.code, said: '', detail: refusal.detail.trim().length > 0 ? refusal.detail : null };
+  if (err instanceof Spec002ApiError) return { code: null, said: err.detail, detail: null };
+  return err instanceof Error ? { code: null, said: err.message, detail: null } : { code: 'no_answer', said: '', detail: null };
 }

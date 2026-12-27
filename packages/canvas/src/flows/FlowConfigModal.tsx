@@ -9,7 +9,7 @@ import type {
   ExportSecretWarning,
   HarnessConfigApiClient,
 } from '@prometheon/domain';
-import { Alert, AlertDescription, AlertTitle, Badge, Button } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, formatNumber, useI18n } from '@prometheon/ui';
 import { AlertTriangle, Check, Copy, Download, X } from 'lucide-react';
 
 export interface FlowConfigModalProps {
@@ -41,6 +41,7 @@ export function FlowConfigModal(
 ): ReactElement | null {
   const { isOpen, graph, onClose, harnessClient, secretWarnings } = props;
   const [copied, setCopied] = useState<boolean>(false);
+  const { locale, t } = useI18n();
   const [exportedFlowKey, setExportedFlowKey] = useState<string | null>(null);
   const [acknowledgedKey, setAcknowledgedKey] = useState<string | null>(null);
   const [serverWarnings, setServerWarnings] = useState<{
@@ -241,13 +242,13 @@ export function FlowConfigModal(
               id="flow-config-modal-title"
               className="truncate text-sm font-semibold tracking-tight text-popover-foreground"
             >
-              Flow config JSON
+              {t('flows.config.title')}
             </h2>
             {bundle !== null ? (
               <p data-testid="flow-config-bundle-note" title={bundle.error ?? undefined} className="truncate text-[11px] tabular-nums text-muted-foreground">
                 {bundle.bundle !== null
-                  ? `This flow and the ${String(bundle.bundle.flows.length - 1)} ${bundle.bundle.flows.length === 2 ? 'flow' : 'flows'} it runs, in one file`
-                  : `This flow only: the flows it runs could not be read (${bundle.error ?? ''})`}
+                  ? t(bundle.bundle.flows.length === 2 ? 'flows.config.bundle.one' : 'flows.config.bundle.other', { count: formatNumber(bundle.bundle.flows.length - 1, locale) })
+                  : t('flows.config.bundleFailed', { error: bundle.error ?? '' })}
               </p>
             ) : configDocument !== null ? (
               <p
@@ -262,7 +263,7 @@ export function FlowConfigModal(
           <div className="flex shrink-0 items-center gap-1.5">
             {exported ? (
               <Badge tone="success" testId="flow-config-exported-badge">
-                Exported
+                {t('flows.config.exported')}
               </Badge>
             ) : null}
             {configDocument !== null ? (
@@ -275,7 +276,7 @@ export function FlowConfigModal(
                   testId="flow-config-export-json"
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Export .json</span>
+                  <span>{t('flows.config.export')}</span>
                 </Button>
                 <Button
                   variant="ghost"
@@ -289,13 +290,13 @@ export function FlowConfigModal(
                   ) : (
                     <Copy className="h-3.5 w-3.5" />
                   )}
-                  <span>{copied ? 'Copied' : 'Copy JSON'}</span>
+                  <span>{t(copied ? 'flows.config.copied' : 'flows.config.copy')}</span>
                 </Button>
               </>
             ) : null}
             <button
               type="button"
-              aria-label="Close config JSON modal"
+              aria-label={t('flows.config.close')}
               data-testid="flow-config-close"
               onClick={handleClose}
               className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -310,14 +311,14 @@ export function FlowConfigModal(
             <Alert variant="warning" testId="flow-config-secret-warnings">
               <AlertTitle className="flex items-center gap-2">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Secret warning before export</span>
+                <span>{t('flows.config.secretTitle')}</span>
                 <Badge tone="warning" className="tabular-nums">
                   {warnings.length}
                 </Badge>
               </AlertTitle>
               <AlertDescription className="space-y-2 text-foreground">
                 <p>
-                  Remove credentials before sharing this flow. Export and copy are locked until you confirm.
+                  {t('flows.config.secretBody')}
                 </p>
                 <ul className="space-y-1">
                   {warnings.map((warning, idx) => (
@@ -346,7 +347,7 @@ export function FlowConfigModal(
                     }}
                     className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-ring"
                   />
-                  <span>I reviewed these warnings and still want to export or copy JSON</span>
+                  <span>{t('flows.config.secretAck')}</span>
                 </label>
               </AlertDescription>
             </Alert>
@@ -362,7 +363,7 @@ export function FlowConfigModal(
               {exportJson}
             </pre>
           ) : configDocument !== null ? (
-            <p className="text-xs text-muted-foreground">Gathering the flows it runs…</p>
+            <p className="text-xs text-muted-foreground">{t('flows.config.gathering')}</p>
           ) : (
             <p
               data-testid="flow-config-json-error"

@@ -12,6 +12,7 @@ import type {
   NodeKind,
 } from '@prometheon/contracts';
 import { createStarterAgents, useAgentRosterStore, useFlowGraphStore } from '@prometheon/domain';
+import { setLocale } from '@prometheon/ui';
 import { FlowGraphListView } from './FlowGraphListView';
 import { StepInspectorDrawer } from './StepInspectorDrawer';
 
@@ -273,6 +274,19 @@ describe('Flow Takes & Returns in list view and Some fields pick list in step dr
 
     expect(container.textContent ?? '').not.toMatch(FORBIDDEN_WORDS);
     expect(container.innerHTML).not.toMatch(FORBIDDEN_CLASSES);
+  });
+
+  it('speaks Spanish in the list view', () => {
+    setLocale('es');
+    try {
+      render(<FlowGraphListView rosterAgents={ROSTER} activeTurnFilter={null} onChangeViewMode={vi.fn()} onAddAgent={vi.fn()} />);
+      const headers = Array.from(screen.getByTestId('flow-list-nodes-table').querySelectorAll('thead th')).map((th) => th.textContent?.trim());
+      expect(headers).toEqual(['Nodo', 'Tipo / rol', 'Salida', 'Paso', 'Acciones']);
+      expect(screen.getByTestId('flow-list-node-takes-node_pricer').textContent).toBe('Toma: Reviewer (De la ronda anterior)');
+      expect(screen.getByTestId('flow-list-node-returns-node_pricer').textContent).toBe('Devuelve: Datos · total_eur (Número), summary (Texto), expedited (Sí / No)');
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('offers declared fields to tick in StepInspectorDrawer, marks undeclared stored fields, and keeps typed input when no fields are declared', () => {

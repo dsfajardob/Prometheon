@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlowRepeat } from '@prometheon/contracts';
+import { setLocale } from '@prometheon/ui';
 import { createStarterAgents, listBuiltInFlowGraphTemplates, useAgentRosterStore, useFlowGraphStore } from '@prometheon/domain';
 import { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
 
@@ -66,6 +67,21 @@ describe('The Repeat panel of a flow', () => {
     type('Token limit', '0');
     expect(within(drawer).getByText('A limit of 0 would stop the session before it starts. Leave it empty for no limit.')).toBeTruthy();
     expect(saveDisabled()).toBe(true);
+  });
+
+  it('speaks Spanish', () => {
+    setLocale('es');
+    try {
+      loadTemplate('tpl_small_fix');
+      const drawer = openRepeat();
+      for (const name of ['Una vez', 'Rondas', 'Hasta detenerlo']) expect(within(drawer).getByRole('button', { name })).toBeTruthy();
+      fireEvent.click(within(drawer).getByRole('button', { name: 'Hasta detenerlo' }));
+      for (const label of ['Espera', 'Unidad de la espera', 'Cuando un paso falla', 'Límite de tiempo', 'Límite de tokens']) expect(screen.getByLabelText(label)).toBeTruthy();
+      fireEvent.click(screen.getByTestId('flow-repeat-add-rule'));
+      expect(screen.getByLabelText('Condición de la regla 1')).toBeTruthy();
+    } finally {
+      setLocale(null);
+    }
   });
 
   it("shows the sentence of a rule's problem under its condition and under its reason", () => {

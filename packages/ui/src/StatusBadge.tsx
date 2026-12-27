@@ -3,6 +3,8 @@ import type { NodeRunStatus, RunStatus } from '@prometheon/contracts';
 import { Badge } from './Badge';
 import type { BadgeTone } from './Badge';
 import { cn } from './classNames';
+import { useI18n } from './i18n';
+import type { MessageKey } from './i18n';
 
 export type UiRunStatus = RunStatus;
 
@@ -28,13 +30,13 @@ export interface QuotaStatusBadgeProps {
 
 interface StatusPresentation {
   readonly tone: BadgeTone;
-  readonly label: string;
+  readonly label: MessageKey;
   readonly dotClass: string;
 }
 
 interface ShapedPresentation {
   readonly tone: BadgeTone;
-  readonly label: string;
+  readonly label: MessageKey;
   readonly shape: StatusShape;
 }
 
@@ -132,37 +134,37 @@ function getRunStatusPresentation(status: UiRunStatus): ShapedPresentation {
     case 'Queued':
       return {
         tone: 'neutral',
-        label: 'Queued',
+        label: 'status.queued',
         shape: 'waiting',
       };
     case 'Running':
       return {
         tone: 'info',
-        label: 'Running',
+        label: 'status.running',
         shape: 'running',
       };
     case 'Succeeded':
       return {
         tone: 'success',
-        label: 'Succeeded',
+        label: 'status.succeeded',
         shape: 'done',
       };
     case 'Failed':
       return {
         tone: 'danger',
-        label: 'Failed',
+        label: 'status.failed',
         shape: 'failed',
       };
     case 'Cancelled':
       return {
         tone: 'neutral',
-        label: 'Cancelled',
+        label: 'status.cancelled',
         shape: 'skipped',
       };
     case 'Interrupted':
       return {
         tone: 'warning',
-        label: 'Interrupted',
+        label: 'status.interrupted',
         shape: 'stuck',
       };
     default:
@@ -175,43 +177,43 @@ function getNodeStatusPresentation(status: UiNodeStatus): ShapedPresentation {
     case 'Pending':
       return {
         tone: 'neutral',
-        label: 'Pending',
+        label: 'status.pending',
         shape: 'idle',
       };
     case 'Running':
       return {
         tone: 'info',
-        label: 'Running',
+        label: 'status.running',
         shape: 'running',
       };
     case 'Succeeded':
       return {
         tone: 'success',
-        label: 'Succeeded',
+        label: 'status.succeeded',
         shape: 'done',
       };
     case 'Skipped':
       return {
         tone: 'neutral',
-        label: 'Skipped',
+        label: 'status.skipped',
         shape: 'skipped',
       };
     case 'Failed':
       return {
         tone: 'danger',
-        label: 'Failed',
+        label: 'status.failed',
         shape: 'failed',
       };
     case 'Cancelled':
       return {
         tone: 'neutral',
-        label: 'Cancelled',
+        label: 'status.cancelled',
         shape: 'skipped',
       };
     case 'RolledBack':
       return {
         tone: 'warning',
-        label: 'Rolled Back',
+        label: 'status.rolledBack',
         shape: 'blocked',
       };
     default:
@@ -224,19 +226,19 @@ function getQuotaPresentation(kind: UiQuotaKind): StatusPresentation {
     case 'Healthy':
       return {
         tone: 'success',
-        label: 'Quota Healthy',
+        label: 'status.quotaHealthy',
         dotClass: 'bg-status-success',
       };
     case 'Warning':
       return {
         tone: 'warning',
-        label: 'Quota Warning',
+        label: 'status.quotaWarning',
         dotClass: 'bg-status-warning',
       };
     case 'Exhausted':
       return {
         tone: 'danger',
-        label: 'Quota Exhausted',
+        label: 'status.quotaExhausted',
         dotClass: 'bg-status-error',
       };
     default:
@@ -246,6 +248,7 @@ function getQuotaPresentation(kind: UiQuotaKind): StatusPresentation {
 
 export function RunStatusBadge(props: RunStatusBadgeProps): ReactElement {
   const { status, testId } = props;
+  const { t } = useI18n();
   const presentation = getRunStatusPresentation(status);
 
   return (
@@ -254,13 +257,14 @@ export function RunStatusBadge(props: RunStatusBadgeProps): ReactElement {
       {...(testId !== undefined ? { testId } : {})}
     >
       <StatusIndicator shape={presentation.shape} />
-      <span>{presentation.label}</span>
+      <span>{t(presentation.label)}</span>
     </Badge>
   );
 }
 
 export function NodeStatusBadge(props: NodeStatusBadgeProps): ReactElement {
   const { status, testId } = props;
+  const { t } = useI18n();
   const presentation = getNodeStatusPresentation(status);
 
   return (
@@ -269,13 +273,14 @@ export function NodeStatusBadge(props: NodeStatusBadgeProps): ReactElement {
       {...(testId !== undefined ? { testId } : {})}
     >
       <StatusIndicator shape={presentation.shape} />
-      <span>{presentation.label}</span>
+      <span>{t(presentation.label)}</span>
     </Badge>
   );
 }
 
 export function QuotaStatusBadge(props: QuotaStatusBadgeProps): ReactElement {
   const { kind, detail, testId } = props;
+  const { t } = useI18n();
   const presentation = getQuotaPresentation(kind);
   const trimmedDetail = detail?.trim();
 
@@ -291,7 +296,7 @@ export function QuotaStatusBadge(props: QuotaStatusBadgeProps): ReactElement {
           presentation.dotClass,
         )}
       />
-      <span>{presentation.label}</span>
+      <span>{t(presentation.label)}</span>
       {trimmedDetail !== undefined && trimmedDetail.length > 0 ? (
         <span
           className="max-w-[180px] truncate font-mono text-[10px] opacity-85"

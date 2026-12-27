@@ -1,7 +1,8 @@
 import type {
   AgentId, AgentProfile, DataFieldDef, FlowAgentBindingDef, FlowCodeBindingDef, FlowGraph, FlowId, FlowInterfaceDef, FlowNode,
-  FlowSubFlowBindingDef, FlowTurnDef, NodeId, OutputContract, StepId, SubFlowGiven, ValidationDiagnostic,
+  FlowSubFlowBindingDef, FlowTurnDef, NodeId, OutputContract, OutputKind, StepId, SubFlowGiven, ValidationDiagnostic,
 } from './bindings';
+import type { ContextRefProblem } from './contextNames';
 import { isValidDataFieldName } from './agentProfileRules';
 import { contextRefProblemText, nodeContracts, parseContextRef, quotedName } from './contextNames';
 import {
@@ -87,6 +88,40 @@ function diagnostic(code: string, message: string, node: NodeId, turn: StepId | 
 }
 
 /**
+ * One problem of the tree of flows below a top flow, on the step of the top flow it is found under
+ * (`node_id`). Names are shown as the sentences show them: quoted, an id when a label is empty.
+ */
+export type SubflowTreeFinding = { readonly node_id: NodeId } & (
+  | { readonly code: 'subflow_self_cycle' }
+  | { readonly code: 'subflow_cycle'; readonly outer: string; readonly inner: string }
+  | { readonly code: 'subflow_target_missing'; readonly flow: string; readonly step: string }
+  | { readonly code: 'subflow_output_mismatch'; readonly flow: string; readonly kind: OutputKind }
+  | { readonly code: 'subflow_missing_required_given' | 'subflow_broken_return_ref'; readonly step: string; readonly name: string; readonly flow: string }
+  | { readonly code: 'subflow_tree_too_large'; readonly max: number }
+  | { readonly code: 'subflow_max_depth'; readonly levels: number; readonly max: number }
+);
+
+/** A finding of `subflowTreeFindings` in the engine's words. */
+export function subflowTreeFindingText(f: SubflowTreeFinding): string {
+  switch (f.code) {
+    case 'subflow_self_cycle': return 'A step cannot run its own flow.';
+    case 'subflow_cycle': return `'${f.outer}' runs '${f.inner}', which runs '${f.outer}' again: a flow cannot contain itself.`;
+    case 'subflow_target_missing': return `The flow '${f.flow}' that '${f.step}' runs was not found.`;
+    case 'subflow_output_mismatch': return `'${f.flow}' cannot return ${f.kind}, which this place needs.`;
+    case 'subflow_missing_required_given': return `'${f.step}' does not hand '${f.name}', which '${f.flow}' requires.`;
+    case 'subflow_broken_return_ref': return `This flow reads '${f.name}' of '${f.step}': '${f.flow}' does not return it.`;
+    case 'subflow_tree_too_large': return `This flow runs more than ${String(f.max)} different flows inside it; at most ${String(f.max)} are allowed.`;
+    case 'subflow_max_depth': return `This flow nests ${String(f.levels)} levels of flows; at most ${String(f.max)} are allowed.`;
+    default: return f satisfies never;
+  }
+}
+
+/** `subflowTreeFindings` as diagnostics in the engine's words. */
+export function validateSubflowTree(top: SubflowRulesFlow, load: LoadSubflow): ValidationDiagnostic[] {
+  return subflowTreeFindings(top, load).map((f) => diagnostic(f.code, subflowTreeFindingText(f), f.node_id));
+}
+
+/**
  * Every problem of the tree of flows below `top`, each reported on the step of `top` it is found
  * under (`validate_subflow_tree`): a step that runs its own flow, a flow that runs itself through
  * others, more than `MAX_CHILD_DEPTH` levels, more than `MAX_TREE_FLOWS` different flows, a flow
@@ -94,18 +129,18 @@ function diagnostic(code: string, message: string, node: NodeId, turn: StepId | 
  * step does not hand and a value this flow reads of the step that it does not return. Each
  * `(flow, pinned version)` is read once, so the walk ends after at most `MAX_TREE_FLOWS + 1` flows.
  */
-export function validateSubflowTree(top: SubflowRulesFlow, load: LoadSubflow): ValidationDiagnostic[] {
-  const found: ValidationDiagnostic[] = [];
+export function subflowTreeFindings(top: SubflowRulesFlow, load: LoadSubflow): SubflowTreeFinding[] {
+  const found: SubflowTreeFinding[] = [];
   /** The flows from the top down to the one being read, by the id they were asked for by. */
   const path: Array<readonly [FlowId, SubflowRulesFlow]> = [[top.flow_id, top]];
   /** Every flow a step runs, read or being read, and the levels below each one read to its end. */
   const tree = { seen: new Set<string>(), levels: new Map<string, number>(), full: false };
-  const report = (code: string, message: string, entry: NodeId): void => { found.push(diagnostic(code, message, entry)); };
+  const report = (finding: SubflowTreeFinding): void => { found.push(finding); };
   const walk = (step: FlowStepDef, entry: NodeId): number => {
     const own = path[path.length - 1];
     if (own === undefined) return 0;
     if (step.flow_id === own[0]) {
-      report('subflow_self_cycle', 'A step cannot run its own flow.', entry);
+      report({ node_id: entry, code: 'subflow_self_cycle' });
       return 0;
     }
     const at = path.findIndex(([id]) => id === step.flow_id);
@@ -115,30 +150,29 @@ export function validateSubflowTree(top: SubflowRulesFlow, load: LoadSubflow): V
         return flow === undefined ? '' : flowName(flow[1]);
       };
       const [outer, inner] = [name(at), name(at + 1)];
-      report('subflow_cycle', `'${outer}' runs '${inner}', which runs '${outer}' again: a flow cannot contain itself.`, entry);
+      report({ node_id: entry, code: 'subflow_cycle', outer, inner });
       return 0;
     }
     const pinned = step.pinned_version ?? null;
     const target = load(step.flow_id, pinned);
     if (target === undefined) {
-      report('subflow_target_missing', `The flow '${shown(step.flow_id)}' that '${named(step.label, step.node_id)}' runs was not found.`, entry);
+      report({ node_id: entry, code: 'subflow_target_missing', flow: shown(step.flow_id), step: named(step.label, step.node_id) });
       return 0;
     }
     if (!returnKindOk(target, step.output_kind)) {
-      report('subflow_output_mismatch', `'${flowName(target)}' cannot return ${step.output_kind}, which this place needs.`, entry);
+      report({ node_id: entry, code: 'subflow_output_mismatch', flow: flowName(target), kind: step.output_kind });
     }
     const [label, to] = [named(step.label, step.node_id), flowName(target)];
     for (const [code, name] of stepBreakages(own[1], step, target)) {
-      if (code === MISSING_REQUIRED_GIVEN) report(code, `'${label}' does not hand '${name}', which '${to}' requires.`, entry);
-      if (code === BROKEN_RETURN_REF) report(code, `This flow reads '${name}' of '${label}': '${to}' does not return it.`, entry);
+      if (code === MISSING_REQUIRED_GIVEN) report({ node_id: entry, code: 'subflow_missing_required_given', step: label, name, flow: to });
+      if (code === BROKEN_RETURN_REF) report({ node_id: entry, code: 'subflow_broken_return_ref', step: label, name, flow: to });
     }
     const key = flowKey(step.flow_id, pinned);
     if (tree.seen.has(key)) return 1 + (tree.levels.get(key) ?? 0);
     tree.seen.add(key);
     if (tree.seen.size > MAX_TREE_FLOWS) {
       tree.full = true;
-      const most = String(MAX_TREE_FLOWS);
-      report('subflow_tree_too_large', `This flow runs more than ${most} different flows inside it; at most ${most} are allowed.`, entry);
+      report({ node_id: entry, code: 'subflow_tree_too_large', max: MAX_TREE_FLOWS });
       return 1;
     }
     path.push([step.flow_id, target]);
@@ -158,7 +192,7 @@ export function validateSubflowTree(top: SubflowRulesFlow, load: LoadSubflow): V
     if (levels > (deepest?.levels ?? MAX_CHILD_DEPTH)) deepest = { levels, node: step.node_id };
   }
   if (deepest !== undefined) {
-    report('subflow_max_depth', `This flow nests ${String(deepest.levels)} levels of flows; at most ${String(MAX_CHILD_DEPTH)} are allowed.`, deepest.node);
+    report({ node_id: deepest.node, code: 'subflow_max_depth', levels: deepest.levels, max: MAX_CHILD_DEPTH });
   }
   return found;
 }
@@ -172,8 +206,18 @@ function utf8Bytes(text: string): number {
   return bytes;
 }
 
-/** Why a flow step cannot read the name `text` (`Reads::problem`): it is no name, points at nothing, or at a node of a later step. */
-type ReadProblem = (text: string) => string | undefined;
+/** Why a flow step cannot read a name: it is no name or points at nothing (`text`: the name), or at a node of a later step. */
+export type SubflowReadFinding =
+  | { readonly why: 'name'; readonly problem: ContextRefProblem; readonly text: string }
+  | { readonly why: 'later_step'; readonly node: string; readonly step: string };
+
+/** A read finding in the engine's words. */
+export function subflowReadFindingText(f: SubflowReadFinding): string {
+  return f.why === 'name' ? contextRefProblemText(f.problem, f.text) : `'${f.node}' runs in a later step, '${f.step}', so it has returned nothing yet`;
+}
+
+/** Why a flow step cannot read the name `text` (`Reads::problem`). */
+type ReadProblem = (text: string) => SubflowReadFinding | undefined;
 
 /**
  * What one flow step of the step `own` may read: the names `contracts` and `takes` allow, of the
@@ -188,43 +232,58 @@ function readsOf(graph: Pick<FlowGraph, 'nodes' | 'ui_meta'>, contracts: Readonl
   };
   return (text) => {
     const problem = contextNameProblem(text, contracts, takes);
-    if (problem !== undefined) return contextRefProblemText(problem, text);
+    if (problem !== undefined) return { why: 'name', problem, text };
     const parsed = parseContextRef(text);
     if (!parsed.ok || parsed.ref.root !== 'node') return undefined;
     const { node_id: id } = parsed.ref;
     const theirs = rank(graph.nodes.find((n) => n.id === id)?.ui_meta?.turn_id);
     const step = steps[theirs];
     if (step === undefined || !later(theirs, rank(own))) return undefined;
-    return `'${shown(id)}' runs in a later step, '${named(step.title, step.id)}', so it has returned nothing yet`;
+    return { why: 'later_step', node: shown(id), step: named(step.title, step.id) };
   };
 }
 
-/**
- * What is wrong with the values a flow step hands its flow, each sentence after the step's name:
- * too many, a name the flow cannot read or names twice, a text too long, or a name of the flow
- * context that cannot be read where the step runs (`reads`).
- */
-function givenProblems(given: readonly SubFlowGiven[], reads: ReadProblem): string[] {
-  if (given.length > MAX_GIVEN_BINDINGS) {
-    return [`hands ${String(given.length)} values to its flow; at most ${String(MAX_GIVEN_BINDINGS)} are allowed.`];
+/** One problem of the values a flow step hands its flow (`given`: the value's name, shown). */
+export type SubflowGivenFinding =
+  | { readonly what: 'too_many'; readonly count: number; readonly max: number }
+  | { readonly what: 'bad_name' | 'twice'; readonly given: string }
+  | { readonly what: 'too_long'; readonly given: string; readonly max: number }
+  | { readonly what: 'read'; readonly given: string; readonly read: SubflowReadFinding };
+
+/** A given finding in the engine's words, the sentence after the step's name. */
+function givenFindingText(f: SubflowGivenFinding): string {
+  switch (f.what) {
+    case 'too_many': return `hands ${String(f.count)} values to its flow; at most ${String(f.max)} are allowed.`;
+    case 'bad_name': return `hands a value named '${f.given}': a name has small letters, digits and _ only.`;
+    case 'twice': return `hands '${f.given}' twice.`;
+    case 'too_long': return `hands '${f.given}' a text longer than ${String(f.max)} bytes.`;
+    case 'read': return `hands '${f.given}': ${subflowReadFindingText(f.read)}.`;
+    default: return f satisfies never;
   }
+}
+
+/**
+ * What is wrong with the values a flow step hands its flow: too many, a name the flow cannot read
+ * or names twice, a text too long, or a name of the flow context that cannot be read where the step
+ * runs (`reads`).
+ */
+function givenProblems(given: readonly SubFlowGiven[], reads: ReadProblem): SubflowGivenFinding[] {
+  if (given.length > MAX_GIVEN_BINDINGS) return [{ what: 'too_many', count: given.length, max: MAX_GIVEN_BINDINGS }];
   const names = new Set<string>();
-  const found: string[] = [];
+  const found: SubflowGivenFinding[] = [];
   for (const one of given) {
     const name = shown(one.name);
-    if (!isValidDataFieldName(one.name)) found.push(`hands a value named '${name}': a name has small letters, digits and _ only.`);
-    else if (names.has(one.name)) found.push(`hands '${name}' twice.`);
+    if (!isValidDataFieldName(one.name)) found.push({ what: 'bad_name', given: name });
+    else if (names.has(one.name)) found.push({ what: 'twice', given: name });
     names.add(one.name);
     const { value } = one;
     switch (value.from) {
       case 'text':
-        if (utf8Bytes(value.text) > SUBFLOW_GIVEN_VALUE_MAX_BYTES) {
-          found.push(`hands '${name}' a text longer than ${String(SUBFLOW_GIVEN_VALUE_MAX_BYTES)} bytes.`);
-        }
+        if (utf8Bytes(value.text) > SUBFLOW_GIVEN_VALUE_MAX_BYTES) found.push({ what: 'too_long', given: name, max: SUBFLOW_GIVEN_VALUE_MAX_BYTES });
         break;
       case 'context': {
-        const problem = reads(value.source);
-        if (problem !== undefined) found.push(`hands '${name}': ${problem}.`);
+        const read = reads(value.source);
+        if (read !== undefined) found.push({ what: 'read', given: name, read });
         break;
       }
       default:
@@ -247,31 +306,61 @@ export function subflowNodeProblems(
   agents: ReadonlyMap<AgentId, Pick<AgentProfile, 'output_contract'>>,
   disabled: (node: FlowNode) => boolean,
 ): ValidationDiagnostic[] {
+  const found = subflowNodeFindings(graph, agents, disabled).map((f) => diagnostic(f.code, subflowNodeFindingText(f), f.node_id, f.turn_id));
+  const iface = graph.ui_meta?.interface;
+  for (const { code, message } of iface != null ? validateFlowInterface(iface, nodeContracts(graph, agents, disabled)) : []) {
+    found.push({ severity: 'error', code, message });
+  }
+  return found;
+}
+
+/** One problem of an enabled flow step inside its own graph (`name`: the step's label, shown). */
+export type SubflowNodeFinding = { readonly node_id: NodeId; readonly turn_id: StepId | null } & (
+  | { readonly code: 'step_disallows_subflow'; readonly step: string }
+  | { readonly code: 'subflow_input_too_long'; readonly name: string; readonly max: number }
+  | { readonly code: 'subflow_input_ref_invalid'; readonly name: string; readonly text: string; readonly read: SubflowReadFinding }
+  | { readonly code: 'subflow_given_invalid'; readonly name: string; readonly given: SubflowGivenFinding }
+);
+
+/** A finding of `subflowNodeFindings` in the engine's words. */
+export function subflowNodeFindingText(f: SubflowNodeFinding): string {
+  switch (f.code) {
+    case 'step_disallows_subflow': return `'${f.step}' does not allow a flow inside it.`;
+    case 'subflow_input_too_long': return `The text '${f.name}' hands its flow is longer than ${String(f.max)} characters.`;
+    case 'subflow_input_ref_invalid': return `'${f.name}' hands its flow '{${f.text}}': ${subflowReadFindingText(f.read)}.`;
+    case 'subflow_given_invalid': return `'${f.name}' ${givenFindingText(f.given)}`;
+    default: return f satisfies never;
+  }
+}
+
+/** The flow-step rules of `subflowNodeProblems` without what the flow takes and returns (`flowInterfaceFindings`). */
+export function subflowNodeFindings(
+  graph: Pick<FlowGraph, 'nodes' | 'ui_meta'>,
+  agents: ReadonlyMap<AgentId, Pick<AgentProfile, 'output_contract'>>,
+  disabled: (node: FlowNode) => boolean,
+): SubflowNodeFinding[] {
   const steps = graph.ui_meta?.turns ?? [];
   const takes = graph.ui_meta?.interface?.takes ?? [];
   const contracts = nodeContracts(graph, agents, disabled);
-  const found: ValidationDiagnostic[] = [];
+  const found: SubflowNodeFinding[] = [];
   for (const node of graph.nodes) {
     if (disabled(node) || !('SubFlow' in node.kind)) continue;
     const { input_template: template, given_bindings: given } = node.kind.SubFlow;
     const name = named(node.label, node.id);
-    const turn = node.ui_meta?.turn_id ?? null;
-    const report = (code: string, message: string): void => { found.push(diagnostic(code, message, node.id, turn)); };
-    const reads = readsOf(graph, contracts, takes, turn);
-    const step = turn === null ? undefined : steps.find((s) => s.id === turn);
-    if (step?.allow_subflow === false) report('step_disallows_subflow', `'${named(step.title, step.id)}' does not allow a flow inside it.`);
+    const at = { node_id: node.id, turn_id: node.ui_meta?.turn_id ?? null };
+    const reads = readsOf(graph, contracts, takes, at.turn_id);
+    const step = at.turn_id === null ? undefined : steps.find((s) => s.id === at.turn_id);
+    if (step?.allow_subflow === false) found.push({ ...at, code: 'step_disallows_subflow', step: named(step.title, step.id) });
     if (template != null && Array.from(template).length > SUBFLOW_INPUT_TEMPLATE_MAX_CHARS) {
-      report('subflow_input_too_long', `The text '${name}' hands its flow is longer than ${String(SUBFLOW_INPUT_TEMPLATE_MAX_CHARS)} characters.`);
+      found.push({ ...at, code: 'subflow_input_too_long', name, max: SUBFLOW_INPUT_TEMPLATE_MAX_CHARS });
     } else {
       for (const [, , text] of templateNames(template ?? '')) {
-        const problem = reads(text);
-        if (problem !== undefined) report('subflow_input_ref_invalid', `'${name}' hands its flow '{${shown(text)}}': ${problem}.`);
+        const read = reads(text);
+        if (read !== undefined) found.push({ ...at, code: 'subflow_input_ref_invalid', name, text: shown(text), read });
       }
     }
-    for (const problem of givenProblems(given ?? [], reads)) report('subflow_given_invalid', `'${name}' ${problem}`);
+    for (const problem of givenProblems(given ?? [], reads)) found.push({ ...at, code: 'subflow_given_invalid', name, given: problem });
   }
-  const iface = graph.ui_meta?.interface;
-  for (const { code, message } of iface != null ? validateFlowInterface(iface, contracts) : []) found.push({ severity: 'error', code, message });
   return found;
 }
 

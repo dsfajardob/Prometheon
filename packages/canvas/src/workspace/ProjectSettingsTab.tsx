@@ -30,12 +30,16 @@ import {
   Textarea,
   ToggleGroup,
   ToggleGroupItem,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import { CheckCircle2, Plus, RotateCcw, Save, X } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { PluginScopeRow, ScopedPluginSlot, defaultPluginsClient, pluginFields, pluginRows, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
 import { ProjectEnvironmentPanel } from './ProjectEnvironmentPanel';
+import { defaultCliOptionsIn } from '../settings/defaultCliWords';
 
 type PreferencesClient = Pick<WorkerApiClient, 'getSettings' | 'patchSettings' | 'getEffectivePreferences'>;
 type OverriddenKey = 'default_cli' | 'default_max_parallel_cards';
@@ -113,25 +117,25 @@ function inherited<K extends OverriddenKey>(
 function parseCards(text: string | null): { readonly value: number | null; readonly error: string | null } {
   const trimmed = text?.trim() ?? '';
   if (trimmed.length === 0) return { value: null, error: null };
-  return /^[1-9]\d*$/.test(trimmed) ? { value: Number.parseInt(trimmed, 10), error: null } : { value: null, error: 'A whole number of at least 1.' };
+  return /^[1-9]\d*$/.test(trimmed) ? { value: Number.parseInt(trimmed, 10), error: null } : { value: null, error: translate(getLocale(), 'projectSettings.wholeNumber') };
 }
 
 function validateDocumentsFolder(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
-  return trimmed.includes('..') ? "Documents folder must not contain '..' path traversal." : null;
+  return trimmed.includes('..') ? translate(getLocale(), 'projectSettings.docsTraversal') : null;
 }
 
 function parseNoteLimit(raw: string): { readonly value: number | null; readonly error: string | null } {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return { value: null, error: null };
   if (!/^\d+$/.test(trimmed)) {
-    return { value: null, error: 'Note limit must be a non-negative integer.' };
+    return { value: null, error: translate(getLocale(), 'projectSettings.noteLimitInvalid') };
   }
   const parsed = Number.parseInt(trimmed, 10);
   return Number.isSafeInteger(parsed) && parsed >= 0
     ? { value: parsed, error: null }
-    : { value: null, error: 'Note limit must be a non-negative integer.' };
+    : { value: null, error: translate(getLocale(), 'projectSettings.noteLimitInvalid') };
 }
 
 function normalizePatterns(text: string): string[] {
@@ -204,11 +208,12 @@ export function ProjectPluginsBlock(props: { readonly project: Project; readonly
   const { entries, reload } = usePluginScopes(client, project.id);
   const slotScope = useMemo<PluginSurfaceScope>(() => ({ kind: 'project', workspace: project.root_path }), [project.root_path]);
   const rows = pluginRows(installed, entries);
+  const { t } = useI18n();
   if (rows.length === 0) return null;
   const where: PluginEnablementScope = { kind: 'project', workspace: project.root_path };
   return (
     <>
-      <Panel title="Plugins" testId="project-settings-plugins">
+      <Panel title={t('pluginScope.title')} testId="project-settings-plugins">
         <div className="space-y-3">
           {rows.map(({ entry, scope }) => {
             const id = entry.manifest.plugin_id;
@@ -216,7 +221,7 @@ export function ProjectPluginsBlock(props: { readonly project: Project; readonly
             return (
               <PluginScopeRow
                 key={id} entry={entry} scope={scope} testId={`project-plugin-${id}`}
-                options={[{ value: 'inherit', label: `As the app says (${scope.app?.enabled === true ? 'on' : 'off'})` }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
+                options={[{ value: 'inherit', label: t(scope.app?.enabled === true ? 'pluginScope.asAppOn' : 'pluginScope.asAppOff') }, { value: 'on', label: t('pluginScope.on') }, { value: 'off', label: t('pluginScope.off') }]}
                 choice={own == null ? 'inherit' : own ? 'on' : 'off'}
                 onChoose={(v) => client.setEnablement(id, { scope: where, enabled: v === 'inherit' ? null : v === 'on' })}
                 fields={pluginFields(entry, 'project')} ownSettings={scope.project?.settings ?? {}}
@@ -237,6 +242,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
   const sourceKey = buildSourceKey(project);
   const prefsClient = useMemo<PreferencesClient>(() => settingsClient ?? createWorkerApiClient(resolveApiBaseUrl()), [settingsClient]);
   const harnesses = useAgentRosterStore((s) => s.harnesses);
+  const { locale, t } = useI18n();
   const projectEff = useAppSettingsStore((s) => s.projectEffective[project.id]);
   const userEff = useAppSettingsStore((s) => s.effective);
   const loadEffective = (): void => {
@@ -301,7 +307,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
       return;
     }
     if (trimmed.includes('=')) {
-      setEnvInputError("Enter the variable name only (no '=' or value).");
+      setEnvInputError(t('projectSettings.envNameOnly'));
       return;
     }
     setEnvInputError(validateEnvNames([trimmed])['env_names[0]'] ?? null);
@@ -345,7 +351,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
 
     const validationErrors: Record<string, string> = {};
     const trimmedName = draft.name.trim();
-    if (trimmedName.length === 0) validationErrors['name'] = 'Project name is required.';
+    if (trimmedName.length === 0) validationErrors['name'] = t('home.newProject.nameRequired');
     if (documentsFolderInlineError !== null) validationErrors['documents_folder'] = documentsFolderInlineError;
     if (noteLimitParsed.error !== null) validationErrors['note_limit'] = noteLimitParsed.error;
     if (cardsParsed.error !== null) validationErrors['default_max_parallel_cards'] = cardsParsed.error;
@@ -358,7 +364,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
     if (Object.keys(validationErrors).length > 0) {
       setLocalError({
         projectId: project.id,
-        message: 'Fix the highlighted project settings fields before saving.',
+        message: t('projectSettings.fixFields'),
         fields: validationErrors,
       });
       return;
@@ -423,30 +429,30 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
     <section data-testid="project-settings-tab" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
       <PageContainer width="wide" className="gap-6 [&>*]:max-w-5xl">
         <SectionHeading
-          title="Project settings"
+          title={t('projectSettings.title')}
           hint={
             isDirty ? (
-              <Badge tone="warning" testId="project-settings-dirty-badge">Unsaved changes</Badge>
+              <Badge tone="warning" testId="project-settings-dirty-badge">{t('projectSettings.unsaved')}</Badge>
             ) : savedFeedback ? (
               <Badge tone="success" testId="project-settings-saved-badge">
                 <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                <span>Saved</span>
+                <span>{t('projectSettings.saved')}</span>
               </Badge>
             ) : undefined
           }
         />
 
         <ErrorBanner
-          title="Project Settings Error"
+          title={t('projectSettings.errorTitle')}
           messages={resolvedErrorMessage !== null ? [resolvedErrorMessage] : []}
           onDismiss={(): void => { setLocalError(null); onClearErrors?.(); }}
           testId="project-settings-error-banner"
         />
 
         <form onSubmit={(event): void => { void handleSubmit(event); }} noValidate data-testid="project-settings-form" className="space-y-5">
-          <Panel title="Workspace identity" testId="project-settings-identity">
+          <Panel title={t('projectSettings.identity')} testId="project-settings-identity">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <SettingsField htmlFor="project-settings-name" label="Project name" error={nameError}>
+              <SettingsField htmlFor="project-settings-name" label={t('home.newProject.name')} error={nameError}>
                 <Input
                   id="project-settings-name"
                   type="text"
@@ -458,7 +464,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                 />
               </SettingsField>
 
-              <SettingsField htmlFor="project-settings-documents-folder" label="Context documents folder" error={docsError}>
+              <SettingsField htmlFor="project-settings-documents-folder" label={t('projectSettings.docsFolder')} error={docsError}>
                 <Input
                   id="project-settings-documents-folder"
                   type="text"
@@ -471,7 +477,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                 />
               </SettingsField>
 
-              <SettingsField htmlFor="project-settings-description" label="Description" spanTwo>
+              <SettingsField htmlFor="project-settings-description" label={t('home.newProject.description')} spanTwo>
                 <Textarea
                   id="project-settings-description"
                   rows={2}
@@ -484,9 +490,9 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
             </div>
           </Panel>
 
-          <Panel title="Defaults for this project" testId="project-settings-defaults">
+          <Panel title={t('projectSettings.defaults')} testId="project-settings-defaults">
             <SettingRow
-              label="Default CLI" description="What this project's new agents and templates start from. Only installed CLIs are offered."
+              label={t('settings.entry.default-cli')} description={t('projectSettings.defaultCliHint')}
               inProject source={draft.cli !== null ? 'project' : userCli.source}
               onReset={(): void => { updateDraft({ cli: null }); }} error={cliError} testId="project-settings-default-cli"
             >
@@ -497,20 +503,20 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   onChange={(e): void => { const id = e.currentTarget.value; updateDraft({ cli: id.length > 0 ? { harness_id: id } : null }); }}
                   className={`${FIELD_CLASS} max-w-48`}
                 >
-                  {defaultCliOptions(harnesses, shownCli?.harness_id ?? null)
+                  {defaultCliOptionsIn(defaultCliOptions(harnesses, shownCli?.harness_id ?? null), locale)
                     // Automatic means "use your settings" here, so it is offered only when you have no default CLI.
                     .filter((o) => o.value !== '' || userCli.value === null).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
               )}
             </SettingRow>
             <SettingRow
-              label="Cards at once" description="How many cards a new session of this project builds at the same time."
+              label={t('settings.entry.cards-at-once')} description={t('projectSettings.cardsHint')}
               inProject source={draft.cardsText !== null ? 'project' : userCards.source}
               onReset={(): void => { updateDraft({ cardsText: null }); }} error={cardsError} testId="project-settings-cards-at-once"
             >
               {(control) => (
                 <input
-                  {...control} type="number" min={1} step={1} placeholder="Auto" data-testid="project-settings-cards-input" disabled={isBusy}
+                  {...control} type="number" min={1} step={1} placeholder={t('projectSettings.auto')} data-testid="project-settings-cards-input" disabled={isBusy}
                   value={draft.cardsText ?? (userCards.value !== null ? String(userCards.value) : '')} aria-invalid={cardsError !== undefined}
                   onChange={(e): void => { updateDraft({ cardsText: e.currentTarget.value }); }}
                   className={`${FIELD_CLASS} w-20 tabular-nums`}
@@ -519,7 +525,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
             </SettingRow>
             <div className="py-3">
               <SettingsCheckbox
-                label="YOLO enabled by default for new sessions"
+                label={t('projectSettings.yoloDefault')}
                 checked={draft.yoloDefaults}
                 disabled={isBusy}
                 testId="project-settings-yolo-defaults"
@@ -528,33 +534,33 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
             </div>
           </Panel>
 
-          <Panel title="Sessions & Git defaults" testId="project-settings-git-session">
-            <p className="mb-3 text-[11px] text-muted-foreground">When work is delivered and branch tidy-up are set in the Folders tab.</p>
+          <Panel title={t('projectSettings.gitSession')} testId="project-settings-git-session">
+            <p className="mb-3 text-[11px] text-muted-foreground">{t('projectSettings.deliveryElsewhere')}</p>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium text-foreground">Commits</span>
+                <span className="text-xs font-medium text-foreground">{t('projectSettings.commits')}</span>
                 <ToggleGroup
                   value={draft.commitAuthorMode}
-                  ariaLabel="Commit author"
+                  ariaLabel={t('session.commitAuthor')}
                   testId="project-settings-commit-author-mode"
                   onValueChange={(raw): void => {
                     const parsed = parseCommitAuthorModeValue(raw);
                     if (parsed !== null) updateDraft({ commitAuthorMode: parsed });
                   }}
                 >
-                  <ToggleGroupItem value="KeepAgentName" disabled={isBusy} testId="project-settings-commit-author-KeepAgentName">Keep agent name</ToggleGroupItem>
-                  <ToggleGroupItem value="UseGitConfig" disabled={isBusy} testId="project-settings-commit-author-UseGitConfig">Squash under my name</ToggleGroupItem>
+                  <ToggleGroupItem value="KeepAgentName" disabled={isBusy} testId="project-settings-commit-author-KeepAgentName">{t('projectSettings.keepAgentName')}</ToggleGroupItem>
+                  <ToggleGroupItem value="UseGitConfig" disabled={isBusy} testId="project-settings-commit-author-UseGitConfig">{t('projectSettings.squashMine')}</ToggleGroupItem>
                 </ToggleGroup>
-                <p className="text-[11px] text-muted-foreground">Your name is the repository's own Git identity.</p>
+                <p className="text-[11px] text-muted-foreground">{t('projectSettings.yourName')}</p>
               </div>
 
-              <SettingsField htmlFor="project-settings-note-limit" label="Note limit" error={noteError}>
+              <SettingsField htmlFor="project-settings-note-limit" label={t('projectSettings.noteLimit')} error={noteError}>
                 <Input
                   id="project-settings-note-limit"
                   type="number"
                   min={0}
                   step={1}
-                  placeholder="Unset"
+                  placeholder={t('projectSettings.unset')}
                   value={draft.noteLimitText}
                   disabled={isBusy}
                   ariaInvalid={noteError !== undefined}
@@ -566,7 +572,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
 
               <div className="flex flex-col justify-center gap-2.5 pt-2">
                 <SettingsCheckbox
-                  label="Commit per completed Kanban card"
+                  label={t('projectSettings.cardCommits')}
                   checked={draft.cardCommits}
                   disabled={isBusy}
                   testId="project-settings-card-commits"
@@ -576,9 +582,9 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
             </div>
           </Panel>
 
-          <Panel title="Cleanup & Inherited Environment Variables" testId="project-settings-env-cleanup">
+          <Panel title={t('projectSettings.cleanupEnv')} testId="project-settings-env-cleanup">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <SettingsField htmlFor="project-settings-clean-code-patterns" label="Files a change may not add">
+              <SettingsField htmlFor="project-settings-clean-code-patterns" label={t('projectSettings.refusedFiles')}>
                 <Textarea
                   id="project-settings-clean-code-patterns"
                   rows={4}
@@ -589,25 +595,23 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   testId="project-settings-clean-code-patterns"
                   onChange={(e): void => { updateDraft({ cleanCodePatternsText: e.target.value }); }}
                 />
-                <p className="text-[11px] text-muted-foreground">One pattern per line, such as agent notes or prompt files.</p>
+                <p className="text-[11px] text-muted-foreground">{t('projectSettings.patternHint')}</p>
                 {normalizePatterns(draft.cleanCodePatternsText).length === 0 ? (
                   <p className="text-[11px] text-muted-foreground" data-testid="project-settings-clean-code-default">
-                    {project.settings?.clean_code_patterns?.length === 0
-                      ? 'Off for this project: no files are refused.'
-                      : 'Empty uses the built-in list: .prometheon/, merge leftovers (*.orig, *.rej), OS files, local .env files and editor backups.'}
+                    {t(project.settings?.clean_code_patterns?.length === 0 ? 'projectSettings.patternsOff' : 'projectSettings.patternsBuiltIn')}
                   </p>
                 ) : null}
               </SettingsField>
 
               <div className="space-y-2">
                 <label htmlFor="project-settings-env-input" className="text-xs font-medium text-foreground">
-                  Inherited environment variable names (names only)
+                  {t('projectSettings.envLabel')}
                 </label>
                 <div className="flex items-center gap-2">
                   <Input
                     id="project-settings-env-input"
                     type="text"
-                    placeholder="e.g. CARGO_HOME"
+                    placeholder={t('projectSettings.envPlaceholder')}
                     value={envInput}
                     disabled={isBusy}
                     ariaInvalid={effectiveEnvError !== undefined}
@@ -625,12 +629,12 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                     onClick={handleAddEnvName}
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Add</span>
+                    <span>{t('projectSettings.add')}</span>
                   </Button>
                 </div>
                 <FieldErrorText id="project-settings-env-error" testId="project-settings-env-error" message={effectiveEnvError} />
                 <p className="text-[11px] text-muted-foreground">
-                  Bare variable names only; values are inherited from your host shell and never stored here.
+                  {t('projectSettings.envHint')}
                 </p>
 
                 {draft.envNames.length > 0 ? (
@@ -640,7 +644,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                         <span>{envName}</span>
                         <button
                           type="button"
-                          aria-label={`Remove ${envName}`}
+                          aria-label={t('ui.attachment.remove', { name: envName })}
                           data-testid={`project-settings-env-remove-${envName}`}
                           disabled={isBusy}
                           onClick={(): void => { updateDraft({ envNames: draft.envNames.filter((item) => item !== envName) }); }}
@@ -659,18 +663,18 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Button type="button" variant="ghost" size="sm" disabled={isBusy || !isDirty} testId="project-settings-discard" onClick={handleDiscard}>
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Discard changes</span>
+              <span>{t('projectSettings.discard')}</span>
             </Button>
             <div className="flex items-center gap-2.5">
               {savedFeedback ? (
                 <span role="status" data-testid="project-settings-saved-feedback" className="inline-flex items-center gap-1.5 text-xs text-status-success">
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Settings saved</span>
+                  <span>{t('projectSettings.settingsSaved')}</span>
                 </span>
               ) : null}
               <Button type="submit" variant="primary" size="sm" disabled={isBusy || !isDirty} testId="project-settings-save">
                 <Save className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{isBusy ? 'Saving...' : 'Save settings'}</span>
+                <span>{t(isBusy ? 'agentForm.saving' : 'pluginScope.saveSettings')}</span>
               </Button>
             </div>
           </div>

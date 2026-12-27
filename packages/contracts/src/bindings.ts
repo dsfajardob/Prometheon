@@ -6819,10 +6819,12 @@ export type LocalServerProbe =
 /**  Something answered, but not with an OpenAI-compatible model list. */
 { status: "invalid_response"; message: string };
 
-/**  How times and dates are written. */
+/**  How times and dates are written, and the language the app speaks. */
 export type LocalePreferences = {
 	hour_cycle?: HourCycle | null,
 	date_style?: DateStyle | null,
+	/**  Missing follows the browser's language (D-068). */
+	language?: UiLanguage | null,
 };
 
 export type LogStream = "Stdout" | "Stderr" | "System";
@@ -12733,6 +12735,9 @@ export type TurnProgressFigure = {
 };
 
 export type TurnStatus = "Pending" | "Running" | "WaitingForYou" | "Done" | "Skipped" | "Failed";
+
+/**  The language of the app's own words. Wire messages stay coded English. */
+export type UiLanguage = "en" | "es";
 
 /**
  *  A Git branch with work that never reached one of the user's branches. A delete removes it

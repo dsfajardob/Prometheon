@@ -24,7 +24,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { AttentionResolutionDecision, AttentionRow, LimitsApiClient } from '@prometheon/domain';
-import { Button, SectionHeading, formatRelativeTime } from '@prometheon/ui';
+import { Button, SectionHeading, formatRelativeTime, useI18n } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { rememberSession } from '../session/SessionTreeBreadcrumb';
 
@@ -171,6 +171,7 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
   }, [sessionClient]);
   useEffect(() => (): void => { useSessionStore.getState().clearGateNotice(); }, []);
   const now = useMinuteNow();
+  const { t } = useI18n();
   const [showAll, setShowAll] = useState<boolean>(false);
   // The rows whose button is working: only the pressed one, and never twice at once.
   const inFlight = useRef(new Set<string>());
@@ -184,7 +185,7 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
     setFailures((prev) => new Map([...prev].filter(([id]) => id !== item.id)));
     void work()
       .catch((err: unknown) => {
-        const message = err instanceof Error && err.message.trim().length > 0 ? err.message : 'That did not work. Try again.';
+        const message = err instanceof Error && err.message.trim().length > 0 ? err.message : t('home.needsYou.failed');
         setFailures((prev) => new Map(prev).set(item.id, message));
       })
       .finally(() => {
@@ -341,7 +342,7 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
             testId={`attention-${action.kind}-${item.id}`}
             onClick={(): void => { press(item, action); }}
           >
-            {busy ? 'Working…' : item.action_label}
+            {busy ? t('home.needsYou.working') : item.action_label}
           </Button>
         ) : null}
       </li>
@@ -350,13 +351,13 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
 
   const shown = showAll ? items : items.slice(0, MAX_ROWS);
   return (
-    <section data-testid="home-section-needs-you" aria-label="Needs you" className="space-y-2">
-      <SectionHeading title="Needs you" count={count > 0 ? count : undefined} countTestId="home-needs-you-count" />
+    <section data-testid="home-section-needs-you" aria-label={t('palette.needsYou')} className="space-y-2">
+      <SectionHeading title={t('palette.needsYou')} count={count > 0 ? count : undefined} countTestId="home-needs-you-count" />
       {gateNotice !== null && gates.some((g) => g.gate_id === gateNotice.gateId) ? (
         <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
       ) : null}
       {items.length === 0 ? (
-        <p data-testid="home-needs-you-empty" className="text-[13px] text-muted-foreground">Nothing is waiting on you.</p>
+        <p data-testid="home-needs-you-empty" className="text-[13px] text-muted-foreground">{t('home.needsYou.empty')}</p>
       ) : (
         <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
           {shown.map((item) => renderRow(item, false))}
@@ -364,7 +365,7 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
       )}
       {shown.length < items.length ? (
         <Button variant="ghost" size="sm" testId="home-needs-you-show-all" onClick={(): void => { setShowAll(true); }}>
-          Show all
+          {t('home.needsYou.showAll')}
         </Button>
       ) : null}
       {/* What only informs follows the list, quieter, and is never counted. */}

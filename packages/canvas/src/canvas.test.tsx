@@ -8,6 +8,7 @@ import {
   within,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLocale } from '@prometheon/ui';
 import { CANONICAL_PORTS, createDefaultPortsForKind } from '@prometheon/contracts';
 import type {
   BrowseDirectoryResponse,
@@ -257,6 +258,21 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
 
     // Zero credentials policy: never render password/API key inputs
     expect(container.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it('1b) the flow canvas HUD speaks Spanish', () => {
+    setLocale('es');
+    try {
+      const mockApi = createMockApiClient([]);
+      render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={mockApi.client} />);
+      fireEvent.click(screen.getByTestId('nav-item-flows'));
+      fireEvent.click(screen.getByTestId('flows-open-active-graph'));
+      expect(screen.getByTestId('toolbar-validation-status').textContent).toBe('Válido');
+      expect(screen.getByTestId('toolbar-graph-counts').textContent).toBe('6 nodos · 6 conexiones');
+      expect(screen.getByTestId('flow-canvas-hud').textContent).toContain('Volver atrás');
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('2) loads Parallel Fan-Out and Bounded Loop graphs with Forward and animated dashed LoopBack edges without legacy template buttons', async () => {

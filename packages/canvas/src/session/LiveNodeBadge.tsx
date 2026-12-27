@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type { InvocationRecord, LiveLimitKind, Session, SessionCard, SessionId } from '@prometheon/contracts';
 import {
-  liveElapsedMs, liveStateLabel, selectLiveInvocation, selectLiveOverflow, selectLiveText, useRunTelemetryStore,
+  liveElapsedMs, selectLiveInvocation, selectLiveOverflow, selectLiveText, useRunTelemetryStore,
 } from '@prometheon/domain';
 import type { LiveInvocationView, RunningInvocation } from '@prometheon/domain';
 import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
@@ -10,13 +10,15 @@ import { LimitRing } from '@prometheon/nodes';
 import { useNodeId, useStore } from '@xyflow/react';
 import type { ReactFlowState } from '@xyflow/react';
 import { useRunningInvocations } from './LiveActivityLine';
-import { formatLastAction, formatLiveElapsed } from './sessionFormatters';
+import { formatNumber, useI18n } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
+import { formatLastAction, formatLiveElapsed, formatLiveStateLabel } from './sessionFormatters';
 import { useLiveClock } from './useLiveClock';
 
 type LiveActivityView = NonNullable<InvocationInspectorDrawerProps['live']>;
 
-const LIMIT_WORDS: Readonly<Record<LiveLimitKind, string>> = {
-  time: 'Time limit', turns: 'Turn limit', questions: 'Question limit', plan_window: 'Plan window',
+const LIMIT_WORDS: Readonly<Record<LiveLimitKind, MessageKey>> = {
+  time: 'watch.limit.time', turns: 'watch.limit.turns', questions: 'watch.limit.questions', plan_window: 'watch.limit.plan_window',
 };
 
 /**
@@ -63,15 +65,16 @@ export function LiveNodeBadge(props: LiveNodeBadgeProps): ReactElement {
   const onScreen = useStore(nodeOnScreen(nodeId));
   const view = useLiveView(sessionId, invocationId, onScreen, false);
   const nowMs = useLiveClock(view !== undefined);
+  const { t } = useI18n();
   if (view === undefined) return <>{fallback}</>;
   const cardId = view.activeCardId;
   const cardCode = cardId === null || shownCardIds?.includes(cardId) === true ? undefined : cards.find((card) => card.id === cardId)?.code;
   return (
     <span data-testid={`graph-live-badge-${invocationId}`} className="inline-flex max-w-full min-w-0 items-center gap-1 align-top tabular-nums">
       {view.limitRatio !== null ? (
-        <LimitRing ratio={view.limitRatio} label={view.limitKind === null ? 'Limit' : LIMIT_WORDS[view.limitKind]} testId={`graph-live-ring-${invocationId}`} />
+        <LimitRing ratio={view.limitRatio} label={t(view.limitKind === null ? 'watch.limit' : LIMIT_WORDS[view.limitKind])} testId={`graph-live-ring-${invocationId}`} />
       ) : null}
-      {view.state !== null ? <span data-testid={`graph-live-state-${invocationId}`} className="min-w-0 truncate">{liveStateLabel(view.state)}</span> : null}
+      {view.state !== null ? <span data-testid={`graph-live-state-${invocationId}`} className="min-w-0 truncate">{formatLiveStateLabel(view.state)}</span> : null}
       <span data-testid={`graph-live-elapsed-${invocationId}`} className="shrink-0">{formatLiveElapsed(liveElapsedMs(view, nowMs))}</span>
       {cardCode !== undefined ? <span data-testid={`graph-live-card-${invocationId}`} className="shrink-0 font-mono">{cardCode}</span> : null}
     </span>
@@ -81,8 +84,9 @@ export function LiveNodeBadge(props: LiveNodeBadgeProps): ReactElement {
 /** Running agents on screen past the store's cap of follows: said once, quietly, for the whole graph. */
 export function LiveOverflowNote(): ReactElement | null {
   const overflow = useRunTelemetryStore(selectLiveOverflow);
+  const { locale, t } = useI18n();
   if (overflow === 0) return null;
-  return <span data-testid="graph-live-overflow" className="text-xs tabular-nums text-muted-foreground">{`${String(overflow)} more running without live detail`}</span>;
+  return <span data-testid="graph-live-overflow" className="text-xs tabular-nums text-muted-foreground">{t('live.overflow', { n: formatNumber(overflow, locale) })}</span>;
 }
 
 /**
@@ -104,7 +108,7 @@ function useLiveActivity(
   if (view === undefined || entry === undefined) return undefined;
   const cardId = view.activeCardId ?? entry.cardId;
   return {
-    stateLabel: view.state === null ? null : liveStateLabel(view.state),
+    stateLabel: view.state === null ? null : formatLiveStateLabel(view.state),
     elapsedLabel: formatLiveElapsed(liveElapsedMs(view, nowMs)),
     tokens: view.tokens, lastAction: view.lastAction === null ? null : formatLastAction(view.lastAction), text: texts?.text ?? '', reasoning: texts?.reasoning ?? '',
     toolCalls: view.toolCalls, toolCallsTotal: view.toolCallsTotal, incomplete: view.telemetry === 'incomplete',

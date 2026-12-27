@@ -10,7 +10,7 @@ import type {
 } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
-  AlertDialogHeader, AlertDialogTitle, Button, Input, PageContainer, PageHeader, Skeleton, cn,
+  AlertDialogHeader, AlertDialogTitle, Button, Input, PageContainer, PageHeader, Skeleton, cn, formatNumber, useI18n,
 } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { searchSettings } from './settingsSearch';
@@ -87,6 +87,8 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
   /** A section-level hit was chosen: its nav button takes focus once the list is back. */
   const focusNavId = useRef<string | null>(null);
   const navRef = useRef<HTMLElement>(null);
+  // Section and row labels read the catalog when shown; the hook re-renders them on a language change.
+  const { t, locale } = useI18n();
   const hits = searchSettings(sections, query);
   const searching = query.trim() !== '';
 
@@ -124,11 +126,11 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
   return (
     <div data-testid="page-settings" className="min-h-0 flex-1 overflow-y-auto text-foreground">
       <PageContainer width="default">
-        <PageHeader title="Settings" titleTestId="settings-page-title" />
+        <PageHeader title={t('shell.page.settings')} titleTestId="settings-page-title" />
         <div className="grid grid-cols-[13rem_minmax(0,1fr)] items-start gap-10">
-          <nav ref={navRef} aria-label="Settings sections" className="flex flex-col gap-3">
+          <nav ref={navRef} aria-label={t('settings.sections')} className="flex flex-col gap-3">
             <Input
-              type="search" value={query} placeholder="Search settings" ariaLabel="Search settings" testId="settings-search"
+              type="search" value={query} placeholder={t('settings.search')} ariaLabel={t('settings.search')} testId="settings-search"
               onChange={(e): void => { setQuery(e.currentTarget.value); }}
               onKeyDown={(e): void => { if (e.key === 'Escape') { e.stopPropagation(); setQuery(''); } }}
             />
@@ -136,7 +138,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
               role="status" aria-live="polite" data-testid="settings-search-status"
               className={searching && hits.length === 0 ? 'px-2 text-xs text-muted-foreground' : 'sr-only'}
             >
-              {!searching ? '' : hits.length === 0 ? 'No setting matches.' : `${hits.length} ${hits.length === 1 ? 'setting' : 'settings'} found.`}
+              {!searching ? '' : hits.length === 0 ? t('settings.noMatch') : t(hits.length === 1 ? 'settings.found.one' : 'settings.found.other', { n: formatNumber(hits.length, locale) })}
             </p>
             {searching ? (
               <ul className="flex flex-col gap-0.5" data-testid="settings-search-results">
@@ -184,12 +186,12 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
       <AlertDialog open={pendingLeave !== null} onOpenChange={(isOpen): void => { if (!isOpen) setPendingLeave(null); }}>
         <AlertDialogContent testId="settings-leave-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>Leave without saving?</AlertDialogTitle>
-            <AlertDialogDescription>You have unsaved changes in Settings. Leave without saving?</AlertDialogDescription>
+            <AlertDialogTitle>{t('settings.leave.title')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('settings.leave.body')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button type="button" variant="secondary" size="sm" testId="settings-leave-stay" onClick={(): void => { setPendingLeave(null); }}>Stay</Button>
-            <Button type="button" variant="primary" size="sm" testId="settings-leave-confirm" onClick={(): void => { const go = pendingLeave; setPendingLeave(null); go?.(); }}>Leave</Button>
+            <Button type="button" variant="secondary" size="sm" testId="settings-leave-stay" onClick={(): void => { setPendingLeave(null); }}>{t('settings.leave.stay')}</Button>
+            <Button type="button" variant="primary" size="sm" testId="settings-leave-confirm" onClick={(): void => { const go = pendingLeave; setPendingLeave(null); go?.(); }}>{t('settings.leave.confirm')}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

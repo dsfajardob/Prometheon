@@ -10,6 +10,8 @@ import { SessionTurnLine } from './SessionTurnLine';
 import { SessionWorkspace } from './SessionWorkspace';
 import { STARTER_SESSION_VIEW_PLUGINS } from './sessionViews';
 import { SummaryView } from './SummaryView';
+import { setLocale } from '@prometheon/ui';
+import { breakRuleDiagnostics, formatRepeatProblem } from './repeatProblemWords';
 
 const RAW_UI_SOURCES = import.meta.glob<string>(['./SessionRoundsBar.tsx', './RoundsList.tsx'], { query: '?raw', import: 'default', eager: true });
 const FORBIDDEN_TOKENS = /#[0-9a-fA-F]{3,8}\b|\b(?:bg|text|border|ring)-(?:zinc|slate|gray|neutral|black|white)(?:-\d+)?\b|\bdark:|\btransition-all\b/;
@@ -244,5 +246,27 @@ describe('a session that repeats shows its round, its wait and why it stopped (1
   it('adds no tenth view and keeps to the design tokens', () => {
     expect(STARTER_SESSION_VIEW_PLUGINS.map((v) => v.id)).toEqual(['summary', 'turn', 'board', 'plan', 'graph', 'usage', 'assets', 'timeline', 'replay']);
     for (const [file, source] of Object.entries(RAW_UI_SOURCES)) expect(FORBIDDEN_TOKENS.test(source), file).toBe(false);
+  });
+});
+
+describe('rounds and repeat problems in Spanish (LANGUAGE-SWEEP11C)', () => {
+  afterEach(() => { setLocale(null); });
+
+  it('words the rounds bar, the repeat problems and the break rules', () => {
+    setLocale('es');
+    bar(repeating());
+    const rules = breakRuleDiagnostics([{ when: '', ends: 'session' }, { when: 'nobody.text == "x"', ends: 'session' }], new Map());
+    expect([
+      barText()?.split(' · ')[0],
+      screen.getByTestId('session-rounds-stop').textContent,
+      formatRepeatProblem({ code: 'repeat_rounds_too_many' }),
+      ...rules.map((d) => [d.rule, d.severity, d.message].join('|')),
+    ]).toEqual([
+      'Ronda 3 de 20',
+      'Detener',
+      'Un flujo se repite como máximo 10.000 rondas.',
+      '1|error|Regla 1: escribe una condición.',
+      "2|error|Regla 2: No hay ningún agente ni nodo de código 'nobody' en este flujo, o está desactivado",
+    ]);
   });
 });

@@ -21,7 +21,7 @@ import type {
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, useAttachmentHost } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, useAttachmentHost, useI18n } from '@prometheon/ui';
 import { RotateCcw } from 'lucide-react';
 import { formatOverrideLayerLabel } from './ModelControl';
 import {
@@ -145,9 +145,10 @@ function LoopGuardFields(props: {
   readonly onChange: (next: LoopGuardDraft) => void;
 }): ReactElement {
   const { draft, error, submitting, onChange } = props;
+  const { t } = useI18n();
   return (
     <div className="space-y-1.5 pt-1">
-      <p className="text-xs font-medium text-foreground">Loop guard</p>
+      <p className="text-xs font-medium text-foreground">{t('agentForm.loopGuard')}</p>
       <label htmlFor="agent-loop-guard-enabled" className="flex cursor-pointer items-start gap-2.5 text-xs">
         <input
           id="agent-loop-guard-enabled"
@@ -159,13 +160,13 @@ function LoopGuardFields(props: {
           className="mt-0.5 h-3.5 w-3.5 accent-primary"
         />
         <span className="leading-relaxed">
-          <span className="font-medium text-foreground">Stop it when it repeats itself</span>{' '}
-          <span className="text-muted-foreground">The same calls with nothing written, answered or delivered between</span>
+          <span className="font-medium text-foreground">{t('agentForm.loopGuardStop')}</span>{' '}
+          <span className="text-muted-foreground">{t('agentForm.loopGuardHint')}</span>
         </span>
       </label>
       {draft.enabled ? (
         <div className="flex items-center gap-2 pl-6 text-xs text-muted-foreground">
-          <label htmlFor="agent-loop-guard-threshold">After</label>
+          <label htmlFor="agent-loop-guard-threshold">{t('agentForm.after')}</label>
           <input
             id="agent-loop-guard-threshold"
             data-testid="agent-loop-guard-threshold"
@@ -179,7 +180,7 @@ function LoopGuardFields(props: {
             onChange={(event): void => { onChange({ ...draft, threshold: event.currentTarget.value }); }}
             className={joinClassNames(INPUT_BASE_CLASS, 'w-20 tabular-nums', error !== undefined ? 'border-status-error/70' : 'border-input hover:border-border-strong')}
           />
-          <span>repeats</span>
+          <span>{t('agentForm.repeats')}</span>
         </div>
       ) : null}
       <FieldErrorText id="agent-loop-guard-threshold-error" message={error} />
@@ -197,23 +198,24 @@ function AgentPluginGrantsSection(props: {
   readonly onChangeKnowledgeEnabled: (next: boolean) => void;
 }): ReactElement | null {
   const { showBrainWrite, showKnowledge, brainWrite, knowledgeEnabled, submitting, onChangeBrainWrite, onChangeKnowledgeEnabled } = props;
+  const { t } = useI18n();
   if (!showBrainWrite && !showKnowledge) return null;
   const agentLayer = formatOverrideLayerLabel('agent');
   const rows = [
     ...(showBrainWrite ? [{
-      id: 'agent-brain-write-toggle', label: 'May write to the Brain', checked: brainWrite, isOverridden: brainWrite,
+      id: 'agent-brain-write-toggle', label: t('agentForm.brainWrite'), checked: brainWrite, isOverridden: brainWrite,
       provTestId: 'agent-brain-write-provenance', resetTestId: 'agent-brain-write-reset',
       onChange: onChangeBrainWrite, onReset: (): void => { onChangeBrainWrite(false); },
     }] : []),
     ...(showKnowledge ? [{
-      id: 'agent-knowledge-enabled-toggle', label: 'Project knowledge', checked: knowledgeEnabled, isOverridden: !knowledgeEnabled,
+      id: 'agent-knowledge-enabled-toggle', label: t('agentForm.knowledge'), checked: knowledgeEnabled, isOverridden: !knowledgeEnabled,
       provTestId: 'agent-knowledge-enabled-provenance', resetTestId: 'agent-knowledge-enabled-reset',
       onChange: onChangeKnowledgeEnabled, onReset: (): void => { onChangeKnowledgeEnabled(true); },
     }] : []),
   ];
   return (
     <section data-testid="agent-plugin-grants-section" className="space-y-3">
-      <h2 className="text-sm font-semibold tracking-tight text-foreground">Plugin permissions</h2>
+      <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('agentForm.pluginPermissions')}</h2>
       <div className="flex flex-col gap-2">
         {rows.map((row) => (
           <div key={row.id} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2">
@@ -224,10 +226,10 @@ function AgentPluginGrantsSection(props: {
               <span className="font-medium text-foreground">{row.label}</span>
             </label>
             <div className="flex items-center gap-1.5">
-              <Badge variant="outline" testId={row.provTestId}>{row.isOverridden ? agentLayer : 'Default'}</Badge>
+              <Badge variant="outline" testId={row.provTestId}>{row.isOverridden ? agentLayer : t('agentForm.default')}</Badge>
               {row.isOverridden ? (
                 <Button type="button" variant="link" size="xs" disabled={submitting} testId={row.resetTestId} onClick={row.onReset} className="h-auto px-0 py-0 text-[11px]">
-                  <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>Reset</span>
+                  <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('ui.setting.reset')}</span>
                 </Button>
               ) : null}
             </div>
@@ -293,6 +295,7 @@ export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
 }
 
 export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
+  const { t } = useI18n();
   const {
     initialAgent,
     projectId,
@@ -555,7 +558,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
     const repeatThreshold = parseRepeatThreshold(loopGuard.threshold);
     if (loopGuard.enabled && repeatThreshold === null) {
-      validationErrors['loop_guard.repeat_threshold'] = `Enter a whole number of ${String(MIN_LOOP_GUARD_REPEAT_THRESHOLD)} or more.`;
+      validationErrors['loop_guard.repeat_threshold'] = t('agentForm.wholeNumber', { min: MIN_LOOP_GUARD_REPEAT_THRESHOLD });
     }
     if (Object.keys(validationErrors).length > 0) {
       setLocalErrors(validationErrors);
@@ -688,14 +691,14 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     if (casPictures !== null) return { avatarCasHash: (await casPictures.upload(file)).hash };
     const updated = onUploadAvatar === undefined ? null : await onUploadAvatar(agentId, file);
     return updated === null ? null : { avatarFile: updated.ui_meta?.avatar_file ?? null, avatarUpdatedAt: updated.updated_at_utc_ms };
-  }, 'Failed to upload picture.');
+  }, t('agentForm.uploadFailed'));
 
   // Back to the identicon: no picture and no glyph.
   const handleRemoveAvatar = (): Promise<void> => changeAvatar(async (agentId) => {
     if (casPictures !== null) return { avatarCasHash: null, iconGlyph: '' };
     if (onDeleteAvatar === undefined || !(await onDeleteAvatar(agentId))) return null;
     return { avatarFile: null, iconGlyph: '' };
-  }, 'Failed to remove picture.');
+  }, t('agentForm.removeFailed'));
 
   async function handleRunPersonalizedCommand(command: string): Promise<void> {
     if (
@@ -714,7 +717,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       setHarnessCommandOutput(result);
     } catch (err: unknown) {
       const message =
-        err instanceof Error ? err.message : 'Failed to execute harness command.';
+        err instanceof Error ? err.message : t('agentForm.commandFailed');
       setHarnessCommandOutput(null);
       setHarnessCommandError(message);
     } finally {
@@ -729,7 +732,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       ? onTestAgent
       : (): void => {
           const name = harnesses.find((h) => h.descriptor.harness_id === heldProviderHold.harness_id)?.descriptor.display_name ?? heldProviderHold.harness_id;
-          setHeldTestNotice(`${name} is on hold (${limitReasonLabel(heldProviderHold.why)}). The test was not started; try it when the CLI is back.`);
+          setHeldTestNotice(t('agentForm.heldTest', { name, reason: limitReasonLabel(heldProviderHold.why) }));
         };
 
   return (
@@ -764,10 +767,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       ) : (isEditing && onTestAgent !== undefined) || onOpenBuilder !== undefined ? (
         <div className="flex justify-end gap-2">
           {onOpenBuilder !== undefined ? (
-            <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-ask-builder-btn" onClick={onOpenBuilder}>Ask Builder</Button>
+            <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-ask-builder-btn" onClick={onOpenBuilder}>{t('agentForm.askBuilder')}</Button>
           ) : null}
           {isEditing && guardedOnTestAgent !== undefined ? (
-            <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { guardedOnTestAgent(initialAgent); }}>Test</Button>
+            <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { guardedOnTestAgent(initialAgent); }}>{t('agentForm.test')}</Button>
           ) : null}
         </div>
       ) : null}
@@ -778,7 +781,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
       {unmatchedServerErrors.length > 0 ? (
         <ErrorBanner
-          title="Could not save agent profile"
+          title={t('agentForm.saveFailed')}
           messages={unmatchedServerErrors}
           testId="agent-form-error-banner"
         />
@@ -853,7 +856,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
             data-testid="custom-agent-cli-managed-hint"
             className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
           >
-            CLI harness, model, prompts, and tool permissions are disabled: Managed by Python AGENT declaration.
+            {t('agentForm.pythonManaged')}
           </div>
         </>
       ) : values.agentKind !== 'custom_program' ? (
@@ -929,13 +932,13 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
       {values.agentKind === 'custom_program' && (localChatModels.length > 0 || localModelHint !== '') ? (
         <NativeSelect
-          id="agent-local-model" label="Local model" testId="agent-local-model"
+          id="agent-local-model" label={t('agentForm.localModel')} testId="agent-local-model"
           disabled={submitting} value={localModelHint} onChange={setLocalModelHint}
-          hint="A model of your local model server; the program gets its address, never a key."
+          hint={t('agentForm.localModelHint')}
           options={[
-            { value: '', label: 'As the program declares' },
+            { value: '', label: t('agentForm.asDeclared') },
             ...[...new Set([...localChatModels.map((id) => `${LOCAL_MODEL_PREFIX}${id}`), ...(localModelHint !== '' ? [localModelHint] : [])])]
-              .map((value) => ({ value, label: `${value.slice(LOCAL_MODEL_PREFIX.length)} · local` })),
+              .map((value) => ({ value, label: t('agentForm.localOption', { model: value.slice(LOCAL_MODEL_PREFIX.length) }) })),
           ]}
         />
       ) : null}

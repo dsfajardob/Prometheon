@@ -30,6 +30,7 @@ import type {
   ValidationSeverity,
 } from '@prometheon/contracts';
 import {
+  EXPANDED_PIPELINE_AUTO_FOLD_NODES,
   FlowApiError,
   createBuilderApiClient,
   createFlowApiClient,
@@ -61,8 +62,11 @@ import {
   ErrorBanner,
   FolderPickerModal,
   isDialogOpen,
+  formatNumber,
   isEditableElementFocused,
   toast,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import { SubflowCardContext } from '@prometheon/nodes';
 import type { SubflowCardInfo } from '@prometheon/nodes';
@@ -228,6 +232,7 @@ export function DedicatedFlowGraphView(
     handoversClient,
     harnessClient,
   } = props;
+  const { locale, t } = useI18n();
 
   const activeBuilderDraft = useBuilderStore((state) => state.activeDraft);
   const isDraftMode = isBuilderDraft === true || builderDraftId !== undefined;
@@ -269,6 +274,7 @@ export function DedicatedFlowGraphView(
   const edges = useFlowGraphStore((state) => state.edges);
   const isFlowDirty = useFlowGraphStore((state) => state.isDirty);
   const validationDiagnostics = useFlowGraphStore((state) => state.validationDiagnostics);
+  const validationFindings = useFlowGraphStore((state) => state.validationFindings);
   const isValidatingDraft = useFlowGraphStore((state) => state.isValidatingDraft);
   const harnesses = useAgentRosterStore((state) => state.harnesses);
   const catalogSaved = useCatalogStore((state) => state.saved);
@@ -478,6 +484,7 @@ export function DedicatedFlowGraphView(
   // The flows the steps run, drawn inside them; what each takes, for the steps' cards.
   const expanded = useExpandedPipeline(currentGraph, flowApi, versionsApi, childSaves);
   const frameIds = expanded.pipeline?.frameIds ?? [];
+  const foldedCount = expanded.pipeline?.autoFoldedFrameIds.length ?? 0;
   const hasOpenFrames = expanded.pipeline?.nodes.some((node) => node.kind === 'frame') === true;
   const focusTrail = useMemo(() => frameTrail(expanded.pipeline, focusedFrameId), [expanded.pipeline, focusedFrameId]);
   // The focused frame's flow, for its simple changes in place.
@@ -500,13 +507,13 @@ export function DedicatedFlowGraphView(
 
   // Opens another flow in this editor, keeping the path back; unsaved changes stay until saved.
   const goToFlow = useCallback((target: FlowId, flows: BackTrail, nodeId: NodeId | null): void => {
-    if (useFlowGraphStore.getState().isDirty) { toast.info('Save this flow before you open another one.'); return; }
+    if (useFlowGraphStore.getState().isDirty) { toast.info(translate(locale, 'flowGraph.saveFirst')); return; }
     void loadIntoEditor(target).then(() => {
       setTrail({ at: target, flows });
       onChangeTurnFilter(null);
       if (nodeId !== null) useFlowGraphStore.getState().selectNode(nodeId);
-    }).catch(() => { toast.error('That flow could not be opened.'); });
-  }, [loadIntoEditor, onChangeTurnFilter]);
+    }).catch(() => { toast.error(translate(locale, 'flowGraph.openFailed')); });
+  }, [loadIntoEditor, locale, onChangeTurnFilter]);
 
   const handleOpenSubflow = useCallback((target: FlowId, nodeId: NodeId | null): void => {
     goToFlow(target, [...backTrail, { id: flowId, name: flowName }], nodeId);
@@ -803,16 +810,16 @@ export function DedicatedFlowGraphView(
   return (
     <div data-testid="dedicated-flow-graph-view" className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground">
       {/* The flow's name is an editable field in the toolbar; screen readers get it as the page title. */}
-      <h1 className="sr-only">{flowName.trim().length > 0 ? flowName : 'Flow editor'}</h1>
+      <h1 className="sr-only">{flowName.trim().length > 0 ? flowName : t('flowGraph.editor')}</h1>
       {isDraftMode ? (
         <div data-testid="builder-draft-editor-banner" className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-3 py-2 text-card-foreground">
           <div className="flex items-center gap-2">
-            <Badge tone="warning" testId="builder-draft-editor-pill">Editing unsaved Builder draft</Badge>
-            <span className="text-xs text-muted-foreground">Changes sync back to your Builder draft.</span>
+            <Badge tone="warning" testId="builder-draft-editor-pill">{t('flowGraph.draftPill')}</Badge>
+            <span className="text-xs text-muted-foreground">{t('flowGraph.draftSync')}</span>
           </div>
           <Button variant="secondary" size="sm" testId="builder-back-to-builder-btn" onClick={handleBackToBuilder}>
             <ArrowLeft aria-hidden="true" />
-            <span>Back to Builder</span>
+            <span>{t('flowGraph.backToBuilder')}</span>
           </Button>
         </div>
       ) : null}
@@ -855,7 +862,7 @@ export function DedicatedFlowGraphView(
             <Button
               variant="ghost"
               size="md"
-              ariaLabel={`Change run folder: ${rememberedFolderName}`}
+              ariaLabel={t('flowGraph.changeRunFolder', { name: rememberedFolderName })}
               title={rememberedWorkspace}
               testId="toolbar-change-run-folder"
               onClick={(): void => {
@@ -914,14 +921,14 @@ export function DedicatedFlowGraphView(
               data-testid="flow-toggle-palette-sidebar"
               aria-label={
                 isPaletteCollapsed
-                  ? 'Expand palette sidebar'
-                  : 'Collapse palette sidebar'
+                  ? t('flowGraph.paletteExpand')
+                  : t('flowGraph.paletteCollapse')
               }
               aria-expanded={!isPaletteCollapsed}
               title={
                 isPaletteCollapsed
-                  ? 'Show agents & nodes'
-                  : 'Hide agents & nodes'
+                  ? t('flowGraph.paletteShow')
+                  : t('flowGraph.paletteHide')
               }
               onClick={(): void => {
                 setIsPaletteCollapsed((prev) => !prev);
@@ -968,10 +975,10 @@ export function DedicatedFlowGraphView(
                 onOpenSubflow={handleOpenSubflow}
               />
               </SubflowCardContext.Provider>
-              {backTrail.length > 0 || focusTrail.length > 0 || expanded.pipeline?.notice != null ? (
+              {backTrail.length > 0 || focusTrail.length > 0 || foldedCount > 0 ? (
                 <div className="pointer-events-none absolute inset-x-0 top-14 z-20 flex flex-col items-center gap-1 px-4">
                   {backTrail.length > 0 || focusTrail.length > 0 ? (
-                    <nav aria-label="Flow path" data-testid="flow-tree-breadcrumb" className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 text-xs text-popover-foreground shadow-pop backdrop-blur-md">
+                    <nav aria-label={t('flowGraph.path')} data-testid="flow-tree-breadcrumb" className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 text-xs text-popover-foreground shadow-pop backdrop-blur-md">
                       {[
                         ...backTrail.map((flow, i) => ({ key: `flow-${String(i)}`, label: flow.name, go: (): void => { goToFlow(flow.id, backTrail.slice(0, i), null); } })),
                         { key: 'here', label: flowName, go: focusTrail.length > 0 ? (): void => { useFlowGraphStore.getState().focusFrame(null); } : undefined },
@@ -986,8 +993,10 @@ export function DedicatedFlowGraphView(
                       ))}
                     </nav>
                   ) : null}
-                  {expanded.pipeline?.notice != null ? (
-                    <p data-testid="expanded-pipeline-notice" className="pointer-events-auto rounded-lg bg-popover/90 px-2 py-1 text-[11px] text-muted-foreground shadow-pop backdrop-blur-md">{expanded.pipeline.notice}</p>
+                  {foldedCount > 0 ? (
+                    <p data-testid="expanded-pipeline-notice" className="pointer-events-auto rounded-lg bg-popover/90 px-2 py-1 text-[11px] text-muted-foreground shadow-pop backdrop-blur-md">
+                      {t(foldedCount === 1 ? 'flowGraph.folded.one' : 'flowGraph.folded.other', { limit: formatNumber(EXPANDED_PIPELINE_AUTO_FOLD_NODES, locale), count: formatNumber(foldedCount, locale) })}
+                    </p>
                   ) : null}
                 </div>
               ) : null}
@@ -1006,7 +1015,7 @@ export function DedicatedFlowGraphView(
           {isValidationPanelOpen ? (
             <div className="absolute top-3 right-3 z-30">
               <FlowValidationPanel
-                diagnostics={validationDiagnostics} nodes={nodes} turns={orderedSteps} isValidating={isValidatingDraft}
+                diagnostics={validationDiagnostics} findings={validationFindings} nodes={nodes} turns={orderedSteps} isValidating={isValidatingDraft}
                 onSelectDiagnostic={handleSelectDiagnostic} onClose={(): void => { setIsValidationPanelOpen(false); }}
               />
             </div>
@@ -1020,7 +1029,7 @@ export function DedicatedFlowGraphView(
                 className="bg-popover/90 shadow-pop backdrop-blur-md"
               >
                 <Sparkles className="size-3.5" aria-hidden="true" />
-                <span>Ask Builder</span>
+                <span>{t('flowGraph.askBuilder')}</span>
               </Button>
             </div>
           ) : null}
@@ -1152,7 +1161,7 @@ export function DedicatedFlowGraphView(
 
       <FolderPickerModal
         isOpen={workspacePickerMode !== null}
-        title="Select workspace folder"
+        title={t('flowGraph.pickFolder')}
         initialPath={rememberedWorkspace ?? undefined}
         requireWritable={true}
         onBrowse={onBrowseDirectory}

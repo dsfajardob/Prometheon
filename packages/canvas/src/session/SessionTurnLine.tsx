@@ -4,7 +4,8 @@ import { isCardWorkStep, stepAfterCadence, stepSegment, stepWaitsForMe } from '@
 import type { AgentId, FlowTurnDef, GateKind, Session, SessionTurn, TurnId, TurnLineEntry, TurnLineResponse, YoloConfig } from '@prometheon/contracts';
 import { isAutoGate, isYoloOn, sessionYoloSwitches, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { Badge, Button } from '@prometheon/ui';
+import { Badge, Button, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Diamond, Zap } from 'lucide-react';
 import { formatDurationCompact, formatTokensCompact, sessionRepeat } from './sessionFormatters';
 import { AgentAvatarStack } from '../home/RunningNowSection';
@@ -69,23 +70,11 @@ export function useTurnLine(session: Session, client?: Pick<Spec003ApiClient, 'g
   return answer?.sessionId === session.id ? answer.line : null;
 }
 
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+
 /** The words of a gate's primary action, by what the gate decides. */
 function gateActionLabel(kind: GateKind | null): string {
-  switch (kind) {
-    case 'approve_output': return 'Review output';
-    case 'select_items': return 'Choose what goes on';
-    case 'approve_card': return 'Review cards';
-    case 'approve_fix': return 'Approve fixes';
-    case 'confirm_delivery': return 'Confirm delivery';
-    case 'limit_decision': return 'Decide on the limit';
-    case 'pre_turn_wait_for_me': return 'Start the next turn';
-    case 'node_human_review': return 'Review';
-    case null: return 'Open';
-    default: {
-      const unreachable: never = kind;
-      return unreachable;
-    }
-  }
+  return kind === null ? tr('flows.open') : tr(`turnLine.gate.${kind}`);
 }
 
 /** The gate between two turns: the one `prev` waits for after it, else the one `next` waits for before it. */
@@ -101,13 +90,13 @@ function GateConnector(props: { readonly kind: GateKind | null; readonly auto: b
   const { kind, auto, started, waiting, testId } = props;
   const line = started ? 'h-px bg-border' : 'h-0 border-t border-dashed border-border';
   if (kind === null) return <span data-testid={`${testId}-line`} data-started={started ? 'true' : 'false'} className={`w-4 shrink-0 ${line}`} />;
-  const title = waiting ? 'Waiting for you here' : auto ? 'YOLO decides this stop by itself' : 'Waits for you';
+  const title = tr(waiting ? 'turnLine.waitingHere' : auto ? 'turnLine.yoloDecides' : 'graph.waitsForYou');
   const diamond = waiting ? 'size-2.5 fill-status-warning text-status-warning' : auto ? 'size-2.5 fill-status-warning/25 text-status-warning' : 'size-2.5 text-muted-foreground';
   return (
     <span data-testid={testId} data-gate-kind={kind} data-auto={auto ? 'true' : 'false'} data-started={started ? 'true' : 'false'} data-waiting={waiting ? 'true' : 'false'} title={title} className="flex shrink-0 items-center gap-1 px-1">
       <span className={`w-3 ${line}`} />
       <Diamond aria-hidden="true" className={diamond} />
-      {auto ? <span className="text-[10px] font-medium text-status-warning">auto</span> : <span className="sr-only">{title}</span>}
+      {auto ? <span className="text-[10px] font-medium text-status-warning">{tr('turnLine.auto')}</span> : <span className="sr-only">{title}</span>}
       <span className={`w-3 ${line}`} />
     </span>
   );
@@ -215,13 +204,13 @@ const PLACE_ORDER: readonly StepPlace[] = ['before', 'main', 'each_round', 'sess
 function placeLabel(place: StepPlace, round: number): string {
   switch (place) {
     case 'before':
-      return 'Before';
+      return tr('turnLine.before');
     case 'main':
-      return `Round ${String(round)}`;
+      return tr('session.round', { round });
     case 'each_round':
-      return 'After each round';
+      return tr('flowGraph.timeline.afterEachRound');
     case 'session_end':
-      return 'At end';
+      return tr('turnLine.atEnd');
     default:
       return place satisfies never;
   }
@@ -247,7 +236,7 @@ function groupTurnsByPlace(session: Session): readonly TurnGroup[] | null {
  */
 function groupTurnsForDisplay(turns: readonly SessionTurn[], repeatingRound: number | null): readonly TurnGroup[] {
   if (repeatingRound !== null) {
-    return turns.length > 0 ? [{ roundGroup: repeatingRound, label: `Round ${String(repeatingRound)}`, entries: turns.map((turn, index) => ({ turn, index })) }] : [];
+    return turns.length > 0 ? [{ roundGroup: repeatingRound, label: tr('session.round', { round: repeatingRound }), entries: turns.map((turn, index) => ({ turn, index })) }] : [];
   }
   const maxRound = turns.reduce((acc, t) => Math.max(acc, t.round), 0);
   const roundCounts = new Map<number, number>();
@@ -285,7 +274,7 @@ function groupTurnsForDisplay(turns: readonly SessionTurn[], repeatingRound: num
       });
     }
   }
-  return groups.map((group) => ({ ...group, label: group.roundGroup === null ? null : `Round ${String(group.roundGroup)}` }));
+  return groups.map((group) => ({ ...group, label: group.roundGroup === null ? null : tr('session.round', { round: group.roundGroup }) }));
 }
 
 /** The agents of a turn whose run goes on now, each once. */
@@ -300,6 +289,7 @@ function runningAgentIds(turn: SessionTurn): readonly AgentId[] {
 
 export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   const { session, selectedTurnId, onSelectTurn, onOpenGate } = props;
+  useI18n();
   const repeating = sessionRepeat(session) !== null;
   const groups = groupTurnsByPlace(session) ?? groupTurnsForDisplay(session.turns, repeating ? Math.max(1, session.current_round) : null);
   const newestRound = groups.reduce((acc, g) => Math.max(acc, g.roundGroup ?? 0), 0);
@@ -398,7 +388,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
                     onClick={() => { toggleRound(round); }}
                     className="flex flex-col items-center rounded-lg px-3 py-1.5 text-center transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
                     <span className="flex size-6 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold tabular-nums text-muted-foreground">{`R${String(round)}`}</span>
-                    <span className="mt-1.5 text-xs font-medium tabular-nums text-foreground">{`Round ${String(round)}`}</span>
+                    <span className="mt-1.5 text-xs font-medium tabular-nums text-foreground">{tr('session.round', { round })}</span>
                     <span className="mt-0.5 text-[10px] tabular-nums text-muted-foreground">{`${String(group.entries.length)} turns`}</span>
                   </button>
                 </div>
@@ -448,11 +438,11 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
       </div>
       {liveTurnId !== null && selectedTurnId !== null && selectedTurnId !== liveTurnId ? (
         <Button variant="ghost" size="sm" testId="turn-line-back-to-live" className="ml-2 shrink-0" onClick={() => { onSelectTurn(liveTurnId); }}>
-          Back to live
+          {tr('turnLine.backToLive')}
         </Button>
       ) : null}
       {isYoloOn(yolo) ? (
-        <Badge tone="warning" variant="outline" testId="turn-line-yolo-badge" title="YOLO decides the stops marked auto" className="ml-2 shrink-0 gap-1">
+        <Badge tone="warning" variant="outline" testId="turn-line-yolo-badge" title={tr('turnLine.yoloBadge')} className="ml-2 shrink-0 gap-1">
           <Zap className="size-3" aria-hidden="true" />
           YOLO
         </Badge>

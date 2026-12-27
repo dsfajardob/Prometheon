@@ -65,7 +65,12 @@ import type {
 } from '@prometheon/domain';
 import { createDefaultPluginRegistry } from '../registry';
 import { FlowWorkbench } from '../FlowWorkbench';
+import type { ReactElement } from 'react';
+import { setLocale } from '@prometheon/ui';
 import { FlowConfigModal } from './FlowConfigModal';
+import { FlowConfirmModal } from './FlowConfirmModal';
+import { FlowValidationPanel } from './FlowValidationPanel';
+import { NewFlowModal } from './NewFlowModal';
 import { FlowsOverviewPage } from './FlowsOverviewPage';
 import { FlowGraphListView } from './FlowGraphListView';
 import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
@@ -3571,5 +3576,22 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('Flows editor components in Spanish (1440x900)', () => {
+  afterEach(() => { act(() => { setLocale('en'); }); });
+
+  it.each<[string, () => ReactElement, readonly string[]]>([
+    ['delete confirmation', (): ReactElement => <FlowConfirmModal isOpen action="delete" targetKind="flow" targetName="Dev" targetId="flw_dev" onCancel={vi.fn()} onConfirm={vi.fn()} />,
+      ['¿Eliminar el flujo?', 'Esto elimina para siempre la definición del flujo flows/flw_dev.json. No se puede deshacer.', 'Cancelar']],
+    ['validation panel', (): ReactElement => <FlowValidationPanel diagnostics={[]} nodes={[]} turns={[]} onSelectDiagnostic={vi.fn()} onClose={vi.fn()} />,
+      ['Validación', '0 errores', 'No hay errores ni avisos de validación.']],
+    ['new flow dialog', (): ReactElement => <NewFlowModal isOpen templates={[]} onClose={vi.fn()} onCreateBlankFlow={vi.fn()} onTemplateInstantiated={vi.fn()} />,
+      ['Nuevo flujo', 'Empezar un flujo en blanco', 'No hay plantillas iniciales disponibles.']],
+  ])('speaks Spanish in the %s', (_name, view, texts) => {
+    act(() => { setLocale('es'); });
+    render(view());
+    for (const text of texts) expect(document.body.textContent).toContain(text);
   });
 });

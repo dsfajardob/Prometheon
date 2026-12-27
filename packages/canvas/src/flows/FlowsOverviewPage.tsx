@@ -49,7 +49,10 @@ import {
   RelativeTime,
   SectionHeading,
   cn,
+  formatNumber,
+  useI18n,
 } from '@prometheon/ui';
+import type { Locale, MessageKey, MessageParams } from '@prometheon/ui';
 import {
   Archive,
   ArchiveRestore,
@@ -148,24 +151,26 @@ interface FlowTreeNotice {
   readonly flows: readonly FlowConsumerRef[];
 }
 
-function joinNames(flows: readonly FlowConsumerRef[]): string {
-  const names = flows.map((flow) => flow.name);
-  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1) ?? ''}`;
+type Translate = (key: MessageKey, params?: MessageParams) => string;
+
+function joinNames(flows: readonly FlowConsumerRef[], locale: Locale): string {
+  return new Intl.ListFormat(locale, { type: 'conjunction' }).format(flows.map((flow) => flow.name));
 }
 
-function noticeText(notice: FlowTreeNotice): string {
+function noticeText(notice: FlowTreeNotice, t: Translate, locale: Locale): string {
   const one = notice.flows.length === 1;
-  const names = joinNames(notice.flows);
+  const names = joinNames(notice.flows, locale);
   return notice.kind === 'in_use'
-    ? `${names} ${one ? 'runs' : 'run'} this flow, so it can’t be deleted. Take it out of ${one ? 'that flow' : 'those flows'} first, or archive it instead.`
-    : `${names} still ${one ? 'runs' : 'run'} this flow and ${one ? 'keeps' : 'keep'} working.`;
+    ? t(one ? 'flows.inUse.one' : 'flows.inUse.other', { names })
+    : t(one ? 'flows.stillRuns.one' : 'flows.stillRuns.other', { names });
 }
 
 const CARD_CLASS =
   'flex flex-col gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground shadow-card transition-[border-color,box-shadow] hover:border-border-strong hover:shadow-raised';
 
-function pluralize(count: number, singular: string, plural: string): string {
-  return `${String(count)} ${count === 1 ? singular : plural}`;
+/** `count` with its noun in the app's language: the `.one` message for 1, `.other` otherwise. */
+function pluralize(t: Translate, locale: Locale, count: number, one: MessageKey, other: MessageKey): string {
+  return t(count === 1 ? one : other, { count: formatNumber(count, locale) });
 }
 
 /** The agents a flow's graph names, each once, in node order; none without a graph. */
@@ -191,6 +196,7 @@ export interface FlowRunFactsProps {
 /** A flow card's agents, run count and last run, each only when known: nothing is made up. */
 export function FlowRunFacts(props: FlowRunFactsProps): ReactElement | null {
   const { flowId, summary, graph } = props;
+  const { locale, t } = useI18n();
   const agentIds = flowAgentIds(graph);
   const runs = summary?.session_count ?? 0;
   const lastRun = summary?.last_run_at_utc_ms ?? null;
@@ -198,10 +204,10 @@ export function FlowRunFacts(props: FlowRunFactsProps): ReactElement | null {
   return (
     <span data-testid={`flow-run-facts-${flowId}`} className="flex min-w-0 items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
       <AgentAvatarStack agentIds={agentIds} testId={`flow-agents-${flowId}`} />
-      {runs > 0 ? <span data-testid={`flow-runs-${flowId}`}>{pluralize(runs, 'run', 'runs')}</span> : null}
+      {runs > 0 ? <span data-testid={`flow-runs-${flowId}`}>{pluralize(t, locale, runs, 'flows.runs.one', 'flows.runs.other')}</span> : null}
       {lastRun !== null ? (
         <span className="inline-flex items-center gap-1">
-          <span>Last run</span>
+          <span>{t('flows.lastRun')}</span>
           <RelativeTime utcMs={lastRun} testId={`flow-last-run-${flowId}`} />
         </span>
       ) : null}
@@ -210,18 +216,20 @@ export function FlowRunFacts(props: FlowRunFactsProps): ReactElement | null {
 }
 
 function formatFlowMeta(
+  t: Translate,
+  locale: Locale,
   stepCount: number,
   roundCount: number,
   nodeCount: number,
 ): string {
   const parts: string[] = [];
   if (stepCount > 0) {
-    parts.push(pluralize(stepCount, 'step', 'steps'));
+    parts.push(pluralize(t, locale, stepCount, 'flows.steps.one', 'flows.steps.other'));
   }
   if (roundCount > 0) {
-    parts.push(pluralize(roundCount, 'round', 'rounds'));
+    parts.push(pluralize(t, locale, roundCount, 'flows.rounds.one', 'flows.rounds.other'));
   }
-  parts.push(pluralize(nodeCount, 'node', 'nodes'));
+  parts.push(pluralize(t, locale, nodeCount, 'flows.nodes.one', 'flows.nodes.other'));
   return parts.join(' · ');
 }
 
@@ -254,6 +262,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     startWith,
     retentionClient,
   } = props;
+  const { locale, t } = useI18n();
   // The offers of newer shipped templates are read through the same client that imports a flow.
   const definitionUpdates = useDefinitionUpdates(harnessClient, { onChanged: onTemplatesChanged });
 
@@ -473,15 +482,15 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
       <div className="prometheon-sidebar-scroll min-w-0 flex-1 overflow-y-auto">
       <PageContainer width="wide">
         <PageHeader
-          title="Flows"
-          description="Build a flow from scratch, or start from a template."
+          title={t('flows.title')}
+          description={t('flows.description')}
           actions={
             <div className="flex items-center gap-2">
               <Button variant="ghost" size="md" onClick={(): void => { setIsRecentlyDeletedOpen(true); }} testId="flows-recently-deleted-button">
-                <Trash2 aria-hidden="true" /><span>Recently deleted</span>
+                <Trash2 aria-hidden="true" /><span>{t('flows.recentlyDeleted')}</span>
               </Button>
-              <Button variant="ghost" size="md" onClick={onOpenActiveGraph} title={`Open ${activeFlowGraph.name} in the editor`} testId="flows-open-active-graph">
-                <ArrowUpRight aria-hidden="true" /><span>Open current flow</span>
+              <Button variant="ghost" size="md" onClick={onOpenActiveGraph} title={t('flows.openCurrentTitle', { name: activeFlowGraph.name })} testId="flows-open-active-graph">
+                <ArrowUpRight aria-hidden="true" /><span>{t('flows.openCurrent')}</span>
               </Button>
             </div>
           }
@@ -489,7 +498,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
 
         {(errorMessages?.length ?? 0) > 0 || archiveError !== null ? (
           <ErrorBanner
-            title="API / Validation Error"
+            title={t('flows.errorTitle')}
             messages={[...(errorMessages ?? []), ...(archiveError !== null ? [archiveError] : [])]}
             onDismiss={archiveError !== null ? (): void => { setArchiveError(null); onDismissErrors?.(); } : onDismissErrors}
             testId="flows-overview-error-banner"
@@ -499,18 +508,18 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
         {/* Section 1 (Beginning): Created Flows */}
         <section
           data-testid="flows-created-section"
-          aria-label="Created flows"
+          aria-label={t('flows.created')}
           className="space-y-3"
         >
           <SectionHeading
-            title="Created flows"
+            title={t('flows.created')}
             count={visibleItems.length}
             countTestId="flows-created-count"
             actions={
               <>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                   <input type="checkbox" className="size-3.5 accent-primary" data-testid="flows-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('flows'); }} />
-                  Show archived
+                  {t('shell.sidebar.showArchived')}
                 </label>
                 <Button
                   variant="ghost"
@@ -521,7 +530,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                   testId="flows-import-json-button"
                 >
                   <Upload aria-hidden="true" />
-                  <span>Import JSON</span>
+                  <span>{t('flows.importJson')}</span>
                 </Button>
 
                 <Button
@@ -530,7 +539,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                   onClick={onCreateNewFlow}
                   testId="flows-create-new"
                 >
-                  <span>Blank flow</span>
+                  <span>{t('flows.blank')}</span>
                 </Button>
 
                 <Button
@@ -541,7 +550,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                   }}
                   testId="flows-open-new-flow-modal"
                 >
-                  <span>+ New flow</span>
+                  <span>{t('flows.new')}</span>
                 </Button>
               </>
             }
@@ -549,7 +558,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
 
           {visibleItems.length === 0 ? (
             <p className="text-[13px] text-muted-foreground">
-              No flows yet. Create one, or start from a template below.
+              {t('flows.empty')}
             </p>
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -570,7 +579,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 space-y-0.5">
                         {renamingId === item.id ? (
-                          <RenameField value={item.name} label="Flow name" testId={`rename-created-flow-input-${item.id}`} onSave={(name) => renameFlow(item.id, name)} onDone={(): void => { setRenamingId(null); }} />
+                          <RenameField value={item.name} label={t('flows.nameLabel')} testId={`rename-created-flow-input-${item.id}`} onSave={(name) => renameFlow(item.id, name)} onDone={(): void => { setRenamingId(null); }} />
                         ) : (
                           <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
                             {item.name}
@@ -579,16 +588,16 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         <p className="line-clamp-2 min-h-8 text-xs leading-4 text-muted-foreground">
                           {item.description.trim().length > 0
                             ? item.description
-                            : 'No description yet.'}
+                            : t('flows.noDescription')}
                         </p>
                       </div>
                       <ActionMenu
-                        ariaLabel={`More actions for ${item.name}`}
+                        ariaLabel={t('flows.moreActions', { name: item.name })}
                         testId={`created-flow-menu-${item.id}`}
                       >
                         {inDaemon(item.id) ? (
                           <DropdownMenuItem testId={`rename-created-flow-${item.id}`} onSelect={(): void => { setRenamingId(item.id); }}>
-                            <span>Rename</span>
+                            <span>{t('retention.rename')}</span>
                           </DropdownMenuItem>
                         ) : null}
                         <DropdownMenuItem
@@ -599,7 +608,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         >
                           <span className="inline-flex items-center gap-2">
                             <Copy aria-hidden="true" />
-                            <span>Duplicate</span>
+                            <span>{t('flows.duplicate')}</span>
                           </span>
                         </DropdownMenuItem>
                         {item.graph !== null ? (
@@ -613,7 +622,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           >
                             <span className="inline-flex items-center gap-2">
                               <FileCode2 aria-hidden="true" />
-                              <span>Export JSON</span>
+                              <span>{t('flows.exportJson')}</span>
                             </span>
                           </DropdownMenuItem>
                         ) : null}
@@ -626,7 +635,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           >
                             <span className="inline-flex items-center gap-2">
                               {archived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />}
-                              <span>{archived ? 'Unarchive' : 'Archive'}</span>
+                              <span>{archived ? t('retention.unarchive') : t('flows.archive')}</span>
                             </span>
                           </DropdownMenuItem>
                         ) : null}
@@ -640,7 +649,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         >
                           <span className="inline-flex items-center gap-2">
                             <Trash2 aria-hidden="true" />
-                            <span>Delete</span>
+                            <span>{t('flows.delete')}</span>
                           </span>
                         </DropdownMenuItem>
                       </ActionMenu>
@@ -667,28 +676,30 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                               aria-hidden="true"
                               className="size-1.5 rounded-full bg-primary"
                             />
-                            Current
+                            {t('flows.current')}
                           </span>
                         ) : null}
                         {isActive ? <span aria-hidden="true">·</span> : null}
                         <span className="truncate">
                           {formatFlowMeta(
+                            t,
+                            locale,
                             item.turnCount,
                             item.roundCount,
                             item.nodeCount,
                           )}
                         </span>
                         {counts !== undefined && counts.uses.length > 0 ? (
-                          <Badge testId={`created-flow-uses-${item.id}`} title={joinNames(counts.uses)} className="shrink-0 tabular-nums">
-                            {`Uses ${pluralize(counts.uses.length, 'flow', 'flows')}`}
+                          <Badge testId={`created-flow-uses-${item.id}`} title={joinNames(counts.uses, locale)} className="shrink-0 tabular-nums">
+                            {pluralize(t, locale, counts.uses.length, 'flows.uses.one', 'flows.uses.other')}
                           </Badge>
                         ) : null}
                         {counts !== undefined && counts.used_by.length > 0 ? (
-                          <Badge testId={`created-flow-used-by-${item.id}`} title={joinNames(counts.used_by)} className="shrink-0 tabular-nums">
-                            {`Used by ${String(counts.used_by.length)}`}
+                          <Badge testId={`created-flow-used-by-${item.id}`} title={joinNames(counts.used_by, locale)} className="shrink-0 tabular-nums">
+                            {t('flows.usedBy', { count: formatNumber(counts.used_by.length, locale) })}
                           </Badge>
                         ) : null}
-                        {archived ? <Badge tone="warning" testId={`created-flow-archived-${item.id}`} className="shrink-0">Archived</Badge> : null}
+                        {archived ? <Badge tone="warning" testId={`created-flow-archived-${item.id}`} className="shrink-0">{t('flows.archived')}</Badge> : null}
                       </p>
                       <Button
                         variant="secondary"
@@ -702,7 +713,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         }}
                         testId={`open-created-flow-${item.id}`}
                       >
-                        <span>Open</span>
+                        <span>{t('flows.open')}</span>
                       </Button>
                     </div>
                   </article>
@@ -715,11 +726,11 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
         {/* Section 2 (End): Templates */}
         <section
           data-testid="flows-templates-section"
-          aria-label="Flow templates"
+          aria-label={t('flows.templatesLabel')}
           className="space-y-3"
         >
           <SectionHeading
-            title="Templates"
+            title={t('flows.templates')}
             count={templates.length}
             countTestId="flows-templates-count"
           />
@@ -783,16 +794,16 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
         {notice !== null ? (
           <AlertDialogContent testId="flow-tree-notice">
             <AlertDialogHeader>
-              <AlertDialogTitle>{notice.kind === 'in_use' ? `Can’t delete ${notice.item.name}` : `${notice.item.name} is archived`}</AlertDialogTitle>
-              <AlertDialogDescription>{noticeText(notice)}</AlertDialogDescription>
+              <AlertDialogTitle>{t(notice.kind === 'in_use' ? 'flows.cantDelete' : 'flows.isArchived', { name: notice.item.name })}</AlertDialogTitle>
+              <AlertDialogDescription>{noticeText(notice, t, locale)}</AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               {archiveFlow !== undefined ? (
                 <Button variant="secondary" size="sm" testId="flow-tree-notice-archive" onClick={(): void => { void setFlowArchived(notice.item, notice.kind === 'in_use'); }}>
-                  {notice.kind === 'in_use' ? 'Archive instead' : 'Bring back'}
+                  {notice.kind === 'in_use' ? t('flows.archiveInstead') : t('flows.bringBack')}
                 </Button>
               ) : null}
-              <Button variant="primary" size="sm" autoFocus testId="flow-tree-notice-ok" onClick={(): void => { setNotice(null); }}>OK</Button>
+              <Button variant="primary" size="sm" autoFocus testId="flow-tree-notice-ok" onClick={(): void => { setNotice(null); }}>{t('flows.ok')}</Button>
             </AlertDialogFooter>
           </AlertDialogContent>
         ) : null}

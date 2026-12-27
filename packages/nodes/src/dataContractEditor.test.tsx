@@ -5,7 +5,8 @@ import { ReactFlowProvider } from '@xyflow/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildAgentOutputContract, createDefaultPortsForKind, validateDataFields } from '@prometheon/contracts';
 import type { AgentProfile, DataFieldDef, FlowNode, NodeKind, OutputContract, OutputKind } from '@prometheon/contracts';
-import { DataFieldsEditor } from '@prometheon/ui';
+import { DataFieldsEditor, setLocale } from '@prometheon/ui';
+import { dataFieldErrors } from './dataFieldWords';
 import { AgentCard } from './AgentCard';
 import { codeNodePlugin } from './codeNodePlugin';
 
@@ -143,5 +144,22 @@ describe('CONTEXT-03B DataFieldsEditor & node card field marks (1440x900)', () =
       }
       unmount();
     }
+  });
+});
+
+describe('data field problems in Spanish (LANGUAGE-VALID4)', () => {
+  afterEach(() => { setLocale(null); });
+
+  it('keeps the keys of validateDataFields and says each problem in Spanish', () => {
+    setLocale('es');
+    const fields: readonly DataFieldDef[] = [{ name: 'Bad', field_type: 'text' }, PRICE_FIELD, PRICE_FIELD];
+    const said = dataFieldErrors(fields);
+    expect(Object.keys(said)).toEqual(Object.keys(validateDataFields(fields)));
+    const cases: readonly (readonly [string, string])[] = [
+      [said['output_contract.fields[0].name'] ?? '', "El nombre de campo 'Bad' debe empezar por una minúscula"],
+      [said['output_contract.fields[2].name'] ?? '', "El nombre de campo 'price' ya está declarado."],
+      [dataFieldErrors([])['output_contract.fields'] ?? '', 'Un contrato de salida de datos debe declarar al menos un campo.'],
+    ];
+    for (const [text, expected] of cases) expect(text).toContain(expected);
   });
 });

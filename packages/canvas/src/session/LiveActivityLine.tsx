@@ -1,9 +1,9 @@
 import { useEffect } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type { SessionId } from '@prometheon/contracts';
-import { liveElapsedMs, liveStateLabel, selectLiveInvocation, selectRunningInvocations, useRunTelemetryStore } from '@prometheon/domain';
+import { liveElapsedMs, selectLiveInvocation, selectRunningInvocations, useRunTelemetryStore } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
-import { formatLastAction, formatLiveElapsed, formatTokensCompact } from './sessionFormatters';
+import { formatLastAction, formatLiveElapsed, formatLiveStateLabel, formatTokensCompact } from './sessionFormatters';
 import { useLiveClock } from './useLiveClock';
 
 /**
@@ -45,7 +45,7 @@ export function LiveActivityLine(props: LiveActivityLineProps): ReactElement {
   if (live === null) return <>{children}</>;
   const tokens = live.tokens === null ? null : `${formatTokensCompact(live.tokens.input_tokens + live.tokens.output_tokens)} tok`;
   const action = live.lastAction !== null && live.lastAction.length > 0 ? formatLastAction(live.lastAction) : null;
-  const parts = [live.state === null ? null : liveStateLabel(live.state), formatLiveElapsed(liveElapsedMs(live, nowMs)), tokens, withAction ? action : null];
+  const parts = [live.state === null ? null : formatLiveStateLabel(live.state), formatLiveElapsed(liveElapsedMs(live, nowMs)), tokens, withAction ? action : null];
   return (
     <span
       data-testid={`live-activity-${live.invocationId}`}

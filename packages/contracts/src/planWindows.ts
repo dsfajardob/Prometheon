@@ -71,14 +71,27 @@ export function planMeterView(overview: PlansOverviewResponse, nowUtcMs: number)
 /** A share the CLI did not print, or one no longer true after its reset: never a guess. */
 export const WINDOW_NOT_REPORTED = 'not reported';
 
+/** The sentences the plan helpers write, by code; the UI fills them from its catalog. */
+export type PlanTextCode = 'notReported' | 'underMinute' | 'spanDays' | 'spanHours' | 'spanMinutes' | 'resetAgo' | 'resetsIn' | 'readAgo'
+  | 'limitReached' | 'limitReachedWindow' | 'ring' | 'ringNote';
+export type PlanText = (code: PlanTextCode, params: Readonly<Record<string, string | number>>) => string;
+const ENGLISH: Readonly<Record<PlanTextCode, string>> = {
+  notReported: WINDOW_NOT_REPORTED, underMinute: 'under a minute', spanDays: '{d}d {h}h', spanHours: '{h}h {m}m', spanMinutes: '{m}m',
+  resetAgo: 'reset {span} ago: not known until the CLI runs again', resetsIn: 'resets in {span}', readAgo: 'read {span} ago',
+  limitReached: 'Plan limit reached', limitReachedWindow: 'Plan limit reached, {label} window {percent}% used',
+  ring: 'Plan, {label} window: {percent}% used', ringNote: 'Plan, {label} window: {percent}% used, {note}',
+};
+/** English, for callers that pass no translator. */
+export const PLAN_TEXT_EN: PlanText = (code, params) => ENGLISH[code].replace(/\{(\w+)\}/gu, (whole, name: string) => String(params[name] ?? whole));
+
 /** `2d 4h`, `3h 05m`, `12m`, `under a minute`. */
-export function formatSpan(ms: number): string {
+export function formatSpan(ms: number, say: PlanText = PLAN_TEXT_EN): string {
   const minutes = Math.floor(Math.max(0, ms) / 60_000);
-  if (minutes < 1) return 'under a minute';
+  if (minutes < 1) return say('underMinute', {});
   const [d, h, m] = [Math.floor(minutes / 1440), Math.floor((minutes % 1440) / 60), minutes % 60];
-  if (d > 0) return `${String(d)}d ${String(h)}h`;
-  if (h > 0) return `${String(h)}h ${String(m).padStart(2, '0')}m`;
-  return `${String(m)}m`;
+  if (d > 0) return say('spanDays', { d, h });
+  if (h > 0) return say('spanHours', { h, m: String(m).padStart(2, '0') });
+  return say('spanMinutes', { m });
 }
 
 /** The share shown for a window: full while a hit holds it, else none once it reset or when the CLI printed none. */
@@ -89,12 +102,12 @@ export function windowShare(w: PlanWindowState): number | null {
 }
 
 /** The words under a window's bar: its reset, how old the reading is, or that it reset since. */
-export function windowNotes(w: PlanWindowState, nowUtcMs: number): readonly string[] {
+export function windowNotes(w: PlanWindowState, nowUtcMs: number, say: PlanText = PLAN_TEXT_EN): readonly string[] {
   const notes: string[] = [];
   const resets = w.sample.resets_at_utc_ms;
-  if (w.reset_since === true && resets != null) notes.push(`reset ${formatSpan(nowUtcMs - resets)} ago: not known until the CLI runs again`);
-  else if (resets != null) notes.push(`resets in ${formatSpan(resets - nowUtcMs)}`);
-  if (w.stale === true) notes.push(`read ${formatSpan(nowUtcMs - w.read_at_utc_ms)} ago`);
+  if (w.reset_since === true && resets != null) notes.push(say('resetAgo', { span: formatSpan(nowUtcMs - resets, say) }));
+  else if (resets != null) notes.push(say('resetsIn', { span: formatSpan(resets - nowUtcMs, say) }));
+  if (w.stale === true) notes.push(say('readAgo', { span: formatSpan(nowUtcMs - w.read_at_utc_ms, say) }));
   return notes;
 }
 
@@ -107,8 +120,8 @@ export function windowTone(w: PlanWindowState): MeterTone {
 }
 
 /** "read N ago" for a reading drawn without colour, else `null`. */
-export function uncolouredNote(w: PlanWindowState, nowUtcMs: number): string | null {
-  return windowShare(w) !== null && windowTone(w) === 'none' ? `read ${formatSpan(nowUtcMs - w.read_at_utc_ms)} ago` : null;
+export function uncolouredNote(w: PlanWindowState, nowUtcMs: number, say: PlanText = PLAN_TEXT_EN): string | null {
+  return windowShare(w) !== null && windowTone(w) === 'none' ? say('readAgo', { span: formatSpan(nowUtcMs - w.read_at_utc_ms, say) }) : null;
 }
 
 /** The tightest window of one CLI that has a share, for its sidebar bar; `null` without one. */
@@ -132,17 +145,17 @@ export interface PlanRing {
 
 /** Calm below the warning, amber with its number from it, red from critical or at a limit, no
  *  colour for a stale reading without a reset; `null` when the CLI reported nothing. */
-export function planRing(view: PlanMeterView | null, harnessId: string | null): PlanRing | null {
+export function planRing(view: PlanMeterView | null, harnessId: string | null, say: PlanText = PLAN_TEXT_EN): PlanRing | null {
   if (view === null || harnessId === null) return null;
   const w = tightestWindow(view.windows, harnessId);
   const share = w === null ? null : windowShare(w);
   const percent = share === null ? null : Math.round(share);
   if (view.atLimit.includes(harnessId)) {
-    return { tone: 'red', percent, text: percent === null ? 'Plan limit reached' : `Plan limit reached, ${w?.sample.label ?? ''} window ${String(percent)}% used` };
+    return { tone: 'red', percent, text: percent === null ? say('limitReached', {}) : say('limitReachedWindow', { label: w?.sample.label ?? '', percent }) };
   }
   if (w === null || percent === null) return null;
-  const note = uncolouredNote(w, view.nowUtcMs);
-  const text = `Plan, ${w.sample.label} window: ${String(percent)}% used${note === null ? '' : `, ${note}`}`;
+  const note = uncolouredNote(w, view.nowUtcMs, say);
+  const text = note === null ? say('ring', { label: w.sample.label, percent }) : say('ringNote', { label: w.sample.label, percent, note });
   return { tone: windowTone(w), percent, text };
 }
 

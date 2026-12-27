@@ -5,6 +5,7 @@ import type {
   FlowNode, InvocationPromptPartsResponse, NodeKind, PromptPartSourceCategory, RecordedPromptPart,
 } from '@prometheon/contracts';
 import { NodeInspectorDrawer } from './NodeInspectorDrawer';
+import { setLocale, translate } from '@prometheon/ui';
 import { PROMPT_SOURCE_LABEL, PromptPartsBreakdown } from './PromptSourcesPanel';
 
 afterEach(() => {
@@ -33,11 +34,29 @@ function agentNode(kind: NodeKind = { Agent: { agent_id: 'agt_writer', output_gl
 }
 
 describe('PromptPartsBreakdown', () => {
+  it('reads in Spanish', () => {
+    setLocale('es');
+    try {
+      render(<PromptPartsBreakdown response={response(true)} />);
+      const cases: readonly (readonly [string, string])[] = [
+        ['prompt-part-0-category', 'Paso del flujo'],
+        ['prompt-part-7-category', 'Relevo'],
+        ['prompt-part-1-method', 'estimado'],
+        ['prompt-parts-total', `${(10_045).toLocaleString('es')} tokens · algunos estimados`],
+        ['prompt-parts-shares-0-tokens', `${(1005).toLocaleString('es')} tokens · 10 %`],
+      ];
+      for (const [testId, expected] of cases) expect(screen.getByTestId(testId).textContent).toBe(expected);
+      expect(screen.getByTestId('prompt-parts-scope').textContent).toContain('no lo que la CLI añade');
+    } finally {
+      setLocale(null);
+    }
+  });
+
   it('shows every source category with its item and tokens, marking estimated rows only among counted ones', () => {
     render(<PromptPartsBreakdown response={response(true)} />);
     CATEGORIES.forEach((category, i) => {
       const id = `prompt-part-${String(i)}`;
-      expect(screen.getByTestId(`${id}-category`).textContent).toBe(PROMPT_SOURCE_LABEL[category]);
+      expect(screen.getByTestId(`${id}-category`).textContent).toBe(translate('en', PROMPT_SOURCE_LABEL[category]));
       expect(screen.getByTestId(`${id}-item`).textContent).toBe(`item-${category}`);
       const count = screen.getByTestId(`${id}-tokens`);
       expect(count.textContent).toBe(`${(1000 + i).toLocaleString()} tokens`);

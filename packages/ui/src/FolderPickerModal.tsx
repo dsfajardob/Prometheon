@@ -9,6 +9,7 @@ import type {
 import { Button } from './Button';
 import { ErrorBanner } from './ErrorBanner';
 import { cn } from './classNames';
+import { getLocale, translate, useI18n } from './i18n';
 
 export interface FolderPickerModalProps {
   readonly isOpen: boolean;
@@ -91,7 +92,7 @@ function formatErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message.trim().length > 0) {
     return error.message;
   }
-  return 'Could not browse directory.';
+  return translate(getLocale(), 'ui.folder.browseFailed');
 }
 
 type FolderPickerDialogContentProps = Omit<FolderPickerModalProps, 'isOpen'>;
@@ -99,8 +100,9 @@ type FolderPickerDialogContentProps = Omit<FolderPickerModalProps, 'isOpen'>;
 function FolderPickerDialogContent(
   props: FolderPickerDialogContentProps,
 ): ReactElement {
+  const { t } = useI18n();
   const {
-    title = 'Select Folder',
+    title = t('ui.folder.select'),
     initialPath,
     requireWritable = false,
     onBrowse,
@@ -284,7 +286,7 @@ function FolderPickerDialogContent(
       trimmedName === '..'
     ) {
       setErrorMessage(
-        'Enter a valid folder name without slashes or relative segments.',
+        t('ui.folder.invalidName'),
       );
       return;
     }
@@ -427,8 +429,8 @@ function FolderPickerDialogContent(
             onClick={(): void => {
               onClose();
             }}
-            ariaLabel="Close folder picker"
-            title="Close"
+            ariaLabel={t('ui.folder.close')}
+            title={t('ui.common.close')}
           >
             <svg
               aria-hidden="true"
@@ -450,7 +452,7 @@ function FolderPickerDialogContent(
               size="sm"
               disabled={!canGoUp}
               testId="folder-picker-up"
-              ariaLabel="Go to parent folder"
+              ariaLabel={t('ui.folder.parent')}
               onClick={(): void => {
                 if (
                   response?.parent_path !== undefined &&
@@ -471,11 +473,11 @@ function FolderPickerDialogContent(
               >
                 <path d="M8 12.5V3.5M4.5 7L8 3.5 11.5 7" />
               </svg>
-              <span>Up</span>
+              <span>{t('ui.folder.up')}</span>
             </Button>
 
             <nav
-              aria-label="Folder breadcrumbs"
+              aria-label={t('ui.folder.breadcrumbs')}
               className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto py-1"
             >
               {breadcrumbs.length > 0 ? (
@@ -503,7 +505,7 @@ function FolderPickerDialogContent(
                 ))
               ) : (
                 <span className="px-1 font-mono text-xs text-muted-foreground">
-                  {isLoading ? 'Loading...' : 'No path loaded'}
+                  {t(isLoading ? 'ui.folder.loading' : 'ui.folder.noPath')}
                 </span>
               )}
             </nav>
@@ -516,7 +518,7 @@ function FolderPickerDialogContent(
             <input
               type="text"
               data-testid="folder-picker-path-input"
-              aria-label="Direct folder path"
+              aria-label={t('ui.folder.path')}
               value={pathInput}
               onChange={(event): void => {
                 setPathInput(event.currentTarget.value);
@@ -530,7 +532,7 @@ function FolderPickerDialogContent(
               size="sm"
               disabled={isLoading || pathInput.trim().length === 0}
             >
-              Go
+              {t('ui.folder.go')}
             </Button>
           </form>
         </div>
@@ -538,7 +540,7 @@ function FolderPickerDialogContent(
         <div className="flex min-h-0 flex-1">
           <aside className="w-44 shrink-0 overflow-y-auto border-r border-border bg-muted/45 p-2.5">
             <p className="px-2 pb-1.5 text-xs font-medium text-muted-foreground">
-              Locations
+              {t('ui.folder.locations')}
             </p>
             <div className="flex flex-col gap-0.5">
               {(response?.shortcuts ?? []).map((shortcut: FsShortcut) => {
@@ -583,12 +585,12 @@ function FolderPickerDialogContent(
               <input
                 type="text"
                 data-testid="folder-picker-filter"
-                aria-label="Filter folders"
+                aria-label={t('ui.folder.filter')}
                 value={filterQuery}
                 onChange={(event): void => {
                   setFilterQuery(event.currentTarget.value);
                 }}
-                placeholder="Filter folders..."
+                placeholder={t('ui.folder.filterPlaceholder')}
                 className="h-7 min-w-[160px] flex-1 rounded-md border border-input bg-field px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
 
@@ -600,7 +602,7 @@ function FolderPickerDialogContent(
                   onChange={handleShowHiddenChange}
                   className="size-3.5 rounded-xs border-input bg-card accent-primary"
                 />
-                <span>Show hidden</span>
+                <span>{t('ui.folder.showHidden')}</span>
               </label>
 
               {onCreateFolder !== undefined ? (
@@ -618,7 +620,7 @@ function FolderPickerDialogContent(
                     setErrorMessage(null);
                   }}
                 >
-                  + New folder
+                  {t('ui.folder.newFolder')}
                 </Button>
               ) : null}
             </div>
@@ -628,14 +630,14 @@ function FolderPickerDialogContent(
                 <input
                   type="text"
                   data-testid="folder-picker-new-folder-input"
-                  aria-label="New folder name"
+                  aria-label={t('ui.folder.newFolderName')}
                   value={newFolderName}
                   disabled={isCreating}
                   onChange={(event): void => {
                     setNewFolderName(event.currentTarget.value);
                   }}
                   onKeyDown={handleNewFolderKeyDown}
-                  placeholder="New folder name..."
+                  placeholder={t('ui.folder.newFolderPlaceholder')}
                   className="h-7 min-w-0 flex-1 rounded-md border border-input bg-field px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                 />
                 <Button
@@ -647,7 +649,7 @@ function FolderPickerDialogContent(
                     void handleCreateFolderSubmit();
                   }}
                 >
-                  {isCreating ? 'Creating...' : 'Create'}
+                  {t(isCreating ? 'ui.folder.creating' : 'ui.folder.create')}
                 </Button>
               </div>
             ) : null}
@@ -669,13 +671,11 @@ function FolderPickerDialogContent(
             >
               {isLoading && response === null ? (
                 <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-                  Loading folders...
+                  {t('ui.folder.loadingFolders')}
                 </div>
               ) : visibleEntries.length === 0 ? (
                 <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-                  {normalizedFilter.length > 0
-                    ? 'No matching folders'
-                    : 'No subfolders in this directory'}
+                  {t(normalizedFilter.length > 0 ? 'ui.folder.noMatch' : 'ui.folder.empty')}
                 </div>
               ) : (
                 <ul className="flex flex-col gap-0.5">
@@ -742,7 +742,7 @@ function FolderPickerDialogContent(
                             ) : null}
                             {!entry.is_writable_on_disk ? (
                               <span className="inline-flex shrink-0 items-center rounded-sm border border-status-warning/40 bg-status-warning/12 px-2 py-0.5 text-[10px] text-status-warning">
-                                Read-only
+                                {t('ui.folder.readOnly')}
                               </span>
                             ) : null}
                           </div>
@@ -750,8 +750,8 @@ function FolderPickerDialogContent(
                           <button
                             type="button"
                             data-testid={`folder-picker-enter-${entry.name}`}
-                            aria-label={`Open ${entry.name}`}
-                            title={`Open ${entry.name}`}
+                            aria-label={t('ui.folder.open', { name: entry.name })}
+                            title={t('ui.folder.open', { name: entry.name })}
                             onClick={(event): void => {
                               event.stopPropagation();
                               void loadDirectory(entry.path, includeHidden);
@@ -788,7 +788,7 @@ function FolderPickerDialogContent(
                 data-testid="folder-picker-writable-warning"
                 className="text-[11px] text-status-warning"
               >
-                Selected folder is read-only. Choose a writable folder.
+                {t('ui.folder.readOnlyWarning')}
               </p>
             ) : null}
           </div>
@@ -801,7 +801,7 @@ function FolderPickerDialogContent(
                 onClose();
               }}
             >
-              Cancel
+              {t('ui.common.cancel')}
             </Button>
             <Button
               variant="primary"
@@ -812,7 +812,7 @@ function FolderPickerDialogContent(
                 void handleConfirmSelection();
               }}
             >
-              {isChecking ? 'Checking...' : 'Select Folder'}
+              {t(isChecking ? 'ui.folder.checking' : 'ui.folder.select')}
             </Button>
           </div>
         </footer>

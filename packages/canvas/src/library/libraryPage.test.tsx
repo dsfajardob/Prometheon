@@ -12,6 +12,7 @@ import type {
 } from '@prometheon/contracts';
 import { LibraryHttpError, useLibraryStore, useNavigationStore } from '@prometheon/domain';
 import type { LibraryApiClient } from '@prometheon/domain';
+import { setLocale } from '@prometheon/ui';
 import { LibraryPage } from './LibraryPage';
 
 function makeMockClient(overrides: Partial<LibraryApiClient> = {}): LibraryApiClient {
@@ -345,6 +346,25 @@ describe('LibraryPage', () => {
     fireEvent.click(within(drawer).getByTestId('plugin-settings-open'));
     expect(useNavigationStore.getState().activePage).toBe('settings');
     expect(useNavigationStore.getState().settingsSectionId).toBe('plugins');
+  });
+
+  it('says the item drawer in Spanish and keeps the wire values and names as sent', async () => {
+    const item: LibraryScannedItem = {
+      id: 'mcp_gh', source_id: 'src_gh', kind: 'McpServer', name: 'github-mcp', description: '', rel_path: 'mcp.json',
+      env_names: [], warnings: ['RunsLocalProcess'], enabled: false, usage_count: 2,
+      cli_support: [{ harness_id: 'Codex', level: 'PromptFallback' }],
+    };
+    const client = makeMockClient({ listItems: vi.fn(async () => [item]), getItem: vi.fn(async () => item) });
+    setLocale('es');
+    try {
+      render(<LibraryPage libraryClient={client} />);
+      fireEvent.click(await screen.findByTestId('library-item-mcp_gh'));
+      const drawer = (await screen.findByTestId('library-item-detail-drawer')).textContent;
+      for (const text of ['Servidor MCP', '2 usos', 'Ejecuta un proceso local', 'Codex: Por el prompt', 'github-mcp']) expect(drawer).toContain(text);
+      for (const text of ['McpServer', 'uses', 'Runs local process', 'PromptFallback']) expect(drawer).not.toContain(text);
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('adds a Local MCP server with bare env variable names only', async () => {

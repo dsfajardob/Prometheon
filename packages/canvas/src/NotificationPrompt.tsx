@@ -10,7 +10,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { AppSettingsState, NotificationPort } from '@prometheon/domain';
-import { Button } from '@prometheon/ui';
+import { Button, useI18n } from '@prometheon/ui';
 
 /** How long a session must have run, seen from this page, before the question is asked. */
 export const NOTIFICATION_PROMPT_DELAY_MS = 60_000;
@@ -64,6 +64,7 @@ export function NotificationPrompt(props: NotificationPromptProps): ReactElement
     return (): void => { window.clearTimeout(timer); };
   }, [running, due]);
 
+  const { t } = useI18n();
   const shown = due && !answered && !enabled && notifier.permission() === 'default' && !askedBefore();
   const answer = (): void => { rememberAnswer(); setAnswered(true); };
   const notNow = answer;
@@ -87,10 +88,10 @@ export function NotificationPrompt(props: NotificationPromptProps): ReactElement
           className="pointer-events-auto flex items-center gap-3 rounded-lg border border-border bg-popover py-2 pr-2 pl-3.5 text-sm text-popover-foreground shadow-pop"
           data-testid="notification-prompt" onKeyDown={onKeyDown}
         >
-          <span>Tell you when something needs you?</span>
+          <span>{t('notificationPrompt.ask')}</span>
           <div className="flex items-center gap-1">
-            <Button variant="secondary" size="sm" testId="notification-prompt-turn-on" onClick={(): void => { void turnOn(); }}>Turn on</Button>
-            <Button variant="ghost" size="sm" testId="notification-prompt-not-now" onClick={notNow}>Not now</Button>
+            <Button variant="secondary" size="sm" testId="notification-prompt-turn-on" onClick={(): void => { void turnOn(); }}>{t('notificationPrompt.turnOn')}</Button>
+            <Button variant="ghost" size="sm" testId="notification-prompt-not-now" onClick={notNow}>{t('notificationPrompt.notNow')}</Button>
           </div>
         </div>
       ) : null}

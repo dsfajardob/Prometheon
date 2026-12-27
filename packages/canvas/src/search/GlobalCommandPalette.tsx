@@ -5,22 +5,13 @@ import { APP_PAGES } from '@prometheon/domain';
 import type { AppPage, AttentionRow } from '@prometheon/domain';
 import {
   Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut,
-  useTheme,
+  setLocale, useI18n, useTheme,
 } from '@prometheon/ui';
+import type { Locale } from '@prometheon/ui';
 import { searchSettings } from '../settings/settingsSearch';
 
-/** The words of the sidebar's entries: the palette's "Go to" mirrors them. */
-const PAGE_LABELS: Readonly<Record<AppPage, string>> = {
-  home: 'Home', search: 'Search', dashboard: 'Dashboard', watch: 'Watch', agents: 'Agents', library: 'Library', flows: 'Flows',
-  builder: 'Builder', settings: 'Settings', glossary: 'Glossary', compare: 'Compare sessions', plans: 'Plans',
-  diagnostics: 'Diagnostics',
-};
-
-/** The heading of each kind of hit, in the order the groups are shown. */
-const KIND_GROUPS: readonly (readonly [SearchEntityKind, string])[] = [
-  ['project', 'Projects'], ['session', 'Sessions'], ['turn', 'Turns'], ['card', 'Cards'], ['document', 'Documents'],
-  ['chat', 'Chats'], ['summary', 'Summaries'], ['flow', 'Flows'], ['agent', 'Agents'], ['setting', 'Settings'],
-];
+/** The kinds of hit, in the order their groups are shown; each heading is `palette.kind.<kind>`. */
+const KIND_GROUPS: readonly SearchEntityKind[] = ['project', 'session', 'turn', 'card', 'document', 'chat', 'summary', 'flow', 'agent', 'setting'];
 
 /** How long typing rests before the daemon is asked. */
 const SEARCH_DELAY_MS = 150;
@@ -53,6 +44,8 @@ export interface GlobalCommandPaletteProps {
   /** Opens where the item is settled: its session, or Home for one that has none. */
   readonly onOpenNeedsYou: (item: AttentionRow) => void;
   readonly onOpenHit: (hit: SearchHit) => void;
+  /** Switches the app's language and saves it as `locale.language`; without it the language only switches. */
+  readonly onSetLanguage?: ((next: Locale) => void) | undefined;
   /** Templates, harness screens and the like: listed once a word they hold is typed. */
   readonly entries?: readonly PaletteEntry[] | undefined;
 }
@@ -125,42 +118,52 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
   const waiting = typed ? needsYou : needsYou.slice(0, NEEDS_YOU_SHOWN);
   const entryGroups = matchEntries(props.entries ?? [], query);
   const theme = useTheme();
+  const { locale, t } = useI18n();
+  // The words of the sidebar's entries: the palette's "Go to" mirrors them.
+  const pageLabel = (page: AppPage): string => t(`shell.page.${page}`);
+  const otherLocale: Locale = locale === 'es' ? 'en' : 'es';
   const nextTheme = theme.resolvedTheme === 'dark' ? 'light' : 'dark';
   return (
-    <CommandDialog open={open} onOpenChange={(next): void => { if (!next) setQuery(''); onOpenChange(next); }} title="Search" testId="global-command-palette">
+    <CommandDialog open={open} onOpenChange={(next): void => { if (!next) setQuery(''); onOpenChange(next); }} title={t('shell.page.search')} testId="global-command-palette">
       <Command query={query} onQueryChange={setQuery}>
-        <CommandInput placeholder="Search projects, sessions, cards, flows, settings…" testId="global-command-input" />
+        <CommandInput placeholder={t('palette.placeholder')} testId="global-command-input" />
         <CommandList>
-          <CommandGroup heading="Go to">
+          <CommandGroup heading={t('palette.goTo')}>
             {APP_PAGES.map((page) => (
-              <CommandItem key={page} keywords={[PAGE_LABELS[page], page]} testId={`palette-page-${page}`} onSelect={done(() => { props.onGoTo(page); })}>
-                {PAGE_LABELS[page]}
+              <CommandItem key={page} keywords={[pageLabel(page), page]} testId={`palette-page-${page}`} onSelect={done(() => { props.onGoTo(page); })}>
+                {pageLabel(page)}
               </CommandItem>
             ))}
             {/* The glossary's own terms are listed by HELP-02, which brings GLOSSARY_TERMS. */}
-            <CommandItem keywords={['Glossary', 'terms', 'words', 'help']} testId="palette-page-glossary" onSelect={done(() => { props.onGoTo('glossary'); })}>
-              Glossary
+            <CommandItem keywords={[pageLabel('glossary'), 'Glossary', 'terms', 'words', 'help']} testId="palette-page-glossary" onSelect={done(() => { props.onGoTo('glossary'); })}>
+              {pageLabel('glossary')}
             </CommandItem>
-            <CommandItem keywords={[PAGE_LABELS.diagnostics, 'doctor', 'git', 'prerequisites']} testId="palette-page-diagnostics" onSelect={done(() => { props.onGoTo('diagnostics'); })}>{PAGE_LABELS.diagnostics}</CommandItem>
-            <CommandItem keywords={['New session', 'start session']} testId="palette-new-session" onSelect={done(props.onStartSession)}>
-              New session
+            <CommandItem keywords={[pageLabel('diagnostics'), 'Diagnostics', 'doctor', 'git', 'prerequisites']} testId="palette-page-diagnostics" onSelect={done(() => { props.onGoTo('diagnostics'); })}>{pageLabel('diagnostics')}</CommandItem>
+            <CommandItem keywords={[t('palette.newSession'), 'New session', 'start session']} testId="palette-new-session" onSelect={done(props.onStartSession)}>
+              {t('palette.newSession')}
             </CommandItem>
             <CommandItem keywords={['Theme', 'dark', 'light', 'appearance', 'mode']} testId="palette-toggle-theme" onSelect={done(() => { theme.setPreference(nextTheme); })}>
-              {nextTheme === 'dark' ? 'Switch to dark theme' : 'Switch to light theme'}
+              {t(nextTheme === 'dark' ? 'palette.darkTheme' : 'palette.lightTheme')}
+            </CommandItem>
+            <CommandItem
+              keywords={['Language', 'Idioma', 'English', 'Español', 'Spanish', 'inglés', 'español']} testId={`palette-language-${otherLocale}`}
+              onSelect={done(() => { (props.onSetLanguage ?? setLocale)(otherLocale); })}
+            >
+              {t(otherLocale === 'es' ? 'palette.toSpanish' : 'palette.toEnglish')}
             </CommandItem>
           </CommandGroup>
           {waiting.length > 0 ? (
-            <CommandGroup heading="Needs you">
+            <CommandGroup heading={t('palette.needsYou')}>
               {waiting.map((item) => (
                 <CommandItem key={item.id} keywords={[item.sentence, item.session_title, item.project_name]} testId={`palette-needs-you-${item.id}`} onSelect={done(() => { props.onOpenNeedsYou(item); })}>
                   <span className="min-w-0 truncate">{item.sentence}</span>
-                  <CommandShortcut>{item.session_id.length > 0 ? 'Open session' : 'Open Home'}</CommandShortcut>
+                  <CommandShortcut>{t(item.session_id.length > 0 ? 'palette.openSession' : 'palette.openHome')}</CommandShortcut>
                 </CommandItem>
               ))}
             </CommandGroup>
           ) : null}
           {settingHits.length > 0 ? (
-            <CommandGroup heading="Settings">
+            <CommandGroup heading={pageLabel('settings')}>
               {settingHits.slice(0, 8).map((hit) => (
                 <CommandItem key={`${hit.sectionId}:${hit.entryId ?? ''}`} testId={`palette-setting-${hit.sectionId}-${hit.entryId ?? 'section'}`} onSelect={done(() => { props.onOpenSettings(hit.sectionId); })}>
                   <span className="min-w-0 truncate">{hit.label}</span>
@@ -179,11 +182,11 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
               ))}
             </CommandGroup>
           ))}
-          {KIND_GROUPS.map(([kind, heading]) => {
+          {KIND_GROUPS.map((kind) => {
             const ofKind = hits.filter((h) => h.kind === kind);
             if (ofKind.length === 0) return null;
             return (
-              <CommandGroup key={kind} heading={heading}>
+              <CommandGroup key={kind} heading={t(`palette.kind.${kind}`)}>
                 {ofKind.map((hit, i) => (
                   <CommandItem key={`${kind}-${String(i)}`} testId={`palette-hit-${kind}-${String(i)}`} onSelect={done(() => { props.onOpenHit(hit); })}>
                     <span className="flex min-w-0 flex-col">
@@ -196,8 +199,8 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
               </CommandGroup>
             );
           })}
-          {typed && hits.length === 0 && settingHits.length === 0 && entryGroups.length === 0 ? <CommandEmpty>Nothing found yet.</CommandEmpty> : null}
-          {stale ? <p className="px-2 py-1 text-[11px] text-muted-foreground" data-testid="palette-index-stale">Search is catching up with recent changes.</p> : null}
+          {typed && hits.length === 0 && settingHits.length === 0 && entryGroups.length === 0 ? <CommandEmpty>{t('palette.empty')}</CommandEmpty> : null}
+          {stale ? <p className="px-2 py-1 text-[11px] text-muted-foreground" data-testid="palette-index-stale">{t('palette.stale')}</p> : null}
         </CommandList>
       </Command>
     </CommandDialog>

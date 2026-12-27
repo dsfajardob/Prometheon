@@ -2,7 +2,6 @@ import { useContext, useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import {
   PlanWindowsContext,
-  WINDOW_NOT_REPORTED,
   describeNodeAgent,
   flowNodeHarnessId,
   getNodeKindTag,
@@ -42,9 +41,14 @@ import {
   QuotaStatusBadge,
   TokenChip,
   cn,
+  formatDateTime,
+  formatNumber,
+  getLocale,
+  translate,
+  useI18n,
   useInvocationRecord,
 } from '@prometheon/ui';
-import type { UiQuotaKind } from '@prometheon/ui';
+import type { Locale, UiQuotaKind, UseI18nResult } from '@prometheon/ui';
 import {
   AssetAndDiffPanel,
   buildAssetUrl,
@@ -103,7 +107,7 @@ interface QuotaPresentation {
 }
 
 /** One invocation's own record: its time and tokens, "not reported" when an incomplete record counted none. */
-export function invocationFacts(inv: InvocationRecord): string {
+export function invocationFacts(inv: InvocationRecord, locale: Locale = getLocale()): string {
   const reported = inv.reported_tokens;
   // A count is "not reported" when the run counted none and its usage record left it out; a
   // record kept before usage records were says so only as a whole, when it is incomplete.
@@ -112,38 +116,22 @@ export function invocationFacts(inv: InvocationRecord): string {
     old || (counted === 0 && reported != null && value == null);
   const inputMissing = missing(inv.input_tokens, reported?.input_tokens);
   const outputMissing = missing(inv.output_tokens, reported?.output_tokens);
-  const part = (counted: number, gone: boolean, name: string): string =>
-    gone ? `${name} not reported` : `${counted.toLocaleString('en-US')} ${name}`;
+  const part = (counted: number, gone: boolean, side: 'in' | 'out'): string => {
+    const name = translate(locale, `inspector.facts.${side}`);
+    return gone ? translate(locale, 'inspector.facts.notReported', { name }) : `${formatNumber(counted, locale)} ${name}`;
+  };
   const tokens = inputMissing && outputMissing
-    ? 'tokens not reported'
+    ? translate(locale, 'inspector.facts.tokensNotReported')
     : `${part(inv.input_tokens, inputMissing, 'in')} · ${part(inv.output_tokens, outputMissing, 'out')}`;
-  return `This run: ${(inv.duration_ms / 1000).toFixed(1)} s · ${tokens}`;
+  const seconds = formatNumber(inv.duration_ms / 1000, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  return translate(locale, 'inspector.facts.thisRun', { seconds, tokens });
 }
 
-function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
-  switch (tag) {
-    case 'Start':
-      return 'Start';
-    case 'End':
-      return 'End';
-    case 'Input':
-      return 'Input';
-    case 'Agent':
-      return 'Agent';
-    case 'Code':
-      return 'Code';
-    case 'LoopController':
-      return 'Loop';
-    case 'Router':
-      return 'Router';
-    case 'SubFlow':
-      return 'Flow';
-    default:
-      return tag satisfies never;
-  }
+function formatNodeKindDisplayLabel(tag: NodeKindTag, locale: Locale): string {
+  return translate(locale, `inspector.kind.${tag}`);
 }
 
-function presentQuotaStatus(quota: QuotaStatus): QuotaPresentation {
+function presentQuotaStatus(quota: QuotaStatus, locale: Locale): QuotaPresentation {
   if (quota === 'Healthy') {
     return { kind: 'Healthy', detail: undefined };
   }
@@ -155,7 +143,7 @@ function presentQuotaStatus(quota: QuotaStatus): QuotaPresentation {
     if (resetMs !== undefined && resetMs !== null) {
       return {
         kind: 'Exhausted',
-        detail: `${quota.Exhausted.provider} (resets ${new Date(resetMs).toLocaleString()})`,
+        detail: translate(locale, 'inspector.quotaResets', { provider: quota.Exhausted.provider, when: formatDateTime(resetMs, locale) }),
       };
     }
     return { kind: 'Exhausted', detail: quota.Exhausted.provider };
@@ -163,30 +151,27 @@ function presentQuotaStatus(quota: QuotaStatus): QuotaPresentation {
   return quota satisfies never;
 }
 
-export function formatBreakReason(reason: BreakReason): string {
+export function formatBreakReason(reason: BreakReason, locale: Locale = getLocale()): string {
   if (typeof reason === 'string') {
     switch (reason) {
       case 'MaxIterationsReached':
-        return 'Max iterations reached';
       case 'TimeoutReached':
-        return 'Wall-clock timeout reached';
       case 'LoopTokenBudgetReached':
-        return 'Loop token budget reached';
       case 'RunTokenBudgetReached':
-        return 'Run token budget reached';
+        return translate(locale, `inspector.break.${reason}`);
       default:
         return reason satisfies never;
     }
   }
   if ('DataConditionMet' in reason) {
-    return `Data condition #${String(reason.DataConditionMet.predicate_index)} met`;
+    return translate(locale, 'inspector.break.data', { index: reason.DataConditionMet.predicate_index });
   }
   if ('QuotaTriggered' in reason) {
-    const quota = presentQuotaStatus(reason.QuotaTriggered.status);
+    const quota = presentQuotaStatus(reason.QuotaTriggered.status, locale);
     if (quota.detail !== undefined && quota.detail.length > 0) {
-      return `Quota triggered (${quota.kind}: ${quota.detail})`;
+      return translate(locale, 'inspector.break.quotaDetail', { kind: quota.kind, detail: quota.detail });
     }
-    return `Quota triggered (${quota.kind})`;
+    return translate(locale, 'inspector.break.quota', { kind: quota.kind });
   }
   return reason satisfies never;
 }
@@ -204,10 +189,10 @@ function formatDataPredicate(predicate: DataPredicate): string {
   return predicate satisfies never;
 }
 
-function renderOutputGlobsRow(outputGlobs: readonly string[]): ReactElement {
+function renderOutputGlobsRow(outputGlobs: readonly string[], t: UseI18nResult['t']): ReactElement {
   return (
     <div>
-      <dt className="text-muted-foreground">Output Globs</dt>
+      <dt className="text-muted-foreground">{t('inspector.outputGlobs')}</dt>
       <dd className="mt-1 flex flex-wrap gap-1.5">
         {outputGlobs.length > 0 ? (
           outputGlobs.map((glob, index) => (
@@ -220,7 +205,7 @@ function renderOutputGlobsRow(outputGlobs: readonly string[]): ReactElement {
             </Badge>
           ))
         ) : (
-          <span className="font-mono text-muted-foreground">(none)</span>
+          <span className="font-mono text-muted-foreground">{t('inspector.noneParen')}</span>
         )}
       </dd>
     </div>
@@ -243,12 +228,13 @@ function resolveComposedPrompt(runtime: NodeRuntimeState | undefined, nodeSnapsh
 function renderNodeKindMetadata(
   node: FlowNode,
   rosterAgents: readonly AgentProfile[] | undefined,
+  t: UseI18nResult['t'],
 ): ReactElement {
   const { kind } = node;
   if ('Start' in kind) {
     return (
       <p className="text-xs text-muted-foreground">
-        Flow entry anchor (`▷ Start`). Initiates the first turn of the flow.
+        {t('inspector.startNote')}
       </p>
     );
   }
@@ -256,8 +242,7 @@ function renderNodeKindMetadata(
   if ('End' in kind) {
     return (
       <p className="text-xs text-muted-foreground">
-        Flow terminal anchor (`□ End`). Marks completion after all turns and
-        rounds pass.
+        {t('inspector.endNote')}
       </p>
     );
   }
@@ -266,7 +251,7 @@ function renderNodeKindMetadata(
     return (
       <div className="space-y-2">
         <p className="text-xs text-muted-foreground">
-          Configured input payload:
+          {t('inspector.inputPayload')}
         </p>
         <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground">
           {JSON.stringify(kind.Input.value, null, 2)}
@@ -285,7 +270,7 @@ function renderNodeKindMetadata(
     return (
       <dl className="space-y-2 text-xs">
         <div>
-          <dt className="text-muted-foreground">Agent</dt>
+          <dt className="text-muted-foreground">{t('inspector.kind.Agent')}</dt>
           <dd
             data-testid="inspector-agent-name"
             className="mt-0.5 font-medium text-card-foreground"
@@ -301,7 +286,7 @@ function renderNodeKindMetadata(
             ) : null}
           </dd>
         </div>
-        {renderOutputGlobsRow(outputGlobs)}
+        {renderOutputGlobsRow(outputGlobs, t)}
       </dl>
     );
   }
@@ -311,44 +296,44 @@ function renderNodeKindMetadata(
     return (
       <div className="space-y-2.5 text-xs">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
-          <dt className="text-muted-foreground">Max Iterations</dt>
+          <dt className="text-muted-foreground">{t('inspector.maxIterations')}</dt>
           <dd className="font-mono tabular-nums text-card-foreground">
             {String(policy.max_iterations)}
           </dd>
-          <dt className="text-muted-foreground">Max Duration</dt>
+          <dt className="text-muted-foreground">{t('inspector.maxDuration')}</dt>
           <dd className="font-mono tabular-nums text-card-foreground">
             {policy.max_duration_ms !== undefined &&
             policy.max_duration_ms !== null
               ? `${String(policy.max_duration_ms)} ms`
-              : 'Unlimited'}
+              : t('inspector.unlimited')}
           </dd>
-          <dt className="text-muted-foreground">Max Loop Tokens</dt>
+          <dt className="text-muted-foreground">{t('inspector.maxLoopTokens')}</dt>
           <dd className="font-mono tabular-nums text-card-foreground">
             {policy.max_loop_tokens !== undefined &&
             policy.max_loop_tokens !== null
               ? String(policy.max_loop_tokens)
-              : 'Unlimited'}
+              : t('inspector.unlimited')}
           </dd>
-          <dt className="text-muted-foreground">Max Run Tokens</dt>
+          <dt className="text-muted-foreground">{t('inspector.maxRunTokens')}</dt>
           <dd className="font-mono tabular-nums text-card-foreground">
             {policy.max_run_tokens !== undefined &&
             policy.max_run_tokens !== null
               ? String(policy.max_run_tokens)
-              : 'Unlimited'}
+              : t('inspector.unlimited')}
           </dd>
-          <dt className="text-muted-foreground">Break on Quota Warning</dt>
+          <dt className="text-muted-foreground">{t('inspector.breakOnQuota')}</dt>
           <dd className="font-mono text-card-foreground">
-            {policy.break_on_quota_warning ? 'Yes' : 'No'}
+            {t(policy.break_on_quota_warning ? 'inspector.yes' : 'inspector.no')}
           </dd>
         </dl>
 
         <div className="border-t border-border pt-2">
           <p className="tabular-nums text-muted-foreground">
-            Data Predicates ({String(policy.until_data.length)})
+            {t('inspector.dataPredicates', { n: policy.until_data.length })}
           </p>
           {policy.until_data.length === 0 ? (
             <p className="mt-1 font-mono text-muted-foreground">
-              None configured
+              {t('inspector.noneConfigured')}
             </p>
           ) : (
             <ul className="mt-1 space-y-1">
@@ -371,11 +356,11 @@ function renderNodeKindMetadata(
     const routes = kind.Router.routes ?? [];
     return (
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-        <dt className="text-muted-foreground">Route Field</dt>
+        <dt className="text-muted-foreground">{t('inspector.routeField')}</dt>
         <dd className="font-mono text-card-foreground">
-          {kind.Router.route_field ?? 'Auto'}
+          {kind.Router.route_field ?? t('inspector.auto')}
         </dd>
-        <dt className="text-muted-foreground">Branches</dt>
+        <dt className="text-muted-foreground">{t('inspector.branches')}</dt>
         <dd className="font-mono tabular-nums text-card-foreground">
           {String(routes.length)}
         </dd>
@@ -386,9 +371,9 @@ function renderNodeKindMetadata(
   if ('Code' in kind) {
     return (
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-        <dt className="text-muted-foreground">Language</dt>
+        <dt className="text-muted-foreground">{t('inspector.language')}</dt>
         <dd className="font-mono text-card-foreground">{kind.Code.language}</dd>
-        <dt className="text-muted-foreground">Output</dt>
+        <dt className="text-muted-foreground">{t('inspector.output')}</dt>
         <dd className="font-mono text-card-foreground">{kind.Code.output_kind}</dd>
       </dl>
     );
@@ -397,9 +382,9 @@ function renderNodeKindMetadata(
   if ('SubFlow' in kind) {
     return (
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-        <dt className="text-muted-foreground">Flow</dt>
+        <dt className="text-muted-foreground">{t('inspector.kind.SubFlow')}</dt>
         <dd className="font-mono text-card-foreground">{kind.SubFlow.flow_id}</dd>
-        <dt className="text-muted-foreground">Output</dt>
+        <dt className="text-muted-foreground">{t('inspector.output')}</dt>
         <dd className="font-mono text-card-foreground">{kind.SubFlow.output_kind}</dd>
       </dl>
     );
@@ -412,12 +397,13 @@ function renderNodeKindMetadata(
 function StuckDetailsNotice(props: { readonly stuck: StuckDetails }): ReactElement {
   const { stuck } = props;
   const calls = stuck.repeated_calls ?? [];
+  const { t } = useI18n();
   return (
     <div data-testid="inspector-stuck-details" className="space-y-1.5 rounded-md bg-status-warning/12 px-2.5 py-1.5 text-xs text-foreground">
       <p className="flex flex-wrap items-center gap-2">
-        <span className="text-[11px] font-medium text-status-warning">Stopped as stuck</span>
+        <span className="text-[11px] font-medium text-status-warning">{t('inspector.stuck')}</span>
         <span data-testid="inspector-stuck-reason">
-          {stuck.reason === 'silence' ? 'It went quiet for too long' : 'It repeated the same calls without progress'}
+          {t(stuck.reason === 'silence' ? 'inspector.stuckSilence' : 'inspector.stuckRepeat')}
         </span>
       </p>
       {calls.length > 0 ? (
@@ -426,7 +412,7 @@ function StuckDetailsNotice(props: { readonly stuck: StuckDetails }): ReactEleme
             <li key={`${call.name}-${String(index)}`} data-testid="inspector-stuck-call" className="flex min-w-0 items-center gap-2">
               <span className="font-mono">{call.name}</span>
               <span className="min-w-0 truncate text-muted-foreground" title={call.summary}>{call.summary}</span>
-              <span className="ml-auto tabular-nums text-muted-foreground">{`${String(call.count)} times`}</span>
+              <span className="ml-auto tabular-nums text-muted-foreground">{t('inspector.times', { n: call.count })}</span>
             </li>
           ))}
         </ul>
@@ -442,18 +428,19 @@ const PLAN_FILL = { calm: 'bg-status-success', amber: 'bg-status-warning', red: 
  *  never printed one, or before the windows are read. */
 function PlanWindowBars(props: { readonly harnessId: string | null }): ReactElement | null {
   const view = useContext(PlanWindowsContext);
+  const { t } = useI18n();
   const own = (view?.windows ?? []).filter((w) => w.harness_id === props.harnessId);
   if (own.length === 0) return null;
   return (
-    <ul data-testid="inspector-plan-windows" aria-label="Plan windows" className="space-y-1.5">
+    <ul data-testid="inspector-plan-windows" aria-label={t('inspector.planWindows')} className="space-y-1.5">
       {own.map((w) => {
         const share = windowShare(w);
         const tone = windowTone(w);
-        const shown = share === null ? WINDOW_NOT_REPORTED : `${String(Math.round(share))}% used`;
+        const shown = share === null ? t('plans.text.notReported') : t('plans.used', { percent: Math.round(share) });
         return (
           <li key={w.sample.window_key} className="space-y-1">
             <div className="flex items-baseline justify-between gap-2 text-xs">
-              <span className="text-muted-foreground">{`Plan · ${w.sample.label}`}</span>
+              <span className="text-muted-foreground">{t('inspector.planWindow', { label: w.sample.label })}</span>
               <span className="tabular-nums text-foreground">{shown}</span>
             </div>
             <div className="h-1 w-full overflow-hidden rounded-full bg-muted-foreground/15">
@@ -506,6 +493,7 @@ export function NodeInspectorDrawer(
   const composedPrompt = resolveComposedPrompt(runtime, nodeSnapshot);
   const promptSources: ComposedPromptBundle | null = promptBundle ?? (composedPrompt !== null ? { system_parts: composedPrompt.parts, main_parts: [] } : null);
   const isAgentNode = 'Agent' in node.kind || 'Harness' in node.kind;
+  const { t, locale } = useI18n();
   const [activeTab, setActiveTab] = useState<InspectorTab>('logs');
   const instanceId = useId();
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
@@ -515,7 +503,7 @@ export function NodeInspectorDrawer(
   });
 
   const nodeKindTag = getNodeKindTag(node.kind);
-  const nodeKindLabel = formatNodeKindDisplayLabel(nodeKindTag);
+  const nodeKindLabel = formatNodeKindDisplayLabel(nodeKindTag, locale);
   const drawerTitle =
     'Agent' in node.kind || 'Harness' in node.kind
       ? describeNodeAgent(node, rosterAgents).title
@@ -570,7 +558,7 @@ export function NodeInspectorDrawer(
     <>
       {onInspectInvocation !== undefined && inspectableInvocationId !== null ? (
         <Button variant="secondary" size="xs" onClick={(): void => { onInspectInvocation(inspectableInvocationId); }} testId="node-inspector-open-invocation">
-          Inspect invocation
+          {t('inspector.inspectInvocation')}
         </Button>
       ) : null}
       {sameAgentTurnCount >= 2 ? (
@@ -578,13 +566,13 @@ export function NodeInspectorDrawer(
           data-testid="same-agent-multi-turn-badge"
           className="inline-flex h-5 items-center rounded-sm bg-status-warning/14 px-1.5 text-[11px] font-medium tabular-nums text-status-warning"
         >
-          {`Same agent · ${String(sameAgentTurnCount)} turns`}
+          {t('inspector.sameAgent', { n: sameAgentTurnCount })}
         </span>
       ) : null}
       {runtime !== undefined ? (
         <NodeStatusBadge status={runtime.status} />
       ) : (
-        <Badge tone="neutral">Idle</Badge>
+        <Badge tone="neutral">{t('inspector.idle')}</Badge>
       )}
     </>
   );
@@ -592,13 +580,13 @@ export function NodeInspectorDrawer(
   const renderTelemetryHeader = (): ReactElement => {
     if (runtime === undefined) {
       return (
-        <Panel title="Runtime Telemetry" testId="inspector-telemetry-panel">
+        <Panel title={t('inspector.telemetry')} testId="inspector-telemetry-panel">
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone="neutral" testId="inspector-node-status">
-              Idle
+              {t('inspector.idle')}
             </Badge>
             <span className="text-xs text-muted-foreground">
-              Run this flow to stream live telemetry and terminal logs.
+              {t('inspector.idleHint')}
             </span>
           </div>
           {isAgentNode ? <div className="pt-2.5"><PlanWindowBars harnessId={flowNodeHarnessId(node, rosterAgents ?? [])} /></div> : null}
@@ -606,10 +594,10 @@ export function NodeInspectorDrawer(
       );
     }
 
-    const quotaPresentation = presentQuotaStatus(runtime.quotaStatus);
+    const quotaPresentation = presentQuotaStatus(runtime.quotaStatus, locale);
 
     return (
-      <Panel title="Runtime Telemetry" testId="inspector-telemetry-panel">
+      <Panel title={t('inspector.telemetry')} testId="inspector-telemetry-panel">
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <NodeStatusBadge
@@ -628,7 +616,7 @@ export function NodeInspectorDrawer(
               className="tabular-nums"
               testId="inspector-iteration"
             >
-              {`Iteration ${String(runtime.iteration)}`}
+              {t('inspector.iteration', { n: runtime.iteration })}
             </Badge>
             <TokenChip
               inputTokens={runtime.tokenUsage.input_tokens}
@@ -638,7 +626,7 @@ export function NodeInspectorDrawer(
           </div>
           {invocation != null ? (
             <p data-testid="inspector-invocation-facts" className="text-xs tabular-nums text-muted-foreground">
-              {invocationFacts(invocation)}
+              {invocationFacts(invocation, locale)}
             </p>
           ) : null}
 
@@ -647,8 +635,8 @@ export function NodeInspectorDrawer(
           {runtime.status === 'Running' && runtime.guardWarning != null ? (
             <p data-testid="inspector-guard-warning" className="text-xs tabular-nums text-status-warning">
               {runtime.guardWarning.reason === 'silence'
-                ? `Quiet for ${String(runtime.guardWarning.count)} of ${String(runtime.guardWarning.limit)} minutes`
-                : `Repeated the same call ${String(runtime.guardWarning.count)} of ${String(runtime.guardWarning.limit)} times`}
+                ? t('inspector.guardQuiet', { count: runtime.guardWarning.count, limit: runtime.guardWarning.limit })
+                : t('inspector.guardRepeat', { count: runtime.guardWarning.count, limit: runtime.guardWarning.limit })}
             </p>
           ) : null}
 
@@ -658,10 +646,10 @@ export function NodeInspectorDrawer(
               className="flex flex-wrap items-center gap-2 rounded-md bg-status-warning/12 px-2.5 py-1.5 text-xs text-foreground"
             >
               <span className="text-[11px] font-medium text-status-warning">
-                Break Reason
+                {t('inspector.breakReason')}
               </span>
               <span className="font-mono tabular-nums">
-                {formatBreakReason(runtime.breakReason)}
+                {formatBreakReason(runtime.breakReason, locale)}
               </span>
             </div>
           ) : null}
@@ -683,9 +671,9 @@ export function NodeInspectorDrawer(
             {renderTelemetryHeader()}
             {(invocation?.sub_agent_count ?? 0) > 0 ? (
               <div data-testid="inspector-sub-agents" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span className="tabular-nums">{`${String(invocation?.sub_agent_count ?? 0)} sub-agents worked inside this run`}</span>
+                <span className="tabular-nums">{t('inspector.subAgents', { n: invocation?.sub_agent_count ?? 0 })}</span>
                 {onInspectInvocation !== undefined && inspectableInvocationId !== null ? (
-                  <Button variant="secondary" size="xs" testId="inspector-sub-agents-open" onClick={(): void => { onInspectInvocation(inspectableInvocationId); }}>See them</Button>
+                  <Button variant="secondary" size="xs" testId="inspector-sub-agents-open" onClick={(): void => { onInspectInvocation(inspectableInvocationId); }}>{t('inspector.seeThem')}</Button>
                 ) : null}
               </div>
             ) : null}
@@ -703,7 +691,7 @@ export function NodeInspectorDrawer(
             runtime.error !== null &&
             runtime.error.length > 0 ? (
               <ErrorBanner
-                title="Execution Error"
+                title={t('inspector.executionError')}
                 messages={[runtime.error]}
                 testId="inspector-error-banner"
               />
@@ -711,7 +699,7 @@ export function NodeInspectorDrawer(
             {invocation?.stuck != null ? <StuckDetailsNotice stuck={invocation.stuck} /> : null}
             {invocation?.moved != null ? (
               <p data-testid="inspector-invocation-move" className="text-xs text-muted-foreground">
-                {`Moved from ${invocation.moved.meant_model || invocation.moved.meant_harness_id} to ${invocation.moved.model || invocation.moved.harness_id}`}
+                {t('inspector.moved', { from: invocation.moved.meant_model || invocation.moved.meant_harness_id, to: invocation.moved.model || invocation.moved.harness_id })}
               </p>
             ) : null}
             <UnknownEventsNotice logs={logs} />
@@ -746,19 +734,19 @@ export function NodeInspectorDrawer(
             aria-labelledby={getTabId('details')}
             className="space-y-3"
           >
-            <Panel title="Node Metadata" testId="inspector-node-metadata">
+            <Panel title={t('inspector.nodeMetadata')} testId="inspector-node-metadata">
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-                <dt className="text-muted-foreground">Node ID</dt>
+                <dt className="text-muted-foreground">{t('inspector.nodeId')}</dt>
                 <dd className="truncate font-mono text-card-foreground">
                   {node.id}
                 </dd>
-                <dt className="text-muted-foreground">Label</dt>
+                <dt className="text-muted-foreground">{t('inspector.label')}</dt>
                 <dd className="truncate text-card-foreground">{node.label}</dd>
-                <dt className="text-muted-foreground">Kind</dt>
+                <dt className="text-muted-foreground">{t('inspector.kindLabel')}</dt>
                 <dd>
                   <Badge tone="accent">{nodeKindLabel}</Badge>
                 </dd>
-                <dt className="text-muted-foreground">Position</dt>
+                <dt className="text-muted-foreground">{t('inspector.position')}</dt>
                 <dd className="font-mono tabular-nums text-muted-foreground">
                   {`(${String(Math.round(node.position.x))}, ${String(Math.round(node.position.y))})`}
                 </dd>
@@ -784,10 +772,10 @@ export function NodeInspectorDrawer(
             />
 
             <Panel
-              title={`${nodeKindLabel} Configuration`}
+              title={t('inspector.kindConfig', { kind: nodeKindLabel })}
               testId="inspector-kind-metadata"
             >
-              {renderNodeKindMetadata(node, rosterAgents)}
+              {renderNodeKindMetadata(node, rosterAgents, t)}
             </Panel>
 
             {isAgentNode ? (
@@ -802,10 +790,10 @@ export function NodeInspectorDrawer(
             {isAgentNode && loadPromptParts != null && ranInvocationId !== null ? <PromptPartsBreakdown response={promptParts} /> : null}
 
             {isAgentNode && onUpdateNode !== undefined && (node.ui_meta?.turn_tasks?.length ?? 0) > 0 ? (
-              <Panel title="Per-Step Tasks & Outputs" testId="inspector-turn-tasks-panel">
+              <Panel title={t('inspector.turnTasks')} testId="inspector-turn-tasks-panel">
                 <div className="space-y-2.5 text-xs">
                   {(node.ui_meta?.turn_tasks ?? []).map((task) => {
-                    const stepTitle = graph?.ui_meta?.turns.find((t) => t.id === task.turn_id)?.title ?? task.turn_id;
+                    const stepTitle = graph?.ui_meta?.turns.find((turn) => turn.id === task.turn_id)?.title ?? task.turn_id;
                     const updateTask = (patch: Partial<FlowNodeTurnTask>): void => {
                       const nextTasks = (node.ui_meta?.turn_tasks ?? []).map((e) => (e.turn_id === task.turn_id ? { ...e, ...patch } : e));
                       onUpdateNode({ ...node, ui_meta: { ...(node.ui_meta ?? {}), turn_tasks: nextTasks } });
@@ -815,22 +803,22 @@ export function NodeInspectorDrawer(
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium text-card-foreground">{stepTitle}</span>
                           <select
-                            aria-label={`Output type for ${stepTitle}`}
+                            aria-label={t('inspector.outputTypeFor', { step: stepTitle })}
                             data-testid={`inspector-turn-task-output-${task.turn_id}`}
                             value={task.output_kind ?? ''}
                             onChange={(e): void => { updateTask({ output_kind: TURN_TASK_OUTPUT_KINDS.find((k) => k === e.currentTarget.value) ?? null }); }}
                             className={`${FIELD_CLASS} h-7 w-28 text-[11px]`}
                           >
-                            <option value="">Default</option>
+                            <option value="">{t('inspector.default')}</option>
                             {TURN_TASK_OUTPUT_KINDS.map((kind) => (<option key={kind} value={kind}>{kind}</option>))}
                           </select>
                         </div>
                         <textarea
                           rows={2}
-                          aria-label={`Task prompt for ${stepTitle}`}
+                          aria-label={t('inspector.taskPromptFor', { step: stepTitle })}
                           data-testid={`inspector-turn-task-prompt-${task.turn_id}`}
                           value={task.task_prompt ?? ''}
-                          placeholder={`Override task for ${stepTitle}...`}
+                          placeholder={t('inspector.overrideTaskFor', { step: stepTitle })}
                           onChange={(e): void => { updateTask({ task_prompt: e.currentTarget.value.length > 0 ? e.currentTarget.value : null }); }}
                           className={`${FIELD_CLASS} h-auto w-full py-1.5 font-mono text-[11px]`}
                         />
@@ -841,14 +829,14 @@ export function NodeInspectorDrawer(
               </Panel>
             ) : null}
 
-            <Panel title="Ports" testId="inspector-ports-panel">
+            <Panel title={t('inspector.ports')} testId="inspector-ports-panel">
               <div className="space-y-2.5 text-xs">
                 <div>
                   <p className="mb-1.5 tabular-nums text-muted-foreground">
-                    Inputs ({String(node.inputs.length)})
+                    {t('inspector.inputs', { n: node.inputs.length })}
                   </p>
                   {node.inputs.length === 0 ? (
-                    <p className="font-mono text-muted-foreground">None</p>
+                    <p className="font-mono text-muted-foreground">{t('inspector.none')}</p>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
                       {node.inputs.map((port) => (
@@ -865,10 +853,10 @@ export function NodeInspectorDrawer(
                 </div>
                 <div className="border-t border-border pt-2">
                   <p className="mb-1.5 tabular-nums text-muted-foreground">
-                    Outputs ({String(node.outputs.length)})
+                    {t('inspector.outputs', { n: node.outputs.length })}
                   </p>
                   {node.outputs.length === 0 ? (
-                    <p className="font-mono text-muted-foreground">None</p>
+                    <p className="font-mono text-muted-foreground">{t('inspector.none')}</p>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
                       {node.outputs.map((port) => (
@@ -886,7 +874,7 @@ export function NodeInspectorDrawer(
               </div>
             </Panel>
 
-            <Panel title="Raw Outputs JSON" testId="inspector-raw-outputs-panel">
+            <Panel title={t('inspector.rawOutputs')} testId="inspector-raw-outputs-panel">
               {outputsJson !== null ? (
                 <pre
                   data-testid="inspector-raw-outputs"
@@ -896,7 +884,7 @@ export function NodeInspectorDrawer(
                 </pre>
               ) : (
                 <p className="text-xs text-muted-foreground">
-                  No outputs produced yet.
+                  {t('inspector.noOutputs')}
                 </p>
               )}
             </Panel>
@@ -919,7 +907,7 @@ export function NodeInspectorDrawer(
     >
       <div className="space-y-4">
         {treePath !== undefined && treePath.length > 0 ? (
-          <nav aria-label="Where this node is" data-testid="inspector-tree-path" className="truncate text-[11px] text-muted-foreground">
+          <nav aria-label={t('inspector.treePath')} data-testid="inspector-tree-path" className="truncate text-[11px] text-muted-foreground">
             {treePath.join(' › ')}
           </nav>
         ) : null}
@@ -933,7 +921,7 @@ export function NodeInspectorDrawer(
         <NodeAssetThumbnails node={node} runtime={runtime} apiBaseUrl={apiBaseUrl} catalogAssets={catalogAssets} assetContentUrl={assetContentUrl} promptText={composedPrompt?.rendered ?? null} onOpenAssets={(): void => { setActiveTab('assets'); }} />
         <div
           role="tablist"
-          aria-label="Node inspector sections"
+          aria-label={t('inspector.sections')}
           className="flex items-center gap-0.5 rounded-md bg-muted p-0.5"
         >
           <button
@@ -960,7 +948,7 @@ export function NodeInspectorDrawer(
                 : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
             )}
           >
-            Logs &amp; Telemetry
+            {t('inspector.tab.logs')}
           </button>
 
           <button
@@ -987,7 +975,7 @@ export function NodeInspectorDrawer(
                 : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
             )}
           >
-            <span>Diffs &amp; Assets</span>
+            <span>{t('inspector.tab.assets')}</span>
             <Badge
               tone={artifactCount > 0 ? 'info' : 'neutral'}
               className="tabular-nums"
@@ -1021,7 +1009,7 @@ export function NodeInspectorDrawer(
                 : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
             )}
           >
-            Details
+            {t('inspector.tab.details')}
           </button>
         </div>
 

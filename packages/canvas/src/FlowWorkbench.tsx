@@ -46,12 +46,12 @@ import {
   createSpec003ApiClient,
   createVersionsApiClient,
   extractConcurrencyConflict,
-  formatValidationError,
   instantiateFlowFromTemplate,
   selectActiveProjectRecord,
   selectAttentionCount,
   turnRoundFlowEngine,
   useAgentRosterStore,
+  useAppSettingsStore,
   useAttentionStore,
   useCatalogStore,
   useConnectionStore,
@@ -82,11 +82,13 @@ import type {
 } from '@prometheon/domain';
 import { LimitHoldsProvider } from '@prometheon/nodes';
 import {
-  AgentAvatarUrlsContext, ErrorBoundary, GLOSSARY_TERMS, GlossaryNavigationProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
-  TooltipProvider, useAnnounceTransition,
+  AgentAvatarUrlsContext, ErrorBoundary, GlossaryNavigationProvider, I18nProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
+  TooltipProvider, glossaryTerms, setLocale, translate, useAnnounceTransition, useI18n,
 } from '@prometheon/ui';
-import type { GlossaryTermId } from '@prometheon/ui';
+import type { GlossaryTermId, Locale } from '@prometheon/ui';
 import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
+import { connectionErrorText } from './connectionErrorText';
+import { validationErrorText } from './flows/validationWords';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
@@ -147,7 +149,7 @@ function formatApiErrorMessages(
   if (err instanceof FlowApiError) {
     if (err.validationErrors.length > 0) {
       const formatted = err.validationErrors.map((validationErr) =>
-        formatValidationError(validationErr, graph),
+        validationErrorText(validationErr, graph),
       );
       if (err.message.trim().length > 0) {
         return [err.message, ...formatted];
@@ -188,6 +190,7 @@ const TURN_WORDS: Readonly<Record<TurnStatus, string>> = {
  * changes. Only states are read, never a clock or a stream line, so nothing is said each second.
  */
 export function ShellAnnouncements(): null {
+  const { locale } = useI18n();
   const runId = useRunTelemetryStore((state) => state.activeRunId);
   const runStatus = useRunTelemetryStore((state) => state.runStatus);
   useAnnounceTransition(`${runId ?? ''}:${runStatus ?? ''}`, runStatus === null ? '' : `The run ${RUN_WORDS[runStatus]}.`);
@@ -199,7 +202,7 @@ export function ShellAnnouncements(): null {
   useAnnounceTransition(turn === null ? '' : `${turn.id}:${turn.status}`, turn === null ? '' : `Turn “${turn.title}” ${TURN_WORDS[turn.status]}.`, sessionId ?? '');
   const offline = useConnectionStore((state) => state.reach === 'offline');
   // "Back online" is said by its toast, which is read out: said once, never twice.
-  useAnnounceTransition(offline ? 'offline' : 'reachable', offline ? 'Offline: live views are paused.' : '');
+  useAnnounceTransition(offline ? 'offline' : 'reachable', offline ? translate(locale, 'connection.offline') : '');
   return null;
 }
 
@@ -313,6 +316,10 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const lastConnectionError = useFlowGraphStore(
     (state) => state.lastConnectionError,
   );
+  const lastConnectionErrorNote = useFlowGraphStore(
+    (state) => state.lastConnectionErrorNote,
+  );
+  const { locale: bannerLocale } = useI18n();
   const clearConnectionError = useFlowGraphStore(
     (state) => state.clearConnectionError,
   );
@@ -1114,7 +1121,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         const snapshotGraph = graphState.toFlowGraph();
         setApiErrors(
           graphState.validationErrors.map((err) =>
-            formatValidationError(err, snapshotGraph),
+            validationErrorText(err, snapshotGraph),
           ),
         );
         return;
@@ -1237,26 +1244,30 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     return [...byId.values()];
   }, [activeFlowGraph, createdFlows, flowTemplates]);
 
+  // Said again on every render, so a language change shows at once (`bannerLocale` re-renders this screen).
+  const shownConnectionError = lastConnectionError === null ? null : connectionErrorText(lastConnectionError, lastConnectionErrorNote);
   const bannerMessages = useMemo<readonly string[]>(() => {
     const messages: string[] = [];
-    if (lastConnectionError !== null && lastConnectionError.length > 0) {
-      messages.push(lastConnectionError);
+    if (shownConnectionError !== null && shownConnectionError.length > 0) {
+      messages.push(shownConnectionError);
     }
     for (const validationError of validationErrors) {
-      messages.push(formatValidationError(validationError, activeFlowGraph));
+      messages.push(validationErrorText(validationError, activeFlowGraph));
     }
     for (const apiError of apiErrors) {
       messages.push(apiError);
     }
     return messages;
-  }, [lastConnectionError, validationErrors, apiErrors, activeFlowGraph]);
+  }, [shownConnectionError, validationErrors, apiErrors, activeFlowGraph]);
 
-  const bannerTitle =
+  const bannerTitle = translate(
+    bannerLocale,
     lastConnectionError !== null
-      ? 'Connection Rejected'
+      ? 'flowWorkbench.banner.connection'
       : apiErrors.length > 0
-        ? 'API / Validation Error'
-        : 'Graph Validation Error';
+        ? 'flowWorkbench.banner.api'
+        : 'flowWorkbench.banner.graph',
+  );
 
   const canDismissBanner = lastConnectionError !== null || apiErrors.length > 0;
 
@@ -1353,28 +1364,34 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     ],
   );
 
+  const { locale } = useI18n();
+  const setLanguage = (next: Locale): void => {
+    setLocale(next);
+    if (workerClient != null) void useAppSettingsStore.getState().patch(workerClient, { locale: { language: next } });
+  };
   // What the daemon's search does not index: templates (used as their card's Use does) and harness screens.
   const paletteEntries = useMemo<readonly PaletteEntry[]>(() => [
     ...flowTemplates.map((template): PaletteEntry => ({
-      id: `template-${template.id}`, group: 'Templates', label: template.name, keywords: [template.name, 'template'], hint: 'Use template',
+      id: `template-${template.id}`, group: translate(locale, 'palette.templates'), label: template.name, keywords: [template.name, 'template'], hint: translate(locale, 'palette.useTemplate'),
       onSelect: (): void => { handleUseFlowTemplate(template); setActivePage('flows'); },
     })),
     ...rosterHarnesses.map(({ descriptor }): PaletteEntry => ({
-      id: `harness-${descriptor.harness_id}`, group: 'Harness screens', label: descriptor.display_name,
-      keywords: [descriptor.display_name, descriptor.harness_id, descriptor.binary_name, 'harness'], hint: 'Open screen',
+      id: `harness-${descriptor.harness_id}`, group: translate(locale, 'palette.harnessScreens'), label: descriptor.display_name,
+      keywords: [descriptor.display_name, descriptor.harness_id, descriptor.binary_name, 'harness'], hint: translate(locale, 'palette.openScreen'),
       onSelect: (): void => { useNavigationStore.getState().openHarness(descriptor.harness_id); },
     })),
     // Each glossary term opens where its hint's Learn more goes.
-    ...Object.values(GLOSSARY_TERMS).map((term): PaletteEntry => ({
-      id: `glossary-${term.id}`, group: 'Glossary', label: `Glossary: ${term.label}`, keywords: [term.label, 'glossary'], hint: 'Explain',
+    ...Object.values(glossaryTerms(locale)).map((term): PaletteEntry => ({
+      id: `glossary-${term.id}`, group: translate(locale, 'shell.page.glossary'), label: translate(locale, 'palette.glossaryTerm', { term: term.label }), keywords: [term.label, 'glossary'], hint: translate(locale, 'palette.explain'),
       onSelect: (): void => { openGlossaryTerm(term.id); },
     })),
-  ], [flowTemplates, rosterHarnesses, handleUseFlowTemplate, setActivePage]);
+  ], [flowTemplates, rosterHarnesses, handleUseFlowTemplate, setActivePage, locale]);
 
   const effectiveRenderSessionWorkspace =
     renderSessionWorkspace ?? defaultRenderSessionWorkspace;
 
   return (
+    <I18nProvider>
     <ThemeProvider>
       <TooltipProvider>
         <AgentAvatarUrlsContext value={agentAvatarUrls}>
@@ -1542,6 +1559,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               openSession(item.session_id, item.turn_id == null ? undefined : 'turn');
             }}
             onOpenHit={openSearchHit}
+            onSetLanguage={setLanguage}
             entries={paletteEntries}
           />
           <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
@@ -1567,5 +1585,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         </AgentAvatarUrlsContext>
       </TooltipProvider>
     </ThemeProvider>
+    </I18nProvider>
   );
 }

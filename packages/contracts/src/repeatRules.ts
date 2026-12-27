@@ -1,4 +1,4 @@
-import type { BreakRule, FlowRepeat, NodeId, OutputContract, RepeatMode, ValidationDiagnostic, ValidationSeverity } from './bindings';
+import type { BreakRule, FlowRepeat, NodeId, OutputContract, RepeatMode, ValidationDiagnostic } from './bindings';
 import { checkContextRef, contextRefProblemText, parseContextRef, quotedName } from './contextNames';
 import type { ContextRefProblem } from './contextNames';
 import { trimStepText } from './stepRules';
@@ -135,42 +135,71 @@ function nameProblem(text: string, contracts: ReadonlyMap<NodeId, OutputContract
   return checked.check === 'refused' ? checked.problem : null;
 }
 
+/** One problem of a break rule as data (`rule` counts from 1), for a caller to put into words. */
+export type BreakRuleFinding = { readonly rule: number } & (
+  | { readonly code: 'break_rule_empty' | 'break_rule_too_long' | 'break_rule_reason_too_long' }
+  | { readonly code: 'break_rule_invalid' | 'break_rule_name' | 'break_rule_reason_name'; readonly text: string; readonly problem: ContextRefProblem }
+  | { readonly code: 'break_rule_unchecked_name'; readonly text: string; readonly node_id: NodeId }
+);
+
 /**
  * What is wrong with the break rules of a flow, by rule: an empty or too long condition, a name it
  * reads that no node gives (`contracts` from `nodeContracts`), a too long reason or a name the
  * reason quotes that no node gives. A name of data with no declared fields only warns.
  */
-export function breakRuleProblems(rules: readonly BreakRule[], contracts: ReadonlyMap<NodeId, OutputContract>): ValidationDiagnostic[] {
-  const found: ValidationDiagnostic[] = [];
+export function breakRuleFindings(rules: readonly BreakRule[], contracts: ReadonlyMap<NodeId, OutputContract>): BreakRuleFinding[] {
+  const found: BreakRuleFinding[] = [];
   rules.forEach((rule, idx) => {
-    const n = `Rule ${String(idx + 1)}`;
-    const add = (severity: ValidationSeverity, code: string, message: string): void => { found.push({ severity, code, message }); };
+    const n = idx + 1;
     const when = trimStepText(rule.when);
-    if (when.length === 0) add('error', 'break_rule_empty', `${n}: write a condition.`);
-    else if (chars(when) > BREAK_RULE_CONDITION_MAX_CHARS) add('error', 'break_rule_too_long', `${n}: the condition is longer than 512 characters.`);
+    if (when.length === 0) found.push({ rule: n, code: 'break_rule_empty' });
+    else if (chars(when) > BREAK_RULE_CONDITION_MAX_CHARS) found.push({ rule: n, code: 'break_rule_too_long' });
     else {
       for (const text of ruleNameTexts(when)) {
         const parsed = parseContextRef(text);
         if (!parsed.ok) {
-          add('error', 'break_rule_invalid', `${n}: ${contextRefProblemText(parsed.problem, text)}`);
+          found.push({ rule: n, code: 'break_rule_invalid', text, problem: parsed.problem });
           continue;
         }
         const { ref } = parsed;
         const checked = checkContextRef(ref, contracts);
-        if (checked.check === 'refused') add('error', 'break_rule_name', `${n}: ${contextRefProblemText(checked.problem, text)}`);
+        if (checked.check === 'refused') found.push({ rule: n, code: 'break_rule_name', text, problem: checked.problem });
         else if (checked.check === 'unchecked' && (ref.root === 'node' || ref.root === 'previous')) {
-          add('warning', 'break_rule_unchecked_name', `${n} reads '${quotedName(text)}', which '${quotedName(ref.node_id)}' does not declare. The rule is skipped while that value is missing.`);
+          found.push({ rule: n, code: 'break_rule_unchecked_name', text, node_id: ref.node_id });
         }
       }
     }
     const reason = rule.reason ?? '';
-    if (chars(reason) > BREAK_RULE_REASON_MAX_CHARS) add('error', 'break_rule_reason_too_long', `${n}: the reason is longer than 200 characters.`);
+    if (chars(reason) > BREAK_RULE_REASON_MAX_CHARS) found.push({ rule: n, code: 'break_rule_reason_too_long' });
     else {
       for (const [, text = ''] of reason.matchAll(/\{([^{}]*)\}/g)) {
         const problem = nameProblem(text, contracts);
-        if (problem !== null) add('error', 'break_rule_reason_name', `${n}: the reason names '${quotedName(text)}': ${contextRefProblemText(problem, text)}`);
+        if (problem !== null) found.push({ rule: n, code: 'break_rule_reason_name', text, problem });
       }
     }
   });
   return found;
+}
+
+/** A finding's sentence, the one the engine writes: a warning only for a name of data with no declared fields. */
+function breakRuleFindingText(f: BreakRuleFinding): string {
+  const n = `Rule ${String(f.rule)}`;
+  switch (f.code) {
+    case 'break_rule_empty': return `${n}: write a condition.`;
+    case 'break_rule_too_long': return `${n}: the condition is longer than 512 characters.`;
+    case 'break_rule_reason_too_long': return `${n}: the reason is longer than 200 characters.`;
+    case 'break_rule_invalid':
+    case 'break_rule_name': return `${n}: ${contextRefProblemText(f.problem, f.text)}`;
+    case 'break_rule_reason_name': return `${n}: the reason names '${quotedName(f.text)}': ${contextRefProblemText(f.problem, f.text)}`;
+    case 'break_rule_unchecked_name':
+      return `${n} reads '${quotedName(f.text)}', which '${quotedName(f.node_id)}' does not declare. The rule is skipped while that value is missing.`;
+    default: return f satisfies never;
+  }
+}
+
+/** `breakRuleFindings` as diagnostics in the engine's words. */
+export function breakRuleProblems(rules: readonly BreakRule[], contracts: ReadonlyMap<NodeId, OutputContract>): ValidationDiagnostic[] {
+  return breakRuleFindings(rules, contracts).map((f): ValidationDiagnostic => ({
+    severity: f.code === 'break_rule_unchecked_name' ? 'warning' : 'error', code: f.code, message: breakRuleFindingText(f),
+  }));
 }

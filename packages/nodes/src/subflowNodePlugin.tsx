@@ -4,7 +4,7 @@ import { createDefaultPortsForKind, previewSubflowInput } from '@prometheon/cont
 import type {
   DataFieldDef, FlowContextSnapshot, FlowGraph, FlowId, FlowNode, NodeCardProps, NodeId, NodeKind, NodePlugin, NodePosition, PortSchema,
 } from '@prometheon/contracts';
-import { Badge } from '@prometheon/ui';
+import { Badge, getLocale, translate, useI18n } from '@prometheon/ui';
 import { Workflow } from 'lucide-react';
 import { getOutputKindBadgeStyle } from './agentHelpers';
 import { joinClassNames } from './classNames';
@@ -26,17 +26,18 @@ export const SubflowCardContext: Context<SubflowCardInfo | null> = createContext
 
 /** "latest" for a flow step that runs its flow as it is when the session starts, else "vN". */
 export function subflowVersionLabel(pinnedVersion: number | null | undefined): string {
-  return pinnedVersion == null ? 'latest' : `v${String(pinnedVersion)}`;
+  return pinnedVersion == null ? translate(getLocale(), 'nodes.subflow.latest') : `v${String(pinnedVersion)}`;
 }
 
 function SubFlowNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime, footerSlot } = props;
+  const { t } = useI18n();
   const ports = subflowNodePlugin.getPorts(node);
   const zoomTier = useZoomDetailTier();
   const info = useContext(SubflowCardContext);
-  const title = node.label.trim().length > 0 ? node.label : 'Flow';
+  const title = node.label.trim().length > 0 ? node.label : t('glossary.flow.label');
   const shell = {
-    node, nodeId: node.id, title, kindLabel: 'Flow', kindBadgeTone: 'info', accentClass: SUBFLOW_ACCENT_CLASS, icon: SUBFLOW_ICON,
+    node, nodeId: node.id, title, kindLabel: t('glossary.flow.label'), kindBadgeTone: 'info', accentClass: SUBFLOW_ACCENT_CLASS, icon: SUBFLOW_ICON,
     selected, runtime, disabled: isNodeCardDisabled(node), zoomTier, inputs: ports.inputs, outputs: ports.outputs, footerSlot,
   } as const;
   if (!('SubFlow' in node.kind)) {
@@ -71,12 +72,12 @@ function SubFlowNodeCard(props: NodeCardProps): ReactElement {
         {versionBadge}
         {turnId.length > 0 ? (
           <Badge variant="outline" testId={`subflow-node-step-badge-${node.id}`} className="max-w-32 truncate px-1.5 py-0 text-[11px]">
-            {`Step: ${turnId}`}
+            {t('nodes.stepPrefix', { step: turnId })}
           </Badge>
         ) : null}
         {missing.length > 0 ? (
-          <Badge tone="warning" testId={`subflow-node-missing-given-${node.id}`} title="Its flow needs these values: hand them in the step's inspector." className="px-1.5 py-0 text-[11px]">
-            {`Needs ${missing.join(', ')}`}
+          <Badge tone="warning" testId={`subflow-node-missing-given-${node.id}`} title={t('nodes.subflow.needsHint')} className="px-1.5 py-0 text-[11px]">
+            {t('nodes.subflow.needs', { list: missing.join(', ') })}
           </Badge>
         ) : null}
       </div>
@@ -86,7 +87,7 @@ function SubFlowNodeCard(props: NodeCardProps): ReactElement {
         </p>
       ) : null}
       {step.flow_id.trim().length === 0 ? (
-        <p data-testid={`subflow-node-no-flow-${node.id}`} className="pt-1 text-status-warning">Choose a flow to run</p>
+        <p data-testid={`subflow-node-no-flow-${node.id}`} className="pt-1 text-status-warning">{t('nodes.subflow.chooseFlow')}</p>
       ) : null}
     </NodeCardShell>
   );
@@ -94,8 +95,8 @@ function SubFlowNodeCard(props: NodeCardProps): ReactElement {
 
 export const subflowNodePlugin: NodePlugin = {
   kind: 'SubFlow',
-  displayName: 'Flow',
-  description: 'Runs another flow as one step and returns what it returned.',
+  get displayName(): string { return translate(getLocale(), 'glossary.flow.label'); },
+  get description(): string { return translate(getLocale(), 'nodes.palette.subflow'); },
   accentClass: SUBFLOW_ACCENT_CLASS,
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = { SubFlow: { flow_id: '', output_kind: 'Any' } };
