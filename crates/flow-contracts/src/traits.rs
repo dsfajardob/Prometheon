@@ -1309,6 +1309,7 @@ mod tests {
         tokio::fs::create_dir_all(dir.join("folder")).await?;
         let file = dir.join("hero.png");
         tokio::fs::write(&file, [7_u8; 10]).await?;
+        #[cfg_attr(not(unix), allow(unused_mut))] // the symlink case below is Unix only
         let mut cases = vec![
             (file.clone(), 10, true),
             (file.clone(), 9, false),

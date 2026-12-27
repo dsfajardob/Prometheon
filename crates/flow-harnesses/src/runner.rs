@@ -265,6 +265,7 @@ impl HeadlessHarnessAdapter {
     }
 
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))] // used by the Unix-only cases
     #[must_use]
     fn with_sub_agent_export_timeout(mut self, timeout: Duration) -> Self {
         self.sub_agent_export_timeout = timeout;

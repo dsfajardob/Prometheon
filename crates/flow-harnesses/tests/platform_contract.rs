@@ -9,6 +9,9 @@
 //! backend. The native backend is never asked to keep the computer awake, post a notification
 //! or open a valid target: for those only what it discloses is checked.
 
+// The process-tree and detector cases are Unix-only (`#[cfg(unix)]` below).
+#![cfg_attr(not(unix), allow(unused_imports))]
+
 use std::{
     collections::BTreeMap,
     ffi::OsString,
