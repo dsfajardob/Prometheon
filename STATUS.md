@@ -8,8 +8,7 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 - **All Line A plan rows are done.** The 16 rows left are Line B's (LANGUAGE 7, INSTALL 3 incl. 01-03 fix round, QUALITY 2, + ticks).
 - **On dev:** epics 006, 015, PRICING, METER, CONSUMPTION, SEEN, the audit's risky follow-ups, and **018 + 016** (`6b8f408d`;
   reviews `docs/plan/EPC-016-REVIEW.md`, `docs/plan/EPC-018-REVIEW.md`).
-- **Epic 022 BREAKER:** review + fix check fixed (`docs/plan/EPC-022-REVIEW.md`); full gate on the dev merge running in
-  `.worktrees/GATE022` (branch gate/land022). Green → merge gate/land022 into dev.
+- **Epic 022 BREAKER:** on dev (see the merge after `6b8f408d`); reviews `docs/plan/EPC-022-REVIEW.md`.
 - **Epic 020 PLATFORM:** review PASS, fixes merged, full gate green (`docs/plan/EPC-020-REVIEW.md`). It carries INSTALL-01/02,
   whose review blocked (`docs/plan/lane-b/reviews/INSTALL-01-03.md`): wait for Line B's INSTALL fix tip, merge it into
   feature/EPC-020-PLATFORM, re-run the cross-OS check, then land 020 on dev.
