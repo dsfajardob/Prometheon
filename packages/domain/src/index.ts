@@ -51,6 +51,7 @@ export * from './disclaimerApiClient';
 export * from './catalogApiClient';
 export * from './catalogStore';
 export * from './limitsApiClient';
+export * from './platformApiClient';
 export * from './settingsStore';
 export * from './defaultCliRules';
 export * from './desktopNotifications';
