@@ -4,8 +4,8 @@ import type {
   HarnessCapabilities,
   HarnessOverview,
 } from '@prometheon/contracts';
-import { serializeAgentPerformanceCardSvg } from '@prometheon/ui';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { serializeAgentPerformanceCardSvg, setLocale } from '@prometheon/ui';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentCard, createDefaultAgentUiMetadata } from './index';
 
@@ -237,6 +237,16 @@ describe('SCORE-03 AgentCard performance card view, flip & picture export', () =
     expect(metrics.textContent).toContain('4.2s (n=8)');
     expect(metrics.textContent).toContain('2,450 tok (n=8)');
     expect(metrics.innerHTML).toContain('tabular-nums');
+
+    // The same card in Spanish: words and numbers as Spanish writes them, names as given.
+    act(() => { setLocale('es'); });
+    try {
+      for (const [testId, text] of [['level', 'Nv.2 · Regular'], ['plan-health', '5h · Queda un 72 %'], ['metrics', 'Éxito 88 % (n=8)'], ['metrics', '4,2s (n=8)'], ['metrics', '2450 tok (n=8)']] as const) {
+        expect(screen.getByTestId(`agent-card-${testId}-${agent.id}`).textContent, testId).toContain(text);
+      }
+    } finally {
+      act(() => { setLocale(null); });
+    }
 
     expect(screen.getByTestId(`agent-card-move-${agent.id}-tool_shell`).textContent).toBe(
       'Shell',

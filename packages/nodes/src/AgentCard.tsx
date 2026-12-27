@@ -1047,13 +1047,13 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                       {performanceCard.record.median_duration_ms !== undefined &&
                       performanceCard.record.median_duration_ms !== null ? (
                         <span className="tabular-nums text-muted-foreground">
-                          {`${(performanceCard.record.median_duration_ms.value / 1000).toFixed(1)}s (n=${String(performanceCard.record.median_duration_ms.sample_count)})`}
+                          {`${formatNumber(performanceCard.record.median_duration_ms.value / 1000, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}s (n=${formatNumber(performanceCard.record.median_duration_ms.sample_count, locale)})`}
                         </span>
                       ) : null}
                       {performanceCard.record.median_total_tokens !== undefined &&
                       performanceCard.record.median_total_tokens !== null ? (
                         <span className="tabular-nums text-muted-foreground">
-                          {`${Math.round(performanceCard.record.median_total_tokens.value).toLocaleString('en-US')} tok (n=${String(performanceCard.record.median_total_tokens.sample_count)})`}
+                          {`${formatNumber(Math.round(performanceCard.record.median_total_tokens.value), locale)} tok (n=${formatNumber(performanceCard.record.median_total_tokens.sample_count, locale)})`}
                         </span>
                       ) : null}
                     </>
