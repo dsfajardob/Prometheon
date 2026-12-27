@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { Context, ReactElement } from 'react';
 import type { DashboardQueryParams, DashboardResponse, DashboardRow, RecentConsumptionSummary } from '@prometheon/contracts';
-import { consumptionQuery, formatDollars, readDashboardState, useNavigationStore, writeDashboardState } from '@prometheon/domain';
+import { consumptionQuery, moneyFigures, readDashboardState, tokensShown, useNavigationStore, writeDashboardState } from '@prometheon/domain';
 import type { DashboardApiClient } from '@prometheon/domain';
 import { Button, SectionHeading, StatTile } from '@prometheon/ui';
 import { BigNumbers, Disclosures } from './DashboardChartsAndKpis';
@@ -48,15 +48,15 @@ export function useRecentConsumption(scope: RecentScope, changedAt = 0): RecentC
   return read?.key === key ? read.summary : null;
 }
 
-/** Billed and API-equivalent dollars of the last 30 days, as two tiles: never added together. */
+/** Billed and API-equivalent dollars of the last 30 days, as two tiles: never added together, "not priced" rather than $0. */
 export function RecentMoneyTiles(props: { readonly summary: RecentConsumptionSummary }): ReactElement {
-  const { money } = props.summary;
-  const unpriced = money.unpriced_runs > 0 ? `${money.unpriced_runs.toLocaleString()} not priced` : undefined;
+  const shown = moneyFigures(props.summary.money, props.summary.runs);
+  const notes = shown.notes.length === 0 ? undefined : shown.notes.join(' · ');
   return (
     <>
-      <StatTile label="Billed" value={formatDollars(money.billed_usd)} valueTestId="recent-billed" hint="Charged per token" />
-      <StatTile label="API-equivalent" value={formatDollars(money.plan_api_equivalent_usd)} valueTestId="recent-api-equivalent"
-        hint={unpriced ?? 'What plan runs would cost on the API'} />
+      <StatTile label="Billed" value={shown.billed} valueTestId="recent-billed" hint="Charged per token" />
+      <StatTile label="API-equivalent" value={shown.apiEquivalent} valueTestId="recent-api-equivalent"
+        hint={notes ?? 'What plan runs would cost on the API'} />
     </>
   );
 }
@@ -111,11 +111,14 @@ export function useFolderUsage(projectId: string): ReadonlyMap<string, Dashboard
   return new Map(response.rows.filter((r) => r.kind === 'folder').map((r) => [r.key, r]));
 }
 
+const tokenPhrase = (shown: string): string => (shown === 'not reported' ? 'tokens not reported' : `${shown} tokens`);
+
 /** A folder's last 30 days on one line, with its Dashboard link. Card work only: a session's other runs are Shared work. */
 export function FolderUsageLine(props: { readonly projectId: string; readonly folderId: string; readonly row: DashboardRow | undefined }): ReactElement {
   const { row } = props;
-  const text = row === undefined ? 'No card work in the last 30 days'
-    : `Last 30 days: ${(row.input_tokens + row.output_tokens).toLocaleString()} tokens · ${formatDollars(row.money.billed_usd)} billed · ${formatDollars(row.money.plan_api_equivalent_usd)} API-equivalent`;
+  const money = row === undefined ? null : moneyFigures(row.money, row.runs);
+  const text = row === undefined || money === null ? 'No card work in the last 30 days'
+    : `Last 30 days: ${tokenPhrase(tokensShown(row.input_tokens + row.output_tokens, row.runs, row.tokens_not_reported))} · ${money.billed} billed · ${money.apiEquivalent} API-equivalent`;
   return (
     <div className="flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground" data-testid={`folder-usage-${props.folderId}`}>
       <span title="Runs in this folder's card worktrees">{text}</span>

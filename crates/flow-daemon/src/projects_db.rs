@@ -749,8 +749,9 @@ impl DaemonDb {
         Ok(Some(updated))
     }
 
-    /// Ensures `canonical_root` is recorded in the known-workspaces list (`INSERT OR IGNORE`,
-    /// using the folder's name when newly inserted).
+    /// Ensures `canonical_root` is recorded in the known-workspaces list, using the folder's name
+    /// when newly inserted. A removed entry of that folder is in use again: its mark is cleared,
+    /// keeping its id and name (and so its totals), the same as adding the folder again.
     pub async fn ensure_workspace_registered(
         &self,
         canonical_root: &Path,
@@ -764,8 +765,10 @@ impl DaemonDb {
         let now = now_utc_ms();
         let id = ProjectId::generate();
         sqlx::query(
-            "INSERT OR IGNORE INTO workspaces (id, name, root_path, created_at_utc_ms, updated_at_utc_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO workspaces (id, name, root_path, created_at_utc_ms, updated_at_utc_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(root_path) DO UPDATE SET removed_at_utc_ms = NULL, updated_at_utc_ms = ?5
+                WHERE removed_at_utc_ms IS NOT NULL",
         )
         .bind(id.as_str())
         .bind(&name)

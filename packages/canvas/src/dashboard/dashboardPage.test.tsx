@@ -8,7 +8,7 @@ import { DashboardPage } from './DashboardPage';
 const money = { billed_usd: 1.5, plan_api_equivalent_usd: 4, unpriced_runs: 0 };
 
 function row(key: string, label: string, kind: DashboardRow['kind'], opens: DashboardLevel | null, runs = 3): DashboardRow {
-  return { key, label, kind, opens, runs, sessions: 1, input_tokens: 100, output_tokens: 20, cached_tokens: 5, money, last_run_at_utc_ms: null, removed: false };
+  return { key, label, kind, opens, runs, sessions: 1, input_tokens: 100, output_tokens: 20, cached_tokens: 5, tokens_not_reported: 0, money, last_run_at_utc_ms: null, removed: false };
 }
 
 function answer(p: DashboardQueryParams): DashboardResponse {
@@ -43,14 +43,22 @@ function answer(p: DashboardQueryParams): DashboardResponse {
   };
 }
 
-function fakeClient(): DashboardApiClient & { readonly calls: DashboardQueryParams[]; readonly csvCalls: DashboardQueryParams[] } {
+function fakeClient(read: (p: DashboardQueryParams) => DashboardResponse = answer): DashboardApiClient & {
+  readonly calls: DashboardQueryParams[]; readonly csvCalls: DashboardQueryParams[]; readonly forgotten: string[];
+} {
   const calls: DashboardQueryParams[] = [];
   const csvCalls: DashboardQueryParams[] = [];
+  const forgotten: string[] = [];
   return {
-    calls, csvCalls,
-    dashboard: (p) => { calls.push(p); return Promise.resolve(answer(p)); },
+    calls, csvCalls, forgotten,
+    dashboard: (p) => {
+      calls.push(p);
+      if (p.preset === 'custom' && (!p.from_day || !p.to_day)) return Promise.reject(new Error('a custom period needs its first and its last day'));
+      return Promise.resolve(read(p));
+    },
     dashboardCsv: (p) => { csvCalls.push(p); return Promise.resolve(new Blob(['kind,key\r\n'])); },
     recent: () => Promise.resolve({ days: 30, tokens: 0, sessions: 0, runs: 0, money }),
+    forgetProject: (id) => { forgotten.push(id); return Promise.resolve(); },
   };
 }
 
@@ -138,7 +146,7 @@ describe('DashboardPage (1440x900)', () => {
     expect(consumptionQuery(client.csvCalls.at(-1) ?? {})).toBe('?cut=agent&ascending=true&sort=runs');
   });
 
-  it('filters by a CLI chosen from its recut, shows it as a chip and follows the browser back', async () => {
+  it('filters by a CLI chosen from its recut and shows it as a chip', async () => {
     const client = fakeClient();
     render(<DashboardPage client={client} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Filters' }));
@@ -148,10 +156,59 @@ describe('DashboardPage (1440x900)', () => {
     fireEvent.change(cli, { target: { value: 'Codex' } });
     await waitFor(() => { expect(client.calls.at(-1)).toMatchObject({ harness_id: 'Codex' }); });
     expect(screen.getByText(/CLI: Codex/)).toBeTruthy();
-    window.history.replaceState(null, '', '/?page=dashboard&preset=last7_days&trigger_id=trg_1');
-    window.dispatchEvent(new PopStateEvent('popstate'));
-    await waitFor(() => { expect(client.calls.filter((p) => p.cut == null).at(-1)).toMatchObject({ preset: 'last7_days', trigger_id: 'trg_1' }); });
-    expect(screen.getByText(/Trigger: trg_1/)).toBeTruthy();
-    expect(screen.queryByText(/CLI: Codex/)).toBeNull();
+  });
+
+  it('reads counts nobody reported as not reported and money nobody priced as not priced, never 0, and a part as at least', async () => {
+    const unpriced = { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 11, billed_priced_runs: 0, billed_unpriced_runs: 0, plan_priced_runs: 0, plan_unpriced_runs: 11 };
+    const silent: DashboardRow = { ...row('prj_quiet', 'Quiet', 'project', 'project', 11), input_tokens: 0, output_tokens: 0, cached_tokens: 0, tokens_not_reported: 11, money: unpriced };
+    const partial: DashboardRow = { ...row('prj_part', 'Part', 'project', 'project', 4), tokens_not_reported: 1 };
+    const noCache: DashboardRow = { ...row('prj_nocache', 'No cache', 'project', 'project', 5), cached_tokens: 0, cached_not_reported: 5 };
+    const client = fakeClient((p) => ({
+      ...answer(p), rows: [silent, partial, noCache],
+      tokens: { current: 0, previous: null, change_percent: null }, billed_usd: { current: 0, previous: 0, change_percent: null },
+      money: unpriced, runs: 11, tokens_not_reported: 11,
+    }));
+    render(<DashboardPage client={client} />);
+    const cells = async (label: string): Promise<string[]> => {
+      const name = await screen.findByText(label);
+      return Array.from(name.closest('tr')?.querySelectorAll('td') ?? []).map((td) => td.textContent);
+    };
+    expect(await cells('Quiet')).toEqual(['Quiet', '11', '1', 'not reported', 'not reported', 'not priced', 'not priced', '—']);
+    expect((await cells('Part')).slice(3, 5)).toEqual(['at least 120', 'at least 5']);
+    // Input and output reported, no cached count: Cached reads not reported, never 0.
+    expect((await cells('No cache')).slice(3, 5)).toEqual(['120', 'not reported']);
+    expect(screen.getByTestId('big-tokens').textContent).toContain('not reported');
+    expect(screen.getByTestId('big-billed_usd').textContent).toContain('not priced');
+    expect(screen.getByTestId('big-billed_usd').textContent).toContain('Same as the period before');
+    expect(screen.getByTestId('big-api_equivalent_usd').textContent).toContain('not priced');
+  });
+
+  it('forgets a removed project for good behind a confirmation that says its usage goes and its files stay', async () => {
+    const client = fakeClient();
+    render(<DashboardPage client={client} />);
+    const old = (await screen.findByRole('button', { name: 'Old' })).closest('tr');
+    fireEvent.click(within(old ?? document.body).getByRole('button', { name: 'Forget for good' }));
+    const dialog = screen.getByTestId('dashboard-forget-dialog');
+    expect(dialog.textContent).toContain('usage totals leave the Dashboard');
+    expect(dialog.textContent).toContain('files in it stay');
+    expect(client.forgotten).toEqual([]);
+    const before = client.calls.length;
+    fireEvent.click(screen.getByTestId('dashboard-forget-confirm'));
+    await waitFor(() => { expect(client.forgotten).toEqual(['prj_old']); });
+    await waitFor(() => { expect(client.calls.length).toBe(before + 1); });
+    expect(screen.queryByTestId('dashboard-forget-dialog')).toBeNull();
+    // A live project's row has no such action.
+    expect(within(screen.getByRole('button', { name: 'Shop' }).closest('tr') ?? document.body).queryByRole('button', { name: 'Forget for good' })).toBeNull();
+  });
+
+  it('starts picked days from the period on screen, so nothing is refused before the person picks', async () => {
+    const client = fakeClient();
+    render(<DashboardPage client={client} />);
+    await screen.findByTestId('big-tokens');
+    fireEvent.change(screen.getByLabelText('Days'), { target: { value: 'custom' } });
+    await waitFor(() => { expect(client.calls.at(-1)).toMatchObject({ preset: 'custom', from_day: '2026-11-27', to_day: '2026-12-26' }); });
+    expect(screen.getByDisplayValue('2026-11-27').getAttribute('aria-label')).toBe('From');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(client.calls.every((p) => p.preset !== 'custom' || (p.from_day != null && p.to_day != null))).toBe(true);
   });
 });

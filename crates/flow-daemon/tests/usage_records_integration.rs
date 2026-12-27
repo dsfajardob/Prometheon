@@ -183,8 +183,8 @@ async fn usage_totals_keep_not_reported_apart_from_zero_and_skip_demos() -> Test
     )
     .fetch_one(pool)
     .await?;
-    // Step 56's and 57's nine, and step 63's three for the dashboard.
-    assert_eq!(indexes, 12);
+    // Step 56's and 57's nine, and step 63's two for the dashboard's folder and trigger filters.
+    assert_eq!(indexes, 11);
     Ok(())
 }
 

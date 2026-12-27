@@ -3,9 +3,12 @@ import type { ReactElement, ReactNode } from 'react';
 import type {
   DashboardCut, DashboardQueryParams, DashboardResponse, DashboardRow, DashboardTimePreset,
 } from '@prometheon/contracts';
-import { readDashboardState, watchDashboardState, writeDashboardState } from '@prometheon/domain';
+import { readDashboardState, writeDashboardState } from '@prometheon/domain';
 import type { DashboardApiClient } from '@prometheon/domain';
-import { Badge, Button, NativeSelect, PageContainer, PageHeader } from '@prometheon/ui';
+import {
+  AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge, Button,
+  NativeSelect, PageContainer, PageHeader,
+} from '@prometheon/ui';
 import { BigNumbers, ConsumptionChart, Disclosures, KpiRow } from './DashboardChartsAndKpis';
 import { DashboardTable } from './DashboardTable';
 import { saveFile } from '../workspace/ProjectDashboardTab';
@@ -50,19 +53,21 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [filterLists, setFilterLists] = useState<{ readonly key: string; readonly lists: Partial<Record<DashboardCut, readonly DashboardRow[]>> } | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [forgetting, setForgetting] = useState<DashboardRow | null>(null);
   const scopeKey = [params.level, params.project_id, params.folder_id, params.session_id, params.preset, params.from_day, params.to_day].join('|');
 
-  useEffect(() => watchDashboardState(setParams), []);
+  // A period of picked days is read once both days are there.
+  const waiting = params.preset === 'custom' && (!params.from_day || !params.to_day);
   useEffect(() => {
     writeDashboardState(params);
-    if (client === null) return undefined;
+    if (client === null || waiting) return undefined;
     let live = true;
     client.dashboard(params).then(
       (r) => { if (live) { setResponse(r); setError(null); } },
       (err: unknown) => { if (live) setError(err instanceof Error ? err.message : 'The dashboard could not be read'); },
     );
     return () => { live = false; };
-  }, [client, params]);
+  }, [client, params, waiting]);
   // A filter's choices are the rows of its recut over the same place and days, read when the filters open.
   const options = filterLists?.key === scopeKey ? filterLists.lists : null;
   const optionsRead = options !== null;
@@ -93,6 +98,11 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
   if (level !== 'all') trail.push({ label: crumbs.project ?? 'Project', go: goProject });
   if (level === 'folder' || (level === 'session' && params.folder_id)) trail.push({ label: crumbs.folder ?? 'Folder', go: goFolder });
   if (level === 'session') trail.push({ label: crumbs.session ?? 'Session', go: () => undefined });
+  const forget = (row: DashboardRow): void => {
+    setForgetting(null);
+    client?.forgetProject(row.key).then(() => { setParams((p) => ({ ...p })); },
+      (err: unknown) => { setError(err instanceof Error ? err.message : 'The project could not be forgotten'); });
+  };
   const csv = (): void => {
     client?.dashboardCsv(params).then((blob) => { saveFile(blob, `consumption-${response?.from_day ?? ''}-${response?.to_day ?? ''}.csv`); },
       (err: unknown) => { setError(err instanceof Error ? err.message : 'The CSV could not be made'); });
@@ -126,7 +136,12 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
       <div className="space-y-4">
         <div className="flex flex-wrap items-end gap-3">
           <NativeSelect id="dashboard-time" label="Days" value={params.preset ?? 'last30_days'} options={PRESETS}
-            onChange={(v) => { const preset = PRESETS.find((p) => p.value === v)?.value; if (preset) set({ preset }); }} />
+            onChange={(v) => {
+              const preset = PRESETS.find((p) => p.value === v)?.value;
+              // Picking days starts from the days on screen.
+              if (preset === 'custom') set({ preset, from_day: params.from_day ?? response?.from_day ?? null, to_day: params.to_day ?? response?.to_day ?? null });
+              else if (preset) set({ preset });
+            }} />
           {params.preset === 'custom' ? (
             <>
               <input type="date" aria-label="From" className={DATE} value={params.from_day ?? ''} onChange={(e) => { set({ from_day: e.currentTarget.value || null }); }} />
@@ -157,7 +172,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
         {error === null ? null : <p role="alert" className="text-sm text-status-error">{error}</p>}
         {response === null ? (client === null ? null : <p className="text-sm text-muted-foreground">Reading the projects&apos; records…</p>) : (
           <>
-            <BigNumbers response={response} />
+            <BigNumbers response={response} allTime={params.preset === 'all_time'} />
             <Disclosures omitted={response.omitted} onOpenRun={props.onOpenRun} />
             <KpiRow kpis={response.kpis} />
             <ConsumptionChart response={response} metric={params.metric ?? 'tokens'} onMetric={(metric) => { set({ metric }); }} />
@@ -165,11 +180,26 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
               level={level} rows={response.rows} truncated={response.truncated === true} cut={params.cut ?? null}
               sort={params.sort ?? 'tokens'} ascending={params.ascending === true}
               onSort={(sort, ascending) => { set({ sort, ascending }); }} onCut={(cut) => { set({ cut }); }} onOpen={open} onCsv={csv}
+              onForget={setForgetting}
             />
           </>
         )}
         {props.children}
       </div>
+      <AlertDialog open={forgetting !== null} onOpenChange={(o) => { if (!o) setForgetting(null); }}>
+        <AlertDialogContent testId="dashboard-forget-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Forget {forgetting?.label ?? 'this project'} for good?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Prometheon forgets this removed project, and its usage totals leave the Dashboard with it. Its folder and the files in it stay where they are.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button variant="secondary" size="sm" autoFocus onClick={() => { setForgetting(null); }}>Cancel</Button>
+            <Button variant="danger" size="sm" testId="dashboard-forget-confirm" onClick={() => { if (forgetting !== null) forget(forgetting); }}>Forget for good</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </PageContainer>
   );
 }

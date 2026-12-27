@@ -16,10 +16,12 @@ export interface DashboardApiClient {
   readonly dashboardCsv: (params: DashboardQueryParams) => Promise<Blob>;
   /** `GET /api/dashboard/recent`: the last `days` days (30) of all projects, a project or a folder. */
   readonly recent: (scope: { readonly days?: number; readonly project_id?: string; readonly folder_id?: string }) => Promise<RecentConsumptionSummary>;
+  /** `POST /api/projects/{id}/forget`: a removed project's entry goes for good, its usage totals with it (its folder and files stay). */
+  readonly forgetProject: (projectId: string) => Promise<void>;
 }
 
 const LEVELS: readonly DashboardLevel[] = ['all', 'project', 'folder', 'session'];
-const ROW_KINDS: readonly DashboardRowKind[] = ['project', 'folder', 'shared_work', 'outside_projects', 'session', 'run', 'deleted', 'cut'];
+const ROW_KINDS: readonly DashboardRowKind[] = ['project', 'folder', 'shared_work', 'outside_sessions', 'session', 'run', 'deleted', 'cut'];
 const REASONS: readonly OmittedRunReason[] = ['running', 'not_priced', 'tokens_not_reported', 'store_missing', 'store_unavailable'];
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], field: string): T {
@@ -68,7 +70,9 @@ function parseRow(value: unknown, field: string): DashboardRow {
     key: expectString(rec['key'], `${field}.key`), label: expectString(rec['label'], `${field}.label`),
     kind: oneOf(rec['kind'], ROW_KINDS, `${field}.kind`), opens,
     runs: n('runs'), sessions: n('sessions'), input_tokens: n('input_tokens'), output_tokens: n('output_tokens'),
-    cached_tokens: n('cached_tokens'), money: parseMoney(rec['money'], `${field}.money`) ?? NO_MONEY,
+    cached_tokens: n('cached_tokens'), tokens_not_reported: expectNullableNumber(rec['tokens_not_reported'], `${field}.tokens_not_reported`),
+    cached_not_reported: expectNullableNumber(rec['cached_not_reported'], `${field}.cached_not_reported`),
+    money: parseMoney(rec['money'], `${field}.money`) ?? NO_MONEY,
     last_run_at_utc_ms: expectNullableNumber(rec['last_run_at_utc_ms'], `${field}.last_run_at_utc_ms`),
     removed: rec['removed'] === undefined ? false : expectBoolean(rec['removed'], `${field}.removed`),
   };
@@ -100,13 +104,19 @@ export function parseDashboardResponse(raw: unknown): DashboardResponse {
     omitted: list('omitted', parseOmitted),
     active_run_count: expectNumber(rec['active_run_count'], 'dashboard.active_run_count'),
     truncated: rec['truncated'] === true,
+    money: parseMoney(rec['money'], 'dashboard.money') ?? null,
+    runs: expectNullableNumber(rec['runs'], 'dashboard.runs'),
+    tokens_not_reported: expectNullableNumber(rec['tokens_not_reported'], 'dashboard.tokens_not_reported'),
   };
 }
 
 function parseRecent(raw: unknown): RecentConsumptionSummary {
   const rec = expectRecord(raw, 'recent');
   const n = (key: string): number => expectNumber(rec[key], `recent.${key}`);
-  return { days: n('days'), tokens: n('tokens'), sessions: n('sessions'), runs: n('runs'), money: parseMoney(rec['money'], 'recent.money') ?? NO_MONEY };
+  return {
+    days: n('days'), tokens: n('tokens'), sessions: n('sessions'), runs: n('runs'), money: parseMoney(rec['money'], 'recent.money') ?? NO_MONEY,
+    tokens_not_reported: expectNullableNumber(rec['tokens_not_reported'], 'recent.tokens_not_reported'),
+  };
 }
 
 export function createDashboardApiClient(baseUrl: string): DashboardApiClient {
@@ -121,6 +131,10 @@ export function createDashboardApiClient(baseUrl: string): DashboardApiClient {
     recent: (scope) => {
       const q = new URLSearchParams(Object.entries(scope).map(([k, v]) => [k, String(v)])).toString();
       return fetchJson(`${root}/dashboard/recent${q === '' ? '' : `?${q}`}`, { method: 'GET' }, parseRecent);
+    },
+    async forgetProject(projectId) {
+      const res = await fetch(`${root}/projects/${encodeURIComponent(projectId)}/forget`, { method: 'POST' });
+      if (!res.ok) throw new Spec002ApiError(res.status, `The project could not be forgotten (HTTP ${String(res.status)})`, []);
     },
   };
 }

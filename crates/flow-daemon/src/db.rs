@@ -1544,8 +1544,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // limits they hit (EPC-013 FTR-METER, step 62, after epic 015's 58-61). It reads no table of
     // those steps.
     apply_additive_migration(pool, MIGRATION_EPC013_PLAN_WINDOWS).await?;
-    // The dashboard's folder and trigger of a usage record, the indexes its period scans read,
-    // and the day totals of deleted sessions (EPC-013 FTR-CONSUMPTION, step 63). Nothing is
+    // The dashboard's folder and trigger of a usage record with their indexes, and the day
+    // totals of deleted sessions (EPC-013 FTR-CONSUMPTION, step 63). Nothing is
     // summed ahead: every figure is summed on request.
     apply_additive_migration(pool, MIGRATION_EPC013_USAGE_KEPT).await?;
     // The tokens each source put into an invocation's prompts, one row per part (EPC-021
@@ -4057,7 +4057,7 @@ mod tests {
         let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
         let ws_db = WorkspaceDb::connect(&store_path).await?;
         sqlx::raw_sql(
-            "DROP TABLE usage_kept; DROP INDEX idx_usage_records_dashboard;
+            "DROP TABLE usage_kept;
              DROP INDEX idx_usage_records_folder; DROP INDEX idx_usage_records_trigger;
              ALTER TABLE usage_records DROP COLUMN folder_id;
              ALTER TABLE usage_records DROP COLUMN trigger_id;
@@ -4211,7 +4211,7 @@ mod tests {
         let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
         let ws_db = WorkspaceDb::connect(&store_path).await?;
         sqlx::raw_sql(
-            "DROP TABLE usage_kept; DROP INDEX idx_usage_records_dashboard;
+            "DROP TABLE usage_kept;
              DROP INDEX idx_usage_records_folder; DROP INDEX idx_usage_records_trigger;
              ALTER TABLE usage_records DROP COLUMN folder_id;
              ALTER TABLE usage_records DROP COLUMN trigger_id;
@@ -4259,7 +4259,7 @@ mod tests {
     }
 
     /// CONSUMPTION's step 63 on a store at 62 with a usage record: the record gains a NULL
-    /// folder and trigger (shown as Shared work), the dashboard's indexes and `usage_kept` are
+    /// folder and trigger (shown as Shared work), their indexes and `usage_kept` are
     /// made, no table of running totals is, and a second pass changes nothing.
     #[tokio::test]
     async fn a_store_at_62_takes_the_dashboard_step_and_sums_nothing_ahead()
@@ -4276,7 +4276,7 @@ mod tests {
         let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
         let ws_db = WorkspaceDb::connect(&store_path).await?;
         sqlx::raw_sql(
-            "DROP TABLE usage_kept; DROP INDEX idx_usage_records_dashboard;
+            "DROP TABLE usage_kept;
              DROP INDEX idx_usage_records_folder; DROP INDEX idx_usage_records_trigger;
              ALTER TABLE usage_records DROP COLUMN folder_id;
              ALTER TABLE usage_records DROP COLUMN trigger_id;
@@ -4305,17 +4305,6 @@ mod tests {
         .fetch_one(pool)
         .await?;
         assert_eq!((folder, trigger, kept), (None, None, 0));
-        // The period scan reads its filters from the index alone.
-        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
-            "EXPLAIN QUERY PLAN SELECT harness_id, model, agent_id, flow_id, session_id,
-                 folder_id FROM usage_records WHERE started_at_utc_ms >= 0 AND is_demo = 0",
-        )
-        .fetch_all(pool)
-        .await?;
-        assert!(
-            (plan.iter()).any(|p| p.3.contains("COVERING INDEX idx_usage_records_dashboard")),
-            "{plan:?}"
-        );
         // HC8 and acceptance 3: no running totals or cached sums beside usage_records.
         let sums: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
