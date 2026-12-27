@@ -51,7 +51,7 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
     setError(null);
     try {
       // The purge takes the branches the person ticked when deleting, and only those.
-      await (purge ? client.purge(item.kind, item.id, item.delete_branches) : client.restore(item.kind, item.id));
+      await (purge ? client.purge(item.kind, item.id, item.delete_branches ?? undefined) : client.restore(item.kind, item.id));
       setItems((list) => (list ?? []).filter((i) => key(i) !== key(item)));
       if (!purge) onRestored?.(item);
     } catch (err: unknown) {

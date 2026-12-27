@@ -6,10 +6,10 @@ import { deleteWithBranches, expectArray, expectNumber, expectRecord, expectStri
 const KINDS: readonly RetentionItemKind[] = ['project', 'session', 'flow', 'agent'];
 
 /** A Recently Deleted entry, with the ticked branches its purge also takes away. */
-export type RecentlyDeletedEntry = RetentionDeletedItem & { readonly delete_branches?: readonly string[] | undefined };
+export type RecentlyDeletedEntry = RetentionDeletedItem;
 
 /** The delete preview, with the flows that still run this flow: the daemon refuses the delete while any does. */
-export type DeletePreview = DeleteImpactPreview & { readonly used_by_flows?: readonly string[] | undefined };
+export type DeletePreview = DeleteImpactPreview;
 
 /**
  * Archive and the delete preview (FTR-RETENTION). Renames and deletes go through each thing's
@@ -30,7 +30,7 @@ export interface RetentionApiClient {
   readonly cleanUpBlobs: () => Promise<BlobSweepReport>;
 }
 
-const optionalNames = (value: unknown, field: string): readonly string[] | undefined =>
+const optionalNames = (value: unknown, field: string): string[] | undefined =>
   Array.isArray(value) ? value.map((v, i) => expectString(v, `${field}[${String(i)}]`)) : undefined;
 
 export function parseRetentionDeletedItem(raw: unknown, field: string): RecentlyDeletedEntry {
