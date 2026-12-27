@@ -11,7 +11,7 @@ import type {
 } from '@prometheon/contracts';
 import { useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
-import { Badge, Button } from '@prometheon/ui';
+import { Badge, Button, formatNumber, useI18n } from '@prometheon/ui';
 import { getOfflineBundledFlowTemplates } from '../offlineDefinitions';
 import {
   ChevronDown,
@@ -83,6 +83,11 @@ function getOrderedTurns(template: FlowGraph): readonly FlowTurnDef[] {
 export function FlowsDirectoryShelf(
   props: FlowsDirectoryShelfProps,
 ): ReactElement {
+  const { locale, t } = useI18n();
+  const plural = (n: number, one: 'flowCanvas.nodes.one' | 'flowGraph.toolbar.edges.one' | 'flowShelf.turns.one', other: 'flowCanvas.nodes.other' | 'flowGraph.toolbar.edges.other' | 'flowShelf.turns.other'): string =>
+    t(n === 1 ? one : other, { n: formatNumber(n, locale), count: formatNumber(n, locale) });
+  const nodesText = (n: number): string => plural(n, 'flowCanvas.nodes.one', 'flowCanvas.nodes.other');
+  const edgesText = (n: number): string => plural(n, 'flowGraph.toolbar.edges.one', 'flowGraph.toolbar.edges.other');
   const {
     savedFlows,
     createdFlows,
@@ -178,7 +183,7 @@ export function FlowsDirectoryShelf(
     return (
       <section
         data-testid="flows-directory-shelf"
-        aria-label="Flows directory"
+        aria-label={t('flowShelf.directory')}
         className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-sidebar px-3 py-1.5 text-xs text-sidebar-foreground"
       >
         <div className="flex items-center gap-2.5">
@@ -187,10 +192,10 @@ export function FlowsDirectoryShelf(
               className="h-3.5 w-3.5 text-muted-foreground"
               aria-hidden="true"
             />
-            <span>Flows</span>
+            <span>{t('palette.kind.flow')}</span>
           </span>
-          <Badge tone="neutral">{`${String(createdItems.length)} created`}</Badge>
-          <Badge tone="neutral">{`${String(resolvedTemplates.length)} templates`}</Badge>
+          <Badge tone="neutral">{t('flowShelf.created', { n: formatNumber(createdItems.length, locale) })}</Badge>
+          <Badge tone="neutral">{t('flowShelf.templates', { n: formatNumber(resolvedTemplates.length, locale) })}</Badge>
         </div>
         <div className="flex items-center gap-2">
           <Button
@@ -199,17 +204,17 @@ export function FlowsDirectoryShelf(
             onClick={onCreateNewFlow}
             testId="flows-create-new"
           >
-            <span>+ New Flow</span>
+            <span>{`+ ${t('flowShelf.newFlow')}`}</span>
           </Button>
           <Button
             variant="ghost"
             size="sm"
             onClick={onToggleCollapse}
             testId="flows-shelf-toggle"
-            ariaLabel="Expand flows directory"
+            ariaLabel={t('flowShelf.expand')}
           >
             <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Catalog</span>
+            <span>{t('flowGraph.toolbar.catalog')}</span>
           </Button>
         </div>
       </section>
@@ -219,7 +224,7 @@ export function FlowsDirectoryShelf(
   return (
     <section
       data-testid="flows-directory-shelf"
-      aria-label="Flows directory"
+      aria-label={t('flowShelf.directory')}
       className="prometheon-sidebar-scroll max-h-[260px] shrink-0 space-y-4 overflow-y-auto border-b border-border bg-sidebar px-4 py-3 text-sidebar-foreground"
     >
       {/* Section 1 (Beginning): Created Flows */}
@@ -227,7 +232,7 @@ export function FlowsDirectoryShelf(
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold tracking-tight text-sidebar-foreground">
-              Created flows
+              {t('flowShelf.createdFlows')}
             </h2>
             <Badge tone="neutral" testId="flows-created-count">
               {String(createdItems.length)}
@@ -240,26 +245,26 @@ export function FlowsDirectoryShelf(
               onClick={onCreateNewFlow}
               testId="flows-create-new"
             >
-              <span>+ New Flow</span>
+              <span>{`+ ${t('flowShelf.newFlow')}`}</span>
             </Button>
             <Button
               variant="ghost"
               size="sm"
               onClick={onToggleCollapse}
               testId="flows-shelf-toggle"
-              ariaLabel="Collapse flows directory"
+              ariaLabel={t('flowShelf.collapseTitle')}
             >
               <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Collapse</span>
+              <span>{t('flowShelf.collapse')}</span>
             </Button>
           </div>
         </div>
 
         {createdItems.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
-            No custom or saved flows yet. Click{' '}
-            <span className="font-medium text-foreground">+ New Flow</span> or
-            start from a template below.
+            {t('flowShelf.emptyBefore')}{' '}
+            <span className="font-medium text-foreground">{`+ ${t('flowShelf.newFlow')}`}</span>{' '}
+            {t('flowShelf.emptyAfter')}
           </p>
         ) : (
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-4">
@@ -285,12 +290,12 @@ export function FlowsDirectoryShelf(
                           tone="success"
                           testId={`created-flow-active-${item.id}`}
                         >
-                          Active
+                          {t('flowShelf.active')}
                         </Badge>
                       ) : null}
                     </div>
                     <p className="text-[11px] tabular-nums text-muted-foreground">
-                      {`${String(item.nodeCount)} nodes · ${String(item.edgeCount)} edges · ${String(item.turnCount)} turns`}
+                      {`${nodesText(item.nodeCount)} · ${edgesText(item.edgeCount)} · ${plural(item.turnCount, 'flowShelf.turns.one', 'flowShelf.turns.other')}`}
                     </p>
                   </div>
 
@@ -308,7 +313,7 @@ export function FlowsDirectoryShelf(
                       testId={`open-created-flow-${item.id}`}
                     >
                       <FolderOpen className="h-3 w-3" aria-hidden="true" />
-                      <span>Open</span>
+                      <span>{t('flowShelf.open')}</span>
                     </Button>
                     <Button
                       variant="ghost"
@@ -323,7 +328,7 @@ export function FlowsDirectoryShelf(
                       testId={`duplicate-created-flow-${item.id}`}
                     >
                       <Copy className="h-3 w-3" aria-hidden="true" />
-                      <span>Duplicate</span>
+                      <span>{t('flowShelf.duplicate')}</span>
                     </Button>
                   </div>
                 </article>
@@ -342,7 +347,7 @@ export function FlowsDirectoryShelf(
               aria-hidden="true"
             />
             <h2 className="text-sm font-semibold tracking-tight text-sidebar-foreground">
-              Templates
+              {t('palette.templates')}
             </h2>
             <span className="text-xs text-muted-foreground">
               Pre-configured turn-based multi-agent flows
@@ -408,7 +413,7 @@ export function FlowsDirectoryShelf(
 
                 <div className="flex items-center justify-between gap-2 pt-1">
                   <span className="text-[11px] tabular-nums text-muted-foreground">
-                    {`${String(tpl.nodes.length)} nodes · ${String(tpl.edges.length)} edges`}
+                    {`${nodesText(tpl.nodes.length)} · ${edgesText(tpl.edges.length)}`}
                   </span>
                   <Button
                     variant="secondary"
@@ -418,7 +423,7 @@ export function FlowsDirectoryShelf(
                     }}
                     testId={`use-flow-template-${tpl.id}`}
                   >
-                    <span>Use Template</span>
+                    <span>{t('flowShelf.useTemplate')}</span>
                   </Button>
                 </div>
               </article>
