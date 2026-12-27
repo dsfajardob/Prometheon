@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { AgentId, AgentProfile, HarnessOverview, LimitHoldSummary, ModelCatalogOverridesFile } from '@prometheon/contracts';
 import { useRunTelemetryStore, type LimitsApiClient } from '@prometheon/domain';
 import { limitReasonLabel, proposeFallbackCandidates } from '@prometheon/nodes';
-import { Button, NativeSelect } from '@prometheon/ui';
+import { Button, NativeSelect, getLocale, translate, useI18n } from '@prometheon/ui';
 
 const POLL_MS = 30_000;
 
@@ -50,7 +50,7 @@ export function LimitHoldStrip(props: LimitHoldStripProps): ReactElement | null 
   const nameOf = (id: AgentId): string => agents.find((a) => a.id === id)?.name ?? id;
   const run = (work: Promise<unknown>): void => {
     setError(null);
-    work.catch((err: unknown): void => { setError(err instanceof Error ? err.message : 'The request failed.'); });
+    work.catch((err: unknown): void => { setError(err instanceof Error ? err.message : translate(getLocale(), 'limitHold.failed')); });
   };
   const tryNow = (hold: LimitHoldSummary): void => {
     if (client === null || client === undefined) return;
@@ -91,6 +91,7 @@ interface LimitHoldRowProps {
 function LimitHoldRow(props: LimitHoldRowProps): ReactElement {
   const { hold, now, harnesses, catalog, nameOf, onTryNow, onSwitch } = props;
   const [picking, setPicking] = useState<boolean>(false);
+  const { t } = useI18n();
   const harnessName = harnesses.find((h) => h.descriptor.harness_id === hold.harness_id)?.descriptor.display_name ?? hold.harness_id;
   const remaining = hold.next_try_at_utc_ms - now;
   const others = harnesses.filter((h) => h.descriptor.harness_id !== hold.harness_id);
@@ -99,30 +100,30 @@ function LimitHoldRow(props: LimitHoldRowProps): ReactElement {
     <div data-testid={`limit-hold-${hold.harness_id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <span className="font-medium">{`${harnessName} · ${limitReasonLabel(hold.why)}`}</span>
       <span data-testid={`limit-hold-countdown-${hold.harness_id}`} className="tabular-nums text-muted-foreground">
-        {remaining > 0 ? `Next try in ${formatCountdown(remaining)}` : 'Trying again now'}
+        {remaining > 0 ? t('limitHold.nextTry', { time: formatCountdown(remaining) }) : t('limitHold.tryingNow')}
       </span>
       {hold.moved_agents.length > 0 ? (
-        <span className="text-muted-foreground">{`Moved: ${hold.moved_agents.map(nameOf).join(', ')}`}</span>
+        <span className="text-muted-foreground">{t('limitHold.moved', { names: hold.moved_agents.map(nameOf).join(', ') })}</span>
       ) : null}
       {hold.waiting.length > 0 ? (
-        <span className="text-muted-foreground">{`Waiting: ${hold.waiting.map((w) => nameOf(w.agent_id)).join(', ')}`}</span>
+        <span className="text-muted-foreground">{t('limitHold.waiting', { names: hold.waiting.map((w) => nameOf(w.agent_id)).join(', ') })}</span>
       ) : null}
       <span className="ml-auto flex items-center gap-1.5">
-        <Button type="button" variant="secondary" size="sm" testId={`limit-hold-try-now-${hold.harness_id}`} onClick={onTryNow}>Try now</Button>
+        <Button type="button" variant="secondary" size="sm" testId={`limit-hold-try-now-${hold.harness_id}`} onClick={onTryNow}>{t('limitHold.tryNow')}</Button>
         {hold.waiting.length > 0 ? (
           <Button type="button" variant="ghost" size="sm" testId={`limit-hold-switch-${hold.harness_id}`} onClick={(): void => { setPicking((p) => !p); }}>
-            Give another model
+            {t('limitHold.switch')}
           </Button>
         ) : null}
       </span>
       {picking ? (
         <NativeSelect
-          id={`limit-hold-model-${hold.harness_id}`} label="Move the waiting agents to" testId={`limit-hold-model-${hold.harness_id}`}
-          value="" placeholder="Choose a model" className="w-full"
+          id={`limit-hold-model-${hold.harness_id}`} label={t('limitHold.moveTo')} testId={`limit-hold-model-${hold.harness_id}`}
+          value="" placeholder={t('limitHold.chooseModel')} className="w-full"
           onChange={(key): void => { setPicking(false); onSwitch(key, options); }}
           options={options.map((c) => ({
             value: `${c.entry.harness_id}::${c.entry.model}`,
-            label: c.tier === 'billed' ? `${c.label} · billed` : c.label,
+            label: c.tier === 'billed' ? `${c.label} · ${t('limitHold.billed')}` : c.label,
           }))}
         />
       ) : null}

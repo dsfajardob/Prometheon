@@ -326,6 +326,7 @@ export function parsePlansOverview(value: unknown): PlansOverviewResponse {
     thresholds: parseThresholds(rec['thresholds'], 'plans.thresholds'),
     clis: list(rec['clis'] ?? [], 'plans.clis', parseCli),
     stores_left_out: typeof rec['stores_left_out'] === 'number' ? rec['stores_left_out'] : 0,
+    ...(typeof rec['limit_events_total'] === 'number' ? { limit_events_total: rec['limit_events_total'] } : {}),
   };
 }
 

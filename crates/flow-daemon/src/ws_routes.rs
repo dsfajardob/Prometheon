@@ -21,8 +21,8 @@ use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
 use axum::{Router, response::Response, routing::get};
 use flow_contracts::{
     AttentionChangedFrame, AttentionSnapshot, EphemeralEvent, EphemeralPayload, EventFilter,
-    EventPayload, EventStore, ProjectId, SessionEvent, SessionId, StoredEvent, WsClientCommand,
-    now_utc_ms,
+    EventPayload, EventStore, PlansChangedFrame, ProjectId, SessionEvent, SessionId, StoredEvent,
+    WsClientCommand, now_utc_ms,
 };
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -206,7 +206,8 @@ const fn exceeds_cutoff(watermark: u64, since_seq: u64) -> bool {
 }
 
 /// Pure predicate selecting session-level status, turn, gate, limit and invocation start/end
-/// events for `/ws/global` (the start and end carry ids only, no text).
+/// events for `/ws/global`. The start carries ids only; the end adds `output_summary` (at most
+/// 240 characters, secrets masked).
 #[must_use]
 pub fn is_global_stream_event(stored: &StoredEvent) -> bool {
     has_session_kind(stored, GLOBAL_SESSION_KINDS)
@@ -844,7 +845,7 @@ async fn drive_global_stream<Tx, Rx, E>(
             },
             () = plans_moved(&mut plans) => {
                 // Plan readings or a limit hit were saved: the app reads GET /api/plans again.
-                let frame = serde_json::json!({ "seq": 0, "ts_utc_ms": now_utc_ms(), "plans_changed": true });
+                let frame = PlansChangedFrame::new(now_utc_ms());
                 if !send_json(&mut ws_tx, &frame).await {
                     return;
                 }

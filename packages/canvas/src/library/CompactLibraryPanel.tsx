@@ -177,7 +177,7 @@ export function CompactLibraryPanel(
   return (
     <aside
       data-testid="compact-library-panel"
-      aria-label="Library attachments"
+      aria-label={t('compactLibrary.aria')}
       className={cn(
         'flex flex-col gap-3 rounded-lg border border-border bg-card p-3.5 text-card-foreground shadow-card',
         className,
@@ -190,7 +190,7 @@ export function CompactLibraryPanel(
             aria-hidden="true"
           />
           <h2 className="truncate text-xs font-semibold tracking-tight text-foreground">
-            Library
+            {t('compactLibrary.title')}
           </h2>
           <span className="text-[11px] tabular-nums text-muted-foreground">
             {String(enabledItems.length)}
@@ -217,8 +217,8 @@ export function CompactLibraryPanel(
           onChange={(event): void => {
             setSearchQuery(event.currentTarget.value);
           }}
-          placeholder="Filter skills & MCPs..."
-          ariaLabel="Filter library items"
+          placeholder={t('compactLibrary.filter')}
+          ariaLabel={t('compactLibrary.filterAria')}
           testId="compact-library-search"
           className="h-8 pl-8 text-xs"
         />
@@ -246,18 +246,18 @@ export function CompactLibraryPanel(
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="truncate font-medium">All agents</span>
+          <span className="truncate font-medium">{t('settingsGeneral.capAll')}</span>
         </span>
         <span className="shrink-0 text-[11px] tabular-nums">
           {pickedItem !== null && agentCount > 0
-            ? `Attach to ${String(agentCount)}`
-            : `Drop here (${String(agentCount)})`}
+            ? t('compactLibrary.attachTo', { n: agentCount })
+            : t('compactLibrary.dropHere', { n: agentCount })}
         </span>
       </button>
 
       {filteredItems.length === 0 ? (
         <p className="py-2 text-center text-xs text-muted-foreground">
-          No matching library items.
+          {t('compactLibrary.noMatch')}
         </p>
       ) : (
         <div className="flex max-h-80 flex-col gap-1.5 overflow-y-auto pr-0.5">
@@ -302,7 +302,7 @@ export function CompactLibraryPanel(
                     onPickItem(isPicked ? null : item.id);
                   }}
                 >
-                  <span>{isPicked ? 'Picked' : 'Pick'}</span>
+                  <span>{isPicked ? t('compactLibrary.picked') : t('compactLibrary.pick')}</span>
                 </Button>
               </div>
             );
@@ -320,10 +320,10 @@ export function CompactLibraryPanel(
       >
         <AlertDialogContent testId="confirm-attach-all-modal">
           <AlertDialogHeader>
-            <AlertDialogTitle>Attach to all agents?</AlertDialogTitle>
+            <AlertDialogTitle>{t('compactLibrary.confirmTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
               {pendingAllItem !== null
-                ? `Attach "${pendingAllItem.name}" to all ${String(agentCount)} agent${agentCount === 1 ? '' : 's'} in this view?`
+                ? t(agentCount === 1 ? 'compactLibrary.confirm.one' : 'compactLibrary.confirm.other', { name: pendingAllItem.name, n: agentCount })
                 : ''}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -337,7 +337,7 @@ export function CompactLibraryPanel(
                 setPendingAllItem(null);
               }}
             >
-              <span>Cancel</span>
+              <span>{t('ui.common.cancel')}</span>
             </Button>
             <Button
               variant="primary"
@@ -348,7 +348,7 @@ export function CompactLibraryPanel(
                 void handleConfirmAttachAll();
               }}
             >
-              <span>{isApplyingAll ? 'Attaching...' : 'Attach all'}</span>
+              <span>{isApplyingAll ? t('compactLibrary.attaching') : t('compactLibrary.attachAll')}</span>
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

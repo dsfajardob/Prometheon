@@ -3,6 +3,7 @@ import type {
   InspectorPanelProps,
   InspectorPlugin,
 } from '@prometheon/contracts';
+import { getLocale, translate } from '@prometheon/ui';
 import type { PluginTracePanelProps } from './pluginViews/PluginTracePanel';
 import type { CardDiffViewerProps } from './diff/CardDiffViewer';
 import type { InvocationInspectorDrawerProps } from './InvocationInspectorDrawer';
@@ -10,7 +11,7 @@ import type { HandoverDrawerProps } from './HandoverDrawer';
 
 export const codeNodeInspectorPlugin: InspectorPlugin = {
   id: 'prometheon-code-node-inspector',
-  label: 'Code Node Inspector',
+  get label(): string { return translate(getLocale(), 'inspectorPlugin.code'); },
   supports: (node): boolean => 'Code' in node.kind,
   loadComponent: (): Promise<{
     readonly default: ComponentType<InspectorPanelProps>;
@@ -19,7 +20,7 @@ export const codeNodeInspectorPlugin: InspectorPlugin = {
 
 export const subflowNodeInspectorPlugin: InspectorPlugin = {
   id: 'prometheon-subflow-node-inspector',
-  label: 'Flow Step Inspector',
+  get label(): string { return translate(getLocale(), 'inspectorPlugin.subflow'); },
   supports: (node): boolean => 'SubFlow' in node.kind,
   loadComponent: (): Promise<{
     readonly default: ComponentType<InspectorPanelProps>;
@@ -28,7 +29,7 @@ export const subflowNodeInspectorPlugin: InspectorPlugin = {
 
 export const nodeInspectorPlugin: InspectorPlugin = {
   id: 'prometheon-node-inspector',
-  label: 'Node Inspector',
+  get label(): string { return translate(getLocale(), 'inspectorPlugin.node'); },
   supports: (): boolean => true,
   loadComponent: (): Promise<{
     readonly default: ComponentType<InspectorPanelProps>;

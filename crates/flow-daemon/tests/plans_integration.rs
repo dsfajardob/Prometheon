@@ -17,6 +17,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -36,7 +37,11 @@ use flow_daemon::{
 use flow_harnesses::{DefaultHarnessRegistry, HeadlessHarnessAdapter};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::mpsc;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::mpsc,
+};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
@@ -267,6 +272,84 @@ async fn windows_a_run_printed_are_kept_on_change_and_its_limit_hit_recorded() -
     Ok(())
 }
 
+/// A refusal that names no window holds the CLI as a whole: the runner stores it with no
+/// window (never as a window called "rate_limit"), and `GET /api/plans` says the CLI is at its
+/// limit. So does a hit on a window the CLI never printed a reading of (LANEB-FOLLOWUPS take 1).
+#[tokio::test]
+async fn a_refusal_no_window_can_show_holds_the_cli_itself() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let store = WorkspaceStores::new().open(ws.path()).await?;
+    let now = now_utc_ms();
+    let hour = 3_600_000;
+    let unnamed = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected",
+        "resetsAt": (now + hour) / 1000}});
+    let adapter = Arc::new(Printed(
+        Mutex::new(vec![unnamed.to_string()]),
+        true,
+        AtomicUsize::new(0),
+    ));
+    runner(adapter, "ClaudeCode")
+        .run(&store, request(plan(ws.path())?))
+        .await;
+    let pool = store.db().pool();
+    let (_, hits) = plans_db::read_plans(pool, now_utc_ms()).await?;
+    let stored: Vec<_> = (hits.iter())
+        .map(|h| (h.harness_id.as_str(), h.window_key.as_deref()))
+        .collect();
+    assert_eq!(stored, [("ClaudeCode", None)]);
+    // Codex printed only its 5-hour window, then was refused on a window it never showed.
+    let reading = PlanWindowReading {
+        harness_id: HarnessId::new("Codex"),
+        sample: PlanWindowSample {
+            window_key: "5h".into(),
+            label: "5h".into(),
+            used_percent: Some(40.0),
+            resets_at_utc_ms: Some(now + 4 * hour),
+        },
+        read_at_utc_ms: now - 60_000,
+        source: PlanReadingSource::PostRun,
+        invocation_id: None,
+    };
+    plans_db::save_readings(pool, &[reading], now).await?;
+    let hit = ProviderLimitEvent {
+        harness_id: HarnessId::new("Codex"),
+        window_key: Some("weekly_opus".into()),
+        message: None,
+        resets_at_utc_ms: Some(now + hour),
+        hit_at_utc_ms: now - 30_000,
+        invocation_id: None,
+        session_id: None,
+        tokens_before: None,
+    };
+    plans_db::record_limit(pool, &hit).await?;
+    drop(store);
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(Counting(Arc::new(AtomicUsize::new(0))));
+    let d = start_daemon_with_detector(support::accepted(config), detector).await?;
+    let project = json!({"name": "Shop", "description": "", "root_path": ws.path()});
+    let (status, _) = send(&d, Method::POST, "/api/projects", project).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, body) = send(&d, Method::GET, "/api/plans", Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let until = |cli: &str| {
+        (body["clis"].as_array().into_iter().flatten())
+            .find(|c| c["harness_id"] == json!(cli))
+            .map(|c| c["at_limit_until_utc_ms"].clone())
+    };
+    assert!(
+        until("ClaudeCode")
+            .and_then(|v| v.as_i64())
+            .is_some_and(|t| t > now),
+        "Claude is at its limit: {body}"
+    );
+    assert_eq!(until("Codex"), Some(json!(now + hour)), "{body}");
+    Ok(())
+}
+
 /// Codex's windows come from its session record, at the end of a run that ended by itself,
 /// through the fake CLI: they reach the store.
 #[tokio::test]
@@ -435,11 +518,13 @@ async fn the_plans_page_serves_facts_and_never_asks_a_cli() -> TestResult {
     });
     plans_db::save_readings(pool, &readings, now).await?;
     // Two hits on the 5-hour window before its reading, then one that names no window, its
-    // reset an hour ahead: the CLI itself is at its limit until then.
+    // reset an hour ahead: the CLI itself is at its limit until then. An older one that names
+    // no window, read past since, holds nothing.
     let hour = 3_600_000;
     for (at, key, resets) in [
         (now - 3 * DAY_MS, Some("5h"), None),
         (now - DAY_MS, Some("5h"), None),
+        (now - 120_000, None, Some(now + 2 * hour)),
         (now - 60_000, None, Some(now + hour)),
     ] {
         let hit = ProviderLimitEvent {
@@ -501,7 +586,7 @@ async fn the_plans_page_serves_facts_and_never_asks_a_cli() -> TestResult {
     let before: Vec<_> = (body["limit_events"].as_array().ok_or("no hits")?.iter())
         .map(|h| h["tokens_before"].clone())
         .collect();
-    assert_eq!(before, [Value::Null, json!(302), json!(42)]);
+    assert_eq!(before, [Value::Null, json!(302), json!(42), json!(0)]);
     let cli = &body["clis"][0];
     assert_eq!(
         (
@@ -550,5 +635,83 @@ async fn the_plans_page_serves_facts_and_never_asks_a_cli() -> TestResult {
         json!({"warn_percent": 70, "critical_percent": 90})
     );
     assert_eq!(body["windows"][0]["level"], json!("warning"));
+    Ok(())
+}
+
+/// A socket on `/ws/global`, upgraded.
+async fn global(d: &RunningDaemon) -> TestResult<TcpStream> {
+    let mut stream = TcpStream::connect(d.addr()).await?;
+    let req = format!(
+        "GET /ws/global HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nUpgrade: websocket\r\n\
+         Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n",
+        d.addr(),
+        d.origin()
+    );
+    stream.write_all(req.as_bytes()).await?;
+    let (mut head, mut byte) = (Vec::new(), [0_u8; 1]);
+    while !head.ends_with(b"\r\n\r\n") {
+        if stream.read(&mut byte).await? == 0 {
+            return Err("closed during the upgrade".into());
+        }
+        head.push(byte[0]);
+    }
+    if !head.starts_with(b"HTTP/1.1 101") {
+        return Err(String::from_utf8_lossy(&head).into_owned().into());
+    }
+    Ok(stream)
+}
+
+/// The next text frame with a `plans_changed` field, within 20 seconds (a server's frames are
+/// not masked).
+async fn plans_frame(stream: &mut TcpStream) -> TestResult<PlansChangedFrame> {
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let mut head = [0_u8; 2];
+        tokio::time::timeout_at(until, stream.read_exact(&mut head))
+            .await
+            .map_err(|_| "no plans_changed frame within 20 s")??;
+        let len = match head[1] & 0x7f {
+            126 => usize::from(stream.read_u16().await?),
+            127 => usize::try_from(stream.read_u64().await?)?,
+            n => usize::from(n),
+        };
+        let mut payload = vec![0_u8; len];
+        stream.read_exact(&mut payload).await?;
+        if head[0] & 0x0f == 0x1 {
+            let frame: Value = serde_json::from_slice(&payload)?;
+            if frame.get("plans_changed").is_some() {
+                return Ok(serde_json::from_value(frame)?);
+            }
+        }
+    }
+}
+
+/// A run that prints a window, with the daemon's limit holds: every open `/ws/global` is sent
+/// one `plans_changed` frame (the contract's frame, `seq` 0) once the reading is saved.
+#[tokio::test]
+async fn a_saved_reading_reaches_the_global_stream_as_its_frame() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(Counting(Arc::new(AtomicUsize::new(0))));
+    let d = start_daemon_with_detector(support::accepted(config), detector).await?;
+    let mut tab = global(&d).await?;
+    let store = WorkspaceStores::new().open(ws.path()).await?;
+    let adapter = Arc::new(Printed(
+        Mutex::new(vec![window(0.3)]),
+        false,
+        AtomicUsize::new(0),
+    ));
+    let mut run = runner(adapter, "ClaudeCode");
+    run.holds = Some(d.state().limit_holds.clone());
+    let started = now_utc_ms();
+    run.run(&store, request(plan(ws.path())?)).await;
+    let frame = plans_frame(&mut tab).await?;
+    assert_eq!((frame.seq, frame.plans_changed), (0, true));
+    assert!(frame.ts_utc_ms >= started, "{frame:?}");
     Ok(())
 }

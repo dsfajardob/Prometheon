@@ -12,7 +12,7 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 - **Epic 020 PLATFORM:** review PASS, fixes merged, full gate green (`docs/plan/EPC-020-REVIEW.md`). It carries INSTALL-01/02,
   whose review blocked (`docs/plan/lane-b/reviews/INSTALL-01-03.md`): wait for Line B's INSTALL fix tip, merge it into
   feature/EPC-020-PLATFORM, re-run the cross-OS check, then land 020 on dev.
-- **Schema on dev:** workspace step 65, app step 3 (DAEMON_SCHEMA_VERSION 3). Next: 66 USAGE follow-up (Line B), app step 4.
+- **Schema on dev:** workspace step 66 (Line B follow-up batch, `415471aa`), app step 3 (DAEMON_SCHEMA_VERSION 3). Next free: workspace 67, app 4.
 - **Gate (2026-12-27):** quick gates test only what the diff touches, retry a failed target once, clear the vitest cache in
   worktrees; the whole suite runs in the full gate (`docs/plan/RULES.md`, testing strategy). Make every worktree with
   `wt-new.sh` (for a plain `git worktree add`, run `wt-new.sh <slug> x x` after).

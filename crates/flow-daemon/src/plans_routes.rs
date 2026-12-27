@@ -183,9 +183,22 @@ async fn get_plans(State(state): State<AppState>) -> ApiResult<Json<PlansOvervie
         active_agents.dedup();
         let login = (detected.iter().find(|d| d.harness_id == harness_id))
             .map_or(LoginState::Unknown, |d| d.login);
-        // A hit that named no window holds the CLI itself.
+        // A hit that named no window holds the CLI itself, until a reading of that CLI is newer
+        // than it (as a window's hit ends with a newer reading of that window). So does a hit
+        // on a window the CLI never printed a reading of: no window could show it.
+        let newest_read = (windows.iter())
+            .filter(|w| w.harness_id == harness_id)
+            .map(|w| w.read_at_utc_ms)
+            .max();
         let at_limit_until = (hits.iter())
-            .filter(|h| h.harness_id == harness_id && h.window_key.is_none())
+            .filter(|h| h.harness_id == harness_id)
+            .filter(|h| {
+                (h.window_key.as_deref()).is_none_or(|key| {
+                    !(windows.iter())
+                        .any(|w| w.harness_id == harness_id && w.sample.window_key == key)
+                })
+            })
+            .filter(|h| newest_read.is_none_or(|read_at| h.hit_at_utc_ms >= read_at))
             .map(|h| limit_holds_until(h.hit_at_utc_ms, h.resets_at_utc_ms, None, h.hit_at_utc_ms))
             .max()
             .filter(|until| *until > now);
@@ -199,6 +212,7 @@ async fn get_plans(State(state): State<AppState>) -> ApiResult<Json<PlansOvervie
             at_limit_until_utc_ms: at_limit_until,
         });
     }
+    let limit_events_total = u32::try_from(hits.len()).unwrap_or(u32::MAX);
     let mut limit_events = hits.split_off(shown_from);
     for (hit, span) in limit_events.iter_mut().zip(before_span) {
         hit.tokens_before = span.map(sum_of);
@@ -209,6 +223,7 @@ async fn get_plans(State(state): State<AppState>) -> ApiResult<Json<PlansOvervie
         thresholds,
         clis,
         stores_left_out,
+        limit_events_total: Some(limit_events_total),
     }))
 }
 
@@ -248,6 +263,9 @@ async fn put_model_price(
     Json(price): Json<ModelPrice>,
 ) -> ApiResult<Json<ModelPrice>> {
     let harness = HarnessId::new(id);
+    // One lock over the file's read, change and write and the registry's copy: two saves of one
+    // CLI never lose one, and the file and the registry always end with the same price.
+    let _writing = crate::definition_history::lock_definition_writes().await;
     let written = crate::definitions::write_model_price(&state.data_dir, &harness, &model, price);
     let saved = written.await.map_err(|m| refused("price_per_mtok", m))?;
     // The harness list, the estimates and the editor read the saved price from now on.

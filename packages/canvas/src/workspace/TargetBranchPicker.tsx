@@ -2,17 +2,17 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DeliveryPolicy, LinkedFolder } from '@prometheon/contracts';
 import {
-  Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger,
+  Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, getLocale, translate, useI18n,
 } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { ChevronDown } from 'lucide-react';
 
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+
 /** When a session's finished work goes into the target branches, in the words the screens use. */
-export const DELIVERY_TIMING_LABELS: Readonly<Record<DeliveryPolicy, string>> = {
-  AfterEachCard: 'After each card',
-  AfterEachRoundIntegration: 'After each round, once Integration has passed',
-  AfterFinalTurn: 'After final turn',
-  Manual: 'Manual',
-};
+export function deliveryTimingLabel(policy: DeliveryPolicy): string {
+  return tr(`deliveryTiming.${policy}`);
+}
 
 const DELIVERY_TIMINGS: readonly DeliveryPolicy[] = ['AfterEachCard', 'AfterEachRoundIntegration', 'AfterFinalTurn', 'Manual'];
 
@@ -28,6 +28,7 @@ export interface DeliveryTimingSelectProps {
 
 export function DeliveryTimingSelect(props: DeliveryTimingSelectProps): ReactElement {
   const { value, onChange, disabled = false, testId, ...aria } = props;
+  useI18n();
   return (
     <select
       {...aria}
@@ -41,14 +42,14 @@ export function DeliveryTimingSelect(props: DeliveryTimingSelectProps): ReactEle
       }}
       className={FIELD_CLASS}
     >
-      {DELIVERY_TIMINGS.map((t) => <option key={t} value={t}>{DELIVERY_TIMING_LABELS[t]}</option>)}
+      {DELIVERY_TIMINGS.map((t) => <option key={t} value={t}>{deliveryTimingLabel(t)}</option>)}
     </select>
   );
 }
 
 /** The text of a failed branch read, for the picker's `error`. */
 export function branchReadError(err: unknown): string {
-  return err instanceof Error && err.message.length > 0 ? err.message : 'the daemon did not answer';
+  return err instanceof Error && err.message.length > 0 ? err.message : tr('branchPicker.noAnswer');
 }
 
 /** A folder Git can deliver into: a repository that is on disk. */
@@ -79,21 +80,22 @@ export interface TargetBranchPickerProps {
 
 /** Searches a linked folder's local branches; a folder that is not a Git repository gets one quiet line instead. */
 export function TargetBranchPicker(props: TargetBranchPickerProps): ReactElement {
-  const { folder, value, branches, onChange, loading = false, error, onRetry, noneLabel, placeholder = 'Select branch...', align = 'start', className, testIdPrefix, testIdSuffix = '' } = props;
+  const { folder, value, branches, onChange, loading = false, error, onRetry, noneLabel, placeholder, align = 'start', className, testIdPrefix, testIdSuffix = '' } = props;
   const [open, setOpen] = useState(false);
+  useI18n();
   if (!folderHasGit(folder)) {
     return (
       <p data-testid={`${testIdPrefix}-not-git${testIdSuffix}`} className="text-[11px] text-muted-foreground">
-        Not a Git repository, so there is no branch to deliver to.
+        {tr('branchPicker.notGit')}
       </p>
     );
   }
   if (error !== undefined) {
     return (
       <p data-testid={`${testIdPrefix}-error${testIdSuffix}`} className="flex items-center gap-2 text-[11px] text-muted-foreground">
-        <span className="min-w-0 truncate">{`Couldn't read branches: ${error}`}</span>
+        <span className="min-w-0 truncate">{tr('branchPicker.unread', { error })}</span>
         {onRetry !== undefined ? (
-          <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-retry${testIdSuffix}`} onClick={onRetry}>Retry</Button>
+          <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-retry${testIdSuffix}`} onClick={onRetry}>{tr('ui.common.retry')}</Button>
         ) : null}
       </p>
     );
@@ -106,14 +108,14 @@ export function TargetBranchPicker(props: TargetBranchPickerProps): ReactElement
   return (
     <Popover open={open} onOpenChange={setOpen} className={className}>
       <PopoverTrigger variant="secondary" testId={`${testIdPrefix}-trigger${testIdSuffix}`} className="h-7 w-full min-w-[140px] justify-between border border-input bg-field font-mono text-[11px]">
-        <span className="truncate">{value || (loading ? 'Loading branches...' : placeholder)}</span>
+        <span className="truncate">{value || (loading ? tr('branchPicker.loading') : (placeholder ?? tr('branchPicker.select')))}</span>
         <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       </PopoverTrigger>
       <PopoverContent align={align} className="w-64 p-0" testId={`${testIdPrefix}-popover${testIdSuffix}`}>
         <Command>
-          <CommandInput placeholder="Search branches..." testId={`${testIdPrefix}-search${testIdSuffix}`} />
+          <CommandInput placeholder={tr('branchPicker.search')} testId={`${testIdPrefix}-search${testIdSuffix}`} />
           <CommandList>
-            <CommandEmpty>No matching branches.</CommandEmpty>
+            <CommandEmpty>{tr('branchPicker.noMatch')}</CommandEmpty>
             {noneLabel !== undefined ? (
               <CommandItem keywords={['none', 'default']} testId={`${testIdPrefix}-none${testIdSuffix}`} onSelect={(): void => choose('')}>
                 <span className="text-muted-foreground">{noneLabel}</span>

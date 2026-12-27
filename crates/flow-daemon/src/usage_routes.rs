@@ -17,8 +17,8 @@ use axum::{
     routing::get,
 };
 use flow_contracts::{
-    SessionEvent, SessionId, SessionUsageReport, UsageGroupBy, UsageResponse, UsageTotals,
-    now_utc_ms,
+    SessionEvent, SessionId, SessionStatus, SessionUsageReport, UsageGroupBy, UsageResponse,
+    UsageTotals, now_utc_ms,
 };
 use flow_engine::usage_rules::{add_totals, column_durations, gate_waits, reported_sum};
 use serde::Deserialize;
@@ -117,24 +117,39 @@ async fn get_usage(
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
     let mut totals = UsageTotals::default();
     let mut groups: BTreeMap<Option<String>, UsageTotals> = BTreeMap::new();
+    let mut left_out = 0_u32;
     for entry in state.db.list_workspaces().await? {
-        // A store that is missing, older or not made yet has no usage records to read.
+        // A store not made yet has no records; an older or unavailable one is counted as left
+        // out, as is one whose read fails (the others still answer).
         let store = match state.workspaces.lookup(&entry.root_path).await? {
             WorkspaceLookup::Open(store) => store,
-            WorkspaceLookup::Outdated(_)
-            | WorkspaceLookup::Unavailable(_)
-            | WorkspaceLookup::Uninitialized(_) => continue,
+            WorkspaceLookup::Uninitialized(_) => continue,
+            WorkspaceLookup::Outdated(_) | WorkspaceLookup::Unavailable(_) => {
+                left_out = left_out.saturating_add(1);
+                continue;
+            }
         };
         let pool = store.db().pool();
         let Some(group) = group_by else {
-            let found = (usage_db::totals(pool, &filter).await).map_err(DaemonError::from)?;
-            add_totals(&mut totals, &found);
+            match usage_db::totals(pool, &filter).await {
+                Ok(found) => add_totals(&mut totals, &found),
+                Err(err) => {
+                    tracing::warn!(error = %err, root = %entry.root_path.display(), "usage read failed");
+                    left_out = left_out.saturating_add(1);
+                }
+            }
             continue;
         };
         // Every group of each store: one group can be large in one store and small in another,
         // so the limit is applied once all are summed.
-        let found = (usage_db::groups(pool, &filter, group, None, false).await)
-            .map_err(DaemonError::from)?;
+        let found = match usage_db::groups(pool, &filter, group, None, false).await {
+            Ok(found) => found,
+            Err(err) => {
+                tracing::warn!(error = %err, root = %entry.root_path.display(), "usage read failed");
+                left_out = left_out.saturating_add(1);
+                continue;
+            }
+        };
         for row in found.kept {
             let key = row.key.clone();
             let into = groups.entry(key.clone()).or_insert_with(|| UsageTotals {
@@ -156,6 +171,7 @@ async fn get_usage(
         totals,
         groups,
         rest,
+        stores_left_out: (left_out > 0).then_some(left_out),
     }))
 }
 
@@ -190,7 +206,7 @@ async fn get_session_usage(
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<Json<SessionUsageReport>> {
     let sid = SessionId::new(id);
-    let (store, _session) = find_session_ro(&state, &sid).await?;
+    let (store, session) = find_session_ro(&state, &sid).await?;
     let pool = store.db().pool();
     let filter = UsageFilter {
         session_id: Some(sid.clone()),
@@ -225,7 +241,7 @@ async fn get_session_usage(
         .board_and_gate_events(&sid)
         .await
         .map_err(DaemonError::from)?;
-    let now = now_utc_ms();
+    let now = times_end(session.status, session.updated_at_utc_ms, now_utc_ms());
     let moves: Vec<_> = (events.iter())
         .filter_map(|(ts, e)| {
             let SessionEvent::CardMoved {
@@ -243,9 +259,26 @@ async fn get_session_usage(
     Ok(Json(report))
 }
 
+/// Where a session's column and gate times stop: at an ended session's last change, never
+/// "now", so "Done" and a gate left open stop growing when the session ends.
+fn times_end(status: SessionStatus, updated_at_utc_ms: i64, now: i64) -> i64 {
+    if flow_engine::session_engine::lifecycle::is_ended(status) {
+        updated_at_utc_ms.min(now)
+    } else {
+        now
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ended_sessions_times_stop_at_its_end() {
+        assert_eq!(times_end(SessionStatus::Completed, 100, 900), 100);
+        assert_eq!(times_end(SessionStatus::Cancelled, 100, 900), 100);
+        assert_eq!(times_end(SessionStatus::NeedsYou, 100, 900), 900);
+    }
 
     #[test]
     fn group_words_read_and_refuse() {
