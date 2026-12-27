@@ -6,6 +6,7 @@ import {
 } from '@prometheon/domain';
 import type { GitDeliveryApiClient, GitIdentityBlocker } from '@prometheon/domain';
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Tooltip, TooltipContent, useI18n } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { AlertTriangle, GitCommitHorizontal, RefreshCw } from 'lucide-react';
 
 /** Commands shown as selectable text with a Copy button; the app never runs them. */
@@ -197,8 +198,9 @@ export function FolderCommitsCell(props: { readonly folder: LinkedFolder; readon
   );
 }
 
-const SOURCE_WORDS: Record<GitIdentitySource, string> = {
-  environment: 'environment variables', worktree: 'worktree config', local: "the repository's own config", global: 'global config', system: 'system config',
+const SOURCE_WORDS: Record<GitIdentitySource, MessageKey> = {
+  environment: 'identity.source.environment', worktree: 'identity.source.worktree', local: 'identity.source.local',
+  global: 'identity.source.global', system: 'identity.source.system',
 };
 
 /** Session notices that Git commits as someone else in a folder than when the session started. */
@@ -206,13 +208,14 @@ export function IdentityChangedNotice(props: { readonly sessionId: SessionId; re
   const { sessionId, folders } = props;
   const changes = useSessionStore((s) => s.identityChanges[sessionId]);
   const entries = Object.entries(changes ?? {});
+  const { t } = useI18n();
   if (entries.length === 0) return null;
   return (
     <div role="status" data-testid="session-identity-changed-notice" className="mx-4 mt-1 space-y-0.5 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning">
       {entries.map(([folderId, source]) => (
         <p key={folderId} className="flex items-center gap-2">
           <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-          <span>{`Git now commits as someone else in ${folders.find((f) => f.id === folderId)?.label ?? folderId} than when this session started; merges used the identity from ${SOURCE_WORDS[source]}.`}</span>
+          <span>{t('identity.changed', { folder: folders.find((f) => f.id === folderId)?.label ?? folderId, source: t(SOURCE_WORDS[source]) })}</span>
         </p>
       ))}
     </div>

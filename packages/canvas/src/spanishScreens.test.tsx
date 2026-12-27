@@ -42,28 +42,26 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); setLocale(null); });
 
 /** Each screen's heading in Spanish, and English chrome it once showed that must be gone; `null` while another task translates it. */
 const PAGES: readonly (readonly [AppPage, string | null, readonly string[]])[] = [
-  // TODO(LANGUAGE-SWEEP): "Open the dashboard", "Billed", "not priced" on Home.
-  ['home', 'Inicio', ['Home', 'New session', 'Needs you', 'Continue', 'Projects']],
+  // TODO(LANGUAGE-SWEEP2): "Billed" and "not priced" on Home.
+  ['home', 'Inicio', ['Home', 'New session', 'Needs you', 'Continue', 'Projects', 'Open the dashboard']],
   ['search', 'Buscar', ['Search', 'All projects', 'Everything', 'Any time', 'Results', 'Type a word to search.']],
-  // TODO(LANGUAGE-SWEEP): "Show archived" on Flows.
-  ['flows', 'Flujos', ['Flows', 'Created flows', 'Templates', 'Import JSON']],
+  ['flows', 'Flujos', ['Flows', 'Created flows', 'Templates', 'Import JSON', 'Show archived']],
   ['settings', 'Ajustes', ['Settings', 'Keyboard', 'About']],
   ['glossary', 'Glosario', ['Glossary']],
-  // TODO(LANGUAGE-SWEEP): "Prices are read from the daemon." on Plans.
-  ['plans', 'Planes', ['Plans']],
-  // TODO(LANGUAGE-SWEEP): the epic 018/020 screens below are still in English.
+  ['plans', 'Planes', ['Plans', 'Prices are read from the daemon.']],
+  // TODO(LANGUAGE-SWEEP2): the Dashboard's money and token words are still in English.
   ['dashboard', null, []],
-  ['watch', null, []],
-  ['agents', null, []],
-  ['library', null, []],
-  ['builder', null, []],
-  ['compare', null, []],
+  ['watch', 'Seguimiento', ['Watch', 'Second screen', 'No agent is at work right now.', '0 agents at work']],
+  // The agent category names ("Dev", "Artist", …) come with AgentCard (LANGUAGE-SWEEP2).
+  ['agents', 'Agentes', ['Agents', 'Global agent library', 'List', 'Cards', 'New agent by chat', '+ New agent', 'Open the Library']],
+  ['library', 'Biblioteca', ['Library', 'Your library is empty', 'Install', 'Local MCP servers', 'Add MCP']],
+  ['builder', 'Empieza una conversación con Builder', ['New chat', 'Include archived', 'No builder chats yet.', 'Send', 'Draft preview', 'Open in editor']],
+  ['compare', 'Comparar sesiones', ['Compare sessions', 'Session', 'Pick a session', 'With']],
 ];
 
 /** Per session view: Spanish chrome, English chrome that must be gone, and what stays as written. */
 const VIEWS: readonly (readonly [SessionViewTab, readonly string[], readonly string[], readonly string[]])[] = [
-  // TODO(LANGUAGE-SWEEP): "Round dashboard" and "Pin metric" on Summary.
-  ['summary', ['Lo que se pidió'], ['What was asked', 'Copy as Markdown'], [BRIEF]],
+  ['summary', ['Lo que se pidió', 'Panel de rondas', 'Fijar métrica'], ['What was asked', 'Copy as Markdown', 'Round dashboard', 'Pin metric'], [BRIEF]],
   ['turn', ['Agentes', 'Conversación', 'Actividad'], ['Agents', 'Conversation', 'Activity', 'Edit turn', 'Send'], [TURN, AGENT, OUTPUT]],
   ['board', ['Añadir tarjeta', 'En curso', 'Hecho'], ['Add card', 'In progress', 'Done', 'Human review'], [CARD, 'Backlog']],
   ['plan', ['Agrupar por carpeta'], ['Group by folder', 'Implement selected'], []],

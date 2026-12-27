@@ -10,6 +10,7 @@ import type {
   BreakReason,
   HarnessOverview,
   FlowRepeat,
+  LiveWorkerState,
   RepeatMode,
   RouteTarget,
   Session,
@@ -236,6 +237,11 @@ const SESSION_STATUS_KEYS: Readonly<Record<SessionStatus, MessageKey>> = {
 /** A session's status in words, in the language in force. */
 export function formatSessionStatusLabel(status: SessionStatus): string {
   return tr(SESSION_STATUS_KEYS[status]);
+}
+
+/** What an agent at work does now, in the language in force ("Thinking", "Using Bash", …). */
+export function formatLiveStateLabel(state: LiveWorkerState): string {
+  return state.kind === 'tool_call' ? tr('live.state.tool_call', { tool: state.tool_name }) : tr(`live.state.${state.kind}`);
 }
 
 export function formatSessionStatusDotClass(status: SessionStatus): string {

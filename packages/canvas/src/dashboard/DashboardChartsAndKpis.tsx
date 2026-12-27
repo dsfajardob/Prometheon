@@ -3,9 +3,10 @@ import type { ReactElement } from 'react';
 import type {
   BigNumberDelta, DashboardChartMetric, DashboardKpi, DashboardResponse, OmittedRunSummary,
 } from '@prometheon/contracts';
-import { formatDollars, moneyFigures, tokensShown } from '@prometheon/domain';
+import { formatDollars } from '@prometheon/domain';
 import { Button, ToggleGroup, ToggleGroupItem, formatNumber, translate, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey } from '@prometheon/ui';
+import { moneyFiguresIn, tokensShownIn } from './consumptionWords';
 
 /** What the chart can plot, one at a time: tokens, one money figure (never both together) or sessions. */
 export const METRIC_LABEL: Readonly<Record<DashboardChartMetric, MessageKey>> = {
@@ -31,12 +32,12 @@ function change(delta: BigNumberDelta, locale: Locale): string {
 }
 
 /** A big number as the tile reads it: a count no run reported "not reported", money no run priced "not priced", a part "at least". */
-function tileValue(r: DashboardResponse, metric: DashboardChartMetric, current: number): string {
+function tileValue(r: DashboardResponse, metric: DashboardChartMetric, current: number, locale: Locale): string {
   const runs = r.runs ?? 0;
   switch (metric) {
-    case 'tokens': return r.runs == null ? formatMetric(metric, current) : tokensShown(Math.round(current), runs, r.tokens_not_reported);
-    case 'billed_usd': return r.money == null ? formatMetric(metric, current) : moneyFigures(r.money, runs).billed;
-    case 'api_equivalent_usd': return r.money == null ? formatMetric(metric, current) : moneyFigures(r.money, runs).apiEquivalent;
+    case 'tokens': return r.runs == null ? formatMetric(metric, current) : tokensShownIn(Math.round(current), runs, r.tokens_not_reported, locale);
+    case 'billed_usd': return r.money == null ? formatMetric(metric, current) : moneyFiguresIn(r.money, runs, locale).billed;
+    case 'api_equivalent_usd': return r.money == null ? formatMetric(metric, current) : moneyFiguresIn(r.money, runs, locale).apiEquivalent;
     case 'sessions': return formatMetric(metric, current);
     default: return metric satisfies never;
   }
@@ -52,7 +53,7 @@ export function BigNumbers(props: { readonly response: DashboardResponse; readon
       {tiles.map(([metric, delta]) => (
         <div key={metric} className="rounded-lg border border-border bg-card p-4" data-testid={`big-${metric}`}>
           <dt className="text-xs text-muted-foreground">{t(METRIC_LABEL[metric])}</dt>
-          <dd className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{tileValue(r, metric, delta.current)}</dd>
+          <dd className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{tileValue(r, metric, delta.current, locale)}</dd>
           {props.allTime === true ? null : <dd className="mt-1 text-xs tabular-nums text-muted-foreground">{change(delta, locale)}</dd>}
         </div>
       ))}

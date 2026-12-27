@@ -1,14 +1,15 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { LiveLimitKind, LiveWorkerState, SubRunLive, WatchActiveInvocation } from '@prometheon/contracts';
-import { liveStateLabel, subRunDoingLabel, useWatchWallStore } from '@prometheon/domain';
+import { useWatchWallStore } from '@prometheon/domain';
 import type { Spec003ApiClient, WatchLive, WatchWallReader, WatchWallStream } from '@prometheon/domain';
 import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { LimitRing } from '@prometheon/nodes';
-import { Button, IdenticonAvatar, PageContainer, PageHeader } from '@prometheon/ui';
+import { Button, IdenticonAvatar, PageContainer, PageHeader, useI18n } from '@prometheon/ui';
+import type { MessageKey, UseI18nResult } from '@prometheon/ui';
 import { Maximize2, Minimize2 } from 'lucide-react';
-import { formatLastAction, formatLiveElapsed } from '../session/sessionFormatters';
+import { formatLastAction, formatLiveElapsed, formatLiveStateLabel } from '../session/sessionFormatters';
 import { useLiveClock } from '../session/useLiveClock';
 
 const LazyInvocationInspectorDrawer = lazy(() => loadInvocationInspectorDrawer());
@@ -29,7 +30,7 @@ function stateDot(state: LiveWorkerState | null | undefined): string {
 /** What the inspector shows of an agent at work, from the wall's own live picture of it. */
 export function wallLiveView(agent: WatchActiveInvocation, live: WatchLive | undefined, now: number): LiveActivityView {
   return {
-    stateLabel: agent.state == null ? null : liveStateLabel(agent.state),
+    stateLabel: agent.state == null ? null : formatLiveStateLabel(agent.state),
     elapsedLabel: formatLiveElapsed(Math.max(agent.elapsed_ms, now - agent.running.started_at_utc_ms)),
     tokens: live?.tokens ?? null,
     lastAction: agent.last_action == null ? null : formatLastAction(agent.last_action),
@@ -43,8 +44,10 @@ export function wallLiveView(agent: WatchActiveInvocation, live: WatchLive | und
   };
 }
 
-const LIMIT_WORDS: Readonly<Record<LiveLimitKind, string>> = {
-  time: 'Time limit', turns: 'Turn limit', questions: 'Question limit', plan_window: 'Plan window',
+type Translate = UseI18nResult['t'];
+
+const LIMIT_WORDS: Readonly<Record<LiveLimitKind, MessageKey>> = {
+  time: 'watch.limit.time', turns: 'watch.limit.turns', questions: 'watch.limit.questions', plan_window: 'watch.limit.plan_window',
 };
 
 /** Columns for `count` tiles: the wall fills the screen and the tiles grow as fewer agents work. */
@@ -76,25 +79,25 @@ const NO_TAIL: readonly string[] = [];
 const WALL_SUB_AGENT_LINES = 3;
 const NO_WORKING: readonly SubRunLive[] = [];
 
-const subAgentsLabel = (n: number): string => `${String(n)} ${n === 1 ? 'sub-agent' : 'sub-agents'}`;
+const subAgentsLabel = (n: number, t: Translate): string => t(n === 1 ? 'watch.subAgents.one' : 'watch.subAgents.other', { n });
 
 /**
  * "4 agents at work, with 6 sub-agents"; without its second part when no sub-agent works. Only
  * the `shown` tiles are followed: with agents listed below them, it says the count is theirs.
  */
-function atWorkLabel(agents: number, subAgents: number, shown: number): string {
-  const head = `${String(agents)} ${agents === 1 ? 'agent' : 'agents'} at work`;
+function atWorkLabel(agents: number, subAgents: number, shown: number, t: Translate): string {
+  const head = t(agents === 1 ? 'watch.atWork.one' : 'watch.atWork.other', { n: agents });
   if (subAgents === 0) return head;
-  const where = shown < agents ? ` in the ${String(shown)} shown` : '';
-  return `${head}, with ${subAgentsLabel(subAgents)}${where}`;
+  const subs = subAgentsLabel(subAgents, t);
+  return shown < agents ? t('watch.atWorkWithShown', { head, subs, shown }) : t('watch.atWorkWith', { head, subs });
 }
 
 /** A sub-agent's line: the last thing it did, else what it does now. */
-function subAgentLine(live: SubRunLive): string {
+function subAgentLine(live: SubRunLive, t: Translate): string {
   if (live.last_action != null) return formatLastAction(live.last_action);
-  if (live.state.kind === 'starting') return 'Starting';
-  const doing = subRunDoingLabel(live.state);
-  return doing === null ? 'Working' : `Working, ${doing}`;
+  if (live.state.kind === 'starting') return t('live.state.starting');
+  if (live.state.kind === 'thinking') return t('watch.workingThinking');
+  return live.state.kind === 'tool_call' ? t('watch.workingCalling', { tool: live.state.tool_name }) : t('watch.working');
 }
 
 function WallTile(props: {
@@ -103,6 +106,7 @@ function WallTile(props: {
   readonly onOpen: () => void;
 }): ReactElement {
   const { agent, now } = props;
+  const { t } = useI18n();
   const id = agent.running.invocation_id;
   // Each tile reads its own tail: a streamed word renders that tile only.
   const tail = useWatchWallStore((s) => s.tails[id]) ?? NO_TAIL;
@@ -126,15 +130,15 @@ function WallTile(props: {
         {agent.tightest_limit_ratio != null ? (
           <LimitRing
             ratio={agent.tightest_limit_ratio}
-            label={agent.tightest_limit == null ? 'Limit' : LIMIT_WORDS[agent.tightest_limit]}
+            label={t(agent.tightest_limit == null ? 'watch.limit' : LIMIT_WORDS[agent.tightest_limit])}
             testId={`wall-ring-${id}`}
           />
         ) : null}
       </div>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span aria-hidden="true" data-testid={`wall-dot-${id}`} className={`size-2 shrink-0 rounded-full ${stateDot(agent.state)}`} />
-        <span className="truncate">{agent.state == null ? 'Working' : liveStateLabel(agent.state)}</span>
-        {subAgents > 0 ? <span data-testid={`wall-subagents-${id}`} className="shrink-0 tabular-nums">{subAgentsLabel(subAgents)}</span> : null}
+        <span className="truncate">{agent.state == null ? t('watch.working') : formatLiveStateLabel(agent.state)}</span>
+        {subAgents > 0 ? <span data-testid={`wall-subagents-${id}`} className="shrink-0 tabular-nums">{subAgentsLabel(subAgents, t)}</span> : null}
         <span className="ml-auto tabular-nums">{formatLiveElapsed(elapsed)}</span>
       </div>
       {card !== null ? <div className="truncate text-xs">{card}</div> : null}
@@ -142,7 +146,7 @@ function WallTile(props: {
         // A slot of fixed height above a tail held to its newest line: nothing moves as lines come and go.
         <div data-testid={`wall-subagent-lines-${id}`} className="h-12 shrink-0 overflow-hidden text-xs leading-4 text-muted-foreground">
           {(inside?.working ?? NO_WORKING).slice(-WALL_SUB_AGENT_LINES).map((live) => (
-            <div key={live.sub_run_id} className="truncate"><span aria-hidden="true">↳ </span>{subAgentLine(live)}</div>
+            <div key={live.sub_run_id} className="truncate"><span aria-hidden="true">↳ </span>{subAgentLine(live, t)}</div>
           ))}
         </div>
       ) : null}
@@ -153,7 +157,7 @@ function WallTile(props: {
         {/* Lines keep their height: a short tile drops its oldest lines at the top, never squeezes them. */}
         {tail.length > 0
           ? tail.map((line, i) => <div key={String(tail.length - i)} className="shrink-0 truncate">{line === '' ? ' ' : line}</div>)
-          : <div className="shrink-0 truncate">{agent.last_action == null ? 'Waiting for output…' : formatLastAction(agent.last_action)}</div>}
+          : <div className="shrink-0 truncate">{agent.last_action == null ? t('watch.waitingOutput') : formatLastAction(agent.last_action)}</div>}
       </div>
     </button>
   );
@@ -214,6 +218,7 @@ function useSecondScreen(on: boolean, onExit: () => void): void {
 
 export function WatchWallPage(props: WatchWallPageProps): ReactElement {
   const { reader, stream, secondScreen, onSecondScreenChange } = props;
+  const { t } = useI18n();
   const tiles = useWatchWallStore((s) => s.tiles);
   const overflow = useWatchWallStore((s) => s.overflow);
   const loading = useWatchWallStore((s) => s.loading);
@@ -240,7 +245,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
       onClick={(): void => { onSecondScreenChange(!secondScreen); }}
     >
       {secondScreen ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
-      <span>{secondScreen ? 'Leave second screen' : 'Second screen'}</span>
+      <span>{t(secondScreen ? 'watch.leaveSecondScreen' : 'watch.secondScreen')}</span>
     </Button>
   );
   const columns = wallColumns(tiles.length);
@@ -252,8 +257,8 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
         {secondScreen ? null : (
           <PageContainer>
             <PageHeader
-              title="Watch"
-              meta={<span data-testid="wall-at-work" className="text-xs tabular-nums text-muted-foreground">{atWorkLabel(tiles.length + overflow.length, subAgents, tiles.length)}</span>}
+              title={t('shell.page.watch')}
+              meta={<span data-testid="wall-at-work" className="text-xs tabular-nums text-muted-foreground">{atWorkLabel(tiles.length + overflow.length, subAgents, tiles.length, t)}</span>}
               actions={toggle}
             />
           </PageContainer>
@@ -262,7 +267,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
           {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
           {tiles.length === 0 ? (
             <p data-testid="wall-empty" className="text-sm text-muted-foreground">
-              {loading ? 'Looking for agents at work…' : 'No agent is at work right now.'}
+              {t(loading ? 'watch.looking' : 'watch.empty')}
             </p>
           ) : (
             <div
@@ -282,7 +287,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
             </div>
           )}
           {overflow.length > 0 ? (
-            <ul data-testid="wall-overflow" aria-label="More agents at work" className="divide-y divide-border rounded-lg border border-border bg-card">
+            <ul data-testid="wall-overflow" aria-label={t('watch.more')} className="divide-y divide-border rounded-lg border border-border bg-card">
               {overflow.map((agent) => (
                 <li key={agent.running.invocation_id}>
                   <button
@@ -294,7 +299,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
                     <IdenticonAvatar seed={agent.running.agent_id} name={agent.agent_name} size={16} />
                     <span className="truncate font-medium">{agent.agent_name}</span>
                     <span className="truncate text-muted-foreground">{agent.session_title}</span>
-                    <span className="ml-auto truncate text-muted-foreground">{agent.state == null ? 'Working' : liveStateLabel(agent.state)}</span>
+                    <span className="ml-auto truncate text-muted-foreground">{agent.state == null ? t('watch.working') : formatLiveStateLabel(agent.state)}</span>
                     <span className="tabular-nums text-muted-foreground">{formatLiveElapsed(Math.max(agent.elapsed_ms, now - agent.running.started_at_utc_ms))}</span>
                   </button>
                 </li>

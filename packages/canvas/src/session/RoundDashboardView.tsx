@@ -5,7 +5,7 @@ import { useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient, UpdateSessionPinsRequest } from '@prometheon/domain';
 import {
   Badge, Button, Card, CardContent, CardHeader, CardTitle, Field, FieldLabel,
-  Input, Popover, PopoverContent, PopoverTrigger, SectionHeading,
+  Input, Popover, PopoverContent, PopoverTrigger, SectionHeading, formatNumber, getLocale, translate, useI18n,
 } from '@prometheon/ui';
 import { Pin, PinOff, Plus } from 'lucide-react';
 import { formatDateTimeStamp } from './sessionFormatters';
@@ -22,7 +22,7 @@ const CHART_H = 84;
 const PAD = { l: 8, r: 8, t: 10, b: 18 } as const;
 
 const parseJson = (raw: string): unknown => { try { return JSON.parse(raw); } catch { return raw; } };
-const fmtNum = (v: number): string => (Number.isInteger(v) ? String(v) : Number(v.toFixed(2)).toString());
+const fmtNum = (v: number): string => formatNumber(v, getLocale(), { maximumFractionDigits: 2 });
 const withUnit = (text: string, unit: string | null | undefined): string => {
   const u = unit?.trim() ?? '';
   return u.length === 0 ? text : u === '%' ? `${text}%` : `${text} ${u}`;
@@ -33,10 +33,10 @@ function formatPoint(pt: DashboardPointRecord, unitOverride?: string | null): st
   const unit = unitOverride ?? pt.unit;
   if (typeof v === 'number' && Number.isFinite(v)) return withUnit(fmtNum(v), unit);
   if (typeof v === 'string') return withUnit(v, unit);
-  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  if (typeof v === 'boolean') return translate(getLocale(), v ? 'roundDash.true' : 'roundDash.false');
   if (Array.isArray(v)) {
     const items = v.map((x) => (typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean' ? String(x) : JSON.stringify(x)));
-    return items.length > 0 ? items.join(', ') : 'Empty list';
+    return items.length > 0 ? items.join(', ') : translate(getLocale(), 'roundDash.emptyList');
   }
   return pt.value_json;
 }
@@ -67,15 +67,16 @@ function NumericLineChart(props: { readonly pinName: string; readonly label: str
   }));
   const firstR = samples[0]?.round ?? 1;
   const lastR = samples[samples.length - 1]?.round ?? firstR;
+  const { t } = useI18n();
 
   return (
-    <svg role="img" aria-label={`${label} round-by-round chart`} data-testid={`pin-chart-${pinName}`} viewBox={`0 0 ${String(CHART_W)} ${String(CHART_H)}`} className="h-24 w-full overflow-visible">
+    <svg role="img" aria-label={t('roundDash.chart', { label })} data-testid={`pin-chart-${pinName}`} viewBox={`0 0 ${String(CHART_W)} ${String(CHART_H)}`} className="h-24 w-full overflow-visible">
       <line x1={PAD.l} y1={PAD.t + plotH} x2={CHART_W - PAD.r} y2={PAD.t + plotH} stroke="var(--border)" strokeWidth={1} />
       <line x1={PAD.l} y1={PAD.t} x2={CHART_W - PAD.r} y2={PAD.t} stroke="var(--border)" strokeDasharray="3 3" strokeWidth={1} />
       {pts.length > 1 ? <polyline fill="none" stroke="var(--primary)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" points={pts.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ')} /> : null}
       {pts.map((pt) => (
         <circle key={`${pinName}-r${String(pt.round)}`} cx={pt.x} cy={pt.y} r={3} fill="var(--primary)" stroke="var(--card)" strokeWidth={1.5}>
-          <title>{`Round ${String(pt.round)}: ${fmtNum(pt.value)}`}</title>
+          <title>{t('roundDash.point', { round: pt.round, value: fmtNum(pt.value) })}</title>
         </circle>
       ))}
       <text x={PAD.l} y={CHART_H - 3} fill="var(--muted-foreground)" fontSize={10} className="tabular-nums">{`R${String(firstR)}`}</text>
@@ -98,6 +99,7 @@ function PinCard(props: { readonly pin: SessionDashboardPin; readonly points: re
   const isNumeric = latest !== undefined && latest.value_kind === 'number' && numeric.length > 0;
   const recent = useMemo(() => [...asc].reverse().slice(0, 5), [asc]);
   const unit = pin.unit ?? latest?.unit ?? null;
+  const { t } = useI18n();
 
   return (
     <Card testId={`dashboard-pin-card-${pin.pin_name}`} className="flex flex-col justify-between gap-2 bg-card text-card-foreground">
@@ -105,21 +107,21 @@ function PinCard(props: { readonly pin: SessionDashboardPin; readonly points: re
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-1.5">
             <CardTitle className="truncate text-xs font-medium text-foreground">{label}</CardTitle>
-            {pin.is_default ? <Badge tone="neutral">Default</Badge> : null}
+            {pin.is_default ? <Badge tone="neutral">{t('roundDash.default')}</Badge> : null}
           </div>
           <p data-testid={`pin-latest-${pin.pin_name}`} className="text-base font-semibold tracking-tight tabular-nums text-foreground">
             {latest !== undefined ? formatPoint(latest, unit) : '—'}
           </p>
         </div>
         {canMutate ? (
-          <Button variant="ghost" size="icon-sm" disabled={busy} ariaLabel={`Unpin ${label}`} title={`Unpin ${label}`} testId={`dashboard-unpin-${pin.pin_name}`} onClick={(): void => { onUnpin(pin.pin_name); }}>
+          <Button variant="ghost" size="icon-sm" disabled={busy} ariaLabel={t('roundDash.unpin', { label })} title={t('roundDash.unpin', { label })} testId={`dashboard-unpin-${pin.pin_name}`} onClick={(): void => { onUnpin(pin.pin_name); }}>
             <PinOff className="size-3.5" aria-hidden="true" />
           </Button>
         ) : null}
       </CardHeader>
       <CardContent className="space-y-2 pt-0">
         {latest === undefined ? (
-          <p className="text-xs text-muted-foreground">No round points recorded yet.</p>
+          <p className="text-xs text-muted-foreground">{t('roundDash.noPoints')}</p>
         ) : isNumeric ? (
           <NumericLineChart pinName={pin.pin_name} label={label} samples={numeric} />
         ) : (
@@ -133,7 +135,7 @@ function PinCard(props: { readonly pin: SessionDashboardPin; readonly points: re
           </ul>
         )}
         <p data-testid={`pin-changed-${pin.pin_name}`} className="text-[11px] tabular-nums text-muted-foreground">
-          {changedMs !== null ? `Last changed ${formatDateTimeStamp(changedMs)}` : `Pinned ${formatDateTimeStamp(pin.pinned_at_utc_ms)}`}
+          {changedMs !== null ? t('roundDash.changed', { when: formatDateTimeStamp(changedMs) }) : t('roundDash.pinned', { when: formatDateTimeStamp(pin.pinned_at_utc_ms) })}
         </p>
       </CardContent>
     </Card>
@@ -146,6 +148,7 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
   const resolvedClient = client !== undefined ? client : storeClient;
   const hasLoader = resolvedClient?.getSessionDashboard !== undefined;
   const canMutate = resolvedClient?.updateSessionPins !== undefined;
+  const { t } = useI18n();
 
   const [loadState, setLoadState] = useState<{ readonly sessionId: SessionId; readonly data: SessionDashboardResponse | null; readonly error: string | null } | null>(null);
   const [busyState, setBusyState] = useState<{ readonly sessionId: SessionId; readonly pin: string; readonly reqSeq: number } | null>(null);
@@ -173,7 +176,7 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
       })
       .catch((err: unknown) => {
         if (!cancelled && activeSessionRef.current === sessionId && reqSeqRef.current === reqSeq) {
-          setLoadState({ sessionId, data: null, error: err instanceof Error ? err.message : 'Failed to load round dashboard.' });
+          setLoadState({ sessionId, data: null, error: err instanceof Error ? err.message : translate(getLocale(), 'roundDash.loadFailed') });
         }
       });
     return (): void => { cancelled = true; };
@@ -198,7 +201,7 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
       return true;
     } catch (err: unknown) {
       if (activeSessionRef.current === sessionId && reqSeqRef.current === reqSeq) {
-        setLoadState((prev) => ({ sessionId, data: prev?.sessionId === sessionId ? prev.data : (initialDashboard ?? null), error: err instanceof Error ? err.message : 'Could not update pinned metrics.' }));
+        setLoadState((prev) => ({ sessionId, data: prev?.sessionId === sessionId ? prev.data : (initialDashboard ?? null), error: err instanceof Error ? err.message : translate(getLocale(), 'roundDash.updateFailed') }));
       }
       return false;
     } finally {
@@ -231,22 +234,22 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
   return (
     <section data-testid="round-dashboard-section" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SectionHeading title="Round dashboard" count={pins.length} />
+        <SectionHeading title={t('roundDash.title')} count={pins.length} />
         {canMutate ? (
           <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
             <PopoverTrigger variant="secondary" testId="dashboard-pin-custom-trigger">
-              <Plus className="size-3.5" aria-hidden="true" /><span>Pin metric</span>
+              <Plus className="size-3.5" aria-hidden="true" /><span>{t('roundDash.pinMetric')}</span>
             </PopoverTrigger>
             <PopoverContent align="end" testId="dashboard-pin-popover" className="w-72 p-3">
               <form onSubmit={handleCustomSubmit} className="space-y-2.5">
-                <Field><FieldLabel htmlFor="dashboard-pin-name">KPI or field name</FieldLabel><Input id="dashboard-pin-name" testId="dashboard-pin-name-input" value={custom.name} onChange={(e): void => { setCustom((c) => ({ ...c, name: e.target.value })); }} placeholder="e.g. test_pass_rate" required /></Field>
+                <Field><FieldLabel htmlFor="dashboard-pin-name">{t('roundDash.name')}</FieldLabel><Input id="dashboard-pin-name" testId="dashboard-pin-name-input" value={custom.name} onChange={(e): void => { setCustom((c) => ({ ...c, name: e.target.value })); }} placeholder={t('roundDash.namePlaceholder')} required /></Field>
                 <div className="grid grid-cols-2 gap-2">
-                  <Field><FieldLabel htmlFor="dashboard-pin-label">Label</FieldLabel><Input id="dashboard-pin-label" testId="dashboard-pin-label-input" value={custom.label} onChange={(e): void => { setCustom((c) => ({ ...c, label: e.target.value })); }} placeholder="Optional" /></Field>
-                  <Field><FieldLabel htmlFor="dashboard-pin-unit">Unit</FieldLabel><Input id="dashboard-pin-unit" testId="dashboard-pin-unit-input" value={custom.unit} onChange={(e): void => { setCustom((c) => ({ ...c, unit: e.target.value })); }} placeholder="%, ms…" /></Field>
+                  <Field><FieldLabel htmlFor="dashboard-pin-label">{t('roundDash.label')}</FieldLabel><Input id="dashboard-pin-label" testId="dashboard-pin-label-input" value={custom.label} onChange={(e): void => { setCustom((c) => ({ ...c, label: e.target.value })); }} placeholder={t('roundDash.optional')} /></Field>
+                  <Field><FieldLabel htmlFor="dashboard-pin-unit">{t('roundDash.unit')}</FieldLabel><Input id="dashboard-pin-unit" testId="dashboard-pin-unit-input" value={custom.unit} onChange={(e): void => { setCustom((c) => ({ ...c, unit: e.target.value })); }} placeholder="%, ms…" /></Field>
                 </div>
                 <div className="flex justify-end gap-1.5 pt-1">
-                  <Button variant="ghost" size="sm" onClick={(): void => { setPopoverOpen(false); }}>Cancel</Button>
-                  <Button type="submit" variant="primary" size="sm" disabled={busyPin !== null || custom.name.trim().length === 0} testId="dashboard-pin-submit">Pin</Button>
+                  <Button variant="ghost" size="sm" onClick={(): void => { setPopoverOpen(false); }}>{t('ui.common.cancel')}</Button>
+                  <Button type="submit" variant="primary" size="sm" disabled={busyPin !== null || custom.name.trim().length === 0} testId="dashboard-pin-submit">{t('roundDash.pin')}</Button>
                 </div>
               </form>
             </PopoverContent>
@@ -255,9 +258,9 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
       </div>
       {error !== null ? <p role="alert" data-testid="round-dashboard-error" className="text-xs text-status-error">{error}</p> : null}
       {loading ? (
-        <p className="text-xs text-muted-foreground">Loading round dashboard…</p>
+        <p className="text-xs text-muted-foreground">{t('roundDash.loading')}</p>
       ) : pins.length === 0 ? (
-        <p data-testid="round-dashboard-empty" className="text-xs text-muted-foreground">No metrics pinned yet. Pin an available KPI below or add a custom metric.</p>
+        <p data-testid="round-dashboard-empty" className="text-xs text-muted-foreground">{t('roundDash.empty')}</p>
       ) : (
         <div data-testid="round-dashboard-grid" className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {pins.map((pin) => (
@@ -267,7 +270,7 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
       )}
       {availableUnpinned.length > 0 && canMutate ? (
         <div data-testid="dashboard-available-kpis" className="flex flex-wrap items-center gap-1.5 pt-1">
-          <span className="text-xs text-muted-foreground">Available KPIs:</span>
+          <span className="text-xs text-muted-foreground">{t('roundDash.available')}</span>
           {availableUnpinned.map((kpi) => (
             <Button key={kpi} variant="secondary" size="sm" disabled={busyPin === kpi} testId={`dashboard-pin-kpi-${kpi}`} onClick={(): void => { void mutatePins(kpi, { pin_name: kpi, pinned: true }); }}>
               <Pin className="size-3" aria-hidden="true" /><span>{kpi}</span>

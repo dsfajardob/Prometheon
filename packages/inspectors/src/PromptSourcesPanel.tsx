@@ -6,16 +6,19 @@ import type {
   InvocationPromptPartsResponse,
   PromptPartOrigin,
   PromptPartSourceCategory,
+  PromptSourceBreakdownResponse,
   PromptSourceShare,
 } from '@prometheon/contracts';
-import { Badge, Panel } from '@prometheon/ui';
-import type { BadgeTone } from '@prometheon/ui';
+import { Badge, Panel, SectionHeading, formatNumber, translate, useI18n } from '@prometheon/ui';
+import type { BadgeTone, Locale, MessageKey, UseI18nResult } from '@prometheon/ui';
 
-/** What each source of prompt tokens is called on screen. */
-export const PROMPT_SOURCE_LABEL: Readonly<Record<PromptPartSourceCategory, string>> = {
-  flow: 'Flow step', agent: 'Agent', project: 'Project', pinned_file: 'Pinned file', library_skill: 'Library skill',
-  plugin_skill: 'Plugin skill', plugin_context: 'Plugin context', handoff: 'Handoff', card: 'Card',
-  runtime_context: 'Runtime context',
+/** What each source of prompt tokens is called on screen: its catalog key. */
+export const PROMPT_SOURCE_LABEL: Readonly<Record<PromptPartSourceCategory, MessageKey>> = {
+  flow: 'promptSources.category.flow', agent: 'promptSources.category.agent', project: 'promptSources.category.project',
+  pinned_file: 'promptSources.category.pinned_file', library_skill: 'promptSources.category.library_skill',
+  plugin_skill: 'promptSources.category.plugin_skill', plugin_context: 'promptSources.category.plugin_context',
+  handoff: 'promptSources.category.handoff', card: 'promptSources.category.card',
+  runtime_context: 'promptSources.category.runtime_context',
 };
 
 /** The source each part's origin counts under, as the daemon sorts it (`categorize_prompt_part`). */
@@ -27,8 +30,8 @@ export const PROMPT_ORIGIN_CATEGORY: Readonly<Record<PromptPartOrigin, PromptPar
 };
 
 /** A part's origin in the words of its source, the same in every panel that lists prompt parts. */
-export function promptOriginLabel(origin: PromptPartOrigin): string {
-  return PROMPT_SOURCE_LABEL[PROMPT_ORIGIN_CATEGORY[origin]];
+export function promptOriginLabel(origin: PromptPartOrigin, locale: Locale): string {
+  return translate(locale, PROMPT_SOURCE_LABEL[PROMPT_ORIGIN_CATEGORY[origin]]);
 }
 
 const ORIGIN_TONE: Readonly<Record<PromptPartOrigin, BadgeTone>> = {
@@ -70,20 +73,20 @@ function groupBySource(parts: readonly ComposedPromptPart[]): readonly PromptSou
   return groups;
 }
 
-function renderSection(title: string, key: 'system' | 'main', parts: readonly ComposedPromptPart[]): ReactElement {
+function renderSection(title: string, key: 'system' | 'main', parts: readonly ComposedPromptPart[], locale: Locale): ReactElement {
   const groups = groupBySource(parts);
   return (
     <div className="space-y-2" data-testid={`prompt-sources-${key}`}>
       <h4 className="text-xs font-medium text-muted-foreground">{title}</h4>
       {groups.length === 0 ? (
-        <p className="text-xs text-muted-foreground">Nothing assembled.</p>
+        <p className="text-xs text-muted-foreground">{translate(locale, 'promptSources.nothingAssembled')}</p>
       ) : (
         groups.map((group, index) => {
           const id = `prompt-sources-${key}-${String(index)}`;
           return (
             <div key={id} data-testid={id} className="space-y-1.5 rounded-md bg-muted/40 p-2.5">
               <div className="flex flex-wrap items-center gap-1.5">
-                <Badge tone={ORIGIN_TONE[group.origin]} testId={`${id}-origin`}>{promptOriginLabel(group.origin)}</Badge>
+                <Badge tone={ORIGIN_TONE[group.origin]} testId={`${id}-origin`}>{promptOriginLabel(group.origin, locale)}</Badge>
                 {group.source.length > 0 ? (
                   <Badge tone="neutral" className="font-mono" testId={`${id}-source`}>{group.source}</Badge>
                 ) : null}
@@ -112,25 +115,27 @@ export interface PromptSourcesPanelProps {
 
 /** The system and main prompts of one invocation, grouped by the source each segment came from. */
 export function PromptSourcesPanel({ bundle, mainRecorded = true }: PromptSourcesPanelProps): ReactElement {
+  const { locale, t } = useI18n();
   return (
-    <Panel title="Prompt parts" testId="inspector-prompt-sources-panel">
+    <Panel title={t('promptSources.parts')} testId="inspector-prompt-sources-panel">
       <div className="space-y-4">
-        {renderSection('System prompt', 'system', bundle.system_parts)}
-        {mainRecorded ? renderSection('Main prompt', 'main', bundle.main_parts) : null}
+        {renderSection(t('promptSources.systemPrompt'), 'system', bundle.system_parts, locale)}
+        {mainRecorded ? renderSection(t('promptSources.mainPrompt'), 'main', bundle.main_parts, locale) : null}
       </div>
     </Panel>
   );
 }
 
 /** A quiet mark on a row that was estimated, shown only where some rows were counted. */
-const EstimatedMark = (props: { readonly testId: string }): ReactElement => (
-  <span className="text-muted-foreground" data-testid={props.testId}>estimated</span>
-);
+const EstimatedMark = (props: { readonly testId: string }): ReactElement => {
+  const { t } = useI18n();
+  return <span className="text-muted-foreground" data-testid={props.testId}>{t('promptSources.estimated')}</span>;
+};
 
-const tokens = (n: number): string => `${n.toLocaleString()} tokens`;
+const tokens = (n: number, locale: Locale): string => translate(locale, 'promptSources.tokens', { n: formatNumber(n, locale) });
 
-/** What the counts cover, said once where they are shown. */
-export const PROMPT_COUNT_SCOPE = 'Counts what Prometheon wrote into the prompt, not what the CLI adds on its own.';
+/** What the counts cover, said once where they are shown: its catalog key. */
+export const PROMPT_COUNT_SCOPE: MessageKey = 'promptSources.countScope';
 
 /**
  * How the tokens of these rows were come by: `all` estimated (said once, on the total), `some`
@@ -145,16 +150,17 @@ export function estimatedRows(rows: readonly { readonly estimated: boolean }[]):
 /** Each source's share of the prompt tokens, largest first, as the daemon sorted them. */
 export function PromptSourceShares(props: { readonly shares: readonly PromptSourceShare[]; readonly testId: string }): ReactElement {
   const markRows = estimatedRows(props.shares) === 'some';
+  const { locale, t } = useI18n();
   return (
     <ul className="space-y-1" data-testid={props.testId}>
       {props.shares.map((share, i) => {
         const id = `${props.testId}-${String(i)}`;
         return (
           <li key={id} data-testid={id} className="flex flex-wrap items-center gap-1.5 text-xs">
-            <Badge tone="neutral" testId={`${id}-category`}>{PROMPT_SOURCE_LABEL[share.category]}</Badge>
+            <Badge tone="neutral" testId={`${id}-category`}>{t(PROMPT_SOURCE_LABEL[share.category])}</Badge>
             {share.item != null && share.item.length > 0 ? <span className="truncate font-mono text-foreground">{share.item}</span> : null}
             <span className="ml-auto tabular-nums text-muted-foreground" data-testid={`${id}-tokens`}>
-              {`${tokens(share.tokens)} · ${String(Math.round(share.percent ?? 0))}%`}
+              {`${tokens(share.tokens, locale)} · ${t('promptSources.percent', { n: formatNumber(Math.round(share.percent ?? 0), locale) })}`}
             </span>
             {markRows && share.estimated ? <EstimatedMark testId={`${id}-method`} /> : null}
           </li>
@@ -169,19 +175,20 @@ export function PromptPartsBreakdown(props: { readonly response: InvocationPromp
   const r = props.response;
   const recorded = r !== null && r.recorded && r.parts.length > 0;
   const estimated = r === null ? 'none' : estimatedRows(r.parts.map((part) => ({ estimated: part.method === 'estimated' })));
-  const counted = r?.tokenizer != null ? `, counted by ${r.tokenizer}` : '';
-  const how = estimated === 'all' ? ' · Estimated' : estimated === 'some' ? ' · some estimated' : '';
+  const { locale, t } = useI18n();
+  const counted = r?.tokenizer != null ? t('promptSources.countedBy', { tokenizer: r.tokenizer }) : '';
+  const how = estimated === 'all' ? t('promptSources.howAll') : estimated === 'some' ? t('promptSources.howSome') : '';
   return (
-    <Panel title="Prompt by source" testId="prompt-parts-breakdown">
+    <Panel title={t('promptSources.bySource')} testId="prompt-parts-breakdown">
       {!recorded ? (
-        <p className="text-xs text-muted-foreground" data-testid="prompt-parts-empty">No prompt parts are recorded for this run yet.</p>
+        <p className="text-xs text-muted-foreground" data-testid="prompt-parts-empty">{t('promptSources.emptyRun')}</p>
       ) : (
         <div className="space-y-3">
           <div className="space-y-0.5">
             <p className="text-xs tabular-nums text-muted-foreground" data-testid="prompt-parts-total">
-              {`${tokens(r.total_tokens)}${counted}${how}`}
+              {`${tokens(r.total_tokens, locale)}${counted}${how}`}
             </p>
-            <p className="text-xs text-muted-foreground" data-testid="prompt-parts-scope">{PROMPT_COUNT_SCOPE}</p>
+            <p className="text-xs text-muted-foreground" data-testid="prompt-parts-scope">{t(PROMPT_COUNT_SCOPE)}</p>
           </div>
           <PromptSourceShares shares={r.shares} testId="prompt-parts-shares" />
           <ol className="space-y-1 border-t border-border pt-2" data-testid="prompt-parts-list">
@@ -189,10 +196,10 @@ export function PromptPartsBreakdown(props: { readonly response: InvocationPromp
               const id = `prompt-part-${String(i)}`;
               return (
                 <li key={id} data-testid={id} className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="w-14 text-muted-foreground">{part.section === 'system' ? 'System' : 'Main'}</span>
-                  <Badge tone="neutral" testId={`${id}-category`}>{PROMPT_SOURCE_LABEL[part.category]}</Badge>
+                  <span className="w-14 text-muted-foreground">{t(part.section === 'system' ? 'promptSources.system' : 'promptSources.main')}</span>
+                  <Badge tone="neutral" testId={`${id}-category`}>{t(PROMPT_SOURCE_LABEL[part.category])}</Badge>
                   {part.item != null && part.item.length > 0 ? <span className="truncate font-mono text-foreground" data-testid={`${id}-item`}>{part.item}</span> : null}
-                  <span className="ml-auto tabular-nums text-muted-foreground" data-testid={`${id}-tokens`}>{tokens(part.tokens)}</span>
+                  <span className="ml-auto tabular-nums text-muted-foreground" data-testid={`${id}-tokens`}>{tokens(part.tokens, locale)}</span>
                   {estimated === 'some' && part.method === 'estimated' ? <EstimatedMark testId={`${id}-method`} /> : null}
                 </li>
               );
@@ -221,4 +228,40 @@ export function usePromptParts(
     return (): void => { live = false; };
   }, [load, invocationId, refresh]);
   return read !== null && read.parts.invocation_id === invocationId ? read.parts : null;
+}
+
+/** How the session's total line says the tokens were come by: estimated rows are marked only when some were counted. */
+const ESTIMATED_NOTE: Readonly<Record<'all' | 'some' | 'none', MessageKey | null>> = {
+  all: 'promptSources.noteAll', some: 'promptSources.howSome', none: null,
+};
+
+function sessionTotalLine(breakdown: PromptSourceBreakdownResponse, t: UseI18nResult['t'], locale: Locale): string {
+  const n = breakdown.invocations;
+  const note = ESTIMATED_NOTE[estimatedRows(breakdown.shares)];
+  const total = t(n === 1 ? 'promptSources.sessionTotal.one' : 'promptSources.sessionTotal.other', {
+    tokens: formatNumber(breakdown.total_tokens, locale), n: formatNumber(n, locale),
+  });
+  return note === null ? total : `${total}${t(note)}`;
+}
+
+/** A session's prompt tokens by source, compact; an honest line when none were recorded. */
+export function PromptSourcesSummary(props: { readonly breakdown: PromptSourceBreakdownResponse }): ReactElement {
+  const { breakdown } = props;
+  const { locale, t } = useI18n();
+  return (
+    <section className="space-y-1" data-testid="usage-prompt-sources">
+      <SectionHeading title={t('promptSources.sessionTitle')} />
+      {breakdown.invocations === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="usage-prompt-sources-empty">{t('promptSources.emptySession')}</p>
+      ) : (
+        <>
+          <p className="text-xs tabular-nums text-muted-foreground" data-testid="usage-prompt-sources-total">
+            {sessionTotalLine(breakdown, t, locale)}
+          </p>
+          <p className="text-xs text-muted-foreground" data-testid="usage-prompt-sources-scope">{t(PROMPT_COUNT_SCOPE)}</p>
+          <PromptSourceShares shares={breakdown.shares} testId="usage-prompt-sources-shares" />
+        </>
+      )}
+    </section>
+  );
 }

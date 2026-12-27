@@ -9,6 +9,7 @@ import { makeSession } from '@prometheon/domain/testing';
 import { FoldersTab } from '../workspace/FoldersTab';
 import { NewSessionModal } from '../session/NewSessionModal';
 import { HomeOverviewPage } from './HomeOverviewPage';
+import { setLocale } from '@prometheon/ui';
 import { IdentityChangedNotice } from './CommitIdentityChip';
 
 const ME: GitIdentityReading = { identity: { name: 'Ada', email: 'ada@example.com' }, source: 'global', origin: '/home/ada/.gitconfig' };
@@ -163,6 +164,15 @@ describe('commit identity', () => {
     act(() => { handlers?.onEvent({ seq: 1, stream: 'session', type: 'git_identity_changed', identityChanged: { folderId: 'f1', source: 'local' } }); });
     expect(useSessionStore.getState().identityChanges).toEqual({ ses_1: { f1: 'local' } });
     expect(screen.getByTestId('session-identity-changed-notice').textContent).toContain("in f1 than when this session started; merges used the identity from the repository's own config");
+    act(() => { setLocale('es'); });
+    try {
+      const cases: readonly (readonly [string, string])[] = [
+        [screen.getByTestId('session-identity-changed-notice').textContent ?? '', 'en f1 que al empezar esta sesión; las fusiones usaron la identidad de la configuración propia del repositorio'],
+      ];
+      for (const [said, expected] of cases) expect(said).toContain(expected);
+    } finally {
+      act(() => { setLocale(null); });
+    }
     stop();
     useSessionStore.getState().reset();
   });
