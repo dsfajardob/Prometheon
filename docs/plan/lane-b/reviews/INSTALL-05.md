@@ -198,3 +198,6 @@ BLOCK(2) accepted. Line B fixes these on feature/EPC-019-INSTALL, together with 
   - Workflow: pin the actions to SHAs; `tauri-cli --version =2.13.1 --locked`; a concurrency group, a timeout and a cargo cache; no double runs for PR branches. On a runas failure, print the reason and the output files.
   - RELEASING.md: the update check before publishing; Cargo.lock in step 1; the version check before the tag is public.
 - **Line C:** run ci-install on real Windows and Linux runners and fix what they find, including the runas error 87 and the PowerShell 5.1 stderr behaviour at install.ps1:59.
+
+## Fix round (2026-12-27)
+ac2c09ed..59122f07 (3e415c69, d7d4d81c): B1, B2 and every take-now item, plus the harness_id subject fix. The clean-install script ran 21/21 under a PATH built from nothing; negative runs clean up. The orchestrator checked the diff: guide rules 1-6 (yes per step, no stored credentials, no `--remove-data` or `--yes` without the person), SHA-pinned actions, `contents: read`, `persist-credentials: false`, timeouts, concurrency. Accepted: `-ExecutionPolicy Bypass -File` (one process) instead of `-Scope Process`; no public release URL until the repository is public.
