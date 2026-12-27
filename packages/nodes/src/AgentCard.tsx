@@ -28,6 +28,7 @@ import {
   useAgentAvatarUrls,
   exportAgentPerformanceCardPicture,
   formatDataFieldsMark,
+  useI18n,
 } from '@prometheon/ui';
 import { Copy, Download, FlaskConical, Pencil, Plus, RotateCw, Terminal, Trash2, TriangleAlert, X } from 'lucide-react';
 import {
@@ -282,6 +283,7 @@ function formatToolsSummary(runtime: AgentRuntimeConfig): string {
 
 export function AgentCard(props: AgentCardProps): ReactElement {
   const avatarUrls = useAgentAvatarUrls();
+  const { t } = useI18n();
   const {
     agent,
     harnesses = [],
@@ -675,26 +677,26 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       ) : null}
       {hasMenuActions && showActions ? (
         <ActionMenu
-          ariaLabel={`More actions for ${agent.name}`}
+          ariaLabel={t('agentCard.moreActions', { name: agent.name })}
           testId={`agent-actions-menu-${agent.id}`}
         >
           {installOffer !== undefined && onInstallUpdate !== undefined ? (
             <DropdownMenuItem testId={`agent-install-update-${agent.id}`} onSelect={(): void => { onInstallUpdate(agent); }}>
-              <span>Install updated version</span>
+              <span>{t('agentCard.installUpdate')}</span>
               <Download aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}
           {onRename !== undefined ? (
-            <DropdownMenuItem testId={`agent-rename-${agent.id}`} onSelect={(): void => { onRename(agent); }}>Rename</DropdownMenuItem>
+            <DropdownMenuItem testId={`agent-rename-${agent.id}`} onSelect={(): void => { onRename(agent); }}>{t('retention.rename')}</DropdownMenuItem>
           ) : null}
           {onArchive !== undefined ? (
             <DropdownMenuItem testId={`agent-archive-${agent.id}`} onSelect={(): void => { onArchive(agent, !isArchived); }}>
-              {isArchived ? 'Unarchive' : 'Archive'}
+              {isArchived ? t('retention.unarchive') : t('retention.archive')}
             </DropdownMenuItem>
           ) : null}
           {onTest !== undefined ? (
             <DropdownMenuItem testId={`agent-test-${agent.id}`} onSelect={(): void => { onTest(agent); }}>
-              <span>Test</span>
+              <span>{t('agentCard.test')}</span>
               <FlaskConical aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}
@@ -705,7 +707,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 onDuplicate(agent);
               }}
             >
-              <span>Duplicate</span>
+              <span>{t('agentCard.duplicate')}</span>
               <Copy aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}
@@ -721,7 +723,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 onDelete(agent);
               }}
             >
-              <span>Delete</span>
+              <span>{t('retention.delete')}</span>
               <Trash2 aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}

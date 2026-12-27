@@ -208,7 +208,7 @@ export function ProjectSessionsTab(
             <button type="button" data-testid={`project-session-open-${session.id}`} onClick={() => handleOpenSession(session.id)} className="min-w-0 cursor-pointer truncate rounded-sm text-left text-[13px] font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{session.title}</button>
             <Badge tone={getSessionStatusTone(session.status)} testId={`project-session-status-${session.id}`}>{getSessionStatusLabel(session.status)}</Badge>
             {session.yolo_enabled ? <Badge tone="warning">YOLO</Badge> : null}
-            {session.archived_at_utc_ms != null ? <span data-testid={`project-session-archived-${session.id}`} className="text-[11px] text-muted-foreground">Archived</span> : null}
+            {session.archived_at_utc_ms != null ? <span data-testid={`project-session-archived-${session.id}`} className="text-[11px] text-muted-foreground">{translate(getLocale(), 'session.archivedBadge')}</span> : null}
             {session.spec_id != null ? (
               <span data-testid={`project-session-spec-badge-${session.id}`} className="inline-flex items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground">
                 <FileText className="size-3 text-muted-foreground" aria-hidden="true" />
@@ -248,7 +248,7 @@ export function ProjectSessionsTab(
               {spec003Client !== undefined ? (
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                   <input type="checkbox" className="size-3.5 accent-primary" data-testid="project-sessions-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('sessions'); }} />
-                  Show archived
+                  {translate(getLocale(), 'shell.sidebar.showArchived')}
                 </label>
               ) : null}
               <Button type="button" variant={groupBySpec ? 'secondary' : 'ghost'} size="sm" testId="project-sessions-group-by-spec-toggle" ariaPressed={groupBySpec} onClick={() => setGroupBySpec((p) => !p)}>

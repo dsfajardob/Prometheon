@@ -3,7 +3,7 @@ import type { Context, ReactElement } from 'react';
 import type { DashboardQueryParams, DashboardResponse, DashboardRow, RecentConsumptionSummary } from '@prometheon/contracts';
 import { consumptionQuery, moneyFigures, readDashboardState, tokensShown, useNavigationStore, writeDashboardState } from '@prometheon/domain';
 import type { DashboardApiClient } from '@prometheon/domain';
-import { Button, SectionHeading, StatTile } from '@prometheon/ui';
+import { Button, SectionHeading, StatTile, formatNumber, useI18n } from '@prometheon/ui';
 import { BigNumbers, Disclosures } from './DashboardChartsAndKpis';
 
 /** The consumption Dashboard's client, given by the workbench; `null` without a daemon. */
@@ -19,9 +19,10 @@ export function openDashboard(params: DashboardQueryParams): void {
 
 /** A quiet link to the Dashboard at `params`. */
 export function OpenDashboardButton(props: { readonly params: DashboardQueryParams; readonly label?: string; readonly testId?: string }): ReactElement {
+  const { t } = useI18n();
   return (
     <Button size="sm" variant="ghost" testId={props.testId} onClick={() => { openDashboard(props.params); }}>
-      {props.label ?? 'Open the dashboard'}
+      {props.label ?? t('dashboard.open')}
     </Button>
   );
 }
@@ -52,11 +53,12 @@ export function useRecentConsumption(scope: RecentScope, changedAt = 0): RecentC
 export function RecentMoneyTiles(props: { readonly summary: RecentConsumptionSummary }): ReactElement {
   const shown = moneyFigures(props.summary.money, props.summary.runs);
   const notes = shown.notes.length === 0 ? undefined : shown.notes.join(' · ');
+  const { t } = useI18n();
   return (
     <>
-      <StatTile label="Billed" value={shown.billed} valueTestId="recent-billed" hint="Charged per token" />
-      <StatTile label="API-equivalent" value={shown.apiEquivalent} valueTestId="recent-api-equivalent"
-        hint={notes ?? 'What plan runs would cost on the API'} />
+      <StatTile label={t('dashboard.col.billed')} value={shown.billed} valueTestId="recent-billed" hint={t('dashboard.billedHint')} />
+      <StatTile label={t('dashboard.col.apiEquivalent')} value={shown.apiEquivalent} valueTestId="recent-api-equivalent"
+        hint={notes ?? t('dashboard.apiEquivalentHint')} />
     </>
   );
 }
@@ -81,11 +83,12 @@ export function useDashboardRead(params: DashboardQueryParams): DashboardRespons
 /** Home's last 30 days from the daemon: Billed and API-equivalent apart, and the runs counted. */
 export function HomeRecentConsumption(props: { readonly changedAt: number }): ReactElement | null {
   const recent = useRecentConsumption({}, props.changedAt);
+  const { locale, t } = useI18n();
   if (recent === null) return null;
   return (
     <div data-testid="home-recent-consumption" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
       <RecentMoneyTiles summary={recent} />
-      <StatTile label="Runs" value={recent.runs.toLocaleString()} valueTestId="recent-runs" hint={`${recent.sessions.toLocaleString()} sessions`} />
+      <StatTile label={t('dashboard.col.runs')} value={formatNumber(recent.runs, locale)} valueTestId="recent-runs" hint={t(recent.sessions === 1 ? 'deleteImpact.count.session.one' : 'deleteImpact.count.session.other', { n: formatNumber(recent.sessions, locale) })} />
     </div>
   );
 }
@@ -94,10 +97,11 @@ export function HomeRecentConsumption(props: { readonly changedAt: number }): Re
 export function ProjectConsumptionNumbers(props: { readonly projectId: string }): ReactElement | null {
   const params: DashboardQueryParams = { level: 'project', project_id: props.projectId };
   const response = useDashboardRead(params);
+  const { t } = useI18n();
   if (response === null) return null;
   return (
-    <section className="space-y-2" data-testid="project-consumption" aria-label="Last 30 days of this project">
-      <SectionHeading title="Last 30 days" actions={<OpenDashboardButton params={params} testId="project-open-dashboard" />} />
+    <section className="space-y-2" data-testid="project-consumption" aria-label={t('dashboard.projectLast30')}>
+      <SectionHeading title={t('dashboard.preset.last30')} actions={<OpenDashboardButton params={params} testId="project-open-dashboard" />} />
       <BigNumbers response={response} />
       <Disclosures omitted={response.omitted} />
     </section>
@@ -116,13 +120,14 @@ const tokenPhrase = (shown: string): string => (shown === 'not reported' ? 'toke
 /** A folder's last 30 days on one line, with its Dashboard link. Card work only: a session's other runs are Shared work. */
 export function FolderUsageLine(props: { readonly projectId: string; readonly folderId: string; readonly row: DashboardRow | undefined }): ReactElement {
   const { row } = props;
+  const { t } = useI18n();
   const money = row === undefined ? null : moneyFigures(row.money, row.runs);
-  const text = row === undefined || money === null ? 'No card work in the last 30 days'
+  const text = row === undefined || money === null ? t('dashboard.folderNoWork')
     : `Last 30 days: ${tokenPhrase(tokensShown(row.input_tokens + row.output_tokens, row.runs, row.tokens_not_reported))} · ${money.billed} billed · ${money.apiEquivalent} API-equivalent`;
   return (
     <div className="flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground" data-testid={`folder-usage-${props.folderId}`}>
-      <span title="Runs in this folder's card worktrees">{text}</span>
-      <OpenDashboardButton label="Dashboard" params={{ level: 'folder', project_id: props.projectId, folder_id: props.folderId }} testId={`folder-open-dashboard-${props.folderId}`} />
+      <span title={t('dashboard.folderTitle')}>{text}</span>
+      <OpenDashboardButton label={t('workspacePages.dashboard')} params={{ level: 'folder', project_id: props.projectId, folder_id: props.folderId }} testId={`folder-open-dashboard-${props.folderId}`} />
     </div>
   );
 }
