@@ -4,6 +4,7 @@ import type {
   AssetInProject,
   AssetKind,
   AssetMeasures,
+  CardKind,
   AssetSource,
   AssetWay,
   BoardColumn,
@@ -29,7 +30,7 @@ import type {
 } from '@prometheon/contracts';
 import { resolveRepeat } from '@prometheon/contracts';
 import { getModelsForProvider, sessionStandParts } from '@prometheon/domain';
-import type { InsideNotice, SubRunDoing, SubRunRead, SubRunStarter, SubRunStatus } from '@prometheon/domain';
+import type { DeliveryNotice, InsideNotice, RefusalText, SubRunDoing, SubRunRead, SubRunStarter, SubRunStatus } from '@prometheon/domain';
 import { subRunName } from '@prometheon/domain';
 import { formatDate as formatLocaleDate, formatNumber, getLocale, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
@@ -713,6 +714,32 @@ export function formatSummaryFallback(f: SummaryFallback): string {
 }
 
 /** "Dev: 3 runs, 1.2k tokens, 4m 2s", plus the cost when the CLI reported one. */
+/** The word for a card kind other than work; work cards and absent kinds show nothing. */
+export function formatCardKindLabel(kind: CardKind | null | undefined): string | null {
+  return kind === null || kind === undefined || kind === 'work' ? null : tr(`cardKind.${kind}`);
+}
+
+/** What a delivery action did, in words; a refusal's reasons stay the daemon's own. */
+export function formatDeliveryNotice(notice: DeliveryNotice): string {
+  switch (notice.kind) {
+    case 'none_deliverable': return tr('delivery.noneDeliverable');
+    case 'delivered': return [
+      notice.delivered > 0 ? tr(notice.delivered === 1 ? 'delivery.delivered.one' : 'delivery.delivered.other', { n: notice.delivered }) : '',
+      notice.conflicts > 0 ? tr(notice.conflicts === 1 ? 'delivery.conflicted.one' : 'delivery.conflicted.other', { n: notice.conflicts }) : '',
+      ...notice.reasons,
+    ].filter((p) => p.length > 0).join(' ');
+    case 'target_merged': return tr(notice.redelivering ? 'delivery.targetMergedAgain' : 'delivery.targetMerged');
+    case 'target_conflict': return tr(notice.files === 1 ? 'delivery.targetConflict.one' : 'delivery.targetConflict.other', { n: notice.files });
+    case 'target_had_nothing': return tr('delivery.targetNothing');
+    default: return notice satisfies never;
+  }
+}
+
+/** A refused take-back or Back to Backlog: the known refusal in words, else the daemon's message. */
+export function formatRefusal(refusal: RefusalText): string {
+  return refusal.code === null ? refusal.said : tr(`refusal.${refusal.code}`);
+}
+
 export function formatSummaryAgentUsage(a: SummaryAgentUsage): string {
   const runs = tr(a.runs === 1 ? 'summary.runs.one' : 'summary.runs.other', { count: a.runs });
   const cost = a.reported_cost_usd != null ? `, ${formatUsd(a.reported_cost_usd)}` : '';

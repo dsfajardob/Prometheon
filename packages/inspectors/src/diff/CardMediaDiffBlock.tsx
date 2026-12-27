@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
-  formatMediaAnchor, isPassiveAudioMime, isPassiveMediaMime, isPassiveRasterImageMime, isPassiveVideoMime, mediaAnchorChip,
+  isPassiveAudioMime, isPassiveMediaMime, isPassiveRasterImageMime, isPassiveVideoMime,
 } from '@prometheon/contracts';
 import type {
   AssetCatalogId, AssetCatalogRecord, AssetDetailResponse, AssetDiffPair, AssetDiffSide, AssetKind, Blake3Hash,
@@ -9,13 +9,14 @@ import type {
   SelectCandidateRequest, SelectCandidateResponse,
 } from '@prometheon/contracts';
 import {
-  AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge, Button,
+  AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge, Button, getLocale, translate, useI18n,
 } from '@prometheon/ui';
 import { AssetMediaViewer, MediaRangePlayer } from '../outputs/AssetOutputRenderer';
 import { MediaCompareSlider } from '../outputs/MediaCompareSlider';
 import { MediaPinOverlay } from '../outputs/MediaPinOverlay';
 import type { MediaCandidateOption, MediaPinItem } from '../outputs/MediaPinOverlay';
 import { InlineCommentComposer, InlineCommentThread } from './InlineCommentThread';
+import { mediaAnchorChipText, mediaAnchorDetailText } from './mediaAnchorText';
 
 export type MediaDiffSide = 'base' | 'head';
 
@@ -98,6 +99,7 @@ function buildFallbackPair(file: CardDiffFile, asset: AssetCatalogRecord | undef
 /** Media diff block for card review: image compare + pins, SVG text diff, Range audio/video, new-tab scenes, 3D/binary viewers, and candidate switching. */
 export function CardMediaDiffBlock(props: CardMediaDiffBlockProps): ReactElement {
   const { file, headSha, rawUrl, asset, media, comments, onCreateComment, onUpdateComment, onDeleteComment } = props;
+  const { t } = useI18n();
   const [loaded, setLoaded] = useState<{ readonly id: string; readonly pair?: AssetDiffPair; readonly detail?: AssetDetailResponse } | null>(null);
   const [activePinId, setActivePinId] = useState<string | null>(null);
   const [pendingAnchor, setPendingAnchor] = useState<MediaCommentAnchor | null>(null);
@@ -135,7 +137,7 @@ export function CardMediaDiffBlock(props: CardMediaDiffBlockProps): ReactElement
   const pins = useMemo<readonly MediaPinItem[]>(() => [
     ...comments.flatMap((c): MediaPinItem[] =>
       c.media_anchor != null && (c.media_anchor.kind === 'image_point' || c.media_anchor.kind === 'image_box') ? [{ id: c.id, anchor: c.media_anchor, label: c.body }] : []),
-    ...(pendingAnchor !== null && (pendingAnchor.kind === 'image_point' || pendingAnchor.kind === 'image_box') ? [{ id: 'pending', anchor: pendingAnchor, label: 'New comment' }] : []),
+    ...(pendingAnchor !== null && (pendingAnchor.kind === 'image_point' || pendingAnchor.kind === 'image_box') ? [{ id: 'pending', anchor: pendingAnchor, label: translate(getLocale(), 'mediaDiff.newComment') }] : []),
   ], [comments, pendingAnchor]);
 
   const taken = detail?.made?.taken ?? null;
@@ -161,7 +163,7 @@ export function CardMediaDiffBlock(props: CardMediaDiffBlockProps): ReactElement
     setSwapError(null);
     void onSelect({ asset_id: asset.id, candidate_index: candidateIndex })
       .then((res) => { setChosen({ id: asset.id, index: res.swap.candidate_index }); })
-      .catch((err: unknown) => { setSwapError(err instanceof Error ? err.message : 'Could not switch candidate.'); })
+      .catch((err: unknown) => { setSwapError(err instanceof Error ? err.message : translate(getLocale(), 'mediaDiff.swapFailed')); })
       .finally(() => { setSwapBusy(false); });
   };
 
@@ -192,19 +194,19 @@ export function CardMediaDiffBlock(props: CardMediaDiffBlockProps): ReactElement
   } else if (rangeKind !== null) {
     viewer = (
       <div className="space-y-2.5">
-        {pair.change === 'added' ? <Badge tone="success" testId="media-compare-badge">Added</Badge> : null}
-        {pair.change === 'removed' ? <Badge tone="danger" testId="media-compare-badge">Removed</Badge> : null}
+        {pair.change === 'added' ? <Badge tone="success" testId="media-compare-badge">{t('mediaCompare.added')}</Badge> : null}
+        {pair.change === 'removed' ? <Badge tone="danger" testId="media-compare-badge">{t('mediaCompare.removed')}</Badge> : null}
         <div className={pair.change === 'modified' ? 'grid grid-cols-1 gap-3 sm:grid-cols-2' : undefined}>
           {beforeSide !== undefined ? (
             <div className="space-y-1">
-              <p className="text-[11px] text-muted-foreground">Before</p>
-              <MediaRangePlayer kind={rangeKind} src={resolveSideUrl(beforeSide, 'before')} label={`Before: ${beforeSide.relative_path}`} durationMs={beforeSide.measures?.duration_ms} testId={`media-${rangeKind}-before`} />
+              <p className="text-[11px] text-muted-foreground">{t('mediaCompare.before')}</p>
+              <MediaRangePlayer kind={rangeKind} src={resolveSideUrl(beforeSide, 'before')} label={t('mediaDiff.beforePath', { path: beforeSide.relative_path })} durationMs={beforeSide.measures?.duration_ms} testId={`media-${rangeKind}-before`} />
             </div>
           ) : null}
           {afterSide !== undefined ? (
             <div className="space-y-1">
-              {pair.change === 'modified' ? <p className="text-[11px] text-muted-foreground">After</p> : null}
-              <MediaRangePlayer kind={rangeKind} src={resolveSideUrl(afterSide, 'after')} label={`After: ${afterSide.relative_path}`} durationMs={afterSide.measures?.duration_ms ?? asset?.measures?.duration_ms} onPinTimestamp={canPin ? startPin : undefined} testId={`media-${rangeKind}-after`} />
+              {pair.change === 'modified' ? <p className="text-[11px] text-muted-foreground">{t('mediaCompare.after')}</p> : null}
+              <MediaRangePlayer kind={rangeKind} src={resolveSideUrl(afterSide, 'after')} label={t('mediaDiff.afterPath', { path: afterSide.relative_path })} durationMs={afterSide.measures?.duration_ms ?? asset?.measures?.duration_ms} onPinTimestamp={canPin ? startPin : undefined} testId={`media-${rangeKind}-after`} />
             </div>
           ) : null}
         </div>
@@ -233,8 +235,8 @@ export function CardMediaDiffBlock(props: CardMediaDiffBlockProps): ReactElement
             const isActive = activeCandidateIndex !== undefined ? activeCandidateIndex === c.index : c.selected === true;
             return (
               <Button key={c.index} variant={isActive ? 'primary' : 'secondary'} size="xs" ariaPressed={isActive} disabled={swapBusy} testId={`media-candidate-${String(c.index)}`} onClick={(): void => { handleSelectCandidate(c.index); }} className="tabular-nums">
-                <span>{c.label ?? `Candidate #${String(c.index + 1)}`}</span>
-                {c.selected === true ? <span className="text-[10px] opacity-80">(taken)</span> : null}
+                <span>{c.label ?? t('mediaDiff.candidate', { n: c.index + 1 })}</span>
+                {c.selected === true ? <span className="text-[10px] opacity-80">{t('mediaDiff.taken')}</span> : null}
               </Button>
             );
           })}
@@ -244,21 +246,21 @@ export function CardMediaDiffBlock(props: CardMediaDiffBlockProps): ReactElement
       <AlertDialog open={confirmIndex !== null} onOpenChange={(open): void => { if (!open) setConfirmIndex(null); }}>
         <AlertDialogContent testId="media-candidate-confirm">
           <AlertDialogHeader>
-            <AlertDialogTitle>{`Use candidate ${String((confirmIndex ?? 0) + 1)}?`}</AlertDialogTitle>
+            <AlertDialogTitle>{t('mediaDiff.useQuestion', { n: (confirmIndex ?? 0) + 1 })}</AlertDialogTitle>
             <AlertDialogDescription>
-              {`Candidate ${String((confirmIndex ?? 0) + 1)} becomes ${file.path} on this card, in place of the one it has now, which stays in its versions. No agent runs again, and the card comes back to you to review.`}
+              {t('mediaDiff.useBody', { n: (confirmIndex ?? 0) + 1, path: file.path })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" testId="media-candidate-confirm-cancel" onClick={(): void => { setConfirmIndex(null); }}>Cancel</Button>
-            <Button variant="primary" size="sm" testId="media-candidate-confirm-use" onClick={confirmSwap}>{`Use candidate ${String((confirmIndex ?? 0) + 1)}`}</Button>
+            <Button variant="secondary" size="sm" testId="media-candidate-confirm-cancel" onClick={(): void => { setConfirmIndex(null); }}>{t('ui.common.cancel')}</Button>
+            <Button variant="primary" size="sm" testId="media-candidate-confirm-use" onClick={confirmSwap}>{t('mediaDiff.use', { n: (confirmIndex ?? 0) + 1 })}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
       {pendingAnchor !== null && onCreateComment !== undefined ? (
         <InlineCommentComposer
-          label={mediaAnchorChip(pendingAnchor, measures).label} submitLabel="Comment"
-          ariaLabel={`Comment on ${file.path} ${formatMediaAnchor(pendingAnchor, measures)}`}
+          label={mediaAnchorChipText(pendingAnchor, measures).label} submitLabel={t('cardDiff.comment')}
+          ariaLabel={t('cardDiff.commentOn', { path: file.path, lines: mediaAnchorDetailText(pendingAnchor, measures) })}
           onSubmit={async (body): Promise<void> => {
             await onCreateComment({
               commit_sha: headSha, path: file.path, side: 'New', start_line: 0, end_line: 0, line_text: '', body,

@@ -10,74 +10,89 @@ import type {
   ArtDirection, ArtDirectionDraft, ArtDirectionResponse, ArtReferenceId, Project, SaveArtDirectionRequest,
 } from '@prometheon/contracts';
 import {
-  ART_REFERENCE_NOT_SUPPORTED_MESSAGE, ART_REFERENCE_TOO_LARGE_MESSAGE,
+  ART_DIRECTION_CONFLICT_MESSAGE, ART_DIRECTION_INVALID_MESSAGE, ART_REFERENCE_NOT_SUPPORTED_MESSAGE, ART_REFERENCE_TOO_LARGE_MESSAGE,
   createArtDirectionApiClient, useProjectStore,
 } from '@prometheon/domain';
 import type { ArtDirectionApiClient } from '@prometheon/domain';
 import {
-  Badge, Button, ErrorBanner, FieldErrorText, Input, PageContainer, Panel, SectionHeading, Textarea,
+  Badge, Button, ErrorBanner, FieldErrorText, Input, PageContainer, Panel, SectionHeading, Textarea, formatNumber, getLocale, translate, useI18n,
 } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { ArrowDown, ArrowUp, CheckCircle2, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 
+// The client's own plain sentences, each worded in the language in force; the daemon's text is shown as sent.
+const ART_MESSAGE_KEYS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>([
+  [ART_DIRECTION_CONFLICT_MESSAGE, 'artMessage.conflict'],
+  [ART_DIRECTION_INVALID_MESSAGE, 'artMessage.invalid'],
+  [ART_REFERENCE_NOT_SUPPORTED_MESSAGE, 'artMessage.notSupported'],
+  [ART_REFERENCE_TOO_LARGE_MESSAGE, 'artMessage.tooLarge'],
+]);
+const shownArtMessage = (message: string): string => {
+  const key = ART_MESSAGE_KEYS.get(message);
+  return key === undefined ? message : translate(getLocale(), key);
+};
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+
 const COPY = {
-  pageTitle: 'Art direction',
-  pageSubtitle: 'Shared look, ordered palette, exclusions, usual sizes and reference pictures for asset briefs.',
-  unsavedBadge: 'Unsaved changes',
-  savedBadge: 'Saved',
-  saveButton: 'Save',
-  savingButton: 'Saving...',
-  loading: 'Loading art direction...',
-  conflictTitle: 'Art direction changed elsewhere',
-  reloadButton: 'Reload',
-  errorTitle: 'Art direction error',
-  styleTitle: 'Style',
-  styleLabel: 'Style description',
-  stylePlaceholder: 'Describe lighting, materials, brushwork, framing, or visual mood.',
-  paletteTitle: 'Ordered palette',
-  paletteEmpty: 'No colours yet. Earlier swatches take priority in briefs and templates.',
+  get pageTitle(): string { return tr('artDir.pageTitle'); },
+  get pageSubtitle(): string { return tr('artDir.pageSubtitle'); },
+  get unsavedBadge(): string { return tr('artDir.unsavedBadge'); },
+  get savedBadge(): string { return tr('artDir.savedBadge'); },
+  get saveButton(): string { return tr('artDir.saveButton'); },
+  get savingButton(): string { return tr('artDir.savingButton'); },
+  get loading(): string { return tr('artDir.loading'); },
+  get conflictTitle(): string { return tr('artDir.conflictTitle'); },
+  get reloadButton(): string { return tr('artDir.reloadButton'); },
+  get errorTitle(): string { return tr('artDir.errorTitle'); },
+  get styleTitle(): string { return tr('artDir.styleTitle'); },
+  get styleLabel(): string { return tr('artDir.styleLabel'); },
+  get stylePlaceholder(): string { return tr('artDir.stylePlaceholder'); },
+  get paletteTitle(): string { return tr('artDir.paletteTitle'); },
+  get paletteEmpty(): string { return tr('artDir.paletteEmpty'); },
   swatchHexPlaceholder: HEX_COLOR_PLACEHOLDER,
-  swatchNamePlaceholder: 'Name (optional)',
-  addSwatch: 'Add colour',
-  avoidTitle: 'What to avoid',
-  avoidEmpty: 'No exclusions yet.',
-  avoidPlaceholder: 'e.g. Neon glow or photorealistic skin',
-  addAvoid: 'Add line',
-  sizesTitle: 'Usual sizes',
-  sizesEmpty: 'No usual sizes yet.',
-  sizeLabelPlaceholder: 'Size name (e.g. Card art)',
-  sizeWidthPlaceholder: 'Width',
-  sizeHeightPlaceholder: 'Height',
+  get swatchNamePlaceholder(): string { return tr('artDir.swatchNamePlaceholder'); },
+  get addSwatch(): string { return tr('artDir.addSwatch'); },
+  get avoidTitle(): string { return tr('artDir.avoidTitle'); },
+  get avoidEmpty(): string { return tr('artDir.avoidEmpty'); },
+  get avoidPlaceholder(): string { return tr('artDir.avoidPlaceholder'); },
+  get addAvoid(): string { return tr('artDir.addAvoid'); },
+  get sizesTitle(): string { return tr('artDir.sizesTitle'); },
+  get sizesEmpty(): string { return tr('artDir.sizesEmpty'); },
+  get sizeLabelPlaceholder(): string { return tr('artDir.sizeLabelPlaceholder'); },
+  get sizeWidthPlaceholder(): string { return tr('artDir.sizeWidthPlaceholder'); },
+  get sizeHeightPlaceholder(): string { return tr('artDir.sizeHeightPlaceholder'); },
   sizeBy: '×',
   sizeUnit: 'px',
-  addSize: 'Add size',
-  referencesTitle: 'Reference pictures',
-  referencesEmpty: 'No reference pictures yet. PNG, JPEG, GIF or WebP up to 10 MB.',
-  uploadReference: 'Upload picture',
-  referenceNotePlaceholder: 'One line about what to take from this picture (optional)',
-  referenceAltFallback: 'Reference picture',
-  moveUp: 'Move up',
-  moveDown: 'Move down',
-  remove: 'Remove',
-  styleCounter: (used: number, max: number): string => `${used.toLocaleString('en-US')} / ${max.toLocaleString('en-US')}`,
+  get addSize(): string { return tr('artDir.addSize'); },
+  get referencesTitle(): string { return tr('artDir.referencesTitle'); },
+  get referencesEmpty(): string { return tr('artDir.referencesEmpty'); },
+  get uploadReference(): string { return tr('artDir.uploadReference'); },
+  get referenceNotePlaceholder(): string { return tr('artDir.referenceNotePlaceholder'); },
+  get referenceAltFallback(): string { return tr('artDir.referenceAltFallback'); },
+  get moveUp(): string { return tr('artDir.moveUp'); },
+  get moveDown(): string { return tr('artDir.moveDown'); },
+  get remove(): string { return tr('artDir.remove'); },
+  styleCounter: (used: number, max: number): string => `${formatNumber(used, getLocale())} / ${formatNumber(max, getLocale())}`,
   countOf: (count: number, max: number): string => `${String(count)} / ${String(max)}`,
   assetsMadeBefore: (count: number): string =>
-    `${count.toLocaleString('en-US')} ${count === 1 ? 'asset was' : 'assets were'} made before the last change.`,
-  swatchHexAria: (n: number): string => `Palette colour ${String(n)} hex`,
-  swatchNameAria: (n: number): string => `Palette colour ${String(n)} name`,
-  swatchUpAria: (n: number): string => `Move colour ${String(n)} up`,
-  swatchDownAria: (n: number): string => `Move colour ${String(n)} down`,
-  swatchRemoveAria: (n: number): string => `Remove colour ${String(n)}`,
-  avoidLineAria: (n: number): string => `What to avoid line ${String(n)}`,
-  avoidRemoveAria: (n: number): string => `Remove exclusion ${String(n)}`,
-  sizeLabelAria: (n: number): string => `Usual size ${String(n)} name`,
-  sizeWidthAria: (n: number): string => `Usual size ${String(n)} width`,
-  sizeHeightAria: (n: number): string => `Usual size ${String(n)} height`,
-  sizeRemoveAria: (n: number): string => `Remove usual size ${String(n)}`,
-  referenceNoteAria: (n: number): string => `Reference picture ${String(n)} note`,
-  referenceUpAria: (n: number): string => `Move reference picture ${String(n)} up`,
-  referenceDownAria: (n: number): string => `Move reference picture ${String(n)} down`,
-  referenceRemoveAria: (n: number): string => `Remove reference picture ${String(n)}`,
+    tr(count === 1 ? 'artDir.assetsMadeBefore.one' : 'artDir.assetsMadeBefore.other', { n: formatNumber(count, getLocale()) }),
+  swatchHexAria: (n: number): string => tr('artDir.swatchHexAria', { n }),
+  swatchNameAria: (n: number): string => tr('artDir.swatchNameAria', { n }),
+  swatchUpAria: (n: number): string => tr('artDir.swatchUpAria', { n }),
+  swatchDownAria: (n: number): string => tr('artDir.swatchDownAria', { n }),
+  swatchRemoveAria: (n: number): string => tr('artDir.swatchRemoveAria', { n }),
+  avoidLineAria: (n: number): string => tr('artDir.avoidLineAria', { n }),
+  avoidRemoveAria: (n: number): string => tr('artDir.avoidRemoveAria', { n }),
+  sizeLabelAria: (n: number): string => tr('artDir.sizeLabelAria', { n }),
+  sizeWidthAria: (n: number): string => tr('artDir.sizeWidthAria', { n }),
+  sizeHeightAria: (n: number): string => tr('artDir.sizeHeightAria', { n }),
+  sizeRemoveAria: (n: number): string => tr('artDir.sizeRemoveAria', { n }),
+  referenceNoteAria: (n: number): string => tr('artDir.referenceNoteAria', { n }),
+  referenceUpAria: (n: number): string => tr('artDir.referenceUpAria', { n }),
+  referenceDownAria: (n: number): string => tr('artDir.referenceDownAria', { n }),
+  referenceRemoveAria: (n: number): string => tr('artDir.referenceRemoveAria', { n }),
 } as const;
 
 export interface ArtDirectionTabProps {
@@ -187,6 +202,7 @@ function OrderRemoveControls(p: OrderRemoveProps): ReactElement {
 
 export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
   const { project, artDirectionClient } = props;
+  useI18n();
   const apiBaseUrl = resolveApiBaseUrl();
   const client = useMemo<ArtDirectionApiClient>(
     () => artDirectionClient ?? createArtDirectionApiClient(apiBaseUrl),
@@ -237,7 +253,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
   const canSave = !isBusy && isLoaded && isDirty && validationErrors.length === 0;
   const styleLength = Array.from(draft.style).length;
   const assetsMadeBefore = response?.assets_made_before ?? 0;
-  const bannerMessages = [localError, storeError].filter((m): m is string => m !== null && m.trim().length > 0);
+  const bannerMessages = [localError, storeError].filter((m): m is string => m !== null && m.trim().length > 0).map(shownArtMessage);
 
   function editDraft(updater: (prev: FormDraft) => FormDraft): void {
     setDraft(updater);
@@ -309,7 +325,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
             <div role="alert" data-testid="art-direction-conflict-banner" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-status-warning/50 bg-status-warning/10 px-3.5 py-2.5 text-foreground">
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-semibold text-status-warning">{COPY.conflictTitle}</p>
-                <p className="mt-0.5 text-xs text-foreground/90">{conflictMessage}</p>
+                <p className="mt-0.5 text-xs text-foreground/90">{shownArtMessage(conflictMessage)}</p>
               </div>
               <Button type="button" variant="secondary" size="sm" disabled={loading} onClick={(): void => { void handleReload(); }} testId="art-direction-reload-button">
                 <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{COPY.reloadButton}</span>

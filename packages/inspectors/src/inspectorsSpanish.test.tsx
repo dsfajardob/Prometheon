@@ -1,12 +1,18 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDefaultPortsForKind } from '@prometheon/contracts';
-import type { FlowNode, NodeKind, ReviewComment } from '@prometheon/contracts';
+import { createDefaultPortsForKind, describeLoopEndCondition } from '@prometheon/contracts';
+import type { FlowNode, NodeKind, NodeReplacementMessage, ReviewComment } from '@prometheon/contracts';
 import { setLocale } from '@prometheon/ui';
 import { CodeNodeInspector } from './CodeNodeInspector';
 import { SubFlowNodeInspector } from './SubFlowNodeInspector';
 import { NodeReplacementPanel } from './NodeReplacementPanel';
 import { InlineCommentThread, formatLineRange } from './diff/InlineCommentThread';
+import { mediaAnchorChipText, mediaAnchorDetailText } from './diff/mediaAnchorText';
+import { describeRunFailure } from './outputs/RunFailureSummary';
+import { formatTestDeltaLabel } from './outputs/TestResultsPanel';
+import { parseMermaidFlowchart } from './outputs/MermaidDiagramBlock';
+import { replacementMessageText } from './nodeReplacementText';
+import { XtermLogViewer } from './XtermLogViewer';
 
 afterEach(() => { cleanup(); setLocale(null); });
 
@@ -50,5 +56,41 @@ describe('inspector panels in Spanish (1440x900)', () => {
     for (const [where, words] of rows) expect([where, text.includes(words)]).toEqual([where, true]);
     expect(screen.getByTestId('code-node-review-status-badge').textContent).toBe('Sin revisar');
     expect(formatLineRange(4, 9)).toBe('Líneas 4–9');
+  });
+
+  it('says replacement reasons, media anchors and the log terminal in Spanish, and keeps the English words', () => {
+    const end = describeLoopEndCondition({ exit_when: 'approved == true', until_data: [] });
+    const cases: readonly (readonly [NodeReplacementMessage, string, string])[] = [
+      [{ code: 'boundary' }, 'Start and End are flow boundary anchors and cannot be replaced.', 'Inicio y Fin son los extremos del flujo y no se pueden sustituir.'],
+      [{ code: 'lost_loop', maxRounds: 3, end }, 'This loop\'s settings (at most 3 rounds; ends when the checker approves) will be discarded.', 'Se descartarán los ajustes de este bucle (como mucho 3 rondas; termina cuando el revisor aprueba).'],
+      [{ code: 'input_label', mode: 'Text' }, 'Text Input', 'Entrada de texto'],
+      [{ code: 'upstream_missing', edge: 'e1' }, 'Upstream edge "e1" references missing source node or port.', 'La conexión de entrada "e1" apunta a un nodo o puerto de origen que no existe.'],
+    ];
+    for (const [message, english] of cases) expect(replacementMessageText(message)).toBe(english);
+    setLocale('es');
+    for (const [message, , spanish] of cases) expect(replacementMessageText(message)).toBe(spanish);
+    expect(mediaAnchorChipText({ kind: 'candidate_choice', try_id: 't1', candidate_index: 1 }).label).toBe('Candidato 2');
+    render(<XtermLogViewer nodeId="n1" logs={[]} />);
+    expect(screen.getByText('Terminal en directo')).toBeTruthy();
+  });
+});
+
+describe('last inspector panels in Spanish (1440x900)', () => {
+  it('says run failures, test deltas, media anchor details and diagram problems in both languages', () => {
+    const failed = { status: 'Failed', error: null, breakReason: 'MaxIterationsReached', quotaStatus: 'Healthy' } as const;
+    const rows: readonly (readonly [() => string | null, string, string])[] = [
+      [(): string | null => describeRunFailure(failed, 0),
+        'This step reached its round limit without finishing, so Prometheon stopped this step; allow more rounds or adjust the step.',
+        'Este paso llegó a su límite de rondas sin terminar, así que Prometheon detuvo este paso; permite más rondas o ajusta el paso.'],
+      [(): string | null => formatTestDeltaLabel({ fixed: 2, broken: 1 }), '2 fixed, 1 broke', '2 arregladas, 1 rotas'],
+      [(): string => mediaAnchorDetailText({ kind: 'media_timestamp', start_ms: 1500 }, { duration_ms: 60_000 }), 'timestamp 00:01.500 of 01:00.000', 'instante 00:01.500 de 01:00.000'],
+      [(): string => (parseMermaidFlowchart('').ok ? '' : 'empty'), 'empty', 'empty'],
+      [(): string => replacementMessageText({ code: 'no_compatible_ports', source: 'A', target: 'B' }), 'No compatible data ports between "A" and "B".', 'No hay puertos de datos compatibles entre "A" y "B".'],
+    ];
+    for (const [say, english] of rows) expect(say()).toBe(english);
+    setLocale('es');
+    for (const [say, , spanish] of rows) expect(say()).toBe(spanish);
+    const parsed = parseMermaidFlowchart('');
+    expect(parsed.ok ? null : parsed.reason).toBe('El diagrama está vacío.');
   });
 });

@@ -10,10 +10,12 @@ import type {
   FlowNode,
   NodeId,
   NodeKindTag,
+  NodeReplacementMessage,
   OutputKind,
 } from '@prometheon/contracts';
 import { Badge, Button, Input, Panel, cn, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
+import { replacementMessageText } from './nodeReplacementText';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -28,6 +30,7 @@ import {
 export interface ReplacementLostConfigView {
   readonly field: string;
   readonly summary: string;
+  readonly message?: NodeReplacementMessage;
 }
 
 export type ReplacementCandidateKindView = 'agent' | 'node-kind';
@@ -40,6 +43,9 @@ export interface ReplacementCandidateView {
   readonly outputKind: OutputKind | null;
   readonly compatible: boolean;
   readonly incompatibilityReasons: readonly string[];
+  readonly incompatibilityMessages?: readonly NodeReplacementMessage[];
+  readonly labelMessage?: NodeReplacementMessage;
+  readonly subtitleMessage?: NodeReplacementMessage;
   readonly lostConfigWarnings: readonly ReplacementLostConfigView[];
   readonly preservedUpstreamCount: number;
   readonly preservedDownstreamCount: number;
@@ -51,6 +57,7 @@ export interface NodeReplacementEvaluationView {
   readonly targetNodeId: NodeId;
   readonly isReplaceable: boolean;
   readonly nonReplaceableReason: string | null;
+  readonly nonReplaceableMessage?: NodeReplacementMessage | null;
   readonly compatible: readonly ReplacementCandidateView[];
   readonly incompatible: readonly ReplacementCandidateView[];
 }
@@ -137,6 +144,15 @@ function resolveAssignedTurnLabel(
   return translate(getLocale(), 'nodeReplace.unassigned');
 }
 
+const shownLabel = (c: ReplacementCandidateView): string =>
+  c.labelMessage !== undefined ? replacementMessageText(c.labelMessage) : c.label;
+const shownSubtitle = (c: ReplacementCandidateView): string =>
+  c.subtitleMessage !== undefined ? replacementMessageText(c.subtitleMessage) : c.subtitle;
+const shownReasons = (c: ReplacementCandidateView): readonly string[] =>
+  c.incompatibilityMessages?.length === c.incompatibilityReasons.length
+    ? c.incompatibilityMessages.map(replacementMessageText)
+    : c.incompatibilityReasons;
+
 function matchesFilter(
   candidate: ReplacementCandidateView,
   normalizedQuery: string,
@@ -152,6 +168,8 @@ function matchesFilter(
   return (
     candidate.label.toLowerCase().includes(normalizedQuery) ||
     candidate.subtitle.toLowerCase().includes(normalizedQuery) ||
+    shownLabel(candidate).toLowerCase().includes(normalizedQuery) ||
+    shownSubtitle(candidate).toLowerCase().includes(normalizedQuery) ||
     candidate.candidateId.toLowerCase().includes(normalizedQuery) ||
     outputText.toLowerCase().includes(normalizedQuery)
   );
@@ -285,7 +303,8 @@ function NodeReplacementPanelBody(
               {t('nodeReplace.unavailable')}
             </p>
             <p className="leading-5 text-muted-foreground">
-              {evaluation.nonReplaceableReason ??
+              {(evaluation.nonReplaceableMessage != null ? replacementMessageText(evaluation.nonReplaceableMessage) : null) ??
+                evaluation.nonReplaceableReason ??
                 t('nodeReplace.cannot')}
             </p>
           </div>
@@ -443,7 +462,7 @@ function NodeReplacementPanelBody(
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="truncate text-xs font-semibold text-card-foreground">
-                        {candidate.label}
+                        {shownLabel(candidate)}
                       </span>
                       <Badge tone="neutral">
                         {t(candidate.candidateKind === 'agent' ? 'inspector.kind.Agent' : 'nodeReplace.node')}
@@ -457,7 +476,7 @@ function NodeReplacementPanelBody(
                       ) : null}
                     </div>
                     <p className="truncate text-[11px] text-muted-foreground">
-                      {candidate.subtitle}
+                      {shownSubtitle(candidate)}
                     </p>
                   </div>
 
@@ -472,7 +491,7 @@ function NodeReplacementPanelBody(
                       );
                       setConfirmation({
                         nodeId: node.id,
-                        label: candidate.label,
+                        label: shownLabel(candidate),
                       });
                     }}
                   >
@@ -502,7 +521,7 @@ function NodeReplacementPanelBody(
                     <ul className="list-disc space-y-0.5 pl-5 text-foreground/90">
                       {candidate.lostConfigWarnings.map((warning, index) => (
                         <li key={`${warning.field}-${String(index)}`}>
-                          {warning.summary}
+                          {warning.message !== undefined ? replacementMessageText(warning.message) : warning.summary}
                         </li>
                       ))}
                     </ul>
@@ -570,7 +589,7 @@ function NodeReplacementPanelBody(
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate text-xs font-semibold text-card-foreground">
-                            {candidate.label}
+                            {shownLabel(candidate)}
                           </span>
                           <Badge tone="neutral">
                             {t(candidate.candidateKind === 'agent' ? 'inspector.kind.Agent' : 'nodeReplace.node')}
@@ -586,7 +605,7 @@ function NodeReplacementPanelBody(
                           ) : null}
                         </div>
                         <p className="truncate text-[11px] text-muted-foreground">
-                          {candidate.subtitle}
+                          {shownSubtitle(candidate)}
                         </p>
                       </div>
 
@@ -610,7 +629,7 @@ function NodeReplacementPanelBody(
                         <span>{t('nodeReplace.connectionIssues')}</span>
                       </div>
                       <ul className="list-disc space-y-0.5 pl-5 text-foreground/90">
-                        {candidate.incompatibilityReasons.map(
+                        {shownReasons(candidate).map(
                           (reason, index) => (
                             <li
                               key={`${candidate.candidateId}-reason-${String(index)}`}

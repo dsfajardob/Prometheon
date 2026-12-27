@@ -2,13 +2,14 @@ import type { ReactElement } from 'react';
 import type { FlowNode, FlowTurnDef, NodeId, TalkDirection, TalkLineStepOverride } from '@prometheon/contracts';
 import { findTalkLineBetween, useFlowGraphStore } from '@prometheon/domain';
 import type { TalkLinePatch } from '@prometheon/domain';
-import { Input, Textarea, ToggleGroup, ToggleGroupItem } from '@prometheon/ui';
+import { Input, Textarea, ToggleGroup, ToggleGroupItem, useI18n } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { ChevronLeft } from 'lucide-react';
 
-const DIRECTION_OPTIONS: readonly { readonly value: TalkDirection; readonly label: string; readonly title: string }[] = [
-  { value: 'two_way', label: 'Both', title: 'Either agent may ask the other' },
-  { value: 'one_way', label: 'Forward', title: 'This agent asks the peer' },
-  { value: 'reverse', label: 'Reverse', title: 'The peer asks this agent' },
+const DIRECTION_OPTIONS: readonly { readonly value: TalkDirection; readonly label: MessageKey; readonly title: MessageKey }[] = [
+  { value: 'two_way', label: 'talkLine.both', title: 'talkLine.bothTitle' },
+  { value: 'one_way', label: 'flowGraph.toolbar.forward', title: 'talkLine.forwardTitle' },
+  { value: 'reverse', label: 'talkLine.reverse', title: 'talkLine.reverseTitle' },
 ];
 
 const SMALL_FIELD = 'h-6 rounded-sm border border-input bg-field px-1.5 text-[10.5px] text-foreground focus:border-ring focus:outline-none';
@@ -19,7 +20,7 @@ function parseLimit(raw: string): number | null {
 }
 
 function isStepMember(node: FlowNode | undefined, stepId: string): boolean {
-  return node !== undefined && (node.ui_meta?.turn_id === stepId || (node.ui_meta?.turn_tasks ?? []).some((t) => t.turn_id === stepId));
+  return node !== undefined && (node.ui_meta?.turn_id === stepId || (node.ui_meta?.turn_tasks ?? []).some((task) => task.turn_id === stepId));
 }
 
 /** Returns the overrides with one step's entry changed (created when missing). */
@@ -43,6 +44,7 @@ export interface TalkLineSettingsPopoverProps {
 /** Settings of the talk line between two agents, shown inside the on-card "Can talk" popover. */
 export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): ReactElement {
   const { fromNodeId, toNodeId, onBack } = props;
+  const { t } = useI18n();
   const flowUiMeta = useFlowGraphStore((s) => s.flowUiMeta);
   const nodes = useFlowGraphStore((s) => s.nodes);
   const fromNode = nodes.find((n) => n.id === fromNodeId);
@@ -65,7 +67,7 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
       <div className="flex items-center gap-1 border-b border-border pb-1.5">
         <button
           type="button"
-          aria-label="Back to peers"
+          aria-label={t('talkLine.back')}
           data-testid={`${testPrefix}-back`}
           onClick={(event): void => {
             event.stopPropagation();
@@ -90,15 +92,15 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
           }}
           className="size-3.5 accent-primary"
         />
-        <span>Talk line on</span>
+        <span>{t('talkLine.on')}</span>
       </label>
 
       <div className="flex items-center justify-between gap-2 px-1">
-        <span className="text-muted-foreground">Who asks</span>
+        <span className="text-muted-foreground">{t('talkLine.whoAsks')}</span>
         <ToggleGroup
           size="xs"
           value={shownDirection}
-          ariaLabel="Talk direction"
+          ariaLabel={t('talkLine.direction')}
           testId={`${testPrefix}-direction`}
           onValueChange={(next): void => {
             const picked = DIRECTION_OPTIONS.find((o) => o.value === next)?.value;
@@ -108,21 +110,21 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
           }}
         >
           {DIRECTION_OPTIONS.map((o) => (
-            <ToggleGroupItem key={o.value} value={o.value} title={o.title} testId={`${testPrefix}-direction-${o.value}`}>
-              {o.label}
+            <ToggleGroupItem key={o.value} value={o.value} title={t(o.title)} testId={`${testPrefix}-direction-${o.value}`}>
+              {t(o.label)}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
       </div>
 
       <div className="flex items-center justify-between gap-2 px-1">
-        <span className="text-muted-foreground">Max messages</span>
+        <span className="text-muted-foreground">{t('talkLine.maxMessages')}</span>
         <Input
           type="number"
           min={1}
           value={line?.max_messages != null ? String(line.max_messages) : ''}
-          placeholder="Default"
-          ariaLabel="Max messages"
+          placeholder={t('stepInspector.default')}
+          ariaLabel={t('talkLine.maxMessages')}
           testId={`${testPrefix}-max`}
           onChange={(event): void => {
             update({ max_messages: parseLimit(event.currentTarget.value) });
@@ -134,8 +136,8 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
       <Textarea
         rows={2}
         value={line?.purpose ?? ''}
-        placeholder="What they talk about..."
-        ariaLabel="Talk purpose"
+        placeholder={t('talkLine.purposePlaceholder')}
+        ariaLabel={t('talkLine.purpose')}
         testId={`${testPrefix}-purpose`}
         onChange={(event): void => {
           update({ purpose: event.currentTarget.value });
@@ -145,7 +147,7 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
 
       {steps.length > 0 ? (
         <div className="space-y-1">
-          <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">In steps</div>
+          <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{t('talkLine.inSteps')}</div>
           {steps.map((step) => {
             const override = line?.step_overrides?.find((o) => o.turn_id === step.id);
             const enabledValue = override?.enabled == null ? '' : override.enabled ? 'on' : 'off';
@@ -156,7 +158,7 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
               <div key={step.id} className="flex items-center gap-1 px-1">
                 <span className="min-w-0 flex-1 truncate text-popover-foreground">{step.title}</span>
                 <select
-                  aria-label={`Talk line in ${step.title}`}
+                  aria-label={t('talkLine.inStep', { step: step.title })}
                   data-testid={`${testPrefix}-step-${step.id}-enabled`}
                   value={enabledValue}
                   onChange={(event): void => {
@@ -165,17 +167,17 @@ export function TalkLineSettingsPopover(props: TalkLineSettingsPopoverProps): Re
                   }}
                   className={SMALL_FIELD}
                 >
-                  <option value="">Default</option>
-                  <option value="on">On</option>
-                  <option value="off">Off</option>
+                  <option value="">{t('stepInspector.default')}</option>
+                  <option value="on">{t('talkLine.optOn')}</option>
+                  <option value="off">{t('talkLine.optOff')}</option>
                 </select>
                 <input
                   type="number"
                   min={1}
-                  aria-label={`Max messages in ${step.title}`}
+                  aria-label={t('talkLine.maxIn', { step: step.title })}
                   data-testid={`${testPrefix}-step-${step.id}-max`}
                   value={override?.max_messages != null ? String(override.max_messages) : ''}
-                  placeholder="Max"
+                  placeholder={t('talkLine.max')}
                   onChange={(event): void => {
                     setOverride({ max_messages: parseLimit(event.currentTarget.value) });
                   }}

@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type { LogLineEntry } from '@prometheon/contracts';
+import { useI18n } from '@prometheon/ui';
 
 export interface UnknownEventsSummary {
   readonly count: number;
@@ -47,19 +48,17 @@ export function UnknownEventsNotice(props: {
   readonly logs: readonly LogLineEntry[];
 }): ReactElement | null {
   const summary = summarizeUnknownEvents(props.logs);
+  const { t } = useI18n();
   if (summary === null) {
     return null;
   }
-  const noun = summary.count === 1 ? 'thing' : 'things';
   return (
     <details
       data-testid="inspector-unknown-events"
       className="rounded-md border border-status-warning/40 bg-status-warning/12 px-3 py-2 text-xs text-status-warning"
     >
       <summary className="cursor-pointer select-none">
-        This CLI said{' '}
-        <span className="tabular-nums">{String(summary.count)}</span>
-        {` ${noun} the app does not know`}
+        <span className="tabular-nums">{t(summary.count === 1 ? 'unknownEvents.said.one' : 'unknownEvents.said.other', { count: summary.count })}</span>
       </summary>
       <div className="mt-2 space-y-2 text-foreground">
         <ul className="space-y-0.5">

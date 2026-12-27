@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type { PluginTraceList, PluginTraceStep, Value } from '@prometheon/contracts';
+import { getLocale, translate, useI18n } from '@prometheon/ui';
 import { PluginViewBody } from './PluginViewRenderer';
 
 export interface PluginTracePanelProps {
@@ -30,6 +31,7 @@ function toSteps(content: Value): PluginTraceStep[] | null {
 /** Each plugin's trace for one run and node, as plain text; nothing at all while there is none. */
 export function PluginTracePanel(props: PluginTracePanelProps): ReactElement | null {
   const loaded = props.traces.filter((t) => t.list.traces.length > 0);
+  useI18n();
   if (loaded.length === 0) return null;
   return (
     <div data-testid="plugin-trace-panel" className="max-h-72 space-y-4 overflow-y-auto border-t border-border bg-background px-3 py-3">
@@ -45,7 +47,7 @@ export function PluginTracePanel(props: PluginTracePanelProps): ReactElement | n
               </div>
             );
           })}
-          {list.truncated ? <p className="text-xs text-muted-foreground">Only part of this trace was read.</p> : null}
+          {list.truncated ? <p className="text-xs text-muted-foreground">{translate(getLocale(), 'pluginTrace.partial')}</p> : null}
         </section>
       ))}
     </div>

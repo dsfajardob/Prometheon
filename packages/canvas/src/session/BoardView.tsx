@@ -21,7 +21,6 @@ import {
   Spec002ApiError,
   cardDeletable,
   cardHasDiff,
-  cardKindLabel,
   computeCardWaves,
   getUnmetCardDependencies,
   hasRoundLeft,
@@ -61,7 +60,7 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { formatBoardColumnLabel, formatTokensCompact } from './sessionFormatters';
+import { formatBoardColumnLabel, formatCardKindLabel, formatRefusal, formatTokensCompact } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
 import { CardDetailContext } from './CardDetailDrawer';
@@ -443,7 +442,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
   };
   const backlogErrorLine = (key: string): ReactElement | null => (backlogError?.key === key ? (
     <p role="alert" data-testid={`board-backlog-error-${key}`} className="mt-1.5 text-[11px] text-status-error">
-      {backlogError.text.sentence}
+      {formatRefusal(backlogError.text)}
       {backlogError.text.detail !== null ? <span className="block text-muted-foreground">{backlogError.text.detail}</span> : null}
     </p>
   ) : null);
@@ -604,7 +603,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
     // A drop on the card's own column is the cancel gesture.
     if (card === null || card.column === column) return;
     if (column === 'Backlog') setReturning({ card, initialComment: card.pending_chat_return ?? '' });
-    else toast.warning('Only the Backlog takes a card', { description: 'The run moves cards on by their work. Drop a card on the Backlog to return it.' });
+    else toast.warning(t('board.onlyBacklog'), { description: t('board.onlyBacklogHint') });
   };
 
   if (nested.scope === 'all') return <AllBoardsView nested={nested} />;
@@ -824,7 +823,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const ageSentence = age === null ? null : t('board.columnFor', { column: formatBoardColumnLabel(card.column), age });
                   const tokens = card.total_tokens > 0 ? `${formatTokensCompact(card.total_tokens)} tok` : null;
                   const lineTitle = [ageSentence, tokens].filter((part) => part !== null).join(' · ');
-                  const kindLabel = cardKindLabel(card.kind);
+                  const kindLabel = formatCardKindLabel(card.kind);
                   const isIntegration = card.kind === 'integration';
                   const cardTestRuns = testRunsByCardId.get(card.id) ?? [];
                   const showMenu = card.column === 'Backlog'

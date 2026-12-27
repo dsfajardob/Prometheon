@@ -8,15 +8,17 @@ import { findSecretPatternMatches, isFlowNodeDisabled } from '@prometheon/domain
 import type { FlowSessionDefaultsPatch } from '@prometheon/domain';
 import {
   Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader,
-  DialogTitle, Field, FieldLabel, Input, Select, SelectItem,
+  DialogTitle, Field, FieldLabel, Input, Select, SelectItem, getLocale, translate, useI18n,
 } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { Plus, Trash2 } from 'lucide-react';
 
 /** The words of who may ask the person, here and in the step inspector. */
-const ASKING_TEXT: { readonly mayAsk: string; readonly atOnce: string; readonly sameAsFlow: string } = {
-  mayAsk: 'Agents may ask you', atOnce: 'Questions at once', sameAsFlow: 'Same as the flow',
+const ASKING_TEXT: { readonly mayAsk: MessageKey; readonly atOnce: MessageKey; readonly sameAsFlow: MessageKey } = {
+  mayAsk: 'flowPins.mayAsk', atOnce: 'flowPins.atOnce', sameAsFlow: 'flowPins.sameAsFlow',
 };
-const POLICY_WORDS: Readonly<Record<QuestionAskingPolicy, string>> = { never: 'Never', when_unclear: 'When unclear', always: 'Always' };
+const POLICY_WORDS: Readonly<Record<QuestionAskingPolicy, MessageKey>> = { never: 'flowPins.never', when_unclear: 'flowPins.whenUnclear', always: 'flowPins.always' };
+const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
 const POLICIES: readonly QuestionAskingPolicy[] = ['never', 'when_unclear', 'always'];
 /** The contract's `QUESTIONS_PER_ASKING_DEFAULT` and `QUESTIONS_PER_ASKING_MAX`. */
 const QUESTIONS_AT_ONCE_DEFAULT = 5;
@@ -38,13 +40,14 @@ export interface QuestionPolicyFieldProps {
 export function QuestionPolicyField(props: QuestionPolicyFieldProps): ReactElement {
   const { id, value, sameAsFlow = false, selectClassName, onChange } = props;
   const isUnknown = value !== '' && !isQuestionPolicy(value);
+  const { t } = useI18n();
   return (
     <Field orientation="horizontal">
-      <FieldLabel htmlFor={id}>{ASKING_TEXT.mayAsk}</FieldLabel>
+      <FieldLabel htmlFor={id}>{t(ASKING_TEXT.mayAsk)}</FieldLabel>
       <Select id={id} testId={id} className={selectClassName} value={value} onValueChange={(next): void => { if (next === '' || isQuestionPolicy(next)) onChange(next); }}>
-        {sameAsFlow ? <SelectItem value="">{ASKING_TEXT.sameAsFlow}</SelectItem> : null}
+        {sameAsFlow ? <SelectItem value="">{t(ASKING_TEXT.sameAsFlow)}</SelectItem> : null}
         {isUnknown ? <SelectItem value={value}>{value}</SelectItem> : null}
-        {POLICIES.map((p) => <SelectItem key={p} value={p}>{POLICY_WORDS[p]}</SelectItem>)}
+        {POLICIES.map((p) => <SelectItem key={p} value={p}>{t(POLICY_WORDS[p])}</SelectItem>)}
       </Select>
     </Field>
   );
@@ -93,13 +96,13 @@ interface PinDraft {
   readonly unit: string;
 }
 
-const VALUE_KINDS: readonly { readonly value: DashboardValueKind | ''; readonly label: string }[] = [
-  { value: '', label: 'Auto' },
-  { value: 'number', label: 'Number (chart)' },
-  { value: 'list', label: 'List' },
-  { value: 'text', label: 'Text' },
-  { value: 'boolean', label: 'Boolean' },
-  { value: 'json', label: 'JSON' },
+const VALUE_KINDS: readonly { readonly value: DashboardValueKind | ''; readonly label: MessageKey }[] = [
+  { value: '', label: 'flowPins.kind.auto' },
+  { value: 'number', label: 'flowPins.kind.number' },
+  { value: 'list', label: 'stepInspector.field.list' },
+  { value: 'text', label: 'stepInspector.field.text' },
+  { value: 'boolean', label: 'flowPins.kind.boolean' },
+  { value: 'json', label: 'flowPins.kind.json' },
 ];
 
 const isProducingNode = (n: FlowNode): boolean =>
@@ -132,35 +135,35 @@ function validateAndConvert(
     const d = drafts[i];
     if (d === undefined) continue;
     const name = d.name.trim();
-    if (name.length === 0) return { pins: [], error: `Pin #${String(i + 1)} needs a name.` };
-    if (findSecretPatternMatches(name).length > 0) return { pins: [], error: `Pin #${String(i + 1)} name contains a forbidden secret pattern.` };
-    if (utf8ByteLength(name) > MAX_PIN_NAME_BYTES) return { pins: [], error: `Pin #${String(i + 1)} name exceeds ${String(MAX_PIN_NAME_BYTES)} bytes.` };
-    if (seen.has(name)) return { pins: [], error: `Duplicate pin name "${name}".` };
+    if (name.length === 0) return { pins: [], error: say('flowPins.err.needsName', { n: String(i + 1) }) };
+    if (findSecretPatternMatches(name).length > 0) return { pins: [], error: say('flowPins.err.nameSecret', { n: String(i + 1) }) };
+    if (utf8ByteLength(name) > MAX_PIN_NAME_BYTES) return { pins: [], error: say('flowPins.err.nameLong', { n: String(i + 1), max: String(MAX_PIN_NAME_BYTES) }) };
+    if (seen.has(name)) return { pins: [], error: say('flowPins.err.duplicate', { name }) };
     seen.add(name);
     const label = d.label.trim();
-    if (label.length > 0 && findSecretPatternMatches(label).length > 0) return { pins: [], error: `Pin "${name}" label contains a forbidden secret pattern.` };
-    if (utf8ByteLength(label) > MAX_PIN_LABEL_BYTES) return { pins: [], error: `Pin "${name}" label exceeds ${String(MAX_PIN_LABEL_BYTES)} bytes.` };
+    if (label.length > 0 && findSecretPatternMatches(label).length > 0) return { pins: [], error: say('flowPins.err.labelSecret', { name }) };
+    if (utf8ByteLength(label) > MAX_PIN_LABEL_BYTES) return { pins: [], error: say('flowPins.err.labelLong', { name, max: String(MAX_PIN_LABEL_BYTES) }) };
     const unit = d.unit.trim();
-    if (unit.length > 0 && findSecretPatternMatches(unit).length > 0) return { pins: [], error: `Pin "${name}" unit contains a forbidden secret pattern.` };
-    if (utf8ByteLength(unit) > MAX_PIN_UNIT_BYTES) return { pins: [], error: `Pin "${name}" unit exceeds ${String(MAX_PIN_UNIT_BYTES)} bytes.` };
+    if (unit.length > 0 && findSecretPatternMatches(unit).length > 0) return { pins: [], error: say('flowPins.err.unitSecret', { name }) };
+    if (utf8ByteLength(unit) > MAX_PIN_UNIT_BYTES) return { pins: [], error: say('flowPins.err.unitLong', { name, max: String(MAX_PIN_UNIT_BYTES) }) };
     let source: DashboardPinSource;
     if (d.sourceKind === 'kpi') {
       const kpiName = d.kpiName.trim();
-      if (kpiName.length === 0) return { pins: [], error: `Pin "${name}" needs a KPI name.` };
-      if (findSecretPatternMatches(kpiName).length > 0) return { pins: [], error: `Pin "${name}" KPI name contains a forbidden secret pattern.` };
-      if (utf8ByteLength(kpiName) > MAX_PIN_KPI_NAME_BYTES) return { pins: [], error: `Pin "${name}" KPI name exceeds ${String(MAX_PIN_KPI_NAME_BYTES)} bytes.` };
+      if (kpiName.length === 0) return { pins: [], error: say('flowPins.err.needsKpi', { name }) };
+      if (findSecretPatternMatches(kpiName).length > 0) return { pins: [], error: say('flowPins.err.kpiSecret', { name }) };
+      if (utf8ByteLength(kpiName) > MAX_PIN_KPI_NAME_BYTES) return { pins: [], error: say('flowPins.err.kpiLong', { name, max: String(MAX_PIN_KPI_NAME_BYTES) }) };
       source = { kind: 'kpi', kpi_name: kpiName };
     } else if (d.sourceKind === 'step_output') {
-      if (!stepIds.has(d.stepId)) return { pins: [], error: `Pin "${name}" must select a step.` };
+      if (!stepIds.has(d.stepId)) return { pins: [], error: say('flowPins.err.needsStep', { name }) };
       const fieldPath = d.fieldPath.trim();
-      if (fieldPath.length === 0) return { pins: [], error: `Pin "${name}" needs a field path.` };
-      if (findSecretPatternMatches(fieldPath).length > 0) return { pins: [], error: `Pin "${name}" field path contains a forbidden secret pattern.` };
+      if (fieldPath.length === 0) return { pins: [], error: say('flowPins.err.needsPath', { name }) };
+      if (findSecretPatternMatches(fieldPath).length > 0) return { pins: [], error: say('flowPins.err.pathSecret', { name }) };
       source = { kind: 'step_output', step_id: d.stepId, field_path: fieldPath };
     } else {
-      if (!nodeIds.has(d.nodeId)) return { pins: [], error: `Pin "${name}" must select a node.` };
+      if (!nodeIds.has(d.nodeId)) return { pins: [], error: say('flowPins.err.needsNode', { name }) };
       const fieldPath = d.fieldPath.trim();
-      if (fieldPath.length === 0) return { pins: [], error: `Pin "${name}" needs a field path.` };
-      if (findSecretPatternMatches(fieldPath).length > 0) return { pins: [], error: `Pin "${name}" field path contains a forbidden secret pattern.` };
+      if (fieldPath.length === 0) return { pins: [], error: say('flowPins.err.needsPath', { name }) };
+      if (findSecretPatternMatches(fieldPath).length > 0) return { pins: [], error: say('flowPins.err.pathSecret', { name }) };
       source = { kind: 'node_output', node_id: d.nodeId, field_path: fieldPath };
     }
     pins.push({
@@ -174,6 +177,7 @@ function validateAndConvert(
 
 function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>): ReactElement {
   const { defaultPins, defaultResponderAgentId, questionPolicy, maxQuestionsPerAsking, steps, nodes, onSave, onClose } = props;
+  const { t } = useI18n();
   const producingNodes = useMemo(() => nodes.filter(isProducingNode), [nodes]);
   const responderOptions = useMemo(() => chatResponderOptions(nodes), [nodes]);
   const storedResponder = defaultResponderAgentId ?? '';
@@ -220,22 +224,22 @@ function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>):
   return (
     <DialogContent testId="flow-default-pins-dialog" className="max-w-2xl">
       <DialogHeader>
-        <DialogTitle>Session defaults</DialogTitle>
-        <DialogDescription>Who answers the chat in sessions of this flow, when its agents may ask you, and the KPIs or output fields they pin every round.</DialogDescription>
+        <DialogTitle>{t('flowPins.title')}</DialogTitle>
+        <DialogDescription>{t('flowPins.description')}</DialogDescription>
       </DialogHeader>
       <div className="max-h-[60vh] space-y-3 overflow-y-auto px-5 py-4">
         <Field orientation="horizontal">
-          <FieldLabel htmlFor="flow-chat-responder">Answers the chat</FieldLabel>
+          <FieldLabel htmlFor="flow-chat-responder">{t('flowPins.responder')}</FieldLabel>
           <Select id="flow-chat-responder" testId="flow-chat-responder" className="w-56" value={responder} onValueChange={setResponder}>
-            <SelectItem value="">Orchestrator</SelectItem>
-            {isStoredResponderGone ? <SelectItem value={storedResponder}>No longer in this flow</SelectItem> : null}
+            <SelectItem value="">{t('flowPins.orchestrator')}</SelectItem>
+            {isStoredResponderGone ? <SelectItem value={storedResponder}>{t('flowPins.gone')}</SelectItem> : null}
             {responderOptions.map((o) => <SelectItem key={o.agentId} value={o.agentId}>{o.label}</SelectItem>)}
           </Select>
         </Field>
         <QuestionPolicyField id="flow-agents-may-ask" value={policy} selectClassName="w-56" onChange={setPolicy} />
         {mayAsk ? (
           <Field orientation="horizontal">
-            <FieldLabel htmlFor="flow-questions-at-once">{ASKING_TEXT.atOnce}</FieldLabel>
+            <FieldLabel htmlFor="flow-questions-at-once">{t(ASKING_TEXT.atOnce)}</FieldLabel>
             <Select id="flow-questions-at-once" testId="flow-questions-at-once" className="w-20 tabular-nums" value={cap} onValueChange={setCap}>
               {capChoices.map((n) => <SelectItem key={n} value={n}>{n}</SelectItem>)}
             </Select>
@@ -243,31 +247,31 @@ function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>):
         ) : null}
         {error !== null ? <p role="alert" data-testid="default-pins-error" className="text-xs text-status-error">{error}</p> : null}
         {drafts.length === 0 ? (
-          <p data-testid="default-pins-empty" className="text-xs text-muted-foreground">No default pins configured. Add a pin to chart numeric KPIs or list fields across rounds.</p>
+          <p data-testid="default-pins-empty" className="text-xs text-muted-foreground">{t('flowPins.empty')}</p>
         ) : (
           <div className="space-y-3">
             {drafts.map((row, idx) => (
               <div key={row.key} data-testid={`default-pin-row-${String(idx)}`} className="space-y-2 rounded-lg border border-border bg-card p-3 text-card-foreground">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <Field><FieldLabel htmlFor={`pin-name-${row.key}`}>Pin name</FieldLabel><Input id={`pin-name-${row.key}`} testId={`default-pin-name-${String(idx)}`} value={row.name} onChange={(e): void => { updateRow(idx, { name: e.target.value }); }} placeholder="pass_rate" /></Field>
-                  <Field><FieldLabel htmlFor={`pin-label-${row.key}`}>Label</FieldLabel><Input id={`pin-label-${row.key}`} testId={`default-pin-label-${String(idx)}`} value={row.label} onChange={(e): void => { updateRow(idx, { label: e.target.value }); }} placeholder="Optional display title" /></Field>
-                  <Field><FieldLabel htmlFor={`pin-unit-${row.key}`}>Unit</FieldLabel><Input id={`pin-unit-${row.key}`} testId={`default-pin-unit-${String(idx)}`} value={row.unit} onChange={(e): void => { updateRow(idx, { unit: e.target.value }); }} placeholder="%, ms, items…" /></Field>
+                  <Field><FieldLabel htmlFor={`pin-name-${row.key}`}>{t('flowPins.pinName')}</FieldLabel><Input id={`pin-name-${row.key}`} testId={`default-pin-name-${String(idx)}`} value={row.name} onChange={(e): void => { updateRow(idx, { name: e.target.value }); }} placeholder="pass_rate" /></Field>
+                  <Field><FieldLabel htmlFor={`pin-label-${row.key}`}>{t('flowPins.label')}</FieldLabel><Input id={`pin-label-${row.key}`} testId={`default-pin-label-${String(idx)}`} value={row.label} onChange={(e): void => { updateRow(idx, { label: e.target.value }); }} placeholder={t('flowPins.labelPlaceholder')} /></Field>
+                  <Field><FieldLabel htmlFor={`pin-unit-${row.key}`}>{t('flowPins.unit')}</FieldLabel><Input id={`pin-unit-${row.key}`} testId={`default-pin-unit-${String(idx)}`} value={row.unit} onChange={(e): void => { updateRow(idx, { unit: e.target.value }); }} placeholder={t('flowPins.unitPlaceholder')} /></Field>
                 </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
                   <Field>
-                    <FieldLabel htmlFor={`pin-source-${row.key}`}>Source</FieldLabel>
+                    <FieldLabel htmlFor={`pin-source-${row.key}`}>{t('flowList.col.source')}</FieldLabel>
                     <Select id={`pin-source-${row.key}`} testId={`default-pin-source-kind-${String(idx)}`} value={row.sourceKind} onValueChange={(v): void => { if (v === 'kpi' || v === 'step_output' || v === 'node_output') updateRow(idx, { sourceKind: v }); }}>
-                      <SelectItem value="kpi">Agent KPI</SelectItem>
-                      <SelectItem value="step_output" disabled={steps.length === 0}>Step output</SelectItem>
-                      <SelectItem value="node_output" disabled={producingNodes.length === 0}>Node output</SelectItem>
+                      <SelectItem value="kpi">{t('flowPins.agentKpi')}</SelectItem>
+                      <SelectItem value="step_output" disabled={steps.length === 0}>{t('stepInspector.stepOutput')}</SelectItem>
+                      <SelectItem value="node_output" disabled={producingNodes.length === 0}>{t('flowPins.nodeOutput')}</SelectItem>
                     </Select>
                   </Field>
                   {row.sourceKind === 'kpi' ? (
-                    <Field className="sm:col-span-2"><FieldLabel htmlFor={`pin-kpi-${row.key}`}>KPI name</FieldLabel><Input id={`pin-kpi-${row.key}`} testId={`default-pin-kpi-name-${String(idx)}`} value={row.kpiName} onChange={(e): void => { updateRow(idx, { kpiName: e.target.value }); }} placeholder="report_kpi metric name" /></Field>
+                    <Field className="sm:col-span-2"><FieldLabel htmlFor={`pin-kpi-${row.key}`}>{t('flowPins.kpiName')}</FieldLabel><Input id={`pin-kpi-${row.key}`} testId={`default-pin-kpi-name-${String(idx)}`} value={row.kpiName} onChange={(e): void => { updateRow(idx, { kpiName: e.target.value }); }} placeholder="report_kpi metric name" /></Field>
                   ) : (
                     <>
                       <Field>
-                        <FieldLabel htmlFor={`pin-target-${row.key}`}>{row.sourceKind === 'step_output' ? 'Step' : 'Node'}</FieldLabel>
+                        <FieldLabel htmlFor={`pin-target-${row.key}`}>{t(row.sourceKind === 'step_output' ? 'flowList.col.step' : 'flowList.col.node')}</FieldLabel>
                         {row.sourceKind === 'step_output' ? (
                           <Select id={`pin-target-${row.key}`} testId={`default-pin-step-id-${String(idx)}`} value={row.stepId} onValueChange={(v): void => { updateRow(idx, { stepId: v }); }}>
                             {steps.map((s) => <SelectItem key={s.id} value={s.id}>{s.title}</SelectItem>)}
@@ -278,17 +282,17 @@ function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>):
                           </Select>
                         )}
                       </Field>
-                      <Field><FieldLabel htmlFor={`pin-path-${row.key}`}>Field path</FieldLabel><Input id={`pin-path-${row.key}`} testId={`default-pin-field-path-${String(idx)}`} value={row.fieldPath} onChange={(e): void => { updateRow(idx, { fieldPath: e.target.value }); }} placeholder="metrics.score" /></Field>
+                      <Field><FieldLabel htmlFor={`pin-path-${row.key}`}>{t('flowPins.fieldPath')}</FieldLabel><Input id={`pin-path-${row.key}`} testId={`default-pin-field-path-${String(idx)}`} value={row.fieldPath} onChange={(e): void => { updateRow(idx, { fieldPath: e.target.value }); }} placeholder="metrics.score" /></Field>
                     </>
                   )}
                   <div className="flex items-end gap-1.5">
                     <Field className="min-w-0 flex-1">
-                      <FieldLabel htmlFor={`pin-kind-${row.key}`}>Kind</FieldLabel>
+                      <FieldLabel htmlFor={`pin-kind-${row.key}`}>{t('flowPins.kind')}</FieldLabel>
                       <Select id={`pin-kind-${row.key}`} testId={`default-pin-value-kind-${String(idx)}`} value={row.valueKind} onValueChange={(v): void => { if (v === '' || v === 'number' || v === 'list' || v === 'text' || v === 'boolean' || v === 'json') updateRow(idx, { valueKind: v }); }}>
-                        {VALUE_KINDS.map((opt) => <SelectItem key={opt.value || 'auto'} value={opt.value}>{opt.label}</SelectItem>)}
+                        {VALUE_KINDS.map((opt) => <SelectItem key={opt.value || 'auto'} value={opt.value}>{t(opt.label)}</SelectItem>)}
                       </Select>
                     </Field>
-                    <Button variant="ghost" size="icon-sm" ariaLabel={`Remove pin ${row.name || String(idx + 1)}`} testId={`default-pin-remove-${String(idx)}`} onClick={(): void => { setError(null); setDrafts((p) => p.filter((_, i) => i !== idx)); }}>
+                    <Button variant="ghost" size="icon-sm" ariaLabel={t('flowPins.removePin', { name: row.name || String(idx + 1) })} testId={`default-pin-remove-${String(idx)}`} onClick={(): void => { setError(null); setDrafts((p) => p.filter((_, i) => i !== idx)); }}>
                       <Trash2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
                     </Button>
                   </div>
@@ -298,12 +302,12 @@ function FlowDefaultPinsBody(props: Omit<FlowDefaultPinsDialogProps, 'isOpen'>):
           </div>
         )}
         <Button variant="secondary" size="sm" testId="default-pins-add-btn" onClick={handleAdd}>
-          <Plus className="size-3.5" aria-hidden="true" /><span>Add default pin</span>
+          <Plus className="size-3.5" aria-hidden="true" /><span>{t('flowPins.add')}</span>
         </Button>
       </div>
       <DialogFooter>
-        <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
-        <Button variant="primary" size="sm" testId="default-pins-save-btn" onClick={handleSave}>Save</Button>
+        <Button variant="ghost" size="sm" onClick={onClose}>{t('ui.common.cancel')}</Button>
+        <Button variant="primary" size="sm" testId="default-pins-save-btn" onClick={handleSave}>{t('flowGraph.toolbar.save')}</Button>
       </DialogFooter>
     </DialogContent>
   );
