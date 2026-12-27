@@ -58,7 +58,9 @@ done
 ( cd "$W/ws" && { [ -d .git ] || { git init -q . && git -c user.name=capture -c user.email=capture@example.com commit -q --allow-empty -m init; }; } )
 rm -rf "$W/data" "$W/brave"; mkdir -p "$W/data"
 
-( cd "$W/ws" && PATH="$W/bin:$(dirname "$NODE"):/usr/bin:/bin" FLOW_ALLOWED_ORIGINS="http://127.0.0.1:$VITE_PORT" \
+printf '[user]\n\tname = Capture\n\temail = capture@example.com\n' > "$W/gitconfig"
+# Captures never show the real git identity: the daemon reads a stand-in gitconfig.
+( cd "$W/ws" && GIT_CONFIG_GLOBAL="$W/gitconfig" GIT_CONFIG_NOSYSTEM=1 PATH="$W/bin:$(dirname "$NODE"):/usr/bin:/bin" FLOW_ALLOWED_ORIGINS="http://127.0.0.1:$VITE_PORT" \
     exec "$TARGET/debug/flow-daemon" --data-dir "$W/data" --port $DAEMON_PORT > "$W/daemon.log" 2>&1 ) &
 for _ in $(seq 1 80); do curl -s -o /dev/null "http://127.0.0.1:$DAEMON_PORT/api/harnesses" && break; sleep 0.5; done
 ( cd "$SRC/packages/canvas" && FLOW_DAEMON_ORIGIN="http://127.0.0.1:$DAEMON_PORT" \
