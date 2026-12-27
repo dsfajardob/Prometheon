@@ -99,8 +99,10 @@ function installer(kind) {
   run('runas', ['/trustlevel:0x20000', wrapper]);
   const until = Date.now() + 180_000;
   while (!existsSync(code) && Date.now() < until) spawnSync('ping', ['-n', '2', '127.0.0.1'], { stdio: 'ignore' });
+  // No exit code file means the basic-user installer never ran: fail loudly, never pass by silence.
+  if (!existsSync(code)) throw new Error(`the basic-user ${kind} never ran: runas left no exit code within 180 s`);
   const stdout = existsSync(out) ? readFileSync(out, 'utf8') : '';
-  return { status: existsSync(code) ? Number(readFileSync(code, 'utf8').trim()) : null, stdout, stderr: '' };
+  return { status: Number(readFileSync(code, 'utf8').trim()), stdout, stderr: '' };
 }
 
 const files = (dir) => (existsSync(dir)

@@ -82,7 +82,7 @@ jobs:
         run: node scripts/test-clean-install.mjs --archive "$ARCHIVE"
 
       - name: Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version "=2.13.1" --locked
 
       - name: Desktop bundle (${{ matrix.bundle }})
         working-directory: crates/flow-tauri
