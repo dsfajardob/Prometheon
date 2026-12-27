@@ -1,6 +1,6 @@
 import type {
-  CardId, EphemeralEvent, EphemeralPayload, LiveLimitKind, LiveToolCall, LiveWorkerState, LogStream, NodeId, RunId,
-  SessionId, SubRunLive, TelemetryReportingState, TurnId, WsClientCommand,
+  CardId, EphemeralEvent, EphemeralPayload, LiveLimitKind, LiveToolCall, LiveWorkerState, LogStream, NodeId,
+  PlansChangedFrame, RunId, SessionId, SubRunLive, TelemetryReportingState, TurnId, WsClientCommand,
 } from '@prometheon/contracts';
 import { parseAttentionChangedFrame } from './attentionApiClient';
 import type { AttentionFrame } from './attentionApiClient';
@@ -47,7 +47,7 @@ export type ParsedEventStreamFrame =
   /** The whole new "what waits for you", sent only to `/ws/global?attention=1`; it is no stored event. */
   | { readonly kind: 'attention'; readonly frame: AttentionFrame }
   /** Plan readings or a limit hit were saved; the frame carries nothing else. */
-  | { readonly kind: 'plans' };
+  | { readonly kind: 'plans'; readonly frame: PlansChangedFrame };
 
 export interface EventStreamListener {
   readonly onEvent?: ((frame: DurableEventFrame) => void) | undefined;
@@ -254,12 +254,24 @@ export function parseDurableEventFrame(value: unknown, field: string = 'StoredEv
   };
 }
 
+/** The `/ws/global` frame sent after plan readings or a limit hit were saved (`plans_changed` is always true). */
+export function parsePlansChangedFrame(rec: Readonly<Record<string, unknown>>): PlansChangedFrame {
+  if (!expectBoolean(rec['plans_changed'], 'PlansChangedFrame.plans_changed')) {
+    throw new Error('Invalid PlansChangedFrame.plans_changed: false');
+  }
+  return {
+    seq: expectNumber(rec['seq'], 'PlansChangedFrame.seq'),
+    ts_utc_ms: expectNumber(rec['ts_utc_ms'], 'PlansChangedFrame.ts_utc_ms'),
+    plans_changed: true,
+  };
+}
+
 /** `null`: an ephemeral frame of a type this client does not know, to be dropped. */
 export function parseEventStreamFrame(value: unknown): ParsedEventStreamFrame | null {
   const rec = expectRecord(value, 'EventStreamFrame');
   // Told by its field before the `seq` test: its `seq` is 0 as on a live delta's.
   if ('attention' in rec) return { kind: 'attention', frame: parseAttentionChangedFrame(rec) };
-  if (rec['plans_changed'] === true) return { kind: 'plans' };
+  if ('plans_changed' in rec) return { kind: 'plans', frame: parsePlansChangedFrame(rec) };
   if (expectNumber(rec['seq'], 'EventStreamFrame.seq') !== 0) return { kind: 'durable', frame: parseDurableEventFrame(rec) };
   const event = parseEphemeralEvent(rec);
   return event === null ? null : { kind: 'ephemeral', event };

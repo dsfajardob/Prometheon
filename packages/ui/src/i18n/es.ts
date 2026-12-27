@@ -2899,7 +2899,7 @@ export const es: Catalog = {
   'plansPrices.limitsTitle': 'Límites',
   'plansPrices.local': 'Se ejecuta en este ordenador: sus ejecuciones no cuestan nada.',
   'plansPrices.mbPerFile': 'MB por archivo que guarda una ejecución',
-  'plansPrices.modelText': 'Dólares por millón de tokens: entrada, salida y entrada en caché. Un precio que pones es tuyo y lleva la fecha de hoy; un modelo sin precio aparece como sin precio.',
+  'plansPrices.modelText': 'Dólares por millón de tokens: entrada, salida y entrada en caché. Un precio que pones es tuyo y lleva la fecha de hoy; un modelo sin precio aparece como sin precio. Una ejecución que la CLI no valora por sí misma se valora con el modelo con el que empezó, y las escrituras en caché a la tarifa de entrada.',
   'plansPrices.modelTitle': 'Precios de los modelos',
   'plansPrices.month': 'Mes',
   'plansPrices.nameEach': 'Pon nombre a cada plan.',
@@ -3953,4 +3953,6 @@ export const es: Catalog = {
   'subflowInspector.yolo.off': 'No',
   'subflowInspector.yolo.on': 'Sí',
   'subflowInspector.yoloWarning': 'El flujo de dentro elige, aprueba sus salidas, tarjetas y arreglos, y supera las revisiones sin preguntarte.',
+  // LANGUAGE-DEV: strings from the dev merge (Line B follow-up batch)
+  'summary.closeScreenshot': 'Cerrar la captura',
 };

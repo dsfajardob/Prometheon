@@ -29,6 +29,7 @@ const overview: PlansOverviewResponse = {
     { harness_id: 'Codex', window_key: '5h', hit_at_utc_ms: NOW - 3 * 24 * HOUR },
     { harness_id: 'Codex', window_key: '5h', hit_at_utc_ms: NOW - 2 * HOUR, tokens_before: 302 },
   ],
+  limit_events_total: 37,
   thresholds: { warn_percent: 80, critical_percent: 95 },
   clis: [
     { harness_id: 'ClaudeCode', login: 'signed_in', active_sessions: ['ses_1'], active_agents: ['agt_dev', 'agt_qa'] },
@@ -75,6 +76,8 @@ describe('Plans page (1440x900, METER-04)', () => {
     expect(codex.textContent).not.toMatch(/%|left|forecast/u);
     const timeline = screen.getByTestId('plans-limit-timeline');
     expect(timeline.querySelectorAll('li')).toHaveLength(2);
+    // The heading counts every hit of the 60 days, not only those listed.
+    expect(screen.getByTestId('plans-limits-heading').textContent).toContain('37');
     expect(timeline.textContent).toContain('302 tokens since the one before');
   });
 
@@ -161,5 +164,33 @@ describe('the plan meter stays current without polling (1440x900, METER fix roun
     expect(screen.getByTestId('ring').textContent).toBe('85%');
     act((): void => { vi.advanceTimersByTime(60_000); });
     expect(screen.queryByTestId('ring')).toBeNull();
+  });
+
+  it('weighs the first windows at the time they arrive, not when the app started', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'Date'] });
+    vi.setSystemTime(NOW - 4 * 3_600_000);
+    usePlanMeterStore.setState({ overview: { ...overview, windows: [] } });
+    function Meter(): ReactElement {
+      return <PlanWindowsContext.Provider value={usePlanMeterView()}><PlanMeterRing harnessId="ClaudeCode" testId="ring" /></PlanWindowsContext.Provider>;
+    }
+    render(<Meter />);
+    vi.setSystemTime(NOW);
+    const passed = { ...overview, windows: [{ ...overview.windows[0]!, sample: { ...overview.windows[0]!.sample, resets_at_utc_ms: NOW - 3_600_000 } }] };
+    act((): void => { usePlanMeterStore.setState({ overview: passed }); });
+    // A window whose reset passed an hour ago is not drawn as live.
+    expect(screen.queryByTestId('ring')).toBeNull();
+  });
+
+  it('runs no minute clock while there is nothing to weigh', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'Date'] });
+    vi.setSystemTime(NOW);
+    usePlanMeterStore.setState({ overview: { ...overview, windows: [] } });
+    function Meter(): ReactElement {
+      return <PlanWindowsContext.Provider value={usePlanMeterView()}><PlanMeterRing harnessId="ClaudeCode" testId="ring" /></PlanWindowsContext.Provider>;
+    }
+    render(<Meter />);
+    expect(vi.getTimerCount()).toBe(0);
+    act((): void => { usePlanMeterStore.setState({ overview }); });
+    expect(vi.getTimerCount()).toBe(1);
   });
 });

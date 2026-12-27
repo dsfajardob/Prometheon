@@ -181,9 +181,11 @@ impl_cli_harness_backend! {
                 .and_then(|u| codex_usage_event_from_obj(u, None, UsageScope::Total));
             // The same line states the plan's two windows (FTR-METER): read here, after the
             // fact, never probed.
+            let line_at = (map.get("timestamp").and_then(Value::as_str))
+                .and_then(super::antigravity::parse_rfc3339_utc_ms);
             let windows = (payload.and_then(|p| p.get("rate_limits")))
                 .and_then(Value::as_object)
-                .map(super::plan_windows::codex_windows)
+                .map(|limits| super::plan_windows::codex_windows(limits, line_at))
                 .unwrap_or_default();
             usage.into_iter().chain(windows).collect()
         }

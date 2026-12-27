@@ -1,4 +1,4 @@
--- EPC-013 FTR-METER (step 62, provisional): the plan windows the CLIs of this workspace's runs printed.
+-- EPC-013 FTR-METER (step 62): the plan windows the CLIs of this workspace's runs printed.
 -- Workspace records (HC8): the Plans page sums them over the known workspaces.
 -- Only what a CLI printed is kept, never a probe or a guess.
 

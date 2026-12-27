@@ -7498,6 +7498,18 @@ export type PlanWorthSummary = {
 	multiplier?: number | null,
 };
 
+/**
+ *  The `/ws/global` frame sent after plan readings or a limit hit were saved: the app reads
+ *  `GET /api/plans` again. It carries nothing else, is never stored and has no sequence number
+ *  (`seq` is 0); it is told from the stream's other frames by its `plans_changed` field.
+ */
+export type PlansChangedFrame = {
+	seq: number,
+	ts_utc_ms: number,
+	/**  Always `true`. */
+	plans_changed: boolean,
+};
+
 /**  `GET /api/plans`: every CLI's windows and recent limit hits, over the known workspaces. */
 export type PlansOverviewResponse = {
 	windows: PlanWindowState[],
@@ -7509,6 +7521,8 @@ export type PlansOverviewResponse = {
 	 *  readings, hits and tokens are not in these figures.
 	 */
 	stores_left_out?: number,
+	/**  How many limit hits the 60 days hold; `limit_events` lists only the newest of them. */
+	limit_events_total?: number | null,
 };
 
 /**  A tool the user runs from a surface by an explicit click. */
@@ -12814,6 +12828,11 @@ export type UsageResponse = {
 	groups: UsageTotals[],
 	/**  The groups past the read's limit, summed as one row; absent when none were left out. */
 	rest?: UsageTotals | null,
+	/**
+	 *  Projects whose store could not be read (older than this Prometheon, unavailable or
+	 *  failing): their usage is not in these totals. Absent when every store was read.
+	 */
+	stores_left_out?: number | null,
 };
 
 /**

@@ -8,19 +8,26 @@ import type { PlanMeterClient } from '@prometheon/domain';
 import { TONE_FILL } from './PlansPage';
 
 /** The one clock of the plan meter: once a minute, the windows are weighed again (a reset
- *  passes, a reading turns stale, a limit ends) without reading anything. */
+ *  passes, a reading turns stale, a limit ends) without reading anything. It runs only while
+ *  there is something to weigh: a window, or a CLI at its limit. */
 const PLAN_CLOCK_MS = 60_000;
 
 /** The windows the app shows everywhere, at its minute clock; `null` until read. */
 export function usePlanMeterView(): PlanMeterView | null {
   const overview = usePlanMeterStore((s) => s.overview);
   const [now, setNow] = useState<number>(() => Date.now());
-  const read = overview !== null;
+  const weighed = overview !== null
+    && (overview.windows.length > 0 || (overview.clis ?? []).some((c) => c.at_limit_until_utc_ms != null));
+  // A new overview is weighed at the time it arrives, not at the last tick (or when the app
+  // started, after a time with nothing to weigh).
+  useEffect(() => usePlanMeterStore.subscribe((state, previous) => {
+    if (state.overview !== previous.overview) setNow(Date.now());
+  }), []);
   useEffect(() => {
-    if (!read) return undefined;
+    if (!weighed) return undefined;
     const tick = setInterval((): void => { setNow(Date.now()); }, PLAN_CLOCK_MS);
     return (): void => { clearInterval(tick); };
-  }, [read]);
+  }, [weighed]);
   return useMemo(() => (overview === null ? null : planMeterView(overview, now)), [overview, now]);
 }
 

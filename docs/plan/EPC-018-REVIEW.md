@@ -299,3 +299,6 @@ One last fix task, FIX-018-E, on fix/018-review. Take all six:
 
 ## Last fix (2026-12-27)
 FIX-018-E a34d3cdd: branch choices are (folder, branch) pairs end to end (ChosenBranch), a stored kept_rounds of 1 reads as 2, DAEMON_SCHEMA_VERSION 3 for the app step, archived agents hidden in the four pickers, the 7-day purge (and Forget for good) deletes a removed project's ticked branches, the client purge sends no body. Fast gate exit 0 (vitest 2610). Accepted by the orchestrator: the blocking item has its two-folders test.
+
+## User decision on B3 (2026-12-27)
+A deleted project's records in `<folder>/.prometheon/` are **kept** when Prometheon purges it after its 7 days (Prometheon only forgets it). They are deleted only when the user asks for that in the UI (an explicit "also delete its records" choice, confirmed, listing what goes), or when the user removes the folder themselves. Task FIX-018-RECORDS adds the explicit choice.
