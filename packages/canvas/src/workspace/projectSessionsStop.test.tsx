@@ -6,7 +6,11 @@ import { makeSession, makeTurn } from '@prometheon/domain/testing';
 import { WorkspacePages } from '../pages/WorkspacePages';
 import { createDefaultPluginRegistry } from '../registry';
 import { formatDateTimeStamp } from '../session/sessionFormatters';
+import { setLocale } from '@prometheon/ui';
+import { InstructionTab } from './InstructionTab';
+import { ProjectDashboardTab } from './ProjectDashboardTab';
 import { ProjectSessionsTab } from './ProjectSessionsTab';
+import { SpecsTab } from './SpecsTab';
 
 const NOW = Date.UTC(2026, 11, 24, 12, 0, 0);
 const PROJECT: Project = {
@@ -102,5 +106,28 @@ describe("the project's Sessions tab: Show archived (1440x900)", () => {
     expect(await screen.findByTestId('project-session-archived-ses_old')).toBeTruthy();
     expect(listSessions).toHaveBeenCalledWith('prj_1', { includeArchived: true });
     expect(localStorage.getItem('prometheon.sidebar.v1')).toContain('"archivedShownIn":["sessions"]');
+  });
+});
+
+describe('the project tabs in Spanish (LANGUAGE-SWEEP17)', () => {
+  afterEach(() => { cleanup(); setLocale(null); });
+
+  it('names sessions, specs, the instruction and the dashboard in Spanish', () => {
+    setLocale('es');
+    const save = vi.fn().mockResolvedValue(null);
+    render(<ProjectSessionsTab project={PROJECT} sessions={[session({ status: 'BetweenRounds' })]} agents={[]} />);
+    render(<SpecsTab project={PROJECT} specs={[]} activeSpecDetail={null} includeArchived={false} onToggleIncludeArchived={vi.fn()} onSelectSpec={vi.fn()} onCreateSpec={save} onUpdateSpec={save} onCopyToProject={save} />);
+    render(<InstructionTab project={PROJECT} onSaveInstruction={save} />);
+    render(<ProjectDashboardTab project={PROJECT} client={null} />);
+    const cases: readonly (readonly [string, string])[] = [
+      ['project-session-status-ses_s', 'Entre rondas'],
+      ['project-sessions-tab', 'Agrupar por especificación'],
+      ['specs-list-empty', 'Aún no hay especificaciones.'],
+      ['specs-tab', 'Mostrar archivadas'],
+      ['composition-layer-3', '0 carpetas vinculadas'],
+      ['instruction-tab', 'Cómo se arma el prompt de cada ejecución'],
+    ];
+    for (const [testId, text] of cases) expect(screen.getByTestId(testId).textContent).toContain(text);
+    expect(document.body.textContent).toContain('El panel necesita el servicio en segundo plano de la app.');
   });
 });

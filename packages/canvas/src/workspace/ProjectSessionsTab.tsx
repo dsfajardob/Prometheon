@@ -24,13 +24,16 @@ import {
   SectionHeading,
   getLocale,
   translate,
+  useI18n,
 } from '@prometheon/ui';
-import type { BadgeTone } from '@prometheon/ui';
+import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
 import { ArrowRight, FileText, Layers, MessageSquare, Play } from 'lucide-react';
 import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
 import { NewSessionModal } from '../session/NewSessionModal';
-import { formatDateTimeStamp, formatSessionStand, formatSessionStop } from '../session/sessionFormatters';
+import { formatDateTimeStamp, formatSessionStand, formatSessionStatusLabel, formatSessionStop } from '../session/sessionFormatters';
 import { formatUtcTimestamp } from './shared';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface ProjectSessionsTabProps {
   readonly project: Project;
@@ -74,29 +77,6 @@ function getSessionStatusTone(status: SessionStatus): BadgeTone {
   }
 }
 
-function getSessionStatusLabel(status: SessionStatus): string {
-  switch (status) {
-    case 'NeedsYou':
-      return 'Needs you';
-    case 'BlockedNeedsYou':
-      return 'Blocked: needs you';
-    case 'StoppedAtLimit':
-      return 'Stopped at limit';
-    case 'BetweenRounds':
-      return 'Between rounds';
-    case 'Stopped':
-    case 'Cancelled':
-    case 'Completed':
-    case 'Failed':
-    case 'Running':
-    case 'Paused':
-    case 'Pausing':
-      return status;
-    default:
-      return status satisfies never;
-  }
-}
-
 /**
  * A session list's line for a session that repeats: where and why it stopped, or when its next
  * round starts while it waits between rounds. Null for any other session, whose row stays as it was.
@@ -124,6 +104,7 @@ export function ProjectSessionsTab(
     onStartSession,
     onSessionCreated,
   } = props;
+  useI18n();
 
   const storeSpecs = useProjectStore((s) => s.specs);
   const effectiveSpecs = propSpecs ?? storeSpecs;
@@ -173,7 +154,7 @@ export function ProjectSessionsTab(
       } else unlinked.push(s);
     }
     const res = Array.from(bySpec.entries()).map(([specId, items]) => ({ key: specId, testId: `project-sessions-group-${specId}`, label: specById.get(specId)?.title ?? specId, items }));
-    if (unlinked.length > 0) res.push({ key: '__unlinked__', testId: 'project-sessions-group-unlinked', label: 'Unlinked sessions', items: unlinked });
+    if (unlinked.length > 0) res.push({ key: '__unlinked__', testId: 'project-sessions-group-unlinked', label: tr('projectSessions.unlinked'), items: unlinked });
     return res;
   }, [groupBySpec, projectSessions, specById]);
 
@@ -206,7 +187,7 @@ export function ProjectSessionsTab(
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <button type="button" data-testid={`project-session-open-${session.id}`} onClick={() => handleOpenSession(session.id)} className="min-w-0 cursor-pointer truncate rounded-sm text-left text-[13px] font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{session.title}</button>
-            <Badge tone={getSessionStatusTone(session.status)} testId={`project-session-status-${session.id}`}>{getSessionStatusLabel(session.status)}</Badge>
+            <Badge tone={getSessionStatusTone(session.status)} testId={`project-session-status-${session.id}`}>{formatSessionStatusLabel(session.status)}</Badge>
             {session.yolo_enabled ? <Badge tone="warning">YOLO</Badge> : null}
             {session.archived_at_utc_ms != null ? <span data-testid={`project-session-archived-${session.id}`} className="text-[11px] text-muted-foreground">{translate(getLocale(), 'session.archivedBadge')}</span> : null}
             {session.spec_id != null ? (
@@ -221,18 +202,18 @@ export function ProjectSessionsTab(
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
             <span data-testid={`project-session-stand-${session.id}`}>{rounds ?? formatSessionStand(session)}</span>
             <span aria-hidden="true">·</span>
-            <span>{`${String(doneTurns)}/${String(session.turns.length)} turns`}</span>
+            <span>{tr('projectSessions.turns', { done: doneTurns, total: session.turns.length })}</span>
             <span aria-hidden="true">·</span>
             {rounds === null ? (
               <>
-                <span data-testid={`project-session-round-${session.id}`}>{`Round ${String(session.current_round)}`}</span>
+                <span data-testid={`project-session-round-${session.id}`}>{tr('session.round', { round: session.current_round })}</span>
                 <span aria-hidden="true">·</span>
               </>
             ) : null}
-            <span data-testid={`project-session-updated-${session.id}`}>{`Updated ${formatUtcTimestamp(session.updated_at_utc_ms)}`}</span>
+            <span data-testid={`project-session-updated-${session.id}`}>{tr('projectSessions.updated', { time: formatUtcTimestamp(session.updated_at_utc_ms) })}</span>
           </div>
         </div>
-        <Button type="button" variant="ghost" size="sm" testId={`project-session-open-button-${session.id}`} onClick={() => handleOpenSession(session.id)}><span>Open</span><ArrowRight aria-hidden="true" /></Button>
+        <Button type="button" variant="ghost" size="sm" testId={`project-session-open-button-${session.id}`} onClick={() => handleOpenSession(session.id)}><span>{tr('flows.open')}</span><ArrowRight aria-hidden="true" /></Button>
       </li>
     );
   }
@@ -241,7 +222,7 @@ export function ProjectSessionsTab(
     <section data-testid="project-sessions-tab" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
       <PageContainer width="wide" className="gap-5 [&>*]:max-w-5xl">
         <SectionHeading
-          title="Sessions"
+          title={tr('project.tab.sessions')}
           count={projectSessions.length}
           actions={
             <div className="flex items-center gap-2">
@@ -252,10 +233,10 @@ export function ProjectSessionsTab(
                 </label>
               ) : null}
               <Button type="button" variant={groupBySpec ? 'secondary' : 'ghost'} size="sm" testId="project-sessions-group-by-spec-toggle" ariaPressed={groupBySpec} onClick={() => setGroupBySpec((p) => !p)}>
-                <Layers className="h-3.5 w-3.5" aria-hidden="true" /><span>Group by spec</span>
+                <Layers className="h-3.5 w-3.5" aria-hidden="true" /><span>{tr('projectSessions.groupBySpec')}</span>
               </Button>
               <Button type="button" variant="primary" size="sm" testId="project-sessions-start-button" onClick={handleStartSession}>
-                <Play className="h-3.5 w-3.5" aria-hidden="true" /><span>Start session</span>
+                <Play className="h-3.5 w-3.5" aria-hidden="true" /><span>{tr('newSession.start')}</span>
               </Button>
             </div>
           }
@@ -265,8 +246,8 @@ export function ProjectSessionsTab(
           <Empty data-testid="project-sessions-empty" className="border border-border bg-card shadow-card">
             <EmptyHeader>
               <EmptyMedia variant="icon"><MessageSquare className="size-4" aria-hidden="true" /></EmptyMedia>
-              <EmptyTitle>No sessions in {project.name}</EmptyTitle>
-              <EmptyDescription>Start a session to run multi-turn work inside this workspace using its configured defaults.</EmptyDescription>
+              <EmptyTitle>{tr('projectSessions.emptyTitle', { project: project.name })}</EmptyTitle>
+              <EmptyDescription>{tr('projectSessions.emptyBody')}</EmptyDescription>
             </EmptyHeader>
           </Empty>
         ) : (
