@@ -20,7 +20,12 @@ import {
   DialogTitle,
   ErrorBanner,
   cn,
+  formatNumber,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
+import type { Locale, MessageKey } from '@prometheon/ui';
 import { AlertTriangle, ShieldAlert } from 'lucide-react';
 
 export interface BuilderSaveDialogProps {
@@ -44,11 +49,11 @@ export interface DraftSaveSummary {
 
 const CONFLICT_CHOICES: readonly {
   readonly value: BuilderConflictChoice;
-  readonly label: string;
+  readonly label: MessageKey;
 }[] = [
-  { value: 'overwrite', label: 'Overwrite' },
-  { value: 'save_as_copy', label: 'Save as copy' },
-  { value: 'skip', label: 'Skip' },
+  { value: 'overwrite', label: 'builder.saveDialog.overwrite' },
+  { value: 'save_as_copy', label: 'builder.saveDialog.saveAsCopy' },
+  { value: 'skip', label: 'builder.saveDialog.skip' },
 ];
 
 export function getConflictResolutionKey(conflict: BuilderSaveConflict): string {
@@ -59,27 +64,28 @@ export function summarizeDraftForSave(
   draft: BuilderDraft | null,
   existingAgents: readonly AgentProfile[],
   existingFlows: readonly FlowSummary[],
+  locale: Locale = getLocale(),
 ): DraftSaveSummary {
   if (draft === null) return { creations: [], edits: [], collisions: [] };
   const creations: string[] = [];
   const edits: string[] = [];
   const collisions: string[] = [];
   for (const agent of draft.current.agents ?? []) {
-    const label = `Agent: ${agent.config.name}`;
+    const label = translate(locale, 'builder.saveDialog.agentLine', { name: agent.config.name });
     if (agent.is_new) creations.push(label);
     else edits.push(label);
     const norm = agent.config.name.trim().toLowerCase();
     if (norm.length > 0 && existingAgents.some((a) => a.id !== agent.agent_id && a.name.trim().toLowerCase() === norm)) {
-      collisions.push(`Agent name "${agent.config.name}" already exists`);
+      collisions.push(translate(locale, 'builder.saveDialog.agentExists', { name: agent.config.name }));
     }
   }
   for (const flow of draft.current.flows ?? []) {
-    const label = `Flow: ${flow.config.name}`;
+    const label = translate(locale, 'builder.saveDialog.flowLine', { name: flow.config.name });
     if (flow.is_new) creations.push(label);
     else edits.push(label);
     const norm = flow.config.name.trim().toLowerCase();
     if (norm.length > 0 && existingFlows.some((f) => f.id !== flow.flow_id && f.name.trim().toLowerCase() === norm)) {
-      collisions.push(`Flow name "${flow.config.name}" already exists`);
+      collisions.push(translate(locale, 'builder.saveDialog.flowExists', { name: flow.config.name }));
     }
   }
   return { creations, edits, collisions };
@@ -103,6 +109,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
   const [lastResetKey, setLastResetKey] = useState<string>(resetKey);
   const [approvedIds, setApprovedIds] = useState<readonly string[]>([]);
   const [conflictChoices, setConflictChoices] = useState<Readonly<Record<string, BuilderConflictChoice>>>({});
+  const { locale, t } = useI18n();
 
   if (lastResetKey !== resetKey) {
     setLastResetKey(resetKey);
@@ -112,7 +119,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
 
   if (!open) return null;
 
-  const summary = summarizeDraftForSave(draft, existingAgents, existingFlows);
+  const summary = summarizeDraftForSave(draft, existingAgents, existingFlows, locale);
   const validationErrors = savePreview?.errors ?? [];
   const hasValidationErrors = savePreview === null || !savePreview.valid || validationErrors.length > 0;
   const conflicts = savePreview?.conflicts ?? [];
@@ -142,25 +149,25 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
     <Dialog open={open} onOpenChange={(next): void => { if (!next && !saving) onClose(); }}>
       <DialogContent testId="builder-save-dialog" showCloseButton={!saving} className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Review &amp; Save Builder Draft</DialogTitle>
+          <DialogTitle>{t('builder.saveDialog.title')}</DialogTitle>
           <DialogDescription>
-            Confirm creations, edits, concurrent conflicts, and sensitive tool permissions before writing to disk.
+            {t('builder.saveDialog.description')}
           </DialogDescription>
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
           {error !== null && error.trim().length > 0 ? (
-            <ErrorBanner title="Save failed" messages={[error]} testId="builder-save-error-banner" />
+            <ErrorBanner title={t('builder.saveDialog.failed')} messages={[error]} testId="builder-save-error-banner" />
           ) : null}
 
           {loadingPreview ? (
-            <p data-testid="builder-save-loading" className="text-muted-foreground">Checking draft changes…</p>
+            <p data-testid="builder-save-loading" className="text-muted-foreground">{t('builder.saveDialog.checking')}</p>
           ) : null}
 
           {!loadingPreview && hasValidationErrors ? (
             <ErrorBanner
-              title="Invalid draft — fix before saving"
-              messages={validationErrors.length > 0 ? validationErrors : ['Draft validation did not pass.']}
+              title={t('builder.saveDialog.invalid')}
+              messages={validationErrors.length > 0 ? validationErrors : [t('builder.saveDialog.validationFailed')]}
               testId="builder-save-validation-errors"
             />
           ) : null}
@@ -169,7 +176,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
             <div data-testid="builder-save-warnings" className="space-y-1 rounded-lg border border-status-warning/40 bg-status-warning/10 p-3 text-foreground">
               <div className="flex items-center gap-1.5 font-semibold text-status-warning">
                 <AlertTriangle className="size-3.5" aria-hidden="true" />
-                <span>Warnings</span>
+                <span>{t('builder.saveDialog.warnings')}</span>
               </div>
               {savePreview?.warnings.map((w, idx) => <p key={`${String(idx)}:${w}`}>{w}</p>)}
             </div>
@@ -177,10 +184,10 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
 
           <section data-testid="builder-save-summary" className="space-y-2 rounded-lg border border-border bg-card p-3 text-card-foreground">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge tone="info" className="tabular-nums">{`Creations: ${String(summary.creations.length)}`}</Badge>
-              <Badge tone="warning" className="tabular-nums">{`Edits: ${String(summary.edits.length)}`}</Badge>
+              <Badge tone="info" className="tabular-nums">{t('builder.saveDialog.creations', { n: formatNumber(summary.creations.length, locale) })}</Badge>
+              <Badge tone="warning" className="tabular-nums">{t('builder.saveDialog.edits', { n: formatNumber(summary.edits.length, locale) })}</Badge>
               <Badge tone={summary.collisions.length > 0 ? 'danger' : 'neutral'} className="tabular-nums">
-                {`Name collisions: ${String(summary.collisions.length)}`}
+                {t('builder.saveDialog.collisions', { n: formatNumber(summary.collisions.length, locale) })}
               </Badge>
             </div>
             {(savePreview?.human_summary.length ?? 0) > 0 ? (
@@ -194,7 +201,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
             )}
             {summary.collisions.length > 0 ? (
               <ul data-testid="builder-save-collisions" className="space-y-1 text-status-warning">
-                {summary.collisions.map((c, i) => <li key={`${String(i)}:${c}`}>{`Collision: ${c}`}</li>)}
+                {summary.collisions.map((c, i) => <li key={`${String(i)}:${c}`}>{t('builder.saveDialog.collision', { what: c })}</li>)}
               </ul>
             ) : null}
           </section>
@@ -202,7 +209,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
           {conflicts.length > 0 ? (
             <section data-testid="builder-save-conflicts" className="space-y-2">
               <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                Concurrent-edit conflicts (choice required)
+                {t('builder.saveDialog.conflicts')}
               </h3>
               {conflicts.map((conflict) => {
                 const key = getConflictResolutionKey(conflict);
@@ -221,7 +228,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
                       ) : null}
                     </div>
                     <p className="text-muted-foreground">{conflict.reason}</p>
-                    <div role="radiogroup" aria-label={`Conflict resolution for ${conflict.target_name}`} className="flex flex-wrap gap-1.5">
+                    <div role="radiogroup" aria-label={t('builder.saveDialog.conflictFor', { name: conflict.target_name })} className="flex flex-wrap gap-1.5">
                       {CONFLICT_CHOICES.map((opt) => {
                         const isPicked = selected === opt.value;
                         return (
@@ -239,7 +246,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
                               isPicked ? 'border-primary bg-primary/15 text-foreground' : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground',
                             )}
                           >
-                            {opt.label}
+                            {t(opt.label)}
                           </button>
                         );
                       })}
@@ -254,7 +261,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
             <section data-testid="builder-save-permissions" className="space-y-2">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                 <ShieldAlert className="size-3.5 text-status-warning" aria-hidden="true" />
-                <span>Proposed sensitive permissions (opt-in required)</span>
+                <span>{t('builder.saveDialog.permissions')}</span>
               </div>
               <div className="space-y-1.5">
                 {permissions.map((perm) => {
@@ -289,7 +296,7 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
           {savePreview !== null && savePreview.json_diff.trim().length > 0 ? (
             <details className="rounded-lg border border-border bg-muted/30 p-2.5">
               <summary className="cursor-pointer text-[11px] font-medium text-muted-foreground hover:text-foreground">
-                Config diff preview
+                {t('builder.saveDialog.diffPreview')}
               </summary>
               <pre className="mt-2 max-h-40 overflow-auto font-mono text-[11px] text-foreground">{savePreview.json_diff}</pre>
             </details>
@@ -298,10 +305,10 @@ export function BuilderSaveDialog(props: BuilderSaveDialogProps): ReactElement |
 
         <DialogFooter>
           <Button variant="ghost" size="sm" disabled={saving} testId="builder-save-cancel-btn" onClick={onClose}>
-            Cancel
+            {t('ui.common.cancel')}
           </Button>
           <Button variant="primary" size="sm" disabled={!canConfirm} testId="builder-save-confirm-btn" onClick={handleConfirm}>
-            {saving ? 'Saving…' : 'Confirm Save'}
+            {saving ? t('builder.saveDialog.saving') : t('builder.saveDialog.confirm')}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -9,7 +9,8 @@ import type {
   PluginRegistry,
 } from '@prometheon/contracts';
 import { turnRoundFlowEngine, useFlowGraphStore } from '@prometheon/domain';
-import { Badge, Tabs, TabsContent, TabsList, TabsTrigger } from '@prometheon/ui';
+import { Badge, Tabs, TabsContent, TabsList, TabsTrigger, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { Locale } from '@prometheon/ui';
 import { FlowCanvas } from '../FlowCanvas';
 
 export type BuilderPreviewTab = 'team' | 'agents' | 'changes';
@@ -20,22 +21,27 @@ export interface BuilderDraftPreviewProps {
   readonly registry: PluginRegistry;
 }
 
-function summarizeAgentTools(tools: BuilderDraftAgent['config']['tools']): string {
+function summarizeAgentTools(tools: BuilderDraftAgent['config']['tools'], locale: Locale): string {
   const enabled: string[] = [];
-  if (tools.read) enabled.push('read');
-  if (tools.edit) enabled.push('edit');
-  if (tools.shell) enabled.push('shell');
-  if (tools.web) enabled.push('web');
-  if (tools.library_item_ids.length > 0) enabled.push(`${String(tools.library_item_ids.length)} library`);
-  return enabled.length > 0 ? enabled.join(', ') : 'No tools';
+  if (tools.read) enabled.push(translate(locale, 'agentCard.tool.read'));
+  if (tools.edit) enabled.push(translate(locale, 'agentCard.tool.edit'));
+  if (tools.shell) enabled.push(translate(locale, 'agentCard.tool.shell'));
+  if (tools.web) enabled.push(translate(locale, 'agentCard.tool.web'));
+  if (tools.library_item_ids.length > 0) enabled.push(translate(locale, 'builder.preview.libraryTools', { n: formatNumber(tools.library_item_ids.length, locale) }));
+  return enabled.length > 0 ? enabled.join(', ') : translate(locale, 'builder.preview.noTools');
 }
 
-function buildFallbackSummary(draft: BuilderDraft | null): readonly string[] {
+function buildFallbackSummary(draft: BuilderDraft | null, locale: Locale): readonly string[] {
   if (draft === null) return [];
   return [
-    ...(draft.current.agents ?? []).map((a) => `${a.is_new ? 'Create' : 'Update'} agent "${a.config.name}" (${a.config.provider} · ${a.config.model})`),
-    ...(draft.current.flows ?? []).map((f) => `${f.is_new ? 'Create' : 'Update'} flow "${f.config.name}" (${String(f.config.turns.length)} steps)`),
+    ...(draft.current.agents ?? []).map((a) => translate(locale, a.is_new ? 'builder.preview.createAgent' : 'builder.preview.updateAgent', { name: a.config.name, cli: `${a.config.provider} · ${a.config.model}` })),
+    ...(draft.current.flows ?? []).map((f) => translate(locale, flowChangeKey(f.is_new, f.config.turns.length), { name: f.config.name, n: formatNumber(f.config.turns.length, locale) })),
   ];
+}
+
+function flowChangeKey(isNew: boolean, steps: number): 'builder.preview.createFlow.one' | 'builder.preview.createFlow.other' | 'builder.preview.updateFlow.one' | 'builder.preview.updateFlow.other' {
+  if (isNew) return steps === 1 ? 'builder.preview.createFlow.one' : 'builder.preview.createFlow.other';
+  return steps === 1 ? 'builder.preview.updateFlow.one' : 'builder.preview.updateFlow.other';
 }
 
 function isPreviewTab(value: string): value is BuilderPreviewTab {
@@ -45,6 +51,7 @@ function isPreviewTab(value: string): value is BuilderPreviewTab {
 export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactElement {
   const { draft, savePreview = null, registry } = props;
   const [activeTab, setActiveTab] = useState<BuilderPreviewTab>('team');
+  const { locale, t } = useI18n();
 
   const agents: readonly BuilderDraftAgent[] = draft?.current.agents ?? [];
   const rationales: readonly BuilderElementRationale[] = draft?.current.rationales ?? [];
@@ -55,7 +62,7 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
     try {
       return { graph: turnRoundFlowEngine.compileConfigToGraph(primaryFlow.config), error: null };
     } catch (err: unknown) {
-      return { graph: null, error: err instanceof Error ? err.message : 'Unable to compile drafted flow.' };
+      return { graph: null, error: err instanceof Error ? err.message : translate(getLocale(), 'builder.preview.compileFailed') };
     }
   }, [primaryFlow]);
 
@@ -67,8 +74,8 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
 
   const changeSummary = useMemo<readonly string[]>(() => {
     if (savePreview !== null && savePreview.human_summary.length > 0) return savePreview.human_summary;
-    return buildFallbackSummary(draft);
-  }, [draft, savePreview]);
+    return buildFallbackSummary(draft, locale);
+  }, [draft, savePreview, locale]);
 
   const jsonDiff = useMemo<string>(() => {
     if (savePreview !== null && savePreview.json_diff.trim().length > 0) return savePreview.json_diff;
@@ -78,7 +85,7 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
   if (draft === null) {
     return (
       <div data-testid="builder-preview-empty" className="flex flex-1 items-center justify-center rounded-lg border border-dashed border-border bg-muted/40 p-6 text-center text-xs text-muted-foreground">
-        Describe the team or agent you want to create and the draft preview will appear here.
+        {t('builder.preview.empty')}
       </div>
     );
   }
@@ -90,29 +97,29 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
       testId="builder-preview-tabs"
       className="flex min-h-0 flex-1 flex-col gap-3"
     >
-      <TabsList ariaLabel="Draft preview sections" className="w-full justify-start">
-        <TabsTrigger value="team" testId="builder-preview-tab-team">Team</TabsTrigger>
-        <TabsTrigger value="agents" testId="builder-preview-tab-agents">Agents</TabsTrigger>
-        <TabsTrigger value="changes" testId="builder-preview-tab-changes">Changes</TabsTrigger>
+      <TabsList ariaLabel={t('builder.preview.sections')} className="w-full justify-start">
+        <TabsTrigger value="team" testId="builder-preview-tab-team">{t('builder.preview.team')}</TabsTrigger>
+        <TabsTrigger value="agents" testId="builder-preview-tab-agents">{t('builder.preview.agents')}</TabsTrigger>
+        <TabsTrigger value="changes" testId="builder-preview-tab-changes">{t('builder.preview.changes')}</TabsTrigger>
       </TabsList>
 
       <TabsContent value="team" testId="builder-preview-panel-team" className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {compiled.graph !== null ? (
-          <div data-testid="builder-team-flow-preview" aria-label="Drafted flow preview" className="pointer-events-none relative h-64 w-full overflow-hidden rounded-lg border border-border bg-canvas select-none">
+          <div data-testid="builder-team-flow-preview" aria-label={t('builder.preview.flowPreview')} className="pointer-events-none relative h-64 w-full overflow-hidden rounded-lg border border-border bg-canvas select-none">
             <FlowCanvas registry={registry} edgeMode="Forward" />
           </div>
         ) : compiled.error !== null ? (
           <div className="rounded-lg border border-status-error/40 bg-status-error/10 p-3 text-xs text-status-error">{compiled.error}</div>
         ) : (
           <div className="rounded-lg border border-dashed border-border bg-muted/40 p-4 text-xs text-muted-foreground">
-            No flow drafted yet. Check the Agents tab or ask the Builder to compose a flow.
+            {t('builder.preview.noFlow')}
           </div>
         )}
 
         <section data-testid="builder-team-rationales" className="space-y-2">
-          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Element rationales</h4>
+          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.rationales')}</h4>
           {rationales.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No design rationales recorded yet.</p>
+            <p className="text-xs text-muted-foreground">{t('builder.preview.noRationales')}</p>
           ) : (
             <ul className="space-y-2">
               {rationales.map((item, idx) => (
@@ -131,7 +138,7 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
 
       <TabsContent value="agents" testId="builder-preview-panel-agents" className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
         {agents.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border bg-muted/40 p-4 text-xs text-muted-foreground">No agents drafted yet.</div>
+          <div className="rounded-lg border border-dashed border-border bg-muted/40 p-4 text-xs text-muted-foreground">{t('builder.preview.noAgents')}</div>
         ) : (
           agents.map((agent) => (
             <article key={agent.agent_id} data-testid={`builder-draft-agent-${agent.agent_id}`} className="space-y-1.5 rounded-lg border border-border bg-card p-3 text-card-foreground">
@@ -140,12 +147,12 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
                   <h4 className="truncate text-xs font-semibold text-foreground">{agent.config.name}</h4>
                   <p className="truncate text-[11px] text-muted-foreground">{agent.config.role}</p>
                 </div>
-                <Badge tone={agent.is_new ? 'info' : 'warning'}>{agent.is_new ? 'New' : 'Modified'}</Badge>
+                <Badge tone={agent.is_new ? 'info' : 'warning'}>{t(agent.is_new ? 'builder.preview.new' : 'builder.preview.modified')}</Badge>
               </div>
               <div className="font-mono text-[11px] text-muted-foreground">{`${agent.config.provider} · ${agent.config.model}`}</div>
               <div className="text-[11px] text-muted-foreground">
-                <span className="font-medium text-foreground">Tools: </span>
-                <span>{summarizeAgentTools(agent.config.tools)}</span>
+                <span className="font-medium text-foreground">{t('builder.preview.toolsLabel')} </span>
+                <span>{summarizeAgentTools(agent.config.tools, locale)}</span>
               </div>
             </article>
           ))
@@ -154,9 +161,9 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
 
       <TabsContent value="changes" testId="builder-preview-panel-changes" className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         <section className="space-y-1.5">
-          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Proposed changes</h4>
+          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.proposed')}</h4>
           {changeSummary.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No pending changes in this draft.</p>
+            <p className="text-xs text-muted-foreground">{t('builder.preview.noChanges')}</p>
           ) : (
             <ul data-testid="builder-changes-summary" className="space-y-1 rounded-lg border border-border bg-card p-2.5 text-xs text-card-foreground">
               {changeSummary.map((line, idx) => (
@@ -169,7 +176,7 @@ export function BuilderDraftPreview(props: BuilderDraftPreviewProps): ReactEleme
           )}
         </section>
         <section className="space-y-1.5">
-          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Config diff</h4>
+          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('builder.preview.configDiff')}</h4>
           <pre data-testid="builder-changes-json-diff" className="max-h-80 overflow-auto rounded-lg border border-border bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground">
             {jsonDiff}
           </pre>

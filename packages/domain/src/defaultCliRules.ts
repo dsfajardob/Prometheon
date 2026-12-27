@@ -122,16 +122,34 @@ export function defaultCliStatusLine(resolution: DefaultCliResolution, harnesses
   }
 }
 
-/** Why Builder chat cannot run on the default CLI; it never runs on another CLI instead (D-065). */
-export function builderBlockedReason(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[]): string {
+/** Why Builder chat cannot run on the default CLI, as a code and the names it needs; a screen puts it in words. */
+export type BuilderBlockedParts =
+  | { readonly kind: 'not_installed'; readonly cli: string | null }
+  | { readonly kind: 'model_unavailable'; readonly cli: string | null; readonly model: string | null }
+  | { readonly kind: 'no_tools'; readonly cli: string | null }
+  | { readonly kind: 'none_installed' };
+
+export function builderBlockedParts(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[]): BuilderBlockedParts {
   const named = resolution.chosen ?? resolution.effective ?? null;
-  const name = named !== null ? cliDisplayName(harnesses, named.harness_id) : 'the default CLI';
+  const cli = named !== null ? cliDisplayName(harnesses, named.harness_id) : null;
   switch (resolution.status) {
-    case 'not_installed': return `Builder chat cannot run: the default CLI ${name} is not installed.`;
-    case 'model_unavailable': return `Builder chat cannot run: ${name} no longer offers ${resolution.chosen?.model ?? 'the chosen model'}.`;
-    case 'none_installed': return defaultCliStatusLine(resolution, harnesses).text;
+    case 'not_installed': return { kind: 'not_installed', cli };
+    case 'model_unavailable': return { kind: 'model_unavailable', cli, model: resolution.chosen?.model ?? null };
+    case 'none_installed': return { kind: 'none_installed' };
     case 'ready':
-    case 'not_set': return `Builder chat cannot run on ${name}: it cannot use tools.`;
+    case 'not_set': return { kind: 'no_tools', cli };
     default: return resolution.status satisfies never;
+  }
+}
+
+/** Why Builder chat cannot run on the default CLI, in English; it never runs on another CLI instead (D-065). */
+export function builderBlockedReason(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[]): string {
+  const parts = builderBlockedParts(resolution, harnesses);
+  switch (parts.kind) {
+    case 'not_installed': return `Builder chat cannot run: the default CLI ${parts.cli ?? 'the default CLI'} is not installed.`;
+    case 'model_unavailable': return `Builder chat cannot run: ${parts.cli ?? 'the default CLI'} no longer offers ${parts.model ?? 'the chosen model'}.`;
+    case 'none_installed': return defaultCliStatusLine(resolution, harnesses).text;
+    case 'no_tools': return `Builder chat cannot run on ${parts.cli ?? 'the default CLI'}: it cannot use tools.`;
+    default: return parts satisfies never;
   }
 }
