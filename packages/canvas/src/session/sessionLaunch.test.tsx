@@ -10,7 +10,7 @@ import type {
   SessionPreflightResponse,
   StepSkipCondition,
 } from '@prometheon/contracts';
-import { createSpec003ApiClient, useAppSettingsStore } from '@prometheon/domain';
+import { createSpec003ApiClient, findBuiltInFlowGraphTemplate, isFlowNodeDisabled, useAppSettingsStore } from '@prometheon/domain';
 import { NewSessionModal } from './NewSessionModal';
 
 function agentNode(id: string, label: string, step: string): FlowNode {
@@ -49,7 +49,7 @@ function preflightOf(checks: SessionPreflightCheck[], defaults: Partial<CreateSe
  * Renders the modal against a fake daemon; returns the bodies the modal posted to create a
  * session. The bodies it posted to the preflight go to `preflights` when given.
  */
-function renderLaunch(preflight: SessionPreflightResponse, flow: FlowGraph = flowWith(['input_is_spec', 'user_authored_cards']), preflights: unknown[] = []): unknown[] {
+function renderLaunch(preflight: SessionPreflightResponse, flow: FlowGraph = flowWith(['input_is_spec', 'user_authored_cards']), preflights: unknown[] = [], launchProject: Project = project): unknown[] {
   const created: unknown[] = [];
   vi.stubGlobal('fetch', (url: string, init?: RequestInit): Promise<Response> => {
     const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
@@ -64,11 +64,11 @@ function renderLaunch(preflight: SessionPreflightResponse, flow: FlowGraph = flo
     return Promise.resolve(new Response('[]'));
   });
   render(
-    <NewSessionModal isOpen projects={[project]} defaultProjectId="prj_a" agents={[]} flows={[flow]}
+    <NewSessionModal isOpen projects={[launchProject]} defaultProjectId="prj_a" agents={[]} flows={[flow]}
       spec003Client={createSpec003ApiClient('http://127.0.0.1:4999')} onClose={vi.fn()} onCreated={vi.fn()} />,
   );
   fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Launch' } });
-  fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_launch' } });
+  fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: flow.id } });
   return created;
 }
 
@@ -185,5 +185,66 @@ describe('NewSessionModal flow launch', () => {
     expect(checkbox('new-session-node-n_writer').checked).toBe(false);
     fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: '' } });
     expect(screen.queryByTestId('new-session-attach')).toBeNull();
+  });
+});
+
+describe('NewSessionModal launch of a shipped template with a node off in its file (1440x900)', () => {
+  const team = findBuiltInFlowGraphTemplate('tpl_software_factory');
+  const designedOff = team.nodes.filter((n) => 'Agent' in n.kind && isFlowNodeDisabled(n)).map((n) => n.id);
+  const repo: Project = {
+    ...project,
+    settings: {},
+    linked_folders: [{ id: 'fld_app', path: '/a', label: 'App', is_primary_output: true, access: 'ReadWrite', is_writable_on_disk: true, git_branch: 'main', default_target_branch: 'main', description: '', is_git_repo: true, link_status: 'Ready' }],
+  };
+  const overridesOf = (body: unknown): unknown => (typeof body === 'object' && body !== null && 'node_overrides' in body ? body.node_overrides : []);
+
+  it('starts on one click with no warning, and its switch turns the node on in the request', async () => {
+    expect(window.innerWidth).toBe(1440);
+    expect(designedOff).toHaveLength(1);
+    const off = designedOff[0] ?? '';
+    const created = renderLaunch(preflightOf([]), team, [], repo);
+    await screen.findByTestId('new-session-input-in_goal');
+    expect(screen.getByTestId('new-session-launch-summary').textContent).not.toContain('warning');
+    fireEvent.click(screen.getByTestId('new-session-submit'));
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(screen.queryByText('Start anyway')).toBeNull();
+    expect(overridesOf(created[0]) ?? []).toEqual([]);
+
+    fireEvent.click(screen.getByTestId('new-session-change-toggle'));
+    expect(checkbox(`new-session-node-${off}`).checked).toBe(false);
+    fireEvent.click(checkbox(`new-session-node-${off}`));
+    expect(checkbox(`new-session-node-${off}`).checked).toBe(true);
+    fireEvent.click(screen.getByTestId('new-session-submit'));
+    await waitFor(() => expect(created).toHaveLength(2));
+    expect(screen.queryByText('Start anyway')).toBeNull();
+    expect(overridesOf(created[1])).toEqual([{ node_id: off, changes: { enabled: true } }]);
+  });
+
+  it('counts a node switched on and back off as untouched: no warning, nothing named', async () => {
+    const off = designedOff[0] ?? '';
+    const created = renderLaunch(preflightOf([]), team, [], repo);
+    await screen.findByTestId('new-session-input-in_goal');
+    fireEvent.click(screen.getByTestId('new-session-change-toggle'));
+    fireEvent.click(checkbox(`new-session-node-${off}`));
+    fireEvent.click(checkbox(`new-session-node-${off}`));
+    expect(checkbox(`new-session-node-${off}`).checked).toBe(false);
+    expect(screen.getByTestId('new-session-launch-summary').textContent).not.toContain('Leaves out');
+    fireEvent.click(screen.getByTestId('new-session-submit'));
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(screen.queryByText('Start anyway')).toBeNull();
+    expect(overridesOf(created[0]) ?? []).toEqual([]);
+    expect(created[0]).not.toMatchObject({ disabled_node_ids: expect.arrayContaining([off]) });
+  });
+
+  it('still asks before a session that turns one of its nodes off', async () => {
+    const other = team.nodes.find((n) => 'Agent' in n.kind && !isFlowNodeDisabled(n))?.id ?? '';
+    const created = renderLaunch(preflightOf([]), team, [], repo);
+    await screen.findByTestId('new-session-input-in_goal');
+    fireEvent.click(screen.getByTestId('new-session-change-toggle'));
+    fireEvent.click(checkbox(`new-session-node-${other}`));
+    fireEvent.click(screen.getByTestId('new-session-submit'));
+    fireEvent.click(await screen.findByText('Start anyway'));
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]).toMatchObject({ disabled_node_ids: [other] });
   });
 });

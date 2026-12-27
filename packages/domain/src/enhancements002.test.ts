@@ -139,7 +139,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
   it('loads built-in agents, flows, and session templates cleanly from bundled definitions', () => {
     const agents = createStarterAgents(1_700_000_000_000);
-    expect(agents).toHaveLength(25);
+    expect(agents).toHaveLength(26);
     expect(
       agents.slice(0, 6).every((a) => a.ui_meta?.backing_kind === 'CliHarnessClass'),
     ).toBe(true);
@@ -154,6 +154,24 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       expect(hermesAgent.runtime.provider).toBe('Hermes');
       const hermesHarness = defaultDefinitionRegistry.getHarness('Hermes');
       expect(hermesHarness?.models.some((m) => m.id === hermesModel)).toBe(true);
+    }
+
+    const breaker = defaultDefinitionRegistry
+      .listAgents()
+      .find((a) => a.id === 'agt_starter_breaker');
+    expect(breaker?.output_contract).toEqual({ kind: 'code', check_command: null });
+    expect(breaker?.budgets.max_consults).toBe(0);
+    expect(breaker?.ui_meta?.backing_kind).toBe('ConfigFile');
+    expect(breaker?.ui_meta?.category).toBe('Qa');
+    if (breaker?.runtime.runtime_kind === 'cli_harness') {
+      for (const prompt of [breaker.runtime.system_prompt, breaker.runtime.main_prompt]) {
+        expect(prompt).toContain('at most 8 ');
+        expect(prompt).toContain('acceptance criteria');
+        expect(prompt).toContain('public interfaces');
+      }
+      expect(breaker.runtime.main_prompt).toContain('never edit implementation code');
+    } else {
+      expect.unreachable('breaker must run on a CLI harness');
     }
 
     const flowDefs = listBuiltInFlowConfigDefinitions('/tmp/custom-repo');
@@ -644,7 +662,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
     // 3. Runtime DefinitionRegistry registration & discovery with zero code changes
     const registry = createDefinitionRegistry();
-    expect(registry.listAgents()).toHaveLength(25);
+    expect(registry.listAgents()).toHaveLength(26);
     expect(registry.listFlowTemplates()).toHaveLength(18);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
@@ -654,7 +672,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       1_700_000_000_123,
     );
     expect(regAgent.ok).toBe(true);
-    expect(registry.listAgents()).toHaveLength(26);
+    expect(registry.listAgents()).toHaveLength(27);
     expect(
       registry.listAgents().some((a) => a.id === 'agt_backlog_architect'),
     ).toBe(true);
@@ -744,11 +762,11 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
     // Reset restores built-in baseline cleanly
     registry.reset();
-    expect(registry.listAgents()).toHaveLength(25);
+    expect(registry.listAgents()).toHaveLength(26);
     expect(registry.listFlowTemplates()).toHaveLength(18);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
-    expect(defaultDefinitionRegistry.listAgents()).toHaveLength(25);
+    expect(defaultDefinitionRegistry.listAgents()).toHaveLength(26);
   });
 
   it('exercises HarnessConfigApiClient & Spec003ApiClient import/export and offline fallback', async () => {

@@ -133,6 +133,29 @@ pub fn effective_disabled_nodes(
         .collect()
 }
 
+/// The nodes off by the flow's own design: off in the flow file (`file_graph`, compiled before
+/// the session's changes are laid on it) and turned off neither by the project (`elsewhere`)
+/// nor by the session (`disabled_node_ids`, an `enabled: false` change). Nobody turned them
+/// off, so the launch checks do not warn of them ([`PreflightFacts::off_by_design`]).
+#[must_use]
+pub fn off_by_flow_design(
+    file_graph: &FlowGraph,
+    req: &CreateSessionRequest,
+    elsewhere: impl IntoIterator<Item = NodeId>,
+) -> BTreeSet<NodeId> {
+    let session_off = (req.node_overrides.iter().flatten())
+        .filter(|o| o.changes.enabled == Some(false))
+        .map(|o| o.node_id.clone());
+    let turned_off: BTreeSet<NodeId> = (elsewhere.into_iter())
+        .chain(req.disabled_node_ids.iter().flatten().cloned())
+        .chain(session_off)
+        .collect();
+    (file_graph.nodes.iter())
+        .filter(|n| is_disabled(n) && !turned_off.contains(&n.id))
+        .map(|n| n.id.clone())
+        .collect()
+}
+
 /// One turn per declarative Step of the flow, in step order. Steps whose `skippable_when`
 /// holds for this launch start as `Skipped`; every other step starts `Pending`. Agents of
 /// `disabled` nodes (see [`effective_disabled_nodes`]) are left out of their turn.
@@ -303,6 +326,10 @@ pub struct PreflightFacts<'a> {
     pub now_utc_ms: i64,
     /// The repeat this launch runs: the start's when it sends one, else the flow's.
     pub repeat: Option<&'a FlowRepeat>,
+    /// The nodes of `validation.disabled_nodes` off only in the flow file
+    /// ([`off_by_flow_design`]): no `node_turned_off` warning, only a failure if one breaks the
+    /// flow.
+    pub off_by_design: &'a BTreeSet<NodeId>,
 }
 
 pub(super) fn check(
@@ -381,6 +408,9 @@ pub fn evaluate_session_preflight(f: &PreflightFacts<'_>) -> SessionPreflightRep
             DisabledImpactSeverity::BreaksFlow => Fail,
             DisabledImpactSeverity::NoEffect | DisabledImpactSeverity::ChangesFlow => Warn,
         };
+        if status == Warn && f.off_by_design.contains(&effect.node_id) {
+            continue;
+        }
         let step = f
             .graph
             .nodes
@@ -714,6 +744,78 @@ mod tests {
     }
 
     #[test]
+    fn a_node_off_only_in_the_flow_file_is_not_warned_of_at_launch() {
+        let ids = |list: &[&str]| list.iter().map(|n| NodeId::new(*n)).collect::<Vec<_>>();
+        let mut flow = flow();
+        flow.agents
+            .push(serde_json::from_value(agent("a4", "agt_b", "s3")).unwrap());
+        for a in flow
+            .agents
+            .iter_mut()
+            .filter(|a| a.node_id.as_str() == "a3")
+        {
+            a.enabled = Some(false);
+        }
+        let graph = default_flow_engine()
+            .compile_config_to_graph(&flow)
+            .unwrap();
+        let agents: BTreeMap<AgentId, AgentProfile> = [profile("agt_a", "h1", "m", false)]
+            .into_iter()
+            .chain([profile("agt_b", "h1", "m", false)])
+            .map(|p| (p.id.clone(), p))
+            .collect();
+        let harnesses = BTreeMap::from([(HarnessId::new("h1"), harness("h1", "m"))]);
+        let installed = BTreeSet::from([HarnessId::new("h1")]);
+        // project off, launch off, session off: still the flow's design, and warned of
+        type Ids<'a> = &'a [&'a str];
+        let cases: [(Ids, Ids, Ids, bool); 4] = [
+            (&[], &[], &[], false),
+            (&["a3"], &[], &[], true),
+            (&[], &["a3"], &[], true),
+            (&[], &[], &["a3"], true),
+        ];
+        for (project_off, launch_off, session_off, warned) in cases {
+            let change = |n: &&str| json!({"node_id": n, "changes": {"enabled": false}});
+            let req: CreateSessionRequest = serde_json::from_value(json!({
+                "title": "t", "brief": "", "yolo_enabled": false, "turns": [],
+                "disabled_node_ids": launch_off,
+                "node_overrides": session_off.iter().map(change).collect::<Vec<_>>(),
+            }))
+            .unwrap();
+            let designed = off_by_flow_design(&graph, &req, ids(project_off));
+            assert_eq!(
+                designed.is_empty(),
+                warned,
+                "{project_off:?} {launch_off:?}"
+            );
+            let disabled = BTreeSet::from([NodeId::new("a3")]);
+            let ctx = ValidationContext {
+                agents: &agents,
+                harnesses: &harnesses,
+                installed_harnesses: &installed,
+                disabled_nodes: &disabled,
+            };
+            let report = evaluate_session_preflight(&PreflightFacts {
+                graph: &graph,
+                validation: &ctx,
+                skipped_step_ids: &[],
+                yolo_enabled: false,
+                limit_holds: &[],
+                local_server: &LocalServerProbe::NotConfigured,
+                now_utc_ms: 0,
+                repeat: None,
+                off_by_design: &designed,
+            });
+            let got = (report.checks.iter()).any(|c| c.id == "node_turned_off:a3");
+            assert_eq!(
+                got, warned,
+                "{project_off:?} {launch_off:?} {session_off:?}"
+            );
+            assert!(report.can_launch, "{:?}", report.checks);
+        }
+    }
+
+    #[test]
     fn effective_disabled_nodes_layers_flow_then_project_then_session() {
         let ids = |list: &[&str]| list.iter().map(|n| NodeId::new(*n)).collect::<Vec<_>>();
         type Ids<'a> = &'a [&'a str];
@@ -964,6 +1066,7 @@ mod tests {
                 local_server: probe,
                 now_utc_ms: 100,
                 repeat: None,
+                off_by_design: &BTreeSet::new(),
             };
             let report = evaluate_session_preflight(&facts);
             assert_eq!(
@@ -1077,6 +1180,7 @@ mod tests {
                     local_server: &LocalServerProbe::NotConfigured,
                     now_utc_ms: 0,
                     repeat,
+                    off_by_design: &BTreeSet::new(),
                 })
             };
             let (got, once) = (report(repeat.as_ref()), report(None));
@@ -1169,6 +1273,7 @@ mod tests {
                 local_server: &LocalServerProbe::NotConfigured,
                 now_utc_ms: 0,
                 repeat: None,
+                off_by_design: &BTreeSet::new(),
             });
             let warns: Vec<_> = report
                 .checks
