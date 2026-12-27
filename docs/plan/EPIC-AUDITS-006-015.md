@@ -639,3 +639,142 @@ On `dev` since `474d0a95` (merge of `epic/EPC-015-asset-studio`; fix round `1fd1
 | F3: a dialog inside a transformed ancestor would be clipped | yes (none seen) | fixed with `m-0`, not a portal (`ShadcnOverlays.tsx:329`) |
 | D1/D2/N3 and review 1-10, B1-B3, F1-F7 | fixed | commits 9f185aad, e906324d, 77242aad, fbdfb644 and the round in `1fd15876` |
 | STATUS backlog: untaken CAS sweep (never-taken candidate blobs) | yes | STATUS.md "Small Line A backlog" |
+
+## fix/audit-risky review
+# fix/audit-risky review (reviewer, Fable, 2026-12-26) — BLOCK (1)
+
+Branch `fix/audit-risky` at cff7c37e against `dev` (merge base f1bc108c), 44 files, +599/-230.
+Seven of the eight items do what the rulings ask. Item 3 leaves its defect reachable in an
+ordinary state, shown by a run.
+
+## Blocking (1)
+
+### B1. Item 3: the guard reads the session's status, and a round that is running often reads `NeedsYou`
+
+- `crates/flow-daemon/src/sessions_routes.rs:6713` (`refuse_while_running`, called at :6599 and :6657)
+  refuses only `Running | Pausing`.
+- `crates/flow-daemon/src/sessions_db.rs:290-299` (`compute_session_status`) returns `NeedsYou` as
+  soon as one card is in Human review or Blocked, or one turn waits for the user, before it looks
+  for a running turn. So with two cards in a round and a human review gate (the standard team flow
+  without YOLO), the session reads `NeedsYou` from the moment the first card reaches its gate,
+  while the second card's CLI still runs.
+- `packages/canvas/src/session/TurnView.tsx:160` offers "Revise spec" whatever the status.
+
+Failing case, run on the branch (fake CLIs, a session linked to a spec, `cards_by: user`, cards A
+and B chosen for round 1, card C in Backlog written by the Product Manager and depending on B):
+
+| State | `POST /api/sessions/{id}/spec/revise` `{reset_cards: true}` |
+|---|---|
+| A and B both at work, status `Running` | 409 `session_running` (as wanted) |
+| A at its gate (Human review), B In progress, turn "3 Implementation" `Running`, status `NeedsYou` | **200**, `replaced_card_ids: [C]`, all five turns reopened, spec version 1 to 2 |
+
+Right after the 200, with B's run still live: C is gone from the session, every turn is `Pending`.
+Then the driver ran "1 Spec" and "2 Planning" again while "3 Implementation" still held A and B;
+Planning made K-1, K-2, K-3, and three gates were open at once (two card gates and the card
+selection). This is the defect the audit named (cards removed and turns reopened behind a round
+that is running), in the state a user is most likely to act in, because the session is asking for
+them. The ruling says "while the session's driver is running a round", not "while the status is
+Running".
+
+What a fix needs: refuse while the driver still has card or step work that has not settled,
+whatever the status says. In the probe the signs were a turn in `Running` and a card in
+In progress or To test under `NeedsYou`; `BlockedNeedsYou` (YOLO holding cards) reads the same
+way and was not probed. Take care that a paused session and a session waiting only at gates stay
+revisable (the test `a_spec_revision_is_refused_while_the_session_runs_and_taken_when_paused`
+must keep passing). Add the case above as a test.
+
+The probe source is at `/private/tmp/claude-501/s/168256980452/scratchpad/risky-review-probe.rs`
+(trimmed of its event dump after the run; it appends to `card_review_integration.rs`).
+
+## Per item
+
+1. **Gate round (PASS).** `gates_routes.rs:109-129`: a `round` that differs from
+   `session.current_round` answers 409 `gate_round_stale` with nothing changed; absent, not
+   checked. `sessionStore.ts:2140` treats it as `stale`, then reloads gates and session, so a
+   refusal cannot repeat. Test `an_approval_is_taken_once_and_stop_here_ends_the_session` passes.
+2. **Verdict words (PASS, as ruled; see follow-ups 1 and 2).** `verdict_data.rs:86`. Read:
+   "Approved.", "approved!", "APPROVED", "LGTM!" with reasons on later lines, "Approved:" alone on
+   line 1. No verdict now: "APPROVED - looks good", "Approved: all good", "Approved, with notes",
+   "Rejected: X" (all four were read on dev). "**Approved**" is no verdict on dev and on the
+   branch. I found no answer that flips from approval to rejection or back. The no-verdict path
+   does not stall: a session verdict step gets one repair and then fails as invalid output; a
+   loop goes on to its cap (3 or 5 in the shipped flows) and ends not passed; an approval router
+   takes its false branch. Every shipped prompt in `definitions/` asks for "the bare word approved
+   or rejected on its own line" (the starter reviewer asks for JSON), so shipped flows comply.
+3. **Spec revision while running (BLOCK, B1).** The single `remove_cards`
+   (`session_driver.rs:9566`) is used by all three callers, as ruled.
+4. **Returned before it started (PASS).** `session_driver.rs:3604`: `CardMoved` Backlog to
+   Backlog, reason Returned; no schema step. Readers checked: the driver's rebuild (fix notes,
+   moved this round, returned set), `retry_merge`, the merges reader, `stored_round`,
+   `column_durations`, `round_selection`, timeline and replay, and `BoardView.slideIn` (already
+   skips a move with `from === to`). None breaks; the timeline gains one "moved to Backlog" entry.
+   The test covers a daemon restart.
+5. **Long prompt as a file (PASS on the three points).** `replay_keys.rs:301`, called at
+   `executors/agent.rs:424`. The prompt is replaced only when it is the operand right after `--`
+   and there is no stdin; the short line stays that operand and starts with "Your task is long",
+   so it is never an option. The file name is the constant `task-prompt.md` under the run's
+   scratch folder from `WorkspacePaths`, staged by the runner's existing path check. The daemon's
+   later edits of the prompt (assets made before, asset worker) also reach scratch file contents.
+6. **Branch name taken (PASS, limit acceptable).** `sessions_routes.rs:4148-4157`, 422
+   `card_branch_taken` naming the other card, nothing stored. A card's code cannot be edited
+   (`UpdateSessionCardRequest` has no code), so creation is the only user path.
+7. **Read-only folder status (PASS, limit acceptable).** `subflow_driver.rs:412`, `:612-663`,
+   `:818`. Only a moved head or a changed set of porcelain lines refuses. Optional field, old
+   links still read.
+8. **`clear_qa` (PASS).** `session_driver.rs:7391`: both flags cleared; test passes.
+
+Across the batch: no GET handler changed; no `Cargo.toml`, `package.json` or lock file in the
+diff; no `unwrap`, `expect`, wildcard arm or `unsafe` in added source lines; bindings in sync.
+
+## Checks run (scratch worktree, fake CLIs only)
+
+| Check | Result |
+|---|---|
+| `cargo test -p flow-engine --lib` (verdict, card loop, long prompt, replay keys filters) | 26 passed |
+| `cargo test -p flow-daemon`: `card_review_integration` (send-back filter), `human_gates_integration` (approval filter), `card_routes_conflict_integration` (all), `cards_board_integration` (two new tests), `team_handovers_integration` (read-only filter) | all passed |
+| `cargo clippy -p flow-contracts -p flow-engine -p flow-harnesses -p flow-daemon --all-targets -- -D warnings` | exit 0 |
+| `export-types --check` (Specta) and `sync-definitions.mjs --check` | exit 0 |
+| `tsc --build` | exit 0 |
+| `oxlint --type-aware` | exit 0, no findings |
+| `vitest run` on the seven changed test files | 77 passed |
+
+Not run: the full `cargo test --workspace`, the full UI suite, `gate.sh`, any real CLI.
+
+## Follow-ups (not blocking)
+
+1. **Item 2, the engine's own words do not state the rule.** The repair message "The verdict
+   could not be read: answer approved or rejected first." (`session_engine/state.rs:1096`,
+   `card_reviews_routes.rs:523`) and the composed line "a verdict: pass or fail, with the reasons"
+   (`prompt_composer.rs:415`) both invite "Pass: the change meets the criteria" or "Approved. All
+   good." on one line, which dev read and the branch does not. A user's own checker that relies on
+   these lines then fails its step after the repair. Say "the single word approved or rejected on
+   the first line, reasons below" in both. Small enough to ride with the B1 fix.
+2. **Item 2, loops have no repair.** An unread approval ("APPROVED - looks good") sends the
+   builder back with the approving text as its finding, up to the cap, then the card is not
+   passed. Consider one repair of the checker, or a finding that says the verdict was unreadable.
+3. **Item 5, what the limit leaves.** `--prompt=` (agy) and `--query=` (hermes) still carry a
+   long prompt in the argument; so do the coordinator and builder runners and consults. The
+   12,000 characters count the whole prompt (role, pinned context up to 96 KiB, task), so for
+   Codex and OpenCode the file is now the usual route with pinned context. The same scratch
+   folder already carries long handoffs, but one real run of each CLI (with the user's yes) should
+   confirm both read the file, OpenCode in particular since the file is outside its folder.
+4. **Item 6, what is not checked.** Cards an agent syncs (`apply_card_drafts`,
+   `sessions_routes.rs:5490`). Codes that differ only by case (`K-1`, `k-1`) on a file system
+   that ignores case. An issued code: after a typed `C 5`, the create without a code that reaches
+   `C-5` answers 422 on a field the user left empty, and as I read `next_card_code`
+   (`sessions_db.rs:496`) so does each one after it; let it skip a candidate whose branch is taken.
+5. **Item 7, what the limit leaves.** A child that edits a file already modified or untracked at
+   its start is not seen (the line is the same). A restart copies the link (`subflow_driver.rs:738`),
+   so attempt 2 is compared with attempt 1's start: right for a stray change attempt 1 left, but
+   the user's own edit between attempts is blamed on the child. The lines are kept in the session
+   JSON and go out on the wire; a folder with many untracked files makes every session read
+   larger. A digest per line would do.
+6. **Item 1.** The UI sends the round its store holds at the click, so the guard catches a client
+   whose store is behind, and a client behind the other way sees one "stale" notice and recovers.
+   Fine as a server contract; say so in the field's doc.
+7. **Item 3.** The check inside the retry loop (`:6657`) comes after the new spec version is
+   written (`:6646`), so a 409 from there leaves a spec version the session never took.
+8. **Item 4.** The doc comment on `return_card` (`session_driver.rs:3551-3552`) still says "no
+   column change and no `CardMoved`".
+
+Ruling: one fix round, .worktrees/_orchestration/briefs/AUDIT-RISKY-2.md (B1 by the driver's state, the check before the version write, verdict words strong/weak, the repair wording, case-insensitive branch codes incl. agent-synced, the doc comment).
