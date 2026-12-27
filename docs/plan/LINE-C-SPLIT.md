@@ -2,6 +2,20 @@
 
 Decided by the user on 2026-12-27. This is the first step of Line C. It starts once epic 019 and LANGUAGE are on `dev`. The rest of Line C still waits for the user.
 
+## Philosophy (user, 2026-12-27)
+
+- **We own the core and nothing else.** Prometheon's team is responsible for the core app and the interfaces it offers. Plugins, add-ons, mods and languages belong to the community, which is free to create them. Our own Knowledge, Prompt Lab and Spanish are plugins and packs like anyone else's: they live outside the core and use only the public interfaces. They get no back door.
+- **Interfaces are the product surface.** The core's job toward extensions is a stable, documented, versioned contract (`docs/PLUGINS.md`, `docs/LANGUAGES.md`) plus the safety rails around it. It is not reviewing, hosting or fixing other people's code.
+- **No marketplace now.** Packs and plugins install from a folder or archive the user picks. A catalog or marketplace may come later. Nothing in this step depends on one, and none is built.
+- **The user is warned, because we don't own outside logic.** Installing a plugin is the user's decision, and the app says so plainly before anything is installed:
+  - the plugin is made by a third party and is not checked by Prometheon;
+  - it runs programs on this computer as the user;
+  - it may ask for grants (to start agent runs, which spend the user's CLI subscriptions, or to propose definition changes);
+  - Prometheon can't answer for what it does.
+
+  The notice names the plugin's author and the grants it requests. The user must confirm it, and the user can turn the plugin off or uninstall it from the same place. A language pack is data only, so it gets a lighter notice: translated by its author, not reviewed by Prometheon. Diagnostics lists the installed plugins and packs, so a problem report shows when outside code is involved.
+- **The three-folder layout is our development setup only.** The user's real install and user testing never run from these repos. The core never looks for plugins or packs in sibling folders: it finds them only through its normal install path. A developer who wants to wire the folders together does that on their own.
+
 ## Decisions
 
 | ID | Decision | Replaces |
@@ -17,7 +31,9 @@ Decided by the user on 2026-12-27. This is the first step of Line C. It starts o
 2. The core repo has no Spanish catalog, no plugin folder under `plugins/` or `packages/canvas/src/plugins/<id>/`, no host module and no plugin-specific tests. Its full gate is green.
 3. Spanish works once installed: install the pack, pick Español in Settings, and the app reads in Spanish. Uninstall it, and the app falls back to English.
 4. Knowledge and Prompt Lab work once installed and turned on: their screens are drawn from declared views, and Prompt Lab runs experiments through the run API after the user grants it. With no plugin installed, the app shows only the Plugins section of Settings.
-5. The interfaces are documented in the core repo: `docs/PLUGINS.md` (manifest, declared views, run API, grants) and `docs/LANGUAGES.md` (pack format, keys, how to test a pack).
+5. Installing a plugin shows the third-party notice (author, "runs programs on this computer", the requested grants, "not checked by Prometheon"). Nothing is installed until the user confirms. A language pack shows the lighter notice. Diagnostics lists what is installed.
+6. The core finds plugins and packs only through its install path. Nothing reads `../plugins` or `../languages`.
+7. The interfaces are documented in the core repo: `docs/PLUGINS.md` (manifest, declared views, run API, grants) and `docs/LANGUAGES.md` (pack format, keys, how to test a pack).
 
 ## Order
 
