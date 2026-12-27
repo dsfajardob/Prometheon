@@ -1,12 +1,14 @@
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
-import type { AgentId, AgentProfile, Session, SessionId, SessionViewTab, TurnStatus } from '@prometheon/contracts';
+import type { AgentId, AgentProfile, ProjectId, Session, SessionId, SessionViewTab, TurnStatus } from '@prometheon/contracts';
 import { computeRunningNowStrips, useAgentRosterStore } from '@prometheon/domain';
 import { IdenticonAvatar, SectionHeading, StatusIndicator, agentAvatarSrc, useAgentAvatarUrls } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
 import { daemonAgentAvatarUrls } from '../agentAvatarUrls';
 import { useMinuteNow } from './NeedsYouSection';
 import { isTopSession } from './SessionsInside';
+import { useWithProjectAgents } from './useProjectAgents';
+import type { ProjectAgentsClient } from './useProjectAgents';
 
 export interface AgentAvatarStackProps {
   readonly agentIds: readonly AgentId[];
@@ -72,14 +74,21 @@ function turnShape(status: TurnStatus): StatusShape {
 export interface RunningNowSectionProps {
   readonly sessions: readonly Session[];
   readonly agents: readonly AgentProfile[];
+  /** Reads the agents of the running sessions' projects, so their pictures show too. */
+  readonly agentsClient?: ProjectAgentsClient | undefined;
   readonly onOpenSession: (sessionId: SessionId, tab?: SessionViewTab) => void;
 }
 
 /** "Running now": one plain row per session whose work goes on; left out when none does. */
 export function RunningNowSection(props: RunningNowSectionProps): ReactElement | null {
-  const { sessions, agents, onOpenSession } = props;
+  const { sessions, onOpenSession } = props;
   const now = useMinuteNow();
   const strips = useMemo(() => computeRunningNowStrips(sessions.filter(isTopSession), now), [sessions, now]);
+  const projectIds = useMemo(
+    () => [...new Set(strips.flatMap((s): ProjectId[] => (s.session.project_id === undefined || s.session.project_id === null ? [] : [s.session.project_id])))],
+    [strips],
+  );
+  const agents = useWithProjectAgents(props.agents, projectIds, props.agentsClient);
   if (strips.length === 0) return null;
   return (
     <section data-testid="home-section-running-now" aria-label="Running now" className="space-y-1">
