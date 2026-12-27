@@ -14,7 +14,7 @@ import type {
   TimelineSpanKind,
 } from '@prometheon/contracts';
 import {
-  buildSubRunTree, insideNotices, isActiveSubRunState, subRunModeLabel, subRunStatusWords, subRunTitle, useRunTelemetryStore, useSessionStore,
+  buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunModeLabel, subRunStatusWords, subRunTitle, useQuestionStore, useRunTelemetryStore, useSessionStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
 import { ChevronDown, Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
@@ -27,6 +27,7 @@ import {
 } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { FlowStepLanes } from './NestedFlowSteps';
+import { PersonAnswers, personAnswered } from './PersonAnswers';
 
 /** One bar of the timeline, from the server's lanes or, before they are read, the stored spans. */
 interface DisplaySpan {
@@ -444,6 +445,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
     () => collectTimelineActivityEntries(session, serverTimeline?.marks),
     [session, serverTimeline],
   );
+  const sessionQuestions = useQuestionStore(selectSessionQuestions(session.id));
 
   // A run that recorded sub-agents (or has some at work) unfolds into one lane per sub-agent.
   const records = useMemo(() => new Map((invocations?.invocations ?? []).map((r) => [r.id, r])), [invocations]);
@@ -789,6 +791,13 @@ export function TimelineView(props: SessionViewProps): ReactElement {
               </li>
             ))}
           </ul>
+        </section>
+      ) : null}
+
+      {personAnswered(sessionQuestions).length > 0 ? (
+        <section className="space-y-2">
+          <h3 className="text-xs font-medium text-foreground">Your answers</h3>
+          <PersonAnswers questions={sessionQuestions} testId="timeline-person-answers" />
         </section>
       ) : null}
 

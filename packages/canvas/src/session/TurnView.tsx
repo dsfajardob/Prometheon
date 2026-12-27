@@ -43,6 +43,7 @@ import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send }
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isDialogOpen, isEditableElementFocused } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
+import { PersonAnswers, personAnswered } from './PersonAnswers';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
 import { ChangeSetReviewPanel } from './ChangeSetReviewPanel';
@@ -418,6 +419,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const activeReviewIndex = reviewQueue.length === 0 ? -1 : Math.min(selectedReviewIndex, reviewQueue.length - 1);
   const gateNotice = useSessionStore((state) => state.gateNotice);
   const sessionQuestions = useQuestionStore(selectSessionQuestions(session.id));
+  const turnQuestions = useMemo(() => sessionQuestions.filter((q) => q.turn_id === turn.id), [sessionQuestions, turn.id]);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
     return (): void => { useSessionStore.getState().clearGateNotice(); };
@@ -1142,7 +1144,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       {/* Conversation */}
       <section className="space-y-2">
         <SectionHeading title="Conversation" />
-        {turn.conversation.length === 0 ? (
+        <PersonAnswers questions={turnQuestions} testId="turn-person-answers" />
+        {turn.conversation.length === 0 && personAnswered(turnQuestions).length > 0 ? null : turn.conversation.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
             No question, answer or brief was exchanged.
           </p>

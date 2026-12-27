@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
-import type { AgentProfile, CreateAgentProfileRequest, PostChatMessageRequest, Project, ProjectSpecDetail, UpdateAgentProfileRequest, UpdateProjectSpecRequest, UserQuestion } from '@prometheon/contracts';
+import type { AgentProfile, CreateAgentProfileRequest, PostChatMessageRequest, Project, ProjectSpecDetail, Session, UpdateAgentProfileRequest, UpdateProjectSpecRequest, UserQuestion } from '@prometheon/contracts';
 import { createFakeQuestionApiClient, createStarterAgents, useChatStore, useQuestionStore } from '@prometheon/domain';
 import type { ChatApiClient } from '@prometheon/domain';
 import { makeHarnessOverviewsFromDefinitions } from '@prometheon/domain/testing';
@@ -13,6 +13,8 @@ import type { AttachmentHost, PastedAttachment } from '@prometheon/ui';
 import { AnswerContext, AnswerGatePanel } from './session/AnswerGatePanel';
 import { SessionChatDrawer } from './session/SessionChatDrawer';
 import { SpecsTab } from './workspace/SpecsTab';
+import { TimelineView } from './session/TimelineView';
+import { TurnView } from './session/TurnView';
 
 const FORBIDDEN = /\b(?:bg|text|border|ring|from|to|via)-(?:zinc|slate|gray|neutral|black|white)\b|#[0-9a-fA-F]{3,8}\b|\bdark:|transition-all/;
 const HASH = 'a'.repeat(64);
@@ -168,5 +170,26 @@ describe('pasted pictures (1440x900)', () => {
     fireEvent.submit(screen.getByTestId('agent-profile-form'));
     expect(onSubmit.mock.calls[1]?.[0]).toMatchObject({ avatar_cas_hash: null });
     expect(FORBIDDEN.test(screen.getByTestId('agent-profile-form').outerHTML)).toBe(false);
+  });
+
+  it('draws the person\'s answer, picture included, in the Turn view and the Timeline after it is sent (browser check 2)', () => {
+    const answered: UserQuestion = { id: 'qst_2', session_id: 'ses_a', turn_id: 'trn_a', node_id: 'n', invocation_id: 'inv_1', round_number: 1, dedup_key: 'k', prompt_text: 'Which layout?', rationale: '', choices: [], default_answer: 'Grid', asked_at_utc_ms: 1, answer: `Like this\n${LINK}`, answered_by: 'human', answered_at_utc_ms: 2 };
+    useQuestionStore.setState({ sessions: { ses_a: { questions: [answered], loaded: true, error: null, refusal: null } } });
+    const session: Session = {
+      id: 'ses_a', project_id: null, flow_id: null, project_name: 'demo', title: 'Answered', brief: '', status: 'Running', yolo_enabled: false,
+      delivered_round: 0, current_round: 1, delivery_policy: 'AfterEachRoundIntegration', commit_author_mode: 'KeepAgentName', active_turn_id: 'trn_a', linked_run_id: null,
+      turns: [{ id: 'trn_a', session_id: 'ses_a', order_index: 0, round: 1, title: 'Design', requires: '', output_spec: { requirement: 'Optional', expected_kind: null, description: '' },
+        human_gate: false, status: 'Running', duration_ms: 0, tokens: { input_tokens: 0, output_tokens: 0 }, agents: [], outputs: [], conversation: [], activity: [] }],
+      cards: [], timeline: [], assets: [], created_at_utc_ms: 1, updated_at_utc_ms: 2,
+    };
+    const props = { session, agents: [], flows: [], selectedTurnId: 'trn_a', onSelectTurn: vi.fn(), onOpenView: vi.fn(), onAddTurn: vi.fn() };
+    for (const [view, id] of [[<TurnView key="t" {...props} visibleViewIds={['turn']} />, 'turn-person-answers-qst_2'], [<TimelineView key="l" {...props} visibleViewIds={['timeline']} />, 'timeline-person-answers-qst_2']] as const) {
+      const shown = render(withHost(fakeHost(), view));
+      const answer = screen.getByTestId(id);
+      expect(answer.textContent).toContain('Like this');
+      expect(answer.querySelector('img')?.getAttribute('src')).toBe(`http://daemon.test/api/assets/${HASH}`);
+      expect(screen.queryByText('No question, answer or brief was exchanged.')).toBeNull();
+      shown.unmount();
+    }
   });
 });
