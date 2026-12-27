@@ -14,7 +14,7 @@ export interface SettingsGeneralPanelProps {
   >;
   /** The CLI harnesses the daemon knows (`GET /api/harnesses`): one cap row each. */
   readonly harnesses: readonly HarnessOverview[];
-  /** The app settings, where Keep this machine awake is kept; the switch stays off and locked without it. */
+  /** The app settings, where Rounds kept in full is kept; the field shows only with it. */
   readonly settingsClient?: Pick<WorkerApiClient, 'getSettings' | 'patchSettings'> | undefined;
 }
 
@@ -158,30 +158,16 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
     return (): void => { cancelled = true; };
   }, [client]);
 
-  // Keep this machine awake while a session runs: off until the stored choice says otherwise.
-  const [awake, setAwake] = useState<boolean>(false);
-  const [awakeReady, setAwakeReady] = useState<boolean>(false);
   // Rounds kept in full: the stored number, `null` when the settings leave it to the default; `undefined` until read.
   const [kept, setKept] = useState<number | null | undefined>(undefined);
   const [keptDraft, setKeptDraft] = useState<string | null>(null);
   useEffect((): (() => void) => {
     let cancelled = false;
     settingsClient?.getSettings()
-      .then((s): void => { if (!cancelled) { setAwake(s.keep_awake_while_running === true); setAwakeReady(true); setKept(s.kept_rounds ?? null); } })
+      .then((s): void => { if (!cancelled) setKept(s.kept_rounds ?? null); })
       .catch((): void => { if (!cancelled) setError(translate(getLocale(), 'settingsGeneral.readFailed')); });
     return (): void => { cancelled = true; };
   }, [settingsClient]);
-
-  const toggleAwake = (on: boolean): void => {
-    if (settingsClient === undefined || !awakeReady) return;
-    setAwake(on);
-    setAwakeReady(false);
-    setError(null);
-    settingsClient.patchSettings({ keep_awake_while_running: on })
-      .then((s): void => { setAwake(s.keep_awake_while_running === true); })
-      .catch((): void => { setAwake(!on); setError(translate(getLocale(), 'summary.saveFailed')); })
-      .finally((): void => { setAwakeReady(true); });
-  };
 
   const keptText = kept === undefined ? '' : String(kept ?? DEFAULT_KEPT_ROUNDS);
   const saveKept = (): void => {
@@ -231,19 +217,6 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
           ))}
         </ToggleGroup>
       </div>
-      <label className="flex items-center gap-2 text-xs text-foreground">
-        <input
-          type="checkbox"
-          role="switch"
-          data-testid="settings-keep-awake"
-          className="accent-primary"
-          checked={awake}
-          disabled={!awakeReady}
-          onChange={(e): void => { toggleAwake(e.currentTarget.checked); }}
-        />
-        <span>{t('settingsGeneral.keepAwake')}</span>
-        <span className="text-muted-foreground">{t('settingsGeneral.keepAwakeHint')}</span>
-      </label>
       {settingsClient !== undefined ? (
         <label className="flex items-center gap-2 text-xs text-foreground">
           <span className="w-32">{t('settingsGeneral.keptRounds')}</span>

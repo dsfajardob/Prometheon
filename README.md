@@ -94,8 +94,8 @@ Compile-time `pnpm` workspace micro-modules wired via TypeScript 7 project refer
 After running `pnpm install`, use the root [`Makefile`](Makefile) for day-to-day dev and prod runs:
 
 ```bash
-make dev           # Build & run flow-daemon (127.0.0.1:3000) + Vite dev server (http://127.0.0.1:5173)
-make prod          # Build frontend + release flow-daemon serving SPA & API at http://127.0.0.1:3000
+make dev           # Build & run flow-daemon (127.0.0.1:8421) + Vite dev server (http://127.0.0.1:5421)
+make prod          # Build frontend + release flow-daemon serving SPA & API at http://127.0.0.1:8421
 make dev-desktop   # Run Vite dev server + Tauri v2 desktop window
 make prod-desktop  # Build frontend + release Tauri v2 desktop window
 make build         # Build production frontend bundle + release flow-daemon binary
@@ -138,10 +138,10 @@ pnpm run build
 Serve both the `/api/*` HTTP/WebSocket backend and the built SPA directly from `flow-daemon`:
 
 ```bash
-# Fixed local port (http://127.0.0.1:3000)
+# Fixed local port (http://127.0.0.1:8421)
 cargo run -p flow-daemon -- \
   --data-dir /tmp/prometheon-dev \
-  --port 3000 \
+  --port 8421 \
   --static-dir packages/canvas/dist
 ```
 
@@ -162,20 +162,20 @@ cargo run -p flow-daemon -- \
 | --- | --- | --- | --- |
 | `--data-dir <PATH>` | `FLOW_DATA_DIR` | `<OS data home>/dev.prometheon.flow` | App data folder (definitions, settings, `state.db`), the same one the desktop app uses. The OS data home is `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `$XDG_DATA_HOME` (or `~/.local/share`) on Linux. Folders the app creates there are 0700 and its files 0600 on Unix; a folder that already exists (an existing `--data-dir`, say) keeps its permissions. A file or store written by a newer Prometheon (the SQLite stores and the flow, agent, session-template, app settings and project settings files) is never written over: a change to it answers 409 and leaves it as it is. Keys a newer version added to those files are kept when this version writes them. |
 | `--host <HOST>` | — | `127.0.0.1` | Local bind host address. |
-| `--port <PORT>` | — | `3000` | Local bind port (`0` selects an OS-assigned ephemeral port). |
+| `--port <PORT>` | — | `8421` | Local bind port (`0` selects an OS-assigned ephemeral port). |
 | `--static-dir <PATH>` | — | *(none)* | Optional directory containing built frontend static assets (SPA fallback to `index.html`). |
 
 </details>
 
 ### 5. Run Frontend Dev Mode Alongside `flow-daemon`
 
-Run the daemon API server and the Vite 7 hot-reload dev server (`http://127.0.0.1:5173`) in two terminals:
+Run the daemon API server and the Vite 7 hot-reload dev server (`http://127.0.0.1:5421`) in two terminals:
 
 ```bash
 # Terminal 1: start flow-daemon API/WS server
-cargo run -p flow-daemon -- --data-dir /tmp/prometheon-dev --port 3000
+cargo run -p flow-daemon -- --data-dir /tmp/prometheon-dev --port 8421
 
-# Terminal 2: start Vite 7 dev server (proxies /api HTTP + WS to http://127.0.0.1:3000)
+# Terminal 2: start Vite 7 dev server (proxies /api HTTP + WS to http://127.0.0.1:8421)
 pnpm run dev
 ```
 

@@ -19,6 +19,7 @@ use flow_contracts::{
 };
 use flow_engine::{FolderPreflightFacts, normalize_spec_doc_path};
 use flow_git_cas::worktree::ensure_workspace_git_exclude;
+use flow_harnesses::platform::paths;
 use tokio::{fs::OpenOptions, io::AsyncWriteExt, process::Command};
 
 const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -44,17 +45,7 @@ pub struct FolderInspection {
 /// spawning processes.
 #[must_use]
 pub fn is_path_writable_readonly(path: &Path, metadata: &Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        let _ = metadata;
-        rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()
-    }
-
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        !metadata.permissions().readonly()
-    }
+    paths::may_write(path, metadata)
 }
 
 /// Parses a Git `HEAD` file body into an active branch name or short commit hash.
@@ -525,12 +516,7 @@ pub fn probe_folder_preflight_facts_readonly(folder: &LinkedFolder) -> FolderPre
     };
     facts.directory_exists = true;
     facts.is_writable = is_path_writable_readonly(&folder.path, &meta);
-    #[cfg(unix)]
-    {
-        facts.free_disk_mb = rustix::fs::statvfs(&folder.path)
-            .ok()
-            .map(|s| s.f_bavail.saturating_mul(s.f_frsize) / (1024 * 1024));
-    }
+    facts.free_disk_mb = paths::free_space_mb(&folder.path);
     let Some(dirs) = resolve_git_dirs_readonly(&folder.path) else {
         (facts.has_nested_git_repo, _, _) = scan_tree_facts_readonly(&folder.path, false);
         return facts;
@@ -610,18 +596,10 @@ pub fn probe_folder_preflight_facts_readonly(folder: &LinkedFolder) -> FolderPre
         .flatten()
         .flatten()
         .any(|e| {
+            // Git runs any hook file on Windows; elsewhere only one that may run as a program.
             !e.file_name().to_string_lossy().ends_with(".sample")
-                && e.metadata().is_ok_and(|m| {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        m.is_file() && (m.permissions().mode() & 0o111 != 0)
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        m.is_file()
-                    }
-                })
+                && e.metadata().is_ok_and(|m| m.is_file())
+                && (cfg!(windows) || paths::is_executable(&e.path()).unwrap_or(false))
         });
     facts.is_large_repo = std::fs::read_dir(dirs.common_dir.join("objects/pack"))
         .into_iter()
@@ -653,32 +631,15 @@ pub async fn probe_existing_folder_status(path: &Path) -> (bool, Option<String>)
     (is_writable, git_branch)
 }
 
+/// Some write permission bit is set (on Unix, a folder with none is read-only); Windows
+/// folders have no such bits, and their read-only flag does not stop writes.
 fn has_write_mode_bit(metadata: &Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        (metadata.permissions().mode() & 0o222) != 0
-    }
-
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        true
-    }
+    cfg!(windows) || !metadata.permissions().readonly()
 }
 
 fn is_workspace_root_writable(workspace_root: &Path, root_metadata: &Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        has_write_mode_bit(root_metadata)
-            && rustix::fs::access(workspace_root, rustix::fs::Access::WRITE_OK).is_ok()
-    }
-
-    #[cfg(not(unix))]
-    {
-        let _ = (workspace_root, root_metadata);
-        true
-    }
+    cfg!(windows)
+        || (has_write_mode_bit(root_metadata) && paths::may_write(workspace_root, root_metadata))
 }
 
 /// Creates a uniquely named probe file inside `dir` and returns its path when writable.

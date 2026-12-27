@@ -1,7 +1,8 @@
 import { useContext, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { SettingsSectionProps } from '@prometheon/contracts';
-import { SettingRow, useI18n } from '@prometheon/ui';
+import { useNavigationStore } from '@prometheon/domain';
+import { Button, SettingRow, useI18n } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { SettingsClientsContext } from './SettingsPage';
 
@@ -29,6 +30,11 @@ export default function AboutSection(props: SettingsSectionProps): ReactElement 
       </SettingRow>
       <SettingRow label={t('settings.entry.about-address')} source="app_default" testId="settings-about-address" focused={focusedEntryId === 'about-address'}>
         <span className="font-mono text-xs text-foreground" data-testid="settings-about-address-value">{resolveApiBaseUrl()}</span>
+      </SettingRow>
+      <SettingRow label="Diagnostics" description="Check Git, the CLIs, the port and the data folder." source="app_default" testId="settings-about-diagnostics" focused={focusedEntryId === 'about-diagnostics'}>
+        <Button type="button" size="sm" variant="secondary" testId="settings-open-diagnostics" onClick={(): void => { useNavigationStore.getState().setActivePage('diagnostics'); }}>
+          Open diagnostics
+        </Button>
       </SettingRow>
     </div>
   );

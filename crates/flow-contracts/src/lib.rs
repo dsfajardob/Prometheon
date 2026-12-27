@@ -18,6 +18,7 @@ pub mod child_sessions;
 pub mod coordinator;
 pub mod dashboard;
 pub mod delivery;
+pub mod diagnostics;
 pub mod disclaimer;
 pub mod environment;
 pub mod export;
@@ -35,6 +36,7 @@ pub mod media_review;
 pub mod mixed;
 pub mod overrides;
 pub mod plans;
+pub mod platform;
 pub mod plugins;
 pub mod preferences;
 pub mod pricing;
@@ -61,10 +63,18 @@ pub use dashboard::{
     DashboardSeriesValue, DashboardTimePreset, KpiValue, OmittedRunReason, OmittedRunSummary,
     RecentConsumptionSummary,
 };
+pub use diagnostics::{
+    DiagnosticCheckId, DiagnosticCheckItem, DiagnosticSeverity, DiagnosticsReport,
+};
 pub use plans::{
     PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
     PlanWindowSample, PlanWindowState, PlansChangedFrame, PlansOverviewResponse,
     ProviderLimitEvent,
+};
+pub use platform::{
+    CapabilityAvailability, DesktopNotification, HostTool, KeepAwakeStatus, OpenOutcome,
+    OpenRequest, OsKind, PlatformCapabilities, PlatformCapability, PlatformCapabilityReport,
+    UpdateKeepAwakeRequest,
 };
 pub use pricing::{
     BillingClass, BillingMode, CostCeilingSettings, CostSource, DEFAULT_ARTIFACT_LIMIT_BYTES,
