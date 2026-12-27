@@ -880,6 +880,39 @@ async fn a_chosen_card_that_has_not_started_is_returned_out_of_the_round_and_the
     Ok(())
 }
 
+/// Two card codes that make one branch name ("K 1" and "K-1") are refused at the second card,
+/// 422 `card_branch_taken` naming the first, with nothing stored.
+#[tokio::test]
+async fn a_card_code_whose_branch_another_card_has_is_refused() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let hold = data.path().join("hold");
+    std::fs::write(&hold, "")?;
+    let (d, s) = session_of(data.path(), ws.path(), false).await?;
+    add_card(&d, &s, "K-1", &[]).await?;
+    let card = json!({"code": "K 1", "title": "Twin", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": []});
+    let uri = format!("/api/sessions/{}/cards", s.id);
+    let (st, body) = send(&d, Method::POST, &uri, card).await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["fields"][0]["code"], "card_branch_taken", "{body}");
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("Card K-1")),
+        "{body}"
+    );
+    let (_, read) = send(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{}", s.id),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(read["cards"].as_array().map(Vec::len), Some(1), "{read}");
+    std::fs::remove_file(&hold)?;
+    d.shutdown().await;
+    Ok(())
+}
+
 /// Creating, editing, returning and syncing cards refuse secrets, disallowed control characters
 /// and values past the character caps with 422 naming the field, storing and logging nothing.
 #[tokio::test]

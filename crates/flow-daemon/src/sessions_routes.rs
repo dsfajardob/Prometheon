@@ -4145,6 +4145,17 @@ async fn create_session_card_once(
         }
     };
 
+    // Two codes that make one branch name ("K 1" and "K-1") would share one card branch.
+    let branch = flow_contracts::card_branch_name(&session_id, &code);
+    let same = |c: &&SessionCard| flow_contracts::card_branch_name(&session_id, &c.code) == branch;
+    if let Some(other) = branch.as_ref().and(session.cards.iter().find(same)) {
+        let why = format!(
+            "Card {} already has the branch the code '{code}' makes; choose another code",
+            other.code
+        );
+        return Err(unprocessable_field("code", "card_branch_taken", why));
+    }
+
     // A card starts on the Backlog; only its work moves it on.
     if req.column != BoardColumn::Backlog {
         let why = "A new card starts on the Backlog; its work moves it on from there";
