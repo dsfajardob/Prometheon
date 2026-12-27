@@ -344,7 +344,16 @@ async fn an_approval_is_taken_once_and_stop_here_ends_the_session() -> TestResul
         post_gate(&d, &s.id, &first, "select-cards", wrong).await?,
         StatusCode::CONFLICT
     );
-    let approve = json!({"expected_version": 1, "decision": {"decision": "approve"}});
+    // A decision seen in a round the session is not in changes nothing.
+    let other_round =
+        json!({"expected_version": 1, "decision": {"decision": "approve"}, "round": 2});
+    let (st, body) = post_gate_body(&d, &s.id, &first, "decide", other_round).await?;
+    assert_eq!(
+        (st, &body["reason"]),
+        (StatusCode::CONFLICT, &json!("gate_round_stale")),
+        "{body}"
+    );
+    let approve = json!({"expected_version": 1, "decision": {"decision": "approve"}, "round": 1});
     assert_eq!(
         post_gate(&d, &s.id, &first, "decide", approve.clone()).await?,
         StatusCode::ACCEPTED

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  ChosenBranch,
   AgentId,
   AgentProfile,
   BrowseDirectoryResponse,
@@ -39,7 +40,6 @@ import {
   createPlanMeterClient,
   createSearchApiClient,
   createSettingsApiClient,
-  computeLast30DaysOverview,
   computeSessionUsage,
   localChatModels,
   selectActiveProjectRecord,
@@ -53,7 +53,6 @@ import {
 } from '@prometheon/domain';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { RecentMoneyTile, useRecentUsageTotals } from '../session/RecentMoneyTile';
 import { formatBreakReasonText, formatSessionStand } from '../session/sessionFormatters';
 import type {
   AppPage,
@@ -86,7 +85,6 @@ import {
   PageHeader,
   RunStatusBadge,
   SectionHeading,
-  StatTile,
   TokenChip,
   formatCurrency,
   formatNumber,
@@ -111,6 +109,8 @@ import { WatchWallPage } from './WatchWallPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 import type { FlowsStartWith } from '../flows/FlowsOverviewPage';
 import { describeSessionRounds } from '../workspace/ProjectSessionsTab';
+import { DashboardPage as ConsumptionDashboardPage } from '../dashboard/DashboardPage';
+import { DashboardClientContext } from '../dashboard/dashboardLinks';
 import { LocalChatModelsProvider } from '@prometheon/nodes';
 
 export interface WorkspacePagesProps {
@@ -280,8 +280,8 @@ function HomePage(props: {
   ): Promise<Project | null> =>
     useProjectStore.getState().createProject(spec002Client, req);
 
-  const handleDeleteProject = (projectId: ProjectId): Promise<boolean> =>
-    useProjectStore.getState().deleteProject(spec002Client, projectId);
+  const handleDeleteProject = (projectId: ProjectId, deleteBranches?: readonly ChosenBranch[]): Promise<boolean> =>
+    useProjectStore.getState().deleteProject(spec002Client, projectId, deleteBranches);
 
   const handleClearProjectErrors = (): void => {
     useProjectStore.getState().clearErrors();
@@ -420,8 +420,10 @@ function HomePage(props: {
           onBackToProjects={(): void => {
             onSelectWorkspaceProject(null);
           }}
-          onRemoveProject={async (): Promise<void> => {
-            if (await handleDeleteProject(activeBackendProject.id)) onSelectWorkspaceProject(null);
+          onRemoveProject={async (deleteBranches): Promise<boolean> => {
+            const removed = await handleDeleteProject(activeBackendProject.id, deleteBranches);
+            if (removed) onSelectWorkspaceProject(null);
+            return removed;
           }}
           projectFlows={projectFlows}
           agents={agents}
@@ -516,10 +518,6 @@ function HomePage(props: {
       />
     </div>
   );
-}
-
-function formatCompactTokenCount(tokens: number, locale: Locale): string {
-  return formatNumber(tokens, locale, { notation: 'compact', maximumFractionDigits: 1 });
 }
 
 function getSessionStatusTone(status: SessionStatus): BadgeTone {
@@ -659,16 +657,35 @@ function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | u
   );
 }
 
-function DashboardPage(props: {
-  readonly onOpenFlows: () => void;
-}): ReactElement {
+/** The Dashboard: what runs used at four levels, then the sessions with their live states. */
+function DashboardRoute(props: { readonly onOpenFlows: () => void }): ReactElement {
+  const client = useContext(DashboardClientContext);
+  const { t } = useI18n();
+  return (
+    <div data-testid="page-dashboard" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+      <ConsumptionDashboardPage
+        client={client}
+        onWatch={(): void => { useNavigationStore.getState().setActivePage('watch'); }}
+        actions={(
+          <ActionMenu ariaLabel={t('workspacePages.dashboardMenu')} testId="dashboard-menu">
+            <DropdownMenuItem testId="dashboard-open-compare" onSelect={(): void => { useNavigationStore.getState().setActivePage('compare'); }}>
+              {t('workspacePages.compare')}
+            </DropdownMenuItem>
+          </ActionMenu>
+        )}
+      >
+        <DashboardSessions onOpenFlows={props.onOpenFlows} />
+      </ConsumptionDashboardPage>
+    </div>
+  );
+}
+
+/** The sessions under the Dashboard's figures: a run going now, then each top session with those inside it. */
+function DashboardSessions(props: { readonly onOpenFlows: () => void }): ReactElement {
   const sessions = useSessionStore((state) => state.sessions);
   const harnesses = useAgentRosterStore((state) => state.harnesses);
   const agents = useAgentRosterStore((state) => state.agents);
   const priceOf = useMemo(() => buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents), [harnesses, agents]);
-  const overview = computeLast30DaysOverview(sessions, undefined, priceOf);
-  const recentTotals = useRecentUsageTotals(sessions.length);
-  const totalTokens = overview.totalInputTokens + overview.totalOutputTokens;
   // Top sessions, each followed by its sessions inside when the person shows them.
   const topSessions = sessions.filter(isTopSession);
   const sessionsInside = useSessionsInside(sessions);
@@ -677,49 +694,8 @@ function DashboardPage(props: {
   const n = (value: number): string => formatNumber(value, locale);
 
   return (
-    <div
-      data-testid="page-dashboard"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
-    >
-      <PageContainer>
-        <PageHeader
-          title={t('workspacePages.dashboard')}
-          meta={
-            <span className="text-xs text-muted-foreground">{t('workspacePages.last30Days')}</span>
-          }
-          actions={
-            <ActionMenu ariaLabel={t('workspacePages.dashboardMenu')} testId="dashboard-menu">
-              <DropdownMenuItem testId="dashboard-open-compare" onSelect={(): void => { useNavigationStore.getState().setActivePage('compare'); }}>
-                {t('workspacePages.compare')}
-              </DropdownMenuItem>
-            </ActionMenu>
-          }
-        />
-
-        <DashboardActiveRunCard onOpenFlows={props.onOpenFlows} />
-
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-          <StatTile
-            label={t('workspacePages.sessionsCompleted')}
-            value={`${n(overview.completedSessions)} / ${n(overview.totalSessions)}`}
-            hint={t('workspacePages.sessionsHint', { active: n(overview.activeSessions), waiting: n(overview.needsYouCount) })}
-          />
-          <StatTile
-            label={t('workspacePages.turnsCompleted')}
-            value={n(overview.turnsCompleted)}
-          />
-          <StatTile
-            label={t('workspacePages.cardsDone')}
-            value={`${n(overview.cardsDone)} / ${n(overview.cardsTotal)}`}
-          />
-          <StatTile
-            label={t('workspacePages.col.tokens')}
-            value={formatCompactTokenCount(totalTokens, locale)}
-            hint={`${t('ui.tokens.in', { count: formatCompactTokenCount(overview.totalInputTokens, locale) })} · ${t('ui.tokens.out', { count: formatCompactTokenCount(overview.totalOutputTokens, locale) })}`}
-          />
-          <RecentMoneyTile totals={recentTotals} />
-        </div>
-
+    <div className="space-y-4">
+      <DashboardActiveRunCard onOpenFlows={props.onOpenFlows} />
         <section aria-label={t('workspacePages.usageBySession')} className="space-y-2">
           <SectionHeading
             title={t('workspacePages.usageBySession')}
@@ -813,7 +789,6 @@ function DashboardPage(props: {
             </div>
           )}
         </section>
-      </PageContainer>
     </div>
   );
 }
@@ -1247,7 +1222,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
     case 'search':
       return <SearchRoute onOpenHit={props.onOpenSearchHit ?? ((): void => {})} />;
     case 'dashboard':
-      return <DashboardPage onOpenFlows={onOpenFlows} />;
+      return <DashboardRoute onOpenFlows={onOpenFlows} />;
     case 'watch': {
       const stream = apiClient?.eventStreamClient?.();
       const getWatchActive = spec003Client?.getWatchActive;

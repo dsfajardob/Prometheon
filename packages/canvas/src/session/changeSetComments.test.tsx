@@ -162,7 +162,7 @@ describe('comments on a step\'s change, its send back and its delivery', () => {
     replies = [{ status: 202, body: {} }];
     fireEvent.click(button(screen.getByTestId('turn-gate-banner'), 'Send back'));
     await waitFor(() => { expect(calls).toHaveLength(1); });
-    expect(calls[0]).toEqual({ method: 'POST', url: '/api/sessions/ses_c/gates/gate_1/decide', body: { expected_version: 1, decision: { decision: 'send_back', note: '' } } });
+    expect(calls[0]).toEqual({ method: 'POST', url: '/api/sessions/ses_c/gates/gate_1/decide', body: { expected_version: 1, round: 2, decision: { decision: 'send_back', note: '' } } });
   });
 
   it('Approve with open comments shows the daemon\'s sentence and approves when confirmed', async () => {
@@ -176,8 +176,8 @@ describe('comments on a step\'s change, its send back and its delivery', () => {
     fireEvent.click(within(ask).getByTestId('turn-gate-open-comments-accept'));
     await waitFor(() => { expect(calls).toHaveLength(2); });
     expect(calls.map((c) => c.body)).toEqual([
-      { expected_version: 1, decision: { decision: 'approve' } },
-      { expected_version: 1, decision: { decision: 'approve' }, confirm_open_comments: true },
+      { expected_version: 1, round: 2, decision: { decision: 'approve' } },
+      { expected_version: 1, round: 2, decision: { decision: 'approve' }, confirm_open_comments: true },
     ]);
     expect(screen.queryByTestId('turn-gate-refused')).toBeNull();
   });

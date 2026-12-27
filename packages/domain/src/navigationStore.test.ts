@@ -168,6 +168,7 @@ describe('useNavigationStore', () => {
     nav.togglePinnedFlow('flow_a');
     nav.toggleExpandedProject('prj_b');
     nav.setShowArchived(true);
+    nav.toggleArchivedShown('agents');
     const stored = window.localStorage.getItem(SIDEBAR_PREFS_STORAGE_KEY);
     expect(parseSidebarPrefs(stored)).toEqual({
       collapsed: true,
@@ -176,6 +177,7 @@ describe('useNavigationStore', () => {
       pinnedFlowIds: ['flow_a'],
       expandedProjectIds: ['prj_b'],
       showArchived: true,
+      archivedShownIn: ['agents'],
     });
 
     // A reset reads the browser's preferences back instead of clearing them.
@@ -190,7 +192,7 @@ describe('useNavigationStore', () => {
   it('recovers from corrupt or partial stored preferences field by field', () => {
     const defaults = parseSidebarPrefs(null);
     expect(defaults).toEqual({
-      collapsed: false, sidebarWidthPx: 240, pinnedProjectIds: [], pinnedFlowIds: [], expandedProjectIds: [], showArchived: false,
+      collapsed: false, sidebarWidthPx: 240, pinnedProjectIds: [], pinnedFlowIds: [], expandedProjectIds: [], showArchived: false, archivedShownIn: [],
     });
     for (const raw of ['{not json', '[1,2]', 'null', '42']) expect(parseSidebarPrefs(raw)).toEqual(defaults);
     window.localStorage.setItem(

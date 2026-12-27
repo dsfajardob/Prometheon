@@ -396,6 +396,7 @@ mod tests {
                     }),
                     supports_vision: None,
                     local: None,
+                    tokenizer: None,
                 })
                 .into_iter()
                 .collect(),

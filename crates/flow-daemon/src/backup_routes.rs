@@ -21,8 +21,8 @@ use axum::{
     routing::{get, patch, post},
 };
 use flow_contracts::{
-    CreateBackupRequest, CreateBackupResponse, DailyBackupSchedule, FieldValidationError,
-    ProjectId, RestoreBackupRequest, RestoreBackupResponse, RestorePreview,
+    BlobSweepReport, CreateBackupRequest, CreateBackupResponse, DailyBackupSchedule,
+    FieldValidationError, ProjectId, RestoreBackupRequest, RestoreBackupResponse, RestorePreview,
     StorageSettingsResponse, StorageUsageBreakdown, StorageUsageCategory as Cat,
     StorageUsageCategoryEntry, StorageUsageResponse, UpdateStorageSettingsRequest, WorkspacePaths,
     now_utc_ms,
@@ -42,6 +42,7 @@ use crate::{
     },
     error::{DaemonError, Spec002ApiError},
     lock::acquire_dir_lock,
+    retention_gc::sweep_known_workspaces,
     routes::AppState,
     settings::{read_daily_backup_schedule, update_daily_backup_schedule},
     workspace_stores::{is_blank_or_relative_path, validate_workspace_dir},
@@ -77,7 +78,7 @@ pub struct DailyBackupTickReport {
     pub failed: usize,
 }
 
-/// Sub-router exposing the 5 storage/backup endpoints under `/api`.
+/// Sub-router exposing the 6 storage/backup endpoints under `/api`.
 pub fn backup_router() -> Router<AppState> {
     Router::new()
         .route("/storage/usage", get(get_storage_usage))
@@ -85,6 +86,7 @@ pub fn backup_router() -> Router<AppState> {
         .route("/storage/restore/preview", post(preview_restore))
         .route("/storage/restore", post(restore_backup))
         .route("/storage/settings", patch(patch_storage_settings))
+        .route("/storage/gc", post(run_blob_gc))
 }
 
 fn require_absolute_path(path: &Path, field: &str) -> Result<(), Spec002ApiError> {
@@ -182,6 +184,12 @@ fn aggregate_usage(
         daily_backup,
         measured_at_utc_ms: now_utc_ms(),
     }
+}
+
+/// `POST /api/storage/gc`: sweeps the blobs no record names from every known workspace now
+/// ([`crate::retention_gc`]) and answers what went.
+async fn run_blob_gc(State(state): State<AppState>) -> Json<BlobSweepReport> {
+    Json(Box::pin(sweep_known_workspaces(&state, now_utc_ms())).await)
 }
 
 async fn get_storage_usage(

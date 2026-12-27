@@ -1122,6 +1122,7 @@ describe('AgentsTab', () => {
     // Delete action displays 409 agent_in_use ErrorBanner showing project & flow slot
     fireEvent.click(screen.getByTestId('agent-actions-menu-agt_global_ok'));
     fireEvent.click(screen.getByTestId('agent-delete-agt_global_ok'));
+    fireEvent.click(screen.getByTestId('delete-impact-confirm'));
     await waitFor(() => {
       const errorBanner = screen.getByTestId('agents-error-banner');
       expect(errorBanner.textContent).toContain('Prometheon App');

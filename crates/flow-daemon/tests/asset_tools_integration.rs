@@ -1214,6 +1214,7 @@ async fn session_palette_fills_templates_and_pictures_carry_art_references() -> 
         expected_version: pre.version,
         decision: GateDecision::Approve,
         confirm_open_comments: None,
+        round: None,
     })?;
     send(
         &d,

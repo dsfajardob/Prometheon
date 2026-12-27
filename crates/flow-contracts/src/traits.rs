@@ -1135,6 +1135,12 @@ pub trait HarnessRegistry: Send + Sync {
     fn sub_agent_token_accounting(&self, _id: &HarnessId) -> crate::SubAgentTokenAccounting {
         crate::SubAgentTokenAccounting::NotReported
     }
+
+    /// The registered prompt tokenizer whose id a model's definition names
+    /// (`HarnessModelDef::tokenizer`). `None` by default: that prompt's tokens are estimated.
+    fn prompt_tokenizer(&self, _tokenizer: &str) -> Option<Arc<dyn crate::PromptTokenizer>> {
+        None
+    }
 }
 
 /// One part of the app the emergency stop must halt (sessions, runs, triggers, and whatever

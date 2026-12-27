@@ -55,6 +55,8 @@ const STABLE_MS: i64 = FILE_WATCH_STABLE_SECONDS as i64 * 1000;
 const HELD_RETRY_MS: i64 = 60_000;
 /// Ticks between two looks at whether the computer should be kept awake.
 const AWAKE_EVERY_TICKS: u32 = 15;
+/// The ticks between two purges of Recently Deleted: a day.
+const PURGE_EVERY_TICKS: u32 = 86_400;
 /// A workspace whose read found no enabled trigger is not read again for this long. A trigger
 /// changed in this daemon clears the marks at once; one another instance writes is seen
 /// within this bound.
@@ -1165,6 +1167,17 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> tokio::task::JoinHandl
                 _ = every.tick() => {}
             }
             Box::pin(tick(&state, state.triggers.now_utc_ms())).await;
+            // At start, then once a day: what waited 7 days in Recently Deleted is purged, and
+            // the blobs no record names are swept (against the files' real times).
+            if n % PURGE_EVERY_TICKS == 0 {
+                let now = state.triggers.now_utc_ms();
+                Box::pin(crate::retention::purge_expired(&state, now)).await;
+                let real_now = flow_contracts::now_utc_ms();
+                Box::pin(crate::retention_gc::sweep_known_workspaces(
+                    &state, real_now,
+                ))
+                .await;
+            }
             if n % AWAKE_EVERY_TICKS == 0 {
                 keep_awake(&state).await;
             }

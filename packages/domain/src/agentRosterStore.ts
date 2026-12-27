@@ -261,7 +261,8 @@ export const useAgentRosterStore: UseBoundStore<
       fieldErrors: {},
     });
     try {
-      const agents = await client.listAgents(projectId);
+      // The whole roster, archived agents too: a flow node still names one; lists hide them.
+      const agents = await client.listAgents(projectId, { includeArchived: true });
       set({
         agents,
         loadingAgents: false,

@@ -491,19 +491,54 @@ fn highest_card_code(cards: &[SessionCard]) -> u32 {
 /// Generates the next sequential board card code (`C-1`, `C-2`, ...) above every code the
 /// session holds and above `issued`, the highest it ever issued
 /// (`WorkspaceDb::card_code_high`): a deleted card's code is never issued again, so a new
-/// card never gets the branch a deleted one left.
+/// card never gets the branch a deleted one left. A code whose branch a card of `sid` has
+/// ([`card_with_branch_of`], a typed `C 5` for `C-5`) is skipped.
 #[must_use]
-pub fn next_card_code(cards: &[SessionCard], issued: u32) -> String {
-    let existing_codes: HashSet<&str> = cards.iter().map(|card| card.code.as_str()).collect();
+pub fn next_card_code(sid: &SessionId, cards: &[SessionCard], issued: u32) -> String {
     let max_suffix = highest_card_code(cards).max(issued);
 
     let mut candidate_num = max_suffix.saturating_add(1).max(1);
     loop {
         let candidate = format!("C-{candidate_num}");
-        if !existing_codes.contains(candidate.as_str()) {
+        if card_with_branch_of(sid, cards, &candidate).is_none() {
             return candidate;
         }
         candidate_num = candidate_num.saturating_add(1);
+    }
+}
+
+/// The card of session `sid` on `cards` whose branch is the one `code` makes, compared without
+/// case (a file system that ignores case keeps one of the two): two such cards would share one
+/// branch. `None` when `code` makes no branch.
+#[must_use]
+pub fn card_with_branch_of<'a>(
+    sid: &SessionId,
+    cards: &'a [SessionCard],
+    code: &str,
+) -> Option<&'a SessionCard> {
+    let branch = flow_contracts::card_branch_name(sid, code)?.to_ascii_lowercase();
+    let same = |c: &&SessionCard| {
+        flow_contracts::card_branch_name(sid, &c.code)
+            .is_some_and(|b| b.eq_ignore_ascii_case(&branch))
+    };
+    cards.iter().find(same)
+}
+
+/// `code`, or when another card has its branch ([`card_with_branch_of`]) the first
+/// `<code>-<n>` (`n` from 2) whose branch is free: a card an agent syncs is renamed, never
+/// refused.
+#[must_use]
+pub fn free_card_code(sid: &SessionId, cards: &[SessionCard], code: String) -> String {
+    if card_with_branch_of(sid, cards, &code).is_none() {
+        return code;
+    }
+    let mut n: u32 = 2;
+    loop {
+        let candidate = format!("{code}-{n}");
+        if card_with_branch_of(sid, cards, &candidate).is_none() {
+            return candidate;
+        }
+        n = n.saturating_add(1);
     }
 }
 
@@ -533,6 +568,10 @@ fn row_to_session(
     let mut session: Session = serde_json::from_str(&session_json)?;
     // Written once outside the session's JSON: the column is the record.
     session.first_version_at_utc_ms = col_first_version;
+    // The archive and delete marks are their columns (step 65), never the JSON.
+    let mark = |col: &str| row.try_get::<Option<i64>, _>(col).ok().flatten();
+    session.archived_at_utc_ms = mark("archived_at_utc_ms");
+    session.deleted_at_utc_ms = mark("deleted_at_utc_ms");
     // The launch snapshot is written once at insert; the column wins over later rewrites.
     if let Some(raw) = col_snapshot {
         session.launch_snapshot = Some(serde_json::from_str(&raw)?);
@@ -849,17 +888,19 @@ impl WorkspaceDb {
         &self,
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Vec<Session>, DaemonError> {
-        self.read_sessions(project_override, "", None).await
+        self.read_sessions(project_override, "", None, true).await
     }
 
     /// At most `limit` sessions in the order of [`Self::list_sessions`], those after `after`
-    /// (the `updated_at_utc_ms` and id of the last session a page showed).
+    /// (the `updated_at_utc_ms` and id of the last session a page showed); archived ones only
+    /// with `include_archived`, left out before the limit.
     pub async fn list_sessions_page(
         &self,
         project_override: Option<(&ProjectId, &str)>,
         after: Option<(i64, String)>,
         limit: u32,
         top_only: bool,
+        include_archived: bool,
     ) -> Result<Vec<Session>, DaemonError> {
         let page = (
             after.as_ref().map(|a| a.0),
@@ -867,7 +908,7 @@ impl WorkspaceDb {
             i64::from(limit),
         );
         let filter = if top_only { PAGE_AFTER_TOP } else { PAGE_AFTER };
-        self.read_sessions(project_override, filter, Some(page))
+        self.read_sessions(project_override, filter, Some(page), include_archived)
             .await
     }
 
@@ -897,24 +938,38 @@ impl WorkspaceDb {
         &self,
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Vec<Session>, DaemonError> {
-        self.read_sessions(project_override, NOT_ENDED, None).await
+        self.read_sessions(project_override, NOT_ENDED, None, true)
+            .await
     }
 
     /// The sessions `filter` (a constant `WHERE` clause, or empty) keeps, with their folders;
-    /// with `page`, the binds of [`PAGE_AFTER`] and at most its limit of them.
+    /// with `page`, the binds of [`PAGE_AFTER`] and at most its limit of them; archived ones only
+    /// `with_archived`.
     async fn read_sessions(
         &self,
         project_override: Option<(&ProjectId, &str)>,
         filter: &'static str,
         page: Option<SessionPage>,
+        with_archived: bool,
     ) -> Result<Vec<Session>, DaemonError> {
         let tail = if page.is_some() { "LIMIT ?3" } else { "" };
+        // A deleted session waits in Recently Deleted: no list shows it.
+        let live = if with_archived {
+            "deleted_at_utc_ms IS NULL"
+        } else {
+            "deleted_at_utc_ms IS NULL AND archived_at_utc_ms IS NULL"
+        };
+        let filter = if filter.is_empty() {
+            format!("WHERE {live}")
+        } else {
+            format!("{filter} AND {live}")
+        };
         let ids = format!(
             "SELECT id FROM sessions {filter} ORDER BY updated_at_utc_ms DESC, id ASC {tail}"
         );
         let sql = format!(
             "SELECT session_json, spec_id, spec_version, launch_snapshot_json,
-             first_version_at_utc_ms
+             first_version_at_utc_ms, archived_at_utc_ms, deleted_at_utc_ms
              FROM sessions {filter}
              ORDER BY updated_at_utc_ms DESC, id ASC {tail}"
         );
@@ -956,19 +1011,162 @@ impl WorkspaceDb {
         Ok(sessions)
     }
 
-    /// Loads a [`Session`] by [`SessionId`], or `None` if absent.
+    /// Loads a [`Session`] by [`SessionId`], or `None` if absent or deleted.
     pub async fn get_session(
         &self,
         id: &SessionId,
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Option<Session>, DaemonError> {
-        let row = sqlx::query(
-            "SELECT session_json, spec_id, spec_version, launch_snapshot_json,
-             first_version_at_utc_ms
-             FROM sessions
+        self.read_session(id, project_override, false).await
+    }
+
+    /// The session `id` and every session inside it (`top_session_id`), deleted or not.
+    pub async fn session_tree_with_deleted(
+        &self,
+        id: &SessionId,
+    ) -> Result<Vec<Session>, DaemonError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1 ORDER BY created_at_utc_ms",
+        )
+        .bind(id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        let mut tree = Vec::with_capacity(ids.len());
+        for one in ids {
+            tree.extend(self.read_session(&SessionId::new(one), None, true).await?);
+        }
+        Ok(tree)
+    }
+
+    /// Sets (`Some`) or clears the archive mark (or with `deleted`, the soft-delete mark of a
+    /// top session) of `id` and every session inside it; `false` when none changed. Nothing
+    /// else changes: a restore gets back all they held.
+    pub async fn set_session_mark(
+        &self,
+        id: &SessionId,
+        deleted: bool,
+        at: Option<i64>,
+    ) -> Result<bool, DaemonError> {
+        let sql = if deleted {
+            "UPDATE sessions SET deleted_at_utc_ms = ?2 WHERE (id = ?1 OR top_session_id = ?1)
+             AND (deleted_at_utc_ms IS NULL) = (?2 IS NOT NULL)
+             AND EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND parent_session_id IS NULL)"
+        } else {
+            "UPDATE sessions SET archived_at_utc_ms = ?2
+             WHERE (id = ?1 OR top_session_id = ?1) AND deleted_at_utc_ms IS NULL"
+        };
+        let done = sqlx::query(sql).bind(id.as_str()).bind(at);
+        Ok(done.execute(self.pool()).await?.rows_affected() > 0)
+    }
+
+    /// The deleted top sessions: id, title and when each was deleted, the newest first.
+    pub async fn list_deleted_sessions(
+        &self,
+    ) -> Result<Vec<(SessionId, String, i64)>, DaemonError> {
+        let rows: Vec<(String, Option<String>, i64)> = sqlx::query_as(
+            "SELECT id, json_extract(session_json, '$.title'), deleted_at_utc_ms FROM sessions
+             WHERE deleted_at_utc_ms IS NOT NULL AND parent_session_id IS NULL
+             ORDER BY deleted_at_utc_ms DESC, id ASC",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let rows = rows.into_iter();
+        Ok(rows
+            .map(|(id, title, at)| (SessionId::new(id), title.unwrap_or_default(), at))
+            .collect())
+    }
+
+    /// Keeps the branches chosen at the delete of the top session `id` for its purge (none
+    /// clears them), in its row: the trash record.
+    pub async fn set_purge_branches(
+        &self,
+        id: &SessionId,
+        names: &[flow_contracts::ChosenBranch],
+    ) -> Result<(), DaemonError> {
+        let names = serde_json::to_string(names)?;
+        sqlx::query(
+            "UPDATE sessions SET session_json = CASE WHEN ?2 = '[]'
+                THEN json_remove(session_json, '$.purge_branches')
+                ELSE json_set(session_json, '$.purge_branches', json(?2)) END
              WHERE id = ?1",
         )
         .bind(id.as_str())
+        .bind(names)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// The branches [`Self::set_purge_branches`] kept for the session `id`; a value that does
+    /// not read as (folder, branch) pairs is none, never all.
+    pub async fn purge_branches(
+        &self,
+        id: &SessionId,
+    ) -> Result<Vec<flow_contracts::ChosenBranch>, DaemonError> {
+        let raw: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT json_extract(session_json, '$.purge_branches') FROM sessions WHERE id = ?1",
+        )
+        .bind(id.as_str())
+        .fetch_optional(self.pool())
+        .await?;
+        let raw = raw.flatten();
+        Ok(raw
+            .and_then(|r| serde_json::from_str(&r).ok())
+            .unwrap_or_default())
+    }
+
+    /// The result branches every run of this store published.
+    pub async fn list_run_result_branches(&self) -> Result<Vec<String>, DaemonError> {
+        let names: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT DISTINCT json_extract(b.value, '$.branch')
+             FROM runs, json_each(runs.result_branches_json) AS b
+             WHERE runs.result_branches_json IS NOT NULL",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        Ok(names.into_iter().flatten().collect())
+    }
+
+    /// The archive and delete marks of every marked session, by id, for search hits.
+    pub async fn session_marks(
+        &self,
+    ) -> Result<HashMap<String, (Option<i64>, Option<i64>)>, DaemonError> {
+        let rows: Vec<(String, Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT id, archived_at_utc_ms, deleted_at_utc_ms FROM sessions
+             WHERE archived_at_utc_ms IS NOT NULL OR deleted_at_utc_ms IS NOT NULL",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().map(|(id, a, d)| (id, (a, d))).collect())
+    }
+
+    /// How many agent runs the sessions `ids` hold (every session's with `None`).
+    pub async fn count_session_runs(&self, ids: Option<&[SessionId]>) -> Result<u32, DaemonError> {
+        let list = ids.map(|ids| serde_json::to_string(&ids)).transpose()?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM invocations
+             WHERE ?1 IS NULL OR session_id IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(list)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    async fn read_session(
+        &self,
+        id: &SessionId,
+        project_override: Option<(&ProjectId, &str)>,
+        with_deleted: bool,
+    ) -> Result<Option<Session>, DaemonError> {
+        let row = sqlx::query(
+            "SELECT session_json, spec_id, spec_version, launch_snapshot_json,
+             first_version_at_utc_ms, archived_at_utc_ms, deleted_at_utc_ms
+             FROM sessions
+             WHERE id = ?1 AND (?2 OR deleted_at_utc_ms IS NULL)",
+        )
+        .bind(id.as_str())
+        .bind(with_deleted)
         .fetch_optional(self.pool())
         .await?;
 
@@ -1314,12 +1512,68 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// Deletes a [`Session`], every session inside it (whose `top_session_id` it is), their
-    /// `session_folders` bindings, the files they collected with their tries and picture
-    /// requests, and the handovers of its tree with their folders (HANDOVER-03), in one
-    /// transaction. Returns `true` if the session's own row was removed.
-    pub async fn delete_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
+    /// Deletes a [`Session`], every session inside it (whose `top_session_id` it is) and every
+    /// row of the store keyed by those sessions, their runs or their agent runs (bindings, files,
+    /// handovers, runs, agent runs with their prompt parts, tool calls and events, gates,
+    /// questions, chats, rounds…), in one transaction. Kept on purpose: its finished runs as day
+    /// totals (`usage_kept`, the local day at `offset_minutes`) and the session's measures; a
+    /// limit or trigger history row only loses its link to it. Returns `true` if the session's
+    /// own row was removed.
+    pub async fn delete_session(
+        &self,
+        id: &SessionId,
+        offset_minutes: i32,
+    ) -> Result<bool, DaemonError> {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        // The tree's sessions (`s`), their runs (`r`) and agent runs (`i`), read before
+        // anything goes.
+        for statement in [
+            "CREATE TEMP TABLE IF NOT EXISTS purge_ids (kind TEXT NOT NULL, id TEXT NOT NULL)",
+            "DELETE FROM temp.purge_ids",
+            "INSERT INTO temp.purge_ids SELECT 's', id FROM sessions WHERE id = ?1 OR top_session_id = ?1",
+        ] {
+            sqlx::query(statement)
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await?;
+        }
+        const S: &str = "(SELECT id FROM temp.purge_ids WHERE kind = 's')";
+        const R: &str = "(SELECT id FROM temp.purge_ids WHERE kind = 'r')";
+        const I: &str = "(SELECT id FROM temp.purge_ids WHERE kind = 'i')";
+        let runs = format!(
+            "INSERT INTO temp.purge_ids SELECT DISTINCT 'r', run_id FROM (
+             SELECT run_id FROM invocations WHERE session_id IN {S}
+             UNION SELECT run_id FROM events WHERE session_id IN {S} OR top_session_id IN {S}
+             UNION SELECT run_id FROM usage_records WHERE session_id IN {S}
+             UNION SELECT run_id FROM prompt_parts WHERE session_id IN {S}
+             UNION SELECT run_id FROM card_run_intervals WHERE session_id IN {S}
+             UNION SELECT run_id FROM cut_runs WHERE session_id IN {S}
+             UNION SELECT run_id FROM conversations WHERE session_id IN {S}
+             UNION SELECT run_id FROM processes WHERE session_id IN {S}
+             UNION SELECT run_id FROM test_runs WHERE session_id IN {S}
+             UNION SELECT run_id FROM asset_catalog WHERE session_id IN {S}
+             UNION SELECT run_id FROM asset_tries WHERE session_id IN {S}
+             UNION SELECT run_id FROM picture_requests WHERE session_id IN {S}
+             ) WHERE run_id IS NOT NULL"
+        );
+        // A row is the tree's when it names one of its sessions, or names none and one of its
+        // runs or agent runs (`keys`): another session's row always stays.
+        let own = |keys: &str| format!("(session_id IN {S} OR (session_id IS NULL AND ({keys})))");
+        let by_run = own(&format!("run_id IN {R}"));
+        let invocations = format!(
+            "INSERT INTO temp.purge_ids SELECT DISTINCT 'i', inv FROM (
+             SELECT id AS inv FROM invocations WHERE {by_run}
+             UNION SELECT invocation_id FROM usage_records WHERE {by_run}
+             UNION SELECT invocation_id FROM events WHERE {by_run}
+             UNION SELECT invocation_id FROM prompt_parts WHERE {by_run}
+             ) WHERE inv IS NOT NULL"
+        );
+        for statement in [runs, invocations] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *tx)
+                .await?;
+        }
+        crate::usage_kept::keep_tree_usage(&mut tx, id, offset_minutes).await?;
         let handed: Vec<(String, String)> = sqlx::query_as(
             "DELETE FROM handovers
              WHERE ?1 IN (top_session_id, parent_session_id, child_session_id)
@@ -1328,29 +1582,88 @@ impl WorkspaceDb {
         .bind(id.as_str())
         .fetch_all(&mut *tx)
         .await?;
-        for statement in [
-            "DELETE FROM session_folders WHERE session_id IN
-             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
-            "DELETE FROM card_file_views WHERE session_id IN
-             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
-            "DELETE FROM pending_candidate_swaps WHERE session_id IN
-             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
-            "DELETE FROM review_comments WHERE session_id IN
-             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
-            "DELETE FROM change_sets WHERE session_id IN
-             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
-            "DELETE FROM asset_catalog WHERE session_id IN
-             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
-            "DELETE FROM asset_tries WHERE session_id IN
-             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
-            "DELETE FROM picture_requests WHERE session_id IN
-             (SELECT id FROM sessions WHERE id = ?1 OR top_session_id = ?1)",
-            "DELETE FROM sessions WHERE top_session_id = ?1",
+        let by_run_or_inv = own(&format!("run_id IN {R} OR invocation_id IN {I}"));
+        let conversations = format!("(SELECT id FROM conversations WHERE {by_run})");
+        let mut statements = vec![
+            format!(
+                "DELETE FROM agent_messages WHERE invocation_id IN {I} OR conversation_id IN {conversations}"
+            ),
+            format!("DELETE FROM conversations WHERE id IN {conversations}"),
+            format!("DELETE FROM chat_messages WHERE invocation_id IN {I}"),
+            format!(
+                "DELETE FROM tool_calls WHERE invocation_id IN {I} OR consult_invocation_id IN {I}"
+            ),
+            format!(
+                "DELETE FROM test_results WHERE test_run_id IN (SELECT id FROM test_runs WHERE {by_run})"
+            ),
+            format!("DELETE FROM user_questions WHERE session_id IN {S}"),
+            format!("DELETE FROM events WHERE top_session_id IN {S} OR {by_run_or_inv}"),
+            format!("DELETE FROM invocations WHERE id IN {I}"),
+            format!("DELETE FROM runs WHERE id IN {R}"),
+            format!("UPDATE provider_limit_events SET session_id = NULL WHERE session_id IN {S}"),
+            format!(
+                "UPDATE provider_limit_events SET invocation_id = NULL WHERE invocation_id IN {I}"
+            ),
+            format!("UPDATE plan_readings SET invocation_id = NULL WHERE invocation_id IN {I}"),
+            format!("UPDATE trigger_runs SET session_id = NULL WHERE session_id IN {S}"),
+            // Append-only while its session lives: the guard is lifted for this delete only.
+            "DROP TRIGGER IF EXISTS session_gate_decisions_no_delete".to_owned(),
+            format!("DELETE FROM session_gate_decisions WHERE session_id IN {S}"),
+            "CREATE TRIGGER IF NOT EXISTS session_gate_decisions_no_delete
+             BEFORE DELETE ON session_gate_decisions
+             BEGIN
+                 SELECT RAISE(ABORT, 'session_gate_decisions is append-only');
+             END"
+            .to_owned(),
+        ];
+        for table in ["invocation_usage", "run_processes", "sub_runs"] {
+            statements.push(format!("DELETE FROM {table} WHERE invocation_id IN {I}"));
+        }
+        for table in ["node_runs", "worktree_leases"] {
+            statements.push(format!("DELETE FROM {table} WHERE run_id IN {R}"));
+        }
+        for table in [
+            "prompt_parts",
+            "asset_catalog",
+            "asset_tries",
+            "picture_requests",
         ] {
-            sqlx::query(statement)
-                .bind(id.as_str())
-                .execute(&mut *tx)
-                .await?;
+            statements.push(format!("DELETE FROM {table} WHERE {by_run_or_inv}"));
+        }
+        let by_inv = own(&format!("invocation_id IN {I}"));
+        statements.push(format!("DELETE FROM artifacts WHERE {by_inv}"));
+        for table in ["card_run_intervals", "cut_runs", "processes", "test_runs"] {
+            statements.push(format!("DELETE FROM {table} WHERE {by_run}"));
+        }
+        for table in [
+            "session_folders",
+            "card_file_views",
+            "pending_candidate_swaps",
+            "review_comments",
+            "change_sets",
+            "chats",
+            "dashboard_points",
+            "unpinned_kpis",
+            "session_pins",
+            "session_rounds",
+            "session_timeline_spans",
+            "session_checkpoints",
+            "session_cost_limits",
+            "session_gates",
+            "recovery_notices",
+            "deliveries",
+        ] {
+            statements.push(format!("DELETE FROM {table} WHERE session_id IN {S}"));
+        }
+        statements.push("DELETE FROM sessions WHERE top_session_id = ?1".to_owned());
+        statements.push("DELETE FROM temp.purge_ids".to_owned());
+        for statement in statements {
+            let binds = statement.contains("?1");
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(statement));
+            if binds {
+                query = query.bind(id.as_str());
+            }
+            query.execute(&mut *tx).await?;
         }
         let result = sqlx::query("DELETE FROM sessions WHERE id = ?1")
             .bind(id.as_str())
@@ -2448,8 +2761,8 @@ mod tests {
             (db.update_session(&shrunk, grown.updated_at_utc_ms).await?).ok_or("no session")?;
         let issued = db.card_code_high(&sid).await?;
         assert_eq!(issued, 2);
-        assert_eq!(next_card_code(&shrunk.cards, issued), "C-3");
-        assert_eq!(next_card_code(&shrunk.cards, 0), "C-2");
+        assert_eq!(next_card_code(&sid, &shrunk.cards, issued), "C-3");
+        assert_eq!(next_card_code(&sid, &shrunk.cards, 0), "C-2");
 
         // What a read derives is never stored, whoever writes the filled copy back.
         let mut filled = shrunk.clone();
@@ -2475,7 +2788,7 @@ mod tests {
             assert!(!raw.contains(key), "{key} in {raw}");
         }
 
-        assert!(db.delete_session(&sid).await?);
+        assert!(db.delete_session(&sid, 0).await?);
         let sf_after: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM session_folders WHERE session_id = ?1")
                 .bind(sid.as_str())
@@ -2656,7 +2969,7 @@ mod tests {
         assert_eq!(ro.count_open_review_comments(&sid, &card_a).await?, 0);
 
         // Deleting the session deletes all of its comments across cards.
-        assert!(db.delete_session(&sid).await?);
+        assert!(db.delete_session(&sid, 0).await?);
         assert!(ro.list_review_comments(&sid, &card_a).await?.is_empty());
         assert!(ro.list_review_comments(&sid, &card_b).await?.is_empty());
         Ok(())

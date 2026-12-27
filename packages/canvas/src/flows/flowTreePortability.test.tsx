@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundledFlowImportResponse, FlowConfigFile, FlowConsumerRef, FlowGraph, FlowId, FlowSummary, FlowTreeBundle, ImportQuarantineReport } from '@prometheon/contracts';
-import { createHarnessConfigApiClient, parseAndValidateFlowConfigJson, useAppSettingsStore } from '@prometheon/domain';
+import { createHarnessConfigApiClient, parseAndValidateFlowConfigJson, useAppSettingsStore, useNavigationStore } from '@prometheon/domain';
 import type { HarnessConfigApiClient } from '@prometheon/domain';
 import { FlowConfigModal } from './FlowConfigModal';
 import { FlowImportModal } from './FlowImportModal';
@@ -42,6 +42,8 @@ describe('Flows directory: flows that run flows, exported and imported together 
     Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 });
     useAppSettingsStore.setState({ settings: {} });
+    localStorage.clear();
+    useNavigationStore.setState({ archivedShownIn: [] });
   });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -101,6 +103,9 @@ describe('Flows directory: flows that run flows, exported and imported together 
     await waitFor(() => { expect(screen.getByTestId('flow-tree-notice').textContent).toContain('Child is archived'); });
     expect(archiveFlow).toHaveBeenCalledWith('flw_child', true);
     expect(screen.getByTestId('flow-tree-notice').textContent).toContain(warning);
+    // Archived flows leave the list until Show archived is on.
+    expect(screen.queryByTestId('created-flow-card-flw_child')).toBeNull();
+    fireEvent.click(screen.getByTestId('flows-show-archived'));
     expect(screen.getByTestId('created-flow-archived-flw_child')).toBeTruthy();
   });
 

@@ -16,6 +16,7 @@ pub mod change_sets;
 pub mod chat;
 pub mod child_sessions;
 pub mod coordinator;
+pub mod dashboard;
 pub mod delivery;
 pub mod disclaimer;
 pub mod environment;
@@ -40,6 +41,7 @@ pub mod pricing;
 pub mod processes;
 pub mod projects_agents;
 pub mod prompt_lab;
+pub mod prompt_parts;
 pub mod questions;
 pub mod repeat;
 pub mod run_keys;
@@ -53,6 +55,12 @@ pub mod tools;
 pub mod traits;
 pub mod trials;
 pub mod triggers;
+pub use dashboard::{
+    BigNumberDelta, DashboardBucketPoint, DashboardChartMetric, DashboardCut, DashboardKpi,
+    DashboardLevel, DashboardQueryParams, DashboardResponse, DashboardRow, DashboardRowKind,
+    DashboardSeriesValue, DashboardTimePreset, KpiValue, OmittedRunReason, OmittedRunSummary,
+    RecentConsumptionSummary,
+};
 pub use plans::{
     PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
     PlanWindowSample, PlanWindowState, PlansOverviewResponse, ProviderLimitEvent,
@@ -201,6 +209,7 @@ pub use projects_agents::{
     generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use prompt_lab::*;
+pub use prompt_parts::*;
 pub use questions::{
     AgentDecisionRecord, AnswerQuestionsRequest, AnswerQuestionsResponse, AskUserQuestionInput,
     AskUserToolInput, QUESTION_CHOICE_MAX_CHARS, QUESTION_CHOICES_MAX, QUESTION_CHOICES_MIN,
@@ -260,13 +269,14 @@ pub use sessions_turns::{
 pub use settings::AppSettings;
 pub use storage::{
     AGENT_FILE_SCHEMA_VERSION, BACKUP_ARCHIVE_VERSION, BackupArchiveEntry, BackupArchiveManifest,
-    BackupContentCounts, CreateBackupRequest, CreateBackupResponse, DAILY_BACKUP_INTERVAL_MS,
-    DaemonSettingsFile, DailyBackupSchedule, DeleteImpactCounts, DeleteImpactPreview,
-    FLOW_FILE_SCHEMA_VERSION, PROJECT_SETTINGS_SCHEMA_VERSION, RestoreBackupRequest,
-    RestoreBackupResponse, RestorePreview, RestoreReplacementCounts,
-    SESSION_TEMPLATE_FILE_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION, StorageSettingsResponse,
-    StorageUsageBreakdown, StorageUsageCategory, StorageUsageCategoryEntry, StorageUsageResponse,
-    StorageVersionHeader, UndeliveredBranch, UnknownKeys, UpdateStorageSettingsRequest,
+    BackupContentCounts, BlobSweepReport, ChosenBranch, CreateBackupRequest, CreateBackupResponse,
+    DAILY_BACKUP_INTERVAL_MS, DaemonSettingsFile, DailyBackupSchedule, DeleteImpactCounts,
+    DeleteImpactPreview, FLOW_FILE_SCHEMA_VERSION, PROJECT_SETTINGS_SCHEMA_VERSION,
+    RestoreBackupRequest, RestoreBackupResponse, RestorePreview, RestoreReplacementCounts,
+    RetentionDeletedItem, RetentionItemKind, SESSION_TEMPLATE_FILE_SCHEMA_VERSION,
+    SETTINGS_SCHEMA_VERSION, SoftDeleteRequest, StorageSettingsResponse, StorageUsageBreakdown,
+    StorageUsageCategory, StorageUsageCategoryEntry, StorageUsageResponse, StorageVersionHeader,
+    UndeliveredBranch, UnknownKeys, UpdateStorageSettingsRequest,
 };
 pub use studio::*;
 pub use tools::{

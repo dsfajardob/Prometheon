@@ -225,6 +225,8 @@ async fn comments(d: &RunningDaemon, ws: &Path) -> TestResult {
     )
     .await?;
     assert_eq!(status, 204);
+    let purge = format!("/api/retention/purge/session/{sid}");
+    assert_eq!(call(d, Method::DELETE, &purge, Value::Null).await?.0, 204);
     let count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM review_comments WHERE session_id = ?1")
             .bind(sid.as_str())

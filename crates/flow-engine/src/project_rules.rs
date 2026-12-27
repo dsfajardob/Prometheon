@@ -321,10 +321,12 @@ pub fn compose_origin_labeled_prompts(
             | PromptPartOrigin::LibrarySkills
             | PromptPartOrigin::PinnedContext
             | PromptPartOrigin::PluginContext
+            | PromptPartOrigin::PluginSkill
             | PromptPartOrigin::CardContext
             | PromptPartOrigin::PeerQuestion
             | PromptPartOrigin::RuntimeFooter
-            | PromptPartOrigin::ArtDirection => {}
+            | PromptPartOrigin::ArtDirection
+            | PromptPartOrigin::HandedInput => {}
         }
     }
 
@@ -1111,7 +1113,8 @@ pub fn flow_template_from_config(
                 label,
                 description,
                 required_output,
-                required: true,
+                // A node that is off in the flow file is shown but needs no agent.
+                required: agent.enabled != Some(false),
                 turn_title,
                 is_loop_member: if in_loop { Some(true) } else { None },
             }
@@ -1921,6 +1924,7 @@ mod tests {
                         price_per_mtok: None,
                         supports_vision: None,
                         local: None,
+                        tokenizer: None,
                     },
                     HarnessModelDef {
                         id: "claude-sonnet-4-6".to_owned(),
@@ -1934,6 +1938,7 @@ mod tests {
                         price_per_mtok: None,
                         supports_vision: None,
                         local: None,
+                        tokenizer: None,
                     },
                     HarnessModelDef {
                         id: "claude-haiku-4-5".to_owned(),
@@ -1943,6 +1948,7 @@ mod tests {
                         price_per_mtok: None,
                         supports_vision: None,
                         local: None,
+                        tokenizer: None,
                     },
                 ],
             ),
@@ -1962,6 +1968,7 @@ mod tests {
                     price_per_mtok: None,
                     supports_vision: None,
                     local: None,
+                    tokenizer: None,
                 }],
             ),
             "Antigravity" => ("Antigravity", "agy", Vec::new()),
@@ -3792,6 +3799,27 @@ mod tests {
             .find(|p| p.origin == O::HandoffBrief)
             .and_then(|p| p.source.as_deref());
         assert_eq!(brief_src, None);
+        Ok(())
+    }
+
+    /// A node that is off in the flow file is shown as an optional slot: binding the team with
+    /// no agent for it leaves that slot valid, while every slot that runs still needs one.
+    #[test]
+    fn a_slot_whose_node_is_off_in_the_file_is_shown_but_not_required() -> Result<(), String> {
+        let text = include_str!("../../../definitions/flows/tpl_software_factory.json");
+        let config: FlowConfigFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let tpl = flow_template_from_config(&config, &HashMap::new());
+        let off: Vec<&str> = (tpl.role_slots.iter())
+            .filter(|s| !s.required)
+            .map(|s| s.slot_key.as_str())
+            .collect();
+        assert_eq!(off, ["agent-breaker"]);
+        let eval = evaluate_flow_binding(&tpl, &HashMap::new(), &HashMap::new(), &[], false);
+        for slot in &eval.slot_readiness {
+            let optional = off.contains(&slot.slot_key.as_str());
+            assert_eq!(slot.valid, optional, "{}", slot.slot_key);
+            assert_eq!(slot.issues.is_empty(), optional, "{}", slot.slot_key);
+        }
         Ok(())
     }
 }

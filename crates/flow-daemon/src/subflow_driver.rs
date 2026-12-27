@@ -407,16 +407,26 @@ async fn hand_over(
 }
 
 /// Refuses the work of a child that changed a Git folder it may only read: its head is no
-/// longer the one the child started at, or it holds changes not committed.
+/// longer the one the child started at, or its changes not committed differ from those it had
+/// when the child started (a child started before they were kept: it holds any).
 async fn read_only_kept(child: &Session, folders: &[LinkedFolder]) -> ContractResult<()> {
     let starts = child.child_of.as_ref().map(|l| &l.start_commits);
+    let before = child
+        .child_of
+        .as_ref()
+        .and_then(|l| l.read_only_status.as_ref());
     let read_only = (folders.iter())
         .filter(|f| f.access == FolderAccessMode::ReadOnly && f.is_git_repo == Some(true));
     for folder in read_only {
         let start = starts.and_then(|s| s.get(&folder.id));
         let moved = start.is_some() && head_of(&folder.path, "HEAD").await.as_ref() != start;
-        let status = git_text(&folder.path, &["status", "--porcelain"]).await;
-        if moved || !status.is_ok_and(|s| s.trim().is_empty()) {
+        let had: BTreeSet<String> = (before.and_then(|b| b.get(&folder.id)))
+            .map(|lines| lines.iter().cloned().collect())
+            .unwrap_or_default();
+        let changed = status_lines(&folder.path)
+            .await
+            .is_none_or(|now| now != had);
+        if moved || changed {
             return Err(said(format!(
                 "The session inside changed '{}', which it may only read, so its work was not taken ({READ_ONLY_MODIFIED}).",
                 folder.label
@@ -599,7 +609,7 @@ impl SubFlowDriver {
             .collect();
         let narrowed = tree::narrow_child_folders(&offered, req.folder_access.as_deref());
         let narrowed = narrowed.map_err(said)?;
-        let mut start_commits = BTreeMap::new();
+        let (mut start_commits, mut read_only_status) = (BTreeMap::new(), BTreeMap::new());
         for folder in &folders {
             let Some(given) = narrowed.iter().find(|n| n.folder_id == folder.id) else {
                 continue;
@@ -616,7 +626,13 @@ impl SubFlowDriver {
             if folder.is_git_repo != Some(true) {
                 continue;
             }
-            // A folder it may only read keeps its head, which its end is checked against.
+            // A folder it may only read keeps its head and its changes, which its end is checked
+            // against.
+            if given.access == FolderAccessMode::ReadOnly
+                && let Some(lines) = status_lines(&folder.path).await
+            {
+                read_only_status.insert(folder.id.clone(), lines.into_iter().collect());
+            }
             let at = match given.access {
                 FolderAccessMode::ReadWrite => {
                     let bases = (base, bases.get(&folder.id).map(String::as_str));
@@ -644,6 +660,7 @@ impl SubFlowDriver {
             depth: NonZeroU32::new(depth).unwrap_or(NonZeroU32::MIN),
             session_path,
             start_commits,
+            read_only_status: Some(read_only_status).filter(|s| !s.is_empty()),
             card_code: card.map(|c| c.code.clone()),
             paused_with_parent: None,
             given_values: given.clone(),
@@ -795,6 +812,14 @@ async fn start_commit(
         &name.map_or("HEAD".to_owned(), |n| format!("refs/heads/{n}")),
     )
     .await
+}
+
+/// The lines of `git status --porcelain` in `dir`, each trimmed, every untracked file listed.
+async fn status_lines(dir: &Path) -> Option<BTreeSet<String>> {
+    let args = ["status", "--porcelain", "--untracked-files=all"];
+    let out = git_text(dir, &args).await.ok()?;
+    let lines = out.lines().map(str::trim).filter(|l| !l.is_empty());
+    Some(lines.map(str::to_owned).collect())
 }
 
 async fn head_of(dir: &Path, rev: &str) -> Option<String> {

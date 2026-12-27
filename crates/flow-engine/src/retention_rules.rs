@@ -16,6 +16,8 @@ pub const FAILED_ROUND_BACKOFF_MAX_MS: u64 = 300_000;
 /// How long a blob nothing refers to stays, so a write that has not recorded its reference yet
 /// keeps its blob.
 pub const BLOB_GC_GRACE_MS: i64 = 300_000;
+/// The grace of a blob only the `assets` catalog names (an upload whose text is not saved yet).
+pub const CATALOG_ONLY_BLOB_GRACE_MS: i64 = 24 * 60 * 60 * 1_000;
 /// How long a soft-deleted item can be recovered.
 pub const SOFT_DELETE_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
@@ -40,18 +42,25 @@ pub fn compute_failed_round_backoff_ms(failures_in_a_row: u32) -> u64 {
 pub struct BlobFacts {
     pub hash: Blake3Hash,
     pub db_references: u64,
+    /// The `assets` catalog names it (not counted in `db_references`).
+    pub catalogued: bool,
     pub written_at_utc_ms: i64,
 }
 
 /// The blobs a sweep may remove: no record refers to them and they are at least
-/// [`BLOB_GC_GRACE_MS`] old. A blob written after `now` (a clock moved back) stays.
+/// [`BLOB_GC_GRACE_MS`] old ([`CATALOG_ONLY_BLOB_GRACE_MS`] when the catalog names them). A blob
+/// written after `now` (a clock moved back) stays.
 #[must_use]
 pub fn select_gc_eligible_blobs(blobs: &[BlobFacts], now_utc_ms: i64) -> Vec<Blake3Hash> {
     blobs
         .iter()
         .filter(|b| {
-            b.db_references == 0
-                && now_utc_ms.saturating_sub(b.written_at_utc_ms) >= BLOB_GC_GRACE_MS
+            let grace = if b.catalogued {
+                CATALOG_ONLY_BLOB_GRACE_MS
+            } else {
+                BLOB_GC_GRACE_MS
+            };
+            b.db_references == 0 && now_utc_ms.saturating_sub(b.written_at_utc_ms) >= grace
         })
         .map(|b| b.hash.clone())
         .collect()
@@ -99,6 +108,7 @@ mod tests {
         let blob = |name: &str, refs: u64, age: i64| BlobFacts {
             hash: Blake3Hash(name.to_owned()),
             db_references: refs,
+            catalogued: name.starts_with("catalog"),
             written_at_utc_ms: now - age,
         };
         let blobs = [
@@ -107,11 +117,17 @@ mod tests {
             blob("old", 0, 9_000_000),
             blob("referenced", 1, 9_000_000),
             blob("future", 0, -1),
+            blob("catalog-day-old", 0, CATALOG_ONLY_BLOB_GRACE_MS),
+            blob("catalog-hours-old", 0, CATALOG_ONLY_BLOB_GRACE_MS - 1),
         ];
         let got = select_gc_eligible_blobs(&blobs, now);
         assert_eq!(
             got,
-            [Blake3Hash("at-grace".into()), Blake3Hash("old".into())]
+            [
+                Blake3Hash("at-grace".into()),
+                Blake3Hash("old".into()),
+                Blake3Hash("catalog-day-old".into())
+            ]
         );
     }
 

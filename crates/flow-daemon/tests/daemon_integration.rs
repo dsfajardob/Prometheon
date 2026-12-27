@@ -2848,7 +2848,11 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             "name",
             "root_path",
             "created_at_utc_ms",
-            "updated_at_utc_ms"
+            "updated_at_utc_ms",
+            // A removed project's mark (EPC-013 CONSUMPTION-04): still a list entry, no records.
+            "removed_at_utc_ms",
+            // The branches ticked at a project's removal, deleted at its purge (EPC-018 review).
+            "removed_delete_branches_json"
         ]
     );
 

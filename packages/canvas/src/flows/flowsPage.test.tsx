@@ -38,6 +38,7 @@ import {
   detectLoopExecutionGroups,
   findBuiltInFlowGraphTemplate,
   getLoopParentMap,
+  isFlowNodeDisabled,
   listBuiltInFlowGraphTemplates,
   parseFlowConfigFile,
   parseFlowConfigFileDocument,
@@ -382,7 +383,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
 
     // Directory view is separate from Graph view
@@ -499,19 +500,19 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(
       screen.getByTestId('delete-created-flow-flow-parallel-fanout'),
     );
-    expect(screen.getByTestId('flow-confirm-modal').textContent).toContain(
-      'Delete flow?',
+    expect(screen.getByTestId('delete-impact-dialog').textContent).toContain(
+      'Recently Deleted',
     );
-    fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
+    fireEvent.click(screen.getByTestId('delete-impact-cancel'));
     expect(screen.getByTestId('flows-created-count').textContent).toBe('2');
 
     fireEvent.click(screen.getByTestId('created-flow-menu-flow-parallel-fanout'));
     fireEvent.click(
       screen.getByTestId('delete-created-flow-flow-parallel-fanout'),
     );
-    fireEvent.click(screen.getByTestId('flow-confirm-accept'));
+    fireEvent.click(screen.getByTestId('delete-impact-confirm'));
     await waitFor(() => {
-      expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
+      expect(screen.queryByTestId('delete-impact-dialog')).toBeNull();
       expect(
         screen.queryByTestId('created-flow-card-flow-parallel-fanout'),
       ).toBeNull();
@@ -562,7 +563,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
 
     // Instantiate Software Factory -> transitions to DedicatedFlowGraphView
@@ -787,7 +788,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
 
     // Click + New Flow -> transitions to DedicatedFlowGraphView
@@ -875,7 +876,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     // Wait for auto-seed to populate all 14 starter agents
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
     expect(mockHarness.seedDefaultAgentsMock).toHaveBeenCalledTimes(1);
 
@@ -884,7 +885,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const agentsPage = screen.getByTestId('page-agents');
     expect(
       within(agentsPage).getByTestId('agents-count-badge').textContent,
-    ).toBe('25 agents');
+    ).toBe('26 agents');
 
     // 6 raw CLI harnesses
     expect(
@@ -979,7 +980,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
 
     fireEvent.click(
@@ -1169,7 +1170,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
 
     fireEvent.click(
@@ -1280,7 +1281,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
 
     fireEvent.click(
@@ -1402,7 +1403,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
 
     // Export JSON directly from a template card in FlowsOverviewPage
@@ -1819,7 +1820,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
 
     fireEvent.click(
@@ -2102,10 +2103,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toBe(false);
     // Inner-loop edges remain visible inside dev-loop
     expect(
-      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-backend-qa'),
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-backend-breaker'),
     ).toBe(true);
     expect(
-      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-frontend-qa'),
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-frontend-breaker'),
     ).toBe(true);
     expect(
       readableTopology.rfEdges.some((e) => e.id === 'edge-sf-qa-loopback'),
@@ -2190,7 +2191,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       registry: createDefaultPluginRegistry(),
     });
     const wsEdge = executingTopology.rfEdges.find(
-      (e) => e.id === 'edge-sf-backend-qa',
+      (e) => e.id === 'edge-sf-backend-breaker',
     );
     expect(wsEdge?.className).toContain('prometheon-edge-executing');
   });
@@ -2210,7 +2211,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
 
     fireEvent.click(screen.getByTestId('flows-create-new'));
@@ -2647,7 +2648,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
     fireEvent.click(screen.getByTestId('use-flow-template-tpl_code_qa_loop'));
 
@@ -2712,7 +2713,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
     fireEvent.click(screen.getByTestId('use-flow-template-tpl_code_qa_loop'));
     const baseGraph = useFlowGraphStore.getState().toFlowGraph();
@@ -3188,6 +3189,46 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(canvas.getAttribute('data-focused-turn-id')).toBe('');
   });
 
+  it('14b) the off-by-default Breaker renders dimmed in the standard team and the Step drawer turns it on (1440x900)', async () => {
+    expect(window.innerWidth).toBe(1440);
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockHarness = createMockHarnessClient(starterAgents);
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={createMockFlowClient()}
+        harnessClient={mockHarness.client}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents.length).toBeGreaterThan(0);
+    });
+    fireEvent.click(screen.getByTestId('use-flow-template-tpl_software_factory'));
+    const canvas = screen.getByTestId('flow-canvas');
+    const card = (): HTMLElement => within(canvas).getByTestId('node-card-agent-breaker');
+    expect(card().getAttribute('data-disabled')).toBe('true');
+    expect(card().className).toContain('opacity-60');
+    expect(within(canvas).getByTestId('node-card-disabled-badge-agent-breaker')).toBeTruthy();
+    expect(within(canvas).getByTestId('node-card-agent-qa').getAttribute('data-disabled')).toBe('false');
+    const tokenViolation = /#[0-9a-f]{3,6}|-(zinc|slate|gray|neutral)-|-(black|white)\b|dark:|transition-all/;
+    for (const el of [card(), ...card().querySelectorAll('*')]) {
+      expect(el.getAttribute('class') ?? '').not.toMatch(tokenViolation);
+    }
+
+    // The standard Enable control of the Step drawer turns it on at once; the card is no longer dimmed.
+    fireEvent.click(screen.getByTestId('timeline-turn-turn_3_impl'));
+    const drawer = screen.getByTestId('step-inspector-drawer');
+    expect(within(drawer).getByTestId('step-node-disabled-badge-agent-breaker').textContent).toBe('Disabled');
+    const toggle = within(drawer).getByTestId('step-node-toggle-enabled-agent-breaker');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(toggle);
+    const breaker = useFlowGraphStore.getState().nodes.find((n) => n.id === 'agent-breaker');
+    expect(breaker !== undefined && isFlowNodeDisabled(breaker)).toBe(false);
+    expect(card().getAttribute('data-disabled')).toBe('false');
+    expect(within(drawer).queryByTestId('step-node-disabled-badge-agent-breaker')).toBeNull();
+  });
+
   it('15) FlowConfigModal displays pre-export secret warnings with location and gates copy/download until acknowledged (1440x900)', async () => {
     expect(window.innerWidth).toBe(1440);
     expect(window.innerHeight).toBe(900);
@@ -3399,7 +3440,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(25);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(26);
     });
     fireEvent.click(screen.getByTestId('flows-import-json-button'));
     const wbModal = screen.getByTestId('flow-import-json-modal');

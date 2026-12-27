@@ -1251,7 +1251,7 @@ mod tests {
         ];
         let before = [
             sample(Some("pricer"), priced(), json!({ "total_eur": 39 }))?,
-            sample(Some("agent-qa"), verdict, json!("Approved: looks good"))?,
+            sample(Some("agent-qa"), verdict, json!("Approved."))?,
         ];
         let round = |n| NonZeroU32::new(n).ok_or("round 0");
         let input = cases["snapshot"]["input"].as_str().ok_or("input")?;
