@@ -327,6 +327,11 @@ fn data_folder(root: &Path, marked: bool) -> TestResult<PathBuf> {
     if marked {
         std::fs::write(data.join(DATA_MARKER_FILE), "")?;
     }
+    // A daemon ended with kill -9 left its owner file and no `.writer.lock` survives.
+    std::fs::write(
+        data.join(".writer.lock.owner"),
+        r#"{"pid":1,"process":"x"}"#,
+    )?;
     Ok(data)
 }
 
@@ -397,6 +402,10 @@ fn uninstall_removes_only_what_prometheon_put_there() -> TestResult {
         assert!(data.join("state.db-archive/2019.sql").is_file(), "{args:?}");
         if removes_data {
             assert!(String::from_utf8(out.stderr.clone())?.contains("photos"));
+            assert!(String::from_utf8(out.stdout.clone())?.contains("Prometheon is uninstalled."));
+            // No lock file of this command's own is left behind.
+            assert!(!data.join(".writer.lock").exists());
+            assert!(!data.join(".writer.lock.owner").exists());
         }
 
         let other = Command::new(notes.join("prometheon"))
@@ -464,9 +473,14 @@ fn update_installs_a_runnable_release_and_refuses_anything_else() -> TestResult 
             .output()
     };
 
+    // A record planted as a link to a file outside is never written through.
+    let outside = root.join("outside.txt");
+    std::fs::write(&outside, "keep")?;
+    std::os::unix::fs::symlink(&outside, install.join(".prometheon-previous"))?;
     let good = release(root, "good", None, "new", |_| Ok(()))?;
     let out = update(&good)?;
     assert!(out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&outside)?, "keep");
     assert_eq!(
         std::fs::read_to_string(install.join("ui/index.html"))?,
         "new"
@@ -728,6 +742,81 @@ fn update_keeps_foreign_leftovers_and_rolls_back_a_failed_ui_step() -> TestResul
         std::fs::read_to_string(install.join("ui/index.html"))?,
         "new"
     );
+    Ok(())
+}
+
+/// A default data folder that is a link to a folder holding someone's files is not marked.
+#[test]
+fn a_linked_default_data_folder_is_never_marked() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = tmp.path();
+    for dir in ["bin", "home"] {
+        std::fs::create_dir(root.join(dir))?;
+    }
+    fake_path(&root.join("bin"), "2.45.1")?;
+    let home = root.join("home");
+    let bare = |args: &[&str]| {
+        let mut cmd = Command::new(BIN);
+        cmd.env_clear()
+            .env("PATH", root.join("bin"))
+            .env("HOME", &home)
+            .env("TMPDIR", root)
+            .env("FLOW_DISABLE_OS_OPEN", "1")
+            .env("RUST_LOG", "off")
+            .args(args)
+            .stdin(Stdio::null());
+        cmd
+    };
+    let shown = String::from_utf8(bare(&["where"]).output()?.stdout)?;
+    let default = shown
+        .lines()
+        .find_map(|l| l.strip_prefix("data_dir: "))
+        .map(PathBuf::from)
+        .ok_or("no data_dir")?;
+    // Safety: the default must resolve inside the temporary HOME.
+    assert!(default.starts_with(&home), "{}", default.display());
+    let project = root.join("project");
+    std::fs::create_dir_all(project.join("agents"))?;
+    std::fs::write(project.join("agents/research-notes.md"), "mine")?;
+    std::fs::create_dir_all(default.parent().ok_or("no parent")?)?;
+    std::os::unix::fs::symlink(&project, &default)?;
+
+    let mut daemon = Daemon(bare(&["start", "--no-open", "--port", "0"]).spawn()?);
+    wait_for_daemon(&mut daemon, &project)?;
+    assert!(bare(&["stop"]).output()?.status.success());
+    let started = Instant::now();
+    while daemon.0.try_wait()?.is_none() {
+        assert!(started.elapsed() < Duration::from_secs(60), "still running");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!project.join(DATA_MARKER_FILE).exists());
+    Ok(())
+}
+
+/// A kept data folder whose lock file cannot be opened is no reason to refuse: nothing in it is
+/// touched, and no "started meanwhile" is claimed.
+#[test]
+fn uninstall_keeping_data_goes_on_when_the_lock_cannot_be_opened() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data = data_folder(tmp.path(), true)?;
+    std::fs::write(data.join(".writer.lock"), "")?;
+    std::fs::set_permissions(
+        data.join(".writer.lock"),
+        std::fs::Permissions::from_mode(0o400),
+    )?;
+    let install = tmp.path().join("install");
+    std::fs::create_dir(&install)?;
+    std::fs::copy(BIN, install.join("prometheon"))?;
+    let out = Command::new(install.join("prometheon"))
+        .env_clear()
+        .args(["uninstall", "--yes", "--data-dir"])
+        .arg(&data)
+        .stdin(Stdio::null())
+        .output()?;
+    assert!(out.status.success(), "{out:?}");
+    assert!(!String::from_utf8(out.stderr)?.contains("meanwhile"));
+    assert!(!install.join("prometheon").exists());
+    assert!(data.join("state.db").exists());
     Ok(())
 }
 

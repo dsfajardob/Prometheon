@@ -66,7 +66,8 @@ pub fn may_mark_data_dir(data_dir: &Path) -> bool {
         Err(err) => err.kind() == std::io::ErrorKind::NotFound,
         Ok(mut entries) => entries.next().is_none(),
     };
-    fresh || default.as_deref() == Some(data_dir)
+    // A default folder that is a link may point at anyone's folder: only `fresh` marks it.
+    fresh || (default.as_deref() == Some(data_dir) && !is_link(data_dir))
 }
 
 /// Writes the data folder's marker when `allowed` and nothing has that name yet; an existing
@@ -309,35 +310,54 @@ fn plan_removal(
 /// Removes what `removal` lists while holding the data folder's writer lock, so no Prometheon can
 /// start over the folder in between; refuses when one holds it.
 fn carry_out(removal: &Removal, data_dir: &Path) -> Result<String, String> {
-    // A folder no Prometheon ever locked gets no lock file from this command.
-    let locked_before = exists(&data_dir.join(crate::lock::LOCK_FILE_NAME));
-    let lock = if exists(data_dir) && (locked_before || !removal.data.is_empty()) {
-        Some(crate::lock::acquire_dir_lock(data_dir).map_err(|_| {
-            format!(
-                "Prometheon started over '{}' meanwhile: quit it or run `prometheon stop` first; nothing was removed.",
-                data_dir.display()
-            )
-        })?)
+    // A folder no Prometheon ever locked gets no lock file from this command, unless its data
+    // is removed; then the lock file this command made goes too.
+    let lock_path = data_dir.join(crate::lock::LOCK_FILE_NAME);
+    let made_lock = !exists(&lock_path);
+    let removes_data = !removal.data.is_empty();
+    let lock = if exists(data_dir) && (!made_lock || removes_data) {
+        match crate::lock::acquire_dir_lock(data_dir) {
+            Ok(lock) => Some(lock),
+            Err(crate::lock::DirLockError::AlreadyLocked { .. }) => {
+                return Err(format!(
+                    "Prometheon started over '{}' meanwhile: quit it or run `prometheon stop` first; nothing was removed.",
+                    data_dir.display()
+                ));
+            }
+            // Nothing in a kept data folder is touched, so a lock that cannot be taken there
+            // (read-only, another user's) is no reason to stop.
+            Err(crate::lock::DirLockError::Io { .. }) if !removes_data => None,
+            Err(err @ crate::lock::DirLockError::Io { .. }) => {
+                return Err(format!(
+                    "Cannot lock the data folder ({err}); nothing was removed."
+                ));
+            }
+        }
     } else {
         None
     };
     let folder = removal.launcher.as_ref().map(|_| removal.dir.as_path());
     let note = remove_binary(&removal.exe, folder)?;
     let mut failed = Vec::new();
-    let mut remove = |path: &PathBuf| {
-        if let Err(err) = remove_entry(path) {
+    // A file already gone counts as removed (letting the lock go removes its owner file).
+    let mut remove = |path: &PathBuf| match remove_entry(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
             failed.push(format!("  {}: {err}", path.display()));
         }
+        Ok(()) | Err(_) => {}
     };
     let (early, late): (Vec<&PathBuf>, Vec<&PathBuf>) =
         removal.data.iter().partition(|path| !late_entry(path));
     removal.install.iter().chain(early).for_each(&mut remove);
     drop(lock);
     late.into_iter().for_each(&mut remove);
+    if made_lock && removes_data {
+        remove(&lock_path);
+    }
     if removal.launcher.is_some() {
         let _ = std::fs::remove_dir(&removal.dir);
     }
-    if !removal.data.is_empty() {
+    if removes_data {
         let _ = std::fs::remove_dir(data_dir);
     }
     let mut lines = if failed.is_empty() {
@@ -542,8 +562,15 @@ pub async fn update(archive: &Path, data_dir: &Path) -> Result<String, String> {
             ));
         }
     }
+    // The record is made anew, never written through a link planted in its place.
     if let Some(name) = old_exe.file_name() {
-        let _ = std::fs::write(dir.join(OLD_RECORD_FILE), name.as_encoded_bytes());
+        let record = dir.join(OLD_RECORD_FILE);
+        let _ = remove_entry(&record);
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&record)
+            .and_then(|mut file| file.write_all(name.as_encoded_bytes()));
     }
     Ok(format!(
         "Updated to {version} from '{}'. Restart Prometheon to use it; the previous version is kept as '{}'.",
