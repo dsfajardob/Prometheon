@@ -660,6 +660,8 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
     });
     for (const [key, keyCode] of [['Tab', 9], ['Escape', 27]] as const) fireEvent.keyDown(input, { key, keyCode, shiftKey: key === 'Tab' });
     expect(onParentKey.mock.calls).toEqual([['Tab', false], ['Escape', false]]);
+    // No renderer's name on screen (calm, FIX-016-C).
+    expect(screen.queryByText(/DOM Renderer/)).toBeNull();
   });
 
   it('supports dual-theme XtermLogViewer palettes, clipboard copy, and smart bottom-pinned auto-scroll', async () => {

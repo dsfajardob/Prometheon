@@ -533,9 +533,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          <Badge tone="neutral">
-            {xtermFallback ? 'Plain-text view' : 'DOM Renderer'}
-          </Badge>
+          {xtermFallback ? <Badge tone="neutral">Plain-text view</Badge> : null}
           <Badge
             tone={logs.length > 0 ? 'info' : 'neutral'}
             className="tabular-nums"

@@ -901,8 +901,13 @@ describe('Home sections, flow facts and running turn avatars (HOME-03, 1440x900)
     expect(screen.getByTestId('home-running-elapsed-ses_run').textContent).toBe('10 min');
     expect(formatElapsed(72 * 3_600_000 + 5 * 60_000)).toBe('3 d 0 h');
 
-    // Continue lists three; flows show the daemon's counts and nothing it did not report.
+    // One pulsing dot per row: the session's, never its running turn's too.
+    const row = screen.getByTestId('home-running-ses_run');
+    expect([...row.querySelectorAll('.animate-pulse')].filter((dot) => !dot.classList.contains('animate-none!'))).toHaveLength(1);
+
+    // Continue lists three, none of them running now; flows show the daemon's counts and nothing it did not report.
     expect(within(screen.getByTestId('home-section-continue')).getAllByTestId(/^home-continue-card-/)).toHaveLength(3);
+    expect(screen.queryByTestId('home-continue-card-ses_run')).toBeNull();
     expect(screen.getByTestId('flow-runs-flw_ran').textContent).toBe('4 runs');
     expect(screen.getByTestId('flow-last-run-flw_ran').textContent).toBe('1 hour ago');
     expect(screen.queryByTestId('flow-run-facts-flw_new')).toBeNull();

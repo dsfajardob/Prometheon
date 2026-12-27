@@ -110,7 +110,8 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
               </button>
               <span className="hidden shrink-0 items-center gap-1 sm:flex" role="group" aria-label={`Turns of ${session.title}`}>
                 {strip.turnDots.map((dot) => (
-                  <StatusIndicator key={dot.turnId} shape={turnShape(dot.status)} testId={`home-running-dot-${session.id}-${dot.turnId}`} />
+                  // The row's own dot is the one that pulses: the turn dots stay still.
+                  <StatusIndicator key={dot.turnId} shape={turnShape(dot.status)} className="animate-none!" testId={`home-running-dot-${session.id}-${dot.turnId}`} />
                 ))}
               </span>
               <AgentAvatarStack agentIds={strip.workingAgentIds} agents={agents} testId={`home-running-agents-${session.id}`} />

@@ -23,6 +23,7 @@ import {
   buildRunPriceLookup,
   computeContinueSessions,
   computeLast30DaysOverview,
+  computeRunningNowStrips,
   createBuilderApiClient,
   createPictureRequestApiClient,
   describeSessionStand,
@@ -373,10 +374,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
 
   // A session stopped at a gate does not go on, so it is not offered under Continue.
   // A session inside is counted under its top session, never listed on its own.
-  const resumableSessions = useMemo<readonly Session[]>(
-    () => sessions.filter((session) => session.status !== 'Stopped' && isTopSession(session)),
-    [sessions],
-  );
+  // A session that Running now lists is not listed again under Continue.
+  const resumableSessions = useMemo<readonly Session[]>(() => {
+    const running = new Set(computeRunningNowStrips(sessions, 0).map((strip) => strip.session.id));
+    return sessions.filter((session) => session.status !== 'Stopped' && isTopSession(session) && !running.has(session.id));
+  }, [sessions]);
   const sessionsInside = useSessionsInside(sessions);
 
   const continueSessions = useMemo<readonly Session[]>(
@@ -926,7 +928,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         <RunningNowSection sessions={sessions} agents={agents} agentsClient={agentsClient} onOpenSession={onOpenSession} />
 
         {/* 2. Continue: left out when there is nothing to continue and nothing went wrong */}
-        {displayedSessions.length === 0 && sessions.length === 0 && (sessionErrorMessage === null || sessionErrorMessage.trim().length === 0) ? null : (
+        {displayedSessions.length === 0 && (sessionErrorMessage === null || sessionErrorMessage.trim().length === 0) ? null : (
         <section
           data-testid="home-section-continue"
           aria-label="Continue"
