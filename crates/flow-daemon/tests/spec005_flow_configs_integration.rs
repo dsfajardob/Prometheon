@@ -1435,3 +1435,69 @@ fn the_team_templates_breaker_is_off_by_default_and_a_clean_bypass() -> TestResu
     );
     Ok(())
 }
+
+/// Turning a card owner of the game template off leaves its cards with the owners they had
+/// before values were passed on by port type: the agent the off owner handed on to takes them.
+/// Game Dev off: a card with no tag or tagged `game` goes to QA. An art sub-flow off: its tags
+/// go to QA. The router's value reaches QA only on a port that takes it.
+#[test]
+fn a_game_card_owner_turned_off_hands_its_cards_on_as_before() -> TestResult {
+    use flow_contracts::{FlowConfigFile, FlowEngineBackend, PortDataType};
+    use flow_engine::{
+        TurnRoundFlowEngine, bypass_disabled_nodes, session_engine::routing::available_routes,
+    };
+    use std::collections::BTreeSet;
+
+    let text = include_str!("../../../definitions/flows/tpl_game_dev.json");
+    let cfg: FlowConfigFile = serde_json::from_str(text)?;
+    let graph = TurnRoundFlowEngine
+        .compile_config_to_graph(&cfg)
+        .map_err(|e| format!("{e:?}"))?;
+    let build = [StepId::from("turn_2_build")];
+    let routes = |off: &[&str]| -> Vec<(Option<String>, String)> {
+        let off: BTreeSet<NodeId> = off.iter().map(|n| NodeId::from(*n)).collect();
+        let run = bypass_disabled_nodes(&graph, &off);
+        for e in (run.edges.iter()).filter(|e| e.source_node.as_str() == "build-router") {
+            let target = run.nodes.iter().find(|n| n.id == e.target_node);
+            let port = target.and_then(|n| n.inputs.iter().find(|p| p.id == e.target_port));
+            assert_eq!(
+                port.map(|p| p.data_type),
+                Some(PortDataType::Any),
+                "{}",
+                e.id
+            );
+        }
+        (available_routes(&run, &build, None).into_iter())
+            .map(|r| (r.tag, r.node_id.as_str().to_owned()))
+            .collect()
+    };
+    let owned = |pairs: &[(Option<&str>, &str)]| -> Vec<(Option<String>, String)> {
+        (pairs.iter())
+            .map(|(tag, node)| (tag.map(str::to_owned), (*node).to_owned()))
+            .collect()
+    };
+    let with = |owner: &str, tags: &[Option<&str>]| {
+        let base: [(Option<&str>, &str); 6] = [
+            (None, "agent-game-dev"),
+            (Some("code"), "flow-art-code"),
+            (Some("model"), "flow-art-tool"),
+            (Some("picture"), "flow-art-picture"),
+            (Some("sprite"), "flow-art-tool"),
+            (Some("template"), "flow-art-template"),
+        ];
+        let moved = base.map(|(tag, node)| (tag, if tags.contains(&tag) { owner } else { node }));
+        owned(&moved)
+    };
+    assert_eq!(routes(&[]), with("", &[]));
+    assert_eq!(routes(&["agent-game-dev"]), with("agent-qa", &[None]));
+    let art: [(&str, &[Option<&str>]); 4] = [
+        ("flow-art-template", &[Some("template")]),
+        ("flow-art-code", &[Some("code")]),
+        ("flow-art-picture", &[Some("picture")]),
+        ("flow-art-tool", &[Some("model"), Some("sprite")]),
+    ];
+    for (node, tags) in art {
+        assert_eq!(routes(&[node]), with("agent-qa", tags), "{node} off");
+    }
+    Ok(())
+}

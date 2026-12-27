@@ -331,7 +331,10 @@ pub fn predict_disabled_node_effects(
 /// that leaves a port of the type it came in on (`Any` matches every type) and that takes what
 /// it carries, so the downstream gets what the disabled node would have been handed; its other
 /// edges go. A workspace handed to an off node never becomes a text in the next prompt. A
-/// replacement takes the place of the edge it replaces, so the edges keep the flow's order.
+/// router's route into an off node still reaches every node the off node hands on to, so the
+/// owners of a card do not change: where no output carries it, it lands on the port it came in
+/// on, or else on the first input that takes what the router sends. A replacement takes the
+/// place of the edge it replaces, so the edges keep the flow's order.
 #[must_use]
 pub fn bypass_disabled_nodes(graph: &FlowGraph, extra: &BTreeSet<NodeId>) -> FlowGraph {
     let anchor = |n: &FlowNode| matches!(n.kind, NodeKind::Start {} | NodeKind::End {});
@@ -363,23 +366,59 @@ pub fn bypass_disabled_nodes(graph: &FlowGraph, extra: &BTreeSet<NodeId>) -> Flo
                 (None, _) | (_, None) => true,
             }
     };
+    let is_router = |id: &NodeId| {
+        (graph.nodes.iter()).any(|n| &n.id == id && matches!(n.kind, NodeKind::Router { .. }))
+    };
+    // The port of `target` a route `incoming` lands on when no output of the off node carries it.
+    let landing = |incoming: &FlowEdge, target: &NodeId| {
+        let sent = port_type(&incoming.source_node, &incoming.source_port, true);
+        let node = graph.nodes.iter().find(|n| &n.id == target)?;
+        let takes =
+            |p: &&flow_contracts::PortSpec| sent.is_none_or(|s| s.is_compatible_with(p.data_type));
+        let came_in = (node.inputs.iter()).find(|p| p.id == incoming.target_port && takes(p));
+        came_in
+            .or_else(|| node.inputs.iter().find(takes))
+            .map(|p| p.id.clone())
+    };
     let mut out = graph.clone();
     for id in &disabled {
         let ins: Vec<FlowEdge> = (out.edges.iter())
             .filter(|e| &e.target_node == id && handoff(e))
             .cloned()
             .collect();
+        let outs: Vec<FlowEdge> = (out.edges.iter())
+            .filter(|e| &e.source_node == id && handoff(e))
+            .cloned()
+            .collect();
+        // A route `i` that no output carries to `o`'s node goes there in the place of the
+        // first output into that node.
+        let rerouted = |i: &FlowEdge, o: &FlowEdge| {
+            let into = |x: &&FlowEdge| x.target_node == o.target_node;
+            let first = outs.iter().find(into).is_some_and(|x| x.id == o.id);
+            let carried = outs.iter().filter(into).any(|x| carries(i, x));
+            (is_router(&i.source_node) && first && !carried)
+                .then(|| landing(i, &o.target_node))
+                .flatten()
+        };
         // Each outgoing hand-off gives way, in its own place, to one edge per incoming hand-off:
         // the last value on a port wins, so the bypass keeps the order of the flow's edges.
         out.edges = (out.edges.iter())
             .flat_map(|e| {
                 let replaced = (&e.source_node == id && handoff(e)).then_some(e);
                 let replacements = replaced.into_iter().flat_map(|o| {
-                    (ins.iter().filter(|i| carries(i, o))).map(move |i| FlowEdge {
-                        id: format!("{}~{}", i.id, o.id),
-                        source_node: i.source_node.clone(),
-                        source_port: i.source_port.clone(),
-                        ..o.clone()
+                    ins.iter().filter_map(move |i| {
+                        let target_port = if carries(i, o) {
+                            o.target_port.clone()
+                        } else {
+                            rerouted(i, o)?
+                        };
+                        Some(FlowEdge {
+                            id: format!("{}~{}", i.id, o.id),
+                            source_node: i.source_node.clone(),
+                            source_port: i.source_port.clone(),
+                            target_port,
+                            ..o.clone()
+                        })
                     })
                 });
                 let kept = (&e.source_node != id && &e.target_node != id).then(|| e.clone());

@@ -1249,7 +1249,7 @@ function NewSessionModalBody(
                       return (
                         <div key={node.id} className="space-y-1.5">
                           <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                            <input type="checkbox" data-testid={`new-session-node-${node.id}`} checked={!isNodeOff(node)} onChange={(e) => { const on = e.target.checked; setChoices((c) => setNodeEnabled(c, node.id, on)); }} className="size-3.5 accent-primary" />
+                            <input type="checkbox" data-testid={`new-session-node-${node.id}`} checked={!isNodeOff(node)} onChange={(e) => { const on = e.target.checked; setChoices((c) => setNodeEnabled(c, node.id, on, isFlowNodeDisabled(node))); }} className="size-3.5 accent-primary" />
                             {node.label}
                           </label>
                           {[

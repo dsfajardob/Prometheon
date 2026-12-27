@@ -220,6 +220,22 @@ describe('NewSessionModal launch of a shipped template with a node off in its fi
     expect(overridesOf(created[1])).toEqual([{ node_id: off, changes: { enabled: true } }]);
   });
 
+  it('counts a node switched on and back off as untouched: no warning, nothing named', async () => {
+    const off = designedOff[0] ?? '';
+    const created = renderLaunch(preflightOf([]), team, [], repo);
+    await screen.findByTestId('new-session-input-in_goal');
+    fireEvent.click(screen.getByTestId('new-session-change-toggle'));
+    fireEvent.click(checkbox(`new-session-node-${off}`));
+    fireEvent.click(checkbox(`new-session-node-${off}`));
+    expect(checkbox(`new-session-node-${off}`).checked).toBe(false);
+    expect(screen.getByTestId('new-session-launch-summary').textContent).not.toContain('Leaves out');
+    fireEvent.click(screen.getByTestId('new-session-submit'));
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(screen.queryByText('Start anyway')).toBeNull();
+    expect(overridesOf(created[0]) ?? []).toEqual([]);
+    expect(created[0]).not.toMatchObject({ disabled_node_ids: expect.arrayContaining([off]) });
+  });
+
   it('still asks before a session that turns one of its nodes off', async () => {
     const other = team.nodes.find((n) => 'Agent' in n.kind && !isFlowNodeDisabled(n))?.id ?? '';
     const created = renderLaunch(preflightOf([]), team, [], repo);
