@@ -383,7 +383,8 @@ pub(crate) async fn read_user_settings(data_dir: &Path) -> Result<AppSettings, S
 /// Reads the settings file key by key: a key whose value does not parse (an enum value a newer
 /// version wrote, say) is skipped and logged, so one bad key never fails the whole read.
 fn parse_settings_lenient(text: &str) -> Result<AppSettings, serde_json::Error> {
-    let file: Map<String, Value> = serde_json::from_str(text)?;
+    let mut file: Map<String, Value> = serde_json::from_str(text)?;
+    lift_kept_rounds(&mut file);
     let mut kept = Map::new();
     for (key, value) in file {
         if !KNOWN_KEYS.contains(&key.as_str()) {
@@ -402,6 +403,16 @@ fn parse_settings_lenient(text: &str) -> Result<AppSettings, serde_json::Error> 
     let mut parsed: AppSettings = serde_json::from_value(Value::Object(kept))?;
     parsed.process_watch = parsed.process_watch.map(clamp_process_watch);
     Ok(parsed)
+}
+
+/// Reads a stored `kept_rounds` of 1 (the app accepted it before 2 became the least) as 2, so it
+/// neither keeps 1 round nor refuses a later write that does not touch it.
+fn lift_kept_rounds(file: &mut Map<String, Value>) {
+    if let Some(value) = file.get_mut("kept_rounds")
+        && value.as_u64() == Some(1)
+    {
+        *value = Value::from(2_u32);
+    }
 }
 
 /// Takes out of `stored` every known key the patch does not name whose value does not parse on
@@ -899,6 +910,7 @@ async fn patched_file(
     }
     let stored = stored_settings(state).await?;
     let mut merged = stored.clone();
+    lift_kept_rounds(&mut merged);
     let kept = set_aside_unparsed(&mut merged, patch);
     for (key, value) in patch {
         if value.is_null() {

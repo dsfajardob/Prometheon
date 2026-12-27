@@ -510,7 +510,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   };
   const deleteSession = async (branches: readonly UndeliveredBranch[]): Promise<void> => {
     const store = useSessionStore.getState();
-    if (!(await store.deleteSession(session.id, spec003Client, branches.map((b) => b.branch)))) throw new Error(useSessionStore.getState().errorMessage ?? 'The session was not deleted.');
+    if (!(await store.deleteSession(session.id, spec003Client, branches.map(({ folder, branch }) => ({ folder, branch }))))) throw new Error(useSessionStore.getState().errorMessage ?? 'The session was not deleted.');
     setDeleting(false);
     onBackToHome();
   };

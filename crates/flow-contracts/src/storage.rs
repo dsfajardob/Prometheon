@@ -330,14 +330,23 @@ pub struct DeleteImpactPreview {
     pub used_by_flows: Option<Vec<String>>,
 }
 
+/// One undelivered branch chosen at a soft delete: the branch `branch` in the Git folder
+/// `folder` only, as the delete preview's `undelivered_branches` lists it. The same name in
+/// another folder is a different choice.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
+pub struct ChosenBranch {
+    pub folder: PathBuf,
+    pub branch: String,
+}
+
 /// Optional body of `DELETE /api/sessions/{id}` and `DELETE /api/projects/{id}` (a soft delete):
-/// the undelivered branches the purge deletes with it. Each must be a `branch` of the delete
-/// preview's `undelivered_branches`; another name is refused (422). Kept with the deleted item
-/// and deleted only when it is purged; a restore forgets them.
+/// the undelivered branches the purge deletes with it. Each must be a (`folder`, `branch`) pair
+/// of the delete preview's `undelivered_branches`; another is refused (422). Kept with the
+/// deleted item and deleted only when it is purged; a restore forgets them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SoftDeleteRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delete_branches: Option<Vec<String>>,
+    pub delete_branches: Option<Vec<ChosenBranch>>,
 }
 
 /// What Recently Deleted holds.
@@ -364,9 +373,9 @@ pub struct RetentionDeletedItem {
     pub deleted_at_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
     pub restorable_until_utc_ms: i64,
-    /// The branches chosen at the delete that its purge deletes too.
+    /// The branches chosen at the delete that its purge deletes too, each in its folder only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delete_branches: Option<Vec<String>>,
+    pub delete_branches: Option<Vec<ChosenBranch>>,
 }
 
 /// What a blob sweep removed (`POST /api/storage/gc`): the blobs no record names any more.

@@ -1,4 +1,5 @@
 import type {
+  ChosenBranch,
   CompareSessionSide,
   CompareTurnSide,
   SessionCompareResponse,
@@ -374,7 +375,7 @@ export interface Spec003ApiClient {
   /** Replaces the session's YOLO switches live (`PATCH /api/sessions/{id}/yolo`). */
   updateSessionYolo?: (sessionId: SessionId, req: UpdateSessionYoloRequest) => Promise<Session>;
   /** Soft delete; `deleteBranches` are the ticked undelivered branches, taken at purge. */
-  deleteSession(sessionId: SessionId, deleteBranches?: readonly string[]): Promise<void>;
+  deleteSession(sessionId: SessionId, deleteBranches?: readonly ChosenBranch[]): Promise<void>;
   addSessionTurn(
     sessionId: SessionId,
     req: CreateSessionTurnInput,
@@ -3053,7 +3054,7 @@ export function createSpec003ApiClient(
       );
     },
 
-    deleteSession(sessionId: SessionId, deleteBranches?: readonly string[]): Promise<void> {
+    deleteSession(sessionId: SessionId, deleteBranches?: readonly ChosenBranch[]): Promise<void> {
       return fetchVoid(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}`, deleteWithBranches(deleteBranches));
     },
 

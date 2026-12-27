@@ -920,7 +920,8 @@ async fn delete_project(
 }
 
 /// Forgets a removed project for good (the UI asks first): its entry goes, and with it its
-/// share of the consumption dashboard. Its folder and store on disk are not touched.
+/// share of the consumption dashboard, and the branches chosen at its removal are deleted. Its
+/// folder and store on disk are not touched.
 async fn forget_project(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -931,6 +932,7 @@ async fn forget_project(
         let why = format!("No removed project '{project_id}' to forget");
         return Err(Spec002ApiError::not_found(why));
     };
+    crate::retention::delete_removed_project_branches(&state, &entry).await?;
     if state.db.forget_removed_workspace(&project_id).await? {
         state.workspaces.evict(&entry.root_path).await;
     }

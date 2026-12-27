@@ -1046,7 +1046,7 @@ impl WorkspaceDb {
     pub async fn set_purge_branches(
         &self,
         id: &SessionId,
-        names: &[String],
+        names: &[flow_contracts::ChosenBranch],
     ) -> Result<(), DaemonError> {
         let names = serde_json::to_string(names)?;
         sqlx::query(
@@ -1062,8 +1062,12 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// The branches [`Self::set_purge_branches`] kept for the session `id`.
-    pub async fn purge_branches(&self, id: &SessionId) -> Result<Vec<String>, DaemonError> {
+    /// The branches [`Self::set_purge_branches`] kept for the session `id`; a value that does
+    /// not read as (folder, branch) pairs is none, never all.
+    pub async fn purge_branches(
+        &self,
+        id: &SessionId,
+    ) -> Result<Vec<flow_contracts::ChosenBranch>, DaemonError> {
         let raw: Option<Option<String>> = sqlx::query_scalar(
             "SELECT json_extract(session_json, '$.purge_branches') FROM sessions WHERE id = ?1",
         )
@@ -1072,8 +1076,7 @@ impl WorkspaceDb {
         .await?;
         let raw = raw.flatten();
         Ok(raw
-            .map(|r| serde_json::from_str(&r))
-            .transpose()?
+            .and_then(|r| serde_json::from_str(&r).ok())
             .unwrap_or_default())
     }
 

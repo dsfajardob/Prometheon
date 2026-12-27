@@ -6,6 +6,7 @@ import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
   Button, FieldErrorText, SectionHeading,
 } from '@prometheon/ui';
+import { branchInFolder } from './DeleteImpactDialog';
 
 const DAY_MS = 86_400_000;
 
@@ -50,8 +51,8 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
     setBusy(key(item));
     setError(null);
     try {
-      // The purge takes the branches the person ticked when deleting, and only those.
-      await (purge ? client.purge(item.kind, item.id, item.delete_branches ?? undefined) : client.restore(item.kind, item.id));
+      // The daemon kept the branches ticked at the delete; the purge takes those, and only those.
+      await (purge ? client.purge(item.kind, item.id) : client.restore(item.kind, item.id));
       setItems((list) => (list ?? []).filter((i) => key(i) !== key(item)));
       if (!purge) onRestored?.(item);
     } catch (err: unknown) {
@@ -98,7 +99,7 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
           </AlertDialogHeader>
           {(purging?.delete_branches?.length ?? 0) > 0 ? (
             <p data-testid="settings-recently-deleted-purge-branches" className="text-xs text-muted-foreground">
-              {`Also deletes ${purging?.delete_branches?.join(', ') ?? ''}, as ticked when it was deleted.`}
+              {`Also deletes ${(purging?.delete_branches ?? []).map(branchInFolder).join(', ')}, as ticked when it was deleted.`}
             </p>
           ) : null}
           <AlertDialogFooter>

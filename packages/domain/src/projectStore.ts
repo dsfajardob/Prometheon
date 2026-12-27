@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
+  ChosenBranch,
   AgentId,
   ArtDirectionResponse,
   ArtReferenceId,
@@ -140,7 +141,7 @@ export interface ProjectStoreState extends ProjectStoreData {
   readonly deleteProject: (
     client: Spec002ApiClient,
     id: ProjectId,
-    deleteBranches?: readonly string[],
+    deleteBranches?: readonly ChosenBranch[],
   ) => Promise<boolean>;
   readonly loadProjectWorkspace: (
     client: Spec002ApiClient,
@@ -460,7 +461,7 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
     async deleteProject(
       client: Spec002ApiClient,
       id: ProjectId,
-      deleteBranches?: readonly string[],
+      deleteBranches?: readonly ChosenBranch[],
     ): Promise<boolean> {
       set({
         errorMessage: null,

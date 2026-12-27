@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { DeleteImpactCounts, RetentionItemKind, UndeliveredBranch } from '@prometheon/contracts';
+import type { ChosenBranch, DeleteImpactCounts, RetentionItemKind, UndeliveredBranch } from '@prometheon/contracts';
 import type { DeletePreview, RetentionApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button,
@@ -25,7 +25,7 @@ export interface DeleteImpactDialogProps {
   /** Reads the preview; without one only the delete itself is described. */
   readonly client: RetentionApiClient | null;
   readonly onCancel: () => void;
-  /** Deletes the target; `branches` are the undelivered branches the person ticked. */
+  /** Deletes the target; `branches` are the undelivered branches the person ticked, each in its own folder only. */
   readonly onConfirm: (branches: readonly UndeliveredBranch[]) => Promise<void>;
 }
 
@@ -36,6 +36,9 @@ const COUNT_WORDS: readonly (readonly [keyof DeleteImpactCounts, string, string]
 
 const plural = (n: number, one: string, many: string): string => `${String(n)} ${n === 1 ? one : many}`;
 const branchKey = (b: UndeliveredBranch): string => `${b.folder}\n${b.branch}`;
+const folderName = (path: string): string => path.split(/[\\/]/).filter((p) => p.length > 0).pop() ?? path;
+/** A chosen branch and the folder it is deleted from: the same name in another folder stays. */
+export const branchInFolder = (b: ChosenBranch): string => `${b.branch} in ${folderName(b.folder)}`;
 const HEADING = 'text-xs font-medium text-muted-foreground';
 
 /** What the delete does, in a sentence or two. A project only leaves the app: its records stay in its folder. */
@@ -141,19 +144,21 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
                   <p className="text-xs text-muted-foreground">These branches stay unless you tick them.</p>
                   {branches.map((b) => {
                     const k = branchKey(b);
+                    // A session's branch has one name in every Git folder: such rows name their folder.
+                    const shared = branches.some((o) => o.branch === b.branch && o.folder !== b.folder);
                     return (
                       <label key={k} title={b.folder} className="flex cursor-pointer items-center gap-2">
                         <input
                           type="checkbox"
                           className="size-4 accent-primary"
-                          data-testid={`delete-impact-branch-${b.branch}`}
+                          data-testid={shared ? `delete-impact-branch-${b.branch}@${b.folder}` : `delete-impact-branch-${b.branch}`}
                           checked={ticked.has(k)}
                           onChange={(e): void => {
                             const on = e.currentTarget.checked;
                             setTicked((prev) => { const next = new Set(prev); if (on) next.add(k); else next.delete(k); return next; });
                           }}
                         />
-                        <span className="min-w-0 truncate font-mono text-xs text-foreground">{`Delete ${b.branch}`}</span>
+                        <span className="min-w-0 truncate font-mono text-xs text-foreground">{`Delete ${shared ? branchInFolder(b) : b.branch}`}</span>
                         <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{plural(b.undelivered_commits, 'commit', 'commits')}</span>
                       </label>
                     );

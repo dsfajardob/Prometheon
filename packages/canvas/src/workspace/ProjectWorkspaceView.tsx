@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  ChosenBranch,
   AgentProfile,
   FlowGraph,
   HarnessOverview,
@@ -76,7 +77,7 @@ export interface ProjectWorkspaceViewProps {
    * Removes the project from the app (its files stay on disk), as Home's project menu does, with
    * the undelivered branches the person ticked; `false` when the daemon refused.
    */
-  readonly onRemoveProject?: ((deleteBranches: readonly string[]) => Promise<boolean | void>) | undefined;
+  readonly onRemoveProject?: ((deleteBranches: readonly ChosenBranch[]) => Promise<boolean | void>) | undefined;
   readonly projectFlows: readonly ProjectFlowView[];
   readonly agents: readonly AgentProfile[];
   readonly harnesses: readonly HarnessOverview[];
@@ -557,7 +558,7 @@ export function ProjectWorkspaceView(
               onCancel={(): void => { setDeleting(false); }}
               onConfirm={async (branches): Promise<void> => {
                 // A refusal stays in the dialog with the daemon's words.
-                if ((await onRemoveProject?.(branches.map((b) => b.branch))) === false) {
+                if ((await onRemoveProject?.(branches.map(({ folder, branch }) => ({ folder, branch })))) === false) {
                   throw new Error(useProjectStore.getState().errorMessage ?? 'The project was not deleted.');
                 }
                 setDeleting(false);

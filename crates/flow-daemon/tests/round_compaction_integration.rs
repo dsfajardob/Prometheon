@@ -410,3 +410,29 @@ async fn old_rounds_keep_one_line_and_the_kept_rounds_stay_whole() -> TestResult
     d.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_stored_kept_rounds_of_1_reads_as_2_and_refuses_no_other_write() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (d, _) = boot(&root).await?;
+    // A settings file written while the app still accepted 1.
+    let file = root.join("data").join("settings.json");
+    let mut saved: Value = match std::fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str(&text)?,
+        Err(_) => json!({}),
+    };
+    saved["kept_rounds"] = json!(1);
+    std::fs::write(&file, saved.to_string())?;
+    let (status, read) = send(&d, Method::GET, "/api/settings", Value::Null).await?;
+    assert_eq!(
+        (status, read["kept_rounds"].clone()),
+        (StatusCode::OK, json!(2))
+    );
+    let other = json!({"keep_awake_while_running": true});
+    let (status, body) = send(&d, Method::PATCH, "/api/settings", other).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kept_rounds"], 2, "{body}");
+    d.shutdown().await;
+    Ok(())
+}

@@ -1,4 +1,5 @@
 import type {
+  ChosenBranch,
   DashboardBucket,
   DashboardFilterOption,
   DashboardSeries,
@@ -135,7 +136,7 @@ export interface Spec002ApiClient {
   getProject(id: ProjectId): Promise<Project>;
   updateProject(id: ProjectId, req: UpdateProjectRequest): Promise<Project>;
   /** Soft delete; `deleteBranches` are the ticked undelivered branches, taken at purge. */
-  deleteProject(id: ProjectId, deleteBranches?: readonly string[]): Promise<void>;
+  deleteProject(id: ProjectId, deleteBranches?: readonly ChosenBranch[]): Promise<void>;
   listProjectRagStrategies(projectId: ProjectId): Promise<RagStrategyInfo[]>;
   listProjectSpecs(
     projectId: ProjectId,
@@ -1202,7 +1203,7 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
       );
     },
 
-    deleteProject(id: ProjectId, deleteBranches?: readonly string[]): Promise<void> {
+    deleteProject(id: ProjectId, deleteBranches?: readonly ChosenBranch[]): Promise<void> {
       return fetchVoid(`${normalizedBase}/api/projects/${encodeURIComponent(id)}`, deleteWithBranches(deleteBranches));
     },
 

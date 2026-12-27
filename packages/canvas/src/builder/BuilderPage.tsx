@@ -408,7 +408,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
               className="h-8 rounded-md border border-input bg-field px-2 text-xs text-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
             >
               <option value="">{defaultCliLabel(defaultCli, harnesses)}</option>
-              {rosterAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              {rosterAgents.filter((a) => a.ui_meta?.archived !== true || a.id === effectiveOrchestratorId).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
           </label>
         </header>

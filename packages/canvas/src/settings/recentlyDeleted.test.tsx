@@ -89,11 +89,11 @@ describe('Settings > Data and storage: Recently deleted and cleanup (1440x900)',
     expect(classes.filter((c) => FORBIDDEN_CLASSES.test(c))).toEqual([]);
   });
 
-  it('a project purge only forgets it, and a purge takes the branches ticked at delete (B3)', async () => {
+  it('a project purge only forgets it, and a purge shows the branches ticked at delete, kept by the daemon (B3)', async () => {
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
       if (url.endsWith('/api/retention/recently-deleted')) {
         return Promise.resolve(new Response(JSON.stringify([
-          deleted('project', 'prj_a', 'Alpha', 6), { ...deleted('session', 'ses_1', 'Fix login', 3), delete_branches: ['prometheon/session-aa'] },
+          deleted('project', 'prj_a', 'Alpha', 6), { ...deleted('session', 'ses_1', 'Fix login', 3), delete_branches: [{ folder: '/Users/dev/app', branch: 'prometheon/session-aa' }] },
         ]), { status: 200 }));
       }
       return Promise.resolve(new Response(null, { status: init?.method === 'GET' ? 404 : 204 }));
@@ -109,12 +109,11 @@ describe('Settings > Data and storage: Recently deleted and cleanup (1440x900)',
     fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-cancel'));
 
     fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-ses_1'));
-    expect(screen.getByTestId('settings-recently-deleted-purge-branches').textContent).toContain('prometheon/session-aa');
+    expect(screen.getByTestId('settings-recently-deleted-purge-branches').textContent).toContain('prometheon/session-aa in app');
     fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-confirm'));
     await waitFor(() => { expect(screen.queryByTestId('settings-recently-deleted-session-ses_1')).toBeNull(); });
-    expect(fetchMock).toHaveBeenCalledWith('http://daemon.test/api/retention/purge/session/ses_1', {
-      method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delete_branches: ['prometheon/session-aa'] }),
-    });
+    // The daemon purges with the choice it kept: the client sends no body.
+    expect(fetchMock).toHaveBeenCalledWith('http://daemon.test/api/retention/purge/session/ses_1', { method: 'DELETE' });
   });
 
   it('cleans up unused files from the storage menu and shows what went', async () => {

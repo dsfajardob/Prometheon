@@ -69,16 +69,32 @@ fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 
+/// A Git repository at `dir` on `main` with one commit.
+fn repo_at(dir: &Path) -> TestResult {
+    std::fs::create_dir_all(dir)?;
+    git(dir, &["init", "-q", "-b", "main"])?;
+    std::fs::write(dir.join("a.txt"), "a\n")?;
+    git(dir, &["add", "-A"])?;
+    git(dir, &["commit", "-q", "-m", "start"])?;
+    Ok(())
+}
+
+/// The branch `branch` in `repo` with one commit `main` does not reach.
+fn undelivered(repo: &Path, branch: &str, file: &str) -> TestResult {
+    git(repo, &["switch", "-q", "-c", branch])?;
+    std::fs::write(repo.join(file), "b\n")?;
+    git(repo, &["add", "-A"])?;
+    git(repo, &["commit", "-q", "-m", "work"])?;
+    git(repo, &["switch", "-q", "main"])?;
+    Ok(())
+}
+
 /// A daemon with one project on a Git repository (`main`, one commit) and two sessions.
 async fn fixture(
     tmp: &TempDir,
 ) -> TestResult<(RunningDaemon, std::path::PathBuf, String, [String; 2])> {
     let repo = std::fs::canonicalize(tmp.path())?.join("repo");
-    std::fs::create_dir_all(&repo)?;
-    git(&repo, &["init", "-q", "-b", "main"])?;
-    std::fs::write(repo.join("a.txt"), "a\n")?;
-    git(&repo, &["add", "-A"])?;
-    git(&repo, &["commit", "-q", "-m", "start"])?;
+    repo_at(&repo)?;
     let config = DaemonConfig {
         data_dir: tmp.path().join("data"),
         port: 0,
@@ -308,10 +324,10 @@ async fn a_deleted_session_waits_keeps_its_branch_restores_and_purges() -> TestR
     // Branches are chosen at the delete, only from the preview's list, and go at the purge.
     let other_branch = session_branch_name(&SessionId::new(other.as_str()));
     let uri = format!("/api/sessions/{other}");
-    let not_listed = json!({"delete_branches": [branch]});
+    let not_listed = json!({"delete_branches": [{"folder": repo, "branch": branch}]});
     let (status, refused) = call(&d, Method::DELETE, &uri, not_listed).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
-    let chosen = json!({"delete_branches": [other_branch]});
+    let chosen = json!({"delete_branches": [{"folder": repo, "branch": other_branch}]});
     assert_eq!(
         call(&d, Method::DELETE, &uri, chosen).await?.0,
         StatusCode::NO_CONTENT
@@ -323,7 +339,10 @@ async fn a_deleted_session_waits_keeps_its_branch_restores_and_purges() -> TestR
         Value::Null,
     )
     .await?;
-    assert_eq!(gone[0]["delete_branches"], json!([other_branch]));
+    assert_eq!(
+        gone[0]["delete_branches"],
+        json!([{"folder": repo, "branch": other_branch}])
+    );
     assert!(!git(&repo, &["branch", "--list", &other_branch])?.is_empty());
     // The old opt-in no longer widens anything: the purge deletes the choice.
     let purge = format!("/api/retention/purge/session/{other}?delete_branches=true");
@@ -594,13 +613,13 @@ async fn a_project_names_only_its_own_branches_and_its_purge_deletes_only_those_
     let (_, preview) = call(&d, Method::POST, &uri, Value::Null).await?;
     assert_eq!(preview["undelivered_branches"], json!([]), "{preview}");
     let uri = format!("/api/projects/{inner_id}");
-    let theirs = json!({"delete_branches": [branches[0]]});
+    let theirs = json!({"delete_branches": [{"folder": repo, "branch": branches[0]}]});
     let (status, refused) = call(&d, Method::DELETE, &uri, theirs).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
 
     // A's own delete chooses one of its two; the purge deletes that one only.
     let uri = format!("/api/projects/{pid}");
-    let chosen = json!({"delete_branches": [branches[0]]});
+    let chosen = json!({"delete_branches": [{"folder": repo, "branch": branches[0]}]});
     assert_eq!(
         call(&d, Method::DELETE, &uri, chosen).await?.0,
         StatusCode::NO_CONTENT
@@ -612,6 +631,87 @@ async fn a_project_names_only_its_own_branches_and_its_purge_deletes_only_those_
     );
     assert!(git(&repo, &["branch", "--list", &branches[0]])?.is_empty());
     assert!(!git(&repo, &["branch", "--list", &branches[1]])?.is_empty());
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_branch_chosen_in_one_folder_is_deleted_there_only() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, repo, pid, [sid, _]) = fixture(&tmp).await?;
+    // A second Git folder of the project: the session's branch name is the same in both.
+    let second = repo.with_file_name("second");
+    repo_at(&second)?;
+    let folder = json!({"path": second, "label": "Second", "is_primary_output": false, "access": "ReadWrite", "description": ""});
+    let uri = format!("/api/projects/{pid}/folders");
+    let (status, body) = call(&d, Method::POST, &uri, folder).await?;
+    assert!(status.is_success(), "{body}");
+    let branch = session_branch_name(&SessionId::new(sid.as_str()));
+    for dir in [&repo, &second] {
+        undelivered(dir, &branch, "b.txt")?;
+    }
+    let uri = format!("/api/retention/delete-preview/session/{sid}");
+    let (_, preview) = call(&d, Method::POST, &uri, Value::Null).await?;
+    let listed = preview["undelivered_branches"]
+        .as_array()
+        .ok_or("no list")?;
+    let folders: std::collections::BTreeSet<&str> =
+        listed.iter().filter_map(|b| b["folder"].as_str()).collect();
+    assert_eq!(folders.len(), 2, "{preview}");
+    assert!(listed.iter().all(|b| b["branch"] == json!(branch)));
+
+    // The tick on the second folder's row only: the purge deletes it there and keeps the other.
+    let chosen = json!([{"folder": second, "branch": branch}]);
+    let uri = format!("/api/sessions/{sid}");
+    let body = json!({"delete_branches": chosen});
+    assert_eq!(
+        call(&d, Method::DELETE, &uri, body).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, gone) = call(
+        &d,
+        Method::GET,
+        "/api/retention/recently-deleted",
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(gone[0]["delete_branches"], chosen);
+    let purge = format!("/api/retention/purge/session/{sid}");
+    assert_eq!(
+        call(&d, Method::DELETE, &purge, Value::Null).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(git(&second, &["branch", "--list", &branch])?.is_empty());
+    assert!(
+        !git(&repo, &["branch", "--list", &branch])?.is_empty(),
+        "the unticked folder keeps its branch"
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_expired_purge_of_a_removed_project_deletes_its_chosen_branches() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, repo, pid, [sid, other]) = fixture(&tmp).await?;
+    let names = [&sid, &other].map(|s| session_branch_name(&SessionId::new(s.as_str())));
+    for (name, file) in names.iter().zip(["b.txt", "c.txt"]) {
+        undelivered(&repo, name, file)?;
+    }
+    let chosen = json!({"delete_branches": [{"folder": repo, "branch": names[0]}]});
+    let uri = format!("/api/projects/{pid}");
+    assert_eq!(
+        call(&d, Method::DELETE, &uri, chosen).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    let later = flow_contracts::now_utc_ms() + SOFT_DELETE_RETENTION_MS + 60_000;
+    flow_daemon::retention::purge_expired(d.state(), later).await;
+    assert!(git(&repo, &["branch", "--list", &names[0]])?.is_empty());
+    assert!(!git(&repo, &["branch", "--list", &names[1]])?.is_empty());
+    // Its entry stays for the dashboard, its choice spent: a second run deletes nothing more.
+    assert_eq!(d.state().db.list_removed_workspaces().await?.len(), 1);
+    let pid = flow_contracts::ProjectId::new(&pid);
+    assert!(d.state().db.removed_delete_branches(&pid).await?.is_empty());
     d.shutdown().await;
     Ok(())
 }

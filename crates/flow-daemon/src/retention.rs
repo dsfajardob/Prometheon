@@ -11,8 +11,8 @@
 //! adding its folder again clears it); a deleted session its store's mark (step 65); a deleted
 //! flow or agent the definition trash. Only a session's purge keeps its usage as day totals. A
 //! purge never touches the person's folders; of the app's undelivered branches it deletes only
-//! those chosen at the delete (`SoftDeleteRequest`), each one of the preview's, kept with the
-//! deleted item. The delete preview runs Git, so it is a POST; it changes nothing.
+//! those chosen at the delete (`SoftDeleteRequest`), each a (folder, branch) pair of the
+//! preview's, kept with the deleted item and deleted in that folder only. The delete preview runs Git, so it is a POST; it changes nothing.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,10 +27,10 @@ use axum::{
     routing::{delete, get, post},
 };
 use flow_contracts::{
-    APP_BRANCH_PREFIX, AgentId, ArchiveFlowRequest, DeleteImpactCounts, DeleteImpactPreview,
-    DeliveryDriver as _, FieldValidationError, ProjectId, RetentionDeletedItem,
-    RetentionItemKind as Kind, Session, SessionId, SoftDeleteRequest, UndeliveredBranch,
-    VersionedEntityKind, session_branch_name, session_short_hash,
+    APP_BRANCH_PREFIX, AgentId, ArchiveFlowRequest, ChosenBranch, DeleteImpactCounts,
+    DeleteImpactPreview, DeliveryDriver as _, FieldValidationError, ProjectId,
+    RetentionDeletedItem, RetentionItemKind as Kind, Session, SessionId, SoftDeleteRequest,
+    UndeliveredBranch, VersionedEntityKind, session_branch_name, session_short_hash,
 };
 use flow_engine::{
     retention_rules::{SOFT_DELETE_RETENTION_MS, is_soft_delete_expired},
@@ -41,6 +41,7 @@ use crate::{
     definition_history::lock_definition_writes,
     definition_trash,
     error::Spec002ApiError,
+    projects_db::WorkspaceListEntry,
     projects_routes::{find_agent_location, open_project_store_for_write},
     routes::AppState,
     sessions_routes::{find_session_store, load_probed_project_folders, purge_session},
@@ -78,7 +79,7 @@ async fn recently_deleted(
         restorable_until_utc_ms: at.saturating_add(SOFT_DELETE_RETENTION_MS),
         delete_branches: None,
     };
-    let chosen = |names: Vec<String>| (!names.is_empty()).then_some(names);
+    let chosen = |names: Vec<ChosenBranch>| (!names.is_empty()).then_some(names);
     let mut items = Vec::new();
     for (entry, at) in state.db.list_removed_workspace_marks().await? {
         let names = state.db.removed_delete_branches(&entry.id).await?;
@@ -213,7 +214,7 @@ fn refuse_branches(message: String) -> Spec002ApiError {
 
 /// The branches a soft delete's `body` (a [`SoftDeleteRequest`], `null` or empty) chose for its
 /// purge.
-pub(crate) fn parse_chosen(body: &[u8]) -> Result<Vec<String>, Spec002ApiError> {
+pub(crate) fn parse_chosen(body: &[u8]) -> Result<Vec<ChosenBranch>, Spec002ApiError> {
     if body.trim_ascii().is_empty() {
         return Ok(Vec::new());
     }
@@ -222,17 +223,24 @@ pub(crate) fn parse_chosen(body: &[u8]) -> Result<Vec<String>, Spec002ApiError> 
     Ok(request.and_then(|r| r.delete_branches).unwrap_or_default())
 }
 
-/// Refuses (422) a name of `chosen` that `listed` does not hold.
+/// Whether `branch` is the choice `chosen`: the same name in the same folder.
+fn is_choice(branch: &UndeliveredBranch, chosen: &ChosenBranch) -> bool {
+    branch.branch == chosen.branch && branch.folder == chosen.folder
+}
+
+/// Refuses (422) a pair of `chosen` that `listed` does not hold.
 pub(crate) fn refuse_unlisted(
-    chosen: &[String],
+    chosen: &[ChosenBranch],
     listed: &[UndeliveredBranch],
 ) -> Result<(), Spec002ApiError> {
     match chosen
         .iter()
-        .find(|name| !listed.iter().any(|b| &&b.branch == name))
+        .find(|one| !listed.iter().any(|b| is_choice(b, one)))
     {
         Some(other) => Err(refuse_branches(format!(
-            "'{other}' is not one of the branches this delete can remove."
+            "'{}' in '{}' is not one of the branches this delete can remove.",
+            other.branch,
+            other.folder.display()
         ))),
         None => Ok(()),
     }
@@ -246,7 +254,7 @@ pub(crate) async fn check_chosen(
     project_id: Option<&ProjectId>,
     sessions: &[Session],
     whole_project: bool,
-    chosen: &[String],
+    chosen: &[ChosenBranch],
 ) -> Result<(), Spec002ApiError> {
     if chosen.is_empty() {
         return Ok(());
@@ -255,11 +263,12 @@ pub(crate) async fn check_chosen(
     refuse_unlisted(chosen, &listed)
 }
 
-/// Deletes those of `found` whose names are `chosen`, folder by folder; a branch Git refuses
+/// Deletes those of `found` that are `chosen`, each in its own folder only; a branch Git refuses
 /// (checked out, busy) stays.
-async fn delete_chosen(state: &AppState, found: Vec<UndeliveredBranch>, chosen: &[String]) {
+async fn delete_chosen(state: &AppState, found: Vec<UndeliveredBranch>, chosen: &[ChosenBranch]) {
     let mut by_folder: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
-    for branch in found.into_iter().filter(|b| chosen.contains(&b.branch)) {
+    let picked = |b: &UndeliveredBranch| chosen.iter().any(|c| is_choice(b, c));
+    for branch in found.into_iter().filter(picked) {
         by_folder
             .entry(branch.folder)
             .or_default()
@@ -422,13 +431,7 @@ async fn recover(
             let Some((entry, _)) = removed.into_iter().find(|(e, _)| e.id.as_str() == id) else {
                 return answer(false, kind, &id);
             };
-            let chosen = state.db.removed_delete_branches(&entry.id).await?;
-            let lookup = state.workspaces.lookup(&entry.root_path).await?;
-            if let (false, WorkspaceLookup::Open(store)) = (chosen.is_empty(), lookup) {
-                let sessions = store.db().list_sessions(None).await?;
-                let found = app_branches(&state, &store, Some(&entry.id), &sessions, true);
-                delete_chosen(&state, found.await?, &chosen).await;
-            }
+            delete_removed_project_branches(&state, &entry).await?;
             state.workspaces.evict(&entry.root_path).await;
             state.db.forget_removed_workspace(&entry.id).await?
         }
@@ -461,6 +464,25 @@ async fn recover(
     answer(done, kind, &id)
 }
 
+/// Deletes the branches chosen at the removal of the project `entry`, then forgets the choice.
+/// A store that cannot be opened keeps them, and the choice, for a later purge.
+pub(crate) async fn delete_removed_project_branches(
+    state: &AppState,
+    entry: &WorkspaceListEntry,
+) -> Result<(), Spec002ApiError> {
+    let chosen = state.db.removed_delete_branches(&entry.id).await?;
+    if chosen.is_empty() {
+        return Ok(());
+    }
+    if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
+        let sessions = store.db().list_sessions(None).await?;
+        let found = app_branches(state, &store, Some(&entry.id), &sessions, true);
+        delete_chosen(state, found.await?, &chosen).await;
+        state.db.set_removed_delete_branches(&entry.id, &[]).await?;
+    }
+    Ok(())
+}
+
 /// Purges the deleted session `sid` ([`purge_session`]) with the branches chosen at its delete.
 async fn purge_with_branches(
     state: &AppState,
@@ -488,11 +510,23 @@ pub(crate) async fn project_archived_at(state: &AppState, root: &Path) -> Option
 
 /// Purges what waited more than 7 days in Recently Deleted at `now`: deleted sessions (their
 /// usage kept as day totals, the branches chosen at their delete deleted) and trashed flows and
-/// agents. A removed project only leaves the list: its entry stays for the consumption dashboard
-/// until the person purges it. Folders stay. Run by the daemon at start and daily, never by a GET; idempotent. Returns how
-/// many it purged.
+/// agents. A removed project leaves the list and its chosen branches go; its entry stays for
+/// the consumption dashboard until the person purges it. Folders stay. Run by the daemon at
+/// start and daily, never by a GET; idempotent. Returns how many it purged.
 pub async fn purge_expired(state: &AppState, now: i64) -> usize {
     let mut purged = 0_usize;
+    for (entry, at) in state
+        .db
+        .list_removed_workspace_marks()
+        .await
+        .unwrap_or_default()
+    {
+        if is_soft_delete_expired(at, now)
+            && let Err(err) = delete_removed_project_branches(state, &entry).await
+        {
+            tracing::warn!(project = %entry.id, error = %err.0.detail, "branches not deleted");
+        }
+    }
     for entry in state.db.list_workspaces().await.unwrap_or_default() {
         let Ok(WorkspaceLookup::Open(read)) = state.workspaces.lookup(&entry.root_path).await
         else {

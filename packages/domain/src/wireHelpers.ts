@@ -1,4 +1,5 @@
 import type {
+  ChosenBranch,
   ApiErrorEnvelope,
   ConcurrencyConflictPayload,
   FieldValidationError,
@@ -392,8 +393,8 @@ export function archivedQuery(opts: ListArchivedOptions | undefined, lead: '?' |
   return opts?.includeArchived === true ? `${lead}include_archived=true` : '';
 }
 
-/** A DELETE that also takes away the undelivered branches the person ticked; none, a plain DELETE. */
-export function deleteWithBranches(deleteBranches?: readonly string[]): RequestInit {
+/** A DELETE that also takes away the undelivered branches the person ticked, each in its own folder only; none, a plain DELETE. */
+export function deleteWithBranches(deleteBranches?: readonly ChosenBranch[]): RequestInit {
   return deleteBranches !== undefined && deleteBranches.length > 0
     ? { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delete_branches: deleteBranches }) }
     : { method: 'DELETE' };

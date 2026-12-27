@@ -2343,6 +2343,16 @@ export type ChildSessionLink = {
 };
 
 /**
+ *  One undelivered branch chosen at a soft delete: the branch `branch` in the Git folder
+ *  `folder` only, as the delete preview's `undelivered_branches` lists it. The same name in
+ *  another folder is a different choice.
+ */
+export type ChosenBranch = {
+	folder: string,
+	branch: string,
+};
+
+/**
  *  The clean-code check of one change. The daemon runs it before a card merge; the agent's
  *  one retry is told the exact paths to remove.
  */
@@ -9161,8 +9171,8 @@ export type RetentionDeletedItem = {
 	project_id?: ProjectId | null,
 	deleted_at_utc_ms: number,
 	restorable_until_utc_ms: number,
-	/**  The branches chosen at the delete that its purge deletes too. */
-	delete_branches?: string[] | null,
+	/**  The branches chosen at the delete that its purge deletes too, each in its folder only. */
+	delete_branches?: ChosenBranch[] | null,
 };
 
 /**  What Recently Deleted holds. */
@@ -11247,12 +11257,12 @@ export type SnippetMatch = {
 
 /**
  *  Optional body of `DELETE /api/sessions/{id}` and `DELETE /api/projects/{id}` (a soft delete):
- *  the undelivered branches the purge deletes with it. Each must be a `branch` of the delete
- *  preview's `undelivered_branches`; another name is refused (422). Kept with the deleted item
- *  and deleted only when it is purged; a restore forgets them.
+ *  the undelivered branches the purge deletes with it. Each must be a (`folder`, `branch`) pair
+ *  of the delete preview's `undelivered_branches`; another is refused (422). Kept with the
+ *  deleted item and deleted only when it is purged; a restore forgets them.
  */
 export type SoftDeleteRequest = {
-	delete_branches?: string[] | null,
+	delete_branches?: ChosenBranch[] | null,
 };
 
 export type SpecCardColumnCounts = {

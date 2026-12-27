@@ -691,7 +691,7 @@ impl DaemonDb {
     pub async fn set_removed_delete_branches(
         &self,
         id: &ProjectId,
-        names: &[String],
+        names: &[flow_contracts::ChosenBranch],
     ) -> Result<(), ProjectsDbError> {
         let names = (!names.is_empty())
             .then(|| serde_json::to_string(names))
@@ -704,11 +704,12 @@ impl DaemonDb {
         Ok(())
     }
 
-    /// The branches [`Self::set_removed_delete_branches`] kept for workspace `id`.
+    /// The branches [`Self::set_removed_delete_branches`] kept for workspace `id`; a value that
+    /// does not read as (folder, branch) pairs is none, never all.
     pub async fn removed_delete_branches(
         &self,
         id: &ProjectId,
-    ) -> Result<Vec<String>, ProjectsDbError> {
+    ) -> Result<Vec<flow_contracts::ChosenBranch>, ProjectsDbError> {
         let raw: Option<Option<String>> =
             sqlx::query_scalar("SELECT removed_delete_branches_json FROM workspaces WHERE id = ?1")
                 .bind(id.as_str())
@@ -716,8 +717,7 @@ impl DaemonDb {
                 .await?;
         let raw = raw.flatten();
         Ok(raw
-            .map(|r| serde_json::from_str(&r))
-            .transpose()?
+            .and_then(|r| serde_json::from_str(&r).ok())
             .unwrap_or_default())
     }
 

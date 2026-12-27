@@ -1514,7 +1514,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             isOpen={isNewSessionModalOpen}
             projects={workspaceProjects.filter((p) => p.archived_at_utc_ms == null || p.id === activeBackendProjectId)}
             defaultProjectId={activeBackendProjectId}
-            agents={rosterAgents}
+            agents={rosterAgents.filter((a) => a.ui_meta?.archived !== true)}
             flows={knownFlows}
             spec002Client={resolvedSpec002Client}
             spec003Client={resolvedSpec003Client}

@@ -152,7 +152,7 @@ const MIGRATION_EPC015_MEDIA_REVIEW: &str = include_str!("../migrations/epc015_m
 pub const WORKSPACE_SCHEMA_VERSION: i64 = 65;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
-pub const DAEMON_SCHEMA_VERSION: u32 = 2;
+pub const DAEMON_SCHEMA_VERSION: u32 = 3;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1347,7 +1347,8 @@ async fn run_daemon_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
     )
     .execute(pool)
     .await?;
-    // Version 1 is the idempotent baseline above; step 2 is the projects' removed mark.
+    // Version 1 is the idempotent baseline above; step 2 is the projects' removed mark; step 3
+    // the branches chosen at a project's removal.
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {DAEMON_SCHEMA_VERSION}"
     )))

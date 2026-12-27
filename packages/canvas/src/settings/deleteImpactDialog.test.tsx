@@ -74,6 +74,24 @@ describe('Rename, archive and the delete impact (1440x900)', () => {
     expect(classesInDocument().filter((c) => FORBIDDEN_CLASSES.test(c))).toEqual([]);
   });
 
+  it('names the folder of a branch two Git folders share, and ticking one row chooses that folder only', async () => {
+    const shared: DeleteImpactPreview = {
+      ...PREVIEW,
+      undelivered_branches: [
+        { folder: '/Users/dev/app', branch: 'prometheon/session-aa', undelivered_commits: 2 },
+        { folder: '/Users/dev/lib', branch: 'prometheon/session-aa', undelivered_commits: 1 },
+      ],
+    };
+    const onConfirm = vi.fn(() => Promise.resolve());
+    render(<DeleteImpactDialog target={{ kind: 'session', id: 'ses_1', name: 'Fix login' }} client={fakeRetention(shared)} onCancel={vi.fn()} onConfirm={onConfirm} />);
+    const rows = await screen.findByTestId('delete-impact-branches');
+    expect(rows.textContent).toContain('Delete prometheon/session-aa in app');
+    expect(rows.textContent).toContain('Delete prometheon/session-aa in lib');
+    fireEvent.click(screen.getByTestId('delete-impact-branch-prometheon/session-aa@/Users/dev/lib'));
+    fireEvent.click(screen.getByTestId('delete-impact-confirm'));
+    await waitFor(() => { expect(onConfirm).toHaveBeenCalledWith([shared.undelivered_branches[1]]); });
+  });
+
   it('says a project agent is deleted for good, with no Recently Deleted', async () => {
     render(<DeleteImpactDialog target={{ kind: 'agent', id: 'agt_1', name: 'Reviewer', permanent: true }} client={fakeRetention()} onCancel={vi.fn()} onConfirm={vi.fn(() => Promise.resolve())} />);
     await screen.findByTestId('delete-impact-removed');
@@ -125,7 +143,7 @@ describe('Rename, archive and the delete impact (1440x900)', () => {
     expect(onRemoveProject).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('delete-impact-branch-prometheon/session-aa'));
     fireEvent.click(screen.getByTestId('delete-impact-confirm'));
-    await waitFor(() => { expect(onRemoveProject).toHaveBeenCalledWith(['prometheon/session-aa']); });
+    await waitFor(() => { expect(onRemoveProject).toHaveBeenCalledWith([{ folder: '/Users/dev/app', branch: 'prometheon/session-aa' }]); });
   });
 
   it('for a project says the truth: Prometheon forgets it, its sessions and files stay in its folder (B3)', async () => {

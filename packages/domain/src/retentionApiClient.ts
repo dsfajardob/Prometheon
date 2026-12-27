@@ -1,7 +1,7 @@
 import type {
-  BlobSweepReport, DeleteImpactCounts, DeleteImpactPreview, RetentionDeletedItem, RetentionItemKind, UndeliveredBranch,
+  BlobSweepReport, ChosenBranch, DeleteImpactCounts, DeleteImpactPreview, RetentionDeletedItem, RetentionItemKind, UndeliveredBranch,
 } from '@prometheon/contracts';
-import { deleteWithBranches, expectArray, expectNumber, expectRecord, expectString, fetchJson, fetchVoid, normalizeBaseUrl } from './wireHelpers';
+import { expectArray, expectNumber, expectRecord, expectString, fetchJson, fetchVoid, normalizeBaseUrl } from './wireHelpers';
 
 const KINDS: readonly RetentionItemKind[] = ['project', 'session', 'flow', 'agent'];
 
@@ -24,8 +24,8 @@ export interface RetentionApiClient {
   readonly listRecentlyDeleted: () => Promise<RecentlyDeletedEntry[]>;
   /** `POST /api/retention/restore/{kind}/{id}`: puts a deleted thing back as it was. */
   readonly restore: (kind: RetentionItemKind, id: string) => Promise<void>;
-  /** `DELETE /api/retention/purge/{kind}/{id}`: deletes it for good now, with the branches named. */
-  readonly purge: (kind: RetentionItemKind, id: string, deleteBranches?: readonly string[]) => Promise<void>;
+  /** `DELETE /api/retention/purge/{kind}/{id}`: deletes it for good now, with the branches ticked at its delete (the daemon keeps that choice). */
+  readonly purge: (kind: RetentionItemKind, id: string) => Promise<void>;
   /** `POST /api/storage/gc`: removes the stored files no record names any more. */
   readonly cleanUpBlobs: () => Promise<BlobSweepReport>;
 }
@@ -33,12 +33,18 @@ export interface RetentionApiClient {
 const optionalNames = (value: unknown, field: string): string[] | undefined =>
   Array.isArray(value) ? value.map((v, i) => expectString(v, `${field}[${String(i)}]`)) : undefined;
 
+function parseChosen(value: unknown, field: string): ChosenBranch {
+  const r = expectRecord(value, field);
+  return { folder: expectString(r['folder'], `${field}.folder`), branch: expectString(r['branch'], `${field}.branch`) };
+}
+
 export function parseRetentionDeletedItem(raw: unknown, field: string): RecentlyDeletedEntry {
   const r = expectRecord(raw, field);
   const kind = KINDS.find((k) => k === r['kind']);
   if (kind === undefined) throw new Error(`Invalid RetentionItemKind for ${field}.kind`);
   const projectId = r['project_id'];
-  const branches = optionalNames(r['delete_branches'], `${field}.delete_branches`);
+  const chosen = r['delete_branches'];
+  const branches = Array.isArray(chosen) ? chosen.map((b, i) => parseChosen(b, `${field}.delete_branches[${String(i)}]`)) : undefined;
   return {
     ...(branches !== undefined ? { delete_branches: branches } : {}),
     kind,
@@ -89,7 +95,7 @@ export function createRetentionApiClient(baseUrl: string): RetentionApiClient {
     listRecentlyDeleted: () => fetchJson(`${base}/api/retention/recently-deleted`, { method: 'GET' }, (raw) =>
       expectArray(raw, 'RetentionDeletedItem[]').map((d, i) => parseRetentionDeletedItem(d, `RetentionDeletedItem[${String(i)}]`))),
     restore: (kind, id) => fetchVoid(at('restore', kind, id), { method: 'POST' }),
-    purge: (kind, id, deleteBranches) => fetchVoid(at('purge', kind, id), deleteWithBranches(deleteBranches)),
+    purge: (kind, id) => fetchVoid(at('purge', kind, id), { method: 'DELETE' }),
     cleanUpBlobs: () => fetchJson(`${base}/api/storage/gc`, { method: 'POST' }, parseBlobSweepReport),
   };
 }
