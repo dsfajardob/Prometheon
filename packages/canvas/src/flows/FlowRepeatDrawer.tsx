@@ -4,9 +4,7 @@ import {
   BREAK_RULES_MAX,
   FAILED_ROUNDS_IN_A_ROW_MAX,
   REPEAT_DEFAULT_MAX_ROUNDS,
-  breakRuleProblems,
   nodeContracts,
-  repeatProblemText,
   repeatProblems,
 } from '@prometheon/contracts';
 import type {
@@ -38,6 +36,7 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import { Repeat, Trash2 } from 'lucide-react';
+import { breakRuleDiagnostics, formatRepeatProblem } from '../session/repeatProblemWords';
 
 export interface FlowRepeatDrawerProps {
   /** The agents the flow's nodes name, to check the names a break rule reads. */
@@ -240,17 +239,18 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
     ),
     [flowUiMeta, nodes, props.agents],
   );
-  const ruleFound = useMemo(() => breakRuleProblems(repeat.rules ?? [], contracts), [contracts, repeat]);
+  // Worded on each draw, so a change of language shows at once.
+  const ruleFound = breakRuleDiagnostics(repeat.rules ?? [], contracts);
   const hasErrors = problems.length > 0 || ruleFound.some((found) => found.severity === 'error');
 
   const sentence = (match: (problem: RepeatProblem) => boolean): string | null => {
     const found = problems.find(match);
-    return found !== undefined ? repeatProblemText(found) : null;
+    return found !== undefined ? formatRepeatProblem(found) : null;
   };
   const roundsError = sentence((p) => p.code === 'repeat_rounds_too_many');
-  /** The sentences of rule `idx` (they start with "Rule n"), for its reason or for its condition. */
+  /** The sentences of rule `idx`, for its reason or for its condition. */
   const ruleProblems = (idx: number, ofReason: boolean): ValidationDiagnostic[] =>
-    ruleFound.filter((found) => /^Rule (\d+)/.exec(found.message)?.[1] === String(idx + 1) && REASON_CODES.has(found.code) === ofReason);
+    ruleFound.filter((found) => found.rule === idx + 1 && REASON_CODES.has(found.code) === ofReason);
 
   const save = (): void => {
     useFlowGraphStore.getState().setFlowRepeat(repeat);
@@ -466,7 +466,7 @@ export function FlowRepeatDrawer(props: FlowRepeatDrawerProps): ReactElement {
           <DrawerShell title={t('flowRepeat.title')} testId="flow-repeat-drawer" defaultWidth={400} onClose={close}>
             {perCard ? (
               <p data-testid="flow-repeat-cards" className="text-xs leading-5 text-muted-foreground">
-                {repeatProblemText({ code: 'repeat_with_cards' })}
+                {formatRepeatProblem({ code: 'repeat_with_cards' })}
               </p>
             ) : (
               <RepeatForm agents={props.agents} onClose={close} />
