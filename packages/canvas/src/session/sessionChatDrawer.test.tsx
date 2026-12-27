@@ -58,7 +58,7 @@ const notDispatched = (request: PostChatMessageRequest): PostChatMessageResponse
 function artifact(id: string, name: string): ArtifactRecord {
   return {
     id, session_id: SESSION_ID, turn_id: '', chat_id: DEFAULT_ID, producer: 'user', iteration: 0, name, relative_path: name,
-    type: 'attachment', mime: 'text/plain', blake3_hash: 'h', size_bytes: 1, created_at_utc_ms: 1,
+    type: 'attachment', mime: name.endsWith('.png') ? 'image/png' : 'text/plain', blake3_hash: 'h', size_bytes: 1, created_at_utc_ms: 1,
   };
 }
 
@@ -251,11 +251,14 @@ describe('Session chat drawer (1440x900)', () => {
     const sent = client.postMessage.mock.calls[0]?.[1];
     expect(sent?.content).toBe('see the files');
     expect(sent?.attachments?.map((a) => [a.name, a.kind, a.path.startsWith('data:')])).toEqual([['shot.png', 'Image', true], ['a.txt', 'Text', true]]);
-    // The stored message names its files as the content store lists them, each a link to its bytes.
+    // The stored message names its files as the content store lists them, each a link to its bytes;
+    // a picture shows as its thumbnail (browser check 10).
     const links = await within(await screen.findByTestId('chat-message-cmg_sent')).findAllByRole('link');
     expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['shot.png', 'http://daemon.test/api/artifacts/art_0/content'], ['a.txt', 'http://daemon.test/api/artifacts/art_1/content'],
+      ['', 'http://daemon.test/api/artifacts/art_0/content'], ['a.txt', 'http://daemon.test/api/artifacts/art_1/content'],
     ]);
+    expect(screen.getByTestId('chat-picture-art_0').getAttribute('src')).toBe('http://daemon.test/api/artifacts/art_0/content');
+    expect(screen.getByTestId('chat-picture-art_0').getAttribute('alt')).toBe('shot.png');
     expect(links[0]?.title).toBe('shot.png');
     expect(links[0]?.className).toContain('focus-visible:ring-2');
   });
