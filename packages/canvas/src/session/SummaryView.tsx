@@ -26,7 +26,6 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { AssetCatalogApiClient, MediaReviewApiClient, QuestionApiClient } from '@prometheon/domain';
-import { PROCESS_KIND_WORDS, SUB_RUN_STATE_WORDS } from '@prometheon/domain';
 import type { SummaryRunInside } from '@prometheon/contracts';
 import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, Archive, Copy, Download, FileText, Share2, X } from 'lucide-react';
@@ -56,8 +55,10 @@ import {
   formatDateTimeStamp,
   formatDecidedByLabel,
   formatFirstVersionMilestone,
+  formatProcessKind,
   formatQuestionAnswerText,
   formatSummaryAgentUsage,
+  formatSubRunState,
   formatSummaryFallback,
   isDecidedForYouQuestion,
   isSessionEnded,
@@ -332,13 +333,13 @@ function FactList(props: { readonly title: string; readonly testId: string; read
 }
 
 /** "Agent > reader > checker: Done" and "Agent > server (vite): Left running", as the report says them. */
-function insideLines(runs: readonly SummaryRunInside[]): { readonly key: string; readonly text: string }[] {
+function insideLines(runs: readonly SummaryRunInside[], leftRunning: string): { readonly key: string; readonly text: string }[] {
   return runs.flatMap((run) => [
-    ...run.sub_agents.map((s, i) => ({ key: `${run.invocation_id}-s${String(i)}`, text: `${run.agent_name} > ${s.path.join(' > ')}: ${SUB_RUN_STATE_WORDS[s.state]}` })),
+    ...run.sub_agents.map((s, i) => ({ key: `${run.invocation_id}-s${String(i)}`, text: `${run.agent_name} > ${s.path.join(' > ')}: ${formatSubRunState(s.state) ?? s.state}` })),
     ...run.left_running.map((p, i) => {
-      const kind = PROCESS_KIND_WORDS[p.kind];
-      const named = p.program.length === 0 || p.program === kind ? kind : `${kind} (${p.program})`;
-      return { key: `${run.invocation_id}-p${String(i)}`, text: `${run.agent_name} > ${named}: Left running` };
+      const kind = formatProcessKind(p.kind) ?? p.kind;
+      const named = p.program.length === 0 || p.program === kind || p.program === p.kind ? kind : `${kind} (${p.program})`;
+      return { key: `${run.invocation_id}-p${String(i)}`, text: `${run.agent_name} > ${named}: ${leftRunning}` };
     }),
   ]);
 }
@@ -835,7 +836,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
 
       <ChildFlowsPanel session={session} />
       {server !== null ? <ServerFacts report={server.report} contentUrl={contentUrl} shownAsAssets={mediaPaths} /> : null}
-      <FactList title={tr('summary.facts.inside')} testId="summary-inside" lines={insideLines(server?.inside ?? [])} />
+      <FactList title={tr('summary.facts.inside')} testId="summary-inside" lines={insideLines(server?.inside ?? [], tr('insideRun.leftRunning'))} />
       {mediaThumbs.length > 0 ? (
         <section data-testid="summary-media-thumbnails" className="space-y-2">
           <SectionHeading title={tr('summary.mediaAssets')} count={mediaThumbs.length} />

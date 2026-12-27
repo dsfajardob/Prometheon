@@ -3,7 +3,7 @@ import type { CSSProperties, ReactElement, RefObject, SyntheticEvent } from 'rea
 import { createPortal } from 'react-dom';
 import type { InsideChangedEvent, SessionId, SubRunState } from '@prometheon/contracts';
 import {
-  buildSubRunTree, insideNotices, isActiveSubRunState, selectInvocationInside, selectLiveInside, subRunStatus, subRunTitle,
+  buildSubRunTree, insideNotices, isActiveSubRunState, selectInvocationInside, selectLiveInside, subRunStatus,
   subRunTokensTotal, useRunTelemetryStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
@@ -11,7 +11,7 @@ import { Button, getLocale, isEditableElementFocused, translate } from '@prometh
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { useStoreApi } from '@xyflow/react';
 import { ChevronDown } from 'lucide-react';
-import { formatDurationCompact, formatInsideNotice, formatSubRunStatus, formatTokensCompact } from './sessionFormatters';
+import { formatDurationCompact, formatInsideNotice, formatSubRunStatus, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -91,7 +91,7 @@ function SubAgentRow(props: { readonly node: SubRunTreeNode; readonly testId: st
     <li data-testid={`${testId}-row-${subRun.id}`} className="min-w-0">
       <div className="flex min-w-0 items-center gap-1.5 text-xs">
         <span aria-hidden="true" data-tone={tone} className={`size-1.5 shrink-0 rounded-full ${TONE_CLASS[tone]}`} />
-        <span className="min-w-0 truncate font-medium">{subRunTitle(subRun)}</span>
+        <span className="min-w-0 truncate font-medium">{formatSubRunTitle(subRun)}</span>
       </div>
       {meta.length > 0 ? <div data-testid={`${testId}-meta-${subRun.id}`} className="truncate pl-3 text-[11px] tabular-nums text-muted-foreground">{meta.join(' · ')}</div> : null}
       {action !== null ? <div className="truncate pl-3 text-[11px] text-muted-foreground">{action}</div> : null}

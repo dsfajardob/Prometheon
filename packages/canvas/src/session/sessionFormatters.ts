@@ -17,6 +17,8 @@ import type {
   SessionCard,
   SessionStatus,
   SessionTurn,
+  ProcessKind,
+  SubAgentTokenAccounting,
   SubRunMode,
   SubRunState,
   SummaryAgentUsage,
@@ -27,7 +29,8 @@ import type {
 } from '@prometheon/contracts';
 import { resolveRepeat } from '@prometheon/contracts';
 import { getModelsForProvider, sessionStandParts } from '@prometheon/domain';
-import type { InsideNotice, SubRunStatus } from '@prometheon/domain';
+import type { InsideNotice, SubRunDoing, SubRunRead, SubRunStarter, SubRunStatus } from '@prometheon/domain';
+import { subRunName } from '@prometheon/domain';
 import { formatDate as formatLocaleDate, formatNumber, getLocale, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
@@ -486,8 +489,48 @@ export function formatSubRunMode(mode: SubRunMode | null): string | null {
 
 /** Where a sub-agent stands, in words: its state, and while at work what it does. */
 export function formatSubRunStatus(status: SubRunStatus): { readonly state: string | null; readonly doing: string | null } {
-  const { doing } = status;
-  return { state: formatSubRunState(status.state), doing: doing === null ? null : doing.kind === 'thinking' ? tr('insideRun.thinking') : tr('insideRun.calling', { tool: doing.tool }) };
+  return { state: formatSubRunState(status.state), doing: formatSubRunDoing(status.doing) };
+}
+
+/** "thinking" or "calling <tool>"; `null`: nothing more than "Working". */
+export function formatSubRunDoing(doing: SubRunDoing | null): string | null {
+  return doing === null ? null : doing.kind === 'thinking' ? tr('insideRun.thinking') : tr('insideRun.calling', { tool: doing.tool });
+}
+
+/** Its name, else its kind as the CLI names it, else "Sub-agent". */
+export function formatSubRunTitle(subRun: SubRunRead): string {
+  return subRunName(subRun) ?? tr('insideRun.untitled');
+}
+
+/** "Started by <name>": the run's agent or the sub-agent above it; `null`: its starter is not in the list. */
+export function formatSubRunStartedBy(starter: SubRunStarter | null, agentName: string): string | null {
+  if (starter === null) return null;
+  return tr('insideRun.startedBy', { name: starter.kind === 'agent' ? agentName : formatSubRunTitle(starter.subRun) });
+}
+
+/** "started 3 sub-agents"; `null` when it started none. */
+export function formatStartedSubAgents(count: number): string | null {
+  return count > 0 ? tr(count === 1 ? 'insideRun.startedSub.one' : 'insideRun.startedSub.other', { n: count }) : null;
+}
+
+/** A watched process's kind in words; `null` when it is not known. */
+export function formatProcessKind(kind: ProcessKind | null): string | null {
+  return kind === null ? null : tr(`insideRun.process.${kind}`);
+}
+
+/** "Left running" for a process alive when its run ended; `null` otherwise. */
+export function formatLeftRunning(leftRunning: boolean): string | null {
+  return leftRunning ? tr('insideRun.leftRunning') : null;
+}
+
+/** "12 more not listed" under the processes; `null` when every one is listed. */
+export function formatMoreProcesses(more: number): string | null {
+  return more > 0 ? tr('insideRun.moreProcesses', { n: more }) : null;
+}
+
+/** The words beside the run's own tokens, by how they stand to its sub-agents. */
+export function formatSubAgentTokens(accounting: SubAgentTokenAccounting): string {
+  return tr(`insideRun.tokens.${accounting}`);
 }
 
 export function formatInsideNotice(notice: InsideNotice): string {
