@@ -89,9 +89,12 @@ import {
   SectionHeading,
   StatTile,
   TokenChip,
+  formatCurrency,
+  formatNumber,
+  useI18n,
 } from '@prometheon/ui';
 import { SearchPage } from '../search/SearchPage';
-import type { BadgeTone } from '@prometheon/ui';
+import type { BadgeTone, Locale, MessageKey } from '@prometheon/ui';
 import {
   Activity,
   ArrowRight,
@@ -516,14 +519,8 @@ function HomePage(props: {
   );
 }
 
-function formatCompactTokenCount(tokens: number): string {
-  if (tokens >= 1_000_000) {
-    return `${(tokens / 1_000_000).toFixed(1)}M`;
-  }
-  if (tokens >= 1_000) {
-    return `${(tokens / 1_000).toFixed(1)}k`;
-  }
-  return String(tokens);
+function formatCompactTokenCount(tokens: number, locale: Locale): string {
+  return formatNumber(tokens, locale, { notation: 'compact', maximumFractionDigits: 1 });
 }
 
 function getSessionStatusTone(status: SessionStatus): BadgeTone {
@@ -550,28 +547,19 @@ function getSessionStatusTone(status: SessionStatus): BadgeTone {
   }
 }
 
-function getSessionStatusLabel(status: SessionStatus): string {
-  switch (status) {
-    case 'NeedsYou':
-      return 'Needs you';
-    case 'BlockedNeedsYou':
-      return 'Blocked: needs you';
-    case 'StoppedAtLimit':
-      return 'Stopped at limit';
-    case 'BetweenRounds':
-      return 'Between rounds';
-    case 'Stopped':
-    case 'Cancelled':
-    case 'Completed':
-    case 'Failed':
-    case 'Running':
-    case 'Paused':
-    case 'Pausing':
-      return status;
-    default:
-      return status satisfies never;
-  }
-}
+const SESSION_STATUS_LABELS: Readonly<Record<SessionStatus, MessageKey>> = {
+  BetweenRounds: 'workspacePages.sessionStatus.BetweenRounds',
+  BlockedNeedsYou: 'workspacePages.sessionStatus.BlockedNeedsYou',
+  Cancelled: 'status.cancelled',
+  Completed: 'workspacePages.sessionStatus.Completed',
+  Failed: 'status.failed',
+  NeedsYou: 'workspacePages.sessionStatus.NeedsYou',
+  Paused: 'workspacePages.sessionStatus.Paused',
+  Pausing: 'workspacePages.sessionStatus.Pausing',
+  Running: 'status.running',
+  Stopped: 'workspacePages.sessionStatus.Stopped',
+  StoppedAtLimit: 'workspacePages.sessionStatus.StoppedAtLimit',
+};
 
 /** Header cell recipe for rule-free tables: quiet label, no fill, no caps. */
 const TABLE_HEAD_CELL = 'pb-2 pr-4 text-[11px] font-medium text-muted-foreground';
@@ -582,6 +570,7 @@ function DashboardActiveRunCard(props: {
   const activeRunId = useRunTelemetryStore((state) => state.activeRunId);
   const runStatus = useRunTelemetryStore((state) => state.runStatus);
   const totalTokens = useRunTelemetryStore((state) => state.totalTokens);
+  const { t } = useI18n();
 
   if (activeRunId === null) {
     return null;
@@ -590,14 +579,14 @@ function DashboardActiveRunCard(props: {
   return (
     <section
       data-testid="dashboard-active-run"
-      aria-label="Active run"
+      aria-label={t('workspacePages.activeRun')}
       className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card"
     >
       <span
         aria-hidden="true"
         className="size-2 shrink-0 animate-pulse rounded-full bg-status-running"
       />
-      <span className="text-[13px] font-medium text-foreground">Active run</span>
+      <span className="text-[13px] font-medium text-foreground">{t('workspacePages.activeRun')}</span>
       <span
         title={activeRunId}
         className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
@@ -615,7 +604,7 @@ function DashboardActiveRunCard(props: {
         onClick={props.onOpenFlows}
         className="ml-auto"
       >
-        <span>Inspect in Flows</span>
+        <span>{t('workspacePages.inspectInFlows')}</span>
         <ArrowRight aria-hidden="true" />
       </Button>
     </section>
@@ -651,11 +640,12 @@ function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | u
   const apiBaseUrl = useMemo(() => resolveApiBaseUrl().replace(/\/+$/, ''), []);
   const catalogClient = useMemo(() => createAssetCatalogApiClient(apiBaseUrl), [apiBaseUrl]);
   const client = props.spec003Client;
+  const { t } = useI18n();
   if (client === undefined) {
     return (
       <div data-testid="page-compare" className="flex flex-col gap-4 p-6">
-        <PageHeader title="Compare sessions" />
-        <p className="text-xs text-muted-foreground">Comparing needs the daemon.</p>
+        <PageHeader title={t('workspacePages.compare')} />
+        <p className="text-xs text-muted-foreground">{t('workspacePages.compareNeedsDaemon')}</p>
       </div>
     );
   }
@@ -684,6 +674,8 @@ function DashboardPage(props: {
   const topSessions = sessions.filter(isTopSession);
   const sessionsInside = useSessionsInside(sessions);
   const [openTrees, toggleTree] = useOpenTrees();
+  const { locale, t } = useI18n();
+  const n = (value: number): string => formatNumber(value, locale);
 
   return (
     <div
@@ -692,14 +684,14 @@ function DashboardPage(props: {
     >
       <PageContainer>
         <PageHeader
-          title="Dashboard"
+          title={t('workspacePages.dashboard')}
           meta={
-            <span className="text-xs text-muted-foreground">Last 30 days</span>
+            <span className="text-xs text-muted-foreground">{t('workspacePages.last30Days')}</span>
           }
           actions={
-            <ActionMenu ariaLabel="More for the dashboard" testId="dashboard-menu">
+            <ActionMenu ariaLabel={t('workspacePages.dashboardMenu')} testId="dashboard-menu">
               <DropdownMenuItem testId="dashboard-open-compare" onSelect={(): void => { useNavigationStore.getState().setActivePage('compare'); }}>
-                Compare sessions
+                {t('workspacePages.compare')}
               </DropdownMenuItem>
             </ActionMenu>
           }
@@ -709,49 +701,48 @@ function DashboardPage(props: {
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           <StatTile
-            label="Sessions completed"
-            value={`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
-            hint={`${String(overview.activeSessions)} active · ${String(overview.needsYouCount)} waiting`}
+            label={t('workspacePages.sessionsCompleted')}
+            value={`${n(overview.completedSessions)} / ${n(overview.totalSessions)}`}
+            hint={t('workspacePages.sessionsHint', { active: n(overview.activeSessions), waiting: n(overview.needsYouCount) })}
           />
           <StatTile
-            label="Turns completed"
-            value={String(overview.turnsCompleted)}
+            label={t('workspacePages.turnsCompleted')}
+            value={n(overview.turnsCompleted)}
           />
           <StatTile
-            label="Cards done"
-            value={`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
+            label={t('workspacePages.cardsDone')}
+            value={`${n(overview.cardsDone)} / ${n(overview.cardsTotal)}`}
           />
           <StatTile
-            label="Tokens"
-            value={formatCompactTokenCount(totalTokens)}
-            hint={`${formatCompactTokenCount(overview.totalInputTokens)} in · ${formatCompactTokenCount(overview.totalOutputTokens)} out`}
+            label={t('workspacePages.col.tokens')}
+            value={formatCompactTokenCount(totalTokens, locale)}
+            hint={`${t('ui.tokens.in', { count: formatCompactTokenCount(overview.totalInputTokens, locale) })} · ${t('ui.tokens.out', { count: formatCompactTokenCount(overview.totalOutputTokens, locale) })}`}
           />
           <RecentMoneyTile totals={recentTotals} />
         </div>
 
-        <section aria-label="Usage by session" className="space-y-2">
+        <section aria-label={t('workspacePages.usageBySession')} className="space-y-2">
           <SectionHeading
-            title="Usage by session"
+            title={t('workspacePages.usageBySession')}
             count={topSessions.length > 0 ? topSessions.length : undefined}
           />
           {topSessions.length === 0 ? (
             <p className="text-[13px] text-muted-foreground">
-              No sessions yet. Usage per turn and agent shows up here once a
-              session runs.
+              {t('workspacePages.noSessions')}
             </p>
           ) : (
             <div className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr>
-                    <th className={TABLE_HEAD_CELL}>Session</th>
-                    <th className={TABLE_HEAD_CELL}>Project</th>
-                    <th className={TABLE_HEAD_CELL}>Status</th>
-                    <th className={`${TABLE_HEAD_CELL} text-right`}>Turns</th>
-                    <th className={`${TABLE_HEAD_CELL} text-right`}>Cards</th>
-                    <th className={`${TABLE_HEAD_CELL} text-right`}>API-eq</th>
+                    <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.session')}</th>
+                    <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.project')}</th>
+                    <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.status')}</th>
+                    <th className={`${TABLE_HEAD_CELL} text-right`}>{t('workspacePages.col.turns')}</th>
+                    <th className={`${TABLE_HEAD_CELL} text-right`}>{t('workspacePages.col.cards')}</th>
+                    <th className={`${TABLE_HEAD_CELL} text-right`}>{t('workspacePages.col.apiEq')}</th>
                     <th className="pb-2">
-                      <span className="sr-only">Actions</span>
+                      <span className="sr-only">{t('workspacePages.col.actions')}</span>
                     </th>
                   </tr>
                 </thead>
@@ -777,7 +768,7 @@ function DashboardPage(props: {
                         <td className="py-2 pr-4">
                           <span className="flex min-w-0 items-center gap-2">
                             <Badge tone={getSessionStatusTone(session.status)}>
-                              {getSessionStatusLabel(session.status)}
+                              {t(SESSION_STATUS_LABELS[session.status])}
                             </Badge>
                             {rounds !== null ? (
                               <span
@@ -791,15 +782,15 @@ function DashboardPage(props: {
                           </span>
                         </td>
                         <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
-                          {`${String(doneTurns)} / ${String(session.turns.length)}`}
+                          {`${n(doneTurns)} / ${n(session.turns.length)}`}
                         </td>
                         <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
-                          {`${String(usage.cardsDone)} / ${String(usage.cardsTotal)}`}
+                          {`${n(usage.cardsDone)} / ${n(usage.cardsTotal)}`}
                         </td>
                         <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
                           {usage.apiEquivalentUsd === null
-                            ? 'No price'
-                            : `$${usage.apiEquivalentUsd.toFixed(2)}`}
+                            ? t('workspacePages.noPrice')
+                            : formatCurrency(usage.apiEquivalentUsd, locale)}
                         </td>
                         <td className="py-1.5 text-right">
                           <Button
@@ -811,7 +802,7 @@ function DashboardPage(props: {
                                 .openSession(session.id, 'usage');
                             }}
                           >
-                            <span>Open usage</span>
+                            <span>{t('workspacePages.openUsage')}</span>
                             <ArrowRight aria-hidden="true" />
                           </Button>
                         </td>
@@ -852,6 +843,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
     })),
   );
   const isLive = activeRunId !== null;
+  const { t } = useI18n();
 
   return (
     <div
@@ -860,7 +852,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
     >
       <PageContainer>
         <PageHeader
-          title="Watch"
+          title={t('workspacePages.watch')}
           meta={
             <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
               <span
@@ -871,14 +863,14 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                     : 'size-2 rounded-full bg-status-idle'
                 }
               />
-              <span>{isLive ? 'Live run' : 'Idle'}</span>
+              <span>{isLive ? t('workspacePages.liveRun') : t('flowGraph.toolbar.idle')}</span>
             </span>
           }
           {...(isLive
             ? {
                 actions: (
                   <Button variant="primary" onClick={props.onOpenFlows}>
-                    <span>Inspect in Flows</span>
+                    <span>{t('workspacePages.inspectInFlows')}</span>
                     <ArrowRight aria-hidden="true" />
                   </Button>
                 ),
@@ -890,7 +882,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
           <>
             <section
               data-testid="watch-active-run"
-              aria-label="Active run"
+              aria-label={t('workspacePages.activeRun')}
               className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card"
             >
               <Activity
@@ -913,26 +905,26 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
               />
             </section>
 
-            <section aria-label="Nodes" className="space-y-2">
+            <section aria-label={t('flowGraph.toolbar.nodes')} className="space-y-2">
               <SectionHeading
-                title="Nodes"
+                title={t('flowGraph.toolbar.nodes')}
                 count={nodeSnapshots.length > 0 ? nodeSnapshots.length : undefined}
               />
               {nodeSnapshots.length === 0 ? (
                 <p className="text-[13px] text-muted-foreground">
-                  Waiting for the first node to start…
+                  {t('workspacePages.waitingFirstNode')}
                 </p>
               ) : (
                 <div className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
                       <tr>
-                        <th className={TABLE_HEAD_CELL}>Node</th>
-                        <th className={TABLE_HEAD_CELL}>Status</th>
-                        <th className={`${TABLE_HEAD_CELL} text-right`}>Round</th>
-                        <th className={TABLE_HEAD_CELL}>Tokens</th>
+                        <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.node')}</th>
+                        <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.status')}</th>
+                        <th className={`${TABLE_HEAD_CELL} text-right`}>{t('workspacePages.col.round')}</th>
+                        <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.tokens')}</th>
                         <th className="pb-2 text-[11px] font-medium text-muted-foreground">
-                          Stopped because
+                          {t('workspacePages.col.stoppedBecause')}
                         </th>
                       </tr>
                     </thead>
@@ -971,10 +963,10 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
             {logEntries.length > 0 ? (
               <section
                 data-testid="watch-live-logs"
-                aria-label="Live logs"
+                aria-label={t('workspacePages.liveLogs')}
                 className="space-y-2"
               >
-                <SectionHeading title="Live logs" />
+                <SectionHeading title={t('workspacePages.liveLogs')} />
                 <div className="max-h-72 space-y-1 overflow-y-auto rounded-lg bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground">
                   {logEntries.map((entry) => (
                     <div key={entry.key} className="flex items-start gap-2">
@@ -1000,19 +992,18 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
           <div data-testid="watch-idle-placeholder" className="space-y-6">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
               <p className="text-[13px] text-muted-foreground">
-                No flow run is streaming. Start one from a project or the Flows
-                editor.
+                {t('workspacePages.noRun')}
               </p>
               <Button variant="secondary" size="sm" onClick={props.onOpenFlows}>
-                <span>Go to Flows</span>
+                <span>{t('workspacePages.goToFlows')}</span>
                 <ArrowRight aria-hidden="true" />
               </Button>
             </div>
 
             {liveSessions.length > 0 ? (
-              <section aria-label="Active sessions" className="space-y-2">
+              <section aria-label={t('workspacePages.activeSessions')} className="space-y-2">
                 <SectionHeading
-                  title="Active sessions"
+                  title={t('workspacePages.activeSessions')}
                   count={liveSessions.length}
                 />
                 <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
@@ -1040,7 +1031,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                             .openSession(session.id, 'graph');
                         }}
                       >
-                        <span>Open graph</span>
+                        <span>{t('workspacePages.openGraph')}</span>
                         <ArrowRight aria-hidden="true" />
                       </Button>
                     </li>
@@ -1073,6 +1064,7 @@ function AgentsPage(props: {
   const loadingAgents = useAgentRosterStore((state) => state.loadingAgents);
   const errorMessage = useAgentRosterStore((state) => state.errorMessage);
   const fieldErrors = useAgentRosterStore((state) => state.fieldErrors);
+  const { t } = useI18n();
 
   const handleLoadStarterAgents = async (): Promise<void> => {
     if (harnessClient !== undefined) {
@@ -1087,7 +1079,7 @@ function AgentsPage(props: {
         const message =
           err instanceof Error && err.message.trim().length > 0
             ? err.message
-            : 'Failed to load starter agents.';
+            : t('workspacePages.starterAgentsFailed');
         useAgentRosterStore.setState({
           errorMessage: message,
           fieldErrors: {},
