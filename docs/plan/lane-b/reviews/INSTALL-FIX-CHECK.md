@@ -136,3 +136,127 @@ BLOCK(2) accepted. Second fix round on task/FIX-INSTALL:
   - update removes only leftovers it can prove are its own: `ui.old` with our manifest, and `<name>.old` recorded by our previous update. Leave any other `.old`.
   - `doctor --data-dir <relative word>` exits 0 before the first start.
   - Windows: wait for the old binary to be deletable with a bounded retry, not a fixed 3 s; remove the leftover empty folder; quote apostrophes in the install.ps1 launcher path.
+
+## Second fix check (2026-12-27)
+
+**Verdict: BLOCK (2).** Checked `git diff 6ebdfb8b 1a7a86d5` and the whole `install.rs` at `1a7a86d5`, in `.worktrees/REVIEW-INST2`.
+
+The two rulings are met for the cases they name: the earlier B1 probe now refuses, and a daemon started during the question now makes `uninstall` refuse. Two things still stop the merge, both confirmed by running and both a few lines:
+
+- A default data folder that is a link is still marked, and `--remove-data` then deletes a person's own files in the folder it points at.
+- New in this fix: after a Prometheon that did not end cleanly, `uninstall --remove-data` removes everything and then reports a failure and exits 1.
+
+Both fit a direct edit, with a test each.
+
+"(probe)" means confirmed by running a copy of the built binary in the session's scratch folder, with a temporary HOME, `--port 0` and an explicit `--data-dir` in that folder. The one probe of the default data folder ran without `--data-dir`; `where` first confirmed that the default resolved inside the temporary HOME. "By reading" means not run.
+
+What ran and passed:
+- `install_cli_integration`: 9 of 9.
+- The `install.rs` lib test (`a_daemon_started_during_the_question_stops_the_removal`): 1 of 1.
+- `install.rs` for Windows and Linux in a scratch crate (see "Windows").
+
+What did not run: the full gate, clippy on `flow-daemon` itself, and anything on a real Windows or Linux machine.
+
+The probe folders, the probe daemons, the scratch crate, the worktree and `target/wt-REVIEW-INST2` are removed.
+
+### Blocking
+
+1. **A default data folder that is a link is marked whatever it points at, and `--remove-data` then deletes that folder's files.**
+   `crates/flow-daemon/src/install.rs:69` (the default-folder exemption compares paths and does not look at links), `:163-165` (the refusal that sends the person on).
+   - Probe: the default data folder is a link to a project folder holding its own `agents/research-notes.md`, `flows/diagram.png`, `catalog.json` and `src/`. One `start` with no `--data-dir`, then `stop`. The marker is now in the project folder.
+   - `uninstall --yes --remove-data` refuses: "is a link: pass the folder it points at". Doing exactly that removed `agents/`, `flows/` and `catalog.json`. Only `src/` stayed. This is the result of the first B1 probe again.
+   - It is rare: the person must have linked the default path to a folder that holds other things. It still counts because the files cannot be brought back and the refusal itself points at the command that deletes them.
+   - Fix: at `:69`, apply the exemption only when the folder is not a link (`&& !is_link(data_dir)`). A linked default that is empty or new is still marked through the `fresh` rule.
+   - Test: a linked default over a folder with files gets no marker.
+
+2. **After a Prometheon that did not end cleanly, `uninstall --remove-data` reports a failure and exits 1, although everything is gone.**
+   `install.rs:335-336` (the lock is let go, then the lock's files are removed), `:120-126` (`remove_entry` fails on a missing file); `crates/flow-daemon/src/lock.rs:113` (letting the lock go already removes `.writer.lock.owner`).
+   - A daemon that is killed leaves `.writer.lock.owner` behind. The list made before the question then holds that file. `uninstall` takes the lock, lets it go (which removes the file) and then tries to remove it again.
+   - Probe, after `kill -9` and after a plain `kill` (SIGTERM, which the daemon does not handle, so a logout or a shutdown does the same): "These could not be removed: …/.writer.lock.owner: No such file or directory … Everything else listed above is gone.", exit 1. The binary and the whole data folder were in fact removed.
+   - At `6ebdfb8b` this case ended with "Prometheon is uninstalled" and exit 0; the first check lists it under "What held". `install.sh --uninstall --remove-data` now exits 1 too, and `install.ps1` stops at `:60`, before its own clean-up at `:61-64`.
+   - Fix: in the `remove` closure at `:327-331`, count a file that is already gone as removed (`ErrorKind::NotFound`).
+   - Test: plant a `.writer.lock.owner` before `uninstall --yes --remove-data` and assert exit 0.
+
+### Take now
+
+1. **Every failure to take the lock is reported as "Prometheon started … meanwhile".** `install.rs:315-320`.
+   - Probe: a kept data folder whose `.writer.lock` cannot be opened for writing (mode 0400). `uninstall` without `--remove-data` refuses with that sentence and removes nothing. No Prometheon was running. A data folder on a read-only volume or written by another user gives the same, by reading.
+   - Fix: say "meanwhile" only for `DirLockError::AlreadyLocked`; for an I/O error give the error itself, and without `--remove-data` go on, since nothing in that folder is touched.
+2. **`update` writes its record through a link.** `install.rs:546`.
+   - Probe: `.prometheon-previous` planted as a link to a file outside the install folder. A successful `update` replaced that file's text with `flow-daemon.old`.
+   - It needs a link planted by the same user, so it is small, but the module's rule is "never follow a link out" and the record is new in this fix.
+   - Fix: `remove_entry` the record first, then write it with `create_new`.
+3. **`--remove-data` can leave a lone `.writer.lock`.** `install.rs:313-323`.
+   - Probe: a marked folder whose `.writer.lock` was deleted by hand. `uninstall --remove-data` makes the file to lock it, never lists it, says "Prometheon is uninstalled" and leaves the data folder holding only that file.
+   - Fix: remove `.writer.lock` at the end when this command made it.
+
+### The five questions
+
+**B1, the marker (probe unless marked):**
+- The earlier probe: a project folder with its own `agents/`, `flows/`, `catalog.json` gets no marker, also not at a second start. `--remove-data` refuses, exit 1, and the binary and every file stay.
+- A missing folder and an empty folder are marked.
+- A folder left by an INSTALL-04 daemon (`state.db`, no marker) that is not the default is not marked and `--remove-data` refuses. The text is "is not a Prometheon data folder", which reads oddly for a folder that holds Prometheon's `state.db`; it does not say to delete it by hand.
+- The prefix rule takes regular files only (`:175-176`). Folders `state.db-archive/` and `.writer.lock-notes/`, links named `state.db-link` and `.writer.lock-link`, and a FIFO stayed and were listed as staying. The link's target was untouched. A regular `state.db.mine` and a hard link `state.db-hard` were removed; the hard link's other name kept its content.
+- Empty at the check, filled before the marker is written (`lib.rs:466` to `:485`): the folder is marked and `--remove-data` deletes what was put in. This is not a separate hole. The ruling marks a folder found empty, so whatever a person later puts there under Prometheon's names (`agents`, `flows`, `settings.json`…) is deleted, whether 50 ms or 5 days later.
+- The other direction is safe, by reading: a folder holding anything at all, a `.DS_Store` or the lock files of a first start that failed, is never marked and must be deleted by hand.
+- The linked default folder is Blocking 1.
+
+**B2, the lock (probe unless marked):**
+- A daemon started while the question waits, on a terminal, with and without `--remove-data`: "Prometheon started over … meanwhile", exit 1. The binary, the data folder and the daemon's own owner file stay, and `stop` still finds the daemon.
+- The lock is held through the deletion. A second process sampled the lock (the same `flock` call) from the moment `uninstall` took it, over six runs with 4,000 files to delete. It was refused 4,900 to 15,400 times per run. The first time the lock was free, the folder held at most the marker.
+- A stale lock file does not block: the lock is taken over. With `--remove-data` it ends in Blocking 2. Without it, the stale owner file is removed from the kept folder, which is harmless.
+- The lock is let go before the lock's files are removed (`:335-336`), and a start in that gap does lose its lock file. In six of six runs the sampler took the lock right after the release and was left holding a lock on a file that was no longer in the folder.
+  - A real daemon tries once, so it would have to hit a gap of some tens of microseconds.
+  - If it does, it either fails at its next step (the folder is gone) or keeps running without `.writer.lock` and without a marker. The `state.db` lock still keeps a second daemon out. No data is lost beyond what `--remove-data` was asked to delete.
+  - Removing the files before letting go does not close it. `acquire_dir_lock` would have to check after locking that the path still names the file it locked (`lock.rs:169`). Line C.
+- "Never creates a lock file in a foreign folder" (`:312-314`): true for a plain folder. A foreign folder that was never locked and a data folder that does not exist got nothing, with exit 0. It is not true past a link:
+  - `.writer.lock` as a dangling link: the file it names was created outside the data folder. `exists` at `:313` is true for a link, and `lock.rs:158-163` opens through it.
+  - `.writer.lock.owner` as a link to a file outside: `uninstall` without `--remove-data` overwrote that file with its owner record (`lock.rs:204`), while printing that the data is kept.
+  - Both need a link planted by the same user, and every daemon start has done the same since before this fix. Line C: open both without following links, as `open_private` does (`lock.rs:391`).
+- After the question only the folder lock is taken; the `state.db` lock that the first check reads (`lock.rs:425-433`) is not looked at again. Probe: a daemon over a second data folder whose `state.db` is a link to this folder's `state.db`, started during the question. `uninstall` removed `state.db` and `state.db.lock` under it. The same daemon started before `uninstall` is refused. Very unusual setup. Line C: take the `state.db` lock too, as the daemon does (`lib.rs:478`).
+
+**`update` and `.prometheon-previous` (probe):**
+- The record cannot name a path. Its text is only compared with the one name `<binary>.old` (`:270-276`); the path that is removed is always built from the binary's own path.
+- Records holding `../../…/file.txt`, an absolute path, a folder path and `flow-daemon.old/../../…`: `update` and `uninstall` touched nothing outside. `update` then overwrote the record with the right name. `uninstall` removed only the record.
+- A record that is a link to a folder: `uninstall` removed the link, the folder stayed.
+- `<binary>.old` is replaced only when it is a regular file and the record names it. Refused with nothing changed: an unrecorded `.old` file, a `.old` folder with a valid record, a `.old` that is a link with a valid record (the target stayed).
+- `ui.old` without the manifest is refused when the archive holds a UI and left alone when it does not. A `ui.old` that is a link to a folder holding `index.html` and the manifest is refused.
+- `uninstall` beside an unrecorded `.old` file and a foreign `ui.old` leaves both.
+- The one weakness is Take now 2.
+
+**Windows (compiled; the logic is by reading):**
+- Compile: `install.rs`, included by path and unchanged, in a scratch crate with the daemon's lint attributes, the folder-lock half of `lock.rs` and two stub modules. `cargo check` and `cargo clippy -- -D warnings` pass for `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`, offline. Control: a type error put inside the `cfg(windows)` function fails the Windows check only, so that branch is what compiled.
+- Bounded retry (`:237-239`): up to 60 tries, about one second apart, and it waits only while the file is still there. That replaces the fixed 3 seconds.
+- The folder (`:240-242`): `cmd` reads `& rmdir` as part of the loop body, so it is tried at every pass and not once at the end. Harmless: `rmdir` without `/s` removes only an empty folder.
+- Launcher recognition (`:148-151`): on Windows the path is now read between double quotes only.
+  - `C:\Users\O'Brien\…` is recognized. `install.ps1:101` needs no change: it writes the path inside double quotes, where an apostrophe is plain text.
+  - Spaces, `&`, `^` and brackets are literal inside the quotes, in the launcher and in the detached delete.
+  - A path with `%` is recognized as well, because the launcher holds it undoubled.
+- Can the detached delete reach another file? Not one with another name. A Windows path cannot hold `"`, so the quotes cannot be broken. The target always ends in `<binary>.removed`, and `rmdir` only removes an empty folder.
+- `%` is still open, and is now a little worse (`:237-242`). `%i` inside the install path is replaced by the loop counter, and `%NAME%` by a set variable. The delete then looks at another path and finds nothing. The set-aside binary and the folder stay, while the message at `:252` says Windows deletes them.
+  - Fix, Line C: put the two paths in the child's environment and read them with delayed expansion (`cmd /v:on`, `"!F!"`), which is not scanned again.
+- Older than this fix, seen while reading: `install.ps1:101` writes the launcher with `-Encoding ASCII`. A user name with an accent or a non-Latin letter becomes `?` in the path, so the launcher neither runs nor is recognized at uninstall. Line C.
+
+**The two extra items:**
+- `main.rs:253-254`: the stop wait is taken before `open_browser`. `stop_requested` sets the flag when it is called, not when it is first polled (`lib.rs:303-309`), and a stop that arrives before the `select!` is still seen. Probe: ten rounds of `stop` sent the moment the daemon recorded its address all answered "is stopping".
+- `DiagnosticsPage.tsx:11`: the description no longer names the port, and no other file holds the old sentence. `doctor --help` still names the port, rightly, since the command checks it.
+- `doctor --data-dir` with `fresh-data`, `a/b/c`, `./x` and `../y` before the first start: the data folder item is `[ok]` and nothing is created (probe).
+
+### Line C (added by this check)
+
+1. Compare the lock file's identity after locking in `acquire_dir_lock`, and open the lock's two files without following links.
+2. `uninstall` takes the `state.db` lock as well as the folder lock.
+3. The Windows delete reads its paths through delayed expansion, so `%` in the install path is safe.
+4. `install.ps1:101`: write the launcher in an encoding that keeps the user's own path.
+5. The refusal for an unmarked folder that holds `state.db` says to delete it by hand.
+
+
+## Orchestrator ruling on the second fix check (2026-12-27)
+BLOCK(2) accepted. Third round on task/FIX-INSTALL:
+- **B1:** the default-folder exemption doesn't apply when the default data folder is a link (`&& !is_link`). Test the review's probe.
+- **B2:** in the removal closure, a file that is already gone (`NotFound`) counts as removed. Test the uninstall after a daemon was ended with kill -9: it exits 0 and reports nothing left.
+- **Take now:**
+  - name lock errors truthfully: only a held lock means "started meanwhile"; other errors give their own reason;
+  - write `.prometheon-previous` without following a link (temp file plus rename, or refuse a link);
+  - remove a `.writer.lock` that `--remove-data` itself created.
+- **Line C:** the microsecond gap between lock release and file removal; lock files opened through links; re-checking the `state.db` lock after the question; `%` in the Windows install path.
