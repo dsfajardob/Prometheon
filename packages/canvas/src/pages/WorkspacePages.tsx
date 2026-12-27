@@ -418,6 +418,9 @@ function HomePage(props: {
           onBackToProjects={(): void => {
             onSelectWorkspaceProject(null);
           }}
+          onRemoveProject={async (): Promise<void> => {
+            if (await handleDeleteProject(activeBackendProject.id)) onSelectWorkspaceProject(null);
+          }}
           projectFlows={projectFlows}
           agents={agents}
           harnesses={harnesses}
