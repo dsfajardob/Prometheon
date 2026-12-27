@@ -24,3 +24,7 @@ All 17 asked one by one in the question dialog, as the user chose (2026-12-26). 
 | 44 | Studio smoke run on real CLIs | No paid runs | Ruling only |
 
 Also from the user: the 8 risky follow-ups are fixed now (fix/audit-risky, already running). **Line C** (user, 2026-12-26): every build task above and the ~25 small gaps that need no decision form Line C. It starts only after Line A and Line B are finished; until then Lines A and B have priority.
+
+**Added to Line C's small gaps after the audit (2026-12-27):**
+- Antigravity's tool `step_update` yields no ToolCall, ToolResult or Unknown event. QUALITY-01 found it and pins it as an ignored KNOWN test.
+- From RETENTION-06, if epic 018's fix round doesn't take them: undelivered-branch choices on soft delete, "Show archived" on the projects and sessions lists, and the session rename refusal.
