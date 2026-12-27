@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
-  AgentId, EntityVersionSummary, LabAdoptResponse, LabCancelResponse, LabCase, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimits, LabMark, LabPreflight, LabRubric, LabRunEvent, LabStartRequest, LabStartResponse, LabVariantId, PluginSurfaceProps, PromptTarget, PromptVariant, RunId, VariantScore,
+  AgentId, EntityVersionSummary, LabAdoptResponse, LabLimitKind, LimitHoldReason, LabCancelResponse, LabCase, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimits, LabMark, LabPreflight, LabRubric, LabRunEvent, LabStartRequest, LabStartResponse, LabVariantId, PluginSurfaceProps, PromptTarget, PromptVariant, RunId, VariantScore,
 } from '@prometheon/contracts';
 import {
   Button, Card, CardContent, CardFooter, CardHeader, CardTitle, ErrorBanner, Input, NativeSelect, PageHeader,
-  SectionHeading, Textarea, ToggleGroup, ToggleGroupItem, toast,
+  SectionHeading, Textarea, ToggleGroup, ToggleGroupItem, formatNumber, getLocale, toast, translate, useI18n,
 } from '@prometheon/ui';
+import type { Locale, MessageKey } from '@prometheon/ui';
+import { labDollars } from './labMoney';
+import { labLabelShown } from './labLabels';
 import { ExperimentMatrix, sameRef } from './ExperimentMatrix';
 import { RubricEditor } from './RubricEditor';
 import { ScoreSummary } from './ScoreSummary';
@@ -82,7 +85,12 @@ export function lineDiff(a: string, b: string): DiffLine[] {
   return out;
 }
 
-const message = (e: unknown): string => (e instanceof Error ? e.message : 'The request failed.');
+const message = (e: unknown): string => (e instanceof Error ? e.message : translate(getLocale(), 'promptLab.requestFailed'));
+const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
+const holdKey = (reason: LimitHoldReason): MessageKey => `agentForm.limit.${reason}`;
+const limitKey = (kind: LabLimitKind): MessageKey => `promptLab.limit.${kind}`;
+const runsIn = (n: number, locale: Locale): string =>
+  translate(locale, n === 1 ? 'promptLab.runs.one' : 'promptLab.runs.other', { n: formatNumber(n, locale) });
 const isList = (v: unknown): v is readonly unknown[] => Array.isArray(v);
 /** Whether the daemon refused a start because the figures changed since the preflight shown (409 `preflight_changed`). */
 const preflightChanged = (e: unknown): boolean => {
@@ -121,6 +129,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   const [inboxTick, setInboxTick] = useState(0);
   const bumpInbox = useCallback((): void => { setInboxTick((n) => n + 1); }, []);
   const proposals = useMemo(() => proposalsOf(client), [client]);
+  const { locale, t } = useI18n();
 
   const attempt = (work: () => Promise<void>): void => {
     setError(null);
@@ -153,7 +162,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
         if (!on) return;
         setLoaded({ host, experiments, targets });
         setView(null);
-        const mine = targets.find((t) => t.agentId === agentId && t.target.kind === 'agent_system_prompt');
+        const mine = targets.find((x) => x.agentId === agentId && x.target.kind === 'agent_system_prompt');
         if (mine !== undefined) setForm((f) => ({ ...f, target: mine.key }));
       },
       (e: unknown) => { if (on) setError(message(e)); },
@@ -175,7 +184,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
     const reScore = (): void => { loadScores(id); };
     return client.follow(id, (ev) => {
       if (ev.kind === 'paused') {
-        setProgress((p) => ({ ...p, paused: `Paused while the CLI is held (${ev.reason.replace('_', ' ')}); it goes on by itself.` }));
+        setProgress((p) => ({ ...p, paused: say('promptLab.pausedHeld', { reason: say(holdKey(ev.reason)) }) }));
       } else if (ev.kind === 'finished') {
         setLive(false);
         reScore();
@@ -201,14 +210,14 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   const experiments = loaded?.host === host ? loaded.experiments : [];
   const targets = loaded?.host === host ? loaded.targets : [];
   const exp = view?.experiment ?? null;
-  const current = exp === null ? undefined : targets.find((t) => sameTarget(t.target, exp.target));
-  const judges = targets.filter((t) => t.target.kind === 'agent_system_prompt');
+  const current = exp === null ? undefined : targets.find((x) => sameTarget(x.target, exp.target));
+  const judges = targets.filter((x) => x.target.kind === 'agent_system_prompt');
   const busy = running || pending !== null;
   const experimentFinished = !running && (view?.cells.some((c) => c.status.kind === 'succeeded' || c.status.kind === 'failed') ?? false);
 
   const create = (): void => attempt(async () => {
-    const target = targets.find((t) => t.key === form.target);
-    if (target === undefined) throw new Error('Pick the prompt to try variants of.');
+    const target = targets.find((x) => x.key === form.target);
+    if (target === undefined) throw new Error(say('promptLab.pickTarget'));
     const made = await client.createExperiment({
       experiment_id: newId('exp'), name: form.name.trim() || target.label, target: target.target, variants: [], cases: [],
       scoring: { kind: 'checks_only' }, limits: { max_runs: Number(form.maxRuns), max_estimated_tokens: Number(form.maxTokens) },
@@ -228,26 +237,26 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
     const variant = exp?.variants.find((v) => v.variant_id === variantId);
     if (exp === null || variant === undefined) return;
     const target = exp.target;
-    if (current === undefined) throw new Error('The prompt this experiment tries is gone.');
+    if (current === undefined) throw new Error(say('promptLab.targetGone'));
     let adopted: LabAdoptResponse;
     try { adopted = await client.adoptVariant(target, exp.experiment_id, variant.variant_id, current.current); } catch (e: unknown) {
       if (!changedSince(e)) throw e;
       reread();
-      throw new Error('This prompt changed since the page loaded: look at it again before using a variant', { cause: e });
+      throw new Error(say('promptLab.changedSinceLoad'), { cause: e });
     }
     const { before, after, changed } = adopted;
-    if (!changed) { toast.info('Already the current version'); return; }
+    if (!changed) { toast.info(say('promptLab.alreadyCurrent')); return; }
     reread();
     // Undo restores the version before only while nothing was saved after this one.
     const undo = (back: number): void => attempt(async () => {
       try { await client.restoreVersion(target, back, after); } catch (e: unknown) {
         if (!changedSince(e)) throw e;
-        throw new Error('Changed since you used this variant: open the history to restore by hand', { cause: e });
+        throw new Error(say('promptLab.changedSinceUse'), { cause: e });
       }
       reread();
     });
-    toast.success(`${variant.label} is now the current version`, before == null ? {} : {
-      action: { label: 'Undo', onClick: (): void => { undo(before); } },
+    toast.success(say('promptLab.nowCurrent', { label: labLabelShown(variant.label, getLocale()) }), before == null ? {} : {
+      action: { label: say('promptLab.undo'), onClick: (): void => { undo(before); } },
     });
   });
   const confirm = (p: Pending): void => attempt(async () => {
@@ -270,38 +279,38 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
 
   return (
     <div className="space-y-6" data-testid="prompt-lab">
-      <PageHeader title="Prompt Lab" description="Try drafts of one prompt on a set of cases, beside its current version." />
+      <PageHeader title={t('promptLab.title')} description={t('promptLab.description')} />
       <ErrorBanner messages={error === null ? [] : [error]} onDismiss={(): void => { setError(null); }} testId="lab-error" />
       {proposals === null ? null : <ProposalsPanel {...props} client={proposals} reloadKey={inboxTick} onSettled={reread} />}
       <div className="grid grid-cols-[1fr_auto] items-end gap-3">
-        <NativeSelect id="lab-experiment" label="Experiment" value={id ?? NEW} placeholder="Choose an experiment" testId="lab-experiment" disabled={running}
-          options={experiments.map((e) => ({ value: e.experiment_id, label: `${e.name}${e.running ? ' (running)' : ''}` }))}
+        <NativeSelect id="lab-experiment" label={t('promptLab.experiment')} value={id ?? NEW} placeholder={t('promptLab.chooseExperiment')} testId="lab-experiment" disabled={running}
+          options={experiments.map((e) => ({ value: e.experiment_id, label: e.running ? t('promptLab.experimentRunningLabel', { name: e.name }) : e.name }))}
           onChange={(v): void => { setPending(null); attempt(() => refresh(v)); }} />
       </div>
       <div className="grid grid-cols-[2fr_3fr_1fr_1fr_auto] items-end gap-3">
-        <Input ariaLabel="Experiment name" placeholder="New experiment name" value={form.name} disabled={running} onChange={(e): void => { setForm({ ...form, name: e.target.value }); }} />
-        <NativeSelect id="lab-target" label="Prompt to vary" value={form.target} placeholder="An agent's prompt or a step's task" testId="lab-target" disabled={running}
-          options={targets.map((t) => ({ value: t.key, label: t.label }))} onChange={(v): void => { setForm({ ...form, target: v }); }} />
-        <Input type="number" ariaLabel="Most runs" min={1} value={form.maxRuns} className="tabular-nums" disabled={running} onChange={(e): void => { setForm({ ...form, maxRuns: e.target.value }); }} />
-        <Input type="number" ariaLabel="Most tokens" min={1000} value={form.maxTokens} className="tabular-nums" disabled={running} onChange={(e): void => { setForm({ ...form, maxTokens: e.target.value }); }} />
-        <Button variant="secondary" testId="lab-create" disabled={running} onClick={create}>New experiment</Button>
+        <Input ariaLabel={t('promptLab.experimentName')} placeholder={t('promptLab.newExperimentName')} value={form.name} disabled={running} onChange={(e): void => { setForm({ ...form, name: e.target.value }); }} />
+        <NativeSelect id="lab-target" label={t('promptLab.promptToVary')} value={form.target} placeholder={t('promptLab.promptToVaryPlaceholder')} testId="lab-target" disabled={running}
+          options={targets.map((x) => ({ value: x.key, label: x.label }))} onChange={(v): void => { setForm({ ...form, target: v }); }} />
+        <Input type="number" ariaLabel={t('promptLab.mostRuns')} min={1} value={form.maxRuns} className="tabular-nums" disabled={running} onChange={(e): void => { setForm({ ...form, maxRuns: e.target.value }); }} />
+        <Input type="number" ariaLabel={t('promptLab.mostTokens')} min={1000} value={form.maxTokens} className="tabular-nums" disabled={running} onChange={(e): void => { setForm({ ...form, maxTokens: e.target.value }); }} />
+        <Button variant="secondary" testId="lab-create" disabled={running} onClick={create}>{t('promptLab.newExperiment')}</Button>
       </div>
 
       {exp !== null ? (
         <>
           <section className="space-y-3">
-            <SectionHeading title="Variants" count={exp.variants.length} />
-            <NativeSelect id="lab-variant" label="Variant" value={draft.variant_id} disabled={busy} testId="lab-variant"
-              options={[{ value: NEW, label: 'New variant' }, ...exp.variants.map((v) => ({ value: v.variant_id, label: v.label }))]}
+            <SectionHeading title={t('promptLab.variants')} count={exp.variants.length} />
+            <NativeSelect id="lab-variant" label={t('promptLab.variant')} value={draft.variant_id} disabled={busy} testId="lab-variant"
+              options={[{ value: NEW, label: t('promptLab.newVariant') }, ...exp.variants.map((v) => ({ value: v.variant_id, label: labLabelShown(v.label, locale) }))]}
               onChange={(v): void => { setDraft(exp.variants.find((x) => x.variant_id === v) ?? { variant_id: NEW, label: '', text: current?.current ?? '' }); }} />
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <p className="text-xs text-muted-foreground">Current version</p>
-                <pre className="h-48 overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-2 text-xs" data-testid="lab-current">{current?.current ?? 'The current text could not be read.'}</pre>
+                <p className="text-xs text-muted-foreground">{t('promptLab.currentVersion')}</p>
+                <pre className="h-48 overflow-auto whitespace-pre-wrap rounded-md bg-muted/50 p-2 text-xs" data-testid="lab-current">{current?.current ?? t('promptLab.currentUnreadable')}</pre>
               </div>
               <div className="space-y-1">
-                <Input ariaLabel="Variant label" placeholder="Variant label" value={draft.label} disabled={busy} onChange={(e): void => { setDraft({ ...draft, label: e.target.value }); }} />
-                <Textarea ariaLabel="Variant text" rows={7} value={draft.text} disabled={busy} testId="lab-draft" onChange={(e): void => { setDraft({ ...draft, text: e.target.value }); }} />
+                <Input ariaLabel={t('promptLab.variantLabel')} placeholder={t('promptLab.variantLabel')} value={draft.label} disabled={busy} onChange={(e): void => { setDraft({ ...draft, label: e.target.value }); }} />
+                <Textarea ariaLabel={t('promptLab.variantText')} rows={7} value={draft.text} disabled={busy} testId="lab-draft" onChange={(e): void => { setDraft({ ...draft, text: e.target.value }); }} />
               </div>
             </div>
             <pre className="max-h-40 overflow-auto rounded-md bg-muted/50 p-2 text-xs" data-testid="lab-diff">
@@ -314,43 +323,43 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
                 const v = { ...draft, variant_id: draft.variant_id || newId('var'), label: draft.label.trim() || `Variant ${String(exp.variants.length + 1)}` };
                 edit((eid) => client.putVariant(eid, v));
                 setDraft(v);
-              }}>Save variant</Button>
+              }}>{t('promptLab.saveVariant')}</Button>
               {draft.variant_id !== NEW ? <Button variant="ghost" disabled={busy} onClick={(): void => {
                 edit((eid) => client.deleteVariant(eid, draft.variant_id));
                 setDraft({ variant_id: NEW, label: '', text: '' });
-              }}>Remove variant</Button> : null}
+              }}>{t('promptLab.removeVariant')}</Button> : null}
             </div>
           </section>
 
           <section className="space-y-3">
-            <SectionHeading title="Prompt history" />
+            <SectionHeading title={t('promptLab.history')} />
             <PromptHistoryPanel client={client} targets={[exp.target]} reloadKey={historyKey} onRestored={reread} />
           </section>
 
           <section className="space-y-3">
-            <SectionHeading title="Cases" count={exp.cases.length} />
+            <SectionHeading title={t('promptLab.cases')} count={exp.cases.length} />
             {exp.cases.map((c) => (
               <div key={c.case_id} className="flex items-center gap-2 text-sm">
-                <span className="font-medium">{c.label}</span>
-                <span className="truncate text-muted-foreground">{c.input.kind === 'written' ? c.input.text : `Recorded run ${c.input.invocation_id}`}</span>
-                <Button size="xs" variant="ghost" disabled={busy} className="ml-auto" onClick={(): void => { edit((eid) => client.deleteCase(eid, c.case_id)); }}>Remove</Button>
+                <span className="font-medium">{labLabelShown(c.label, locale)}</span>
+                <span className="truncate text-muted-foreground">{c.input.kind === 'written' ? c.input.text : t('promptLab.recordedRunId', { id: c.input.invocation_id })}</span>
+                <Button size="xs" variant="ghost" disabled={busy} className="ml-auto" onClick={(): void => { edit((eid) => client.deleteCase(eid, c.case_id)); }}>{t('plansPrices.remove')}</Button>
               </div>
             ))}
             <div className="grid grid-cols-[auto_1fr_2fr_auto] items-start gap-2">
-              <ToggleGroup value={caseForm.kind} ariaLabel="Case kind" onValueChange={(k): void => { setCaseForm({ ...caseForm, kind: k }); }}>
-                <ToggleGroupItem value="written">Write</ToggleGroupItem>
-                <ToggleGroupItem value="recorded" testId="lab-case-recorded">Recorded run</ToggleGroupItem>
+              <ToggleGroup value={caseForm.kind} ariaLabel={t('promptLab.caseKind')} onValueChange={(k): void => { setCaseForm({ ...caseForm, kind: k }); }}>
+                <ToggleGroupItem value="written">{t('promptLab.write')}</ToggleGroupItem>
+                <ToggleGroupItem value="recorded" testId="lab-case-recorded">{t('promptLab.recordedRun')}</ToggleGroupItem>
               </ToggleGroup>
-              <Input ariaLabel="Case label" placeholder="Case label" value={caseForm.label} disabled={busy} onChange={(e): void => { setCaseForm({ ...caseForm, label: e.target.value }); }} />
+              <Input ariaLabel={t('promptLab.caseLabel')} placeholder={t('promptLab.caseLabel')} value={caseForm.label} disabled={busy} onChange={(e): void => { setCaseForm({ ...caseForm, label: e.target.value }); }} />
               {caseForm.kind === 'written'
-                ? <Textarea ariaLabel="Case text" rows={2} value={caseForm.value} disabled={busy} onChange={(e): void => { setCaseForm({ ...caseForm, value: e.target.value }); }} />
-                : <Input ariaLabel="Recorded invocation id" placeholder="Invocation id of a past run" value={caseForm.value} disabled={busy} onChange={(e): void => { setCaseForm({ ...caseForm, value: e.target.value }); }} />}
+                ? <Textarea ariaLabel={t('promptLab.caseText')} rows={2} value={caseForm.value} disabled={busy} onChange={(e): void => { setCaseForm({ ...caseForm, value: e.target.value }); }} />
+                : <Input ariaLabel={t('promptLab.recordedId')} placeholder={t('promptLab.recordedIdPlaceholder')} value={caseForm.value} disabled={busy} onChange={(e): void => { setCaseForm({ ...caseForm, value: e.target.value }); }} />}
               <Button variant="secondary" disabled={busy || caseForm.value.trim() === ''} testId="lab-add-case" onClick={(): void => {
                 const value = caseForm.value.trim();
                 const input: LabCase['input'] = caseForm.kind === 'written' ? { kind: 'written', text: value } : { kind: 'recorded_invocation', invocation_id: value };
                 edit((eid) => client.putCase(eid, { case_id: newId('case'), label: caseForm.label.trim() || `Case ${String(exp.cases.length + 1)}`, input }));
                 setCaseForm({ ...caseForm, label: '', value: '' });
-              }}>Add case</Button>
+              }}>{t('promptLab.addCase')}</Button>
             </div>
           </section>
 
@@ -358,27 +367,27 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
             <Preflight value={pending} limits={exp.limits} onBack={(): void => { setPending(null); }} onConfirm={(): void => { confirm(pending); }} />
           ) : running ? (
             <div className="flex items-center gap-3 text-sm" role="status" data-testid="lab-progress">
-              <span className="tabular-nums">{`${String(progress.done)} of ${String(progress.total || exp.cases.length * (exp.variants.length + 1))} runs done`}</span>
+              <span className="tabular-nums">{t('promptLab.progress', { done: formatNumber(progress.done, locale), total: formatNumber(progress.total || exp.cases.length * (exp.variants.length + 1), locale) })}</span>
               {progress.paused !== '' ? <span className="text-status-warning">{progress.paused}</span> : null}
-              <Button variant="outline" testId="lab-cancel" onClick={(): void => { attempt(async () => { if (id !== null) await client.cancel(id); }); }}>Cancel</Button>
+              <Button variant="outline" testId="lab-cancel" onClick={(): void => { attempt(async () => { if (id !== null) await client.cancel(id); }); }}>{t('ui.common.cancel')}</Button>
             </div>
           ) : (
             <div className="flex items-end gap-3">
-              <Button variant="primary" testId="lab-run" onClick={(): void => { attempt(async () => { if (id !== null) setPending({ judge: null, preflight: await client.preflight(id), changed: false }); }); }}>Run experiment</Button>
-              <NativeSelect id="lab-judge" label="Judge" value={judge} placeholder="Choose a judge agent" testId="lab-judge-agent"
-                options={judges.map((t) => ({ value: t.agentId, label: t.agentName }))} onChange={setJudge} />
+              <Button variant="primary" testId="lab-run" onClick={(): void => { attempt(async () => { if (id !== null) setPending({ judge: null, preflight: await client.preflight(id), changed: false }); }); }}>{t('promptLab.runExperiment')}</Button>
+              <NativeSelect id="lab-judge" label={t('promptLab.judge')} value={judge} placeholder={t('promptLab.chooseJudge')} testId="lab-judge-agent"
+                options={judges.map((x) => ({ value: x.agentId, label: x.agentName }))} onChange={setJudge} />
               <Button variant="secondary" disabled={judge === ''} testId="lab-judge" onClick={(): void => {
                 attempt(async () => { if (id !== null) setPending({ judge, preflight: await client.judgePreflight(id, judge), changed: false }); });
-              }}>Ask the judge</Button>
+              }}>{t('promptLab.askJudge')}</Button>
             </div>
           )}
           {client.putLimits !== undefined ? (
             <section className="space-y-3" data-testid="lab-limits-editor">
-              <SectionHeading title="Limits" />
+              <SectionHeading title={t('plansPrices.limitsTitle')} />
               <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-3">
-                <Input type="number" ariaLabel="Edit most runs" min={1} value={limitsDraft.maxRuns} className="tabular-nums" disabled={busy}
+                <Input type="number" ariaLabel={t('promptLab.editMostRuns')} min={1} value={limitsDraft.maxRuns} className="tabular-nums" disabled={busy}
                   testId="lab-limits-max-runs" onChange={(e): void => { setLimitsDraft({ ...limitsDraft, maxRuns: e.target.value }); }} />
-                <Input type="number" ariaLabel="Edit most tokens" min={1} placeholder="No token cap" value={limitsDraft.maxTokens} className="tabular-nums" disabled={busy}
+                <Input type="number" ariaLabel={t('promptLab.editMostTokens')} min={1} placeholder={t('promptLab.noTokenCap')} value={limitsDraft.maxTokens} className="tabular-nums" disabled={busy}
                   testId="lab-limits-max-tokens" onChange={(e): void => { setLimitsDraft({ ...limitsDraft, maxTokens: e.target.value }); }} />
                 <Button variant="secondary" testId="lab-save-limits"
                   disabled={busy || !Number.isInteger(Number(limitsDraft.maxRuns)) || Number(limitsDraft.maxRuns) < 1 || (limitsDraft.maxTokens.trim() !== '' && (!Number.isInteger(Number(limitsDraft.maxTokens)) || Number(limitsDraft.maxTokens) < 1))}
@@ -391,7 +400,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
                       max_runs: Number(limitsDraft.maxRuns),
                       ...(maxTokens === '' ? { max_estimated_tokens: null } : { max_estimated_tokens: Number(maxTokens) }),
                     }));
-                  }}>Save limits</Button>
+                  }}>{t('promptLab.saveLimits')}</Button>
               </div>
             </section>
           ) : null}
@@ -404,7 +413,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
             error={scoresState?.id === id && scoresState.status === 'error' ? scoresState.error : null}
           />
                     <ExperimentMatrix view={view ?? { experiment: exp, cells: [], marks: [], verdicts: [], running }} disabled={running} readOutput={client.readOutput} onAdopt={adopt}
-            agentName={(who): string => targets.find((t) => t.agentId === who)?.agentName ?? who}
+            agentName={(who): string => targets.find((x) => x.agentId === who)?.agentName ?? who}
             onMark={(cell, mark): void => attempt(async () => {
               if (id === null) return;
               const saved = await client.putMark(id, { cell, mark, note: null, marked_at_utc_ms: Date.now() });
@@ -438,35 +447,37 @@ function Preflight(props: {
   const { limits } = props;
   const total = p.runs.length + p.judge_runs;
   const past = p.estimated_from_past_runs ?? 0;
+  const { locale, t } = useI18n();
+  const n = (v: number): string => formatNumber(v, locale);
   const cap = [
-    `${String(limits.max_runs)} runs`,
-    limits.max_estimated_tokens == null ? null : `${limits.max_estimated_tokens.toLocaleString()} tokens`,
-    limits.max_estimated_cost_usd == null ? null : `$${limits.max_estimated_cost_usd.toFixed(2)}`,
-    limits.run_timeout_secs == null ? null : `${String(limits.run_timeout_secs)} s per run`,
+    runsIn(limits.max_runs, locale),
+    limits.max_estimated_tokens == null ? null : t('promptLab.tokens', { n: n(limits.max_estimated_tokens) }),
+    limits.max_estimated_cost_usd == null ? null : labDollars(limits.max_estimated_cost_usd, locale, 2),
+    limits.run_timeout_secs == null ? null : t('promptLab.secsPerRun', { n: n(limits.run_timeout_secs) }),
   ].filter((x) => x !== null).join(', ');
   return (
     <Card testId="lab-preflight">
-      <CardHeader><CardTitle>{judge === null ? 'Before the experiment runs' : 'Before the judge runs'}</CardTitle></CardHeader>
+      <CardHeader><CardTitle>{t(judge === null ? 'promptLab.beforeExperiment' : 'promptLab.beforeJudge')}</CardTitle></CardHeader>
       <CardContent className="space-y-1.5 text-sm">
-        {changed ? <p role="status" className="text-status-warning" data-testid="lab-preflight-changed">The figures changed since you looked: these are the new ones. Check them, then start.</p> : null}
-        {judge !== null ? <p className="tabular-nums" data-testid="lab-preflight-judge">{`Scoring by judge adds ${String(p.judge_runs)} ${p.judge_runs === 1 ? 'run' : 'runs'}.`}</p> : null}
-        <p className="tabular-nums" data-testid="lab-preflight-runs">{`${String(total)} runs: ${String(p.runs.length)} prompt runs and ${String(p.judge_runs)} judge runs`}</p>
+        {changed ? <p role="status" className="text-status-warning" data-testid="lab-preflight-changed">{t('promptLab.figuresChangedCheck')}</p> : null}
+        {judge !== null ? <p className="tabular-nums" data-testid="lab-preflight-judge">{t('promptLab.judgeAdds', { runs: runsIn(p.judge_runs, locale) })}</p> : null}
+        <p className="tabular-nums" data-testid="lab-preflight-runs">{t('promptLab.runSplit', { runs: runsIn(total, locale), prompt: n(p.runs.length), judge: n(p.judge_runs) })}</p>
         {p.runs_per_plan.map((r) => (
           <p key={`${r.harness_id}-${r.plan_label ?? ''}`} className="tabular-nums">
-            <span className="font-mono">{r.harness_id}</span>{r.plan_label == null ? '' : ` · ${r.plan_label}`} · {r.runs} runs
+            <span className="font-mono">{r.harness_id}</span>{r.plan_label == null ? '' : ` · ${r.plan_label}`} · {runsIn(r.runs, locale)}
           </p>
         ))}
-        <p className="tabular-nums">{`Estimated tokens: ${p.estimated_tokens.input_tokens.toLocaleString()} in, ${p.estimated_tokens.output_tokens.toLocaleString()} out (an estimate${past > 0 ? ` from ${String(past)} past runs` : ' from the texts alone'})`}</p>
-        <p className="tabular-nums">{p.estimated_cost_usd == null ? 'Estimated cost: unknown, a model has no catalog price' : `Estimated cost: $${p.estimated_cost_usd.toFixed(4)} (an estimate)`}</p>
-        <p className="tabular-nums">{`Limits: at most ${cap}`}</p>
+        <p className="tabular-nums">{t(past > 0 ? 'promptLab.estTokensPast' : 'promptLab.estTokensTexts', { input: n(p.estimated_tokens.input_tokens), output: n(p.estimated_tokens.output_tokens), past: n(past) })}</p>
+        <p className="tabular-nums">{p.estimated_cost_usd == null ? t('promptLab.estCostUnknownSome') : t('promptLab.estCost', { value: labDollars(p.estimated_cost_usd, locale, 4) })}</p>
+        <p className="tabular-nums">{t('promptLab.limitsAtMost', { cap })}</p>
         {p.exceeded_limits.length > 0 ? (
-          <p role="alert" className="text-status-error">{`Over its limits (${p.exceeded_limits.join(', ').replaceAll('_', ' ')}): nothing can start. Remove cases or variants, or make a new experiment with higher limits.`}</p>
+          <p role="alert" className="text-status-error">{t('promptLab.overLimits', { limits: p.exceeded_limits.map((k) => t(limitKey(k))).join(', ') })}</p>
         ) : null}
-        <p className="text-muted-foreground">Lab runs count in usage and limits like any run.</p>
+        <p className="text-muted-foreground">{t('promptLab.labRunsCount')}</p>
       </CardContent>
       <CardFooter className="justify-end gap-2">
-        <Button variant="ghost" onClick={props.onBack}>Back</Button>
-        <Button variant="primary" disabled={p.exceeded_limits.length > 0} testId="lab-confirm" onClick={props.onConfirm}>{`Start ${String(total)} runs`}</Button>
+        <Button variant="ghost" onClick={props.onBack}>{t('promptLab.back')}</Button>
+        <Button variant="primary" disabled={p.exceeded_limits.length > 0} testId="lab-confirm" onClick={props.onConfirm}>{t('promptLab.start', { runs: runsIn(total, locale) })}</Button>
       </CardFooter>
     </Card>
   );

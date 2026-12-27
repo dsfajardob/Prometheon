@@ -4,8 +4,10 @@ import type {
   DisabledImpactSeverity,
   DisabledNodeEffect,
 } from '@prometheon/contracts';
-import { Badge, Button } from '@prometheon/ui';
-import type { BadgeTone } from '@prometheon/ui';
+import { Badge, Button, formatNumber, getLocale, translate } from '@prometheon/ui';
+import type { BadgeTone, MessageKey } from '@prometheon/ui';
+
+const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
 import { AlertTriangle, X } from 'lucide-react';
 
 export type DisableImpactConfirmModalMode = 'disable_node' | 'start_run';
@@ -28,11 +30,11 @@ interface SeverityDisplayMeta {
 function getSeverityMeta(severity: DisabledImpactSeverity): SeverityDisplayMeta {
   switch (severity) {
     case 'no_effect':
-      return { tone: 'neutral', label: 'No effect' };
+      return { tone: 'neutral', label: say('disableImpact.noEffect') };
     case 'changes_flow':
-      return { tone: 'warning', label: 'Changes flow' };
+      return { tone: 'warning', label: say('disableImpact.changes') };
     case 'breaks_flow':
-      return { tone: 'danger', label: 'Breaks flow' };
+      return { tone: 'danger', label: say('disableImpact.breaks') };
     default:
       return severity satisfies never;
   }
@@ -52,23 +54,21 @@ function getModalCopy(
       return {
         heading:
           targetLabel !== undefined && targetLabel.length > 0
-            ? `Disable ${targetLabel}?`
-            : 'Disable node?',
-        subtitle:
-          'Review how skipping this node affects downstream steps before disabling it.',
-        confirmLabel: 'Disable anyway',
-        cancelLabel: 'Cancel',
+            ? say('disableImpact.disableHeading', { label: targetLabel })
+            : say('disableImpact.disableNode'),
+        subtitle: say('disableImpact.disableSubtitle'),
+        confirmLabel: say('disableImpact.disableAnyway'),
+        cancelLabel: say('ui.common.cancel'),
       };
     case 'start_run':
       return {
         heading:
           targetLabel !== undefined && targetLabel.length > 0
-            ? `Start ${targetLabel} with disabled nodes?`
-            : 'Start run with disabled nodes?',
-        subtitle:
-          'One or more nodes in this flow are disabled. Review the impact before starting.',
-        confirmLabel: 'Start anyway',
-        cancelLabel: 'Go back',
+            ? say('disableImpact.startHeading', { label: targetLabel })
+            : say('disableImpact.startRun'),
+        subtitle: say('disableImpact.startSubtitle'),
+        confirmLabel: say('disableImpact.startAnyway'),
+        cancelLabel: say('disableImpact.goBack'),
       };
     default:
       return mode satisfies never;
@@ -148,7 +148,7 @@ export function DisableImpactConfirmModal(
 
           <button
             type="button"
-            aria-label="Close impact confirmation dialog"
+            aria-label={say('disableImpact.close')}
             onClick={onCancel}
             className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
@@ -159,11 +159,11 @@ export function DisableImpactConfirmModal(
         <div className="mt-4 max-h-72 space-y-2.5 overflow-y-auto pr-1">
           {loading && effects.length === 0 ? (
             <p className="rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-xs text-muted-foreground">
-              Checking flow impact...
+              {say('disableImpact.checking')}
             </p>
           ) : effects.length === 0 ? (
             <p className="rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-xs text-muted-foreground">
-              No impact details reported for this change.
+              {say('disableImpact.noDetails')}
             </p>
           ) : (
             effects.map((effect) => {
@@ -193,7 +193,7 @@ export function DisableImpactConfirmModal(
                   {effect.affected_downstream.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                       <span className="font-medium tabular-nums">
-                        {`${String(effect.affected_downstream.length)} downstream:`}
+                        {say('disableImpact.downstream', { n: formatNumber(effect.affected_downstream.length, getLocale()) })}
                       </span>
                       {effect.affected_downstream.map((downstreamId) => (
                         <span

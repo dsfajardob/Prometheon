@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PluginHostApi, PluginSurfaceDef, PluginSurfaceScope, PluginToolResult, PluginViewData, Value } from '@prometheon/contracts';
+import { setLocale } from '@prometheon/ui';
 import { PLUGIN_UI_MODULES } from '../pluginUiRegistry';
 import { buildTwoHopNeighborhood } from './KnowledgeGraphView';
 import type { KnowledgeNoteItem } from './KnowledgeGraphView';
@@ -135,5 +136,22 @@ describe('KnowledgeSection & KnowledgeGraphView (KNOW-09, 1440x900)', () => {
     ));
     render(<KnowledgeSection pluginId="knowledge" surface={SURFACE_DEF} scope={SCOPE} host={makeHost(null, { loadJson })} />);
     expect((await screen.findByTestId('knowledge-vector-warning')).textContent).toContain('Endpoint unreachable.');
+  });
+
+  it('speaks Spanish, keeps note names and plugin reasons as written', async () => {
+    setLocale('es');
+    try {
+      const status = makeStatus({ mode: 'graph_and_vectors', vector_configured: true, vector_status: { ok: false, behind_by: 1200 } });
+      render(<KnowledgeSection pluginId="knowledge" surface={SURFACE_DEF} scope={SCOPE} host={makeHost(status)} />);
+      expect((await screen.findByTestId('knowledge-mode')).textContent).toBe('Grafo y vectores');
+      expect(screen.getByTestId('knowledge-reindex-btn').textContent).toBe('Reindexar');
+      expect(screen.getByTestId('knowledge-vector-warning').textContent).toContain(`El índice vectorial va ${(1200).toLocaleString('es')} fragmentos por detrás.`);
+      expect(screen.getByTestId('knowledge-gaps-unresolved').textContent).toContain('Enlaces sin resolver');
+      expect(screen.getByTestId('knowledge-gaps-orphans').textContent).toContain('Lonely');
+      fireEvent.click(screen.getByTestId('knowledge-reindex-btn'));
+      expect((await screen.findByTestId('knowledge-action-result')).textContent).toBe('Reindexadas 5 notas y 3 enlaces.');
+    } finally {
+      setLocale(null);
+    }
   });
 });

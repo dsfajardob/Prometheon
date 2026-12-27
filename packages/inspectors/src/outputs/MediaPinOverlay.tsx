@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, ReactElement, ReactNode } from 'react';
-import { formatMediaAnchor, validateMediaAnchor } from '@prometheon/contracts';
+import { validateMediaAnchor } from '@prometheon/contracts';
 import type { AssetMeasures, MediaCommentAnchor } from '@prometheon/contracts';
-import { Button } from '@prometheon/ui';
+import { Button, useI18n } from '@prometheon/ui';
+import { mediaAnchorDetailText } from '../diff/mediaAnchorText';
 
 export interface MediaPinItem {
   readonly id: string;
@@ -56,6 +57,7 @@ function draftToAnchor(d: BoxDraft): MediaCommentAnchor {
 export function MediaPinOverlay(props: MediaPinOverlayProps): ReactElement {
   const { children, pins = [], measures, activePinId, onSelectPin, onCreatePin, candidates, activeCandidateIndex, onSelectCandidate, testId = 'media-pin-overlay' } = props;
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const { t } = useI18n();
   const [draft, setDraft] = useState<BoxDraft | null>(null);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
@@ -101,12 +103,12 @@ export function MediaPinOverlay(props: MediaPinOverlayProps): ReactElement {
         {children}
         {spatial.map((pin, idx) => {
           const active = activePinId === pin.id ? 'ring-2 ring-ring' : '';
-          const desc = pin.label ?? formatMediaAnchor(pin.anchor, measures);
+          const desc = pin.label ?? mediaAnchorDetailText(pin.anchor, measures);
           if (pin.anchor.kind === 'image_point') {
             return (
               <button
                 key={pin.id} type="button" data-media-pin={pin.id} data-testid={`media-pin-${pin.id}`}
-                aria-label={`Pin ${String(idx + 1)}: ${desc}`} title={desc}
+                aria-label={t('mediaPin.pin', { n: idx + 1, desc })} title={desc}
                 onClick={(): void => { onSelectPin?.(pin.id); }}
                 style={{ left: pct(pin.anchor.x_norm), top: pct(pin.anchor.y_norm) }}
                 className={`absolute flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-background bg-primary-solid text-[10px] font-semibold tabular-nums text-primary-solid-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active}`}
@@ -119,7 +121,7 @@ export function MediaPinOverlay(props: MediaPinOverlayProps): ReactElement {
             return (
               <button
                 key={pin.id} type="button" data-media-pin={pin.id} data-testid={`media-pin-${pin.id}`}
-                aria-label={`Box pin ${String(idx + 1)}: ${desc}`} title={desc}
+                aria-label={t('mediaPin.box', { n: idx + 1, desc })} title={desc}
                 onClick={(): void => { onSelectPin?.(pin.id); }}
                 style={{ left: pct(pin.anchor.x_norm), top: pct(pin.anchor.y_norm), width: pct(pin.anchor.width_norm), height: pct(pin.anchor.height_norm) }}
                 className={`absolute rounded-sm border-2 border-primary bg-primary/15 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active}`}
@@ -147,8 +149,8 @@ export function MediaPinOverlay(props: MediaPinOverlayProps): ReactElement {
             return (
               <Button key={c.index} variant={isActive ? 'primary' : 'secondary'} size="xs" ariaPressed={isActive} testId={`media-candidate-${String(c.index)}`} onClick={(): void => { onSelectCandidate?.(c.index); }} className="tabular-nums">
                 {c.previewUrl !== undefined ? <img src={c.previewUrl} alt="" className="h-4 w-4 rounded-xs object-cover" /> : null}
-                <span>{c.label ?? `Candidate #${String(c.index + 1)}`}</span>
-                {c.selected === true ? <span className="text-[10px] opacity-80">(taken)</span> : null}
+                <span>{c.label ?? t('mediaDiff.candidate', { n: c.index + 1 })}</span>
+                {c.selected === true ? <span className="text-[10px] opacity-80">{t('mediaDiff.taken')}</span> : null}
               </Button>
             );
           })}

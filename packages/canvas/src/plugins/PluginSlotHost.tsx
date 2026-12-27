@@ -17,12 +17,13 @@ import type {
   Value,
 } from '@prometheon/contracts';
 import { parseJsonValue } from '@prometheon/domain';
+import { getLocale, translate } from '@prometheon/ui';
 import { PluginViewRenderer } from '@prometheon/inspectors';
 import { findPluginUi, loadPluginUi } from './pluginUiRegistry';
 
 type Obj = { readonly [key: string]: Value };
 function bad(): never {
-  throw new Error('The plugin answered with data this view cannot read.');
+  throw new Error(translate(getLocale(), 'pluginSlot.badData'));
 }
 const obj = (v: Value | undefined): Obj => (typeof v === 'object' && v !== null && !Array.isArray(v) ? v : bad());
 const arr = (v: Value | undefined): readonly Value[] => (Array.isArray(v) ? v : bad());
@@ -79,8 +80,13 @@ async function send(url: string, init: RequestInit): Promise<unknown> {
   let body: unknown = null;
   try { body = text.trim().length > 0 ? JSON.parse(text) : null; } catch { body = null; }
   if (res.ok) return body;
+  throw refusal(body, res.status);
+}
+
+/** The daemon's refusal sentence as it gave it, else a coded one in the chosen language. */
+function refusal(body: unknown, status: number): Error {
   const detail = typeof body === 'object' && body !== null && 'detail' in body && typeof body.detail === 'string' ? body.detail : '';
-  throw new Error(detail.length > 0 ? detail : `The daemon refused the request (HTTP ${String(res.status)}).`);
+  return new Error(detail.length > 0 ? detail : translate(getLocale(), 'pluginSlot.refused', { status: String(status) }));
 }
 
 /** What a surface of one plugin may ask, through the plugin routes, in one project. */
@@ -88,7 +94,7 @@ export function createPluginHostApi(
   baseUrl: string, pluginId: string, projectId: ProjectId | null, openSurface: (surfaceId: string) => void, refreshTick?: number,
 ): PluginHostApi {
   const at = `${baseUrl.replace(/\/+$/, '')}/api/plugins/${encodeURIComponent(pluginId)}`;
-  const needProject = (): Promise<never> => Promise.reject(new Error('Open a project to see this.'));
+  const needProject = (): Promise<never> => Promise.reject(new Error(translate(getLocale(), 'pluginSlot.openProject')));
   return {
     loadData: async (surface) => {
       if (projectId === null) return needProject();
@@ -104,10 +110,7 @@ export function createPluginHostApi(
       const text = await res.text();
       let body: unknown = null;
       try { body = text.trim().length > 0 ? JSON.parse(text) : null; } catch { body = null; }
-      if (!res.ok) {
-        const detail = typeof body === 'object' && body !== null && 'detail' in body && typeof body.detail === 'string' ? body.detail : '';
-        throw new Error(detail.length > 0 ? detail : `The daemon refused the request (HTTP ${String(res.status)}).`);
-      }
+      if (!res.ok) throw refusal(body, res.status);
       return body === null ? null : parseJsonValue(body, relPath);
     },
     ...(refreshTick !== undefined ? { refreshTick } : {}),
@@ -116,7 +119,7 @@ export function createPluginHostApi(
       const body = JSON.stringify({ project_id: projectId, arguments: args });
       return parseToolResult(await send(`${at}/actions/${encodeURIComponent(actionId)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }));
     },
-    loadTraces: () => Promise.reject(new Error('Traces are shown in the step inspector.')),
+    loadTraces: () => Promise.reject(new Error(translate(getLocale(), 'pluginSlot.tracesElsewhere'))),
     openSurface,
   };
 }

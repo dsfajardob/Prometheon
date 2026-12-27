@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { Button } from './Button';
+import { useI18n } from './i18n';
 import { cn, isDialogOpen, isEditableElementFocused } from './classNames';
 import { trapTab, useFocusReturn } from './focusTrap';
 
@@ -54,6 +55,7 @@ function readWidth(storageKey: string | undefined, fallback: number, min: number
 const openDrawers: object[] = [];
 
 export function DrawerShell(props: DrawerShellProps): ReactElement {
+  const { t } = useI18n();
   const {
     title,
     subtitle,
@@ -180,7 +182,7 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize inspector drawer"
+          aria-label={t('ui.drawer.resize')}
           data-testid="drawer-resize-handle"
           onMouseDown={handleResizeStart}
           className="absolute inset-y-0 -left-1 w-2 cursor-col-resize transition-colors hover:bg-primary/30 active:bg-primary/50"
@@ -208,8 +210,8 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
             onClick={(): void => {
               onClose();
             }}
-            ariaLabel="Close drawer"
-            title="Close (Esc)"
+            ariaLabel={t('ui.drawer.close')}
+            title={t('ui.drawer.closeHint')}
           >
             <svg
               aria-hidden="true"

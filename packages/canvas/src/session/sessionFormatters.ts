@@ -4,17 +4,24 @@ import type {
   AssetInProject,
   AssetKind,
   AssetMeasures,
+  CardKind,
   AssetSource,
   AssetWay,
   BoardColumn,
+  BreakReason,
   HarnessOverview,
   FlowRepeat,
+  LiveWorkerState,
   RepeatMode,
   RouteTarget,
   Session,
   SessionCard,
   SessionStatus,
   SessionTurn,
+  ProcessKind,
+  SubAgentTokenAccounting,
+  SubRunMode,
+  SubRunState,
   SummaryAgentUsage,
   SummaryFallback,
   TurnOutputSpec,
@@ -22,36 +29,19 @@ import type {
   UserQuestion,
 } from '@prometheon/contracts';
 import { resolveRepeat } from '@prometheon/contracts';
-import { getModelsForProvider } from '@prometheon/domain';
+import { getModelsForProvider, sessionStandParts } from '@prometheon/domain';
+import type { DeliveryNotice, InsideNotice, RefusalText, SubRunDoing, SubRunRead, SubRunStarter, SubRunStatus } from '@prometheon/domain';
+import { subRunName } from '@prometheon/domain';
+import { formatDate as formatLocaleDate, formatNumber, getLocale, translate } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 
-const SUMMARY_STRINGS = {
-  decidedForYou: 'Decided for you',
-  agentDecisions: 'Agent decisions & assumptions',
-  orchestrator: 'Orchestrator',
-  defaultTaken: 'Default taken',
-  defaultModel: 'default model',
-  leftToAgent: 'Left to the agent',
-} as const;
+/** A message in the language in force; for text built outside a component. */
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 /** An owner route as a picker shows it: the agent, and the tag that leads there. */
 export function ownerLabel(route: RouteTarget): string {
   return route.tag != null ? `${route.agent_name} (${route.tag})` : route.agent_name;
 }
-
-const MONTH_SHORT_NAMES: readonly string[] = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-];
 
 export function formatDurationCompact(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) {
@@ -121,12 +111,12 @@ export function formatTokensCompact(count: number): string {
     return '0';
   }
   if (count >= 1_000_000) {
-    const millions = count / 1_000_000;
-    return `${millions >= 10 ? millions.toFixed(0) : millions.toFixed(1)}M`;
+    const millions = count / 1_000_000, digits = millions >= 10 ? 0 : 1;
+    return `${formatNumber(millions, getLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits })}M`;
   }
   if (count >= 1_000) {
     const thousands = count / 1_000;
-    return `${thousands >= 100 ? thousands.toFixed(0) : thousands.toFixed(1).replace(/\.0$/, '')}k`;
+    return `${formatNumber(thousands, getLocale(), { maximumFractionDigits: thousands >= 100 ? 0 : 1 })}k`;
   }
   return String(Math.round(count));
 }
@@ -135,17 +125,13 @@ export function formatTokensInteger(count: number): string {
   if (!Number.isFinite(count) || count <= 0) {
     return '0';
   }
-  return Math.round(count).toLocaleString('en-US');
+  return formatNumber(Math.round(count), getLocale());
 }
 
 export function formatUsd(amount: number): string {
-  if (!Number.isFinite(amount) || amount <= 0) {
-    return '$0.00';
-  }
-  if (amount > 0 && amount < 0.01) {
-    return `$${amount.toFixed(4)}`;
-  }
-  return `$${amount.toFixed(2)}`;
+  const digits = Number.isFinite(amount) && amount > 0 && amount < 0.01 ? 4 : 2;
+  const value = Number.isFinite(amount) && amount > 0 ? amount : 0;
+  return formatNumber(value, getLocale(), { style: 'currency', currency: 'USD', minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
 export function formatByteSize(bytes: number): string {
@@ -155,10 +141,11 @@ export function formatByteSize(bytes: number): string {
   if (bytes < 1_024) {
     return `${String(Math.round(bytes))} B`;
   }
+  const oneDigit = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
   if (bytes < 1_024 * 1_024) {
-    return `${(bytes / 1_024).toFixed(1)} KB`;
+    return `${formatNumber(bytes / 1_024, getLocale(), oneDigit)} KB`;
   }
-  return `${(bytes / (1_024 * 1_024)).toFixed(1)} MB`;
+  return `${formatNumber(bytes / (1_024 * 1_024), getLocale(), oneDigit)} MB`;
 }
 
 /** How times and dates are written; `system` is resolved by the caller before it gets here. */
@@ -174,44 +161,10 @@ export function setDateTimeFormat(next: DateTimeFormat): void {
   dateTimeFormat = next;
 }
 
-interface StampParts {
-  readonly year: number;
-  readonly month: number;
-  readonly day: number;
-  readonly hours: number;
-  readonly minutes: number;
-  readonly seconds: number;
-}
-
-// Every time a person reads is in their own time zone: two screens never give two clock times for one moment.
-function stampParts(utcMs: number): StampParts {
-  const d = new Date(utcMs);
-  return { year: d.getFullYear(), month: d.getMonth(), day: d.getDate(), hours: d.getHours(), minutes: d.getMinutes(), seconds: d.getSeconds() };
-}
-
-const pad2 = (n: number): string => String(n).padStart(2, '0');
-
-function formatTime(p: StampParts, withSeconds: boolean): string {
-  const tail = `${pad2(p.minutes)}${withSeconds ? `:${pad2(p.seconds)}` : ''}`;
-  if (dateTimeFormat.hourCycle === 'h24') {
-    return `${pad2(p.hours)}:${tail}`;
-  }
-  const hours12 = p.hours % 12 === 0 ? 12 : p.hours % 12;
-  return `${pad2(hours12)}:${tail} ${p.hours >= 12 ? 'PM' : 'AM'}`;
-}
-
-function formatDate(p: StampParts): string {
-  const month = MONTH_SHORT_NAMES[p.month] ?? 'Jan';
-  switch (dateTimeFormat.dateStyle) {
-    case 'day_month_year':
-      return `${String(p.day)} ${month} ${String(p.year)}`;
-    case 'month_day_year':
-      return `${month} ${String(p.day)}, ${String(p.year)}`;
-    case 'iso':
-      return `${String(p.year)}-${pad2(p.month + 1)}-${pad2(p.day)}`;
-    default:
-      return dateTimeFormat.dateStyle satisfies never;
-  }
+// Every time a person reads is in their own time zone, with the month and the day half in their language.
+function formatTime(utcMs: number, withSeconds: boolean): string {
+  const options: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', ...(withSeconds ? { second: '2-digit' } : {}), hourCycle: dateTimeFormat.hourCycle === 'h24' ? 'h23' : 'h12' };
+  return new Intl.DateTimeFormat(getLocale(), options).format(utcMs).replace(/[\u00a0\u202f]/gu, ' ');
 }
 
 /** A date and time, in local time; `—` when there is none. */
@@ -219,19 +172,18 @@ export function formatDateTimeStamp(utcMs: number | null | undefined): string {
   if (utcMs === null || utcMs === undefined || !Number.isFinite(utcMs)) {
     return '—';
   }
-  const p = stampParts(utcMs);
-  return `${formatDate(p)} at ${formatTime(p, false)}`;
+  return tr('session.stamp', { date: formatLocaleDate(utcMs, getLocale(), { dateStyle: dateTimeFormat.dateStyle }), time: formatTime(utcMs, false) });
 }
 
 /** A clock time, in local time; without seconds for the ticks of a time axis. */
 export function formatClockTime(utcMs: number, withSeconds = true): string {
-  return formatTime(stampParts(utcMs), withSeconds);
+  return formatTime(utcMs, withSeconds);
 }
 
 export function formatTurnOutputExpectation(spec: TurnOutputSpec): string {
   switch (spec.requirement) {
     case 'None':
-      return 'No output expected';
+      return tr('session.output.none');
     case 'Optional': {
       const kindSuffix =
         spec.expected_kind !== null && spec.expected_kind !== undefined
@@ -239,8 +191,8 @@ export function formatTurnOutputExpectation(spec: TurnOutputSpec): string {
           : '';
       const desc = spec.description.trim();
       return desc.length > 0
-        ? `Optional${kindSuffix} — ${desc}`
-        : `Optional${kindSuffix} — depends on what is done`;
+        ? tr('session.output.optional', { kind: kindSuffix, description: desc })
+        : tr('session.output.optionalOpen', { kind: kindSuffix });
     }
     case 'Required': {
       const kindPrefix =
@@ -250,7 +202,7 @@ export function formatTurnOutputExpectation(spec: TurnOutputSpec): string {
       const desc = spec.description.trim();
       return desc.length > 0
         ? `${kindPrefix}${desc}`
-        : `Required${kindPrefix.length > 0 ? ` (${spec.expected_kind ?? ''})` : ''}`;
+        : tr('session.output.required', { kind: kindPrefix.length > 0 ? ` (${spec.expected_kind ?? ''})` : '' });
     }
     default: {
       const unreachable: never = spec.requirement;
@@ -262,22 +214,38 @@ export function formatTurnOutputExpectation(spec: TurnOutputSpec): string {
 export function formatTurnStatusLabel(status: TurnStatus): string {
   switch (status) {
     case 'Pending':
-      return 'Pending';
+      return tr('status.pending');
     case 'Running':
-      return 'Running';
+      return tr('status.running');
     case 'WaitingForYou':
-      return 'Waiting for you';
+      return tr('session.waitingForYou');
     case 'Done':
-      return 'Done';
+      return tr('session.done');
     case 'Skipped':
-      return 'Skipped';
+      return tr('status.skipped');
     case 'Failed':
-      return 'Failed';
+      return tr('status.failed');
     default: {
       const unreachable: never = status;
       return unreachable;
     }
   }
+}
+
+const SESSION_STATUS_KEYS: Readonly<Record<SessionStatus, MessageKey>> = {
+  BetweenRounds: 'workspacePages.sessionStatus.BetweenRounds', BlockedNeedsYou: 'workspacePages.sessionStatus.BlockedNeedsYou', Cancelled: 'status.cancelled',
+  Completed: 'workspacePages.sessionStatus.Completed', Failed: 'status.failed', NeedsYou: 'workspacePages.sessionStatus.NeedsYou', Paused: 'workspacePages.sessionStatus.Paused',
+  Pausing: 'workspacePages.sessionStatus.Pausing', Running: 'status.running', Stopped: 'workspacePages.sessionStatus.Stopped', StoppedAtLimit: 'workspacePages.sessionStatus.StoppedAtLimit',
+};
+
+/** A session's status in words, in the language in force. */
+export function formatSessionStatusLabel(status: SessionStatus): string {
+  return tr(SESSION_STATUS_KEYS[status]);
+}
+
+/** What an agent at work does now, in the language in force ("Thinking", "Using Bash", …). */
+export function formatLiveStateLabel(state: LiveWorkerState): string {
+  return state.kind === 'tool_call' ? tr('live.state.tool_call', { tool: state.tool_name }) : tr(`live.state.${state.kind}`);
 }
 
 export function formatSessionStatusDotClass(status: SessionStatus): string {
@@ -360,7 +328,7 @@ export function formatSessionStop(session: Session): string | null {
   switch (cause.cause) {
     case 'rule':
     case 'limit':
-      lead = `Stopped: ${stop.reason}`;
+      lead = tr('session.stoppedBecause', { reason: stop.reason });
       break;
     case 'user':
     case 'gate':
@@ -370,7 +338,21 @@ export function formatSessionStop(session: Session): string | null {
       lead = cause satisfies never;
   }
   const step = stop.turn_id == null ? undefined : session.turns.find((t) => t.id === stop.turn_id)?.title;
-  return [lead, `Round ${String(stop.round)}`, ...(step === undefined ? [] : [step])].join(' · ');
+  return [lead, tr('session.round', { round: stop.round }), ...(step === undefined ? [] : [step])].join(' · ');
+}
+
+/** Where a session stands ("Round 2 · 3 of 5 cards done"), in the language in force. */
+export function formatSessionStand(session: Session): string {
+  return sessionStandParts(session).map((p) => tr(`session.stand.${p.code}`, p.params)).join(' · ');
+}
+
+/** Why a loop stopped, in words; a CLI's own quota message is shown as it wrote it. */
+export function formatBreakReasonText(reason: BreakReason): string {
+  if (typeof reason === 'string') return tr(`session.break.${reason}`);
+  if ('DataConditionMet' in reason) return tr('session.break.dataCondition', { n: reason.DataConditionMet.predicate_index });
+  const status = reason.QuotaTriggered.status;
+  if (status === 'Healthy') return tr('session.break.quotaHealthy');
+  return 'Warning' in status ? tr('session.break.quotaWarning', { message: status.Warning.message }) : tr('session.break.quotaExhausted', { provider: status.Exhausted.provider });
 }
 
 /**
@@ -381,42 +363,42 @@ export function formatFirstVersionMilestone(session: Session): string | null {
   const at = session.first_version_at_utc_ms;
   if (at === null || at === undefined) return null;
   const minutes = Math.max(1, Math.round((at - session.created_at_utc_ms) / 60_000));
-  return `First version after ${String(minutes)} ${minutes === 1 ? 'minute' : 'minutes'}`;
+  return tr(minutes === 1 ? 'session.firstVersion.one' : 'session.firstVersion.other', { count: minutes });
 }
 
 /** One plain sentence for each reason the daemon refuses to delete a card (409 codes). */
 export function formatCardDeleteRefusal(code: string | undefined, detail: string): string {
   switch (code) {
     case 'card_running':
-      return 'The card is still running. Stop it first, then delete it.';
+      return tr('session.cardDelete.running');
     case 'card_has_commits':
-      return 'The card has commits that are not in the session yet.';
+      return tr('session.cardDelete.commits');
     case 'uncommitted_changes_would_be_lost':
-      return 'The card has uncommitted changes that would be lost.';
+      return tr('session.cardDelete.uncommitted');
     case 'card_branch_moved':
-      return 'The card branch changed since it was read. Reload the session and try again.';
+      return tr('session.cardDelete.branchMoved');
     case 'worktree_missing_but_registered':
-      return 'The card folder is gone but Git still lists it. Run "git worktree prune" in the project, then try again.';
+      return tr('session.cardDelete.worktreeMissing');
     case undefined:
     default:
-      return detail.trim().length > 0 ? detail : 'The card could not be deleted.';
+      return detail.trim().length > 0 ? detail : tr('session.cardDelete.failed');
   }
 }
 
 export function formatBoardColumnLabel(column: BoardColumn): string {
   switch (column) {
     case 'Backlog':
-      return 'Backlog';
+      return tr('board.column.backlog');
     case 'InProgress':
-      return 'In progress';
+      return tr('board.column.inProgress');
     case 'ToTest':
-      return 'To test';
+      return tr('board.column.toTest');
     case 'HumanReview':
-      return 'Human review';
+      return tr('board.column.humanReview');
     case 'Done':
-      return 'Done';
+      return tr('session.done');
     case 'Blocked':
-      return 'Blocked';
+      return tr('board.column.blocked');
     default: {
       const unreachable: never = column;
       return unreachable;
@@ -424,35 +406,13 @@ export function formatBoardColumnLabel(column: BoardColumn): string {
   }
 }
 
+const ASSET_KIND_KEYS: Readonly<Record<AssetKind, MessageKey>> = {
+  Text: 'assets.kind.text', Code: 'assets.kind.code', Image: 'assets.kind.image', Video: 'assets.kind.video', Model3d: 'assets.kind.model3d', Log: 'assets.kind.log',
+  Binary: 'assets.kind.binary', Audio: 'assets.kind.audio', Font: 'assets.kind.font', Scene: 'assets.kind.scene', Data: 'assets.kind.data',
+};
+
 export function formatAssetKindLabel(kind: AssetKind): string {
-  switch (kind) {
-    case 'Text':
-      return 'Text';
-    case 'Code':
-      return 'Code';
-    case 'Image':
-      return 'Image';
-    case 'Video':
-      return 'Video';
-    case 'Model3d':
-      return '3D Model';
-    case 'Log':
-      return 'Log';
-    case 'Binary':
-      return 'Binary';
-    case 'Audio':
-      return 'Sound';
-    case 'Font':
-      return 'Font';
-    case 'Scene':
-      return 'Scene';
-    case 'Data':
-      return 'Data';
-    default: {
-      const unreachable: never = kind;
-      return unreachable;
-    }
-  }
+  return tr(ASSET_KIND_KEYS[kind]);
 }
 
 /** What the app read from a kept file: "1024 × 512", "0:12", "12 files"; null when nothing is known. */
@@ -461,7 +421,7 @@ export function formatAssetMeasures(measures: AssetMeasures | null | undefined):
   const { width_px: width, height_px: height, duration_ms: ms, file_count: files } = measures ?? {};
   if (typeof width === 'number' && typeof height === 'number') parts.push(`${String(width)} × ${String(height)}`);
   if (typeof ms === 'number' && ms > 0) parts.push(formatLiveElapsed(Math.max(1_000, ms)));
-  if (typeof files === 'number') parts.push(files === 1 ? '1 file' : `${String(files)} files`);
+  if (typeof files === 'number') parts.push(tr(files === 1 ? 'assets.files.one' : 'assets.files.other', { n: files }));
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
@@ -469,15 +429,15 @@ export function formatAssetMeasures(measures: AssetMeasures | null | undefined):
 export function formatAssetWay(way: AssetWay): string {
   switch (way) {
     case 'template':
-      return 'Template';
+      return tr('newSession.template');
     case 'picture':
-      return "Its CLI's picture maker";
+      return tr('assets.way.picture');
     case 'by_hand':
-      return 'By hand';
+      return tr('assets.way.byHand');
     case 'code':
-      return 'Code';
+      return tr('assets.kind.code');
     case 'tool':
-      return 'A tool from the Library';
+      return tr('assets.way.tool');
     default:
       return way satisfies never;
   }
@@ -506,9 +466,9 @@ export function formatAssetSource(source: AssetSource): { readonly way: string; 
 export function formatAssetInProject(state: AssetInProject): string | null {
   switch (state) {
     case 'changed':
-      return 'Changed in the folder since';
+      return tr('assets.changedSince');
     case 'not_there':
-      return 'Not in the folder now';
+      return tr('assets.notInFolder');
     case 'same':
     case 'not_checked':
       return null;
@@ -517,6 +477,65 @@ export function formatAssetInProject(state: AssetInProject): string | null {
       return unreachable;
     }
   }
+}
+
+/** A sub-agent's state in words; `null` when it is not known. */
+export function formatSubRunState(state: SubRunState | null): string | null {
+  return state === null ? null : tr(`insideRun.state.${state}`);
+}
+
+export function formatSubRunMode(mode: SubRunMode | null): string | null {
+  return mode === null ? null : tr(`insideRun.mode.${mode}`);
+}
+
+/** Where a sub-agent stands, in words: its state, and while at work what it does. */
+export function formatSubRunStatus(status: SubRunStatus): { readonly state: string | null; readonly doing: string | null } {
+  return { state: formatSubRunState(status.state), doing: formatSubRunDoing(status.doing) };
+}
+
+/** "thinking" or "calling <tool>"; `null`: nothing more than "Working". */
+export function formatSubRunDoing(doing: SubRunDoing | null): string | null {
+  return doing === null ? null : doing.kind === 'thinking' ? tr('insideRun.thinking') : tr('insideRun.calling', { tool: doing.tool });
+}
+
+/** Its name, else its kind as the CLI names it, else "Sub-agent". */
+export function formatSubRunTitle(subRun: SubRunRead): string {
+  return subRunName(subRun) ?? tr('insideRun.untitled');
+}
+
+/** "Started by <name>": the run's agent or the sub-agent above it; `null`: its starter is not in the list. */
+export function formatSubRunStartedBy(starter: SubRunStarter | null, agentName: string): string | null {
+  if (starter === null) return null;
+  return tr('insideRun.startedBy', { name: starter.kind === 'agent' ? agentName : formatSubRunTitle(starter.subRun) });
+}
+
+/** "started 3 sub-agents"; `null` when it started none. */
+export function formatStartedSubAgents(count: number): string | null {
+  return count > 0 ? tr(count === 1 ? 'insideRun.startedSub.one' : 'insideRun.startedSub.other', { n: count }) : null;
+}
+
+/** A watched process's kind in words; `null` when it is not known. */
+export function formatProcessKind(kind: ProcessKind | null): string | null {
+  return kind === null ? null : tr(`insideRun.process.${kind}`);
+}
+
+/** "Left running" for a process alive when its run ended; `null` otherwise. */
+export function formatLeftRunning(leftRunning: boolean): string | null {
+  return leftRunning ? tr('insideRun.leftRunning') : null;
+}
+
+/** "12 more not listed" under the processes; `null` when every one is listed. */
+export function formatMoreProcesses(more: number): string | null {
+  return more > 0 ? tr('insideRun.moreProcesses', { n: more }) : null;
+}
+
+/** The words beside the run's own tokens, by how they stand to its sub-agents. */
+export function formatSubAgentTokens(accounting: SubAgentTokenAccounting): string {
+  return tr(`insideRun.tokens.${accounting}`);
+}
+
+export function formatInsideNotice(notice: InsideNotice): string {
+  return notice.code === 'started_while_off' ? tr('insideRun.startedWhileOff', { n: notice.count }) : tr(notice.code === 'not_recorded' ? 'insideRun.notRecorded' : 'insideRun.cliSilent');
 }
 
 export interface SessionSummaryExtra {
@@ -534,7 +553,7 @@ export function formatQuestionAnswerText(question: UserQuestion): string {
     return question.answer;
   }
   if (question.answer_mode === 'you_decide') {
-    return SUMMARY_STRINGS.leftToAgent;
+    return tr('summary.leftToAgent');
   }
   return question.default_answer;
 }
@@ -547,7 +566,7 @@ export function formatAgentAttribution(
   const modelLabel =
     modelId !== null && modelId.length > 0
       ? (getModelsForProvider(harnesses, attribution.harness_id).find((m) => m.id === modelId)?.label ?? modelId)
-      : SUMMARY_STRINGS.defaultModel;
+      : tr('summary.defaultModel');
   return `${attribution.agent_name} · ${attribution.harness_display_name} · ${modelLabel}`;
 }
 
@@ -558,9 +577,9 @@ export function formatDecidedByLabel(
   if (question.answered_by === 'orchestrator') {
     return question.attribution != null
       ? formatAgentAttribution(question.attribution, harnesses)
-      : SUMMARY_STRINGS.orchestrator;
+      : tr('glossary.orchestrator.label');
   }
-  return SUMMARY_STRINGS.defaultTaken;
+  return tr('summary.defaultTaken');
 }
 
 export function buildSessionSummaryMarkdown(
@@ -585,25 +604,25 @@ export function buildSessionSummaryMarkdown(
   const lines: string[] = [
     `# ${session.title}`,
     '',
-    `> Made by the app from what was stored, the same each time. Nothing in it was written by an agent.`,
+    `> ${tr('summary.madeByApp')}`,
     '',
-    `From ${formatDateTimeStamp(session.created_at_utc_ms)} to ${formatDateTimeStamp(session.updated_at_utc_ms)}`,
+    tr('summary.fromTo', { from: formatDateTimeStamp(session.created_at_utc_ms), to: formatDateTimeStamp(session.updated_at_utc_ms) }),
     '',
   ];
 
   if (unfinishedCards.length > 0) {
-    lines.push('## What unfinished cards left', '');
+    lines.push(`## ${tr('summary.unfinishedCards')}`, '');
     for (const card of unfinishedCards) {
-      lines.push(`- **${card.code}** ${card.title} (${card.column})`);
+      lines.push(`- **${card.code}** ${card.title} (${formatBoardColumnLabel(card.column)})`);
     }
     lines.push('');
   }
 
-  lines.push('## What was asked', '', session.brief, '');
+  lines.push(`## ${tr('summary.whatWasAsked')}`, '', session.brief, '');
 
-  lines.push('## What was built or returned', '');
+  lines.push(`## ${tr('summary.whatWasBuilt')}`, '');
   for (const card of doneCards) {
-    lines.push(`- ${card.code} ${card.title} · Done`);
+    lines.push(`- ${card.code} ${card.title} · ${tr('session.done')}`);
   }
   for (const turn of doneTurns) {
     if (turn.outputs.length > 0) {
@@ -611,15 +630,15 @@ export function buildSessionSummaryMarkdown(
         lines.push(`- ${turn.title}: ${output.label} — ${output.summary}`);
       }
     } else {
-      lines.push(`- ${turn.title}: Completed (no output required)`);
+      lines.push(`- ${turn.title}: ${tr('summary.completedNoOutput')}`);
     }
   }
   if (doneCards.length === 0 && doneTurns.length === 0) {
-    lines.push('- Nothing completed yet.');
+    lines.push(`- ${tr('summary.nothingCompleted')}`);
   }
 
   if (decidedQuestions.length > 0) {
-    lines.push('', `## ${SUMMARY_STRINGS.decidedForYou}`, '');
+    lines.push('', `## ${tr('summary.decidedForYou')}`, '');
     for (const question of decidedQuestions) {
       const answer = formatQuestionAnswerText(question);
       const attribution = formatDecidedByLabel(question, harnesses);
@@ -630,7 +649,7 @@ export function buildSessionSummaryMarkdown(
   }
 
   if (decisions.length > 0) {
-    lines.push('', `## ${SUMMARY_STRINGS.agentDecisions}`, '');
+    lines.push('', `## ${tr('summary.agentDecisions')}`, '');
     for (const decision of decisions) {
       const rationale = decision.rationale?.trim() ?? '';
       lines.push(rationale.length > 0 ? `- ${decision.summary} — ${rationale}` : `- ${decision.summary}`);
@@ -652,23 +671,23 @@ export function buildSessionSummaryText(
 
   const lines: string[] = [
     session.title,
-    `Project: ${session.project_name}`,
-    `Window: ${formatDateTimeStamp(session.created_at_utc_ms)} -> ${formatDateTimeStamp(session.updated_at_utc_ms)}`,
+    tr('summary.project', { name: session.project_name }),
+    tr('summary.fromTo', { from: formatDateTimeStamp(session.created_at_utc_ms), to: formatDateTimeStamp(session.updated_at_utc_ms) }),
     '',
-    'What was asked:',
+    `${tr('summary.whatWasAsked')}:`,
     session.brief,
     '',
-    'What was built or returned:',
-    ...doneCards.map((card) => `* ${card.code} ${card.title} (Done)`),
+    `${tr('summary.whatWasBuilt')}:`,
+    ...doneCards.map((card) => `* ${card.code} ${card.title} (${tr('session.done')})`),
     ...doneTurns.map((turn) =>
       turn.outputs.length > 0
         ? `* ${turn.title}: ${turn.outputs.map((o) => o.label).join(', ')}`
-        : `* ${turn.title}: Completed (no output required)`,
+        : `* ${turn.title}: ${tr('summary.completedNoOutput')}`,
     ),
   ];
 
   if (decidedQuestions.length > 0) {
-    lines.push('', `${SUMMARY_STRINGS.decidedForYou}:`);
+    lines.push('', `${tr('summary.decidedForYou')}:`);
     for (const question of decidedQuestions) {
       const answer = formatQuestionAnswerText(question);
       const attribution = formatDecidedByLabel(question, harnesses);
@@ -679,7 +698,7 @@ export function buildSessionSummaryText(
   }
 
   if (decisions.length > 0) {
-    lines.push('', `${SUMMARY_STRINGS.agentDecisions}:`);
+    lines.push('', `${tr('summary.agentDecisions')}:`);
     for (const decision of decisions) {
       const rationale = decision.rationale?.trim() ?? '';
       lines.push(rationale.length > 0 ? `* ${decision.summary} — ${rationale}` : `* ${decision.summary}`);
@@ -691,12 +710,38 @@ export function buildSessionSummaryText(
 
 /** "Dev: meant claude · m1, ran codex · m2 (rate limit)". */
 export function formatSummaryFallback(f: SummaryFallback): string {
-  return `${f.agent_name}: meant ${f.meant_harness_id} · ${f.meant_model}, ran ${f.harness_id} · ${f.model} (${f.reason.replaceAll('_', ' ')})`;
+  return tr('summary.fallback', { agent: f.agent_name, meantHarness: f.meant_harness_id, meantModel: f.meant_model, harness: f.harness_id, model: f.model, reason: f.reason.replaceAll('_', ' ') });
 }
 
 /** "Dev: 3 runs, 1.2k tokens, 4m 2s", plus the cost when the CLI reported one. */
+/** The word for a card kind other than work; work cards and absent kinds show nothing. */
+export function formatCardKindLabel(kind: CardKind | null | undefined): string | null {
+  return kind === null || kind === undefined || kind === 'work' ? null : tr(`cardKind.${kind}`);
+}
+
+/** What a delivery action did, in words; a refusal's reasons stay the daemon's own. */
+export function formatDeliveryNotice(notice: DeliveryNotice): string {
+  switch (notice.kind) {
+    case 'none_deliverable': return tr('delivery.noneDeliverable');
+    case 'delivered': return [
+      notice.delivered > 0 ? tr(notice.delivered === 1 ? 'delivery.delivered.one' : 'delivery.delivered.other', { n: notice.delivered }) : '',
+      notice.conflicts > 0 ? tr(notice.conflicts === 1 ? 'delivery.conflicted.one' : 'delivery.conflicted.other', { n: notice.conflicts }) : '',
+      ...notice.reasons,
+    ].filter((p) => p.length > 0).join(' ');
+    case 'target_merged': return tr(notice.redelivering ? 'delivery.targetMergedAgain' : 'delivery.targetMerged');
+    case 'target_conflict': return tr(notice.files === 1 ? 'delivery.targetConflict.one' : 'delivery.targetConflict.other', { n: notice.files });
+    case 'target_had_nothing': return tr('delivery.targetNothing');
+    default: return notice satisfies never;
+  }
+}
+
+/** A refused take-back or Back to Backlog: the known refusal in words, else the daemon's message. */
+export function formatRefusal(refusal: RefusalText): string {
+  return refusal.code === null ? refusal.said : tr(`refusal.${refusal.code}`);
+}
+
 export function formatSummaryAgentUsage(a: SummaryAgentUsage): string {
-  const runs = `${String(a.runs)} ${a.runs === 1 ? 'run' : 'runs'}`;
+  const runs = tr(a.runs === 1 ? 'summary.runs.one' : 'summary.runs.other', { count: a.runs });
   const cost = a.reported_cost_usd != null ? `, ${formatUsd(a.reported_cost_usd)}` : '';
-  return `${a.agent_name}: ${runs}, ${formatTokensCompact(a.tokens)} tokens, ${formatDurationCompact(a.duration_ms)}${cost}`;
+  return tr('summary.agentUsage', { agent: a.agent_name, runs, tokens: formatTokensCompact(a.tokens), duration: formatDurationCompact(a.duration_ms), cost });
 }

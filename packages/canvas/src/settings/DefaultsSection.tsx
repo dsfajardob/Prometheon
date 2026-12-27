@@ -12,9 +12,10 @@ import {
   withYoloSwitch,
 } from '@prometheon/domain';
 import type { DefaultCliOption } from '@prometheon/domain';
-import { Button, FIELD_CLASS, SectionHeading, SettingRow } from '@prometheon/ui';
+import { Button, FIELD_CLASS, SectionHeading, SettingRow, useI18n } from '@prometheon/ui';
 import { YoloSwitchesPopover } from '../session/YoloSwitchesPopover';
 import { BuilderKeysSettings } from './BuilderKeysSettings';
+import { defaultCliOptionsIn, defaultCliStatusText } from './defaultCliWords';
 import { SettingsClientsContext } from './SettingsPage';
 
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
@@ -26,12 +27,13 @@ function Select(props: {
   readonly control?: { readonly id: string; readonly 'aria-labelledby': string; readonly 'aria-describedby': string | undefined } | undefined;
 }): ReactElement {
   const { value, options, onChange, disabled, testId, ariaLabel, control } = props;
+  const { locale } = useI18n();
   return (
     <select
       {...control} aria-label={ariaLabel} data-testid={testId} disabled={disabled} value={value}
       onChange={(e): void => { onChange(e.currentTarget.value); }} className={`${FIELD_CLASS} max-w-48`}
     >
-      {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      {defaultCliOptionsIn(options, locale).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
     </select>
   );
 }
@@ -46,6 +48,7 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
   const resolution = useAppSettingsStore((s) => s.effective?.default_cli ?? null);
   const fieldErrors = useAppSettingsStore((s) => s.fieldErrors);
   const [checking, setChecking] = useState<boolean>(false);
+  const { locale, t } = useI18n();
   const savedCards = settings.default_max_parallel_cards ?? null;
   const [cardsDraft, setCardsDraft] = useState<string>(savedCards !== null ? String(savedCards) : '');
   const [cardsError, setCardsError] = useState<string | null>(null);
@@ -75,7 +78,7 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
     const trimmed = cardsDraft.trim();
     if (trimmed === (savedCards !== null ? String(savedCards) : '')) return;
     if (trimmed.length === 0) { save({ default_max_parallel_cards: null }); return; }
-    if (!POSITIVE_INT_RE.test(trimmed)) { setCardsError('A whole number of at least 1.'); return; }
+    if (!POSITIVE_INT_RE.test(trimmed)) { setCardsError(t('settings.defaults.wholeNumber')); return; }
     setCardsError(null);
     save({ default_max_parallel_cards: Number.parseInt(trimmed, 10) });
   };
@@ -96,9 +99,9 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
   return (
     <div className="flex max-w-2xl flex-col gap-8" data-testid="settings-section-defaults">
       <div className="flex flex-col">
-        <SectionHeading title="Default CLI" hint="What Builder chat, new agents and templates start from." />
+        <SectionHeading title={t('settings.entry.default-cli')} hint={t('settings.defaults.cliHint')} />
         <SettingRow
-          label="Default CLI" description="Only the CLIs installed on this computer are offered."
+          label={t('settings.entry.default-cli')} description={t('settings.defaults.cliRowHint')}
           source={sourceOf(cli)} onReset={(): void => { save({ default_cli: null }); }}
           error={fieldErrors['default_cli']} testId="settings-default-cli"
           focused={focusedEntryId === 'default-cli' || focusedEntryId === 'default-model' || focusedEntryId === 'default-effort'}
@@ -112,14 +115,14 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
               />
               {cli !== null ? (
                 <Select
-                  ariaLabel="Model" testId="settings-default-cli-model" disabled={disabled}
+                  ariaLabel={t('settings.entry.orchestrator-model')} testId="settings-default-cli-model" disabled={disabled}
                   value={cli.model ?? ''} options={defaultCliModelOptions(harnesses, cli)}
                   onChange={(model): void => { writeCli({ harness_id: cli.harness_id, model: model.length > 0 ? model : null }); }}
                 />
               ) : null}
               {cli !== null && effortOptions.length > 0 ? (
                 <Select
-                  ariaLabel="Effort" testId="settings-default-cli-effort" disabled={disabled}
+                  ariaLabel={t('settings.entry.orchestrator-effort')} testId="settings-default-cli-effort" disabled={disabled}
                   value={cli.effort ?? ''} options={effortOptions}
                   onChange={(effort): void => { writeCli({ ...cli, effort: effort.length > 0 ? effort : null }); }}
                 />
@@ -130,10 +133,10 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
         {line !== null ? (
           <div className="flex flex-col gap-1 text-xs" data-testid="settings-default-cli-status" data-status={resolution?.status}>
             <div className="flex items-center gap-3">
-              <p role={line.tone === 'muted' ? undefined : 'status'} className={TONE_CLASS[line.tone]}>{line.text}</p>
+              <p role={line.tone === 'muted' ? undefined : 'status'} className={TONE_CLASS[line.tone]}>{defaultCliStatusText(line, locale)}</p>
               {line.checkAgain && harnessClient !== undefined ? (
                 <Button variant="secondary" size="xs" disabled={checking || disabled} testId="settings-default-cli-check" onClick={(): void => { void checkAgain(); }}>
-                  {checking ? 'Checking...' : 'Check again'}
+                  {t(checking ? 'settings.defaults.checking' : 'settings.defaults.checkAgain')}
                 </Button>
               ) : null}
             </div>
@@ -142,15 +145,15 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
                 <span className="text-foreground">{h.name}</span>: <span className="font-mono">{h.hint}</span>
               </p>
             ))}
-            {line.needsTools ? <p className="text-status-warning" data-testid="settings-default-cli-needs-tools">Builder chat needs a CLI that can use tools.</p> : null}
+            {line.needsTools ? <p className="text-status-warning" data-testid="settings-default-cli-needs-tools">{t('settings.defaults.needsTools')}</p> : null}
           </div>
         ) : null}
       </div>
       <BuilderKeysSettings harnesses={harnesses} />
       <div className="flex flex-col">
-        <SectionHeading title="New sessions" hint="A session takes these once, when it starts; changing them later never alters a running or past session." />
+        <SectionHeading title={t('settings.defaults.newSessions')} hint={t('settings.defaults.newSessionsHint')} />
         <SettingRow
-          label="Auto-decide" description="What a new session may decide without you, unless its project or flow says otherwise."
+          label={t('settings.entry.auto-decide')} description={t('settings.defaults.autoHint')}
           source={sourceOf(settings.default_yolo)} onReset={(): void => { save({ default_yolo: null }); }}
           error={fieldErrors['default_yolo']} testId="settings-default-yolo" focused={focusedEntryId === 'auto-decide'}
         >
@@ -160,13 +163,13 @@ export default function DefaultsSection(props: SettingsSectionProps): ReactEleme
           />
         </SettingRow>
         <SettingRow
-          label="Cards at once" description="How many cards a new session builds at the same time, unless its project says otherwise."
+          label={t('settings.entry.cards-at-once')} description={t('settings.defaults.cardsHint')}
           source={sourceOf(savedCards)} onReset={(): void => { save({ default_max_parallel_cards: null }); }}
           error={cardsError ?? fieldErrors['default_max_parallel_cards']} testId="settings-cards-at-once" focused={focusedEntryId === 'cards-at-once'}
         >
           {(control) => (
             <input
-              {...control} type="number" min={1} step={1} placeholder="Auto" data-testid="settings-max-parallel-input" disabled={disabled}
+              {...control} type="number" min={1} step={1} placeholder={t('settings.defaults.auto')} data-testid="settings-max-parallel-input" disabled={disabled}
               value={cardsDraft} aria-invalid={cardsError !== null || fieldErrors['default_max_parallel_cards'] !== undefined}
               onChange={(e): void => { setCardsDraft(e.currentTarget.value); setCardsError(null); }}
               onBlur={commitCards} onKeyDown={(e): void => { if (e.key === 'Enter') commitCards(); }}

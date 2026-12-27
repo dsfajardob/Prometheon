@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
+import { useI18n } from '@prometheon/ui';
 
 export interface RenameFieldProps {
   readonly value: string;
@@ -17,10 +18,11 @@ export function RenameField(props: RenameFieldProps): ReactElement {
   const [draft, setDraft] = useState<string>(value);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
+  const { t } = useI18n();
 
   const save = (): void => {
     const name = draft.trim();
-    if (name.length === 0) { setError('A name is required.'); return; }
+    if (name.length === 0) { setError(t('rename.required')); return; }
     if (name === value) { onDone(); return; }
     setSaving(true);
     void onSave(name).catch((err: unknown) => (err instanceof Error ? err.message : String(err))).then((refusal) => {

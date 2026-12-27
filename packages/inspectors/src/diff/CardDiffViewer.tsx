@@ -16,7 +16,7 @@ import type {
   ReviewCommentPatch,
   SpecDiffLine,
 } from '@prometheon/contracts';
-import { Button, Input, ToggleGroup, ToggleGroupItem, isEditableElementFocused } from '@prometheon/ui';
+import { Button, Input, ToggleGroup, ToggleGroupItem, isEditableElementFocused, useI18n } from '@prometheon/ui';
 import { DIFF_LINE_CLASS, DiffLineRow } from '../outputs/UnifiedDiffViewer';
 import { getHighlightTokenClassName, tokenizeCodeLine } from '../codeHighlight';
 import { CardMediaDiffBlock, isMediaDiffFile, matchCatalogAsset } from './CardMediaDiffBlock';
@@ -252,6 +252,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     () => [...diff.files].sort((a, b) => dirOf(a.path).localeCompare(dirOf(b.path)) || a.path.localeCompare(b.path)),
     [diff.files],
   );
+  const { t } = useI18n();
   const [mode, setMode] = useState<ViewMode>(() => readMode(storageKey));
   const [filter, setFilter] = useState('');
   const [state, setState] = useState<FileState>(EMPTY_STATE);
@@ -391,7 +392,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
         const ended = below && res.lines.length < count ? new Set([...s.ended, key]) : s.ended;
         return { ...s, extra: { ...s.extra, [key]: extra }, ended, errors: withError(s.errors, key, null) };
       });
-    }).catch(() => { setError(key, 'Could not load these lines.'); });
+    }).catch(() => { setError(key, t('cardDiff.linesFailed')); });
   };
 
   const loadFile = (file: CardDiffFile): void => {
@@ -399,7 +400,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     setError(key, null);
     onLoadFileDiff?.(file.path).then((loaded) => {
       setState((s) => ({ ...s, loaded: { ...s.loaded, [key]: loaded }, errors: withError(s.errors, key, null) }));
-    }).catch(() => { setError(key, 'Could not load this diff.'); });
+    }).catch(() => { setError(key, t('cardDiff.diffFailed')); });
   };
 
   const needle = filter.trim().toLowerCase();
@@ -506,8 +507,8 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
             {showComposer && activeComposer !== null && onCreateComment !== undefined ? (
               <InlineCommentComposer
                 label={formatLineRange(activeComposer.startLine, activeComposer.endLine)}
-                submitLabel="Comment"
-                ariaLabel={`Comment on ${file.path} ${formatLineRange(activeComposer.startLine, activeComposer.endLine)}`}
+                submitLabel={t('cardDiff.comment')}
+                ariaLabel={t('cardDiff.commentOn', { path: file.path, lines: formatLineRange(activeComposer.startLine, activeComposer.endLine) })}
                 onSubmit={async (body): Promise<void> => {
                   const lineText = collectQuotedLines(file, extra, activeComposer.startLine, activeComposer.endLine);
                   await onCreateComment({
@@ -545,8 +546,8 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
       <div key={index}>
         <div className="flex items-center gap-2 bg-status-running/12 px-2 text-status-running">
           {shownHunk.above > 0 && onLoadLines !== undefined ? (
-            <Button variant="ghost" size="xs" ariaLabel={`Show more lines ${String(shownHunk.aboveStart)} to ${String(aboveEnd)} of ${file.path}`} onClick={(): void => { loadLines(file, shownHunk.aboveStart, shownHunk.above, false); }}>
-              Show more lines
+            <Button variant="ghost" size="xs" ariaLabel={t('cardDiff.moreAbove', { start: shownHunk.aboveStart, end: aboveEnd, path: file.path })} onClick={(): void => { loadLines(file, shownHunk.aboveStart, shownHunk.above, false); }}>
+              {t('cardDiff.more')}
             </Button>
           ) : null}
           <span>{shownHunk.hunk.header}</span>
@@ -609,18 +610,18 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
       );
     }
     if (file.is_binary || file.is_image) {
-      return <p className="p-3 text-xs text-muted-foreground">{rawUrl === undefined ? 'Binary file, not shown' : 'Binary file'}</p>;
+      return <p className="p-3 text-xs text-muted-foreground">{t(rawUrl === undefined ? 'cardDiff.binaryHidden' : 'cardDiff.binary')}</p>;
     }
     const hunks = file.hunks;
     if (hunks === undefined || hunks === null) {
       return (
         <div className="flex items-center gap-3 p-3 text-xs text-muted-foreground">
-          {onLoadFileDiff !== undefined ? <Button variant="secondary" size="sm" onClick={(): void => { loadFile(listed); }}>Load diff</Button> : null}
-          <span>{error ?? 'Large or generated file'}</span>
+          {onLoadFileDiff !== undefined ? <Button variant="secondary" size="sm" onClick={(): void => { loadFile(listed); }}>{t('cardDiff.loadDiff')}</Button> : null}
+          <span>{error ?? t('cardDiff.large')}</span>
         </div>
       );
     }
-    if (merged === null || merged.length === 0 || buckets === null) return <p className="p-3 text-xs text-muted-foreground">No changes</p>;
+    if (merged === null || merged.length === 0 || buckets === null) return <p className="p-3 text-xs text-muted-foreground">{t('cardDiff.noChanges')}</p>;
     const last = merged[merged.length - 1]?.hunk;
     const canBelow = onLoadLines !== undefined && last !== undefined && file.status !== 'added' && file.status !== 'deleted' && !state.ended.has(key);
     const bottom = last === undefined ? 0 : Math.max(lastNew(last), ...[...extra.keys()].filter((n) => n > lastNew(last)));
@@ -630,8 +631,8 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
           {merged.map((m, i) => renderHunk(file, extra, merged, buckets, m, i))}
         </div>
         {canBelow ? (
-          <Button variant="ghost" size="xs" ariaLabel={`Show more lines after line ${String(bottom)} of ${file.path}`} onClick={(): void => { loadLines(listed, bottom + 1, MORE_LINES, true); }}>
-            Show more lines
+          <Button variant="ghost" size="xs" ariaLabel={t('cardDiff.moreBelow', { line: bottom, path: file.path })} onClick={(): void => { loadLines(listed, bottom + 1, MORE_LINES, true); }}>
+            {t('cardDiff.more')}
           </Button>
         ) : null}
         {error !== undefined ? <p className="px-2 font-sans text-destructive">{error}</p> : null}
@@ -649,10 +650,10 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   return (
     <div className="flex h-full min-h-0 text-xs">
       <aside className="flex w-64 shrink-0 flex-col gap-2 overflow-y-auto p-3">
-        <Input type="search" ariaLabel="Filter files" placeholder="Filter files" value={filter} onChange={(e): void => { setFilter(e.currentTarget.value); }} />
+        <Input type="search" ariaLabel={t('cardDiff.filter')} placeholder={t('cardDiff.filter')} value={filter} onChange={(e): void => { setFilter(e.currentTarget.value); }} />
         {onViewedChange !== undefined ? <p className="tabular-nums text-muted-foreground">{`${String(viewedCount)} of ${String(files.length)} viewed`}</p> : null}
-        {shown.length === 0 ? <p className="text-muted-foreground">{files.length === 0 ? 'No changed files' : 'No files match'}</p> : null}
-        <ul aria-label="Changed files">
+        {shown.length === 0 ? <p className="text-muted-foreground">{t(files.length === 0 ? 'cardDiff.noFiles' : 'cardDiff.noMatch')}</p> : null}
+        <ul aria-label={t('cardDiff.changedFiles')}>
           {shown.map((file, i) => {
             const slash = file.path.lastIndexOf('/');
             const dir = dirOf(file.path);
@@ -676,16 +677,16 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center gap-3 px-3 py-2">
-          <span className="tabular-nums text-muted-foreground">{`${String(diff.files.length)} ${diff.files.length === 1 ? 'file' : 'files'}`}</span>
+          <span className="tabular-nums text-muted-foreground">{t(diff.files.length === 1 ? 'cardDiff.files.one' : 'cardDiff.files.other', { count: diff.files.length })}</span>
           {counts(diff.summary.insertions, diff.summary.deletions)}
-          <ToggleGroup value={mode} onValueChange={changeMode} ariaLabel="Diff layout">
-            <ToggleGroupItem value="unified">Unified</ToggleGroupItem>
-            <ToggleGroupItem value="split">Split</ToggleGroupItem>
+          <ToggleGroup value={mode} onValueChange={changeMode} ariaLabel={t('cardDiff.layout')}>
+            <ToggleGroupItem value="unified">{t('cardDiff.unified')}</ToggleGroupItem>
+            <ToggleGroupItem value="split">{t('cardDiff.split')}</ToggleGroupItem>
           </ToggleGroup>
           {props.hasEarlierReview === true && props.onSinceLastReviewChange !== undefined ? (
             <label className="flex cursor-pointer items-center gap-2">
               <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={props.sinceLastReview ?? false} onChange={(e): void => { props.onSinceLastReviewChange?.(e.currentTarget.checked); }} />
-              Changes since my last review
+              {t('cardDiffViewer.sinceReview')}
             </label>
           ) : null}
           <div className="ml-auto flex items-center gap-2">{props.actions}</div>
@@ -698,7 +699,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
               ))}
             </div>
           ) : null}
-          {files.length === 0 ? <p className="text-muted-foreground">No changes</p> : null}
+          {files.length === 0 ? <p className="text-muted-foreground">{t('cardDiff.noChanges')}</p> : null}
           {files.map((listed) => {
             const open = state.open[listed.path] ?? !listed.viewed;
             const fileComments = commentsByPath.get(listed.path) ?? [];
@@ -715,30 +716,30 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
             return (
               <section key={listed.path} aria-label={listed.path} data-path={listed.path}>
                 <header className="sticky top-0 z-10 flex items-center gap-2 bg-background py-1.5">
-                  <Button variant="ghost" size="icon-sm" ariaLabel={`${open ? 'Collapse' : 'Expand'} ${listed.path}`} onClick={(): void => { setState((s) => ({ ...s, open: { ...s.open, [listed.path]: !open } })); }}>
+                  <Button variant="ghost" size="icon-sm" ariaLabel={t(open ? 'cardDiffViewer.collapse' : 'cardDiffViewer.expand', { path: listed.path })} onClick={(): void => { setState((s) => ({ ...s, open: { ...s.open, [listed.path]: !open } })); }}>
                     {open ? <ChevronDown /> : <ChevronRight />}
                   </Button>
                   <span className="min-w-0 truncate font-mono text-foreground">
                     {listed.old_path != null && listed.old_path !== listed.path ? <><bdi>{listed.old_path}</bdi>{' → '}</> : null}
                     <bdi>{listed.path}</bdi>
                   </span>
-                  <Button variant="ghost" size="icon-sm" ariaLabel={`Copy path ${listed.path}`} onClick={(): void => { navigator.clipboard?.writeText(listed.path).catch(() => undefined); }}>
+                  <Button variant="ghost" size="icon-sm" ariaLabel={t('cardDiff.copyPath', { path: listed.path })} onClick={(): void => { navigator.clipboard?.writeText(listed.path).catch(() => undefined); }}>
                     <Copy />
                   </Button>
                   <span className="text-[11px]">{counts(listed.insertions, listed.deletions)}</span>
                   {!open && fileComments.length > 0 ? (
                     <span data-testid={`collapsed-comment-count-${listed.path}`} className="tabular-nums text-muted-foreground">
-                      {`${String(fileComments.length)} ${fileComments.length === 1 ? 'comment' : 'comments'}`}
+                      {t(fileComments.length === 1 ? 'cardDiff.comments.one' : 'cardDiff.comments.other', { count: fileComments.length })}
                     </span>
                   ) : null}
                   {onViewedChange !== undefined ? (
                     <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-muted-foreground">
-                      <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={listed.viewed} aria-label={`Viewed ${listed.path}`} onChange={(e): void => {
+                      <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={listed.viewed} aria-label={t('cardDiff.viewedPath', { path: listed.path })} onChange={(e): void => {
                         const viewed = e.currentTarget.checked;
                         setState((s) => { const next = { ...s.open }; delete next[listed.path]; return { ...s, open: next }; });
                         onViewedChange(listed.path, listed.patch_hash, viewed);
                       }} />
-                      Viewed
+                      {t('cardDiff.viewed')}
                     </label>
                   ) : null}
                 </header>

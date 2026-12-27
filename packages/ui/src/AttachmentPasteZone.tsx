@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, Context, ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
+import { useI18n } from './i18n';
 
 /** A picture stored in the project's workspace (its CAS hash) and the name it was stored under. */
 export interface PastedAttachment {
@@ -34,13 +35,6 @@ export function withAttachmentLinks(text: string, attachments: readonly PastedAt
   return [text.trimEnd(), ...links].filter((line) => line.length > 0).join('\n');
 }
 
-const STRINGS = {
-  noProject: 'Open a project to attach pictures.',
-  unsupported: 'Paste a PNG, JPEG or WebP picture.',
-  failed: 'The picture could not be uploaded.',
-  uploading: 'Uploading…',
-  remove: (name: string): string => `Remove ${name}`,
-} as const;
 
 export interface AttachmentPasteZoneProps {
   /** null when no project is open: a pasted picture then says why it is not attached. */
@@ -61,6 +55,7 @@ export interface AttachmentPasteZoneProps {
  */
 export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactElement {
   const { upload, attachments, onAttachmentsChange, listKey = '', disabled = false, testId = 'attachment-paste-zone', className, children } = props;
+  const { t } = useI18n();
   const [uploading, setUploading] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   // Each list as it is now: an upload that ends late adds to it, never to the list as it was at its paste.
@@ -73,9 +68,9 @@ export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactEleme
     // Cells from a spreadsheet or text from a document come with a rendered picture: the text is pasted.
     if (images.length === 0 || event.clipboardData.getData('text/plain').trim().length > 0) return;
     event.preventDefault();
-    if (upload === null) { setNotice(STRINGS.noProject); return; }
+    if (upload === null) { setNotice(t('ui.attachment.noProject')); return; }
     const accepted = images.filter((file) => PICTURE_TYPES.includes(file.type));
-    setNotice(accepted.length < images.length ? STRINGS.unsupported : null);
+    setNotice(accepted.length < images.length ? t('ui.attachment.unsupported') : null);
     const key = listKey;
     for (const file of accepted) {
       setUploading((count) => count + 1);
@@ -85,7 +80,7 @@ export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactEleme
           latest.current.set(key, next);
           onAttachmentsChange(next);
         })
-        .catch((err: unknown) => { setNotice(err instanceof Error && err.message.trim().length > 0 ? err.message : STRINGS.failed); })
+        .catch((err: unknown) => { setNotice(err instanceof Error && err.message.trim().length > 0 ? err.message : t('ui.attachment.failed')); })
         .finally(() => { setUploading((count) => count - 1); });
     }
   };
@@ -100,7 +95,7 @@ export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactEleme
               <span className="truncate" title={file.name}>{file.name}</span>
               <button
                 type="button"
-                aria-label={STRINGS.remove(file.name)}
+                aria-label={t('ui.attachment.remove', { name: file.name })}
                 disabled={disabled}
                 onClick={() => { onAttachmentsChange(attachments.filter((kept) => kept.hash !== file.hash)); }}
                 className="rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
@@ -111,7 +106,7 @@ export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactEleme
               </button>
             </li>
           ))}
-          {uploading > 0 ? <li role="status" className="py-0.5 text-[11px] text-muted-foreground">{STRINGS.uploading}</li> : null}
+          {uploading > 0 ? <li role="status" className="py-0.5 text-[11px] text-muted-foreground">{t('ui.attachment.uploading')}</li> : null}
         </ul>
       )}
       {notice === null ? null : <p role="alert" data-testid={`${testId}-notice`} className="text-[11px] text-status-warning">{notice}</p>}

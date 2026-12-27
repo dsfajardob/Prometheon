@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InsideChangedEvent, InvocationDetailResponse } from '@prometheon/contracts';
+import { setLocale } from '@prometheon/ui';
 import { InvocationInspectorDrawer } from './InvocationInspectorDrawer';
+import { InsideTabPanel } from './InsideTabPanel';
 import type { InsideCommandRead, InsideProcess, InsideRead, InsideReadState, InsideSubRun, InsideSubRunDetail, InsideTabSource, InsideTreeNode } from './InsideTabPanel';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -156,7 +158,8 @@ describe('Inside tab of the run inspector (1440x900)', () => {
     expect(screen.getByTestId('inside-sub-run-s1-kind').textContent).toBe('Explore');
     expect(screen.getByTestId('inside-sub-run-s1-task').textContent).toBe('Find the specs');
     expect(screen.getByTestId('inside-sub-run-s1-facts').textContent).toBe('Done · 12 s · 3 tool calls · Not reported');
-    expect(screen.getByTestId('inside-turned-off').querySelector('.tabular-nums')?.textContent).toBe('2');
+    const turnedOff = screen.getByTestId('inside-turned-off');
+    expect([turnedOff.classList.contains('tabular-nums'), turnedOff.textContent?.endsWith('started 2')]).toEqual([true, true]);
     fireEvent.click(screen.getByTestId('inside-sub-run-s1-open'));
     const lane = (id: string): string => screen.getByTestId(`inside-sub-run-s1-lane-${id}`).getAttribute('style') ?? '';
     // The run went from T0 for 30 s: the main agent is the whole axis, the sub-agent 3 s to 15 s.
@@ -300,5 +303,28 @@ describe('Inside tab of the run inspector (1440x900)', () => {
       expect(screen.getByTestId('inside-process-12-command').className).toContain('absolute');
       expect(screen.queryByRole('button', { name: 'Copy command' })).toBeNull();
     });
+  });
+
+  it('says the inside of a run in Spanish: summary, tokens, processes and what was left running', () => {
+    setLocale('es');
+    try {
+      const read = inside({
+        sub_runs: [sub('s1', { name: 'lector' }), sub('s2', { state: 'working', ended_at_utc_ms: null })],
+        usage: { sub_agents: 2, reported: 1, accounting: 'included_in_parent', tokens: { total_tokens: 400 } },
+        processes: [proc(7, { kind: 'package_manager', command: 'npm', left_running: true })], processes_more: 3,
+      });
+      render(<InsideTabPanel invocationId="inv_1" source={makeSource({ read })} agentName="Builder" runTokens={1000} running={false} />);
+      expect(screen.getByTestId('inside-summary').textContent).toBe('2 subagentes · 1 siguen trabajando · 1000 tokens, de ellos subagentes 400 (1 de 2 informados)');
+      fireEvent.click(screen.getByTestId('inside-processes-toggle'));
+      const rows = [
+        screen.getByTestId('inside-processes-toggle').textContent, screen.getByTestId('inside-process-7').textContent,
+        screen.getByTestId('inside-processes-more').textContent,
+      ];
+      expect(rows).toEqual(['Procesos4· 1 siguieron en marcha', 'npmgestor de paquetes8 sSiguió en marcha', '3 más sin listar']);
+      fireEvent.click(screen.getByTestId('inside-sub-run-s1-open'));
+      expect(screen.getByTestId('inside-sub-run-s1-detail').textContent).toContain('Iniciado por Builder · Se le esperó');
+    } finally {
+      setLocale(null);
+    }
   });
 });

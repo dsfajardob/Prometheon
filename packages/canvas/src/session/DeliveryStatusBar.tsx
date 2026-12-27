@@ -3,30 +3,32 @@ import type { ReactElement } from 'react';
 import type { DeliveryWaitInfo, FolderDeliveryStatus, LinkedFolder, Session } from '@prometheon/contracts';
 import { useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { Button } from '@prometheon/ui';
+import { Button, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { ChevronDown, GitBranch } from 'lucide-react';
 import { folderHasGit } from '../workspace/TargetBranchPicker';
+import { formatDeliveryNotice } from './sessionFormatters';
 
-const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 /** The first paths by name, then how many more. */
 function namePaths(files: readonly string[]): string {
   const shown = files.slice(0, 3).join(', ');
-  return files.length > 3 ? `${shown} and ${String(files.length - 3)} more` : shown;
+  return files.length > 3 ? tr('deliveryBar.andMore', { shown, n: files.length - 3 }) : shown;
 }
 
 /** Why the folder's Done cards or steps' changes wait, in plain words. */
 export function describeDeliveryWait(wait: DeliveryWaitInfo): string {
   switch (wait.wait) {
-    case 'conflict': return `conflicts with the target on ${plural(wait.files.length, 'file')}`;
+    case 'conflict': return tr(wait.files.length === 1 ? 'deliveryBar.conflict.one' : 'deliveryBar.conflict.other', { n: wait.files.length });
     // Files in the way are uncommitted changes or untracked or ignored files: named, the reason is in the details.
-    case 'refused': return wait.files.length > 0 ? `files in the way: ${namePaths(wait.files)}` : wait.reason;
-    case 'due': return 'due now';
+    case 'refused': return wait.files.length > 0 ? tr('deliveryBar.inTheWay', { files: namePaths(wait.files) }) : wait.reason;
+    case 'due': return tr('deliveryBar.due');
     // No flow has an Integration step yet: the daemon delivers these when the round ends.
-    case 'round_integration': return 'waits for the end of the round';
-    case 'final_turn': return 'waits for the final turn';
-    case 'you': return 'waits for you to deliver';
-    case 'review': return 'waits for your review';
+    case 'round_integration': return tr('deliveryBar.roundEnd');
+    case 'final_turn': return tr('deliveryBar.finalTurn');
+    case 'you': return tr('deliveryBar.you');
+    case 'review': return tr('deliveryBar.review');
     default: return wait satisfies never;
   }
 }
@@ -45,6 +47,7 @@ export interface DeliveryStatusBarProps {
  */
 export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement | null {
   const { session, folders, client } = props;
+  useI18n();
   const delivery = useSessionStore((s) => s.deliveries[session.id]);
   const [openFolder, setOpenFolder] = useState<string | null>(null);
   // Only a project with a writable Git folder has anything to deliver: no read for the others.
@@ -66,7 +69,8 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
   const waitingOf = (status: FolderDeliveryStatus): string => {
     const changes = status.undelivered_change_sets?.length ?? 0;
     const cards = status.undelivered.length > 0 ? [codesOf(status.undelivered)] : [];
-    return [...cards, ...(changes > 0 ? [plural(changes, 'step change')] : [])].join(' and ');
+    const steps = changes > 0 ? [tr(changes === 1 ? 'deliveryBar.stepChanges.one' : 'deliveryBar.stepChanges.other', { n: changes })] : [];
+    return [...cards, ...steps].join(tr('deliveryBar.and'));
   };
 
   const line = (status: FolderDeliveryStatus): ReactElement => {
@@ -87,23 +91,23 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
         >
           <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="shrink-0 font-medium text-foreground">{labelOf(id)}</span>
-          <span className="shrink-0 tabular-nums">{`${String(status.delivered.length)} delivered`}</span>
+          <span className="shrink-0 tabular-nums">{tr('deliveryBar.delivered', { n: status.delivered.length })}</span>
           {waiting > 0 ? (
             <span className={`min-w-0 truncate ${blocked ? 'text-status-warning' : ''}`}>
-              <span className="tabular-nums">{`· ${String(waiting)} waiting`}</span>
+              <span className="tabular-nums">{tr('deliveryBar.waiting', { n: waiting })}</span>
               {wait !== null ? `: ${describeDeliveryWait(wait)}` : ''}
             </span>
           ) : null}
           {status.unverified_by_integration && session.delivery_policy === 'AfterEachCard' ? (
             <span data-testid={`delivery-integration-warning-${id}`} className="min-w-0 truncate">
-              · Integration has not checked some delivered work yet
+              {tr('deliveryBar.unverified')}
             </span>
           ) : null}
           <ChevronDown className={`ml-auto size-3 shrink-0 opacity-70 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
         </button>
         {open ? (
           <div data-testid={`delivery-folder-details-${id}`} className="ml-6 flex flex-col gap-1 py-1 text-muted-foreground">
-            {waiting > 0 ? <p>{`Waiting: ${waitingOf(status)}`}</p> : <p>Every Done card is delivered.</p>}
+            {waiting > 0 ? <p>{tr('deliveryBar.waitingFor', { what: waitingOf(status) })}</p> : <p>{tr('deliveryBar.allDelivered')}</p>}
             {wait !== null && wait.wait === 'refused' && files.length > 0 ? <p data-testid={`delivery-refused-reason-${id}`}>{wait.reason}</p> : null}
             {files.length > 0 ? (
               <ul className="font-mono text-[11px]">
@@ -113,11 +117,11 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
             {blocked ? (
               <div className="flex items-center gap-1.5">
                 <Button type="button" variant="secondary" size="xs" testId={`delivery-try-again-${id}`} disabled={busy} onClick={() => { void useSessionStore.getState().deliverSession(session.id, client); }}>
-                  Try again
+                  {tr('insideRun.tryAgain')}
                 </Button>
                 {wait.wait === 'conflict' ? (
                   <Button type="button" variant="ghost" size="xs" testId={`delivery-bring-target-${id}`} disabled={busy} onClick={() => { void useSessionStore.getState().bringTargetIn(session.id, id, client); }}>
-                    Bring target into session
+                    {tr('deliveryBar.bringTarget')}
                   </Button>
                 ) : null}
               </div>
@@ -129,18 +133,18 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
   };
 
   return (
-    <section data-testid="delivery-status-bar" aria-label="Delivery" className="flex shrink-0 flex-col gap-0.5 px-4 pb-1 text-xs">
+    <section data-testid="delivery-status-bar" aria-label={tr('deliveryBar.label')} className="flex shrink-0 flex-col gap-0.5 px-4 pb-1 text-xs">
       {statuses.map(line)}
       {delivery.error !== null ? (
         <p data-testid="delivery-status-error" className="flex items-center gap-2 px-1 text-status-error">
           <span className="min-w-0 truncate">{delivery.error}</span>
           <Button type="button" variant="ghost" size="xs" testId="delivery-status-retry" disabled={busy} onClick={() => { void useSessionStore.getState().loadDeliveryStatus(session.id, client); }}>
-            Retry
+            {tr('ui.common.retry')}
           </Button>
         </p>
       ) : null}
       {delivery.notice !== null ? (
-        <p data-testid="delivery-status-notice" className="px-1 text-muted-foreground">{delivery.notice}</p>
+        <p data-testid="delivery-status-notice" className="px-1 text-muted-foreground">{formatDeliveryNotice(delivery.notice)}</p>
       ) : null}
     </section>
   );

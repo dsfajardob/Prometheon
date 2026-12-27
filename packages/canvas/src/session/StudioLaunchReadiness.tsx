@@ -11,27 +11,23 @@ import type {
   SessionPreflightReport,
 } from '@prometheon/contracts';
 import { useAgentRosterStore } from '@prometheon/domain';
-import { Field, FieldDescription, FieldLabel, Input, SectionHeading } from '@prometheon/ui';
+import { Field, FieldDescription, FieldLabel, Input, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 /** The start fails: with the values given, none of the agents a step would use can run. */
 const ROUTED_ONLY_DISABLED = 'routed_only_disabled';
 /** A node the start turned off is reached, and the session runs without it. */
 const AUTO_DISABLED_PREFIX = 'node_auto_disabled:';
 
-/** The ways as the agent form names them. */
-const WAY_LABELS: Readonly<Record<AssetWay, string>> = {
-  template: 'Templates',
-  code: 'Code',
-  picture: "Its CLI's picture maker",
-  tool: 'A tool from the Library',
-  by_hand: 'By hand',
-};
+/** The ways as the agent card names them. */
+const wayLabel = (way: AssetWay): string => tr(`agentCard.way.${way}.long`);
 
 type GivenValues = { [key in string]: string };
 
 /** The fields of a value a flow takes, in words: a name the flow gave in code reads as a question. */
-const TAKE_LABELS: Readonly<Record<string, string>> = { way: 'How to make it' };
-const takeLabel = (name: string): string => TAKE_LABELS[name] ?? name;
+const takeLabel = (name: string): string => (name === 'way' ? tr('studioLaunch.way') : name);
 
 /** The checks this block says in its own words, so the dialog does not repeat them as alerts. */
 export function isStartAvailabilityCheck(check: SessionPreflightCheck): boolean {
@@ -127,12 +123,13 @@ export function StudioLaunchReadiness(props: {
 }): ReactElement | null {
   const { flow, flows, agents, choices, report, onGivenChange } = props;
   const harnesses = useAgentRosterStore((s) => s.harnesses);
+  useI18n();
   const takes = flow.ui_meta?.interface?.takes ?? [];
   const rows = workerRows(flow, flows, agents, choices, report?.auto_disabled_nodes ?? []);
   const blocked = (report?.checks ?? []).filter((c) => c.id === ROUTED_ONLY_DISABLED && c.status === 'Fail');
   if (takes.length === 0 && rows.length === 0 && blocked.length === 0) return null;
-  // Never a raw CLI id: the descriptor's name, or 'Unknown CLI' while the list does not know it.
-  const cliName = (id: string): string => harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? 'Unknown CLI';
+  // Never a raw CLI id: the descriptor's name, or Unknown CLI while the list does not know it.
+  const cliName = (id: string): string => harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? tr('studioLaunch.unknownCli');
   return (
     <section data-testid="studio-launch-readiness" className="space-y-3">
       {takes.map((take) => {
@@ -167,7 +164,7 @@ export function StudioLaunchReadiness(props: {
       ))}
       {rows.length > 0 ? (
         <div className="space-y-1.5">
-          <SectionHeading title="Asset makers" count={rows.length} />
+          <SectionHeading title={tr('studioLaunch.makers')} count={rows.length} />
           <ul className="space-y-1.5 text-xs">
             {rows.map(({ key, node, within, provider, ways, off }) => (
               <li key={key} data-testid={`studio-launch-worker-${key}`} className="space-y-0.5">
@@ -175,8 +172,8 @@ export function StudioLaunchReadiness(props: {
                   {within !== null ? <span className="text-muted-foreground">{`${within} ›`}</span> : null}
                   <span className={off !== undefined ? 'text-muted-foreground' : 'font-medium text-foreground'}>{node.label}</span>
                   {provider !== null ? <span className="text-muted-foreground">{cliName(provider)}</span> : null}
-                  {ways.length > 0 ? <span className="text-muted-foreground">{`· ${ways.map((way) => WAY_LABELS[way]).join(', ')}`}</span> : null}
-                  {off !== undefined ? <span className="text-muted-foreground">· Off on this computer</span> : null}
+                  {ways.length > 0 ? <span className="text-muted-foreground">{`· ${ways.map(wayLabel).join(', ')}`}</span> : null}
+                  {off !== undefined ? <span className="text-muted-foreground">{tr('studioLaunch.off')}</span> : null}
                 </p>
                 {off !== undefined ? (
                   <p data-testid={`studio-launch-off-${node.id}`} className="text-muted-foreground">{sentence(off.summary, off.remediation)}</p>

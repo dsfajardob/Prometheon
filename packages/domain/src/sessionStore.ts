@@ -169,8 +169,8 @@ export interface SessionDelivery {
   readonly folders: readonly FolderDeliveryStatus[] | null;
   /** Why the last read or delivery action failed, in the daemon's words. */
   readonly error: string | null;
-  /** What the last Deliver now, Try again or Bring target into session did, in plain words. */
-  readonly notice: string | null;
+  /** What the last Deliver now, Try again or Bring target into session did; the canvas words it. */
+  readonly notice: DeliveryNotice | null;
   readonly busy: boolean;
 }
 
@@ -186,14 +186,15 @@ function patchDelivery(sessionId: SessionId, change: Partial<SessionDelivery>): 
 /** Runs one delivery action, reads the status again, then keeps the action's line or its refusal. */
 /** What one delivery action said, apart from any status read after it. */
 export interface DeliveryActionResult {
-  readonly text: string | null;
-  readonly error: boolean;
+  readonly notice: DeliveryNotice | null;
+  /** The daemon's words. */
+  readonly error: string | null;
 }
 
 async function runDeliveryAction(
   sessionId: SessionId,
   client: Spec003ApiClient | undefined,
-  act: () => Promise<string | null>,
+  act: () => Promise<DeliveryNotice | null>,
 ): Promise<DeliveryActionResult> {
   patchDelivery(sessionId, { busy: true, notice: null, error: null });
   let result: Partial<SessionDelivery>;
@@ -204,7 +205,7 @@ async function runDeliveryAction(
   }
   if (client?.getDeliveryStatus !== undefined) await useSessionStore.getState().loadDeliveryStatus(sessionId, client);
   patchDelivery(sessionId, { ...result, busy: false });
-  return result.error != null ? { text: result.error, error: true } : { text: result.notice ?? null, error: false };
+  return { notice: result.error != null ? null : (result.notice ?? null), error: result.error ?? null };
 }
 
 /** Per session, the status read in flight and whether another must follow it (events came meanwhile). */
@@ -218,34 +219,36 @@ const DELIVERY_EVENT_TYPES: ReadonlySet<string> = new Set([
   'card_moved', 'card_merged', 'session_finished', 'session_reopened', 'branches_tidied', 'change_set_recorded',
 ]);
 
-const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
+/** What a delivery action did, as codes and counts; a refusal's `reasons` are the daemon's own words. */
+export type DeliveryNotice =
+  | { readonly kind: 'none_deliverable' }
+  | { readonly kind: 'delivered'; readonly delivered: number; readonly conflicts: number; readonly reasons: readonly string[] }
+  | { readonly kind: 'target_merged'; readonly redelivering: boolean }
+  | { readonly kind: 'target_conflict'; readonly files: number }
+  | { readonly kind: 'target_had_nothing' };
 
 /**
- * One line about a Deliver now: how many folders went in, conflicted or were refused, and why. A
- * refusal with no delivery for a folder the status bar does not list (read-only, not Git) is left out.
+ * What a Deliver now did: how many folders went in, conflicted or were refused, and why. A refusal
+ * with no delivery for a folder the status bar does not list (read-only, not Git) is left out.
  */
-export function describeDeliverResponse(resp: DeliverResponse, deliverable: ReadonlySet<string> | null): string {
+export function deliverNotice(resp: DeliverResponse, deliverable: ReadonlySet<string> | null): DeliveryNotice {
   // `null`: the status was never read, so no refusal can be known to be noise and every one is shown.
   const results = resp.results.filter((r) =>
     deliverable === null || r.outcome.outcome !== 'refused' || r.delivery_id != null || deliverable.has(r.folder_id));
-  if (results.length === 0) return 'No folder of this session can be delivered.';
+  if (results.length === 0) return { kind: 'none_deliverable' };
   const outcomes = results.map((r) => r.outcome);
   const delivered = outcomes.filter((o) => o.outcome === 'delivered').length;
   const conflicts = outcomes.filter((o) => o.outcome === 'conflict').length;
-  const reasons = outcomes.flatMap((o) => (o.outcome === 'refused' ? [o.reason] : []));
-  return [
-    delivered > 0 ? `Delivered ${plural(delivered, 'folder')}.` : '',
-    conflicts > 0 ? `${plural(conflicts, 'folder')} conflicted with the target.` : '',
-    ...reasons,
-  ].filter((p) => p.length > 0).join(' ');
+  const reasons = outcomes.flatMap((o) => (o.outcome === 'refused' && o.reason.length > 0 ? [o.reason] : []));
+  return { kind: 'delivered', delivered, conflicts, reasons };
 }
 
-/** One line about bringing the target into the session; the driver delivers again by itself only after each card. */
-export function describeMergeOutcome(outcome: MergeOutcome, policy: DeliveryPolicy | undefined): string {
+/** What bringing the target into the session did; the driver delivers again by itself only after each card. */
+export function mergeNotice(outcome: MergeOutcome, policy: DeliveryPolicy | undefined): DeliveryNotice {
   switch (outcome.outcome) {
-    case 'merged': return policy === 'AfterEachCard' ? 'The target is in the session now; delivering again.' : 'The target is in the session now. Try again to deliver.';
-    case 'conflict': return `The target conflicts on ${plural(outcome.files.length, 'file')}: a card to fix them was added.`;
-    case 'nothing_to_merge': return 'The target had nothing new for the session.';
+    case 'merged': return { kind: 'target_merged', redelivering: policy === 'AfterEachCard' };
+    case 'conflict': return { kind: 'target_conflict', files: outcome.files.length };
+    case 'nothing_to_merge': return { kind: 'target_had_nothing' };
     default: return outcome satisfies never;
   }
 }
@@ -2309,7 +2312,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         if (activeClient?.deliverSession === undefined) throw new Error(NO_DAEMON);
         const resp = await activeClient.deliverSession(sessionId);
         const folders = get().deliveries[sessionId]?.folders ?? null;
-        return describeDeliverResponse(resp, folders === null ? null : new Set(folders.map((f) => f.folder_id)));
+        return deliverNotice(resp, folders === null ? null : new Set(folders.map((f) => f.folder_id)));
       });
     },
 
@@ -2318,7 +2321,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       await runDeliveryAction(sessionId, activeClient, async () => {
         if (activeClient?.bringTargetIn === undefined) throw new Error(NO_DAEMON);
         const outcome = await activeClient.bringTargetIn(sessionId, folderId);
-        return describeMergeOutcome(outcome, get().sessions.find((s) => s.id === sessionId)?.delivery_policy);
+        return mergeNotice(outcome, get().sessions.find((s) => s.id === sessionId)?.delivery_policy);
       });
     },
 
@@ -2341,7 +2344,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
 
     async takeBackDelivery(sessionId: SessionId, deliveryId: DeliveryId): Promise<RefusalText | null> {
       const takeBack = get().takeBackClient;
-      if (takeBack === null) return { sentence: NO_DAEMON, detail: null };
+      if (takeBack === null) return { code: 'no_daemon', said: '', detail: null };
       try {
         await takeBack.takeBack(sessionId, deliveryId);
       } catch (err: unknown) {
@@ -2360,7 +2363,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
 
     async sendTakenBackToBacklog(sessionId: SessionId, cardIds?: readonly CardId[]): Promise<RefusalText | null> {
       const takeBack = get().takeBackClient;
-      if (takeBack === null) return { sentence: NO_DAEMON, detail: null };
+      if (takeBack === null) return { code: 'no_daemon', said: '', detail: null };
       try {
         const saved = await takeBack.requeueTakenBack(sessionId, cardIds);
         set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));

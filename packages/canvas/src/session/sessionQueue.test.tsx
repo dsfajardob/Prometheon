@@ -107,7 +107,7 @@ describe('live queue places', () => {
     for (const [seq, position, ahead] of [[1, 3, '2'], [2, 1, '0']] as const) {
       send(seq, { type: 'node_queue_updated', run_id: 'run_1', node_id: 'n_dev', position, lane: 'normal' });
       expect(badge()?.textContent).toBe(`Waiting for a place, ${ahead} before it`);
-      expect(badge()?.querySelector('.tabular-nums')?.textContent).toBe(ahead);
+      expect(badge()?.querySelector('.tabular-nums')?.textContent).toBe(`Waiting for a place, ${ahead} before it`);
     }
     send(3, { type: 'node_queue_admitted', run_id: 'run_1', node_id: 'n_dev', lane: 'normal', waited_ms: 900 });
     expect(badge()).toBeNull();

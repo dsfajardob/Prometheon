@@ -3,38 +3,41 @@ import type { ReactElement } from 'react';
 import type {
   BigNumberDelta, DashboardChartMetric, DashboardKpi, DashboardResponse, OmittedRunSummary,
 } from '@prometheon/contracts';
-import { formatDollars, moneyFigures, tokensShown } from '@prometheon/domain';
-import { Button, ToggleGroup, ToggleGroupItem } from '@prometheon/ui';
+import { Button, ToggleGroup, ToggleGroupItem, formatNumber, translate, useI18n } from '@prometheon/ui';
+import type { Locale, MessageKey } from '@prometheon/ui';
+import { dollarsIn, moneyFiguresIn, tokensShownIn } from './consumptionWords';
 
 /** What the chart can plot, one at a time: tokens, one money figure (never both together) or sessions. */
-export const METRIC_LABEL: Readonly<Record<DashboardChartMetric, string>> = {
-  tokens: 'Tokens',
-  billed_usd: 'Billed',
-  api_equivalent_usd: 'API-equivalent',
-  sessions: 'Sessions',
+export const METRIC_LABEL: Readonly<Record<DashboardChartMetric, MessageKey>> = {
+  tokens: 'dashboard.col.tokens',
+  billed_usd: 'dashboard.col.billed',
+  api_equivalent_usd: 'dashboard.col.apiEquivalent',
+  sessions: 'dashboard.col.sessions',
 };
 
 export const METRICS: readonly DashboardChartMetric[] = ['tokens', 'billed_usd', 'api_equivalent_usd', 'sessions'];
 
 const isMoney = (metric: DashboardChartMetric): boolean => metric === 'billed_usd' || metric === 'api_equivalent_usd';
-export const formatMetric = (metric: DashboardChartMetric, n: number): string =>
-  isMoney(metric) ? formatDollars(n) : Math.round(n).toLocaleString();
+export const formatMetric = (metric: DashboardChartMetric, n: number, locale: Locale): string =>
+  isMoney(metric) ? dollarsIn(n, locale) : formatNumber(Math.round(n), locale);
 
-function change(delta: BigNumberDelta): string {
-  if (delta.previous == null) return 'Nothing in the period before';
-  if (delta.previous === 0) return delta.current === 0 ? 'Same as the period before' : 'Up from none in the period before';
+function change(delta: BigNumberDelta, locale: Locale): string {
+  if (delta.previous == null) return translate(locale, 'dashboard.change.nothingBefore');
+  if (delta.previous === 0) return translate(locale, delta.current === 0 ? 'dashboard.change.same' : 'dashboard.change.upFromNone');
   const pct = Math.round(delta.change_percent ?? 0);
-  return pct === 0 ? 'Same as the period before' : `${pct > 0 ? '+' : '−'}${String(Math.abs(pct))}% on the period before`;
+  return pct === 0
+    ? translate(locale, 'dashboard.change.same')
+    : translate(locale, 'dashboard.change.percent', { pct: `${pct > 0 ? '+' : '−'}${formatNumber(Math.abs(pct), locale)}` });
 }
 
 /** A big number as the tile reads it: a count no run reported "not reported", money no run priced "not priced", a part "at least". */
-function tileValue(r: DashboardResponse, metric: DashboardChartMetric, current: number): string {
+function tileValue(r: DashboardResponse, metric: DashboardChartMetric, current: number, locale: Locale): string {
   const runs = r.runs ?? 0;
   switch (metric) {
-    case 'tokens': return r.runs == null ? formatMetric(metric, current) : tokensShown(Math.round(current), runs, r.tokens_not_reported);
-    case 'billed_usd': return r.money == null ? formatMetric(metric, current) : moneyFigures(r.money, runs).billed;
-    case 'api_equivalent_usd': return r.money == null ? formatMetric(metric, current) : moneyFigures(r.money, runs).apiEquivalent;
-    case 'sessions': return formatMetric(metric, current);
+    case 'tokens': return r.runs == null ? formatMetric(metric, current, locale) : tokensShownIn(Math.round(current), runs, r.tokens_not_reported, locale);
+    case 'billed_usd': return r.money == null ? formatMetric(metric, current, locale) : moneyFiguresIn(r.money, runs, locale).billed;
+    case 'api_equivalent_usd': return r.money == null ? formatMetric(metric, current, locale) : moneyFiguresIn(r.money, runs, locale).apiEquivalent;
+    case 'sessions': return formatMetric(metric, current, locale);
     default: return metric satisfies never;
   }
 }
@@ -42,14 +45,15 @@ function tileValue(r: DashboardResponse, metric: DashboardChartMetric, current: 
 /** The four big numbers, each with how it moved on the period of the same length before (none for all time, which has no period before). */
 export function BigNumbers(props: { readonly response: DashboardResponse; readonly allTime?: boolean | undefined }): ReactElement {
   const { response: r } = props;
+  const { locale, t } = useI18n();
   const tiles: readonly [DashboardChartMetric, BigNumberDelta][] = [['tokens', r.tokens], ['billed_usd', r.billed_usd], ['api_equivalent_usd', r.api_equivalent_usd], ['sessions', r.sessions]];
   return (
     <dl className="grid grid-cols-4 gap-3">
       {tiles.map(([metric, delta]) => (
         <div key={metric} className="rounded-lg border border-border bg-card p-4" data-testid={`big-${metric}`}>
-          <dt className="text-xs text-muted-foreground">{METRIC_LABEL[metric]}</dt>
-          <dd className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{tileValue(r, metric, delta.current)}</dd>
-          {props.allTime === true ? null : <dd className="mt-1 text-xs tabular-nums text-muted-foreground">{change(delta)}</dd>}
+          <dt className="text-xs text-muted-foreground">{t(METRIC_LABEL[metric])}</dt>
+          <dd className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{tileValue(r, metric, delta.current, locale)}</dd>
+          {props.allTime === true ? null : <dd className="mt-1 text-xs tabular-nums text-muted-foreground">{change(delta, locale)}</dd>}
         </div>
       ))}
     </dl>
@@ -57,15 +61,15 @@ export function BigNumbers(props: { readonly response: DashboardResponse; readon
 }
 
 /** The sentence a disclosure reads under the big numbers. */
-export function omittedSentence(o: OmittedRunSummary): string {
+export function omittedSentence(o: OmittedRunSummary, locale: Locale): string {
   const n = o.runs;
-  const s = n === 1 ? '' : 's';
+  const say = (one: MessageKey, other: MessageKey): string => translate(locale, n === 1 ? one : other, { n: formatNumber(n, locale) });
   switch (o.reason) {
-    case 'running': return `${String(n)} run${s} still going: counted once ${n === 1 ? 'it finishes' : 'they finish'}.`;
-    case 'not_priced': return `${String(n)} run${s} with no price for ${n === 1 ? 'its' : 'their'} model: in the tokens, not in the dollars.`;
-    case 'tokens_not_reported': return `${String(n)} run${s} whose CLI reported no tokens: in the run count only.`;
-    case 'store_missing': return `${String(n)} removed project${s} ${n === 1 ? 'is' : 'are'} no longer on disk and not counted.`;
-    case 'store_unavailable': return `${String(n)} project${s} could not be read; ${n === 1 ? 'its' : 'their'} usage is not in these totals.`;
+    case 'running': return say('dashboard.omitted.running.one', 'dashboard.omitted.running.other');
+    case 'not_priced': return say('dashboard.omitted.notPriced.one', 'dashboard.omitted.notPriced.other');
+    case 'tokens_not_reported': return say('dashboard.omitted.noTokens.one', 'dashboard.omitted.noTokens.other');
+    case 'store_missing': return say('dashboard.omitted.storeMissing.one', 'dashboard.omitted.storeMissing.other');
+    case 'store_unavailable': return say('dashboard.omitted.storeUnavailable.one', 'dashboard.omitted.storeUnavailable.other');
     default: return o.reason satisfies never;
   }
 }
@@ -76,17 +80,18 @@ export function Disclosures(props: {
   readonly onOpenRun?: ((runId: string) => void) | undefined;
 }): ReactElement | null {
   const [open, setOpen] = useState<string | null>(null);
+  const { locale, t } = useI18n();
   if (props.omitted.length === 0) return null;
   return (
-    <ul className="space-y-1 text-xs text-muted-foreground" aria-label="Left out of these figures">
+    <ul className="space-y-1 text-xs text-muted-foreground" aria-label={t('dashboard.leftOut')}>
       {props.omitted.map((o) => {
         const ids = o.run_ids ?? [];
         return (
           <li key={o.reason}>
-            {ids.length === 0 ? <span className="tabular-nums">{omittedSentence(o)}</span> : (
+            {ids.length === 0 ? <span className="tabular-nums">{omittedSentence(o, locale)}</span> : (
               <button type="button" className="tabular-nums underline-offset-2 hover:underline" aria-expanded={open === o.reason}
                 onClick={() => { setOpen(open === o.reason ? null : o.reason); }}>
-                {omittedSentence(o)}
+                {omittedSentence(o, locale)}
               </button>
             )}
             {open === o.reason ? (
@@ -96,7 +101,7 @@ export function Disclosures(props: {
                     <Button size="xs" variant="ghost" onClick={() => { props.onOpenRun?.(id); }} disabled={props.onOpenRun === undefined}>{id}</Button>
                   </li>
                 ))}
-                {o.runs > ids.length ? <li className="tabular-nums">and {(o.runs - ids.length).toLocaleString()} more</li> : null}
+                {o.runs > ids.length ? <li className="tabular-nums">{t('dashboard.andMore', { n: formatNumber(o.runs - ids.length, locale) })}</li> : null}
               </ul>
             ) : null}
           </li>
@@ -108,16 +113,17 @@ export function Disclosures(props: {
 
 /** The KPI row: a figure from five items up, "too few to say" below. */
 export function KpiRow(props: { readonly kpis: readonly DashboardKpi[] }): ReactElement | null {
+  const { locale, t } = useI18n();
   if (props.kpis.length === 0) return null;
   return (
-    <dl className="flex flex-wrap gap-x-8 gap-y-2" aria-label="Measures">
+    <dl className="flex flex-wrap gap-x-8 gap-y-2" aria-label={t('dashboard.measures')}>
       {props.kpis.map((k) => (
         <div key={k.key} data-testid={`kpi-${k.key}`}>
           <dt className="text-xs text-muted-foreground">{k.label}</dt>
           <dd className="text-sm font-medium tabular-nums text-foreground">
             {k.value.kind === 'too_few_to_say'
-              ? <span className="text-muted-foreground">Too few to say ({k.value.items.toLocaleString()})</span>
-              : `${k.value.value.toLocaleString(undefined, { maximumFractionDigits: 2 })}${k.value.unit ? ` ${k.value.unit}` : ''}`}
+              ? <span className="text-muted-foreground">{t('dashboard.tooFew', { n: formatNumber(k.value.items, locale) })}</span>
+              : `${formatNumber(k.value.value, locale, { maximumFractionDigits: 2 })}${k.value.unit ? ` ${k.value.unit}` : ''}`}
           </dd>
         </div>
       ))}
@@ -149,6 +155,7 @@ export function ConsumptionChart(props: {
 }): ReactElement {
   const { response: r, metric } = props;
   const uid = useId().replace(/:/g, '');
+  const { locale, t } = useI18n();
   const totals = new Map<string, { label: string; sum: number }>();
   for (const part of r.chart.flatMap((p) => p.parts)) totals.set(part.key, { label: part.label, sum: (totals.get(part.key)?.sum ?? 0) + part.value });
   const series = [...totals.entries()].sort((a, b) => b[1].sum - a[1].sum);
@@ -156,14 +163,14 @@ export function ConsumptionChart(props: {
   const slot = 300 / Math.max(1, r.chart.length);
   const fillOf = (key: string): string => `url(#${uid}-${String(series.findIndex(([k]) => k === key))})`;
   return (
-    <section className="space-y-3 rounded-lg border border-border bg-card p-4" aria-label="Consumption chart">
+    <section className="space-y-3 rounded-lg border border-border bg-card p-4" aria-label={t('dashboard.chart')}>
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-medium text-foreground">By {r.bucket === 'day' ? 'day' : 'week'}</h3>
-        <ToggleGroup value={metric} onValueChange={(v) => { const m = METRICS.find((k) => k === v); if (m) props.onMetric(m); }} ariaLabel="Plot">
-          {METRICS.map((m) => <ToggleGroupItem key={m} value={m}>{METRIC_LABEL[m]}</ToggleGroupItem>)}
+        <h3 className="text-sm font-medium text-foreground">{t(r.bucket === 'day' ? 'dashboard.byDay' : 'dashboard.byWeek')}</h3>
+        <ToggleGroup value={metric} onValueChange={(v) => { const m = METRICS.find((k) => k === v); if (m) props.onMetric(m); }} ariaLabel={t('dashboard.plot')}>
+          {METRICS.map((m) => <ToggleGroupItem key={m} value={m}>{t(METRIC_LABEL[m])}</ToggleGroupItem>)}
         </ToggleGroup>
       </div>
-      <svg role="img" aria-label={`${METRIC_LABEL[metric]} by ${r.bucket}, stacked`} viewBox="0 0 300 100" preserveAspectRatio="none" className="h-40 w-full text-primary">
+      <svg role="img" aria-label={t(r.bucket === 'day' ? 'dashboard.chartLabel.day' : 'dashboard.chartLabel.week', { metric: t(METRIC_LABEL[metric]) })} viewBox="0 0 300 100" preserveAspectRatio="none" className="h-40 w-full text-primary">
         <defs>{series.map(([key], i) => <Fill key={key} id={`${uid}-${String(i)}`} kind={FILLS[i % FILLS.length] ?? 'solid'} shade={1 - Math.floor(i / FILLS.length) * 0.3} />)}</defs>
         {r.chart.map((p, i) => {
           let y = 98;
@@ -178,23 +185,23 @@ export function ConsumptionChart(props: {
           );
         })}
       </svg>
-      <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="Legend">
-        {series.map(([key, t], i) => (
+      <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label={t('dashboard.legend')}>
+        {series.map(([key, part], i) => (
           <li key={key} className="flex items-center gap-1.5">
             <svg aria-hidden="true" width="12" height="12" className="text-primary"><rect width="12" height="12" fill={`url(#${uid}-${String(i)})`} stroke="currentColor" strokeWidth="1" /></svg>
-            {t.label}
+            {part.label}
           </li>
         ))}
       </ul>
       <details className="text-xs">
-        <summary className="cursor-pointer text-muted-foreground">Show as a table</summary>
+        <summary className="cursor-pointer text-muted-foreground">{t('dashboard.showTable')}</summary>
         <table className="mt-2 w-full tabular-nums">
-          <thead><tr><th className="text-left font-medium">{r.bucket === 'day' ? 'Day' : 'Week of'}</th>{series.map(([key, t]) => <th key={key} className="text-right font-medium">{t.label}</th>)}</tr></thead>
+          <thead><tr><th className="text-left font-medium">{t(r.bucket === 'day' ? 'dashboard.day' : 'dashboard.weekOf')}</th>{series.map(([key, part]) => <th key={key} className="text-right font-medium">{part.label}</th>)}</tr></thead>
           <tbody>
             {r.chart.map((p) => (
               <tr key={p.start_day}>
                 <td>{p.start_day}</td>
-                {series.map(([key]) => <td key={key} className="text-right">{formatMetric(metric, p.parts.find((part) => part.key === key)?.value ?? 0)}</td>)}
+                {series.map(([key]) => <td key={key} className="text-right">{formatMetric(metric, p.parts.find((part) => part.key === key)?.value ?? 0, locale)}</td>)}
               </tr>
             ))}
           </tbody>

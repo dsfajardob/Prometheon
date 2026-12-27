@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
 import type { PictureRequest, WatchedFile } from '@prometheon/contracts';
 import type { PictureRequestApiClient } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Copy } from 'lucide-react';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface PictureRequestDialogProps {
   /** A pending request; the dialog is shown only while it is pending. */
@@ -28,6 +31,7 @@ export function plainPrompt(prompt: string): string {
 /** "Make this picture": the agent's prompt, then a file the person made, dropped, chosen or picked from the watched folder. */
 export function PictureRequestDialog(props: PictureRequestDialogProps): ReactElement {
   const { request, client, assetUrl, onFulfilled, onClose } = props;
+  useI18n();
   const prompt = useMemo(() => plainPrompt(request.prompt), [request.prompt]);
   const [watched, setWatched] = useState<readonly WatchedFile[]>([]);
   const [choice, setChoice] = useState<Choice | null>(null);
@@ -76,7 +80,7 @@ export function PictureRequestDialog(props: PictureRequestDialogProps): ReactEle
       ? client.uploadPicture(request.session_id, request.id, choice.file, choice.file.name)
       : client.pickWatchedFile(request.session_id, request.id, choice.name);
     sent.then(onFulfilled, (err: unknown) => {
-      setError(err instanceof Error ? err.message : 'The picture could not be handed in.');
+      setError(err instanceof Error ? err.message : tr('pictureRequest.notHandedIn'));
       setSending(false);
     });
   };
@@ -85,7 +89,7 @@ export function PictureRequestDialog(props: PictureRequestDialogProps): ReactEle
     <Dialog open onOpenChange={(open) => { if (!open && !sending) onClose(); }}>
       <DialogContent testId="picture-request-dialog" showCloseButton={!sending}>
         <DialogHeader>
-          <DialogTitle>Make this picture</DialogTitle>
+          <DialogTitle>{tr('pictureRequest.title')}</DialogTitle>
           <DialogDescription>{request.name}</DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 py-4 text-xs">
@@ -93,17 +97,17 @@ export function PictureRequestDialog(props: PictureRequestDialogProps): ReactEle
             <p data-testid="picture-request-prompt" className="max-h-40 overflow-y-auto rounded-md bg-muted/50 px-3 py-2 break-words whitespace-pre-wrap text-foreground">{prompt}</p>
             <div className="flex items-center justify-between gap-3 text-muted-foreground">
               <span data-testid="picture-request-size" className="tabular-nums">
-                {request.size != null ? `${String(request.size.width)} × ${String(request.size.height)} px` : 'Any size'}
+                {request.size != null ? `${String(request.size.width)} × ${String(request.size.height)} px` : tr('pictureRequest.anySize')}
               </span>
               <Button variant="ghost" size="xs" testId="picture-request-copy" onClick={copy}>
                 <Copy />
-                {copied ? 'Copied' : 'Copy prompt'}
+                {copied ? tr('output.copied') : tr('pictureRequest.copyPrompt')}
               </Button>
             </div>
           </section>
           {request.references.length > 0 ? (
             <section className="flex flex-col gap-1.5">
-              <h3 className="text-muted-foreground">References</h3>
+              <h3 className="text-muted-foreground">{tr('pictureRequest.references')}</h3>
               <div className="flex flex-wrap gap-2">
                 {request.references.map((ref) => (
                   <img key={ref.hash} src={assetUrl(ref.hash)} alt={ref.filename} className="size-16 rounded-md border border-border object-cover" />
@@ -122,9 +126,9 @@ export function PictureRequestDialog(props: PictureRequestDialogProps): ReactEle
             {previewUrl !== null ? (
               <img data-testid="picture-request-preview" src={previewUrl} alt={choice?.kind === 'file' ? choice.file.name : choice?.name ?? ''} className="max-h-48 max-w-full rounded-md object-contain" />
             ) : (
-              <span>Drop your picture here</span>
+              <span>{tr('pictureRequest.drop')}</span>
             )}
-            <Button variant="secondary" size="xs" testId="picture-request-choose" disabled={sending} onClick={() => { fileInput.current?.click(); }}>Choose a file</Button>
+            <Button variant="secondary" size="xs" testId="picture-request-choose" disabled={sending} onClick={() => { fileInput.current?.click(); }}>{tr('pictureRequest.choose')}</Button>
             <input
               ref={fileInput}
               type="file"
@@ -136,7 +140,7 @@ export function PictureRequestDialog(props: PictureRequestDialogProps): ReactEle
           </div>
           {watched.length > 0 ? (
             <section className="flex flex-col gap-1.5">
-              <h3 className="text-muted-foreground">{`In ${request.watch_folder ?? 'the watched folder'}`}</h3>
+              <h3 className="text-muted-foreground">{request.watch_folder != null ? tr('pictureRequest.inFolder', { folder: request.watch_folder }) : tr('pictureRequest.inWatched')}</h3>
               <div className="flex flex-wrap gap-2">
                 {watched.map((file) => (
                   <button
@@ -158,8 +162,8 @@ export function PictureRequestDialog(props: PictureRequestDialogProps): ReactEle
           {error !== null ? <p role="alert" data-testid="picture-request-error" className="text-status-error">{error}</p> : null}
         </div>
         <DialogFooter>
-          <Button variant="ghost" size="sm" testId="picture-request-cancel" disabled={sending} onClick={onClose}>Cancel</Button>
-          <Button variant="primary" size="sm" testId="picture-request-send" disabled={choice === null || sending} ariaBusy={sending} onClick={send}>Use this picture</Button>
+          <Button variant="ghost" size="sm" testId="picture-request-cancel" disabled={sending} onClick={onClose}>{tr('ui.common.cancel')}</Button>
+          <Button variant="primary" size="sm" testId="picture-request-send" disabled={choice === null || sending} ariaBusy={sending} onClick={send}>{tr('pictureRequest.use')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

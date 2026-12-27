@@ -12,15 +12,16 @@ import {
   FlowApiError,
   Spec002ApiError,
   deriveQuarantineReportFromFlowConfig,
-  formatValidationError,
   hasQuarantineItems,
   parseAndValidateFlowConfigJson,
   parseAndValidateFlowTreeBundleJson,
   turnRoundFlowEngine,
 } from '@prometheon/domain';
 import type { HarnessConfigApiClient, ImportFlowResult } from '@prometheon/domain';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, formatNumber, useI18n } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { ArrowUpRight, ShieldAlert, Upload, X } from 'lucide-react';
+import { validationErrorText } from './validationWords';
 
 export interface FlowImportModalProps {
   readonly isOpen: boolean;
@@ -110,6 +111,7 @@ function QuarantineChecklistContent(props: {
   readonly onToggleBrainWrite: (nodeId: NodeId, granted: boolean) => void;
 }): ReactElement | null {
   const { review, onJumpToEditor, onToggleBrainWrite } = props;
+  const { t } = useI18n();
   const quarantine = review.result.quarantine;
   if (quarantine === undefined) return null;
   const unresolvedAgents = quarantine.unresolved_agent_names ?? [];
@@ -120,22 +122,22 @@ function QuarantineChecklistContent(props: {
         <AlertTitle className="flex items-center gap-2">
           <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{review.result.flow.name}</span>
-          <Badge tone="warning">Quarantine checklist</Badge>
+          <Badge tone="warning">{t('flows.import.checklist')}</Badge>
         </AlertTitle>
-        <AlertDescription className="text-foreground">Review unreviewed code nodes, optional brain write grants, and required host environment variable names before running this flow.</AlertDescription>
+        <AlertDescription className="text-foreground">{t('flows.import.checklistHint')}</AlertDescription>
       </Alert>
       {quarantine.unreviewed_code_node_ids.length > 0 ? (
-        <QuarantineSection testId="quarantine-unreviewed-code-section" title="Disabled unreviewed code nodes" count={quarantine.unreviewed_code_node_ids.length}>
+        <QuarantineSection testId="quarantine-unreviewed-code-section" title={t('flows.import.codeNodes')} count={quarantine.unreviewed_code_node_ids.length}>
           <ul className="space-y-1.5">
             {quarantine.unreviewed_code_node_ids.map((nodeId) => (
               <li key={nodeId} data-testid={`quarantine-code-node-${nodeId}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="truncate font-medium text-foreground">{getNodeLabel(review.result.flow, nodeId)}</span>
                   <code className="truncate font-mono text-[11px] text-muted-foreground">{nodeId}</code>
-                  <Badge tone="neutral">Disabled</Badge>
+                  <Badge tone="neutral">{t('flows.import.disabled')}</Badge>
                 </div>
                 <Button variant="secondary" size="xs" onClick={onJumpToEditor} testId={`quarantine-jump-to-editor-${nodeId}`}>
-                  <span>Jump to editor</span><ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                  <span>{t('flows.import.jump')}</span><ArrowUpRight className="h-3 w-3" aria-hidden="true" />
                 </Button>
               </li>
             ))}
@@ -143,7 +145,7 @@ function QuarantineChecklistContent(props: {
         </QuarantineSection>
       ) : null}
       {quarantine.requested_brain_write_node_ids.length > 0 ? (
-        <QuarantineSection testId="quarantine-brain-write-section" title="Requested brain write grants" count={quarantine.requested_brain_write_node_ids.length} hint="Unticked by default. Enable only for nodes you trust to update project notes.">
+        <QuarantineSection testId="quarantine-brain-write-section" title={t('flows.import.brainWrite')} count={quarantine.requested_brain_write_node_ids.length} hint={t('flows.import.brainWriteHint')}>
           <ul className="space-y-1.5">
             {quarantine.requested_brain_write_node_ids.map((nodeId) => {
               const granted = review.brainWriteGrants[nodeId] === true;
@@ -153,7 +155,7 @@ function QuarantineChecklistContent(props: {
                     <input type="checkbox" data-testid={`quarantine-brain-write-checkbox-${nodeId}`} checked={granted} onChange={(e): void => { onToggleBrainWrite(nodeId, e.currentTarget.checked); }} className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-ring" />
                     <span className="font-medium">{getNodeLabel(review.result.flow, nodeId)}</span>
                     <code className="font-mono text-[11px] text-muted-foreground">{nodeId}</code>
-                    <Badge tone={granted ? 'success' : 'neutral'}>{granted ? 'brain_write enabled' : 'brain_write off'}</Badge>
+                    <Badge tone={granted ? 'success' : 'neutral'}>{t(granted ? 'flows.import.brainWriteOn' : 'flows.import.brainWriteOff')}</Badge>
                   </label>
                 </li>
               );
@@ -168,10 +170,11 @@ function QuarantineChecklistContent(props: {
 
 function NameSections(props: { readonly envNames: readonly string[]; readonly agentNames: readonly string[] }): ReactElement {
   const { envNames, agentNames } = props;
+  const { t } = useI18n();
   return (
     <>
       {envNames.length > 0 ? (
-        <QuarantineSection testId="quarantine-env-names-section" title="Required host environment variables" count={envNames.length} tone="neutral" hint="Read-only names only. Set these in your host shell before running; Prometheon never stores secret values.">
+        <QuarantineSection testId="quarantine-env-names-section" title={t('flows.import.envNames')} count={envNames.length} tone="neutral" hint={t('flows.import.envNamesHint')}>
           <ul className="flex flex-wrap gap-1.5">
             {envNames.map((envName) => (
               <li key={envName} data-testid={`quarantine-env-name-${envName}`}><Badge variant="outline" className="font-mono">{envName}</Badge></li>
@@ -180,7 +183,7 @@ function NameSections(props: { readonly envNames: readonly string[]; readonly ag
         </QuarantineSection>
       ) : null}
       {agentNames.length > 0 ? (
-        <QuarantineSection testId="quarantine-unresolved-agents-section" title="Unresolved agent references" count={agentNames.length}>
+        <QuarantineSection testId="quarantine-unresolved-agents-section" title={t('flows.import.unresolvedAgents')} count={agentNames.length}>
           <ul className="flex flex-wrap gap-1.5">
             {agentNames.map((name) => (<li key={name}><Badge variant="outline" className="font-mono">{name}</Badge></li>))}
           </ul>
@@ -193,6 +196,7 @@ function NameSections(props: { readonly envNames: readonly string[]; readonly ag
 /** One checklist for every flow of an imported bundle, each item naming its flow, and the flows renamed because their id or name was taken. */
 function BundleReviewContent(props: { readonly result: BundledFlowImportResponse }): ReactElement {
   const { flows } = props.result;
+  const { locale, t } = useI18n();
   const renamed = flows.flatMap((entry) => (entry.remap != null ? [entry.remap] : []));
   const itemsOf = (pick: (q: ImportQuarantineReport) => readonly string[]): readonly { readonly key: string; readonly flow: string; readonly nodeId: string }[] =>
     flows.flatMap((entry) => pick(entry.quarantine).map((nodeId) => ({ key: `${entry.flow_id}/${nodeId}`, flow: entry.name, nodeId })));
@@ -212,9 +216,9 @@ function BundleReviewContent(props: { readonly result: BundledFlowImportResponse
   const unique = (pick: (q: ImportQuarantineReport) => readonly string[]): readonly string[] => [...new Set(flows.flatMap((entry) => pick(entry.quarantine)))];
   return (
     <div data-testid="flow-import-bundle-review" className="space-y-4">
-      <p className="text-xs tabular-nums text-muted-foreground">{`${String(flows.length)} flows imported. Code steps and brain writes stay off until you review them in each flow.`}</p>
+      <p className="text-xs tabular-nums text-muted-foreground">{t('flows.import.bundleDone', { count: formatNumber(flows.length, locale) })}</p>
       {renamed.length > 0 ? (
-        <QuarantineSection testId="bundle-renamed-section" title="Renamed, since the name was taken" count={renamed.length} tone="neutral">
+        <QuarantineSection testId="bundle-renamed-section" title={t('flows.import.renamed')} count={renamed.length} tone="neutral">
           <ul className="space-y-1">
             {renamed.map((remap) => (
               <li key={remap.from_flow_id} data-testid={`bundle-renamed-${remap.from_flow_id}`} className="text-xs text-foreground">
@@ -225,21 +229,21 @@ function BundleReviewContent(props: { readonly result: BundledFlowImportResponse
         </QuarantineSection>
       ) : null}
       {code.length > 0 ? (
-        <QuarantineSection testId="quarantine-unreviewed-code-section" title="Disabled unreviewed code nodes" count={code.length}>{nodeList(code, 'Disabled')}</QuarantineSection>
+        <QuarantineSection testId="quarantine-unreviewed-code-section" title={t('flows.import.codeNodes')} count={code.length}>{nodeList(code, t('flows.import.disabled'))}</QuarantineSection>
       ) : null}
       {brainWrite.length > 0 ? (
-        <QuarantineSection testId="quarantine-brain-write-section" title="Requested brain write grants" count={brainWrite.length} hint="Off until you grant it in that flow's editor.">{nodeList(brainWrite, 'brain_write off')}</QuarantineSection>
+        <QuarantineSection testId="quarantine-brain-write-section" title={t('flows.import.brainWrite')} count={brainWrite.length} hint={t('flows.import.brainWriteBundleHint')}>{nodeList(brainWrite, t('flows.import.brainWriteOff'))}</QuarantineSection>
       ) : null}
       <NameSections envNames={unique((q) => q.required_env_names)} agentNames={unique((q) => q.unresolved_agent_names ?? [])} />
     </div>
   );
 }
 
-function extractImportErrorMessages(err: unknown): readonly string[] {
+function extractImportErrorMessages(err: unknown, t: (key: MessageKey) => string): readonly string[] {
   if (err instanceof FlowApiError) {
     if (err.validationErrors.length > 0) {
       const formatted = err.validationErrors.map((validationErr) =>
-        formatValidationError(validationErr),
+        validationErrorText(validationErr),
       );
       return err.message.trim().length > 0
         ? [err.message, ...formatted]
@@ -248,7 +252,7 @@ function extractImportErrorMessages(err: unknown): readonly string[] {
     return [
       err.message.trim().length > 0
         ? err.message
-        : 'Flow definition rejected by daemon.',
+        : t('flows.import.rejected'),
     ];
   }
   if (err instanceof Spec002ApiError) {
@@ -263,13 +267,13 @@ function extractImportErrorMessages(err: unknown): readonly string[] {
       return fieldMessages;
     }
     return [
-      detail.length > 0 ? detail : 'Flow definition rejected by daemon.',
+      detail.length > 0 ? detail : t('flows.import.rejected'),
     ];
   }
   if (err instanceof Error && err.message.trim().length > 0) {
     return [err.message];
   }
-  return ['Failed to import flow JSON definition.'];
+  return [t('flows.import.failed')];
 }
 
 function readUploadedJsonFile(file: File): Promise<string> {
@@ -305,6 +309,7 @@ export function FlowImportModal(
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [asTemplate, setAsTemplate] = useState<boolean>(false);
   const [errors, setErrors] = useState<readonly string[]>([]);
+  const { t } = useI18n();
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [quarantineReview, setQuarantineReview] =
     useState<QuarantineReviewState | null>(null);
@@ -363,7 +368,7 @@ export function FlowImportModal(
         setRawJson(content);
       })
       .catch((err: unknown) => {
-        setErrors(extractImportErrorMessages(err));
+        setErrors(extractImportErrorMessages(err, t));
       });
   };
 
@@ -381,7 +386,7 @@ export function FlowImportModal(
     const root = parsed.ok ? parsed.bundle.flows.at(-1) : undefined;
     const importBundle = onImportFlowBundle ?? harnessClient?.importFlowTreeBundle;
     if (!parsed.ok || root === undefined || importBundle === undefined) {
-      setErrors(parsed.ok ? ['Importing several flows at once needs the Prometheon service.'] : parsed.errors);
+      setErrors(parsed.ok ? [t('flows.import.bundleNeedsDaemon')] : parsed.errors);
       return;
     }
     setErrors([]);
@@ -394,7 +399,7 @@ export function FlowImportModal(
         openFlow(result.flow, root, false);
       }
     } catch (err: unknown) {
-      setErrors(extractImportErrorMessages(err));
+      setErrors(extractImportErrorMessages(err, t));
     } finally {
       setIsSubmitting(false);
     }
@@ -451,7 +456,7 @@ export function FlowImportModal(
         onClose();
       }
     } catch (err: unknown) {
-      setErrors(extractImportErrorMessages(err));
+      setErrors(extractImportErrorMessages(err, t));
     } finally {
       setIsSubmitting(false);
     }
@@ -474,7 +479,7 @@ export function FlowImportModal(
   const importedRenamed = renamed !== null && !inQuarantineMode;
   const renameNotice = renamed === null ? null : (
     <p data-testid="flow-import-renamed-notice" className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground">
-      {`Imported as “${renamed.to}”: a flow named “${renamed.from}” already exists.`}
+      {t('flows.import.renamedNotice', { to: renamed.to, from: renamed.from })}
     </p>
   );
 
@@ -493,16 +498,16 @@ export function FlowImportModal(
               id="flow-import-modal-title"
               className="truncate text-sm font-semibold tracking-tight text-popover-foreground"
             >
-              {bundleReview !== null ? 'Review imported flows' : inQuarantineMode ? 'Review imported flow permissions' : 'Import flow JSON'}
+              {t(bundleReview !== null ? 'flows.import.reviewFlows' : inQuarantineMode ? 'flows.import.reviewPermissions' : 'flows.import.title')}
             </h2>
             <p className="truncate text-xs text-muted-foreground">
-              {inQuarantineMode ? 'Quarantined items stay disabled or read-only until you confirm.' : 'Upload or paste a flow config file with its steps, agents and connections.'}
+              {t(inQuarantineMode ? 'flows.import.quarantineHint' : 'flows.import.description')}
             </p>
           </div>
 
           <button
             type="button"
-            aria-label="Close import JSON modal"
+            aria-label={t('flows.import.close')}
             data-testid="flow-import-close"
             disabled={isSubmitting}
             onClick={handleClose}
@@ -531,7 +536,7 @@ export function FlowImportModal(
             <>
           {errors.length > 0 ? (
             <ErrorBanner
-              title="This flow definition isn’t valid"
+              title={t('flows.import.invalid')}
               messages={errors}
               testId="flow-import-error-banner"
               onDismiss={(): void => {
@@ -545,7 +550,7 @@ export function FlowImportModal(
               htmlFor="flow-import-file-input"
               className="block text-xs font-medium text-muted-foreground"
             >
-              Load a .json file
+              {t('flows.import.loadFile')}
             </label>
             <div className="flex flex-wrap items-center gap-2.5">
               <input
@@ -570,7 +575,7 @@ export function FlowImportModal(
               htmlFor="flow-import-json-textarea"
               className="block text-xs font-medium text-muted-foreground"
             >
-              Or paste the JSON
+              {t('flows.import.paste')}
             </label>
             <textarea
               id="flow-import-json-textarea"
@@ -601,7 +606,7 @@ export function FlowImportModal(
               }}
               className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-ring"
             />
-            <span>Import as reusable template</span>
+            <span>{t('flows.import.asTemplate')}</span>
           </label>}
             </>
           )}
@@ -609,11 +614,11 @@ export function FlowImportModal(
 
         <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
           {importedRenamed ? (
-            <Button variant="primary" size="md" onClick={handleClose} testId="flow-import-done"><span>Done</span></Button>
+            <Button variant="primary" size="md" onClick={handleClose} testId="flow-import-done"><span>{t('flows.import.done')}</span></Button>
           ) : inQuarantineMode ? (
             <>
-              <Button variant="secondary" size="md" onClick={handleClose} testId="quarantine-close"><span>Close</span></Button>
-              <Button variant="primary" size="md" onClick={handleJumpToEditor} testId="quarantine-review-in-flow"><span>Review in Flow</span><ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" /></Button>
+              <Button variant="secondary" size="md" onClick={handleClose} testId="quarantine-close"><span>{t('ui.common.close')}</span></Button>
+              <Button variant="primary" size="md" onClick={handleJumpToEditor} testId="quarantine-review-in-flow"><span>{t('flows.import.reviewInFlow')}</span><ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" /></Button>
             </>
           ) : (
             <>
@@ -624,7 +629,7 @@ export function FlowImportModal(
             disabled={isSubmitting}
             testId="flow-import-cancel"
           >
-            <span>Cancel</span>
+            <span>{t('ui.common.cancel')}</span>
           </Button>
           <Button
             variant="primary"
@@ -637,13 +642,7 @@ export function FlowImportModal(
           >
             <Upload className="h-3.5 w-3.5" aria-hidden="true" />
             <span>
-              {isSubmitting
-                ? 'Importing...'
-                : isBundle
-                  ? 'Import flows'
-                  : asTemplate
-                  ? 'Import template'
-                  : 'Import flow'}
+              {t(isSubmitting ? 'flows.import.importing' : isBundle ? 'flows.import.flows' : asTemplate ? 'flows.import.template' : 'flows.import.flow')}
             </span>
           </Button>
             </>

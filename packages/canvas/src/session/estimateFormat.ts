@@ -1,13 +1,17 @@
 import type {
   AppetiteChoice, CardActual, CardEstimate, EstimateProvenance, EstimateRange, FlowAppetitePolicy, SessionEstimate, UsdMissing, UsdRange,
 } from '@prometheon/contracts';
+import { getLocale, translate } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatTokensCompact, formatUsd } from './sessionFormatters';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 /** "min to max", or one value when both ends read the same. */
 function formatSpan(range: EstimateRange | UsdRange, format: (n: number) => string): string {
   const min = format(range.min);
   const max = format(range.max);
-  return min === max ? min : `${min} to ${max}`;
+  return min === max ? min : tr('estimate.span', { min, max });
 }
 
 const minutes = (secs: number): string => String(Math.round(secs / 60));
@@ -17,8 +21,8 @@ const minutes = (secs: number): string => String(Math.round(secs / 60));
  * both ends are below a minute, "up to 3 min" when only the low end is.
  */
 export function formatMinutesRange(secs: EstimateRange): string {
-  if (secs.max < 60) return 'under 1 min';
-  if (secs.min < 60) return `up to ${minutes(secs.max)} min`;
+  if (secs.max < 60) return tr('estimate.underMinute');
+  if (secs.min < 60) return tr('estimate.upTo', { n: minutes(secs.max) });
   return `${formatSpan(secs, minutes)} min`;
 }
 
@@ -41,7 +45,7 @@ export function formatAppetiteMinutes(mins: number): string {
 
 /** "20k to 80k tokens". */
 export function formatTokenRange(tokens: EstimateRange): string {
-  return `${formatSpan(tokens, formatTokensCompact)} tokens`;
+  return tr('output.tokens', { n: formatSpan(tokens, formatTokensCompact) });
 }
 
 /** API-equivalent cost: "$0.40 to $1.20". */
@@ -53,11 +57,11 @@ export function formatUsdRange(usd: UsdRange): string {
 export function provenanceLabel(provenance: EstimateProvenance): string {
   switch (provenance.source) {
     case 'harness_defaults':
-      return 'Rough, from the harness defaults';
+      return tr('estimate.fromDefaults');
     case 'history': {
       const n = provenance.sample_count;
-      const cards = `From ${String(n)} finished card${n === 1 ? '' : 's'}`;
-      return provenance.model != null ? `${cards} on ${provenance.model}` : cards;
+      const cards = tr(n === 1 ? 'estimate.fromCards.one' : 'estimate.fromCards.other', { n });
+      return provenance.model != null ? tr('estimate.onModel', { cards, model: provenance.model }) : cards;
     }
     default:
       return provenance satisfies never;
@@ -65,28 +69,29 @@ export function provenanceLabel(provenance: EstimateProvenance): string {
 }
 
 /** Why a USD is missing when only the price is: the one-line card form keeps it in a title. */
-export const NO_PRICE_LABEL = 'No price';
-const USD_USAGE_MISSING_LABEL = 'No USD: usage missing';
+export const noPriceLabel = (): string => tr('estimate.noPrice');
+const usdUsageMissingLabel = (): string => tr('estimate.noUsdUsage');
 
 /** Why there is no USD range. */
 export function usdMissingLabel(missing: UsdMissing): string {
   switch (missing.reason) {
     case 'usage_missing': {
       const n = missing.run_ids.length;
-      return `No USD: ${String(n)} run${n === 1 ? '' : 's'} reported no usage`;
+      return tr('estimate.noUsdRuns', { runs: tr(n === 1 ? 'estimate.runsNoUsage.one' : 'estimate.runsNoUsage.other', { n }) });
     }
     case 'no_price':
-      return NO_PRICE_LABEL;
+      return noPriceLabel();
     default:
       return missing satisfies never;
   }
 }
 
 /** Shown in place of a missing token range: tokens are only ever missing because usage is. */
-export const TOKENS_MISSING_LABEL = 'No tokens: usage missing';
+export const tokensMissingLabel = (): string => tr('estimate.noTokens');
 
 /** Shown beside a session total that leaves out cards with no estimate at all. */
-export const PARTIAL_LABEL = 'partial';
+/** "partial", in the language in force. */
+export const partialLabel = (): string => tr('estimate.partial');
 
 export function isPartial(estimate: SessionEstimate): boolean {
   return (estimate.unestimated_card_ids ?? []).length > 0;
@@ -99,19 +104,19 @@ export function isPartial(estimate: SessionEstimate): boolean {
 export function usdText(estimate: CardEstimate | SessionEstimate): string {
   if (estimate.usd != null) return formatUsdRange(estimate.usd);
   if ('provenance' in estimate && estimate.usd_missing != null) return usdMissingLabel(estimate.usd_missing);
-  return estimate.tokens == null ? USD_USAGE_MISSING_LABEL : NO_PRICE_LABEL;
+  return estimate.tokens == null ? usdUsageMissingLabel() : noPriceLabel();
 }
 
 /** The token text of a card or session estimate: the range, or why it is missing. */
 export function tokensText(estimate: CardEstimate | SessionEstimate): string {
-  return estimate.tokens != null ? formatTokenRange(estimate.tokens) : TOKENS_MISSING_LABEL;
+  return estimate.tokens != null ? formatTokenRange(estimate.tokens) : tokensMissingLabel();
 }
 
 /** Said once wherever actuals are shown: active work leaves out Human Review and gate waits. */
-export const GATE_WAITS_NOTE = 'Waits at gates are not counted';
+export const gateWaitsNote = (): string => tr('estimate.gateWaits');
 
 /** Said once beside the gate note (and as a title on card lines): Usage and Home count input + output only. */
-export const CACHE_READS_NOTE = 'Tokens here include cache reads';
+export const cacheReadsNote = (): string => tr('estimate.cacheReads');
 
 /** The three parts of what a card took. */
 export interface ActualParts { readonly time: string; readonly tokens: string; readonly usd: string }
@@ -125,10 +130,10 @@ export function actualParts(actual: CardActual): ActualParts {
   const someMissing = (actual.runs_missing_usage ?? []).length > 0;
   return {
     time: formatMinutes(actual.active_secs),
-    tokens: !someMissing ? `${formatTokensCompact(tokens)} tokens`
-      : tokens === 0 ? TOKENS_MISSING_LABEL : `at least ${formatTokensCompact(tokens)} tokens`,
+    tokens: !someMissing ? tr('output.tokens', { n: formatTokensCompact(tokens) })
+      : tokens === 0 ? tokensMissingLabel() : tr('estimate.atLeastTokens', { n: formatTokensCompact(tokens) }),
     usd: actual.usd != null ? formatUsd(actual.usd)
-      : actual.usd_missing != null ? usdMissingLabel(actual.usd_missing) : NO_PRICE_LABEL,
+      : actual.usd_missing != null ? usdMissingLabel(actual.usd_missing) : noPriceLabel(),
   };
 }
 
@@ -141,10 +146,8 @@ export function actualText(actual: CardActual): string {
 /** "2 runs reported no usage", or null when every run did. */
 export function missingUsageText(runIds: readonly string[]): string | null {
   const n = runIds.length;
-  return n === 0 ? null : `${String(n)} run${n === 1 ? '' : 's'} reported no usage`;
+  return n === 0 ? null : tr(n === 1 ? 'estimate.runsNoUsage.one' : 'estimate.runsNoUsage.other', { n });
 }
-
-const MIXED_SOURCES_LABEL = 'mixed sources';
 
 /** The selection gate's total over the chosen cards' estimates (undefined: a card with none). */
 export interface SelectedTotal { readonly text: string; readonly partial: boolean }
@@ -169,10 +172,10 @@ export function selectedTotal(
   const [source] = sources;
   const parts = [
     ...(durationSecs !== null ? [formatMinutesRange(durationSecs)] : []),
-    noTokens !== undefined ? TOKENS_MISSING_LABEL : formatTokenRange(sum(known.flatMap((e) => e.tokens ?? []))),
+    noTokens !== undefined ? tokensMissingLabel() : formatTokenRange(sum(known.flatMap((e) => e.tokens ?? []))),
     noUsd.length === 0 ? formatUsdRange(sum(known.flatMap((e) => e.usd ?? [])))
-      : usageMissing ? USD_USAGE_MISSING_LABEL : NO_PRICE_LABEL,
-    sources.size === 1 && source !== undefined ? source : MIXED_SOURCES_LABEL,
+      : usageMissing ? usdUsageMissingLabel() : noPriceLabel(),
+    sources.size === 1 && source !== undefined ? source : tr('estimate.mixed'),
   ];
   return { text: parts.join(' · '), partial: unestimated || known.length < estimates.length };
 }
@@ -189,9 +192,9 @@ export function heldSize(choice: AppetiteChoice | null | undefined): AppetiteSiz
 
 export function appetiteLabel(size: AppetiteSize): string {
   switch (size) {
-    case 'small': return 'Small';
-    case 'medium': return 'Medium';
-    case 'large': return 'Large';
+    case 'small': return tr('estimate.size.small');
+    case 'medium': return tr('estimate.size.medium');
+    case 'large': return tr('estimate.size.large');
     default: return size satisfies never;
   }
 }

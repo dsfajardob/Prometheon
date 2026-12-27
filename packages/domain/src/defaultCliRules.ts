@@ -4,12 +4,23 @@ import { getModelsForProvider } from './agentFormRules';
 /** One choice of a default-CLI select; the empty value means "leave it to the CLI" (or Automatic). */
 export interface DefaultCliOption {
   readonly value: string;
+  /** The CLI's, model's or effort's name; empty for a choice only `mark` names. */
   readonly label: string;
+  /** What a screen says of the choice beside or instead of its name. */
+  readonly mark?: DefaultCliOptionMark | undefined;
 }
 
-/** What the Defaults section says under the Default CLI row. */
+export type DefaultCliOptionMark = 'automatic' | 'not_installed' | 'cli_default' | 'no_longer_offered' | 'model_default';
+
+/** What the Defaults section says under the Default CLI row, as codes and names. */
 export interface DefaultCliStatusLine {
-  readonly text: string;
+  readonly status: DefaultCliResolution['status'];
+  /** The CLI new agents and templates start from; `null` when none is installed. */
+  readonly effective: CliDescription | null;
+  /** What is wrong with the chosen CLI, when the daemon falls back from it. */
+  readonly problem: ChosenCliProblem | null;
+  /** No CLI was chosen: the effective one is the first installed. */
+  readonly firstInstalled: boolean;
   readonly tone: 'muted' | 'warning' | 'error';
   /** The chosen CLI may only be missing from the last check: offer to check again. */
   readonly checkAgain: boolean;
@@ -18,8 +29,6 @@ export interface DefaultCliStatusLine {
   /** The CLI in use cannot use tools, which Builder chat needs. */
   readonly needsTools: boolean;
 }
-
-const USERS = 'Builder chat, new agents and templates';
 
 /** The name a descriptor gives its CLI, or the id of one this computer does not know. */
 export function cliDisplayName(harnesses: readonly HarnessOverview[], id: HarnessId): string {
@@ -31,11 +40,11 @@ export function cliDisplayName(harnesses: readonly HarnessOverview[], id: Harnes
 export function defaultCliOptions(harnesses: readonly HarnessOverview[], chosen: HarnessId | null): readonly DefaultCliOption[] {
   const installed = harnesses.filter((h) => h.detection.installed);
   const options: DefaultCliOption[] = [
-    { value: '', label: 'Automatic (first installed)' },
+    { value: '', label: '', mark: 'automatic' },
     ...installed.map((h) => ({ value: h.descriptor.harness_id, label: cliDisplayName(harnesses, h.descriptor.harness_id) })),
   ];
   if (chosen !== null && !installed.some((h) => h.descriptor.harness_id === chosen)) {
-    options.push({ value: chosen, label: `${cliDisplayName(harnesses, chosen)} (not installed)` });
+    options.push({ value: chosen, label: cliDisplayName(harnesses, chosen), mark: 'not_installed' });
   }
   return options;
 }
@@ -43,9 +52,9 @@ export function defaultCliOptions(harnesses: readonly HarnessOverview[], chosen:
 /** The CLI's own default, then the models of its descriptor; a saved model it no longer offers stays, marked. */
 export function defaultCliModelOptions(harnesses: readonly HarnessOverview[], cli: DefaultCli): readonly DefaultCliOption[] {
   const models = getModelsForProvider(harnesses, cli.harness_id);
-  const options: DefaultCliOption[] = [{ value: '', label: 'CLI default' }, ...models.map((m) => ({ value: m.id, label: m.label }))];
+  const options: DefaultCliOption[] = [{ value: '', label: '', mark: 'cli_default' }, ...models.map((m) => ({ value: m.id, label: m.label }))];
   const model = cli.model ?? null;
-  if (model !== null && !models.some((m) => m.id === model)) options.push({ value: model, label: `${model} (no longer offered)` });
+  if (model !== null && !models.some((m) => m.id === model)) options.push({ value: model, label: model, mark: 'no_longer_offered' });
   return options;
 }
 
@@ -54,23 +63,32 @@ export function defaultCliEffortOptions(harnesses: readonly HarnessOverview[], c
   const descriptor = harnesses.find((h) => h.descriptor.harness_id === cli.harness_id)?.descriptor;
   const modelId = cli.model ?? descriptor?.default_model ?? null;
   const efforts = descriptor?.models.find((m) => m.id === modelId)?.efforts ?? [];
-  return efforts.length === 0 ? [] : [{ value: '', label: 'Model default' }, ...efforts.map((e) => ({ value: e, label: e }))];
+  return efforts.length === 0 ? [] : [{ value: '', label: '', mark: 'model_default' }, ...efforts.map((e) => ({ value: e, label: e }))];
 }
 
-function describeCli(harnesses: readonly HarnessOverview[], cli: DefaultCli): string {
-  const label = cli.model != null ? getModelsForProvider(harnesses, cli.harness_id).find((m) => m.id === cli.model)?.label ?? cli.model : null;
-  return [cliDisplayName(harnesses, cli.harness_id), label ?? 'its default model', cli.effort ?? null]
-    .filter((part): part is string => part !== null)
-    .join(' · ');
+/** A CLI as a screen names it: its name, its model's label (`null`: its default model) and its effort. */
+export interface CliDescription {
+  readonly cli: string;
+  readonly model: string | null;
+  readonly effort: string | null;
 }
 
-/** What is wrong with the chosen default CLI, when the daemon falls back from it; null otherwise. */
-function chosenProblem(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[]): string | null {
+function describeCli(harnesses: readonly HarnessOverview[], cli: DefaultCli): CliDescription {
+  const model = cli.model != null ? getModelsForProvider(harnesses, cli.harness_id).find((m) => m.id === cli.model)?.label ?? cli.model : null;
+  return { cli: cliDisplayName(harnesses, cli.harness_id), model, effort: cli.effort ?? null };
+}
+
+/** What is wrong with the chosen default CLI when the daemon falls back from it; `cli` / `model` are `null` when unknown. */
+export type ChosenCliProblem =
+  | { readonly kind: 'not_installed'; readonly cli: string | null }
+  | { readonly kind: 'model_unavailable'; readonly cli: string | null; readonly model: string | null };
+
+function chosenProblem(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[]): ChosenCliProblem | null {
   const chosen = resolution.chosen ?? null;
-  const name = chosen !== null ? cliDisplayName(harnesses, chosen.harness_id) : 'The chosen CLI';
+  const cli = chosen !== null ? cliDisplayName(harnesses, chosen.harness_id) : null;
   switch (resolution.status) {
-    case 'not_installed': return `${name} is not installed.`;
-    case 'model_unavailable': return `${name} no longer offers ${chosen?.model ?? 'the chosen model'}.`;
+    case 'not_installed': return { kind: 'not_installed', cli };
+    case 'model_unavailable': return { kind: 'model_unavailable', cli, model: chosen?.model ?? null };
     case 'ready':
     case 'not_set':
     case 'none_installed': return null;
@@ -78,40 +96,43 @@ function chosenProblem(resolution: DefaultCliResolution, harnesses: readonly Har
   }
 }
 
-/** The note under a new agent's CLI select when the form falls back from the default CLI (D-065); null when it does not. */
-export function newAgentFallbackNote(resolution: DefaultCliResolution | null, harnesses: readonly HarnessOverview[]): string | null {
+/** Why a new agent's form starts from another CLI than the default (D-065), and which one. */
+export interface NewAgentFallback {
+  readonly problem: ChosenCliProblem;
+  readonly effective: CliDescription;
+}
+
+/** `null` when the form starts from the default CLI itself. */
+export function newAgentFallback(resolution: DefaultCliResolution | null, harnesses: readonly HarnessOverview[]): NewAgentFallback | null {
   if (resolution === null) return null;
   const problem = chosenProblem(resolution, harnesses);
   const effective = resolution.effective ?? null;
-  return problem !== null && effective !== null ? `${problem} This agent starts from ${describeCli(harnesses, effective)} instead.` : null;
+  return problem !== null && effective !== null ? { problem, effective: describeCli(harnesses, effective) } : null;
 }
 
-/** The line under the Default CLI row, from the daemon's resolution. */
+/** The line under the Default CLI row, from the daemon's resolution, as codes and names; a screen puts it in words. */
 export function defaultCliStatusLine(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[]): DefaultCliStatusLine {
   const effective = resolution.effective ?? null;
-  // D-065: Builder chat never runs on another CLI; new agents and templates fall back to the effective one.
-  const meanwhile = (until: string): string => (effective !== null
-    ? `Builder chat will not run until ${until}; new agents and templates start from ${describeCli(harnesses, effective)} meanwhile.`
-    : `${USERS} cannot run until a CLI is installed.`);
   const fit = resolution.status === 'ready' || resolution.status === 'not_set';
-  const base = { checkAgain: false, installHints: [], needsTools: fit && !resolution.can_run_builder && effective !== null };
+  const base = {
+    status: resolution.status, checkAgain: false, installHints: [], needsTools: fit && !resolution.can_run_builder && effective !== null,
+    effective: effective === null ? null : describeCli(harnesses, effective),
+    problem: chosenProblem(resolution, harnesses), firstInstalled: resolution.status === 'not_set',
+  };
   switch (resolution.status) {
     case 'ready':
     case 'not_set':
-      return effective === null
-        ? { ...base, tone: 'error', text: `${USERS} cannot run until a CLI is installed.` }
-        : { ...base, tone: 'muted', text: `${USERS} use ${describeCli(harnesses, effective)}${resolution.status === 'not_set' ? ', the first installed CLI' : ''}.` };
+      return { ...base, tone: effective === null ? 'error' : 'muted' };
     case 'not_installed':
-      return { ...base, tone: 'warning', checkAgain: true, text: `${chosenProblem(resolution, harnesses) ?? ''} ${meanwhile('it is installed or you choose another')}` };
+      return { ...base, tone: 'warning', checkAgain: true };
     case 'model_unavailable':
-      return { ...base, tone: 'warning', text: `${chosenProblem(resolution, harnesses) ?? ''} ${meanwhile('you choose another model or CLI')}` };
+      return { ...base, tone: 'warning' };
     case 'none_installed':
       return {
         ...base,
         tone: 'error',
         checkAgain: true,
         needsTools: false,
-        text: `No CLI is installed, so ${USERS} cannot run. Install one, then check again.`,
         installHints: harnesses.flatMap((h) => {
           const hint = h.descriptor.install_hint?.trim() ?? '';
           return hint.length > 0 ? [{ name: cliDisplayName(harnesses, h.descriptor.harness_id), hint }] : [];
@@ -122,16 +143,22 @@ export function defaultCliStatusLine(resolution: DefaultCliResolution, harnesses
   }
 }
 
-/** Why Builder chat cannot run on the default CLI; it never runs on another CLI instead (D-065). */
-export function builderBlockedReason(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[]): string {
+/** Why Builder chat cannot run on the default CLI, as a code and the names it needs; a screen puts it in words. */
+export type BuilderBlockedParts =
+  | { readonly kind: 'not_installed'; readonly cli: string | null }
+  | { readonly kind: 'model_unavailable'; readonly cli: string | null; readonly model: string | null }
+  | { readonly kind: 'no_tools'; readonly cli: string | null }
+  | { readonly kind: 'none_installed' };
+
+export function builderBlockedParts(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[]): BuilderBlockedParts {
   const named = resolution.chosen ?? resolution.effective ?? null;
-  const name = named !== null ? cliDisplayName(harnesses, named.harness_id) : 'the default CLI';
+  const cli = named !== null ? cliDisplayName(harnesses, named.harness_id) : null;
   switch (resolution.status) {
-    case 'not_installed': return `Builder chat cannot run: the default CLI ${name} is not installed.`;
-    case 'model_unavailable': return `Builder chat cannot run: ${name} no longer offers ${resolution.chosen?.model ?? 'the chosen model'}.`;
-    case 'none_installed': return defaultCliStatusLine(resolution, harnesses).text;
+    case 'not_installed': return { kind: 'not_installed', cli };
+    case 'model_unavailable': return { kind: 'model_unavailable', cli, model: resolution.chosen?.model ?? null };
+    case 'none_installed': return { kind: 'none_installed' };
     case 'ready':
-    case 'not_set': return `Builder chat cannot run on ${name}: it cannot use tools.`;
+    case 'not_set': return { kind: 'no_tools', cli };
     default: return resolution.status satisfies never;
   }
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { cn } from './classNames';
+import { useI18n } from './i18n';
 
 export interface IdenticonCellsResult {
   readonly color: string;
@@ -86,10 +87,11 @@ export function computeIdenticonCells(seed: string): IdenticonCellsResult {
 
 export function IdenticonAvatar(props: IdenticonAvatarProps): ReactElement {
   const { seed, name, avatarUrl, size, className, testId } = props;
+  const { t } = useI18n();
 
   const safeSize = sanitizeSize(size);
   const altText =
-    name !== undefined && name.trim().length > 0 ? name.trim() : 'Agent avatar';
+    name !== undefined && name.trim().length > 0 ? name.trim() : t('ui.avatar.unnamed');
   const trimmedAvatarUrl = avatarUrl?.trim() ?? '';
   // A picture that fails to load falls back to the identicon of the same seed.
   const [failedUrl, setFailedUrl] = useState<string | null>(null);

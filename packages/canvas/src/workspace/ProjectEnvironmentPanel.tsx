@@ -6,13 +6,13 @@ import type {
 } from '@prometheon/contracts';
 import { Spec002ApiError, createEnvironmentApiClient, findSecretPatternMatches, useAgentRosterStore } from '@prometheon/domain';
 import type { EnvironmentApiClient } from '@prometheon/domain';
-import { Button, FIELD_CLASS, FieldErrorText, Input, Panel, cn } from '@prometheon/ui';
+import { Button, FIELD_CLASS, FieldErrorText, Input, Panel, cn, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { Locale, MessageKey } from '@prometheon/ui';
 import { X } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 
 /** Said in place of whatever was typed or pasted: the text itself is never kept, shown or sent. */
-const VALUE_REFUSED = "That looks like a value or a secret. Enter the variable's name only; values are never stored here.";
-const SIDES: readonly (readonly ['pass' | 'hold_back', string, string])[] = [['pass', 'Passed on', 'to pass on'], ['hold_back', 'Held back', 'to hold back']];
+const SIDES: readonly (readonly ['pass' | 'hold_back', MessageKey, MessageKey])[] = [['pass', 'env.passed', 'env.toPass'], ['hold_back', 'env.held', 'env.toHold']];
 /** The lists a 422 can name; any other field is said under the panel. */
 const LIST_FIELD = /^((agents\.[^.]+|check|preview)\.)?(pass|hold_back)$|^billing_opt_in$/;
 const QUIET_CONTROL = 'rounded-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none';
@@ -26,7 +26,8 @@ const cliName = (harnesses: readonly HarnessOverview[], id: string): string =>
 const billingRows = (env: ProjectEnvironmentResponse): readonly { readonly harnessId: string; readonly name: string; readonly effect: string }[] =>
   Object.entries(env.harnesses ?? {}).flatMap(([harnessId, facts]) => (facts.billing_env_vars ?? []).map((v) => ({ harnessId, ...v })));
 const rowKey = (harnessId: string, name: string): string => `${harnessId}:${name.toUpperCase()}`;
-const andList = (names: readonly string[]): string => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`;
+const andList = (names: readonly string[], locale: Locale): string => names.length < 2 ? names.join('')
+  : `${names.slice(0, -1).join(', ')} ${translate(locale, 'env.and')} ${names[names.length - 1] ?? ''}`;
 const isTicked = (policy: ProjectEnvPolicy, name: string): boolean => (policy.billing_opt_in ?? []).some((n) => n.toUpperCase() === name.toUpperCase());
 
 /** Where the daemon's 422 names this group's lists: `hold_back`, `check.pass`, `agents.<id>.hold_back`. */
@@ -61,9 +62,10 @@ function withRules(policy: ProjectEnvPolicy, at: RulesAt, rules: EnvNameRules): 
 
 /** A name pattern is letters, digits, `_` and `*`; the refusal never repeats the text. */
 function patternProblem(pattern: string, listed: readonly string[]): string | null {
-  if (Object.keys(validateEnvNames([pattern.replace(/\*/g, '_')])).length > 0) return 'Use letters, digits, _ and * (any run of characters), not starting with a digit.';
-  if (/^\*+$/.test(pattern)) return '* alone would match every variable: name the variables instead.';
-  return listed.some((n) => n.toUpperCase() === pattern.toUpperCase()) ? 'Already listed.' : null;
+  const locale = getLocale();
+  if (Object.keys(validateEnvNames([pattern.replace(/\*/g, '_')])).length > 0) return translate(locale, 'env.patternChars');
+  if (/^\*+$/.test(pattern)) return translate(locale, 'env.starAlone');
+  return listed.some((n) => n.toUpperCase() === pattern.toUpperCase()) ? translate(locale, 'env.alreadyListed') : null;
 }
 
 /** `*` is any run of characters, the whole name, case ignored. */
@@ -80,6 +82,7 @@ function NameList(props: {
   const [text, setText] = useState<string>('');
   const [problem, setProblem] = useState<string | null>(null);
   const id = `env-list-${field}`;
+  const { t } = useI18n();
   const add = (): void => {
     const name = text.trim();
     if (name.length === 0) { setAdding(false); return; }
@@ -96,7 +99,7 @@ function NameList(props: {
         {names.map((name) => (
           <span key={name} className="inline-flex items-center gap-1 rounded-sm bg-secondary py-0.5 pr-1 pl-1.5 font-mono text-[11px] text-secondary-foreground">
             {name}
-            <button type="button" disabled={disabled} aria-label={`Remove ${name} from ${label.toLowerCase()}`} data-testid={`${id}-remove-${name}`} onClick={(): void => { onChange(names.filter((n) => n !== name)); }} className={QUIET_CONTROL}>
+            <button type="button" disabled={disabled} aria-label={t('env.removeFrom', { name, list: label.toLowerCase() })} data-testid={`${id}-remove-${name}`} onClick={(): void => { onChange(names.filter((n) => n !== name)); }} className={QUIET_CONTROL}>
               <X className="size-3" aria-hidden="true" />
             </button>
           </span>
@@ -108,13 +111,13 @@ function NameList(props: {
             onChange={(e): void => {
               const refused = e.target.value.includes('=') || findSecretPatternMatches(e.target.value).length > 0;
               setText(refused ? '' : e.target.value);
-              setProblem(refused ? VALUE_REFUSED : null);
+              setProblem(refused ? t('env.valueRefused') : null);
             }}
             onKeyDown={(e): void => { if (e.key === 'Enter') { e.preventDefault(); add(); } else if (e.key === 'Escape') { setAdding(false); setText(''); setProblem(null); } }}
             onBlur={add}
           />
         ) : (
-          <Button variant="ghost" size="xs" disabled={disabled} testId={`${id}-add`} ariaLabel={addLabel} onClick={(): void => { setAdding(true); }}>Add</Button>
+          <Button variant="ghost" size="xs" disabled={disabled} testId={`${id}-add`} ariaLabel={addLabel} onClick={(): void => { setAdding(true); }}>{t('projectSettings.add')}</Button>
         )}
       </div>
       <FieldErrorText testId={`${id}-error`} message={problem ?? error} />
@@ -145,6 +148,7 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
   // The keys that bill offered a tick: those ticked when the panel opened, and those set on this
   // machine now (the start preview holds them back from their own CLI for that reason).
   const [offered, setOffered] = useState<{ readonly projectId: string; readonly rows: readonly string[] } | null>(null);
+  const { locale, t } = useI18n();
 
   useEffect(() => {
     let live = true;
@@ -165,7 +169,7 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
 
   const env = loaded?.projectId === projectId ? loaded.env : undefined;
   if (env === undefined) return null;
-  if (env === null) return <p data-testid="env-panel-unavailable" className="text-xs text-muted-foreground">This project's run environment could not be read.</p>;
+  if (env === null) return <p data-testid="env-panel-unavailable" className="text-xs text-muted-foreground">{t('env.unreadable')}</p>;
 
   const policy = draft ?? env.policy;
   const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(env.policy);
@@ -180,15 +184,15 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
         const byList: Record<string, string> = {};
         for (const f of err instanceof Spec002ApiError ? err.fields : []) byList[f.field.replace(/\[\d+\]$/, '')] ??= f.message;
         if (Object.keys(byList).some((f) => /^(agents|check|preview)\./.test(f))) setMore(true);
-        setOutcome({ fields: byList, message: `Not saved: ${err instanceof Error ? err.message : 'the daemon did not answer'}` });
+        setOutcome({ fields: byList, message: t('env.notSaved', { reason: err instanceof Error ? err.message : t('env.noAnswer') }) });
       },
     ).finally(() => { setSaving(false); });
   };
-  const lists = (at: RulesAt, where: string): readonly ReactElement[] => SIDES.map(([side, label, purpose]) => {
+  const lists = (at: RulesAt, where: string): readonly ReactElement[] => SIDES.map(([side, labelKey, purposeKey]) => {
     const rules = rulesAt(policy, at), field = `${fieldPrefix(at)}${side}`;
     return (
       <NameList
-        key={field} label={label} addLabel={`${where}Add a name ${purpose}`} field={field} names={rules[side] ?? []} error={fields[field]} disabled={saving}
+        key={field} label={t(labelKey)} addLabel={t('env.addName', { where, purpose: t(purposeKey) })} field={field} names={rules[side] ?? []} error={fields[field]} disabled={saving}
         onChange={(next): void => { edit(withRules(policy, at, side === 'pass' ? { ...rules, pass: [...next] } : { ...rules, hold_back: [...next] })); }}
       />
     );
@@ -221,11 +225,11 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
 
   return (
     <Panel
-      title="Run environment" testId="env-panel"
+      title={t('env.title')} testId="env-panel"
       headerRight={(
         <>
-          {outcome === 'saved' ? <span role="status" data-testid="env-saved" className="text-xs text-muted-foreground">Saved</span> : null}
-          <Button variant="secondary" size="xs" disabled={!dirty || saving} testId="env-save" onClick={save}>{saving ? 'Saving…' : 'Save'}</Button>
+          {outcome === 'saved' ? <span role="status" data-testid="env-saved" className="text-xs text-muted-foreground">{t('projectSettings.saved')}</span> : null}
+          <Button variant="secondary" size="xs" disabled={!dirty || saving} testId="env-save" onClick={save}>{t(saving ? 'env.saving' : 'env.save')}</Button>
         </>
       )}
     >
@@ -236,18 +240,18 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
             onChange={(e): void => { edit({ ...policy, strict_mode: e.target.checked }); }}
           />
           <span>
-            <span className="font-medium text-foreground">Strict</span>
-            <span className="block text-muted-foreground">Pass on only what a process needs to start, each CLI's own sign-in and the names passed on here.</span>
+            <span className="font-medium text-foreground">{t('env.strict')}</span>
+            <span className="block text-muted-foreground">{t('env.strictHint')}</span>
           </span>
         </label>
         <div>{lists({ kind: 'project' }, '')}</div>
         {billing.length + stale.length > 0 ? (
           <fieldset data-testid="env-billing" className="space-y-1.5">
-            <legend className="text-xs font-medium text-foreground">Changes who pays</legend>
+            <legend className="text-xs font-medium text-foreground">{t('env.whoPays')}</legend>
             <p data-testid="env-billing-rule" className="text-xs text-muted-foreground">
-              {`Held back from ${onlyCli ?? 'the CLI named beside it'} unless you tick it here; agents on another CLI, code steps and checks get it only if their own settings or a tool server name it, or you pass it on above.`}
-              {noList.length > 0 ? ` With no list of ${one ? 'its' : 'their'} own, ${andList(noList)} ${one ? 'is' : 'are'} held to every key here unless ticked.` : null}
-              {' One tick gives the key to every CLI that is held to it, named here or not. A CLI that an agent starts by itself gets whatever that agent was given.'}
+              {t('env.billingRule', { cli: onlyCli ?? t('env.cliBeside') })}
+              {noList.length > 0 ? ` ${t(one ? 'env.noListOne' : 'env.noListMany', { clis: andList(noList, locale) })}` : null}
+              {` ${t('env.oneTick')}`}
             </p>
             {billing.map((b) => {
               const on = isTicked(policy, b.name);
@@ -262,7 +266,7 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
                     <span className="font-mono text-foreground">{b.name}</span>
                     <span className="text-muted-foreground">{` · ${cliName(harnesses, b.harnessId)}`}</span>
                     <span className="block text-muted-foreground">{b.effect}</span>
-                    {alsoHeld ? <span className="block text-status-warning">{`Passed on to ${cliName(harnesses, b.harnessId)} although a held-back name matches it.`}</span> : null}
+                    {alsoHeld ? <span className="block text-status-warning">{t('env.alsoHeld', { cli: cliName(harnesses, b.harnessId) })}</span> : null}
                   </span>
                 </label>
               );
@@ -275,7 +279,7 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
                 />
                 <span>
                   <span className="font-mono text-foreground">{name}</span>
-                  <span className="block text-status-warning">No CLI declares this name any more: untick it to save.</span>
+                  <span className="block text-status-warning">{t('env.staleTick')}</span>
                 </span>
               </label>
             ))}
@@ -283,21 +287,21 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
           </fieldset>
         ) : null}
         <button type="button" aria-expanded={more} aria-controls="env-more-names" data-testid="env-more" onClick={(): void => { setMore(!more); }} className={cn(QUIET_CONTROL, 'text-xs')}>
-          {more ? 'Hide names for one agent, checks and previews' : 'Names for one agent, checks and previews'}
-          {innerCount > 0 ? <span className="tabular-nums">{` · ${String(innerCount)}`}</span> : null}
+          {t(more ? 'env.hideMore' : 'env.more')}
+          {innerCount > 0 ? <span className="tabular-nums">{` · ${formatNumber(innerCount, locale)}`}</span> : null}
         </button>
         {more ? (
           <div id="env-more-names" className="space-y-3">
-            <p className="text-xs text-muted-foreground">An agent's names come before the project's. Checks and previews use their own names in place of the project's once they have one.</p>
-            {group('check', 'Checks', { kind: 'check' })}
-            {group('preview', 'Previews', { kind: 'preview' })}
+            <p className="text-xs text-muted-foreground">{t('env.moreHint')}</p>
+            {group('check', t('env.checks'), { kind: 'check' })}
+            {group('preview', t('env.previews'), { kind: 'preview' })}
             {agentIds.map((id) => group(id, roster.find((a) => a.id === id)?.name ?? id, { kind: 'agent', id }))}
             {addable.length > 0 ? (
               <select
-                aria-label="Give an agent names of its own" value="" data-testid="env-add-agent" className={cn(FIELD_CLASS, 'h-7 w-56')}
+                aria-label={t('env.giveAgent')} value="" data-testid="env-add-agent" className={cn(FIELD_CLASS, 'h-7 w-56')}
                 onChange={(e): void => { const id = e.currentTarget.value; if (id.length > 0) setOpened([...opened, id]); }}
               >
-                <option value="">Add an agent…</option>
+                <option value="">{t('env.addAgent')}</option>
                 {addable.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
             ) : null}
@@ -330,6 +334,7 @@ export function EnvironmentStartLine(props: {
   const { projectId } = props;
   const client = useMemo(() => props.client ?? defaultClient(), [props.client]);
   const harnesses = useAgentRosterStore((s) => s.harnesses);
+  const { locale, t } = useI18n();
   const idsKey = props.harnessIds.join(',');
   const key = projectId !== null && idsKey.length > 0 ? `${projectId}\u0000${idsKey}` : null;
   const [read, setRead] = useState<{ readonly key: string; readonly preview: EnvStartPreview | null } | null>(null);
@@ -346,11 +351,11 @@ export function EnvironmentStartLine(props: {
   const byCli = [...new Set(known.map((c) => c.harness_id))].map((id) => ({ id, names: known.filter((c) => c.harness_id === id).map((c) => c.name) }));
   return (
     <p data-testid="new-session-environment" className="text-[11px] text-muted-foreground">
-      {preview.strict_mode ? 'Strict: ' : ''}
-      <span className="tabular-nums">{preview.held_back_count}</span>
-      {' of your variables held back'}
+      {preview.strict_mode ? `${t('env.strict')}: ` : ''}
+      <span className="tabular-nums">{formatNumber(preview.held_back_count, locale)}</span>
+      {` ${t('env.ofYours')}`}
       {byCli.map(({ id, names }) => (
-        <span key={id}>{', including '}<span className="font-mono">{names.join(', ')}</span>{` held back from ${cliName(harnesses, id)}`}</span>
+        <span key={id}>{`, ${t('env.including')} `}<span className="font-mono">{names.join(', ')}</span>{` ${t('env.heldFrom', { cli: cliName(harnesses, id) })}`}</span>
       ))}
     </p>
   );
@@ -380,7 +385,7 @@ export function StartupWarningStrip(props: {
           </span>
         ))}
       </span>
-      <Button variant="ghost" size="sm" testId="startup-warning-dismiss" onClick={(): void => { setDismissed(true); }}>Dismiss</Button>
+      <Button variant="ghost" size="sm" testId="startup-warning-dismiss" onClick={(): void => { setDismissed(true); }}>{translate(getLocale(), 'ui.common.dismiss')}</Button>
     </div>
   );
 }

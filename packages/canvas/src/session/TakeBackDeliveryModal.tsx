@@ -4,7 +4,11 @@ import type { DeliveryRecord, LinkedFolder, Session, TakeBackBlocked, TakeBackPr
 import { useSessionStore } from '@prometheon/domain';
 import type { RefusalText } from '@prometheon/domain';
 import { AlertTriangle, ArrowLeft } from 'lucide-react';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
+import { formatRefusal } from './sessionFormatters';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface TakeBackDeliveryModalProps {
   readonly session: Session;
@@ -22,12 +26,12 @@ function blockedText(blocked: TakeBackBlocked): { readonly text: string; readonl
   switch (blocked.outcome) {
     case 'refused': {
       const files = blocked.files ?? [];
-      return { text: files.length > 0 ? `${blocked.reason}. These files are in the way:` : blocked.reason, files };
+      return { text: files.length > 0 ? `${blocked.reason}. ${tr('takeBack.inTheWay')}` : blocked.reason, files };
     }
     case 'conflict':
-      return { text: 'Later commits change the same lines in these files, so it cannot be taken back cleanly:', files: blocked.files };
+      return { text: tr('takeBack.conflict'), files: blocked.files };
     case 'already_taken_back':
-      return { text: `This delivery was already taken back by commit ${short(blocked.revert_commit)}.`, files: [] };
+      return { text: tr('takeBack.already', { commit: short(blocked.revert_commit) }), files: [] };
     default:
       return blocked satisfies never;
   }
@@ -39,11 +43,12 @@ function blockedText(blocked: TakeBackBlocked): { readonly text: string; readonl
  */
 export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactElement {
   const { session, folders, documentsOfRecord, onClose, onTakenBack } = props;
+  useI18n();
   const client = useSessionStore((s) => s.takeBackClient);
   const [deliveries, setDeliveries] = useState<readonly DeliveryRecord[] | null>(null);
   const [chosen, setChosen] = useState<DeliveryRecord | null>(null);
   const [preview, setPreview] = useState<TakeBackPreview | null>(null);
-  const [error, setError] = useState<RefusalText | null>(client === null ? { sentence: 'Taking a delivery back needs the Prometheon daemon.', detail: null } : null);
+  const [error, setError] = useState<RefusalText | null>(client === null ? { code: null, said: tr('takeBack.needsDaemon'), detail: null } : null);
   const [busy, setBusy] = useState<boolean>(false);
 
   useEffect(() => {
@@ -51,7 +56,7 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
     let live = true;
     client.listDeliveries(session.id)
       .then((list) => { if (live) setDeliveries([...list].reverse()); })
-      .catch((err: unknown) => { if (live) setError({ sentence: err instanceof Error ? err.message : 'The deliveries could not be read.', detail: null }); });
+      .catch((err: unknown) => { if (live) setError({ code: null, said: err instanceof Error ? err.message : tr('takeBack.unread'), detail: null }); });
     return () => { live = false; };
   }, [client, session.id]);
 
@@ -62,7 +67,7 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
     if (record === null || client === null) return;
     client.previewTakeBack(session.id, record.delivery_id)
       .then(setPreview)
-      .catch((err: unknown) => { setError({ sentence: err instanceof Error ? err.message : 'The take-back could not be worked out.', detail: null }); });
+      .catch((err: unknown) => { setError({ code: null, said: err instanceof Error ? err.message : tr('takeBack.unworked'), detail: null }); });
   };
 
   const confirm = (): void => {
@@ -71,7 +76,7 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
     setError(null);
     void useSessionStore.getState().takeBackDelivery(session.id, chosen.delivery_id).then((refused) => {
       setBusy(false);
-      if (refused === null) onTakenBack(`Took back the delivery to ${chosen.target_branch}.`);
+      if (refused === null) onTakenBack(tr('takeBack.done', { branch: chosen.target_branch }));
       else setError(refused);
     });
   };
@@ -84,15 +89,15 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent testId="take-back-dialog" showCloseButton={!busy}>
         <DialogHeader>
-          <DialogTitle>Take back a delivery</DialogTitle>
-          <DialogDescription>One new commit undoes it on the target branch. Nothing is rewritten, and its cards stay in Done, marked taken back.</DialogDescription>
+          <DialogTitle>{tr('takeBack.title')}</DialogTitle>
+          <DialogDescription>{tr('takeBack.body')}</DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 py-4 text-xs">
           {chosen === null ? (
             deliveries === null ? (
-              error === null ? <p className="text-muted-foreground">Reading the deliveries…</p> : null
+              error === null ? <p className="text-muted-foreground">{tr('takeBack.reading')}</p> : null
             ) : deliveries.length === 0 ? (
-              <p data-testid="take-back-none" className="text-muted-foreground">Nothing was delivered yet.</p>
+              <p data-testid="take-back-none" className="text-muted-foreground">{tr('takeBack.none')}</p>
             ) : (
               <ul className="flex flex-col gap-1">
                 {deliveries.map((d) => (
@@ -100,12 +105,12 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
                     <span className="min-w-0 truncate">
                       <span className="font-medium text-foreground">{label(d)}</span>
                       <span className="text-muted-foreground">{` · ${d.target_branch} · `}</span>
-                      <span className="tabular-nums text-muted-foreground">{`${when(d.delivered_at_utc_ms)} · ${String(d.cards?.length ?? 0)} cards`}</span>
+                      <span className="tabular-nums text-muted-foreground">{`${when(d.delivered_at_utc_ms)} · ${tr('plan.chainCards', { n: d.cards?.length ?? 0 })}`}</span>
                     </span>
                     {d.taken_back != null ? (
-                      <span className="shrink-0 text-muted-foreground">Taken back</span>
+                      <span className="shrink-0 text-muted-foreground">{tr('takeBack.takenBack')}</span>
                     ) : (
-                      <Button variant="secondary" size="xs" testId={`take-back-choose-${d.delivery_id}`} onClick={() => { choose(d); }}>Review</Button>
+                      <Button variant="secondary" size="xs" testId={`take-back-choose-${d.delivery_id}`} onClick={() => { choose(d); }}>{tr('turn.review')}</Button>
                     )}
                   </li>
                 ))}
@@ -115,17 +120,17 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
             <>
               <Button variant="ghost" size="xs" disabled={busy} onClick={() => { choose(null); }} className="self-start">
                 <ArrowLeft />
-                All deliveries
+                {tr('takeBack.all')}
               </Button>
-              {preview === null ? (error === null ? <p className="text-muted-foreground">Working out what goes away…</p> : null) : (
+              {preview === null ? (error === null ? <p className="text-muted-foreground">{tr('takeBack.working')}</p> : null) : (
                 <div data-testid="take-back-preview" className="flex flex-col gap-3">
                   <section>
-                    <h3 className="mb-1 font-medium text-foreground">Commits</h3>
+                    <h3 className="mb-1 font-medium text-foreground">{tr('takeBack.commits')}</h3>
                     <p className="font-mono tabular-nums text-muted-foreground">{preview.commits.map(short).join('  ')}</p>
                   </section>
                   {preview.files.length > 0 ? (
                     <section>
-                      <h3 className="mb-1 font-medium text-foreground">Files</h3>
+                      <h3 className="mb-1 font-medium text-foreground">{tr('handover.files')}</h3>
                       <ul className="flex flex-col gap-0.5">
                         {preview.files.map((f) => (
                           <li key={f.path} className="flex justify-between gap-3">
@@ -138,12 +143,12 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
                   ) : null}
                   {preview.cards.length > 0 ? (
                     <section>
-                      <h3 className="mb-1 font-medium text-foreground">Cards whose work goes away</h3>
+                      <h3 className="mb-1 font-medium text-foreground">{tr('takeBack.cards')}</h3>
                       <ul className="list-inside list-disc text-foreground">{preview.cards.map((id) => <li key={id}>{cardTitle(id)}</li>)}</ul>
                     </section>
                   ) : null}
                   {documentsOfRecord && blocked === null ? (
-                    <p data-testid="take-back-documents-note" className="text-muted-foreground">The session&apos;s documents are committed again afterwards.</p>
+                    <p data-testid="take-back-documents-note" className="text-muted-foreground">{tr('takeBack.documents')}</p>
                   ) : null}
                   {blocked !== null ? (
                     <div role="status" data-testid="take-back-blocked" className="flex gap-2 rounded-md bg-status-warning/10 px-3 py-2 text-status-warning">
@@ -160,15 +165,15 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
           )}
           {error !== null ? (
             <div role="alert" data-testid="take-back-error" className="text-status-error">
-              <p>{error.sentence}</p>
+              <p>{formatRefusal(error)}</p>
               {error.detail !== null ? <p className="text-muted-foreground">{error.detail}</p> : null}
             </div>
           ) : null}
         </div>
         <DialogFooter>
-          <Button variant="ghost" size="sm" testId="take-back-cancel" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" size="sm" testId="take-back-cancel" disabled={busy} onClick={onClose}>{tr('ui.common.cancel')}</Button>
           {preview !== null && blocked === null ? (
-            <Button variant="primary" size="sm" testId="take-back-confirm" disabled={busy} onClick={confirm}>{busy ? 'Taking back…' : 'Take back'}</Button>
+            <Button variant="primary" size="sm" testId="take-back-confirm" disabled={busy} onClick={confirm}>{tr(busy ? 'takeBack.taking' : 'takeBack.go')}</Button>
           ) : null}
         </DialogFooter>
       </DialogContent>

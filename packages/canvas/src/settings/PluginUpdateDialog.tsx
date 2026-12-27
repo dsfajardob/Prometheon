@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import type { PluginCopyFailure, PluginListEntry, PluginUpdatePreview } from '@prometheon/contracts';
 import type { PluginsApiClient } from '@prometheon/domain';
-import { Button, DialogDescription, DialogFooter } from '@prometheon/ui';
+import { Button, DialogDescription, DialogFooter, useI18n } from '@prometheon/ui';
 import { PluginTrustReview, incompatibleSentence } from './PluginTrustReview';
 
 /** Whether the update preview brings nothing new: same version at the same pin. */
@@ -22,6 +22,7 @@ export interface PluginUpdateBodyProps {
 export function PluginUpdateBody(props: PluginUpdateBodyProps): ReactElement {
   const { entry, preview, client, busy, act, onDone } = props;
   const id = entry.manifest.plugin_id;
+  const { locale, t } = useI18n();
   const { widens, added, removed } = preview.diff;
   // A removed entry whose label is not added again lost its permission flag (that alone widens).
   const unprotected = (removed.permission_settings ?? []).filter((r) => !(added.permission_settings ?? []).some((a) => a.label === r.label)).map((r) => r.label);
@@ -32,16 +33,16 @@ export function PluginUpdateBody(props: PluginUpdateBodyProps): ReactElement {
     if (await act(async () => (await client.applyUpdate(id, req)).copy_failures ?? [])) onDone();
   };
   if (preview.compatibility.status === 'incompatible') {
-    return <>{versions}<p className="text-xs text-muted-foreground" data-testid="plugin-update-incompatible">{incompatibleSentence(preview.compatibility.reason)}</p></>;
+    return <>{versions}<p className="text-xs text-muted-foreground" data-testid="plugin-update-incompatible">{incompatibleSentence(preview.compatibility.reason, locale)}</p></>;
   }
   return (
     <>
       {versions}
       {widens
-        ? <><DialogDescription>This version can do more than the one you approved. Approve it to update:</DialogDescription><PluginTrustReview review={added} added unprotected={unprotected} /></>
-        : <DialogDescription>It asks for nothing new.</DialogDescription>}
+        ? <><DialogDescription>{t('pluginUpdate.widens')}</DialogDescription><PluginTrustReview review={added} added unprotected={unprotected} /></>
+        : <DialogDescription>{t('pluginUpdate.nothingNew')}</DialogDescription>}
       <DialogFooter>
-        <Button variant="primary" size="sm" testId="plugin-update-confirm" disabled={busy} onClick={(): void => { void apply(); }}>{widens ? 'Approve and update' : 'Update'}</Button>
+        <Button variant="primary" size="sm" testId="plugin-update-confirm" disabled={busy} onClick={(): void => { void apply(); }}>{widens ? t('pluginUpdate.approveAndUpdate') : t('agentCard.update')}</Button>
       </DialogFooter>
     </>
   );

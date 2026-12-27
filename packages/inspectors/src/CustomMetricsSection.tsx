@@ -4,7 +4,7 @@ import type {
   CustomAgentReportedToolCall,
   InvocationRecord,
 } from '@prometheon/contracts';
-import { Badge, Button, Panel } from '@prometheon/ui';
+import { Badge, Button, Panel, formatDurationShort, formatNumber as formatLocaleNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import { AlertTriangle, Terminal } from 'lucide-react';
 
 export interface PluginTraceEntry {
@@ -28,37 +28,14 @@ export interface CustomMetricsSectionProps {
   readonly onViewStderrLogs?: (() => void) | undefined;
 }
 
-const NUMBER_FORMATTER = new Intl.NumberFormat('en-US', {
-  maximumFractionDigits: 4,
-});
+const NUMBER_OPTIONS: Intl.NumberFormatOptions = { maximumFractionDigits: 4 };
 
 function formatNumber(value: number): string {
-  if (!Number.isFinite(value)) {
-    return String(value);
-  }
-  return NUMBER_FORMATTER.format(value);
+  return Number.isFinite(value) ? formatLocaleNumber(value, getLocale(), NUMBER_OPTIONS) : String(value);
 }
 
 function formatTokenCount(value: number): string {
-  if (!Number.isFinite(value) || value < 0) {
-    return '0';
-  }
-  return NUMBER_FORMATTER.format(Math.round(value));
-}
-
-function formatDurationMs(durationMs: number): string {
-  if (!Number.isFinite(durationMs) || durationMs < 0) {
-    return '0ms';
-  }
-  if (durationMs < 1000) {
-    return `${String(Math.round(durationMs))}ms`;
-  }
-  if (durationMs < 60_000) {
-    return `${(durationMs / 1000).toFixed(1)}s`;
-  }
-  const mins = Math.floor(durationMs / 60_000);
-  const secs = Math.round((durationMs % 60_000) / 1000);
-  return `${String(mins)}m ${String(secs)}s`;
+  return !Number.isFinite(value) || value < 0 ? '0' : formatLocaleNumber(Math.round(value), getLocale(), NUMBER_OPTIONS);
 }
 
 function renderIncompleteMetrics(
@@ -93,14 +70,14 @@ function renderIncompleteMetrics(
           className="mt-0.5 size-3.5 shrink-0 text-status-warning"
         />
         <span className="leading-4">
-          Totals may be incomplete — custom program did not report token usage.
+          {translate(getLocale(), 'trialMetrics.incomplete')}
         </span>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 text-xs">
         {noInvocationUsage ? (
           <Badge tone="warning" testId="custom-metrics-no-usage">
-            No usage reported
+            {translate(getLocale(), 'trialMetrics.noUsage')}
           </Badge>
         ) : null}
         {showPartialTotals ? (
@@ -108,7 +85,7 @@ function renderIncompleteMetrics(
             data-testid="custom-metrics-partial-totals"
             className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-2 py-0.5 font-mono text-[11px] leading-4 tabular-nums text-foreground"
           >
-            {`${formatTokenCount(partialInput)}+ in / ${formatTokenCount(partialOutput)}+ out · ${formatTokenCount(partialSum)}+ tok`}
+            {translate(getLocale(), 'trialMetrics.partial', { input: formatTokenCount(partialInput), output: formatTokenCount(partialOutput), total: formatTokenCount(partialSum) })}
           </span>
         ) : null}
       </div>
@@ -119,7 +96,7 @@ function renderIncompleteMetrics(
 function renderKpiGrid(kpis: readonly CustomAgentKpi[]): ReactElement {
   return (
     <div data-testid="custom-metrics-kpis" className="space-y-1.5">
-      <p className="text-[11px] font-medium text-muted-foreground">KPIs</p>
+      <p className="text-[11px] font-medium text-muted-foreground">{translate(getLocale(), 'customMetrics.kpis')}</p>
       <dl className="grid grid-cols-2 gap-2">
         {kpis.map((kpi, index) => (
           <div
@@ -152,7 +129,7 @@ function renderToolCalls(
   return (
     <div data-testid="custom-metrics-tool-calls" className="space-y-1.5">
       <p className="text-[11px] font-medium text-muted-foreground">
-        Reported tool calls ({String(toolCalls.length)})
+        {translate(getLocale(), 'trialMetrics.toolCalls', { count: toolCalls.length })}
       </p>
       <ul className="space-y-1.5">
         {toolCalls.map((call, index) => (
@@ -166,7 +143,7 @@ function renderToolCalls(
               </span>
               {call.duration_ms !== undefined && call.duration_ms !== null ? (
                 <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                  {formatDurationMs(call.duration_ms)}
+                  {formatDurationShort(call.duration_ms, getLocale())}
                 </span>
               ) : null}
             </div>
@@ -234,10 +211,11 @@ export function CustomMetricsSection(
   const {
     invocation,
     partialTotals,
-    pluginTraceTitle = 'Plugin trace',
+    pluginTraceTitle,
     pluginTraceEntries,
     onViewStderrLogs,
   } = props;
+  const { t } = useI18n();
 
   const hasTrace =
     pluginTraceEntries !== undefined && pluginTraceEntries.length > 0;
@@ -263,11 +241,11 @@ export function CustomMetricsSection(
   }
 
   const resolvedTraceTitle =
-    pluginTraceTitle.trim().length > 0 ? pluginTraceTitle : 'Plugin trace';
+    pluginTraceTitle !== undefined && pluginTraceTitle.trim().length > 0 ? pluginTraceTitle : t('trialMetrics.pluginTrace');
 
   return (
     <Panel
-      title="Execution Telemetry & Custom Metrics"
+      title={t('trialMetrics.title')}
       testId="custom-metrics-section"
       headerRight={
         hasStderrAction ? (
@@ -278,7 +256,7 @@ export function CustomMetricsSection(
             testId="custom-metrics-view-logs"
           >
             <Terminal aria-hidden="true" />
-            <span>View raw stderr log</span>
+            <span>{t('trialMetrics.viewStderr')}</span>
           </Button>
         ) : undefined
       }
@@ -295,7 +273,7 @@ export function CustomMetricsSection(
         {reasoningText.length > 0 ? (
           <div data-testid="custom-metrics-reasoning" className="space-y-1">
             <p className="text-[11px] font-medium text-muted-foreground">
-              Reasoning
+              {t('trialMetrics.reasoning')}
             </p>
             <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted p-2.5 text-xs leading-5 text-foreground">
               {reasoningText}

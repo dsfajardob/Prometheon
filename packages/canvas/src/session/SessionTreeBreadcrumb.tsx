@@ -3,7 +3,11 @@ import type { ReactElement } from 'react';
 import type { Session, SessionId, SessionTreeResponse, SessionTreeRow, SessionViewTab } from '@prometheon/contracts';
 import { useNavigationStore, useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
+import { getLocale, translate } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { formatSessionStop } from './sessionFormatters';
+
+const tr = (key: MessageKey): string => translate(getLocale(), key);
 
 /**
  * The tree `sessionId` belongs to (`GET /api/sessions/{id}/tree`), read when `enabled` and again
@@ -59,29 +63,29 @@ export interface ChildSessionState {
 }
 
 export function childSessionState(row: SessionTreeRow, child: Session | undefined): ChildSessionState {
-  const waits: ChildSessionState = { text: 'Waits for you inside', tone: 'text-status-warning', action: 'open' };
+  const waits: ChildSessionState = { text: tr('childState.waits'), tone: 'text-status-warning', action: 'open' };
   if (row.waiting_count > 0) return waits;
   switch (row.status) {
     case 'Running':
     case 'Pausing':
     case 'BetweenRounds':
-      return { text: 'Running inside', tone: 'text-status-running', action: null };
+      return { text: tr('childState.running'), tone: 'text-status-running', action: null };
     case 'NeedsYou':
     case 'BlockedNeedsYou':
       return waits;
     case 'Paused':
-      return { text: 'Paused inside', tone: 'text-muted-foreground', action: null };
+      return { text: tr('childState.paused'), tone: 'text-muted-foreground', action: null };
     case 'Stopped':
     case 'StoppedAtLimit': {
       const stop = child === undefined ? null : formatSessionStop(child);
-      const fallback = row.status === 'StoppedAtLimit' ? 'Stopped: a limit was reached' : 'Stopped: see the session inside';
+      const fallback = tr(row.status === 'StoppedAtLimit' ? 'childState.stoppedAtLimit' : 'childState.stopped');
       return { text: stop ?? fallback, tone: 'text-status-warning', action: null };
     }
     case 'Failed':
     case 'Cancelled':
-      return { text: 'Failed', tone: 'text-status-error', action: 'failed' };
+      return { text: tr('status.failed'), tone: 'text-status-error', action: 'failed' };
     case 'Completed':
-      return { text: 'Finished inside', tone: 'text-status-success', action: null };
+      return { text: tr('childState.finished'), tone: 'text-status-success', action: null };
     default:
       return row.status satisfies never;
   }

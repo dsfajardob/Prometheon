@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
 import type { AgentId } from '@prometheon/contracts';
-import { FieldErrorText, IdenticonAvatar, Popover, PopoverContent, PopoverTrigger } from '@prometheon/ui';
+import { FieldErrorText, IdenticonAvatar, Popover, PopoverContent, PopoverTrigger, useI18n } from '@prometheon/ui';
 import { AGENT_ICON_COLORS, AGENT_ICON_GLYPHS, getAgentIconColorMeta } from '../agentHelpers';
 import { joinClassNames } from '../classNames';
 
@@ -32,6 +32,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
     submitting, uploadingAvatar, avatarError, onUploadFile, onRemoveAvatar,
     onChangeIconGlyph, onChangeIconColor,
   } = props;
+  const { t } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const popoverBodyRef = useRef<HTMLDivElement | null>(null);
@@ -71,8 +72,8 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
     if (file === undefined) return;
-    if (file.type.length > 0 && !ALLOWED_MIMES.has(file.type)) { setClientError('Choose a PNG, JPEG, or WebP image.'); return; }
-    if (file.size > MAX_AVATAR_UPLOAD_BYTES) { setClientError('Picture must be 256 KiB or smaller.'); return; }
+    if (file.type.length > 0 && !ALLOWED_MIMES.has(file.type)) { setClientError(t('agentDialogs.avatar.badType')); return; }
+    if (file.size > MAX_AVATAR_UPLOAD_BYTES) { setClientError(t('agentDialogs.avatar.tooBig')); return; }
     setClientError(null);
     setFailedSrc(null);
     onUploadFile(file);
@@ -81,9 +82,9 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
   return (
     <div ref={wrapperRef} className="flex flex-col items-start gap-1.5">
       <Popover open={open} onOpenChange={handleOpenChange}>
-        <PopoverTrigger variant="ghost" ariaLabel="Picture" testId="agent-picture-trigger" className="h-14 w-14 cursor-pointer overflow-hidden rounded-lg p-0 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-ring/45">
+        <PopoverTrigger variant="ghost" ariaLabel={t('agentDialogs.avatar.label')} testId="agent-picture-trigger" className="h-14 w-14 cursor-pointer overflow-hidden rounded-lg p-0 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-ring/45">
           {hasImage ? (
-            <img src={avatarUrl} alt={agentName || 'Agent picture'} data-testid="agent-identity-icon-preview" onError={(): void => { setFailedSrc(avatarUrl); }} className="h-14 w-14 rounded-lg object-cover select-none" />
+            <img src={avatarUrl} alt={agentName || t('agentDialogs.avatar.alt')} data-testid="agent-identity-icon-preview" onError={(): void => { setFailedSrc(avatarUrl); }} className="h-14 w-14 rounded-lg object-cover select-none" />
           ) : iconGlyph.trim().length > 0 ? (
             <div data-testid="agent-identity-icon-preview" className={joinClassNames('flex h-14 w-14 items-center justify-center rounded-lg font-mono text-xl font-semibold select-none', iconColorMeta.boxClassName)}>
               <span>{iconGlyph}</span>
@@ -98,31 +99,31 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
               <div className="flex flex-col gap-0.5">
                 <button
                   type="button" data-testid="agent-avatar-upload-btn" disabled={submitting || uploadingAvatar || !canUpload}
-                  title={!canUpload ? 'Save the agent first to upload an image.' : undefined}
+                  title={!canUpload ? t('agentDialogs.avatar.saveFirst') : undefined}
                   onClick={(): void => { handleOpenChange(false); fileInputRef.current?.click(); }}
                   className={MENU_ITEM}
                 >
-                  {uploadingAvatar ? 'Uploading…' : 'Upload image…'}
+                  {t(uploadingAvatar ? 'agentDialogs.avatar.uploading' : 'agentDialogs.avatar.upload')}
                 </button>
-                <button type="button" data-testid="agent-avatar-icon-color-btn" disabled={submitting} onClick={(): void => { setPanel('icon'); }} className={MENU_ITEM}>Icon and colour</button>
+                <button type="button" data-testid="agent-avatar-icon-color-btn" disabled={submitting} onClick={(): void => { setPanel('icon'); }} className={MENU_ITEM}>{t('agentDialogs.avatar.iconColour')}</button>
                 {hasFile && canUpload ? (
                   <button
                     type="button" data-testid="agent-avatar-remove-btn" disabled={submitting || uploadingAvatar}
                     onClick={(): void => { setClientError(null); handleOpenChange(false); onRemoveAvatar(); }}
                     className="flex w-full cursor-pointer items-center rounded-sm px-2 py-1.5 text-left text-xs text-destructive transition-colors hover:bg-destructive/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-45"
                   >
-                    Remove picture
+                    {t('agentDialogs.avatar.remove')}
                   </button>
                 ) : null}
               </div>
             ) : (
               <div className="space-y-2.5 p-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <button type="button" data-testid="agent-picture-back-btn" onClick={(): void => { setPanel('menu'); }} className="cursor-pointer rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">Back</button>
-                  <span className="text-xs font-medium text-popover-foreground">Icon and colour</span>
+                  <button type="button" data-testid="agent-picture-back-btn" onClick={(): void => { setPanel('menu'); }} className="cursor-pointer rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">{t('agentDialogs.avatar.back')}</button>
+                  <span className="text-xs font-medium text-popover-foreground">{t('agentDialogs.avatar.iconColour')}</span>
                 </div>
                 <div>
-                  <p className="mb-1.5 text-[11px] text-muted-foreground">Glyph</p>
+                  <p className="mb-1.5 text-[11px] text-muted-foreground">{t('agentDialogs.avatar.glyph')}</p>
                   <div className="grid grid-cols-4 gap-1">
                     {AGENT_ICON_GLYPHS.map((glyph) => (
                       <button
@@ -133,7 +134,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
                   </div>
                 </div>
                 <div>
-                  <p className="mb-1.5 text-[11px] text-muted-foreground">Accent</p>
+                  <p className="mb-1.5 text-[11px] text-muted-foreground">{t('agentDialogs.avatar.accent')}</p>
                   <div className="flex flex-wrap gap-1.5">
                     {AGENT_ICON_COLORS.map((color) => (
                       <button

@@ -18,10 +18,11 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Button, FieldDescription } from '@prometheon/ui';
+import { Button, FieldDescription, getLocale, translate, useI18n } from '@prometheon/ui';
 import { Plus, X } from 'lucide-react';
 import { parseContractJson } from './jsonValue';
 import { LoopPackageContainer } from './LoopPackageContainer';
+import { loopEndConditionText } from './loopEndConditionText';
 
 const LOOP_ACCENT_CLASS: string =
   'border-status-accent/40 bg-status-accent/12 text-status-accent';
@@ -173,6 +174,7 @@ interface PredicateRowEditorProps {
 
 function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
   const { nodeId, rowIndex, predicate, onUpdate, onRemove } = props;
+  const { t } = useI18n();
   const kindTag = getPredicateKindTag(predicate);
   const incomingExpectedJson =
     'Equals' in predicate ? JSON.stringify(predicate.Equals.expected) : 'true';
@@ -205,7 +207,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
               htmlFor={`pred-port-${nodeId}-${String(rowIndex)}`}
               className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
             >
-              Port
+              {t('nodes.pred.port')}
             </label>
             <input
               id={`pred-port-${nodeId}-${String(rowIndex)}`}
@@ -227,7 +229,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
               htmlFor={`pred-pointer-${nodeId}-${String(rowIndex)}`}
               className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
             >
-              JSON Pointer
+              {t('nodes.pred.pointer')}
             </label>
             <input
               id={`pred-pointer-${nodeId}-${String(rowIndex)}`}
@@ -259,7 +261,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
                 htmlFor={`pred-port-${nodeId}-${String(rowIndex)}`}
                 className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
               >
-                Port
+                {t('nodes.pred.port')}
               </label>
               <input
                 id={`pred-port-${nodeId}-${String(rowIndex)}`}
@@ -281,7 +283,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
                 htmlFor={`pred-expected-${nodeId}-${String(rowIndex)}`}
                 className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
               >
-                Expected JSON
+                {t('nodes.pred.expected')}
               </label>
               <input
                 id={`pred-expected-${nodeId}-${String(rowIndex)}`}
@@ -326,7 +328,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
               htmlFor={`pred-port-${nodeId}-${String(rowIndex)}`}
               className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
             >
-              Port
+              {t('nodes.pred.port')}
             </label>
             <input
               id={`pred-port-${nodeId}-${String(rowIndex)}`}
@@ -348,7 +350,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
               htmlFor={`pred-pointer-${nodeId}-${String(rowIndex)}`}
               className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
             >
-              JSON Pointer
+              {t('nodes.pred.pointer')}
             </label>
             <input
               id={`pred-pointer-${nodeId}-${String(rowIndex)}`}
@@ -371,7 +373,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
               htmlFor={`pred-min-${nodeId}-${String(rowIndex)}`}
               className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
             >
-              Min
+              {t('nodes.pred.min')}
             </label>
             <input
               id={`pred-min-${nodeId}-${String(rowIndex)}`}
@@ -404,7 +406,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
     >
       <div className="flex items-center justify-between gap-2">
         <select
-          aria-label={`Predicate ${String(rowIndex + 1)} kind`}
+          aria-label={t('nodes.pred.kind', { n: rowIndex + 1 })}
           value={kindTag}
           onChange={(event) => {
             const parsedKind = parsePredicateKindTag(event.target.value);
@@ -424,7 +426,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
           variant="ghost"
           size="sm"
           onClick={onRemove}
-          ariaLabel={`Remove predicate ${String(rowIndex + 1)}`}
+          ariaLabel={t('nodes.pred.remove', { n: rowIndex + 1 })}
           testId={`loop-remove-predicate-${String(rowIndex)}`}
           className="px-1.5 text-muted-foreground hover:text-status-error"
         >
@@ -450,6 +452,7 @@ function LoopControllerNodeConfigEditor(
   props: NodeConfigEditorProps,
 ): ReactElement {
   const { node, onChange } = props;
+  const { t } = useI18n();
   const loopKind =
     'LoopController' in node.kind ? node.kind.LoopController : null;
   const predicateCount = loopKind !== null ? loopKind.policy.until_data.length : 0;
@@ -554,7 +557,7 @@ function LoopControllerNodeConfigEditor(
           htmlFor={`loop-label-${node.id}`}
           className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
         >
-          Node Label
+          {t('nodes.nodeLabel')}
         </label>
         <input
           id={`loop-label-${node.id}`}
@@ -576,7 +579,7 @@ function LoopControllerNodeConfigEditor(
             htmlFor={`loop-max-iterations-${node.id}`}
             className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
-            Max Iterations
+            {t('nodes.loopEdit.maxIterations')}
           </label>
           <input
             id={`loop-max-iterations-${node.id}`}
@@ -598,7 +601,7 @@ function LoopControllerNodeConfigEditor(
             htmlFor={`loop-max-duration-${node.id}`}
             className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
-            Max Duration (ms)
+            {t('nodes.loopEdit.maxDuration')}
           </label>
           <input
             id={`loop-max-duration-${node.id}`}
@@ -616,7 +619,7 @@ function LoopControllerNodeConfigEditor(
                 max_duration_ms: parseOptionalPositiveInt(event.target.value),
               });
             }}
-            placeholder="Unlimited"
+            placeholder={t('agentDialogs.limits.unlimited')}
             className={POLICY_NUM_INPUT_CLASS}
           />
         </div>
@@ -626,7 +629,7 @@ function LoopControllerNodeConfigEditor(
             htmlFor={`loop-max-loop-tokens-${node.id}`}
             className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
-            Max Loop Tokens
+            {t('nodes.loopEdit.maxLoopTokens')}
           </label>
           <input
             id={`loop-max-loop-tokens-${node.id}`}
@@ -644,7 +647,7 @@ function LoopControllerNodeConfigEditor(
                 max_loop_tokens: parseOptionalPositiveInt(event.target.value),
               });
             }}
-            placeholder="Unlimited"
+            placeholder={t('agentDialogs.limits.unlimited')}
             className={POLICY_NUM_INPUT_CLASS}
           />
         </div>
@@ -654,7 +657,7 @@ function LoopControllerNodeConfigEditor(
             htmlFor={`loop-max-run-tokens-${node.id}`}
             className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
-            Max Run Tokens
+            {t('nodes.loopEdit.maxRunTokens')}
           </label>
           <input
             id={`loop-max-run-tokens-${node.id}`}
@@ -672,7 +675,7 @@ function LoopControllerNodeConfigEditor(
                 max_run_tokens: parseOptionalPositiveInt(event.target.value),
               });
             }}
-            placeholder="Unlimited"
+            placeholder={t('agentDialogs.limits.unlimited')}
             className={POLICY_NUM_INPUT_CLASS}
           />
         </div>
@@ -693,7 +696,7 @@ function LoopControllerNodeConfigEditor(
           }}
           className="h-3.5 w-3.5 rounded border-input bg-muted accent-primary focus:ring-ring"
         />
-        <span>Break immediately on CLI quota warning</span>
+        <span>{t('nodes.loopEdit.quotaBreak')}</span>
       </label>
 
       <div className="space-y-1.5 rounded-md border border-border bg-card px-3 py-2">
@@ -719,8 +722,8 @@ function LoopControllerNodeConfigEditor(
           />
           <span>
             {endCondition.hasExitWhen && !endCondition.isCheckerApproval
-              ? 'Ends on its own condition'
-              : 'Ends when the checker approves'}
+              ? t('nodes.loopEdit.ownCondition')
+              : t('nodes.loopEdit.checker')}
           </span>
         </label>
         {endCondition.hasExitWhen &&
@@ -730,7 +733,7 @@ function LoopControllerNodeConfigEditor(
             data-testid="loop-exit-when-custom"
             className="pl-5.5 font-mono text-[11px] text-muted-foreground"
           >
-            {`Ends when: ${endCondition.exitWhen}`}
+            {t('nodes.loopEdit.endsWhen', { condition: endCondition.exitWhen })}
           </p>
         ) : null}
       </div>
@@ -738,7 +741,7 @@ function LoopControllerNodeConfigEditor(
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-medium uppercase tracking-wider tabular-nums text-muted-foreground">
-            Data Predicates ({String(currentPolicy.until_data.length)})
+            {t('nodes.loopEdit.predicates', { count: currentPolicy.until_data.length })}
           </span>
           <Button
             variant="secondary"
@@ -747,13 +750,12 @@ function LoopControllerNodeConfigEditor(
             testId="loop-add-predicate"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Add Predicate</span>
+            <span>{t('nodes.loopEdit.addPredicate')}</span>
           </Button>
         </div>
 
         <FieldDescription>
-          A data condition reads JSON in the value handed back to the loop. A
-          CLI&apos;s plain answer is not JSON.
+          {t('nodes.loopEdit.predicateHint')}
         </FieldDescription>
 
         {endCondition.count === 0 ? (
@@ -761,7 +763,7 @@ function LoopControllerNodeConfigEditor(
             data-testid="loop-no-end-condition"
             className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground"
           >
-            {`This loop has ${endCondition.text}.`}
+            {t('nodes.loopEdit.hasCondition', { text: loopEndConditionText(endCondition) })}
           </p>
         ) : currentPolicy.until_data.length > 0 ? (
           <div className="space-y-2">
@@ -791,9 +793,8 @@ function LoopControllerNodeConfigEditor(
 
 export const loopControllerNodePlugin: NodePlugin = {
   kind: 'LoopController',
-  displayName: 'Loop',
-  description:
-    'Guards bounded cycle iterations between agents via max rounds, timeouts, token budgets, data predicates, and quota breaks.',
+  get displayName(): string { return translate(getLocale(), 'glossary.loop.label'); },
+  get description(): string { return translate(getLocale(), 'nodes.palette.loop'); },
   accentClass: LOOP_ACCENT_CLASS,
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const policy: LoopPolicy = {

@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
 import type { ReactElement } from 'react';
-import type { AppPage } from '@prometheon/domain';
-import { SHORTCUT_SCOPE_LABELS, resolveShortcut, shortcutsByScope, singleKeyShortcutsEnabled } from '@prometheon/domain';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, isDialogOpen, isEditableElementFocused } from '@prometheon/ui';
+import type { AppPage, KeyboardShortcut } from '@prometheon/domain';
+import { resolveShortcut, shortcutsByScope, singleKeyShortcutsEnabled } from '@prometheon/domain';
+import { CATALOGS, Dialog, DialogContent, DialogHeader, DialogTitle, isDialogOpen, isEditableElementFocused, useI18n } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 
 /** The modifier key's name where the app runs: ⌘ on a Mac, Ctrl elsewhere. */
 export function modifierKeyLabel(): string {
@@ -95,6 +96,16 @@ export function ShortcutKeys(props: { readonly keys: readonly string[]; readonly
   );
 }
 
+function isMessageKey(key: string): key is MessageKey {
+  return Object.hasOwn(CATALOGS.en, key);
+}
+
+/** A shortcut's description in the app's language; one the catalog lacks keeps the registry's English. */
+export function shortcutLabel(shortcut: KeyboardShortcut, t: (key: MessageKey) => string): string {
+  const key = `shortcuts.item.${shortcut.id}`;
+  return isMessageKey(key) ? t(key) : shortcut.description;
+}
+
 export interface KeyboardShortcutsModalProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -103,20 +114,21 @@ export interface KeyboardShortcutsModalProps {
 /** `?`: every registered shortcut, grouped by where it works. Closing gives the focus back. */
 export function KeyboardShortcutsModal(props: KeyboardShortcutsModalProps): ReactElement {
   const mod = modifierKeyLabel();
+  const { t } = useI18n();
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent ariaLabel="Keyboard shortcuts" testId="keyboard-shortcuts-modal" className="max-w-lg">
+      <DialogContent ariaLabel={t('shortcuts.title')} testId="keyboard-shortcuts-modal" className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>Keyboard shortcuts</DialogTitle>
+          <DialogTitle>{t('shortcuts.title')}</DialogTitle>
         </DialogHeader>
         <div className="grid grid-cols-2 gap-x-6 gap-y-4">
           {shortcutsByScope().map(({ scope, shortcuts }) => (
-            <section key={scope} aria-label={SHORTCUT_SCOPE_LABELS[scope]} data-testid={`shortcuts-scope-${scope}`} className="flex flex-col gap-1">
-              <h3 className="text-xs font-semibold text-muted-foreground">{SHORTCUT_SCOPE_LABELS[scope]}</h3>
+            <section key={scope} aria-label={t(`shortcuts.scope.${scope}`)} data-testid={`shortcuts-scope-${scope}`} className="flex flex-col gap-1">
+              <h3 className="text-xs font-semibold text-muted-foreground">{t(`shortcuts.scope.${scope}`)}</h3>
               <dl className="flex flex-col gap-1">
                 {shortcuts.map((shortcut) => (
                   <div key={shortcut.id} data-testid={`shortcut-${shortcut.id}`} className="flex items-baseline justify-between gap-3 text-xs">
-                    <dt className="text-foreground">{shortcut.description}</dt>
+                    <dt className="text-foreground">{shortcutLabel(shortcut, t)}</dt>
                     <dd><ShortcutKeys keys={shortcut.keys} mod={mod} /></dd>
                   </div>
                 ))}

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { BrowseDirectoryResponse, PluginListEntry, PluginPreview, PluginTrustReview, PluginUpdatePreview, PrometheonPluginManifest } from '@prometheon/contracts';
 import { PluginsApiError, createPluginsApiClient, usePluginsStore } from '@prometheon/domain';
 import type { PluginsApiClient } from '@prometheon/domain';
+import { setLocale } from '@prometheon/ui';
 import { PluginsSectionView } from './PluginsSection';
 
 const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
@@ -148,6 +149,26 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     expect(screen.getByTestId('plugin-update-confirm').textContent).toBe(button);
     fireEvent.click(screen.getByTestId('plugin-update-confirm'));
     await waitFor(() => { expect(client.applyUpdate).toHaveBeenCalledWith('a', { apply: true, approved_review_hash: 'rh2', expected_pin: { kind: 'commit', commit: 'b' } }); });
+  });
+
+  it('reads the install and update dialogs in Spanish', async () => {
+    setLocale('es');
+    try {
+      const up: PluginUpdatePreview = {
+        from_version: '1.0.0', to_version: '2.0.0', from_pin: { kind: 'commit', commit: 'a' }, to_pin: { kind: 'commit', commit: 'b' }, review_hash: 'rh2', compatibility: { status: 'compatible' },
+        diff: { added: EMPTY, removed: EMPTY, widens: false },
+      };
+      await renderSection(fakeClient({ previewUpdate: vi.fn(() => Promise.resolve(up)) }));
+      menu('a', 'update');
+      await screen.findByTestId('plugin-update-versions');
+      const cases: readonly (readonly [string, string])[] = [
+        [screen.getByTestId('plugin-update-confirm').textContent ?? '', 'Actualizar'],
+        [screen.getByTestId('plugins-dialog').textContent ?? '', 'No pide nada nuevo.'],
+      ];
+      for (const [said, expected] of cases) expect(said).toContain(expected);
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('Roll back returns to the previous version and names projects left behind', async () => {

@@ -4,7 +4,7 @@ import {
   Background, BackgroundVariant, Controls, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider,
 } from '@xyflow/react';
 import type { Edge, Node, NodeProps, NodeTypes } from '@xyflow/react';
-import { Badge, DrawerShell, useTheme } from '@prometheon/ui';
+import { Badge, DrawerShell, formatNumber, getLocale, translate, useTheme } from '@prometheon/ui';
 
 export interface KnowledgeNoteLink {
   readonly target_id: string;
@@ -59,7 +59,7 @@ function KnowledgeNoteNode(props: NodeProps<KnowledgeGraphNode>): ReactElement {
       <Handle type="target" position={Position.Left} className="size-2 border border-port-border bg-port-bg" />
       <div className="flex items-center justify-between gap-1.5">
         <span className="truncate text-xs font-medium text-card-foreground">{data.title}</span>
-        {data.hop === 0 ? <Badge tone="info" className="shrink-0">Center</Badge> : <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{data.hop}h</span>}
+        {data.hop === 0 ? <Badge tone="info" className="shrink-0">{translate(getLocale(), 'knowledge.center')}</Badge> : <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">{data.hop}h</span>}
       </div>
       <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{data.path}</p>
       <Handle type="source" position={Position.Right} className="size-2 border border-port-border bg-port-bg" />
@@ -77,6 +77,16 @@ function placeRing(items: readonly KnowledgeNoteItem[], hop: 1 | 2, r: number, o
     position: { x: Math.round(Math.cos(offset + i * step) * r), y: Math.round(Math.sin(offset + i * step) * r) },
     data: { title: n.title, path: n.path, hop },
   }));
+}
+
+function graphSummary(notes: number, direct: number, twoHops: number, links: number): string {
+  const locale = getLocale();
+  const n = (v: number): string => formatNumber(v, locale);
+  return translate(locale, 'knowledge.graphSummary', {
+    notes: translate(locale, notes === 1 ? 'knowledge.notesCount.one' : 'knowledge.notesCount.other', { n: n(notes) }),
+    direct: n(direct), twoHops: n(twoHops),
+    links: translate(locale, links === 1 ? 'knowledge.linksCount.one' : 'knowledge.linksCount.other', { n: n(links) }),
+  });
 }
 
 /** Pure 2-hop undirected neighborhood around `centerId`, with directed edges between included notes. */
@@ -133,13 +143,13 @@ function KnowledgeGraphCanvas({ noteId, notes, onClose }: KnowledgeGraphViewProp
 
   return (
     <div className="fixed inset-y-0 right-0 z-40 flex max-w-full" data-testid="knowledge-graph-drawer-overlay">
-      <DrawerShell title={selected !== null ? selected.title : 'Note graph'} subtitle={selected !== null ? selected.path : noteId} onClose={onClose} testId="knowledge-graph-view" defaultWidth={560}>
+      <DrawerShell title={selected !== null ? selected.title : translate(getLocale(), 'knowledge.noteGraph')} subtitle={selected !== null ? selected.path : noteId} onClose={onClose} testId="knowledge-graph-view" defaultWidth={560}>
         <div className="flex flex-col gap-3">
           <span data-testid="knowledge-graph-summary" className="text-xs text-muted-foreground tabular-nums">
-            {graph.nodes.length} {graph.nodes.length === 1 ? 'note' : 'notes'} · {graph.hop1Count} direct · {graph.hop2Count} two hops out · {graph.edges.length} {graph.edges.length === 1 ? 'link' : 'links'}
+            {graphSummary(graph.nodes.length, graph.hop1Count, graph.hop2Count, graph.edges.length)}
           </span>
           {graph.nodes.length === 0 ? (
-            <p className="text-xs text-muted-foreground">Note is not in the current index.</p>
+            <p className="text-xs text-muted-foreground">{translate(getLocale(), 'knowledge.notIndexed')}</p>
           ) : (
             <div data-testid="knowledge-graph-canvas" className="relative h-[460px] w-full overflow-hidden rounded-lg border border-border bg-canvas">
               <ReactFlow<KnowledgeGraphNode> key={noteId} nodes={rfNodes} edges={rfEdges} nodeTypes={NODE_TYPES} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} minZoom={0.25} fitView colorMode={resolvedTheme} proOptions={PRO_OPTIONS}>

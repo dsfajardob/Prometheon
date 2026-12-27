@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type { CardAdvice } from '@prometheon/contracts';
+import { useI18n } from '@prometheon/ui';
 
 export interface ReviewAdvicePanelProps {
   readonly advice: readonly CardAdvice[];
@@ -11,20 +12,21 @@ export interface ReviewAdvicePanelProps {
  */
 export function ReviewAdvicePanel(props: ReviewAdvicePanelProps): ReactElement | null {
   const { advice } = props;
+  const { t } = useI18n();
   if (advice.length === 0) {
     return null;
   }
 
   return (
     <section
-      aria-label="Review advice"
+      aria-label={t('reviewAdvice.aria')}
       data-testid="review-advice-panel"
       className="space-y-1.5 text-xs"
     >
       <ul className="space-y-1.5">
         {advice.map((entry) => {
           const finding = entry.finding?.trim() ?? '';
-          const verdictWord = entry.approved ? 'Approved' : 'Rejected';
+          const verdictWord = t(entry.approved ? 'reviewAdvice.approved' : 'reviewAdvice.rejected');
           return (
             <li
               key={`${entry.step_id}:${entry.node_id}`}
@@ -39,10 +41,10 @@ export function ReviewAdvicePanel(props: ReviewAdvicePanelProps): ReactElement |
                 <span className="font-medium text-foreground">{entry.agent_label}</span>
                 <span className="text-muted-foreground">{verdictWord}</span>
                 {!entry.stops_yolo ? (
-                  <span className="text-muted-foreground">does not stop YOLO</span>
+                  <span className="text-muted-foreground">{t('reviewAdvice.noYolo')}</span>
                 ) : null}
                 <span className="ml-auto text-[11px] tabular-nums text-muted-foreground">
-                  Attempt {String(entry.attempt)}
+                  {t('reviewAdvice.attempt', { n: entry.attempt })}
                 </span>
               </div>
               {finding.length > 0 ? (

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import { mediaAnchorChip } from '@prometheon/contracts';
 import type { AssetMeasures, ReviewComment, ReviewCommentId, ReviewCommentPatch } from '@prometheon/contracts';
-import { AttachmentPasteZone, Badge, Button, TextWithPictures, Textarea, useAttachmentHost, withAttachmentLinks } from '@prometheon/ui';
+import { AttachmentPasteZone, Badge, Button, TextWithPictures, Textarea, formatNumber, getLocale, translate, useAttachmentHost, useI18n, withAttachmentLinks } from '@prometheon/ui';
 import type { PastedAttachment } from '@prometheon/ui';
+import { mediaAnchorChipText } from './mediaAnchorText';
 
 const MAX_COMMENT_BODY_CHARS = 4_000;
 const COUNT_SHOW_THRESHOLD = 3_600;
@@ -20,7 +20,9 @@ export interface InlineCommentComposerProps {
 }
 
 export function formatLineRange(startLine: number, endLine: number): string {
-  return startLine === endLine ? `Line ${String(startLine)}` : `Lines ${String(startLine)}–${String(endLine)}`;
+  return startLine === endLine
+    ? translate(getLocale(), 'inlineComment.line', { n: startLine })
+    : translate(getLocale(), 'inlineComment.lines', { start: startLine, end: endLine });
 }
 
 function readJsonField(obj: object, key: 'detail' | 'error' | 'message'): string | null {
@@ -60,12 +62,13 @@ function refusalSentence(err: unknown): string {
     const sentence = extractSentence(err);
     if (sentence !== null) return sentence;
   }
-  return 'Could not save the comment.';
+  return translate(getLocale(), 'inlineComment.saveFailed');
 }
 
 /** Inline composer for writing or editing a diff comment; Cmd/Ctrl-Enter submits, Escape closes. */
 export function InlineCommentComposer(props: InlineCommentComposerProps): ReactElement {
-  const { label, initialValue = '', submitLabel, ariaLabel, placeholder = 'Write a comment…', testId, onSubmit, onCancel } = props;
+  const { label, initialValue = '', submitLabel, ariaLabel, placeholder, testId, onSubmit, onCancel } = props;
+  const { locale, t } = useI18n();
   const [body, setBody] = useState(initialValue);
   // Pictures pasted into the comment, sent as Markdown picture lines after its text.
   const [pictures, setPictures] = useState<readonly PastedAttachment[]>([]);
@@ -121,7 +124,7 @@ export function InlineCommentComposer(props: InlineCommentComposerProps): ReactE
           rows={2}
           disabled={busy}
           value={body}
-          placeholder={placeholder}
+          placeholder={placeholder ?? t('inlineComment.placeholder')}
           onChange={(e): void => { setBody(e.target.value); }}
         />
       </AttachmentPasteZone>
@@ -130,14 +133,14 @@ export function InlineCommentComposer(props: InlineCommentComposerProps): ReactE
           {submitLabel}
         </Button>
         <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={onCancel}>
-          Cancel
+          {t('ui.common.cancel')}
         </Button>
         {showCount ? (
           <span
             data-testid="inline-comment-char-count"
             className={`ml-auto tabular-nums ${overLimit ? 'text-status-error' : 'text-muted-foreground'}`}
           >
-            {`${charCount.toLocaleString('en-US')} / 4,000`}
+            {`${formatNumber(charCount, locale)} / ${formatNumber(MAX_COMMENT_BODY_CHARS, locale)}`}
           </span>
         ) : null}
       </div>
@@ -168,18 +171,19 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pictureUrl = useAttachmentHost()?.url ?? null;
+  const { t } = useI18n();
 
   const run = (action: () => Promise<void>): void => {
     if (busy) return;
     setBusy(true);
     setError(null);
     void action()
-      .catch((err: unknown) => { setError(err instanceof Error ? err.message : 'Could not update the comment.'); })
+      .catch((err: unknown) => { setError(err instanceof Error ? err.message : translate(getLocale(), 'inlineComment.updateFailed')); })
       .finally(() => { setBusy(false); });
   };
 
   const lineChanged = comment.anchor_status === 'LineChanged';
-  const anchorChip = comment.media_anchor != null ? mediaAnchorChip(comment.media_anchor, measures) : null;
+  const anchorChip = comment.media_anchor != null ? mediaAnchorChipText(comment.media_anchor, measures) : null;
   const canResolve = comment.state === 'Open';
   const canReopen = comment.state === 'Resolved';
   const answer = comment.developer_answer != null && comment.developer_answer.trim().length > 0 ? comment.developer_answer : null;
@@ -193,13 +197,13 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
         {showPath === true ? (
           <span className="font-mono text-foreground"><bdi>{comment.path}</bdi></span>
         ) : null}
-        <span data-testid={`comment-state-${comment.id}`} className="text-muted-foreground">{comment.state}</span>
+        <span data-testid={`comment-state-${comment.id}`} className="text-muted-foreground">{t(`inlineComment.state.${comment.state}`)}</span>
         {anchorChip !== null ? (
           <Badge tone="info" testId={`comment-media-anchor-${comment.id}`} title={anchorChip.title} className="min-w-0 max-w-40 tabular-nums">
             <span className="truncate">{anchorChip.label}</span>
           </Badge>
         ) : lineChanged ? (
-          <span className="text-muted-foreground">on a line that changed</span>
+          <span className="text-muted-foreground">{t('inlineComment.lineChanged')}</span>
         ) : (
           <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
             {formatLineRange(comment.start_line, comment.end_line)}
@@ -209,7 +213,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
           <div className="ml-auto flex items-center gap-1">
             {confirmingDelete && onDelete !== undefined ? (
               <>
-                <span className="text-muted-foreground">Delete this comment?</span>
+                <span className="text-muted-foreground">{t('inlineComment.confirmDelete')}</span>
                 <Button
                   type="button"
                   variant="destructive"
@@ -217,7 +221,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
                   disabled={busy}
                   onClick={(): void => { run(() => onDelete(comment.id)); }}
                 >
-                  Delete
+                  {t('inlineComment.delete')}
                 </Button>
                 <Button
                   type="button"
@@ -226,29 +230,29 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
                   disabled={busy}
                   onClick={(): void => { setConfirmingDelete(false); setError(null); }}
                 >
-                  Cancel
+                  {t('ui.common.cancel')}
                 </Button>
               </>
             ) : (
               <>
                 {onUpdate !== undefined ? (
                   <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={(): void => { setEditing(true); setError(null); }}>
-                    Edit
+                    {t('inlineComment.edit')}
                   </Button>
                 ) : null}
                 {onUpdate !== undefined && canResolve ? (
                   <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={(): void => { run(() => onUpdate(comment.id, { state: 'Resolved' })); }}>
-                    Resolve
+                    {t('inlineComment.resolve')}
                   </Button>
                 ) : null}
                 {onUpdate !== undefined && canReopen ? (
                   <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={(): void => { run(() => onUpdate(comment.id, { state: 'Open' })); }}>
-                    Reopen
+                    {t('inlineComment.reopen')}
                   </Button>
                 ) : null}
                 {onDelete !== undefined ? (
                   <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={(): void => { setConfirmingDelete(true); setError(null); }}>
-                    Delete
+                    {t('inlineComment.delete')}
                   </Button>
                 ) : null}
               </>
@@ -269,8 +273,8 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
       {editing && onUpdate !== undefined ? (
         <InlineCommentComposer
           initialValue={comment.body}
-          submitLabel="Save"
-          ariaLabel="Edit comment"
+          submitLabel={t('inlineComment.save')}
+          ariaLabel={t('inlineComment.editAria')}
           testId={`comment-editor-${comment.id}`}
           onSubmit={async (nextBody): Promise<void> => {
             await onUpdate(comment.id, { body: nextBody });
@@ -284,7 +288,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
 
       {answer !== null ? (
         <div data-testid={`comment-answer-${comment.id}`} className="mt-2 border-t border-border pt-1.5">
-          <span className="text-[11px] text-muted-foreground">Developer</span>
+          <span className="text-[11px] text-muted-foreground">{t('inlineComment.developer')}</span>
           <TextWithPictures text={answer} pictureUrl={pictureUrl} className="mt-0.5 text-foreground" />
         </div>
       ) : null}

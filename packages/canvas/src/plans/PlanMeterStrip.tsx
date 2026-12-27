@@ -1,7 +1,8 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import { PlanWindowsContext, planMeterView, tightestWindow, uncolouredNote, windowShare, windowTone } from '@prometheon/contracts';
-import type { PlanMeterView } from '@prometheon/contracts';
+import type { PlanMeterView, PlanText } from '@prometheon/contracts';
+import { useI18n } from '@prometheon/ui';
 import { useAgentRosterStore, useNavigationStore, usePlanMeterStore, useSessionStore } from '@prometheon/domain';
 import type { PlanMeterClient } from '@prometheon/domain';
 import { TONE_FILL } from './PlansPage';
@@ -45,19 +46,21 @@ export function PlanMeterStrip(props: { readonly client: PlanMeterClient | null;
   const [drawnAt] = useState<number>(() => Date.now());
   useEffect(() => (client === null ? undefined : usePlanMeterStore.getState().watch(client, stream)), [client, stream]);
   const view = provided ?? (overview === null ? null : planMeterView(overview, drawnAt));
+  const { t } = useI18n();
+  const say: PlanText = (code, params) => t(`plans.text.${code}`, params);
   const bars = (overview?.clis ?? []).flatMap((cli) => {
     const w = view === null ? null : tightestWindow(view.windows, cli.harness_id);
     const share = w === null ? null : windowShare(w);
     if (w === null || share === null || view === null) return [];
     const name = harnesses.find((h) => h.descriptor.harness_id === cli.harness_id)?.descriptor.display_name ?? cli.harness_id;
-    const note = uncolouredNote(w, view.nowUtcMs);
-    const text = `${name}: ${w.sample.label}, ${String(Math.round(share))}% used${note === null ? '' : `, ${note}`}`;
+    const note = uncolouredNote(w, view.nowUtcMs, say);
+    const text = t(note === null ? 'plans.meter' : 'plans.meterNote', { name, label: w.sample.label, percent: Math.round(share), note: note ?? '' });
     return [{ id: cli.harness_id, share, tone: windowTone(w), text }];
   });
   if (bars.length === 0) return null;
   return (
     <button
-      type="button" data-testid="sidebar-plan-meters" aria-label={`Plans. ${bars.map((b) => b.text).join('; ')}`}
+      type="button" data-testid="sidebar-plan-meters" aria-label={`${t('shell.page.plans')}. ${bars.map((b) => b.text).join('; ')}`}
       onClick={(): void => { useNavigationStore.getState().setActivePage('plans'); }}
       className={`flex shrink-0 cursor-pointer flex-col gap-1 rounded-md transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 ${compact ? 'mx-2 px-1 py-1.5' : 'mx-2 px-2 py-1.5'}`}
     >

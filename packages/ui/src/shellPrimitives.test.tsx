@@ -7,6 +7,7 @@ import {
   NodeStatusBadge,
   RelativeTime,
   RunStatusBadge,
+  formatDateTime,
 } from './index';
 import type { StatusShape, UiNodeStatus, UiRunStatus } from './index';
 
@@ -59,14 +60,14 @@ describe('RelativeTime and ErrorState (SHELL-02)', () => {
   it('shows a relative time in <time dateTime> and the exact moment on hover and focus', () => {
     const now = Date.UTC(2026, 11, 26, 12, 0, 0);
     const at = now - 5 * 60_000;
-    render(<RelativeTime utcMs={at} nowUtcMs={now} locale="en-US" testId="rt" />);
+    render(<RelativeTime utcMs={at} nowUtcMs={now} locale="en" testId="rt" />);
     const time = screen.getByTestId('rt');
     expect(time.tagName).toBe('TIME');
     expect(time.getAttribute('dateTime')).toBe(new Date(at).toISOString());
     expect(time.textContent).toBe('5 minutes ago');
     expect(time.className).toContain('tabular-nums');
     expect(screen.queryByRole('tooltip')).toBeNull();
-    const exact = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'medium' }).format(at);
+    const exact = formatDateTime(at, 'en');
     fireEvent.mouseEnter(time);
     expect(screen.getByRole('tooltip').textContent).toBe(exact);
     fireEvent.mouseLeave(time);

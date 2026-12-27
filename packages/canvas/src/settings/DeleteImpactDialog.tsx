@@ -4,7 +4,9 @@ import type { ChosenBranch, DeleteImpactCounts, RetentionItemKind, UndeliveredBr
 import type { DeletePreview, RetentionApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button,
+  formatNumber, translate, useI18n,
 } from '@prometheon/ui';
+import type { Locale, MessageKey, UseI18nResult } from '@prometheon/ui';
 
 export interface DeleteTarget {
   readonly kind: RetentionItemKind;
@@ -29,32 +31,38 @@ export interface DeleteImpactDialogProps {
   readonly onConfirm: (branches: readonly UndeliveredBranch[]) => Promise<void>;
 }
 
-const COUNT_WORDS: readonly (readonly [keyof DeleteImpactCounts, string, string])[] = [
-  ['sessions', 'session', 'sessions'], ['runs', 'run', 'runs'], ['cards', 'card', 'cards'],
-  ['flows', 'flow', 'flows'], ['agents', 'agent', 'agents'], ['assets', 'asset kept by the app', 'assets kept by the app'],
+const COUNT_WORDS: readonly (readonly [keyof DeleteImpactCounts, MessageKey, MessageKey])[] = [
+  ['sessions', 'deleteImpact.count.session.one', 'deleteImpact.count.session.other'],
+  ['runs', 'deleteImpact.count.run.one', 'deleteImpact.count.run.other'],
+  ['cards', 'deleteImpact.count.card.one', 'deleteImpact.count.card.other'],
+  ['flows', 'deleteImpact.count.flow.one', 'deleteImpact.count.flow.other'],
+  ['agents', 'deleteImpact.count.agent.one', 'deleteImpact.count.agent.other'],
+  ['assets', 'deleteImpact.count.asset.one', 'deleteImpact.count.asset.other'],
 ];
 
-const plural = (n: number, one: string, many: string): string => `${String(n)} ${n === 1 ? one : many}`;
+const plural = (locale: Locale, n: number, one: MessageKey, many: MessageKey): string =>
+  translate(locale, n === 1 ? one : many, { n: formatNumber(n, locale) });
 /** The non-zero counts of `removed`, one line each ("2 sessions"). */
-export const countLines = (removed: DeleteImpactCounts): string[] =>
-  COUNT_WORDS.filter(([k]) => removed[k] > 0).map(([k, one, many]) => plural(removed[k], one, many));
+export const countLines = (removed: DeleteImpactCounts, locale: Locale): string[] =>
+  COUNT_WORDS.filter(([k]) => removed[k] > 0).map(([k, one, many]) => plural(locale, removed[k], one, many));
 const branchKey = (b: UndeliveredBranch): string => `${b.folder}\n${b.branch}`;
 const folderName = (path: string): string => path.split(/[\\/]/).filter((p) => p.length > 0).pop() ?? path;
 /** A chosen branch and the folder it is deleted from: the same name in another folder stays. */
-export const branchInFolder = (b: ChosenBranch): string => `${b.branch} in ${folderName(b.folder)}`;
+export const branchInFolder = (b: ChosenBranch, locale: Locale): string =>
+  translate(locale, 'deleteImpact.branchInFolder', { branch: b.branch, folder: folderName(b.folder) });
 const HEADING = 'text-xs font-medium text-muted-foreground';
 
 /** What the delete does, in a sentence or two. A project only leaves the app: its records stay in its folder. */
-function describe(target: DeleteTarget): string {
+function describe(target: DeleteTarget, t: UseI18nResult['t']): string {
   if (target.kind === 'project') {
-    return `Prometheon forgets this project. Its sessions and files stay in ${target.folder ?? 'its folder'}/.prometheon and come back if you add the folder again. Recently Deleted keeps it for 7 days.`;
+    return target.folder === undefined
+      ? t('deleteImpact.describe.projectNoFolder')
+      : t('deleteImpact.describe.project', { folder: target.folder });
   }
   if (target.permanent === true) {
-    return target.kind === 'flow'
-      ? 'This flow was never saved, so it is deleted for good. It does not go to Recently Deleted.'
-      : 'This project agent is deleted for good. It does not go to Recently Deleted and cannot be restored.';
+    return target.kind === 'flow' ? t('deleteImpact.describe.unsavedFlow') : t('deleteImpact.describe.projectAgent');
   }
-  return 'It waits 7 days in Recently Deleted, where you can restore it. After that it is gone for good.';
+  return t('deleteImpact.describe.waits');
 }
 
 type Loaded = { readonly key: string; readonly preview: DeletePreview | null; readonly error: string | null };
@@ -70,6 +78,7 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
   const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set());
   const [busy, setBusy] = useState<boolean>(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const { locale, t } = useI18n();
 
   useEffect(() => {
     if (target === null || client === null) return undefined;
@@ -88,7 +97,7 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
   const preview = current?.preview ?? null;
   const branches = preview?.undelivered_branches ?? [];
   // A project's records stay in its folder: only its place in the app goes.
-  const removed = preview === null || target?.kind === 'project' ? [] : countLines(preview.removed);
+  const removed = preview === null || target?.kind === 'project' ? [] : countLines(preview.removed, locale);
   const usedBy = preview?.used_by_flows ?? [];
 
   const close = (): void => {
@@ -111,40 +120,40 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
       {target !== null ? (
         <AlertDialogContent testId="delete-impact-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>{`Delete ${target.name}?`}</AlertDialogTitle>
-            <AlertDialogDescription>{describe(target)}</AlertDialogDescription>
+            <AlertDialogTitle>{t('deleteImpact.title', { name: target.name })}</AlertDialogTitle>
+            <AlertDialogDescription>{describe(target, t)}</AlertDialogDescription>
           </AlertDialogHeader>
           {target.unsavedEdits === true && target.permanent !== true ? (
-            <p data-testid="delete-impact-unsaved" className="text-xs text-status-warning">Your unsaved edits are lost. Only the saved copy can be restored.</p>
+            <p data-testid="delete-impact-unsaved" className="text-xs text-status-warning">{t('deleteImpact.unsaved')}</p>
           ) : null}
-          {target.stops === true ? <p data-testid="delete-impact-stops" className="text-xs text-status-warning">This session has not ended. Deleting it stops it.</p> : null}
-          {client !== null && current === null ? <p className="text-xs text-muted-foreground">Checking what this removes…</p> : null}
-          {current?.error != null ? <p role="alert" className="text-xs text-status-error">{`What this removes could not be read: ${current.error}`}</p> : null}
+          {target.stops === true ? <p data-testid="delete-impact-stops" className="text-xs text-status-warning">{t('deleteImpact.stops')}</p> : null}
+          {client !== null && current === null ? <p className="text-xs text-muted-foreground">{t('deleteImpact.checking')}</p> : null}
+          {current?.error != null ? <p role="alert" className="text-xs text-status-error">{t('deleteImpact.readFailed', { error: current.error })}</p> : null}
           {preview !== null ? (
             <div className="space-y-3 text-[13px]">
               <section data-testid="delete-impact-removed" className="space-y-1">
-                <h3 className={HEADING}>Goes from the app</h3>
+                <h3 className={HEADING}>{t('deleteImpact.removed')}</h3>
                 <ul className="space-y-0.5 tabular-nums text-foreground">
-                  {removed.length > 0 ? removed.map((line) => <li key={line}>{line}</li>) : <li>{target.kind === 'project' ? `${target.name}, from the list of projects` : target.name}</li>}
+                  {removed.length > 0 ? removed.map((line) => <li key={line}>{line}</li>) : <li>{target.kind === 'project' ? t('deleteImpact.fromProjectList', { name: target.name }) : target.name}</li>}
                 </ul>
               </section>
               {preview.kept_folders.length > 0 || preview.kept_delivered_commits > 0 ? (
                 <section data-testid="delete-impact-kept" className="space-y-1">
-                  <h3 className={HEADING}>Stays as it is</h3>
+                  <h3 className={HEADING}>{t('deleteImpact.kept')}</h3>
                   <ul className="space-y-0.5 text-muted-foreground">
                     {preview.kept_folders.map((folder) => (
                       <li key={folder} title={folder} className="truncate font-mono text-xs">{folder}</li>
                     ))}
                     {preview.kept_delivered_commits > 0 ? (
-                      <li className="tabular-nums">{`${plural(preview.kept_delivered_commits, 'delivered commit stays', 'delivered commits stay')} in your branches`}</li>
+                      <li className="tabular-nums">{plural(locale, preview.kept_delivered_commits, 'deleteImpact.keptCommits.one', 'deleteImpact.keptCommits.other')}</li>
                     ) : null}
                   </ul>
                 </section>
               ) : null}
               {branches.length > 0 ? (
                 <fieldset data-testid="delete-impact-branches" className="space-y-1">
-                  <legend className={HEADING}>Work not delivered</legend>
-                  <p className="text-xs text-muted-foreground">These branches stay unless you tick them.</p>
+                  <legend className={HEADING}>{t('deleteImpact.undelivered')}</legend>
+                  <p className="text-xs text-muted-foreground">{t('deleteImpact.undeliveredHint')}</p>
                   {branches.map((b) => {
                     const k = branchKey(b);
                     // A session's branch has one name in every Git folder: such rows name their folder.
@@ -161,8 +170,8 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
                             setTicked((prev) => { const next = new Set(prev); if (on) next.add(k); else next.delete(k); return next; });
                           }}
                         />
-                        <span className="min-w-0 truncate font-mono text-xs text-foreground">{`Delete ${shared ? branchInFolder(b) : b.branch}`}</span>
-                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{plural(b.undelivered_commits, 'commit', 'commits')}</span>
+                        <span className="min-w-0 truncate font-mono text-xs text-foreground">{t('deleteImpact.deleteBranch', { branch: shared ? branchInFolder(b, locale) : b.branch })}</span>
+                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{plural(locale, b.undelivered_commits, 'deleteImpact.count.commit.one', 'deleteImpact.count.commit.other')}</span>
                       </label>
                     );
                   })}
@@ -172,15 +181,15 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
           ) : null}
           {usedBy.length > 0 ? (
             <p role="alert" data-testid="delete-impact-used-by" className="text-xs text-status-error">
-              {`${usedBy.join(', ')} ${usedBy.length === 1 ? 'runs' : 'run'} this flow. The delete is refused until ${usedBy.length === 1 ? 'that flow no longer runs' : 'those flows no longer run'} it.`}
+              {t(usedBy.length === 1 ? 'deleteImpact.usedBy.one' : 'deleteImpact.usedBy.other', { flows: usedBy.join(', ') })}
             </p>
           ) : null}
           {failure !== null ? <p role="alert" className="text-xs text-status-error">{failure}</p> : null}
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" testId="delete-impact-cancel" disabled={busy} onClick={close}>Cancel</Button>
+            <Button variant="secondary" size="sm" testId="delete-impact-cancel" disabled={busy} onClick={close}>{t('ui.common.cancel')}</Button>
             {usedBy.length > 0 ? null : (
               <Button variant="destructive" size="sm" testId="delete-impact-confirm" disabled={busy} onClick={confirm}>
-                {busy ? 'Deleting…' : 'Delete'}
+                {busy ? t('deleteImpact.deleting') : t('retention.delete')}
               </Button>
             )}
           </AlertDialogFooter>

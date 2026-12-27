@@ -4,6 +4,7 @@ import type { LabArm, LabExperiment, LabExperimentView, LabPreflight, LabRunEven
 import { findPluginUi, loadPluginUi } from '../pluginUiRegistry';
 import { AGENT_LAB_SURFACE, COACH_PROPOSALS_SURFACE, PROMPT_LAB_SURFACE, createPromptLabUi } from './index';
 import type { PromptLabClient, PromptLabTarget } from './PromptLabPage';
+import { setLocale } from '@prometheon/ui';
 
 const T: PromptLabTarget[] = [
   { key: 'system:a1', label: 'Writer · system prompt', agentId: 'a1', agentName: 'Writer', target: { kind: 'agent_system_prompt', agent_id: 'a1' }, current: 'Be brief.\nUse lists.' },
@@ -96,7 +97,7 @@ describe('Prompt Lab workbench (1440x900)', () => {
 
   it.each([
     ['experiment', 'lab-run', '3 runs: 2 prompt runs and 1 judge runs'],
-    ['judge', 'lab-judge', '1 runs: 0 prompt runs and 1 judge runs'],
+    ['judge', 'lab-judge', '1 run: 0 prompt runs and 1 judge runs'],
   ] as const)('%s: the preflight comes first and only its confirmation starts runs', async (kind, button, runs) => {
     const { client } = fake();
     await openLab(client);
@@ -114,6 +115,22 @@ describe('Prompt Lab workbench (1440x900)', () => {
       if (kind === 'judge') expect(client.startJudge).toHaveBeenCalledWith('exp1', { judge_agent_id: 'a1', confirmed_preflight_hash: 'hj' });
       else expect(client.start).toHaveBeenCalledWith('exp1', { confirmed_preflight_hash: 'h1' });
     });
+  });
+
+  it('saves an empty label as the English default and says only the shown default in Spanish (LANGUAGE-FIX)', async () => {
+    setLocale('es');
+    try {
+      const exp: LabExperiment = { ...EXP, variants: [{ variant_id: 'v1', label: 'Variant 1', text: 'Be brief.' }], cases: [{ case_id: 'c1', label: 'Case 1', input: { kind: 'written', text: 'Say hi' } }] };
+      const { client } = fake({ getExperiment: vi.fn(() => Promise.resolve(view({ experiment: exp }))) });
+      await openLab(client);
+      expect(screen.getAllByTestId('lab-matrix-column').map((c) => c.textContent)).toContain('Variante 1');
+      expect(text('lab-matrix')).toContain('Caso 1');
+      fireEvent.change(screen.getByTestId('lab-draft'), { target: { value: 'Be short.' } });
+      fireEvent.click(screen.getByTestId('lab-save-variant'));
+      expect(client.putVariant).toHaveBeenCalledWith('exp1', expect.objectContaining({ label: 'Variant 2' }));
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('refuses to confirm over a limit and shows a refused judge request as plain copy', async () => {
@@ -159,7 +176,7 @@ describe('Prompt Lab workbench (1440x900)', () => {
     emit({ kind: 'cell_changed', cell: { cell: ref(BASE), status: { kind: 'succeeded' }, duration_ms: 900 } });
     expect(text('lab-progress')).toContain('1 of 2 runs done');
     emit({ kind: 'paused', experiment_id: 'exp1', reason: 'quota' });
-    expect(text('lab-progress')).toContain('Paused while the CLI is held (quota)');
+    expect(text('lab-progress')).toContain('Paused while the CLI is held (out of quota)');
     fireEvent.click(screen.getByTestId('lab-cancel'));
     expect(client.cancel).toHaveBeenCalledWith('exp1');
     emit({ kind: 'finished', experiment_id: 'exp1', status: 'Cancelled', stopped: { kind: 'user_stopped' } });

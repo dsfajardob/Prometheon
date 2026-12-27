@@ -207,7 +207,7 @@ import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClie
 import { parseReportedTokens } from './usageApiClient';
 import { parseHandoverRecord } from './handoversApiClient';
 import { LIMIT_KINDS as LIVE_LIMIT_KINDS, knownWord, parseLiveToolCall, parseWorkerState } from './eventStreamClient';
-import { PROCESS_KIND_WORDS, SUB_AGENT_TOKEN_WORDS, SUB_RUN_MODE_WORDS, SUB_RUN_STATE_WORDS } from './insideRun';
+import { PROCESS_KINDS, SUB_AGENT_TOKEN_ACCOUNTINGS, SUB_RUN_MODES, SUB_RUN_STATES } from './insideRun';
 import type { InvocationInsideRead, RunProcessRead, SubAgentUsageRead, SubRunDetailRead, SubRunRead } from './insideRun';
 import { parseDiffKind, parseDiffStatus, parseOutputContract } from './spec002ApiClient';
 import { parseAgentConfigFile, parseFlowConfigFile, parseFlowInputBindingDef } from './harnessApiClient';
@@ -2795,9 +2795,9 @@ export function parseSessionSummaryResponse(value: unknown, field: string = 'Ses
   const inside = top['inside'] == null ? null : listOf(top['inside'], `${field}.inside`, (r, p): SummaryRunInside => ({
     invocation_id: expectString(r['invocation_id'], `${p}.invocation_id`),
     agent_name: expectString(r['agent_name'], `${p}.agent_name`),
-    sub_agents: listOf(r['sub_agents'], `${p}.sub_agents`, (s, q) => ({ path: expectStringArray(s['path'], `${q}.path`), state: knownWord(SUB_RUN_STATE_WORDS, s['state']) }))
+    sub_agents: listOf(r['sub_agents'], `${p}.sub_agents`, (s, q) => ({ path: expectStringArray(s['path'], `${q}.path`), state: knownWord(SUB_RUN_STATES, s['state']) }))
       .flatMap(({ path, state }) => (state === null ? [] : [{ path, state }])),
-    left_running: listOf(r['left_running'], `${p}.left_running`, (s, q) => ({ kind: knownWord(PROCESS_KIND_WORDS, s['kind']), program: expectString(s['program'], `${q}.program`) }))
+    left_running: listOf(r['left_running'], `${p}.left_running`, (s, q) => ({ kind: knownWord(PROCESS_KINDS, s['kind']), program: expectString(s['program'], `${q}.program`) }))
       .flatMap(({ kind, program }) => (kind === null ? [] : [{ kind, program }])),
   }));
   return { report, markdown: expectString(top['markdown'], `${field}.markdown`), ...(inside === null ? {} : { inside }) };
@@ -3750,7 +3750,7 @@ export function parseSubRunRecord(v: unknown, f: string = 'SubRunRecord'): SubRu
   const n = (k: string): number | null => expectNullableNumber(r[k], `${f}.${k}`), tokens = r['tokens'];
   return {
     id: expectString(r['id'], `${f}.id`), invocation_id: expectString(r['invocation_id'], `${f}.invocation_id`), depth: expectNumber(r['depth'], `${f}.depth`),
-    state: wordOf(SUB_RUN_STATE_WORDS, r['state'], `${f}.state`), mode: wordOf(SUB_RUN_MODE_WORDS, r['mode'], `${f}.mode`),
+    state: wordOf(SUB_RUN_STATES, r['state'], `${f}.state`), mode: wordOf(SUB_RUN_MODES, r['mode'], `${f}.mode`),
     started_at_utc_ms: expectNumber(r['started_at_utc_ms'], `${f}.started_at_utc_ms`), tokens_incomplete: expectBoolean(r['tokens_incomplete'], `${f}.tokens_incomplete`),
     ...(r['parent_sub_run_id'] !== undefined ? { parent_sub_run_id: s('parent_sub_run_id') } : {}), ...(r['cli_ref'] !== undefined ? { cli_ref: s('cli_ref') } : {}),
     ...(r['kind'] !== undefined ? { kind: s('kind') } : {}), ...(r['name'] !== undefined ? { name: s('name') } : {}),
@@ -3764,7 +3764,7 @@ export function parseSubRunRecord(v: unknown, f: string = 'SubRunRecord'): SubRu
 export function parseRunProcessRecord(v: unknown, f: string = 'RunProcessRecord'): RunProcessRead {
   const r = expectRecord(v, f), endedBy = r['ended_by'];
   return {
-    pid: expectNumber(r['pid'], `${f}.pid`), kind: wordOf(PROCESS_KIND_WORDS, r['kind'], `${f}.kind`), command: expectString(r['command'], `${f}.command`),
+    pid: expectNumber(r['pid'], `${f}.pid`), kind: wordOf(PROCESS_KINDS, r['kind'], `${f}.kind`), command: expectString(r['command'], `${f}.command`),
     first_seen_utc_ms: expectNumber(r['first_seen_utc_ms'], `${f}.first_seen_utc_ms`), last_seen_utc_ms: expectNumber(r['last_seen_utc_ms'], `${f}.last_seen_utc_ms`),
     left_running: expectBoolean(r['left_running'], `${f}.left_running`),
     ...(r['parent_pid'] !== undefined ? { parent_pid: expectNullableNumber(r['parent_pid'], `${f}.parent_pid`) } : {}),
@@ -3776,7 +3776,7 @@ function parseSubAgentUsage(v: unknown, f: string): SubAgentUsageRead {
   const r = expectRecord(v, f), tokens = r['tokens'];
   return {
     sub_agents: expectNumber(r['sub_agents'], `${f}.sub_agents`), reported: expectNumber(r['reported'], `${f}.reported`),
-    accounting: wordOf(SUB_AGENT_TOKEN_WORDS, r['accounting'], `${f}.accounting`),
+    accounting: wordOf(SUB_AGENT_TOKEN_ACCOUNTINGS, r['accounting'], `${f}.accounting`),
     ...(tokens !== undefined ? { tokens: tokens === null ? null : parseSubRunTokens(tokens, `${f}.tokens`) } : {}),
   };
 }

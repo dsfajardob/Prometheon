@@ -7,6 +7,7 @@ import AboutSection from './AboutSection';
 import { aboutSectionPlugin, dataStorageSectionPlugin } from './builtinSections';
 import DataStorageSection from './DataStorageSection';
 import { SettingsClientsContext } from './SettingsPage';
+import { setLocale } from '@prometheon/ui';
 
 const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
 
@@ -54,6 +55,18 @@ describe('Data and storage and About sections (1440x900)', () => {
     useNavigationStore.getState().resetNavigation();
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it('speaks Spanish when Spanish is picked (LANGUAGE-05B)', async () => {
+    setLocale('es');
+    try {
+      renderData(setup().client);
+      await waitFor(() => { expect(screen.getByTestId('settings-data-project-count').textContent).toBe('3 proyectos conocidos'); });
+      expect(screen.getByTestId('settings-data-folder').textContent).toContain('Carpeta de ajustes');
+      expect(screen.getByTestId('settings-data-export-button').textContent).toBe('Exportar');
+    } finally {
+      setLocale('en');
+    }
+  });
 
   it('says where things live, links to Projects, and the About section shows version and address', async () => {
     expect(dataStorageSectionPlugin).toMatchObject({ id: 'data', order: 70 });

@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import { Button } from './Button';
+import { useI18n } from './i18n';
 
 export interface ErrorBannerProps {
   readonly title?: string | undefined;
@@ -33,6 +34,7 @@ function buildKeyedMessages(
 
 export function ErrorBanner(props: ErrorBannerProps): ReactElement | null {
   const { title = 'Error', messages, onDismiss, testId } = props;
+  const { t } = useI18n();
 
   if (messages.length === 0) {
     return null;
@@ -82,8 +84,8 @@ export function ErrorBanner(props: ErrorBannerProps): ReactElement | null {
             onClick={(): void => {
               onDismiss();
             }}
-            ariaLabel="Dismiss error"
-            title="Dismiss"
+            ariaLabel={t('ui.error.dismiss')}
+            title={t('ui.common.dismiss')}
             className="shrink-0 text-destructive hover:bg-destructive/15 hover:text-destructive"
           >
             <svg

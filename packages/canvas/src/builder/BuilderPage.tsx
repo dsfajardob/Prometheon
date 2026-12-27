@@ -6,19 +6,34 @@ import type {
   CheckDirectoryResponse, DefaultCliResolution, EdgeInteraction, EdgeKind, FlowSummary, HarnessOverview, PluginRegistry, ProjectId,
 } from '@prometheon/contracts';
 import {
-  builderBlockedReason, cliDisplayName, createBuilderApiClient, createVersionsApiClient, createWorkerApiClient, defaultCliModelOptions, turnRoundFlowEngine,
+  builderBlockedParts, cliDisplayName, createBuilderApiClient, createVersionsApiClient, createWorkerApiClient, defaultCliModelOptions, turnRoundFlowEngine,
   useAgentRosterStore, useAppSettingsStore, useBuilderStore, useFlowGraphStore, useNavigationStore,
 } from '@prometheon/domain';
 import type { BuilderApiClient, VersionsApiClient, WorkerApiClient } from '@prometheon/domain';
 import {
-  ActionMenu, Badge, Button, DropdownMenuItem, ErrorBanner, TokenChip, cn, toast,
+  ActionMenu, Badge, Button, DropdownMenuItem, ErrorBanner, TokenChip, cn, getLocale, toast, translate, useI18n,
 } from '@prometheon/ui';
+import type { Locale } from '@prometheon/ui';
 import { Plus, RotateCcw, Send } from 'lucide-react';
 import { DedicatedFlowGraphView } from '../flows/DedicatedFlowGraphView';
 import { resolveApiBaseUrl } from '../origin';
 import { UndoBanner } from '../versions/UndoBanner';
 import { BuilderDraftPreview } from './BuilderDraftPreview';
 import { BuilderSaveDialog } from './BuilderSaveDialog';
+import { defaultCliOptionsIn } from '../settings/defaultCliWords';
+
+/** Why Builder chat cannot run on the default CLI, in `locale` (D-065). */
+function builderBlockedReasonIn(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[], locale: Locale): string {
+  const parts = builderBlockedParts(resolution, harnesses);
+  const cli = (name: string | null): string => name ?? translate(locale, 'builder.blocked.theDefaultCli');
+  switch (parts.kind) {
+    case 'not_installed': return translate(locale, 'builder.blocked.notInstalled', { cli: cli(parts.cli) });
+    case 'model_unavailable': return translate(locale, 'builder.blocked.modelUnavailable', { cli: cli(parts.cli), model: parts.model ?? translate(locale, 'builder.blocked.theChosenModel') });
+    case 'none_installed': return translate(locale, 'builder.blocked.noneInstalled');
+    case 'no_tools': return translate(locale, 'builder.blocked.noTools', { cli: cli(parts.cli) });
+    default: return parts satisfies never;
+  }
+}
 
 export type BuilderSettingsClient = Pick<WorkerApiClient, 'getSettings' | 'patchSettings' | 'getEffectivePreferences'>;
 
@@ -41,15 +56,16 @@ export interface BuilderPageProps {
   readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
 }
 const isSaveItIntent = (text: string): boolean => /^save\s+it[.!]?$/i.test(text.trim());
-const TIME_FORMATTER = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-const formatTimestamp = (utcMs: number): string => (!Number.isFinite(utcMs) || utcMs <= 0 ? '—' : TIME_FORMATTER.format(new Date(utcMs)));
+const formatTimestamp = (utcMs: number, locale: Locale): string => (!Number.isFinite(utcMs) || utcMs <= 0 ? '—'
+  : new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(utcMs)));
 /** The picker's first option: the CLI and model a chat without an agent runs on. */
 function defaultCliLabel(res: DefaultCliResolution | null, harnesses: readonly HarnessOverview[]): string {
   const cli = res?.effective ?? null;
-  if (res === null) return 'Default CLI';
-  if (cli === null) return 'Default CLI (none installed)';
-  const model = defaultCliModelOptions(harnesses, cli).find((o) => o.value === (cli.model ?? ''))?.label ?? cli.model ?? null;
-  return `Default CLI (${[cliDisplayName(harnesses, cli.harness_id), model].filter((p): p is string => p !== null).join(' · ')})`;
+  const t = (key: 'builder.defaultCli' | 'builder.defaultCliNone' | 'builder.defaultCliWith', which?: string): string => translate(getLocale(), key, which === undefined ? undefined : { which });
+  if (res === null) return t('builder.defaultCli');
+  if (cli === null) return t('builder.defaultCliNone');
+  const model = defaultCliOptionsIn(defaultCliModelOptions(harnesses, cli), getLocale()).find((o) => o.value === (cli.model ?? ''))?.label ?? cli.model ?? null;
+  return t('builder.defaultCliWith', [cliDisplayName(harnesses, cli.harness_id), model].filter((p): p is string => p !== null).join(' · '));
 }
 
 const defaultBrowseDirectory = (): Promise<BrowseDirectoryResponse> => Promise.resolve({ current_path: '/', parent_path: null, is_writable_on_disk: false, shortcuts: [], entries: [] });
@@ -60,7 +76,8 @@ function BuilderMessageCard(props: {
   readonly onRevert: (stepId: string) => void;
 }): ReactElement {
   const { message, canRevert, onRevert } = props;
-  const roleLabel = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Builder' : 'System';
+  const { locale, t } = useI18n();
+  const roleLabel = message.role === 'user' ? t('builder.you') : message.role === 'assistant' ? 'Builder' : t('builder.system');
 
   return (
     <article
@@ -73,7 +90,7 @@ function BuilderMessageCard(props: {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-xs font-semibold text-foreground">{roleLabel}</span>
-          <span className="text-[11px] tabular-nums text-muted-foreground">{formatTimestamp(message.created_at_utc_ms)}</span>
+          <span className="text-[11px] tabular-nums text-muted-foreground">{formatTimestamp(message.created_at_utc_ms, locale)}</span>
         </div>
         {message.token_usage !== undefined && message.token_usage !== null ? (
           <TokenChip inputTokens={message.token_usage.input_tokens} outputTokens={message.token_usage.output_tokens} testId={`builder-msg-tokens-${message.id}`} />
@@ -100,7 +117,7 @@ function BuilderMessageCard(props: {
         <div className="pt-1">
           <Button variant="ghost" size="xs" testId={`builder-revert-btn-${message.id}`} onClick={(): void => { if (message.step_id_before != null) onRevert(message.step_id_before); }}>
             <RotateCcw aria-hidden="true" />
-            <span>Back to before this message</span>
+            <span>{t('builder.revert')}</span>
           </Button>
         </div>
       ) : null}
@@ -114,6 +131,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
     hideChatSidebar = false, skipInitialLoad = false, onOpenInEditor, onOpenSaveDialog, onSaved,
     onBrowseDirectory, onCheckDirectory, onCreateDirectory,
   } = props;
+  const { locale, t } = useI18n();
   const resolvedBaseUrl = useMemo<string>(() => apiBaseUrl ?? resolveApiBaseUrl(), [apiBaseUrl]);
   const client = useMemo<BuilderApiClient>(() => builderClient ?? createBuilderApiClient(resolvedBaseUrl), [builderClient, resolvedBaseUrl]);
   const resolvedVersionsClient = useMemo<VersionsApiClient>(() => versionsClient ?? createVersionsApiClient(resolvedBaseUrl), [resolvedBaseUrl, versionsClient]);
@@ -161,7 +179,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
   const activeChat: BuilderChat | null = useMemo(() => chats.find((c) => c.id === activeChatId) ?? null, [chats, activeChatId]);
   const effectiveOrchestratorId = activeChat !== null ? (activeChat.orchestrator_agent_id ?? '') : newChatOrchestratorId;
   const composerBlocked = effectiveOrchestratorId.length === 0 && defaultCli !== null && !defaultCli.can_run_builder;
-  const blockedReason = composerBlocked ? builderBlockedReason(defaultCli, harnesses) : defaultCliRefusal;
+  const blockedReason = composerBlocked ? builderBlockedReasonIn(defaultCli, harnesses, locale) : defaultCliRefusal;
   const primaryFlow = activeDraft?.current.flows?.[0] ?? null;
 
   useEffect(() => {
@@ -250,7 +268,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
       }
       setUndoSaveState(null);
     } catch (err: unknown) {
-      useBuilderStore.setState({ error: err instanceof Error ? err.message : 'Unable to undo Builder save.' });
+      useBuilderStore.setState({ error: err instanceof Error ? err.message : translate(getLocale(), 'builder.undoFailed') });
     } finally {
       setUndoBusy(false);
     }
@@ -264,12 +282,12 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
     try {
       const response = await useBuilderStore.getState().commitDraftSave(client, activeDraft.id, request, projectId);
       if (response === null) {
-        setSaveDialogError(useBuilderStore.getState().error ?? 'Failed to save Builder draft.');
+        setSaveDialogError(useBuilderStore.getState().error ?? translate(getLocale(), 'builder.saveFailed'));
         return;
       }
       setIsSaveDialogOpen(false);
       const savedCount = response.saved_agent_ids.length + response.saved_flow_ids.length;
-      const summaryMessage = `Saved ${String(savedCount)} Builder ${savedCount === 1 ? 'item' : 'items'}.`;
+      const summaryMessage = translate(getLocale(), savedCount === 1 ? 'builder.saved.one' : 'builder.saved.other', { n: savedCount });
       const restorableItems = [
         ...(snapshotBefore.agents ?? [])
           .filter((a) => !a.is_new && a.base_revision != null && response.saved_agent_ids.includes(a.agent_id))
@@ -280,7 +298,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
       ];
       setUndoSaveState({ message: summaryMessage, items: restorableItems });
       toast.success(summaryMessage, {
-        action: { label: 'Undo', onClick: (): void => { void runUndoSavedEntities(restorableItems); } },
+        action: { label: translate(getLocale(), 'builder.undo'), onClick: (): void => { void runUndoSavedEntities(restorableItems); } },
       });
       onSaved?.(response);
     } finally {
@@ -297,7 +315,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
         registry={registry} apiBaseUrl={resolvedBaseUrl} rosterAgents={rosterAgents} savedFlows={savedFlows}
         edgeMode={editorEdgeMode} edgeInteraction={editorEdgeInteraction} activeTurnFilter={editorTurnFilter}
         hideTalkLines={editorHideTalkLines} isSaving={loading} isStartingRun={false} isCancellingRun={false}
-        selectedNode={selectedNode} bannerTitle="Builder draft" bannerMessages={error !== null ? [error] : []}
+        selectedNode={selectedNode} bannerTitle={t('builder.draft')} bannerMessages={error !== null ? [error] : []}
         canDismissBanner={true} onBackToFlows={exitEditor} onBackToBuilder={exitEditor}
         onChangeEdgeMode={setEditorEdgeMode} onChangeEdgeInteraction={setEditorEdgeInteraction}
         onChangeTurnFilter={setEditorTurnFilter} onToggleHideTalkLines={(): void => { setEditorHideTalkLines((prev) => !prev); }}
@@ -315,12 +333,12 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
   return (
     <div data-testid="builder-page" className="relative flex h-full min-h-0 flex-1 overflow-hidden bg-canvas text-foreground">
       {!hideChatSidebar ? (
-        <aside aria-label="Builder chats" className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-card-foreground">
+        <aside aria-label={t('builder.chats')} className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-card-foreground">
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <h2 className="text-sm font-semibold tracking-tight text-foreground">Builder</h2>
           <Button variant="primary" size="sm" testId="builder-new-chat-btn" onClick={(): void => { void handleStartNewChat(); }}>
             <Plus aria-hidden="true" />
-            <span>New chat</span>
+            <span>{t('builder.newChat')}</span>
           </Button>
         </div>
 
@@ -332,12 +350,12 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
             onChange={(event): void => { void useBuilderStore.getState().loadChats(client, projectId, event.currentTarget.checked); }}
             className="h-3.5 w-3.5 rounded border-input accent-primary"
           />
-          <span>Include archived</span>
+          <span>{t('builder.includeArchived')}</span>
         </label>
 
         <div data-testid="builder-chat-list" className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
           {chats.length === 0 ? (
-            <p className="px-2 py-4 text-center text-xs text-muted-foreground">No builder chats yet.</p>
+            <p className="px-2 py-4 text-center text-xs text-muted-foreground">{t('builder.noChats')}</p>
           ) : (
             chats.map((chat) => {
               const isActive = chat.id === activeChatId;
@@ -348,7 +366,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
                     <div className="flex min-w-0 flex-1 items-center gap-1">
                       <input
                         type="text"
-                        aria-label="Chat title"
+                        aria-label={t('builder.chatTitle')}
                         data-testid={`builder-chat-rename-input-${chat.id}`}
                         value={renameDraftTitle}
                         onChange={(event): void => { setRenameDraftTitle(event.currentTarget.value); }}
@@ -358,24 +376,24 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
                         }}
                         className="h-7 min-w-0 flex-1 rounded border border-input bg-field px-2 text-xs text-foreground focus:border-ring focus:outline-none"
                       />
-                      <Button variant="secondary" size="xs" testId={`builder-chat-rename-save-${chat.id}`} onClick={(): void => { void commitRename(chat.id); }}>Save</Button>
+                      <Button variant="secondary" size="xs" testId={`builder-chat-rename-save-${chat.id}`} onClick={(): void => { void commitRename(chat.id); }}>{t('builder.save')}</Button>
                     </div>
                   ) : (
                     <>
                       <button type="button" onClick={(): void => { void useBuilderStore.getState().selectChat(client, chat.id, projectId); }} className="min-w-0 flex-1 cursor-pointer text-left">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate text-xs font-medium text-foreground">{chat.title}</span>
-                          {chat.archived ? <Badge variant="outline">Archived</Badge> : null}
+                          {chat.archived ? <Badge variant="outline">{t('builder.archived')}</Badge> : null}
                         </div>
                         {chat.summary !== undefined && chat.summary !== null && chat.summary.trim().length > 0 ? (
                           <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{chat.summary}</p>
                         ) : null}
-                        <span className="mt-1 block text-[10px] tabular-nums text-muted-foreground">{formatTimestamp(chat.updated_at_utc_ms)}</span>
+                        <span className="mt-1 block text-[10px] tabular-nums text-muted-foreground">{formatTimestamp(chat.updated_at_utc_ms, locale)}</span>
                       </button>
-                      <ActionMenu ariaLabel={`Actions for ${chat.title}`} testId={`builder-chat-menu-${chat.id}`}>
-                        <DropdownMenuItem testId={`builder-chat-rename-${chat.id}`} onSelect={(): void => { setRenamingChatId(chat.id); setRenameDraftTitle(chat.title); }}>Rename</DropdownMenuItem>
-                        <DropdownMenuItem testId={`builder-chat-archive-${chat.id}`} onSelect={(): void => { void useBuilderStore.getState().archiveChat(client, chat.id, !chat.archived, projectId); }}>{chat.archived ? 'Unarchive' : 'Archive'}</DropdownMenuItem>
-                        <DropdownMenuItem destructive testId={`builder-chat-delete-${chat.id}`} onSelect={(): void => { void useBuilderStore.getState().deleteChat(client, chat.id, projectId); }}>Delete</DropdownMenuItem>
+                      <ActionMenu ariaLabel={t('builder.chatActions', { title: chat.title })} testId={`builder-chat-menu-${chat.id}`}>
+                        <DropdownMenuItem testId={`builder-chat-rename-${chat.id}`} onSelect={(): void => { setRenamingChatId(chat.id); setRenameDraftTitle(chat.title); }}>{t('retention.rename')}</DropdownMenuItem>
+                        <DropdownMenuItem testId={`builder-chat-archive-${chat.id}`} onSelect={(): void => { void useBuilderStore.getState().archiveChat(client, chat.id, !chat.archived, projectId); }}>{t(chat.archived ? 'retention.unarchive' : 'retention.archive')}</DropdownMenuItem>
+                        <DropdownMenuItem destructive testId={`builder-chat-delete-${chat.id}`} onSelect={(): void => { void useBuilderStore.getState().deleteChat(client, chat.id, projectId); }}>{t('retention.delete')}</DropdownMenuItem>
                       </ActionMenu>
                     </>
                   )}
@@ -387,13 +405,13 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
       </aside>
       ) : null}
 
-      <section aria-label="Builder conversation" className="flex min-w-0 flex-1 flex-col bg-background">
+      <section aria-label={t('builder.conversation')} className="flex min-w-0 flex-1 flex-col bg-background">
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-          <h1 className="truncate text-sm font-semibold text-foreground">{activeChat?.title ?? 'Start a Builder conversation'}</h1>
+          <h1 className="truncate text-sm font-semibold text-foreground">{activeChat?.title ?? t('builder.start')}</h1>
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span>Orchestrator</span>
+            <span>{t('glossary.orchestrator.label')}</span>
             <select
-              aria-label="Orchestrator agent"
+              aria-label={t('builder.orchestratorAgent')}
               data-testid="builder-orchestrator-select"
               value={effectiveOrchestratorId}
               onChange={(event): void => {
@@ -415,14 +433,14 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
 
         {error !== null ? (
           <div className="px-4 pt-3">
-            <ErrorBanner title="Builder error" messages={[error]} testId="builder-error-banner" onDismiss={(): void => { useBuilderStore.setState({ error: null }); }} />
+            <ErrorBanner title={t('builder.error')} messages={[error]} testId="builder-error-banner" onDismiss={(): void => { useBuilderStore.setState({ error: null }); }} />
           </div>
         ) : null}
 
         <div data-testid="builder-message-list" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
           {messages.length === 0 && !isStreaming ? (
             <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center text-xs text-muted-foreground">
-              Ask the Builder to design a team of agents, wire steps, or adjust an existing flow.
+              {t('builder.empty')}
             </div>
           ) : null}
           {messages.map((message) => (
@@ -438,11 +456,11 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold text-foreground">Builder</span>
-                  <Badge tone="info">Streaming</Badge>
+                  <Badge tone="info">{t('builder.streaming')}</Badge>
                 </div>
                 {streamingTokens !== null ? <TokenChip inputTokens={streamingTokens.input_tokens} outputTokens={streamingTokens.output_tokens} testId="builder-streaming-tokens" /> : null}
               </div>
-              <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">{streamingText.length > 0 ? streamingText : 'Thinking...'}</p>
+              <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">{streamingText.length > 0 ? streamingText : t('builder.thinking')}</p>
               {streamingToolSummaries.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">
                   {streamingToolSummaries.map((tool, idx) => (
@@ -459,14 +477,14 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
             <div data-testid="builder-default-cli-blocked" className="mb-2 flex items-center justify-between gap-3 text-xs">
               <p role="status" className="text-status-warning">{blockedReason}</p>
               <Button variant="secondary" size="xs" testId="builder-default-cli-settings" onClick={(): void => { useNavigationStore.getState().openSettings('defaults'); }}>
-                Change in Settings
+                {t('builder.changeInSettings')}
               </Button>
             </div>
           ) : null}
           <div className="flex items-end gap-2">
             <textarea
               data-testid="builder-composer-input"
-              aria-label="Message Builder"
+              aria-label={t('builder.message')}
               rows={3}
               disabled={composerBlocked}
               value={composerText}
@@ -474,31 +492,31 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
               onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>): void => {
                 if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void handleSend(); }
               }}
-              placeholder="Describe the agents or workflow you want to build..."
+              placeholder={t('builder.placeholder')}
               className="min-h-[68px] flex-1 resize-none rounded-md border border-input bg-field px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
             />
             <Button variant="primary" size="md" testId="builder-send-btn" disabled={isStreaming || composerBlocked || composerText.trim().length === 0} onClick={(): void => { void handleSend(); }}>
               <Send aria-hidden="true" />
-              <span>Send</span>
+              <span>{t('builder.send')}</span>
             </Button>
           </div>
         </footer>
       </section>
 
-      <aside aria-label="Draft preview" className="flex w-96 shrink-0 flex-col border-l border-border bg-card text-card-foreground">
+      <aside aria-label={t('builder.draftPreview')} className="flex w-96 shrink-0 flex-col border-l border-border bg-card text-card-foreground">
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
-          <h2 className="text-sm font-semibold tracking-tight text-foreground">Draft preview</h2>
-          {activeDraft?.edited_by_hand_pending_note === true ? <Badge tone="warning" testId="builder-edited-by-hand-badge">Edited by hand</Badge> : null}
+          <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('builder.draftPreview')}</h2>
+          {activeDraft?.edited_by_hand_pending_note === true ? <Badge tone="warning" testId="builder-edited-by-hand-badge">{t('builder.editedByHand')}</Badge> : null}
         </div>
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3">
           <BuilderDraftPreview draft={activeDraft} savePreview={savePreview} registry={registry} />
         </div>
         <div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2.5">
           <Button variant="secondary" size="md" testId="builder-open-in-editor-btn" disabled={activeDraft === null || primaryFlow === null} onClick={handleOpenInEditor}>
-            Open in editor
+            {t('builder.openInEditor')}
           </Button>
           <Button variant="primary" size="md" testId="builder-review-save-btn" disabled={activeDraft === null} onClick={handleReviewSave}>
-            Review &amp; Save
+            {t('builder.reviewSave')}
           </Button>
         </div>
       </aside>

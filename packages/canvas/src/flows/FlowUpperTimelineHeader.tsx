@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import { describeNodeAgent, stepAfterCadence, stepNameRefusal, stepSegment, stepWaitsForMe } from '@prometheon/contracts';
+import { describeNodeAgent, stepAfterCadence, stepSegment, stepWaitsForMe } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowNode,
@@ -33,8 +33,11 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { formatNumber, translate, useI18n } from '@prometheon/ui';
+import type { Locale, MessageKey, MessageParams } from '@prometheon/ui';
 import { FlowRepeatDrawer } from './FlowRepeatDrawer';
 import { FlowRoundsManagerPopover } from './FlowRoundsManagerPopover';
+import { stepNameRefusalText } from './validationWords';
 import { useStepHoverStore } from './stepHoverStore';
 
 export interface FlowUpperTimelineHeaderProps {
@@ -177,15 +180,15 @@ function getStepNodeClass(input: {
 }
 
 /** When a step marked before or after the card rounds runs; `null` for a step of the rounds. */
-function stepMarkLabel(turn: FlowTurnDef): string | null {
+function stepMarkLabel(turn: FlowTurnDef): MessageKey | null {
   const segment = stepSegment(turn);
   switch (segment) {
     case 'before':
-      return 'Once · before';
+      return 'flowGraph.timeline.onceBefore';
     case 'main':
       return null;
     case 'after':
-      return stepAfterCadence(turn) === 'session_end' ? 'Once · at end' : 'After each round';
+      return stepAfterCadence(turn) === 'session_end' ? 'flowGraph.timeline.onceAtEnd' : 'flowGraph.timeline.afterEachRound';
     default:
       return segment satisfies never;
   }
@@ -194,25 +197,27 @@ function stepMarkLabel(turn: FlowTurnDef): string | null {
 function describeStepRuns(
   turn: FlowTurnDef,
   members: readonly FlowNode[],
+  t: (key: MessageKey, params?: MessageParams) => string,
+  locale: Locale,
 ): readonly string[] {
   const mark = stepMarkLabel(turn);
-  const lines: string[] = mark !== null ? [mark] : [];
+  const lines: string[] = mark !== null ? [t(mark)] : [];
   const conversationTurns = turn.conversation_turns ?? 0;
   if (conversationTurns > 0) {
     lines.push(
-      `Conversation · ${String(conversationTurns)} ${conversationTurns === 1 ? 'turn' : 'turns'}`,
+      t(conversationTurns === 1 ? 'flowGraph.timeline.conversation.one' : 'flowGraph.timeline.conversation.other', { count: formatNumber(conversationTurns, locale) }),
     );
   }
   for (const member of members) {
     if ('LoopController' in member.kind) {
       const rounds = member.kind.LoopController.policy.max_iterations;
       lines.push(
-        `Repeats up to ${String(rounds)} ${rounds === 1 ? 'round' : 'rounds'}`,
+        t(rounds === 1 ? 'flowGraph.timeline.repeats.one' : 'flowGraph.timeline.repeats.other', { count: formatNumber(rounds, locale) }),
       );
     }
   }
   if (lines.length === 0) {
-    lines.push('Single pass');
+    lines.push(t('flowGraph.timeline.singlePass'));
   }
   return lines;
 }
@@ -224,11 +229,12 @@ function TimelineGateDiamond(props: {
   readonly waits?: boolean | undefined;
 }): ReactElement | null {
   const { turn, className = 'mx-1', waits = false } = props;
+  const { t } = useI18n();
   if (waits ? !stepWaitsForMe(turn) : turn.gate == null || turn.gate.kind === 'pre_turn_wait_for_me') return null;
   const prompt = turn.gate?.prompt?.trim() ?? '';
   const title = waits
-    ? `Wait for me: the session stops before ${turn.title} until you say Continue`
-    : prompt.length > 0 ? `Gate (${turn.gate?.kind ?? ''}): ${prompt}` : `Gate: ${turn.gate?.kind ?? ''}`;
+    ? t('flowGraph.timeline.waitTitle', { step: turn.title })
+    : `${t('glossary.gate.label')} (${turn.gate?.kind ?? ''})${prompt.length > 0 ? `: ${prompt}` : ''}`;
   return (
     <span
       data-testid={`timeline-${waits ? 'wait' : 'gate'}-diamond-${turn.id}`}
@@ -281,6 +287,7 @@ export function FlowUpperTimelineHeader(
   } = props;
 
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
+  const { locale, t } = useI18n();
   const nodes = useFlowGraphStore((state) => state.nodes);
   const edges = useFlowGraphStore((state) => state.edges);
   const validationDiagnostics = useFlowGraphStore((state) => state.validationDiagnostics);
@@ -438,7 +445,7 @@ export function FlowUpperTimelineHeader(
   }, [sortedRounds, sortedTurns]);
 
   const nextRoundConnectors = useMemo(() => {
-    const turnById = new Map<string, FlowTurnDef>(sortedTurns.map((t) => [t.id, t]));
+    const turnById = new Map<string, FlowTurnDef>(sortedTurns.map((turn) => [turn.id, turn]));
     const nodeTurnById = new Map<string, string>();
     for (const node of nodes) {
       const tId = node.ui_meta?.turn_id;
@@ -452,7 +459,7 @@ export function FlowUpperTimelineHeader(
         const tgtTitle = tgtTurnId !== null ? turnById.get(tgtTurnId)?.title : undefined;
         items.push({
           id: edge.id,
-          detail: srcTitle !== undefined && tgtTitle !== undefined ? `${srcTitle} → ${tgtTitle}` : 'Return for next round',
+          detail: srcTitle !== undefined && tgtTitle !== undefined ? `${srcTitle} → ${tgtTitle}` : translate(locale, 'flowGraph.timeline.returnNextRound'),
           targetTurnId: tgtTurnId,
         });
       }
@@ -465,13 +472,13 @@ export function FlowUpperTimelineHeader(
         const maxIter = loopNode !== undefined && 'LoopController' in loopNode.kind ? loopNode.kind.LoopController.policy.max_iterations : null;
         items.push({
           id: 'active-loop-next-round',
-          detail: loopTurnTitle !== undefined && maxIter !== null ? `${loopTurnTitle} · up to ${String(maxIter)} rounds` : (loopTurnTitle ?? 'Active loop return'),
+          detail: loopTurnTitle !== undefined && maxIter !== null ? `${loopTurnTitle} · ${translate(locale, maxIter === 1 ? 'flowGraph.timeline.upTo.one' : 'flowGraph.timeline.upTo.other', { count: formatNumber(maxIter, locale) })}` : (loopTurnTitle ?? translate(locale, 'flowGraph.timeline.activeLoop')),
           targetTurnId: loopTurnId,
         });
       }
     }
     return items;
-  }, [edges, nodes, sortedRounds, sortedTurns]);
+  }, [edges, locale, nodes, sortedRounds, sortedTurns]);
 
   const lastSegmentTurn = useMemo<FlowTurnDef | undefined>(() => {
     for (let idx = timelineSegments.length - 1; idx >= 0; idx -= 1) {
@@ -568,7 +575,7 @@ export function FlowUpperTimelineHeader(
   const beginRename = (turn: FlowTurnDef, element: HTMLElement): void => {
     skipRenameBlurRef.current = false;
     dismissStepPreview();
-    setRenaming({ stepId: turn.id, left: anchorLeft(element), draft: turn.title, error: stepNameRefusal(turn.title, otherStepNames(turn.id)) });
+    setRenaming({ stepId: turn.id, left: anchorLeft(element), draft: turn.title, error: stepNameRefusalText(turn.title, otherStepNames(turn.id)) });
   };
 
   /** Closes the field without a second commit from its blur, and gives the focus back to the step. */
@@ -673,13 +680,13 @@ export function FlowUpperTimelineHeader(
               type="text"
               autoFocus
               data-testid={`timeline-turn-rename-${turn.id}`}
-              aria-label={`Name of step ${stepNumber}`}
+              aria-label={t('flowGraph.timeline.stepName', { n: stepNumber })}
               aria-invalid={renaming.error !== null}
               aria-describedby={renaming.error !== null ? renameErrorId : undefined}
               value={renaming.draft}
               onChange={(event): void => {
                 const draft = event.currentTarget.value;
-                setRenaming({ ...renaming, draft, error: stepNameRefusal(draft, otherStepNames(turn.id)) });
+                setRenaming({ ...renaming, draft, error: stepNameRefusalText(draft, otherStepNames(turn.id)) });
               }}
               onKeyDown={(event): void => {
                 if (event.key === 'Enter') {
@@ -778,7 +785,7 @@ export function FlowUpperTimelineHeader(
             </span>
             {markLabel !== null ? (
               <span data-testid={`timeline-turn-mark-${turn.id}`} className="shrink-0 whitespace-nowrap rounded bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
-                {markLabel}
+                {t(markLabel)}
               </span>
             ) : null}
             {hasLoop ? (
@@ -796,7 +803,7 @@ export function FlowUpperTimelineHeader(
             {turnDiag !== undefined ? (
               <span
                 data-testid={`timeline-turn-validation-${turn.id}`}
-                title={`${String(turnDiag.count)} ${turnDiag.severity}${turnDiag.count === 1 ? '' : 's'}`}
+                title={t(`flowGraph.validation.${turnDiag.severity === 'error' ? 'errors' : 'warnings'}.${turnDiag.count === 1 ? 'one' : 'other'}`, { count: formatNumber(turnDiag.count, locale) })}
                 className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-px text-[10px] font-semibold tabular-nums ${turnDiag.severity === 'error' ? 'bg-status-error/14 text-status-error' : 'bg-status-warning/14 text-status-warning'}`}
               >
                 {turnDiag.severity === 'error' ? <AlertCircle className="h-2.5 w-2.5" aria-hidden="true" /> : <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />}
@@ -852,13 +859,13 @@ export function FlowUpperTimelineHeader(
           }}
           className="prometheon-sidebar-scroll flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-0.5"
         >
-          <h2 className="sr-only">Step DAG</h2>
+          <h2 className="sr-only">{t('flowGraph.timeline.dag')}</h2>
 
           <button
             type="button"
             data-testid="flow-turn-filter-all"
             aria-pressed={isAllStepsSelected}
-            title="Show every step on the canvas"
+            title={t('flowGraph.timeline.allStepsTitle')}
             onClick={(): void => {
               if (onShowAllSteps !== undefined) {
                 onShowAllSteps();
@@ -873,7 +880,7 @@ export function FlowUpperTimelineHeader(
                 : 'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
             }
           >
-            <span>All steps</span>
+            <span>{t('flowGraph.timeline.allSteps')}</span>
             <span
               data-testid="flow-turn-filter-all-count"
               className="tabular-nums text-muted-foreground"
@@ -886,7 +893,7 @@ export function FlowUpperTimelineHeader(
             <button
               type="button"
               data-testid="timeline-focus-all-turns"
-              title="Clear turn focus and restore full canvas opacity"
+              title={t('flowGraph.timeline.clearFocus')}
               onClick={(): void => {
                 if (onShowAllSteps !== undefined) {
                   onShowAllSteps();
@@ -898,7 +905,7 @@ export function FlowUpperTimelineHeader(
               className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-card px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <X className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-              <span>All turns</span>
+              <span>{t('flowGraph.timeline.allTurns')}</span>
             </button>
           ) : null}
 
@@ -906,14 +913,14 @@ export function FlowUpperTimelineHeader(
           <div
             ref={railRef}
             role="group"
-            aria-label="Steps in run order"
+            aria-label={t('flowGraph.timeline.rail')}
             onKeyDown={handleRailKeyDown}
             className="flex min-w-min flex-1 flex-col gap-1"
           >
             <div className="flex min-w-min flex-1 items-center">
             <span
               aria-hidden="true"
-              title="Start"
+              title={t('flowGraph.timeline.start')}
               className="flex size-5 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground"
             >
               <Play className="h-2.5 w-2.5" fill="currentColor" />
@@ -979,7 +986,7 @@ export function FlowUpperTimelineHeader(
                               .getState()
                               .setActiveFlowRound(segment.round.id);
                           }}
-                          title={`Focus ${segment.round.short_label} · ${segment.round.title}`}
+                          title={t('flowGraph.timeline.focusRound', { round: `${segment.round.short_label} · ${segment.round.title}` })}
                           className={
                             activeRoundFilter === segment.round.id
                               ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-[10px] font-semibold text-status-warning transition-colors'
@@ -1030,7 +1037,7 @@ export function FlowUpperTimelineHeader(
                           }}
                           className="cursor-pointer rounded-md px-2 py-1.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                         >
-                          No steps in this round yet
+                          {t('flowGraph.timeline.roundEmpty')}
                         </button>
                       )}
                     </div>
@@ -1063,8 +1070,8 @@ export function FlowUpperTimelineHeader(
                   }
                 });
               }}
-              aria-label="Add step"
-              title="Add a step at the end of the flow"
+              aria-label={t('flowGraph.timeline.addStep')}
+              title={t('flowGraph.timeline.addStepTitle')}
               className="group flex shrink-0 cursor-pointer items-center gap-2 rounded-lg p-1 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <span
@@ -1075,7 +1082,7 @@ export function FlowUpperTimelineHeader(
               </span>
               {timelineSegments.length === 0 ? (
                 <span className="text-xs font-medium text-muted-foreground transition-colors group-hover:text-foreground">
-                  Add the first step
+                  {t('flowGraph.timeline.addFirstStep')}
                 </span>
               ) : null}
             </button>
@@ -1084,7 +1091,7 @@ export function FlowUpperTimelineHeader(
 
             <span
               aria-hidden="true"
-              title="End"
+              title={t('flowGraph.timeline.end')}
               className="flex size-5 shrink-0 items-center justify-center rounded-[5px] bg-secondary text-muted-foreground"
             >
               <Square className="h-2.5 w-2.5" fill="currentColor" />
@@ -1107,7 +1114,7 @@ export function FlowUpperTimelineHeader(
                     className="inline-flex h-5 cursor-pointer items-center gap-1.5 rounded-full border border-dashed border-status-warning/65 bg-status-warning/8 px-2 text-[10px] font-medium text-status-warning transition-colors hover:bg-status-warning/16 disabled:cursor-default disabled:hover:bg-status-warning/8"
                   >
                     <CornerDownLeft className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                    <span>Next round</span>
+                    <span>{t('flowGraph.timeline.nextRound')}</span>
                     <span className="text-muted-foreground">{connector.detail}</span>
                   </button>
                 ))}
@@ -1139,7 +1146,7 @@ export function FlowUpperTimelineHeader(
           {onToggleValidationPanel !== undefined ? (
             <button
               type="button" data-testid="flow-validation-status-pill" aria-expanded={isValidationPanelOpen}
-              onClick={onToggleValidationPanel} title="Toggle validation diagnostics panel"
+              onClick={onToggleValidationPanel} title={t('flowGraph.timeline.toggleValidation')}
               className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
                 errorCount > 0 ? 'border-status-error/45 bg-status-error/12 text-status-error hover:bg-status-error/20'
                   : warningCount > 0 ? 'border-status-warning/45 bg-status-warning/12 text-status-warning hover:bg-status-warning/20'
@@ -1150,9 +1157,9 @@ export function FlowUpperTimelineHeader(
                 : warningCount > 0 ? <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 : <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-status-success" aria-hidden="true" />}
               <span>
-                {errorCount > 0 ? `${String(errorCount)} ${errorCount === 1 ? 'error' : 'errors'}${warningCount > 0 ? ` · ${String(warningCount)} warn` : ''}`
-                  : warningCount > 0 ? `${String(warningCount)} ${warningCount === 1 ? 'warning' : 'warnings'}`
-                  : isValidatingDraft ? 'Checking…' : 'Valid'}
+                {[...(errorCount > 0 ? ['errors' as const] : []), ...(warningCount > 0 ? ['warnings' as const] : [])]
+                  .map((noun) => { const n = noun === 'errors' ? errorCount : warningCount; return t(`flowGraph.validation.${noun}.${n === 1 ? 'one' : 'other'}`, { count: formatNumber(n, locale) }); })
+                  .join(' · ') || t(isValidatingDraft ? 'flowGraph.validation.checking' : 'flowGraph.toolbar.valid')}
               </span>
             </button>
           ) : null}
@@ -1176,7 +1183,7 @@ export function FlowUpperTimelineHeader(
                 className="h-3 w-3 text-status-warning"
                 aria-hidden="true"
               />
-              <span>Legacy rounds</span>
+              <span>{t('flowGraph.timeline.legacyRounds')}</span>
             </button>
           ) : null}
           <FlowRepeatDrawer agents={effectiveRosterAgents} />
@@ -1216,17 +1223,17 @@ export function FlowUpperTimelineHeader(
             </div>
 
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[11px] leading-4">
-              <dt className="text-muted-foreground">Agents</dt>
+              <dt className="text-muted-foreground">{t('flowGraph.timeline.agents')}</dt>
               <dd className="min-w-0 text-foreground">
                 {previewAgentNames.length > 0
                   ? previewAgentNames.join(', ')
-                  : 'None yet — drag an agent into this step'}
+                  : t('flowGraph.timeline.noAgents')}
               </dd>
-              <dt className="text-muted-foreground">Runs</dt>
+              <dt className="text-muted-foreground">{t('flowGraph.timeline.runs')}</dt>
               <dd className="min-w-0 text-foreground">
-                {describeStepRuns(previewTurn, previewMembers).join(' · ')}
+                {describeStepRuns(previewTurn, previewMembers, t, locale).join(' · ')}
               </dd>
-              <dt className="text-muted-foreground">Hands off</dt>
+              <dt className="text-muted-foreground">{t('flowGraph.timeline.handover')}</dt>
               <dd className="min-w-0 truncate font-mono text-[10.5px] text-foreground">
                 {formatFlowStepOutputBadge(
                   resolveFlowStepOutputSpec(
@@ -1239,7 +1246,7 @@ export function FlowUpperTimelineHeader(
             </dl>
 
             <span className="text-[10.5px] leading-4 text-muted-foreground">
-              Click to focus it on the canvas. F2 renames it; Alt+← and Alt+→ move it.
+              {t('flowGraph.timeline.previewHint')}
             </span>
           </div>
         ) : null}

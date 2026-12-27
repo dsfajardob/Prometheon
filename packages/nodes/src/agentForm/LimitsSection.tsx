@@ -1,5 +1,5 @@
 import type { Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
-import { FieldErrorText } from '@prometheon/ui';
+import { FieldErrorText, useI18n } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 import { INPUT_BASE_CLASS } from './shared';
 import type { AgentFormValues } from './shared';
@@ -27,10 +27,11 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
     clearLocalErrors,
     children,
   } = props;
+  const { t } = useI18n();
 
   return (
     <fieldset className="space-y-4">
-      <legend className="mb-4 text-sm font-semibold tracking-tight text-foreground">Limits</legend>
+      <legend className="mb-4 text-sm font-semibold tracking-tight text-foreground">{t('agentDialogs.limits.title')}</legend>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="flex flex-col gap-1">
@@ -38,7 +39,7 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
             htmlFor="agent-timeout-secs"
             className="text-xs font-medium text-foreground"
           >
-            Timeout (seconds)
+            {t('agentDialogs.limits.timeout')}
           </label>
           <input
             id="agent-timeout-secs"
@@ -80,7 +81,7 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
             htmlFor="agent-max-turns"
             className="text-xs font-medium text-foreground"
           >
-            Max agent turns
+            {t('agentDialogs.limits.maxTurns')}
           </label>
           <input
             id="agent-max-turns"
@@ -90,7 +91,7 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
             step={1}
             disabled={submitting}
             value={values.maxTurnsText}
-            placeholder="Unlimited"
+            placeholder={t('agentDialogs.limits.unlimited')}
             aria-invalid={maxTurnsError !== undefined}
             {...(maxTurnsError !== undefined
               ? { 'aria-describedby': 'agent-max-turns-error' }
@@ -122,7 +123,7 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
             htmlFor="agent-max-consults"
             className="text-xs font-medium text-foreground"
           >
-            Max consults per run
+            {t('agentDialogs.limits.maxConsults')}
           </label>
           <input
             id="agent-max-consults"
@@ -132,7 +133,7 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
             step={1}
             disabled={submitting}
             value={values.maxConsultsText}
-            placeholder="Unlimited"
+            placeholder={t('agentDialogs.limits.unlimited')}
             aria-invalid={maxConsultsError !== undefined}
             {...(maxConsultsError !== undefined
               ? { 'aria-describedby': 'agent-max-consults-error' }

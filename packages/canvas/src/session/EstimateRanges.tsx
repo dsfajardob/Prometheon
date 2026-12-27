@@ -2,11 +2,14 @@ import { createContext, useContext, useEffect, useState } from 'react';
 import type { Context, ReactElement } from 'react';
 import type { CardActual, CardEstimate, CardId, FlowAppetitePolicy, Session, SessionCard, SessionEstimate } from '@prometheon/contracts';
 import type { EstimateApiClient } from '@prometheon/domain';
-import { cn } from '@prometheon/ui';
+import { cn, getLocale, translate } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import {
-  CACHE_READS_NOTE, GATE_WAITS_NOTE, NO_PRICE_LABEL, PARTIAL_LABEL, actualParts, actualText, formatMinutesRange, isPartial,
+  cacheReadsNote, gateWaitsNote, noPriceLabel, partialLabel, actualParts, actualText, formatMinutesRange, isPartial,
   missingUsageText, provenanceLabel, tokensText, usdText,
 } from './estimateFormat';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface EstimateRangesProps {
   readonly estimate: CardEstimate | SessionEstimate;
@@ -31,14 +34,14 @@ export function EstimateRanges(props: EstimateRangesProps): ReactElement {
   const { estimate, className, noteInTitle = false, priceInTitle = false } = props;
   const note = 'provenance' in estimate
     ? provenanceLabel(estimate.provenance)
-    : isPartial(estimate) ? PARTIAL_LABEL : null;
+    : isPartial(estimate) ? partialLabel() : null;
   const usd = usdText(estimate);
-  const usdInTitle = noteInTitle && priceInTitle && usd === NO_PRICE_LABEL;
+  const usdInTitle = noteInTitle && priceInTitle && usd === noPriceLabel();
   return (
     <span data-testid="estimate-ranges" title={noteInTitle ? titleOf([note, usdInTitle ? usd : null]) : undefined} className={cn('text-xs text-muted-foreground', className)}>
       <span className="tabular-nums text-foreground">{formatMinutesRange(estimate.duration_secs)}</span>
       <span aria-hidden="true"> · </span>
-      <span className="tabular-nums" title={noteInTitle ? CACHE_READS_NOTE : undefined}>{tokensText(estimate)}</span>
+      <span className="tabular-nums" title={noteInTitle ? cacheReadsNote() : undefined}>{tokensText(estimate)}</span>
       {!usdInTitle ? (
         <>
           <span aria-hidden="true"> · </span>
@@ -124,11 +127,11 @@ export function CardEstimateLine(props: CardEstimateLineProps): ReactElement | n
   if (card.column === 'Done') {
     if (actual === undefined) return null;
     const { time, tokens, usd } = actualParts(actual);
-    const noPrice = priceInTitle === true && usd === NO_PRICE_LABEL;
+    const noPrice = priceInTitle === true && usd === noPriceLabel();
     return (
       <span data-testid={`card-actual-${card.code}`} title={noPrice ? usd : undefined} className={lineClass}>
         Took <span className="tabular-nums text-foreground">
-          {`${time} · `}<span title={CACHE_READS_NOTE}>{tokens}</span>{noPrice ? null : ` · ${usd}`}
+          {`${time} · `}<span title={cacheReadsNote()}>{tokens}</span>{noPrice ? null : ` · ${usd}`}
         </span>
         {first !== undefined ? <span className="tabular-nums">{` · first said ${formatMinutesRange(first.duration_secs)}`}</span> : null}
       </span>
@@ -152,16 +155,16 @@ function MissingUsage(props: { readonly runIds: readonly string[]; readonly test
 export function CardEstimateCompare(props: Omit<CardEstimateLineProps, 'className' | 'priceInTitle'>): ReactElement | null {
   const { card, numbers: { estimate, first, actual }, hasForecast } = props;
   const done = card.column === 'Done';
-  const now = done ? null : estimate !== undefined ? <EstimateRanges estimate={estimate} /> : hasForecast ? 'No estimate' : null;
+  const now = done ? null : estimate !== undefined ? <EstimateRanges estimate={estimate} /> : hasForecast ? tr('estimate.none') : null;
   const took = done && actual !== undefined ? actual : null;
   if (now === null && first === undefined && took === null) return null;
   return (
     <div data-testid="card-estimate-compare" className="space-y-1 text-xs text-muted-foreground">
       {now !== null ? <Labelled label="Now" testId="card-estimate-now">{now}</Labelled> : null}
-      {first !== undefined ? <Labelled label="First said" testId="card-estimate-first"><EstimateRanges estimate={first} /></Labelled> : null}
+      {first !== undefined ? <Labelled label={tr('estimate.firstSaid')} testId="card-estimate-first"><EstimateRanges estimate={first} /></Labelled> : null}
       {took !== null ? <Labelled label="Took" testId="card-estimate-took"><span className="tabular-nums text-foreground">{actualText(took)}</span></Labelled> : null}
       <MissingUsage runIds={actual?.runs_missing_usage ?? []} testId="card-estimate-missing-usage" />
-      <p>{`${GATE_WAITS_NOTE}. ${CACHE_READS_NOTE}.`}</p>
+      <p>{`${gateWaitsNote()}. ${cacheReadsNote()}.`}</p>
     </div>
   );
 }
@@ -177,10 +180,10 @@ export function SessionEstimateCompare(props: { readonly session: Session; reado
   if (first === null && current === null && missingRuns.length === 0) return null;
   return (
     <div data-testid="summary-estimate" className="space-y-1">
-      {first !== null ? <Labelled label="First said" testId="summary-estimate-first"><EstimateRanges estimate={first} /></Labelled> : null}
-      {current !== null ? <Labelled label="Left now" testId="summary-estimate-now"><EstimateRanges estimate={current} /></Labelled> : null}
+      {first !== null ? <Labelled label={tr('estimate.firstSaid')} testId="summary-estimate-first"><EstimateRanges estimate={first} /></Labelled> : null}
+      {current !== null ? <Labelled label={tr('estimate.leftNow')} testId="summary-estimate-now"><EstimateRanges estimate={current} /></Labelled> : null}
       <MissingUsage runIds={missingRuns} testId="summary-estimate-missing-usage" />
-      <p>{`${GATE_WAITS_NOTE}. ${CACHE_READS_NOTE}.`}</p>
+      <p>{`${gateWaitsNote()}. ${cacheReadsNote()}.`}</p>
     </div>
   );
 }

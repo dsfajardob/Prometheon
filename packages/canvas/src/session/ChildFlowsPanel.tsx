@@ -12,25 +12,23 @@ import type {
 } from '@prometheon/contracts';
 import { childRunsByCard, foldNestedSummary, groupChildFlowRuns, nestedCardBoards, useSessionStore } from '@prometheon/domain';
 import type { ChildFlowRun } from '@prometheon/domain';
-import { Button, SectionHeading, ToggleGroup, ToggleGroupItem } from '@prometheon/ui';
+import { Button, SectionHeading, ToggleGroup, ToggleGroupItem, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { HandoverDrawerHost, cardsInside, useSessionHandovers } from './ChildHandoversSection';
 import { openTreeSession } from './SessionTreeBreadcrumb';
 import { useLiveNestedPipeline } from './useLiveNestedPipeline';
-import { formatBoardColumnLabel, formatDurationCompact, formatSessionStatusDotClass, formatTokensCompact } from './sessionFormatters';
+import { formatBoardColumnLabel, formatDurationCompact, formatSessionStatusDotClass, formatSessionStatusLabel as statusWords, formatTokensCompact } from './sessionFormatters';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 // The sessions a session's flow steps started, in Summary and Turn (one list, by round, a retry
 // under the attempt that counts now, of the same card), the Board's boards of the flows inside, and
 // the sessions inside folded into the summary's Markdown. Sessions inside open as sessions of their own.
 
-function statusWords(status: SessionStatus): string {
-  const words = status.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
 /** Tokens and working time of a session alone, or '' while it used none. */
 function usageText(row: SessionTreeRow): string {
   const tokens = row.tokens.input_tokens + row.tokens.output_tokens;
-  return [tokens > 0 ? `${formatTokensCompact(tokens)} tok` : null, row.active_ms > 0 ? formatDurationCompact(row.active_ms) : null].filter((p) => p !== null).join(' · ');
+  return [tokens > 0 ? tr('ui.tokens.total', { count: formatTokensCompact(tokens) }) : null, row.active_ms > 0 ? formatDurationCompact(row.active_ms) : null].filter((p) => p !== null).join(' · ');
 }
 
 function StatusDot(props: { readonly status: SessionStatus }): ReactElement {
@@ -41,14 +39,14 @@ function EarlierAttempts(props: { readonly runs: readonly ChildFlowRun[]; readon
   const { runs, onOpen } = props;
   return (
     <details data-testid={`child-flow-earlier-${props.ownerId}`} className="pl-4 text-[11px] text-muted-foreground">
-      <summary className="cursor-pointer tabular-nums">{`${String(runs.length)} earlier ${runs.length === 1 ? 'attempt' : 'attempts'}`}</summary>
+      <summary className="cursor-pointer tabular-nums">{tr(runs.length === 1 ? 'handover.earlier.one' : 'handover.earlier.other', { n: runs.length })}</summary>
       <ul className="mt-1 space-y-1">
         {runs.map(({ row }) => (
           <li key={row.session_id} className="flex items-center gap-2">
             <StatusDot status={row.status} />
-            <span className="tabular-nums">{`Attempt ${String(row.attempt ?? 1)} · ${statusWords(row.status)}`}</span>
+            <span className="tabular-nums">{`${tr('handover.attempt', { n: row.attempt ?? 1 })} · ${statusWords(row.status)}`}</span>
             <span className="tabular-nums">{usageText(row)}</span>
-            <Button variant="ghost" size="xs" testId={`child-flow-open-${row.session_id}`} onClick={() => { onOpen(row.session_id); }}>Open session</Button>
+            <Button variant="ghost" size="xs" testId={`child-flow-open-${row.session_id}`} onClick={() => { onOpen(row.session_id); }}>{tr('palette.openSession')}</Button>
           </li>
         ))}
       </ul>
@@ -59,6 +57,7 @@ function EarlierAttempts(props: { readonly runs: readonly ChildFlowRun[]; readon
 /** The sessions of a session's flow steps (of one turn's step and round when `turn` is given): status, handover, usage and the way in. */
 export function ChildFlowsPanel(props: { readonly session: Session; readonly turn?: SessionTurn | undefined }): ReactElement | null {
   const { session, turn } = props;
+  const { t } = useI18n();
   const client = useSessionStore((state) => state.client);
   const handovers = useSessionHandovers(session, true);
   const [openId, setOpenId] = useState<SessionId | null>(null);
@@ -72,11 +71,11 @@ export function ChildFlowsPanel(props: { readonly session: Session; readonly tur
   const open = (id: SessionId): void => { openTreeSession(client, id); };
   return (
     <section data-testid="child-handovers" className="space-y-1">
-      <SectionHeading title="Flow steps" count={count} />
+      <SectionHeading title={t('handover.flowSteps')} count={count} />
       {handovers.error !== null ? <p role="alert" className="text-xs text-status-error">{handovers.error}</p> : null}
       {rounds.map(({ round, work }) => (
         <div key={round} data-testid={`child-flows-round-${String(round)}`}>
-          {rounds.length > 1 ? <p className="pt-2 text-[11px] font-medium tabular-nums text-muted-foreground">{`Round ${String(round)}`}</p> : null}
+          {rounds.length > 1 ? <p className="pt-2 text-[11px] font-medium tabular-nums text-muted-foreground">{t('session.round', { round })}</p> : null}
           <ul>
             {work.map(({ nodeId, cardCode, active, earlier }) => {
               const { row, handover } = active;
@@ -91,15 +90,15 @@ export function ChildFlowsPanel(props: { readonly session: Session; readonly tur
                       <span className="truncate font-medium text-foreground" title={row.title}>{steps.find((s) => s.node_id === nodeId)?.label ?? row.title}</span>
                       {cardCode !== null ? <span data-testid={`child-flow-card-${row.session_id}`} className="shrink-0 font-mono tabular-nums text-muted-foreground">{cardCode}</span> : null}
                       <span data-testid={`child-handover-status-${row.session_id}`} className="shrink-0 text-muted-foreground">{statusWords(row.status)}</span>
-                      {(row.attempt ?? 1) > 1 ? <span className="shrink-0 tabular-nums text-muted-foreground">{`Attempt ${String(row.attempt)}`}</span> : null}
+                      {(row.attempt ?? 1) > 1 ? <span className="shrink-0 tabular-nums text-muted-foreground">{t('handover.attempt', { n: row.attempt ?? 1 })}</span> : null}
                     </div>
                     <div className="flex shrink-0 items-center gap-3 text-[11px] text-muted-foreground">
                       {usage.length > 0 ? <span data-testid={`child-flow-usage-${row.session_id}`} className="tabular-nums">{usage}</span> : null}
-                      <span data-testid={`child-handover-cards-${row.session_id}`} className="tabular-nums">{`${String(inside)} ${inside === 1 ? 'card' : 'cards'} inside`}</span>
+                      <span data-testid={`child-handover-cards-${row.session_id}`} className="tabular-nums">{t(inside === 1 ? 'handover.cardsInside.one' : 'handover.cardsInside.other', { n: inside })}</span>
                       {handover !== undefined ? (
-                        <Button variant="ghost" size="xs" testId={`child-handover-open-${row.session_id}`} onClick={() => { setOpenId(row.session_id); }}>Handover</Button>
+                        <Button variant="ghost" size="xs" testId={`child-handover-open-${row.session_id}`} onClick={() => { setOpenId(row.session_id); }}>{t('handover.title')}</Button>
                       ) : null}
-                      <Button variant="ghost" size="xs" testId={`child-flow-open-${row.session_id}`} onClick={() => { open(row.session_id); }}>Open session</Button>
+                      <Button variant="ghost" size="xs" testId={`child-flow-open-${row.session_id}`} onClick={() => { open(row.session_id); }}>{t('palette.openSession')}</Button>
                     </div>
                   </div>
                   {note.length > 0 ? (
@@ -153,9 +152,9 @@ export function BoardScopeToggle(props: { readonly nested: NestedBoards }): Reac
   const { nested } = props;
   if (nested.lanes.length === 0) return null;
   return (
-    <ToggleGroup value={nested.scope} onValueChange={(next) => { nested.setScope(next === 'all' ? 'all' : 'this'); }} ariaLabel="Which boards" testId="board-scope">
-      <ToggleGroupItem value="this" testId="board-scope-this">This session</ToggleGroupItem>
-      <ToggleGroupItem value="all" testId="board-scope-all">All boards</ToggleGroupItem>
+    <ToggleGroup value={nested.scope} onValueChange={(next) => { nested.setScope(next === 'all' ? 'all' : 'this'); }} ariaLabel={tr('handover.whichBoards')} testId="board-scope">
+      <ToggleGroupItem value="this" testId="board-scope-this">{tr('assets.thisSession')}</ToggleGroupItem>
+      <ToggleGroupItem value="all" testId="board-scope-all">{tr('handover.allBoards')}</ToggleGroupItem>
     </ToggleGroup>
   );
 }
@@ -199,10 +198,10 @@ export function AllBoardsView(props: { readonly nested: NestedBoards }): ReactEl
             <div className="flex min-w-0 items-center gap-2 text-xs">
               <StatusDot status={row.status} />
               <span className="truncate font-medium text-foreground">{row.title}</span>
-              <span className="shrink-0 tabular-nums text-muted-foreground">{`${String(row.cards_count)} ${row.cards_count === 1 ? 'card' : 'cards'}`}</span>
-              <Button variant="ghost" size="xs" testId={`board-lane-open-${row.session_id}`} onClick={() => { openTreeSession(client, row.session_id, 'board'); }}>Open session</Button>
+              <span className="shrink-0 tabular-nums text-muted-foreground">{tr(row.cards_count === 1 ? 'graph.cards.one' : 'plan.chainCards', { n: row.cards_count })}</span>
+              <Button variant="ghost" size="xs" testId={`board-lane-open-${row.session_id}`} onClick={() => { openTreeSession(client, row.session_id, 'board'); }}>{tr('palette.openSession')}</Button>
             </div>
-            {laneCards.length === 0 ? <p className="text-xs text-muted-foreground">No cards yet.</p> : (
+            {laneCards.length === 0 ? <p className="text-xs text-muted-foreground">{tr('handover.noCards')}</p> : (
               <ul className="flex gap-2 overflow-x-auto rounded-lg bg-muted/40 p-2">
                 {laneCards.map((card) => (
                   <li key={card.id} className="shrink-0">
@@ -236,13 +235,13 @@ export function CardChildHistory(props: { readonly code: string; readonly runs: 
   if (runs === undefined || runs.length === 0) return null;
   return (
     <details data-testid={`board-card-inside-${code}`} open={open} className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
-      <summary className="cursor-pointer tabular-nums">{`Worked inside · ${String(runs.length)} ${runs.length === 1 ? 'run' : 'runs'}`}</summary>
+      <summary className="cursor-pointer tabular-nums">{tr(runs.length === 1 ? 'handover.workedInside.one' : 'handover.workedInside.other', { n: runs.length })}</summary>
       <ul className="mt-1 space-y-1">
         {runs.map(({ session: row, summary }) => (
           <li key={row.session_id} data-testid={`board-card-inside-run-${row.session_id}`} className="flex items-center gap-1.5">
             <StatusDot status={row.status} />
-            <span className="min-w-0 flex-1 truncate tabular-nums" title={summary}>{`${row.round != null ? `Round ${String(row.round)} · ` : ''}Attempt ${String(row.attempt ?? 1)} · ${summary}`}</span>
-            <Button variant="ghost" size="xs" testId={`board-card-inside-open-${row.session_id}`} onClick={() => { openTreeSession(client, row.session_id); }}>Open</Button>
+            <span className="min-w-0 flex-1 truncate tabular-nums" title={summary}>{`${row.round != null ? `${tr('session.round', { round: row.round })} · ` : ''}${tr('handover.attempt', { n: row.attempt ?? 1 })} · ${summary}`}</span>
+            <Button variant="ghost" size="xs" testId={`board-card-inside-open-${row.session_id}`} onClick={() => { openTreeSession(client, row.session_id); }}>{tr('flows.open')}</Button>
           </li>
         ))}
       </ul>

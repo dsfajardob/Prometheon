@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import { validateEnvNames } from '@prometheon/contracts';
-import { Button, FieldErrorText } from '@prometheon/ui';
+import { Button, FieldErrorText, useI18n } from '@prometheon/ui';
 import { X } from 'lucide-react';
 import { joinClassNames } from '../classNames';
 import { INPUT_BASE_CLASS } from './shared';
@@ -16,6 +16,7 @@ export interface EnvNamesFieldProps {
 
 export function EnvNamesField(props: EnvNamesFieldProps): ReactElement {
   const { envNames, submitting, getFieldError, onChange, clearLocalErrors } = props;
+  const { t } = useI18n();
   const [draftName, setDraftName] = useState<string>('');
   const [inputError, setInputError] = useState<string | null>(null);
 
@@ -53,7 +54,7 @@ export function EnvNamesField(props: EnvNamesFieldProps): ReactElement {
         htmlFor="agent-env-name-input"
         className="text-xs font-medium text-foreground"
       >
-        Environment variables (names only)
+        {t('agentDialogs.env.label')}
       </label>
       {envNames.length > 0 ? (
         <div className="flex flex-wrap gap-1.5">
@@ -61,7 +62,7 @@ export function EnvNamesField(props: EnvNamesFieldProps): ReactElement {
             <span key={`${name}-${String(idx)}`} data-testid={`env-name-chip-${name}`} className="inline-flex items-center gap-1 rounded-sm bg-secondary px-2 py-0.5 font-mono text-[11px] text-secondary-foreground">
               <span>{name}</span>
               <button
-                type="button" disabled={submitting} aria-label={`Remove ${name}`} data-testid={`env-name-remove-${name}`}
+                type="button" disabled={submitting} aria-label={t('agentDialogs.env.remove', { name })} data-testid={`env-name-remove-${name}`}
                 onClick={(): void => {
                   onChange(envNames.filter((_, i) => i !== idx));
                   clearLocalErrors(['env_names', 'ui_meta.env_names', `env_names[${String(idx)}]`]);
@@ -77,7 +78,7 @@ export function EnvNamesField(props: EnvNamesFieldProps): ReactElement {
       <div className="flex items-center gap-2">
         <input
           id="agent-env-name-input" data-testid="agent-env-name-input" name="env_names" type="text"
-          autoComplete="off" disabled={submitting} value={draftName} placeholder="e.g. NODE_ENV"
+          autoComplete="off" disabled={submitting} value={draftName} placeholder={t('agentDialogs.env.placeholder')}
           aria-invalid={combinedError !== undefined}
           onChange={(e): void => { setDraftName(e.currentTarget.value); if (inputError !== null) setInputError(null); }}
           onKeyDown={handleKeyDown}
@@ -87,11 +88,11 @@ export function EnvNamesField(props: EnvNamesFieldProps): ReactElement {
           )}
         />
         <Button type="button" variant="secondary" size="sm" disabled={submitting || draftName.trim().length === 0} testId="agent-env-name-add-btn" onClick={handleAddName}>
-          Add
+          {t('agentDialogs.env.add')}
         </Button>
       </div>
       <p className="text-[11px] leading-4 text-muted-foreground">
-        Names passed through from your host environment at run time. Values are never stored.
+        {t('agentDialogs.env.hint')}
       </p>
       <FieldErrorText id="agent-env-names-error" message={combinedError} />
     </div>

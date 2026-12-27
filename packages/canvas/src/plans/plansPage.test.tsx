@@ -8,6 +8,7 @@ import { useNavigationStore, usePlanMeterStore, useSessionStore } from '@prometh
 import { createEventStreamClient } from '@prometheon/domain';
 import type { EventWebSocketLike, PlanMeterClient } from '@prometheon/domain';
 import { PlanMeterStrip, usePlanMeterView } from './PlanMeterStrip';
+import { setLocale } from '@prometheon/ui';
 import { PlansPage } from './PlansPage';
 
 const NOW = Date.UTC(2026, 11, 26, 12, 0);
@@ -93,6 +94,20 @@ describe('Plans page (1440x900, METER-04)', () => {
     fireEvent.click(screen.getByTestId('plans-thresholds-save'));
     await waitFor(() => { expect(c.saved).toEqual([{ warn_percent: 70, critical_percent: 90 }]); });
     await waitFor(() => { expect(usePlanMeterStore.getState().overview?.thresholds.warn_percent).toBe(70); });
+  });
+
+  it('speaks Spanish when Spanish is picked (LANGUAGE-05)', async () => {
+    setLocale('es');
+    try {
+      render(<PlansPage client={client()} nowUtcMs={NOW} />);
+      const claude = await screen.findByTestId('plan-cli-ClaudeCode');
+      for (const text of ['85 % usado', 'Sesión iniciada', 'En uso ahora: 1 sesión · 2 agentes']) expect(claude.textContent).toContain(text);
+      expect(screen.getByTestId('plan-cli-Codex').textContent).toContain('Sesión cerrada');
+      expect(screen.getByTestId('plans-limit-timeline').textContent).toContain('302 tokens desde el anterior');
+      expect(screen.getByTestId('plans-limits-heading').textContent).toContain('Límites alcanzados');
+    } finally {
+      setLocale('en');
+    }
   });
 
   it('the sidebar strip draws one bar per CLI with a share and opens Plans', async () => {

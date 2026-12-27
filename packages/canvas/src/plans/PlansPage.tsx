@@ -1,11 +1,12 @@
 import { useContext, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { LoginState, PlanCliFacts, PlanMeterThresholds, PlanWindowState, ProviderLimitEvent } from '@prometheon/contracts';
-import { PlanWindowsContext, WINDOW_NOT_REPORTED, liveWindow, windowNotes, windowShare, windowTone } from '@prometheon/contracts';
-import type { MeterTone } from '@prometheon/contracts';
+import { PlanWindowsContext, liveWindow, windowNotes, windowShare, windowTone } from '@prometheon/contracts';
+import type { MeterTone, PlanText } from '@prometheon/contracts';
 import { thresholdsError, usePlanMeterStore, useAgentRosterStore } from '@prometheon/domain';
 import type { PlanMeterClient, WorkerApiClient } from '@prometheon/domain';
-import { Badge, Button, Input, PageContainer, PageHeader, SectionHeading } from '@prometheon/ui';
+import { Badge, Button, Input, PageContainer, PageHeader, SectionHeading, formatDateTime, formatNumber, translate, useI18n } from '@prometheon/ui';
+import type { Locale } from '@prometheon/ui';
 import PlansPricesSection from '../settings/PlansPricesSection';
 import { SettingsClientsContext } from '../settings/SettingsPage';
 
@@ -23,20 +24,20 @@ const TONE_TEXT: Readonly<Record<MeterTone, string>> = {
   none: 'text-muted-foreground',
 };
 
-const LOGIN_TEXT: Readonly<Record<LoginState, string>> = {
-  signed_in: 'Signed in',
-  signed_out: 'Signed out',
-  unknown: 'Sign-in not known',
-};
+const LOGIN_KEYS = { signed_in: 'plans.login.signedIn', signed_out: 'plans.login.signedOut', unknown: 'plans.login.unknown' } as const satisfies Record<LoginState, string>;
 
-const count = (n: number, one: string): string => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
-const when = (ms: number): string => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+type Counted = 'session' | 'agent' | 'token' | 'project';
+const count = (locale: Locale, n: number, noun: Counted): string =>
+  translate(locale, n === 1 ? `plans.count.${noun}.one` : `plans.count.${noun}.other`, { n: formatNumber(n, locale) });
+const when = (ms: number, locale: Locale): string => formatDateTime(ms, locale);
 
 function WindowRow(props: { readonly window: PlanWindowState; readonly nowUtcMs: number }): ReactElement {
   const { window: w, nowUtcMs } = props;
+  const { t } = useI18n();
+  const say: PlanText = (code, params) => t(`plans.text.${code}`, params);
   const share = windowShare(w);
   const tone = windowTone(w);
-  const shown = share === null ? WINDOW_NOT_REPORTED : `${String(Math.round(share))}% used`;
+  const shown = share === null ? say('notReported', {}) : t('plans.used', { percent: Math.round(share) });
   const key = `${w.harness_id}-${w.sample.window_key}`;
   return (
     <li data-testid={`plan-window-${key}`} className="flex flex-col gap-1.5">
@@ -45,7 +46,7 @@ function WindowRow(props: { readonly window: PlanWindowState; readonly nowUtcMs:
         <span className={`font-medium tabular-nums ${TONE_TEXT[tone]}`}>{shown}</span>
       </div>
       <div
-        role="meter" aria-label={`${w.sample.label} window`} aria-valuemin={0} aria-valuemax={100}
+        role="meter" aria-label={t('plans.window', { label: w.sample.label })} aria-valuemin={0} aria-valuemax={100}
         {...(share === null ? {} : { 'aria-valuenow': share })} aria-valuetext={shown}
         className="h-1.5 w-full overflow-hidden rounded-full bg-muted-foreground/15"
       >
@@ -53,7 +54,7 @@ function WindowRow(props: { readonly window: PlanWindowState; readonly nowUtcMs:
           <div className={`h-full rounded-full transition-[width] duration-200 ${TONE_FILL[tone]}`} style={{ width: `${String(share)}%` }} />
         )}
       </div>
-      {windowNotes(w, nowUtcMs).map((note) => (
+      {windowNotes(w, nowUtcMs, say).map((note) => (
         <p key={note} className="text-xs tabular-nums text-muted-foreground">{note}</p>
       ))}
     </li>
@@ -70,23 +71,24 @@ function CliPlan(props: {
   const sessions = facts.active_sessions.length;
   const agents = facts.active_agents.length;
   const since = facts.tokens_since_last_limit;
+  const { t, locale } = useI18n();
   return (
     <section data-testid={`plan-cli-${facts.harness_id}`} aria-label={name} className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-sm font-semibold text-foreground">{name}</h2>
-        <Badge tone={facts.login === 'signed_out' ? 'warning' : 'neutral'} variant="outline">{LOGIN_TEXT[facts.login]}</Badge>
+        <Badge tone={facts.login === 'signed_out' ? 'warning' : 'neutral'} variant="outline">{t(LOGIN_KEYS[facts.login])}</Badge>
         {sessions + agents > 0 ? (
-          <span className="text-xs tabular-nums text-muted-foreground">{`In use now: ${count(sessions, 'session')} · ${count(agents, 'agent')}`}</span>
+          <span className="text-xs tabular-nums text-muted-foreground">{t('plans.inUse', { sessions: count(locale, sessions, 'session'), agents: count(locale, agents, 'agent') })}</span>
         ) : null}
       </div>
       {windows.length > 0 ? (
         <ul className="flex flex-col gap-3">{windows.map((w) => <WindowRow key={w.sample.window_key} window={w} nowUtcMs={nowUtcMs} />)}</ul>
       ) : (
-        <p className="text-xs text-muted-foreground">{`Plan windows: ${WINDOW_NOT_REPORTED} by this CLI.`}</p>
+        <p className="text-xs text-muted-foreground">{t('plans.windowsNotReported', { state: t('plans.text.notReported') })}</p>
       )}
       {since != null && facts.last_limit_at_utc_ms != null ? (
         <p data-testid={`plan-since-limit-${facts.harness_id}`} className="text-xs tabular-nums text-muted-foreground">
-          {`${count(since, 'token')} used since its last limit, ${when(facts.last_limit_at_utc_ms)}.`}
+          {t('plans.sinceLimit', { tokens: count(locale, since, 'token'), when: when(facts.last_limit_at_utc_ms, locale) })}
         </p>
       ) : null}
     </section>
@@ -95,20 +97,21 @@ function CliPlan(props: {
 
 function LimitTimeline(props: { readonly hits: readonly ProviderLimitEvent[]; readonly total: number | undefined; readonly nameOf: (id: string) => string }): ReactElement {
   const shown = [...props.hits].reverse().slice(0, 20);
+  const { t, locale } = useI18n();
   return (
     <section aria-labelledby="plans-limits-heading" className="flex flex-col gap-3">
-      <SectionHeading title="Limits reached" count={props.total ?? props.hits.length} testId="plans-limits-heading" />
+      <SectionHeading title={t('plans.limitsReached')} count={props.total ?? props.hits.length} testId="plans-limits-heading" />
       {shown.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No CLI reported reaching a limit in the last 60 days.</p>
+        <p className="text-xs text-muted-foreground">{t('plans.noLimits')}</p>
       ) : (
         <ol data-testid="plans-limit-timeline" className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
           {shown.map((hit, i) => (
             <li key={`${hit.harness_id}-${String(hit.hit_at_utc_ms)}-${String(i)}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2 text-xs">
-              <span className="tabular-nums text-foreground">{when(hit.hit_at_utc_ms)}</span>
+              <span className="tabular-nums text-foreground">{when(hit.hit_at_utc_ms, locale)}</span>
               <span className="text-foreground">{props.nameOf(hit.harness_id)}</span>
               {hit.window_key != null ? <span className="text-muted-foreground">{hit.window_key.replaceAll('_', ' ')}</span> : null}
-              {hit.resets_at_utc_ms != null ? <span className="tabular-nums text-muted-foreground">{`back ${when(hit.resets_at_utc_ms)}`}</span> : null}
-              {hit.tokens_before != null ? <span className="ml-auto tabular-nums text-muted-foreground">{`${count(hit.tokens_before, 'token')} since the one before`}</span> : null}
+              {hit.resets_at_utc_ms != null ? <span className="tabular-nums text-muted-foreground">{t('plans.back', { when: when(hit.resets_at_utc_ms, locale) })}</span> : null}
+              {hit.tokens_before != null ? <span className="ml-auto tabular-nums text-muted-foreground">{t('plans.sinceBefore', { tokens: count(locale, hit.tokens_before, 'token') })}</span> : null}
             </li>
           ))}
         </ol>
@@ -122,6 +125,7 @@ function ThresholdsEditor(props: { readonly client: PlanMeterClient; readonly sa
   const [red, setRed] = useState<string>(String(props.saved.critical_percent));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
+  const { t } = useI18n();
   const next: PlanMeterThresholds = { warn_percent: Number(amber), critical_percent: Number(red) };
   const dirty = next.warn_percent !== props.saved.warn_percent || next.critical_percent !== props.saved.critical_percent;
   const save = async (): Promise<void> => {
@@ -133,26 +137,26 @@ function ThresholdsEditor(props: { readonly client: PlanMeterClient; readonly sa
       setError(null);
       props.onSaved();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'The thresholds could not be saved.');
+      setError(err instanceof Error ? err.message : t('plans.saveFailed'));
     } finally {
       setSaving(false);
     }
   };
   return (
     <section aria-labelledby="plans-thresholds-heading" className="flex flex-col gap-3">
-      <SectionHeading title="When a window warns" testId="plans-thresholds-heading" />
+      <SectionHeading title={t('plans.whenWarns')} testId="plans-thresholds-heading" />
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <label className="flex items-center gap-2">
-          <span className="text-muted-foreground">Amber at</span>
-          <Input type="number" min={1} max={99} step={1} value={amber} ariaLabel="Amber at percent" testId="plans-amber" className="h-8 w-20 text-xs tabular-nums" onChange={(e): void => { setAmber(e.target.value); }} />
+          <span className="text-muted-foreground">{t('plans.amberAt')}</span>
+          <Input type="number" min={1} max={99} step={1} value={amber} ariaLabel={t('plans.amberAtPercent')} testId="plans-amber" className="h-8 w-20 text-xs tabular-nums" onChange={(e): void => { setAmber(e.target.value); }} />
           <span className="text-muted-foreground">%</span>
         </label>
         <label className="flex items-center gap-2">
-          <span className="text-muted-foreground">Red at</span>
-          <Input type="number" min={2} max={100} step={1} value={red} ariaLabel="Red at percent" testId="plans-red" className="h-8 w-20 text-xs tabular-nums" onChange={(e): void => { setRed(e.target.value); }} />
+          <span className="text-muted-foreground">{t('plans.redAt')}</span>
+          <Input type="number" min={2} max={100} step={1} value={red} ariaLabel={t('plans.redAtPercent')} testId="plans-red" className="h-8 w-20 text-xs tabular-nums" onChange={(e): void => { setRed(e.target.value); }} />
           <span className="text-muted-foreground">%</span>
         </label>
-        {dirty ? <Button type="button" size="sm" variant="primary" testId="plans-thresholds-save" disabled={saving} onClick={(): void => { void save(); }}>Save</Button> : null}
+        {dirty ? <Button type="button" size="sm" variant="primary" testId="plans-thresholds-save" disabled={saving} onClick={(): void => { void save(); }}>{t('plans.save')}</Button> : null}
       </div>
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
     </section>
@@ -181,13 +185,14 @@ export function PlansPage(props: PlansPageProps): ReactElement {
   useEffect((): void => { if (client !== null) void usePlanMeterStore.getState().load(client); }, [client]);
   const nameOf = (id: string): string => harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? id;
   const clis = overview?.clis ?? [];
+  const { t, locale } = useI18n();
   return (
     <div data-testid="page-plans" className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-canvas text-foreground">
       <PageContainer>
-        <PageHeader title="Plans" description="How full each CLI's plan windows are, as the CLIs print them while they run. Nothing is asked of a CLI to show this." />
+        <PageHeader title={t('shell.page.plans')} description={t('plans.description')} />
         {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
         {overview === null ? (
-          <p className="text-xs text-muted-foreground">{client === null ? 'Plan windows are read from the daemon.' : 'Reading plan windows…'}</p>
+          <p className="text-xs text-muted-foreground">{t(client === null ? 'plans.fromDaemon' : 'plans.reading')}</p>
         ) : (
           <>
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -200,7 +205,7 @@ export function PlansPage(props: PlansPageProps): ReactElement {
             </div>
             {(overview.stores_left_out ?? 0) > 0 ? (
               <p data-testid="plans-stores-left-out" className="text-xs text-muted-foreground">
-                {`${count(overview.stores_left_out ?? 0, 'project')} could not be read: their plan windows, limits and tokens are not in these figures.`}
+                {t('plans.storesLeftOut', { projects: count(locale, overview.stores_left_out ?? 0, 'project') })}
               </p>
             ) : null}
             <LimitTimeline hits={overview.limit_events} total={overview.limit_events_total ?? undefined} nameOf={nameOf} />
@@ -213,7 +218,7 @@ export function PlansPage(props: PlansPageProps): ReactElement {
             ) : null}
           </>
         )}
-        <section aria-label="Plans and prices" className="flex flex-col gap-3">
+        <section aria-label={t('settings.section.plans')} className="flex flex-col gap-3">
           <SettingsClientsContext.Provider value={{ workerClient, harnesses }}>
             <PlansPricesSection onDirtyChange={(): void => {}} focusedEntryId={null} />
           </SettingsClientsContext.Provider>

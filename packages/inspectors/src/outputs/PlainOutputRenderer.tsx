@@ -1,5 +1,6 @@
 import type { ComponentType, ReactElement } from 'react';
 import type { FlowValue, OutputRendererProps } from '@prometheon/contracts';
+import { translate, getLocale } from '@prometheon/ui';
 import { buildAssetUrl, formatBytes, formatShortHash } from '../AssetAndDiffPanel';
 import { JsonBlock, OutputFrame, ProseBlock } from './OutputFrame';
 
@@ -17,7 +18,7 @@ export function renderPlainValue(value: Exclude<FlowValue, 'Skip'>, apiBaseUrl: 
           rel="noopener noreferrer"
           className="font-medium text-primary underline-offset-4 hover:underline"
         >
-          Open
+          {translate(getLocale(), 'plainOutput.open')}
         </a>
       </div>
     );

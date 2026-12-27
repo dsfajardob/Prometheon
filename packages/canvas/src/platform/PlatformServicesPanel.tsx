@@ -3,29 +3,29 @@ import type { ReactElement } from 'react';
 import type { CapabilityAvailability, KeepAwakeStatus, OsKind, PlatformCapabilities, PlatformCapability } from '@prometheon/contracts';
 import { capabilityAvailability, useAppSettingsStore } from '@prometheon/domain';
 import type { PlatformApiClient } from '@prometheon/domain';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, SettingRow } from '@prometheon/ui';
-import type { BadgeTone } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, SettingRow, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { BadgeTone, MessageKey } from '@prometheon/ui';
 
 /** The anchor other screens link to (Diagnostics): the panel's element id and its Settings search entry. */
 export const PLATFORM_SETTINGS_ANCHOR = 'settings-platform';
 
-const OS_LABELS: Readonly<Record<OsKind, string>> = {
-  macos: 'macOS', windows: 'Windows', linux: 'Linux', other: 'this operating system',
+const OS_LABELS: Readonly<Record<OsKind, MessageKey>> = {
+  macos: 'platform.os.macos', windows: 'platform.os.windows', linux: 'platform.os.linux', other: 'platform.os.other',
 };
 
-const CAPABILITY_LABELS: Readonly<Record<PlatformCapability, string>> = {
-  process_tree: 'Stopping a CLI with everything it started',
-  data_dir: 'A folder for the app’s data',
-  keep_awake: 'Keeping the computer awake',
-  notifications: 'Desktop notifications',
-  open_path: 'Opening folders',
-  open_url: 'Opening links in your browser',
+const CAPABILITY_LABELS: Readonly<Record<PlatformCapability, MessageKey>> = {
+  process_tree: 'platform.capability.process_tree',
+  data_dir: 'platform.capability.data_dir',
+  keep_awake: 'platform.capability.keep_awake',
+  notifications: 'platform.capability.notifications',
+  open_path: 'platform.capability.open_path',
+  open_url: 'platform.capability.open_url',
 };
 
 /** The badge of a service that is limited or missing; an available one shows no row. */
-const STATUS: Readonly<Record<Exclude<CapabilityAvailability['status'], 'supported'>, { readonly label: string; readonly tone: BadgeTone }>> = {
-  fallback: { label: 'Limited', tone: 'warning' },
-  unsupported: { label: 'Not available', tone: 'neutral' },
+const STATUS: Readonly<Record<Exclude<CapabilityAvailability['status'], 'supported'>, { readonly label: MessageKey; readonly tone: BadgeTone }>> = {
+  fallback: { label: 'platform.status.fallback', tone: 'warning' },
+  unsupported: { label: 'platform.status.unsupported', tone: 'neutral' },
 };
 
 /** The plain reason a service is limited or missing; none when it is available. */
@@ -71,10 +71,11 @@ export function PlatformServicesPanel(props: PlatformServicesPanelProps): ReactE
   const [awakeError, setAwakeError] = useState<string | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [openNote, setOpenNote] = useState<string | null>(null);
+  const { t } = useI18n();
 
   useEffect((): (() => void) => {
     let live = true;
-    client.getKeepAwake().then((s) => { if (live) setAwake(s); }, (err: unknown) => { if (live) setAwakeError(errorText(err, 'The setting could not be read.')); });
+    client.getKeepAwake().then((s) => { if (live) setAwake(s); }, (err: unknown) => { if (live) setAwakeError(errorText(err, translate(getLocale(), 'platform.readFailed'))); });
     getDataFolder?.().then((path) => { if (live) setFolder(path); }, () => { /* No folder row rather than a made-up path. */ });
     return (): void => { live = false; };
   }, [client, getDataFolder]);
@@ -85,7 +86,7 @@ export function PlatformServicesPanel(props: PlatformServicesPanelProps): ReactE
     try {
       setAwake(await client.setKeepAwake(on));
     } catch (err: unknown) {
-      setAwakeError(errorText(err, 'The setting could not be saved.'));
+      setAwakeError(errorText(err, t('platform.saveFailed')));
     } finally {
       setSaving(false);
     }
@@ -97,7 +98,7 @@ export function PlatformServicesPanel(props: PlatformServicesPanelProps): ReactE
       const outcome = await client.open({ target: 'path', path });
       setOpenNote(outcome.outcome === 'opened' ? null : outcome.outcome === 'failed' ? outcome.reason : outcome.manual_guidance);
     } catch (err: unknown) {
-      setOpenNote(errorText(err, 'The folder could not be opened.'));
+      setOpenNote(errorText(err, t('platform.openFailed')));
     }
   };
 
@@ -111,14 +112,14 @@ export function PlatformServicesPanel(props: PlatformServicesPanelProps): ReactE
 
   return (
     <div id={PLATFORM_SETTINGS_ANCHOR} className="flex max-w-2xl flex-col gap-1" data-testid="platform-services-panel">
-      <h2 id="settings-section-platform-heading" className="text-sm font-semibold tracking-tight text-foreground">This computer</h2>
+      <h2 id="settings-section-platform-heading" className="text-sm font-semibold tracking-tight text-foreground">{t('settings.entry.platform')}</h2>
       <p className="text-xs text-muted-foreground" data-testid="platform-os">
-        {report !== null ? `Prometheon runs on ${OS_LABELS[report.os]}.` : failed ? 'What this computer provides could not be read.' : 'Reading what this computer provides…'}
-        {report !== null && limited.length === 0 ? <span data-testid="platform-all-available"> Everything this app uses is available on this computer.</span> : null}
+        {report !== null ? t('platform.runsOn', { os: t(OS_LABELS[report.os]) }) : t(failed ? 'platform.capsFailed' : 'platform.capsReading')}
+        {report !== null && limited.length === 0 ? <span data-testid="platform-all-available">{` ${t('platform.allAvailable')}`}</span> : null}
       </p>
       <SettingRow
-        label="Keep the computer awake while sessions run"
-        description="Off by default. The computer may sleep again as soon as no session runs."
+        label={t('settingsGeneral.keepAwake')}
+        description={t('platform.keepAwakeHint')}
         source="app_default" error={awakeError} testId="platform-keep-awake"
       >
         {(control) => (
@@ -131,11 +132,11 @@ export function PlatformServicesPanel(props: PlatformServicesPanelProps): ReactE
       </SettingRow>
       {awakeReason !== null ? <p className="-mt-2 pb-2 text-xs text-muted-foreground" data-testid="platform-keep-awake-notice">{awakeReason}</p> : null}
       {getDataFolder !== undefined && folder !== null ? (
-        <SettingRow label="Data folder" description="Settings and the definitions of your agents and flows." source="app_default" error={openNote} testId="platform-data-folder">
+        <SettingRow label={t('diagnostics.group.data_dir')} description={t('platform.dataFolderHint')} source="app_default" error={openNote} testId="platform-data-folder">
           {(control) => (
             <>
               <output {...control} className="max-w-72 truncate font-mono text-xs text-muted-foreground" title={folder} data-testid="platform-data-folder-path">{folder}</output>
-              <Button variant="ghost" size="xs" testId="platform-open-data-folder" onClick={(): void => { void openFolder(folder); }}>Open data folder</Button>
+              <Button variant="ghost" size="xs" testId="platform-open-data-folder" onClick={(): void => { void openFolder(folder); }}>{t('platform.openDataFolder')}</Button>
             </>
           )}
         </SettingRow>
@@ -145,8 +146,8 @@ export function PlatformServicesPanel(props: PlatformServicesPanelProps): ReactE
           {listed.map(({ capability, status, reason }) => (
             <li key={capability} className="flex flex-col gap-0.5" data-testid={`platform-capability-${capability}`} data-status={status}>
               <span className="flex items-center justify-between gap-4 text-sm text-foreground">
-                {CAPABILITY_LABELS[capability]}
-                <Badge tone={STATUS[status].tone}>{STATUS[status].label}</Badge>
+                {t(CAPABILITY_LABELS[capability])}
+                <Badge tone={STATUS[status].tone}>{t(STATUS[status].label)}</Badge>
               </span>
               <span className="text-xs text-muted-foreground">{reason}</span>
             </li>
@@ -160,14 +161,15 @@ export function PlatformServicesPanel(props: PlatformServicesPanelProps): ReactE
 /** On Home: notifications the person turned on show in this browser only, because the computer has no desktop ones. */
 export function BrowserOnlyNotificationsNotice(props: { readonly client: Pick<PlatformApiClient, 'getCapabilities'> }): ReactElement | null {
   const { report } = useCapabilities(props.client);
+  const { t } = useI18n();
   const enabled = useAppSettingsStore((s) => s.settings.notifications?.enabled === true);
   const availability = report === null ? null : capabilityAvailability(report, 'notifications');
   const reason = availability === null ? null : availabilityReason(availability);
   if (!enabled || reason === null) return null;
   return (
     <Alert testId="home-browser-only-notifications">
-      <AlertTitle>Notifications show in this browser only</AlertTitle>
-      <AlertDescription>Keep a Prometheon tab open to see them. {reason}</AlertDescription>
+      <AlertTitle>{t('platform.browserOnlyTitle')}</AlertTitle>
+      <AlertDescription>{t('platform.browserOnlyHint', { reason })}</AlertDescription>
     </Alert>
   );
 }

@@ -5,13 +5,19 @@ import type {
   NewReviewComment, ReviewComment, ReviewCommentId, ReviewCommentPatch, SelectCandidateRequest, SelectCandidateResponse,
   Session, SessionCard,
 } from '@prometheon/contracts';
-import { cardKindLabel, createAssetCatalogApiClient, createMediaReviewApiClient, diffRefusal, relatedCards, singleKeyShortcutsEnabled, useSessionStore } from '@prometheon/domain';
+import { createAssetCatalogApiClient, createMediaReviewApiClient, diffRefusal, relatedCards, singleKeyShortcutsEnabled, useSessionStore } from '@prometheon/domain';
 import type { AssetCatalogApiClient, MediaReviewApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
 import type { CardDiffViewerProps, DiffSide } from '@prometheon/inspectors';
-import { Badge, Button, DrawerShell, FIELD_CLASS, isDialogOpen, isEditableElementFocused } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, FIELD_CLASS, getLocale, isDialogOpen, isEditableElementFocused, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
+import { formatCardKindLabel } from './sessionFormatters';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+/** The daemon's refusal as sent, else a plain sentence. */
+const diffNotice = (err: unknown): string => (err instanceof Error ? diffRefusal(err).sentence : tr('cardDiff.unread'));
 
 const CardDiffViewer = lazy(loadCardDiffViewer);
 
@@ -54,6 +60,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     session, card, folders, client, expanded, topBar, onCommentsChange, commentsVersion,
     apiBaseUrl, assetCatalogClient: assetCatalogClientProp, mediaReviewClient: mediaReviewClientProp,
   } = props;
+  useI18n();
   const [folder, setFolder] = useState<string | null>(card.folder_id ?? null);
   const [since, setSince] = useState(false);
   const [diff, setDiff] = useState<CardDiffResponse | null>(null);
@@ -101,7 +108,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     }).catch((err: unknown) => {
       if (asked !== request.current) return;
       setDiff(null);
-      setNotice(diffRefusal(err).sentence);
+      setNotice(diffNotice(err));
     });
   }, [client, session.id, card.id, folder, since]);
 
@@ -200,13 +207,13 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
       confirmed.current.set(path, viewed);
     }).catch((err: unknown) => {
       mark(confirmed.current.get(path) ?? !viewed);
-      if (!reloadOnce(err)) setNotice(diffRefusal(err).sentence);
+      if (!reloadOnce(err)) setNotice(diffNotice(err));
     });
   };
 
   const loadLines = (shown: CardDiffResponse, path: string, start: number, count: number): Promise<DiffLinesResponse> => {
     const lines = client?.getCardDiffLines;
-    if (lines === undefined) return Promise.reject(new Error('Card diffs need the Prometheon daemon.'));
+    if (lines === undefined) return Promise.reject(new Error(tr('cardDiff.needsDaemon')));
     const asked = lines(session.id, card.id, { folder, path, commit: shown.head_sha }, start, count);
     // The viewer says a refusal on its own line; the page only reloads a changed diff.
     void asked.catch(reloadOnce);
@@ -215,37 +222,37 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
 
   const loadFileDiff = (shown: CardDiffResponse, path: string): Promise<CardDiffFile> => {
     const get = client?.getCardDiffFile;
-    if (get === undefined) return Promise.reject(new Error('Card diffs need the Prometheon daemon.'));
+    if (get === undefined) return Promise.reject(new Error(tr('cardDiff.needsDaemon')));
     setNotice(null);
     const asked = get(session.id, card.id, { folder, sinceLastReview: since, path, commit: shown.head_sha });
     // The viewer only says it could not load; the daemon's sentence (too large, binary) shows here once.
-    void asked.catch((err: unknown) => { if (!reloadOnce(err)) setNotice(diffRefusal(err).sentence); });
+    void asked.catch((err: unknown) => { if (!reloadOnce(err)) setNotice(diffNotice(err)); });
     return asked;
   };
 
   const createComment = async (draft: NewReviewComment): Promise<void> => {
     const create = client?.createCardComment;
-    if (create === undefined) throw new Error('Inline comments need the Prometheon daemon.');
+    if (create === undefined) throw new Error(tr('cardDiff.commentsNeedDaemon'));
     await create(session.id, card.id, { ...draft, folder_id: shownFolder });
     await fetchComments();
   };
 
   const updateComment = async (commentId: ReviewCommentId, patch: ReviewCommentPatch): Promise<void> => {
     const update = client?.updateCardComment;
-    if (update === undefined) throw new Error('Inline comments need the Prometheon daemon.');
+    if (update === undefined) throw new Error(tr('cardDiff.commentsNeedDaemon'));
     await update(session.id, card.id, commentId, patch);
     await fetchComments();
   };
 
   const deleteComment = async (commentId: ReviewCommentId): Promise<void> => {
     const remove = client?.deleteCardComment;
-    if (remove === undefined) throw new Error('Inline comments need the Prometheon daemon.');
+    if (remove === undefined) throw new Error(tr('cardDiff.commentsNeedDaemon'));
     await remove(session.id, card.id, commentId);
     await fetchComments();
   };
 
   const selectCandidate = useCallback(async (req: SelectCandidateRequest): Promise<SelectCandidateResponse> => {
-    if (mediaClient === null) throw new Error('Candidate switching needs the Prometheon daemon.');
+    if (mediaClient === null) throw new Error(tr('cardDiff.candidatesNeedDaemon'));
     const response = await mediaClient.selectCandidate(session.id, card.id, req);
     await fetchComments();
     if (client !== null) void useSessionStore.getState().loadGates(client);
@@ -286,7 +293,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     };
   }, [catalogClient, mediaClient, folderAssets, session.id, baseUrl, selectCandidate]);
 
-  const kindLabel = cardKindLabel(card.kind);
+  const kindLabel = formatCardKindLabel(card.kind);
   const related = relatedCards(card, session.cards.length > 0 ? session.cards : (storeCards ?? session.cards));
   const openRelated = (relatedId: SessionCard['id']): void => {
     openCardDiff(session.id, relatedId);
@@ -296,10 +303,10 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
   const controls = (
     <>
       {kindLabel !== null ? <Badge tone="neutral" testId="card-diff-kind">{kindLabel}</Badge> : null}
-      {card.qa_not_passed_flag === true ? <Badge tone="danger" testId="card-diff-verdict">QA not passed</Badge>
-        : card.qa_passed === true ? <Badge tone="success" testId="card-diff-verdict">QA passed</Badge> : null}
+      {card.qa_not_passed_flag === true ? <Badge tone="danger" testId="card-diff-verdict">{tr('cardReview.qaNotPassed')}</Badge>
+        : card.qa_passed === true ? <Badge tone="success" testId="card-diff-verdict">{tr('yolo.qaPassed')}</Badge> : null}
       {folders.length > 1 ? (
-        <select aria-label="Folder" data-testid="card-diff-folder" value={shownFolder ?? ''} onChange={(e) => { switchTo({ folder: e.target.value }); }} className={FIELD_CLASS}>
+        <select aria-label={tr('cardDiff.folder')} data-testid="card-diff-folder" value={shownFolder ?? ''} onChange={(e) => { switchTo({ folder: e.target.value }); }} className={FIELD_CLASS}>
           {folders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
         </select>
       ) : null}
@@ -308,7 +315,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
 
   const relatedLine = related.length === 0 ? null : (
     <p data-testid="card-diff-related" className="text-xs text-muted-foreground">
-      Related:{' '}
+      {tr('cardDiff.related')}{' '}
       {related.map((rel, index) => (
         <Fragment key={rel.id}>
           {index > 0 ? ', ' : null}
@@ -333,11 +340,11 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
       {relatedLine}
       {topBar ?? null}
       {notice !== null ? <p role="alert" data-testid="card-diff-notice" className="text-xs text-status-error">{notice}</p> : null}
-      {diff === null ? (notice === null ? <p className={quiet}>Loading the changes…</p> : null) : (
+      {diff === null ? (notice === null ? <p className={quiet}>{tr('cardDiff.loading')}</p> : null) : (
         <>
-          {diff.since_last_review ? <p className={quiet}>Viewed marks set here belong to the changes since your last review, not to the whole diff.</p> : null}
+          {diff.since_last_review ? <p className={quiet}>{tr('cardDiff.sinceReview')}</p> : null}
           <div className="min-h-0 flex-1">
-            <Suspense fallback={<p className={quiet}>Loading the changes…</p>}>
+            <Suspense fallback={<p className={quiet}>{tr('cardDiff.loading')}</p>}>
               <CardDiffViewer
                 diff={diff}
                 onLoadLines={(path, start, count) => loadLines(diff, path, start, count)}
@@ -364,14 +371,14 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
 
   if (expanded) {
     return (
-      <section data-testid="card-diff-page" aria-label={`Changes of ${card.code}`} className="flex min-h-[32rem] flex-1 flex-col gap-3 px-4 pb-4">
+      <section data-testid="card-diff-page" aria-label={tr('cardDiff.changesOf', { code: card.code })} className="flex min-h-[32rem] flex-1 flex-col gap-3 px-4 pb-4">
         <div className="flex flex-wrap items-center gap-3">
           <span className="font-mono text-xs tabular-nums text-muted-foreground">{card.code}</span>
           <h2 className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">{card.title}</h2>
           {controls}
           <Button variant="ghost" size="sm" testId="card-diff-collapse" className="ml-auto" onClick={() => { expandCardDiff(false); }}>
             <Minimize2 />
-            Collapse
+            {tr('cardDiff.collapse')}
           </Button>
         </div>
         {body}
@@ -392,7 +399,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
         headerActions={(
           <>
             {controls}
-            <Button variant="ghost" size="icon-sm" testId="card-diff-expand" ariaLabel="Expand" title="Expand" onClick={() => { expandCardDiff(true); }}>
+            <Button variant="ghost" size="icon-sm" testId="card-diff-expand" ariaLabel={tr('cardDiff.expand')} title={tr('cardDiff.expand')} onClick={() => { expandCardDiff(true); }}>
               <Maximize2 />
             </Button>
           </>

@@ -45,13 +45,24 @@ pub enum DateStyle {
     Iso,
 }
 
-/// How times and dates are written.
+/// The language of the app's own words. Wire messages stay coded English.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLanguage {
+    En,
+    Es,
+}
+
+/// How times and dates are written, and the language the app speaks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct LocalePreferences {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hour_cycle: Option<HourCycle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_style: Option<DateStyle>,
+    /// Missing follows the browser's language (D-068).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<UiLanguage>,
 }
 
 /// The screen the app opens on.
@@ -152,9 +163,10 @@ pub struct ConfirmationPreferences {
 /// The app default of every setting, each leaf filled: the bottom layer the resolver starts
 /// from. A stored group keeps unset fields absent, so a value's source is told per dotted path.
 ///
-/// Left unset because no app default exists: `profile.display_name` and `default_cli` (no CLI
-/// is chosen until the user or a project chooses one), and the user's own folders, address,
-/// command and orchestrator (`workspace_root`, `skill_library_path`, `local_model_server_url`,
+/// Left unset because no app default exists: `profile.display_name`, `locale.language` (the
+/// browser's language is used), `default_cli` (no CLI is chosen until the user or a project
+/// chooses one), and the user's own folders, address, command and orchestrator
+/// (`workspace_root`, `skill_library_path`, `local_model_server_url`,
 /// `legacy_code_check_command`, `default_orchestrator_harness`).
 #[must_use]
 pub fn preference_app_defaults() -> AppSettings {
@@ -168,6 +180,7 @@ pub fn preference_app_defaults() -> AppSettings {
         locale: Some(LocalePreferences {
             hour_cycle: Some(HourCycle::System),
             date_style: Some(DateStyle::System),
+            language: None,
         }),
         start_page: Some(StartPage::Home),
         default_yolo: Some(YoloConfig {

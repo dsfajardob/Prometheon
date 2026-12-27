@@ -26,7 +26,6 @@ import {
   computeRunningNowStrips,
   createBuilderApiClient,
   createPictureRequestApiClient,
-  describeSessionStand,
   differingFolders,
   instantiateTemplateWithFallback,
   listBuiltInFlowGraphTemplates,
@@ -61,10 +60,16 @@ import {
   PageHeader,
   SectionHeading,
   VirtualList,
+  formatCurrency,
+  formatNumber,
+  getLocale,
   groupByMonth,
   StatTile,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
-import { formatSessionStop } from '../session/sessionFormatters';
+import type { Locale } from '@prometheon/ui';
+import { formatSessionStand, formatSessionStop } from '../session/sessionFormatters';
 import { PictureRequestDialog } from '../session/PictureRequestDialog';
 import { ActivityCalendarSection } from './ActivityCalendarSection';
 import type { ActivityCalendarClient } from './ActivityCalendarSection';
@@ -172,20 +177,18 @@ export interface HomeOverviewPageProps {
     | undefined;
 }
 
-function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1_000_000) {
-    return `${(tokens / 1_000_000).toFixed(1)}M`;
-  }
-  if (tokens >= 1_000) {
-    return `${(tokens / 1_000).toFixed(1)}k`;
-  }
-  return String(tokens);
+function formatCompactTokens(tokens: number, locale: Locale): string {
+  const one = (n: number): string => formatNumber(n, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  if (tokens >= 1_000_000) return `${one(tokens / 1_000_000)}M`;
+  if (tokens >= 1_000) return `${one(tokens / 1_000)}k`;
+  return formatNumber(tokens, locale);
 }
 
 /** The last 30 days as the daemon kept them: the numbers of the sessions that finished. */
 export function HomeStrip(props: { readonly client: Pick<Spec002ApiClient, 'getHomeStrip'> }): ReactElement | null {
   const load = props.client.getHomeStrip;
   const [strip, setStrip] = useState<HomeStripResponse | null>(null);
+  const { locale, t } = useI18n();
   useEffect(() => {
     if (load === undefined) return undefined;
     let live = true;
@@ -196,11 +199,11 @@ export function HomeStrip(props: { readonly client: Pick<Spec002ApiClient, 'getH
   const minutes = Math.round(strip.duration_ms / 60_000);
   return (
     <div data-testid="home-strip" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-      <StatTile label="Sessions succeeded" valueTestId="home-strip-sessions" value={`${String(strip.succeeded)} / ${String(strip.sessions)}`} hint={`${String(strip.failed)} did not`} />
-      <StatTile label="Cards done" valueTestId="home-strip-cards" value={String(strip.cards_done)} />
-      <StatTile label="Tokens" valueTestId="home-strip-tokens" value={formatCompactTokens(strip.tokens)} />
-      <StatTile label="Time" valueTestId="home-strip-time" value={`${String(minutes)} min`} />
-      <StatTile label="Reported cost" valueTestId="home-strip-cost" value={strip.reported_cost_usd == null ? 'not reported' : `$${strip.reported_cost_usd.toFixed(2)}`} hint="As the CLIs reported it" />
+      <StatTile label={t('home.strip.succeeded')} valueTestId="home-strip-sessions" value={`${formatNumber(strip.succeeded, locale)} / ${formatNumber(strip.sessions, locale)}`} hint={t('home.strip.didNot', { count: formatNumber(strip.failed, locale) })} />
+      <StatTile label={t('home.cardsDone')} valueTestId="home-strip-cards" value={formatNumber(strip.cards_done, locale)} />
+      <StatTile label={t('home.tokens')} valueTestId="home-strip-tokens" value={formatCompactTokens(strip.tokens, locale)} />
+      <StatTile label={t('home.strip.time')} valueTestId="home-strip-time" value={t('home.strip.minutes', { count: formatNumber(minutes, locale) })} />
+      <StatTile label={t('home.strip.cost')} valueTestId="home-strip-cost" value={strip.reported_cost_usd == null ? t('home.strip.notReported') : formatCurrency(strip.reported_cost_usd, locale)} hint={t('home.strip.costHint')} />
     </div>
   );
 }
@@ -275,6 +278,7 @@ function findLatestSessionForProject(
 }
 
 export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
+  const { locale, t } = useI18n();
   const {
     dashboardClient,
     agentsClient,
@@ -501,15 +505,15 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
 
     const validationErrors: Record<string, string> = {};
     if (trimmedName.length === 0) {
-      validationErrors['name'] = 'Project name is required.';
+      validationErrors['name'] = t('home.newProject.nameRequired');
     }
     if (trimmedRootPath.length === 0) {
-      validationErrors['root_path'] = 'Workspace root folder path is required.';
+      validationErrors['root_path'] = t('home.newProject.rootRequired');
     }
 
     if (Object.keys(validationErrors).length > 0) {
       setLocalFieldErrors(validationErrors);
-      setLocalErrorMessage('Please fix the highlighted fields below.');
+      setLocalErrorMessage(t('home.newProject.fixFields'));
       return;
     }
 
@@ -596,7 +600,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
       ((): Promise<BrowseDirectoryResponse> =>
         Promise.reject(
           new Error(
-            'Unable to reach the local daemon to browse folders. Start the daemon or enter a folder path directly.',
+            translate(getLocale(), 'home.newProject.noDaemon'),
           ),
         )),
     [onBrowseDirectory],
@@ -626,13 +630,13 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     >
       <PageContainer>
         <PageHeader
-          title="Home"
+          title={t('shell.page.home')}
           actions={
             <>
               {onOpenCompare !== undefined ? (
-                <ActionMenu ariaLabel="More on Home" testId="home-menu">
+                <ActionMenu ariaLabel={t('home.menu')} testId="home-menu">
                   <DropdownMenuItem testId="home-open-compare" onSelect={(): void => { onOpenCompare(); }}>
-                    Compare sessions
+                    {t('shell.page.compare')}
                   </DropdownMenuItem>
                 </ActionMenu>
               ) : null}
@@ -651,7 +655,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                 testId="home-new-session-button"
               >
                 <Plus aria-hidden="true" />
-                <span>New session</span>
+                <span>{t('palette.newSession')}</span>
               </Button>
             </>
           }
@@ -659,7 +663,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
 
         {resolvedErrorMessage !== null ? (
           <ErrorBanner
-            title="Project workspace error"
+            title={t('home.projectError')}
             messages={[resolvedErrorMessage]}
             onDismiss={handleDismissError}
             testId="project-home-error-banner"
@@ -668,7 +672,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
 
         <section
           data-testid="home-builder-starter"
-          aria-label="Start with Builder"
+          aria-label={t('home.builder.label')}
           className="rounded-lg border border-border bg-card p-3.5 shadow-card"
         >
           <form onSubmit={(e): void => { void handleBuilderStarterSubmit(e); }} className="flex flex-wrap items-center gap-2">
@@ -676,11 +680,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             <input
               type="text"
               data-testid="home-builder-prompt-input"
-              aria-label="Describe the team you want"
+              aria-label={t('home.builder.prompt')}
               value={builderPrompt}
               disabled={launchingBuilder}
               onChange={(e): void => { setBuilderPrompt(e.currentTarget.value); }}
-              placeholder="Describe the team you want..."
+              placeholder={t('home.builder.placeholder')}
               className={buildInputClassName(false, 'min-w-[240px] flex-1')}
             />
             <Button
@@ -690,7 +694,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               disabled={launchingBuilder || builderPrompt.trim().length === 0}
               testId="home-builder-prompt-submit"
             >
-              <span>{launchingBuilder ? 'Opening…' : 'Start in Builder'}</span>
+              <span>{t(launchingBuilder ? 'home.builder.opening' : 'home.builder.start')}</span>
             </Button>
           </form>
         </section>
@@ -706,11 +710,10 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                 id="home-new-project-heading"
                 className="text-sm font-semibold tracking-tight text-card-foreground"
               >
-                Open a folder as a project
+                {t('home.newProject.title')}
               </h2>
               <p className="text-xs text-muted-foreground">
-                Prometheon keeps its metadata in FLOW_DATA_DIR, so your folder
-                stays clean.
+                {t('home.newProject.note')}
               </p>
             </div>
 
@@ -726,7 +729,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     htmlFor="home-new-project-root-path"
                     className="flex items-center gap-1 text-xs font-medium text-foreground"
                   >
-                    <span>Workspace root folder</span>
+                    <span>{t('home.newProject.root')}</span>
                     <span aria-hidden="true" className="text-status-error">
                       *
                     </span>
@@ -743,7 +746,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         setRootPath(event.currentTarget.value);
                         clearLocalFieldError('root_path');
                       }}
-                      placeholder="/Users/you/projects/my-workspace"
+                      placeholder={t('home.newProject.rootPlaceholder')}
                       aria-invalid={rootPathError !== undefined}
                       aria-describedby={
                         rootPathError !== undefined
@@ -765,14 +768,14 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       }}
                       className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-secondary px-3 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      Browse…
+                      {t('home.newProject.browse')}
                     </button>
                   </div>
                   <p
                     id="home-new-project-root-path-hint"
                     className="text-[11px] leading-4 text-muted-foreground"
                   >
-                    Any writable local folder, Git or not.
+                    {t('home.newProject.rootHint')}
                   </p>
                   <FieldErrorText
                     id="new-project-root-path-error"
@@ -786,7 +789,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     htmlFor="home-new-project-name"
                     className="flex items-center gap-1 text-xs font-medium text-foreground"
                   >
-                    <span>Project name</span>
+                    <span>{t('home.newProject.name')}</span>
                     <span aria-hidden="true" className="text-status-error">
                       *
                     </span>
@@ -802,7 +805,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       setName(event.currentTarget.value);
                       clearLocalFieldError('name');
                     }}
-                    placeholder="e.g., Prometheon Web App"
+                    placeholder={t('home.newProject.namePlaceholder')}
                     aria-invalid={nameError !== undefined}
                     {...(nameError !== undefined
                       ? { 'aria-describedby': 'new-project-name-error' }
@@ -821,7 +824,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     htmlFor="home-new-project-description"
                     className="text-xs font-medium text-foreground"
                   >
-                    Description
+                    {t('home.newProject.description')}
                   </label>
                   <input
                     id="home-new-project-description"
@@ -833,7 +836,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       setDescription(event.currentTarget.value);
                       clearLocalFieldError('description');
                     }}
-                    placeholder="Short summary of this workspace"
+                    placeholder={t('home.newProject.descriptionPlaceholder')}
                     aria-invalid={descriptionError !== undefined}
                     {...(descriptionError !== undefined
                       ? {
@@ -856,7 +859,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     htmlFor="home-new-project-subdir"
                     className="text-xs font-medium text-foreground"
                   >
-                    Asset output subfolder
+                    {t('home.newProject.subdir')}
                   </label>
                   <input
                     id="home-new-project-subdir"
@@ -895,7 +898,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     setShowNewProjectForm(false);
                   }}
                 >
-                  Cancel
+                  {t('home.cancel')}
                 </Button>
                 <Button
                   type="submit"
@@ -904,7 +907,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                   disabled={submittingProject}
                   testId="create-project-submit"
                 >
-                  {submittingProject ? 'Creating project…' : 'Create project'}
+                  {t(submittingProject ? 'home.newProject.creating' : 'home.newProject.create')}
                 </Button>
               </div>
             </form>
@@ -939,11 +942,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         {displayedSessions.length === 0 && (sessionErrorMessage === null || sessionErrorMessage.trim().length === 0) ? null : (
         <section
           data-testid="home-section-continue"
-          aria-label="Continue"
+          aria-label={t('home.continue')}
           className="space-y-1"
         >
           <SectionHeading
-            title="Continue"
+            title={t('home.continue')}
             count={
               displayedSessions.length > 0 ? displayedSessions.length : undefined
             }
@@ -958,8 +961,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                 title={sessionErrorMessage}
                 className="text-[13px] text-muted-foreground"
               >
-                Can&apos;t reach the daemon. Your sessions will show here when
-                it&apos;s back.
+                {t('home.continue.offline')}
               </p>
             ) : (
               null
@@ -968,7 +970,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             <ul>
               {displayedSessions.map((session) => {
                 // A stopped session says where and why in place of where it stands.
-                const standSummary = formatSessionStop(session) ?? describeSessionStand(session);
+                const standSummary = formatSessionStop(session) ?? formatSessionStand(session);
 
                 return (
                   <li
@@ -1003,7 +1005,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     {session.turns.length > 0 ? (
                       <div
                         role="group"
-                        aria-label={`Turns for ${session.title}`}
+                        aria-label={t('home.continue.turns', { title: session.title })}
                         className="hidden shrink-0 items-center gap-0.5 sm:flex"
                       >
                         {session.turns.map((turn) => {
@@ -1016,7 +1018,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                               key={turn.id}
                               type="button"
                               title={`${turn.title} (${turn.status})`}
-                              aria-label={`Open turn ${turn.title}`}
+                              aria-label={t('home.continue.openTurn', { title: turn.title })}
                               data-testid={`continue-turn-dot-${session.id}-${turn.id}`}
                               onClick={(): void => {
                                 onOpenSession(session.id, 'turn');
@@ -1040,7 +1042,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       }}
                     >
                       <Play aria-hidden="true" />
-                      <span>Continue</span>
+                      <span>{t('home.continue')}</span>
                     </Button>
                   </li>
                 );
@@ -1050,11 +1052,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           {sessions.length > 0 ? (
             historyShown === 0 ? (
               <Button variant="ghost" size="sm" testId="home-history-show" onClick={(): void => { setHistoryShown(50); }}>
-                <span className="tabular-nums">{`All sessions (${String(sessions.length)})`}</span>
+                <span className="tabular-nums">{t('home.history.show', { count: formatNumber(sessions.length, locale) })}</span>
               </Button>
             ) : (
               <VirtualList
-                items={history.page} months={history.months} rowHeight={40} ariaLabel="All sessions" testId="home-history"
+                items={history.page} months={history.months} rowHeight={40} ariaLabel={t('home.history')} testId="home-history"
                 className="h-[420px]" rowKey={(session): string => session.id}
                 hasMore={history.page.length < history.total}
                 onLoadMore={(): void => { setHistoryShown((n) => n + 50); }}
@@ -1077,11 +1079,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         {/* 3. The last 30 days */}
         <section
           data-testid="home-section-last-30-days"
-          aria-label="The last 30 days"
+          aria-label={t('home.last30')}
           className="space-y-2"
         >
           <SectionHeading
-            title="The last 30 days"
+            title={t('home.last30')}
             actions={<OpenDashboardButton params={{ level: 'all' }} testId="home-open-dashboard" />}
           />
 
@@ -1092,30 +1094,30 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               data-testid="home-last-30-days-empty"
               className="text-[13px] text-muted-foreground"
             >
-              No activity in the last 30 days yet.
+              {t('home.last30.empty')}
             </p>
           ) : (
             <>
               <div hidden={dashboardClient?.getHomeStrip !== undefined} className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                 <StatTile
-                  label="Sessions completed"
+                  label={t('home.last30.sessions')}
                   value={`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
                   hint={`${String(overview.activeSessions)} active`}
                 />
                 <StatTile
-                  label="Turns completed"
+                  label={t('home.last30.turns')}
                   value={String(overview.turnsCompleted)}
                 />
                 <StatTile
-                  label="Cards done"
+                  label={t('home.cardsDone')}
                   value={`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
                 />
                 <StatTile
-                  label="Tokens"
+                  label={t('home.tokens')}
                   value={formatCompactTokens(
-                    overview.totalInputTokens + overview.totalOutputTokens,
+                    overview.totalInputTokens + overview.totalOutputTokens, locale,
                   )}
-                  hint={`${formatCompactTokens(overview.totalInputTokens)} in · ${formatCompactTokens(overview.totalOutputTokens)} out`}
+                  hint={t('home.last30.tokensHint', { input: formatCompactTokens(overview.totalInputTokens, locale), output: formatCompactTokens(overview.totalOutputTokens, locale) })}
                 />
                 <RecentMoneyTile totals={recentTotals} />
               </div>
@@ -1123,10 +1125,10 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
                 <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card lg:col-span-2">
                   <h3 className="text-xs font-medium text-muted-foreground">
-                    Daily activity
+                    {t('home.last30.daily')}
                   </h3>
                   <div
-                    aria-label="30-day daily activity sparkline"
+                    aria-label={t('home.last30.sparkline')}
                     className="flex h-16 items-end gap-1"
                   >
                     {overview.dailyBuckets.map((bucket) => {
@@ -1146,7 +1148,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       return (
                         <div
                           key={bucket.dayIso}
-                          title={`${bucket.dayIso}: ${String(bucket.turnsCompleted)} turns · ${formatCompactTokens(bucket.totalTokens)} tokens`}
+                          title={t('home.last30.day', { day: bucket.dayIso, turns: formatNumber(bucket.turnsCompleted, locale), tokens: formatCompactTokens(bucket.totalTokens, locale) })}
                           style={{ height: `${String(heightPercent)}%` }}
                           className={
                             hasActivity
@@ -1161,11 +1163,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
 
                 <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card lg:col-span-3">
                   <h3 className="text-xs font-medium text-muted-foreground">
-                    What happened
+                    {t('home.last30.whatHappened')}
                   </h3>
                   {overview.recentActivity.length === 0 ? (
                     <p className="text-[13px] text-muted-foreground">
-                      No turn activity in the last 30 days.
+                      {t('home.last30.noTurns')}
                     </p>
                   ) : (
                     <ul className="space-y-1.5">
@@ -1208,11 +1210,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         {/* 4. Projects */}
         <section
           data-testid="home-section-projects"
-          aria-label="Projects"
+          aria-label={t('shell.sidebar.projects')}
           className="space-y-2"
         >
           <SectionHeading
-            title="Projects"
+            title={t('shell.sidebar.projects')}
             count={sortedProjects.length > 0 ? sortedProjects.length : undefined}
             countTestId="project-count-badge"
             actions={
@@ -1226,7 +1228,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                 testId="home-open-project-button"
               >
                 <FolderOpen aria-hidden="true" />
-                <span>Open project</span>
+                <span>{t('home.projects.open')}</span>
               </Button>
             }
           />
@@ -1236,14 +1238,14 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               data-testid="projects-loading"
               className="text-[13px] text-muted-foreground"
             >
-              Loading projects…
+              {t('home.projects.loading')}
             </p>
           ) : sortedProjects.length === 0 ? (
             <p
               data-testid="projects-empty-state"
               className="text-[13px] text-muted-foreground"
             >
-              No projects yet. Pick a local folder to start one.
+              {t('home.projects.empty')}
             </p>
           ) : (
             <div data-testid="projects-list">
@@ -1280,8 +1282,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         <button
                           type="button"
                           data-testid={`open-project-${project.id}`}
-                          aria-label={`Open project ${project.name}`}
-                          title={`Open ${project.name}`}
+                          aria-label={t('home.projects.openNamed', { name: project.name })}
+                          title={t('home.projects.openTitle', { name: project.name })}
                           onClick={(): void => {
                             void onOpenProject(project.id);
                           }}
@@ -1302,12 +1304,12 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         ) : (
                           <>
                             <HardDrive className="size-3" aria-hidden="true" />
-                            <span>Non-Git</span>
+                            <span>{t('shell.sidebar.nonGit')}</span>
                           </>
                         )}
                       </span>
                       <ActionMenu
-                        ariaLabel={`More actions for ${project.name}`}
+                        ariaLabel={t('home.projects.more', { name: project.name })}
                         testId={`project-menu-${project.id}`}
                         className="relative z-10 -my-1 -mr-1.5"
                       >
@@ -1319,9 +1321,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                             void runDeleteProject(project.id);
                           }}
                         >
-                          <span>{isDeleting ? 'Removing…' : 'Remove'}</span>
+                          <span>{t(isDeleting ? 'home.projects.removing' : 'home.projects.remove')}</span>
                           <span className="text-[11px] text-muted-foreground">
-                            Files stay on disk
+                            {t('home.projects.filesStay')}
                           </span>
                         </DropdownMenuItem>
                       </ActionMenu>
@@ -1343,10 +1345,10 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     ) : (
                       <p className="truncate text-xs text-muted-foreground">
                         {latestSession !== null
-                          ? `${latestSession.title} · ${describeSessionStand(latestSession)}`
+                          ? `${latestSession.title} · ${formatSessionStand(latestSession)}`
                           : project.description.trim().length > 0
                             ? project.description
-                            : 'No sessions yet'}
+                            : t('shell.sidebar.noSessions')}
                       </p>
                     )}
                     <ProjectIdentityNote projectId={project.id} overview={identity.byProject[project.id]} />
@@ -1360,21 +1362,21 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         {/* 5. Flows and templates */}
         <section
           data-testid="home-section-flows"
-          aria-label="Flows and templates"
+          aria-label={t('home.flows')}
           className="space-y-2"
         >
           <SectionHeading
-            title="Flows and templates"
+            title={t('home.flows')}
             actions={
               onOpenFlows !== undefined ? (
                 <>
                   <Button variant="ghost" size="sm" testId="home-import-flow" onClick={(): void => { onOpenFlows('import_json'); }}>
                     <Upload aria-hidden="true" />
-                    <span>Import JSON</span>
+                    <span>{t('home.flows.import')}</span>
                   </Button>
                   <Button variant="ghost" size="sm" testId="home-new-flow" onClick={(): void => { onOpenFlows('new_flow'); }}>
                     <Plus aria-hidden="true" />
-                    <span>New flow</span>
+                    <span>{t('home.flows.new')}</span>
                   </Button>
                 </>
               ) : undefined
@@ -1414,7 +1416,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
 
       <FolderPickerModal
         isOpen={isFolderPickerOpen}
-        title="Select workspace root folder"
+        title={t('home.newProject.pickRoot')}
         initialPath={rootPath.trim().length > 0 ? rootPath.trim() : undefined}
         requireWritable={true}
         onBrowse={browseHandler}

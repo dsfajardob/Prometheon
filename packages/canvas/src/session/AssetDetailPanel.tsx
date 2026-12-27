@@ -12,7 +12,8 @@ import type {
 import { isArtReferenceMime } from '@prometheon/contracts';
 import type { ArtDirectionApiClient, AssetCatalogApiClient } from '@prometheon/domain';
 import { Spec002ApiError } from '@prometheon/domain';
-import { Button, DrawerShell, ErrorBanner, FieldErrorText, SectionHeading } from '@prometheon/ui';
+import { Button, DrawerShell, ErrorBanner, FieldErrorText, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import {
   formatAssetInProject,
   formatAssetKindLabel,
@@ -21,6 +22,8 @@ import {
   formatByteSize,
   formatDateTimeStamp,
 } from './sessionFormatters';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 /** The picture types the daemon serves for showing (its passive list); every other file is a download. */
 const SHOWN_PICTURE_MIMES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -42,7 +45,7 @@ function referenceErrorMessage(err: unknown): string {
   }
   return err instanceof Error && err.message.length > 0
     ? err.message
-    : 'Could not add this picture as a reference.';
+    : tr('assetDetail.refFailed');
 }
 
 /** Kind, size, measures and, when there are earlier ones, the version: one line in `tabular-nums`. */
@@ -51,7 +54,7 @@ export function assetFacts(record: AssetCatalogRecord): string {
     formatAssetKindLabel(record.file.kind),
     formatByteSize(record.file.size_bytes),
     formatAssetMeasures(record.measures),
-    record.version > 1 ? `Version ${String(record.version)}` : null,
+    record.version > 1 ? tr('assetDetail.version', { n: record.version }) : null,
   ];
   return parts.filter((part): part is string => part !== null).join(' · ');
 }
@@ -64,7 +67,7 @@ function DownloadLink(props: { readonly href: string; readonly filename: string;
       data-testid={props.testId}
       className="inline-flex h-7 items-center rounded-md bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
     >
-      Download
+      {tr('handover.download')}
     </a>
   );
 }
@@ -93,7 +96,7 @@ export interface AssetDetailPanelProps {
 function MadeLine(props: { readonly detail: AssetDetailResponse }): ReactElement {
   const made = props.detail.made;
   if (made === null || made === undefined) {
-    return <p data-testid="asset-detail-made">Not reported</p>;
+    return <p data-testid="asset-detail-made">{tr('ui.agentCard.notReported')}</p>;
   }
   const { way, from } = formatAssetSource(made.source);
   return (
@@ -120,6 +123,7 @@ export function AssetDetailPanel(props: AssetDetailPanelProps): ReactElement {
     inReferences = false,
     onReferenceAdded,
   } = props;
+  useI18n();
   const [state, setState] = useState<DetailState | null>(null);
   const [refAction, setRefAction] = useState<ReferenceActionState | null>(null);
   const mountedRef = useRef(true);
@@ -134,7 +138,7 @@ export function AssetDetailPanel(props: AssetDetailPanelProps): ReactElement {
     client.getSessionAsset(sessionId, asset.id).then(
       (detail) => { if (!cancelled) setState({ id: asset.id, kind: 'loaded', detail }); },
       (err: unknown) => {
-        if (!cancelled) setState({ id: asset.id, kind: 'error', message: err instanceof Error ? err.message : 'Could not read this file.' });
+        if (!cancelled) setState({ id: asset.id, kind: 'error', message: err instanceof Error ? err.message : tr('assetDetail.unreadFile') });
       },
     );
     return (): void => { cancelled = true; };
@@ -206,28 +210,28 @@ export function AssetDetailPanel(props: AssetDetailPanelProps): ReactElement {
                   testId="asset-detail-use-as-reference"
                   onClick={handleUseAsReference}
                 >
-                  {inReferences ? 'In references' : isAdding ? 'Adding…' : 'Use as reference'}
+                  {inReferences ? tr('assetDetail.inRefs') : isAdding ? tr('assetDetail.adding') : tr('assetDetail.useAsRef')}
                 </Button>
                 {justAdded ? (
                   <p role="status" data-testid="asset-detail-reference-added" className="text-xs text-status-success">
-                    Now a reference picture of the project.
+                    {tr('assetDetail.refAdded')}
                   </p>
                 ) : null}
               </div>
               <FieldErrorText message={referenceError} testId="asset-detail-reference-error" />
             </div>
           ) : null}
-          {current === null ? <p className="text-muted-foreground">Loading…</p> : null}
-          {current?.kind === 'error' ? <ErrorBanner title="Could not read this file" messages={[current.message]} /> : null}
+          {current === null ? <p className="text-muted-foreground">{tr('assetDetail.loading')}</p> : null}
+          {current?.kind === 'error' ? <ErrorBanner title={tr('assetDetail.unreadTitle')} messages={[current.message]} /> : null}
           {current?.kind === 'loaded' ? (
             <section className="space-y-1.5">
-              <SectionHeading title="How it was made" />
+              <SectionHeading title={tr('assetDetail.howMade')} />
               <MadeLine detail={current.detail} />
             </section>
           ) : null}
           {versions.length > 0 ? (
             <section className="space-y-1.5">
-              <SectionHeading title="Earlier versions" count={versions.length} />
+              <SectionHeading title={tr('assetPanel.earlier')} count={versions.length} />
               <ul className="space-y-1">
                 {versions.map((version) => (
                   <li
@@ -236,7 +240,7 @@ export function AssetDetailPanel(props: AssetDetailPanelProps): ReactElement {
                     className="flex items-center justify-between gap-3 tabular-nums text-muted-foreground"
                   >
                     <span>
-                      Version {String(version.version)} · {formatByteSize(version.file.size_bytes)} · {formatDateTimeStamp(version.collected_at_utc_ms)}
+                      {tr('assetDetail.version', { n: version.version })} · {formatByteSize(version.file.size_bytes)} · {formatDateTimeStamp(version.collected_at_utc_ms)}
                     </span>
                     <DownloadLink href={client.assetContentUrl(sessionId, version.id)} filename={version.file.filename} testId={`asset-version-download-${version.id}`} />
                   </li>

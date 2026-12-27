@@ -31,8 +31,8 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { AppPage, PlanMeterClient, PluginsApiClient, RecoveryClient, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, StatusIndicator, Tooltip, TooltipContent, TooltipTrigger } from '@prometheon/ui';
-import type { StatusShape } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, StatusIndicator, Tooltip, TooltipContent, TooltipTrigger, useI18n } from '@prometheon/ui';
+import type { MessageKey, StatusShape } from '@prometheon/ui';
 import {
   Archive,
   BookA,
@@ -108,7 +108,8 @@ const SESSION_SHAPE: Readonly<Record<SessionStatus, StatusShape>> = {
 };
 
 function PinToggle(props: { readonly pinned: boolean; readonly name: string; readonly testId: string; readonly onToggle: () => void }): ReactElement {
-  const label = `${props.pinned ? 'Unpin' : 'Pin'} ${props.name}`;
+  const { t } = useI18n();
+  const label = t(props.pinned ? 'shell.sidebar.unpin' : 'shell.sidebar.pin', { name: props.name });
   return (
     <button
       type="button" data-testid={props.testId} aria-pressed={props.pinned} aria-label={label} title={label} onClick={props.onToggle}
@@ -132,6 +133,7 @@ function ProjectRowDetail(props: {
 }): ReactElement {
   const { project, triggers, onOpenProject } = props;
   const { shown, total } = projectRowSessions(props.sessions, project.id, ROW_SESSIONS);
+  const { t } = useI18n();
   return (
     <div data-testid={`sidebar-project-detail-${project.id}`} className="space-y-px pb-1 pl-6">
       {shown.map((session) => {
@@ -144,7 +146,7 @@ function ProjectRowDetail(props: {
             <StatusIndicator shape={SESSION_SHAPE[session.status]} testId={`sidebar-session-status-${session.id}`} />
             <span className="min-w-0 flex-1 truncate">{session.title}</span>
             {session.cards.length > 0 ? (
-              <span data-testid={`sidebar-session-cards-${session.id}`} aria-label={`${String(done)} of ${String(session.cards.length)} cards done`} className="shrink-0 tabular-nums text-muted-foreground/70">
+              <span data-testid={`sidebar-session-cards-${session.id}`} aria-label={t('shell.sidebar.cardsDone', { done, total: session.cards.length })} className="shrink-0 tabular-nums text-muted-foreground/70">
                 {`${String(done)}/${String(session.cards.length)}`}
               </span>
             ) : null}
@@ -156,7 +158,7 @@ function ProjectRowDetail(props: {
           type="button" data-testid={`sidebar-project-show-all-${project.id}`} className={`${ROW_LINK} text-primary`}
           onClick={(): void => { useProjectStore.getState().setActiveTab('sessions'); onOpenProject(project.id); }}
         >
-          {`Show all ${String(total)}`}
+          {t('shell.sidebar.showAll', { count: total })}
         </button>
       ) : null}
       {triggers.map((trigger) => (
@@ -168,7 +170,7 @@ function ProjectRowDetail(props: {
           <span className="truncate">{trigger.name}</span>
         </button>
       ))}
-      {total === 0 && triggers.length === 0 ? <p className="px-1.5 py-1 text-[11px] text-muted-foreground/70">No sessions yet</p> : null}
+      {total === 0 && triggers.length === 0 ? <p className="px-1.5 py-1 text-[11px] text-muted-foreground/70">{t('shell.sidebar.noSessions')}</p> : null}
     </div>
   );
 }
@@ -176,7 +178,7 @@ function ProjectRowDetail(props: {
 const APP_SCOPE: PluginSurfaceScope = { kind: 'app' };
 
 interface NavPageMeta {
-  readonly label: string;
+  readonly label: MessageKey;
   readonly testId: string;
   readonly icon: ReactElement;
 }
@@ -185,19 +187,19 @@ function getNavPageMeta(page: AppPage): NavPageMeta {
   switch (page) {
     case 'home':
       return {
-        label: 'Home',
+        label: 'shell.page.home',
         testId: 'nav-item-home',
         icon: <Home className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'search':
       return {
-        label: 'Search',
+        label: 'shell.page.search',
         testId: 'nav-item-search',
         icon: <Search className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'dashboard':
       return {
-        label: 'Dashboard',
+        label: 'shell.page.dashboard',
         testId: 'nav-item-dashboard',
         icon: (
           <LayoutDashboard className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -205,61 +207,61 @@ function getNavPageMeta(page: AppPage): NavPageMeta {
       };
     case 'watch':
       return {
-        label: 'Watch',
+        label: 'shell.page.watch',
         testId: 'nav-item-watch',
         icon: <Eye className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'agents':
       return {
-        label: 'Agents',
+        label: 'shell.page.agents',
         testId: 'nav-item-agents',
         icon: <Bot className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'library':
       return {
-        label: 'Library',
+        label: 'shell.page.library',
         testId: 'nav-item-library',
         icon: <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'flows':
       return {
-        label: 'Flows',
+        label: 'shell.page.flows',
         testId: 'nav-item-flows',
         icon: <GitBranch className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'builder':
       return {
-        label: 'Builder',
+        label: 'shell.page.builder',
         testId: 'nav-item-builder',
         icon: <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'settings':
       return {
-        label: 'Settings',
+        label: 'shell.page.settings',
         testId: 'nav-item-settings',
         icon: <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'glossary':
       return {
-        label: 'Glossary',
+        label: 'shell.page.glossary',
         testId: 'nav-item-glossary',
         icon: <BookA className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'plans':
       return {
-        label: 'Plans',
+        label: 'shell.page.plans',
         testId: 'nav-item-plans',
         icon: <Gauge className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'diagnostics':
       return {
-        label: 'Diagnostics',
+        label: 'shell.page.diagnostics',
         testId: 'nav-item-diagnostics',
         icon: <Stethoscope className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'compare':
       return {
-        label: 'Compare sessions',
+        label: 'shell.page.compare',
         testId: 'nav-item-compare',
         icon: <GitCompare className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
@@ -275,13 +277,14 @@ function WatchLiveIndicator(props: {
   const isRunning = useRunTelemetryStore(
     (state) => state.runStatus === 'Running',
   );
+  const { t } = useI18n();
   if (!isRunning) {
     return null;
   }
   return (
     <span
       data-testid="nav-watch-live-dot"
-      aria-label="Run active"
+      aria-label={t('shell.sidebar.runActive')}
       className={
         props.compact
           ? 'absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-status-success animate-pulse ring-2 ring-sidebar'
@@ -311,6 +314,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     recoveryClient,
     pluginsClient,
   } = props;
+  const { t } = useI18n();
 
   const activePage = useNavigationStore((state) => state.activePage);
   const sidebarCollapsed = useNavigationStore(
@@ -381,7 +385,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       setStopError(error);
     });
   };
-  const stopHint = stopError !== null ? `Could not stop everything: ${stopError}` : 'pause every session, cut its runs and hold triggers back';
+  const stopHint = stopError !== null ? t('shell.sidebar.stopFailed', { error: stopError }) : t('shell.sidebar.stopHint');
 
   const attentionCount = useAttentionStore(selectAttentionCount);
 
@@ -470,7 +474,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     >
       {sidebarCollapsed ? null : (
         <div
-          role="separator" aria-orientation="vertical" aria-label="Sidebar width" tabIndex={0} data-testid="sidebar-resize-handle"
+          role="separator" aria-orientation="vertical" aria-label={t('shell.sidebar.width')} tabIndex={0} data-testid="sidebar-resize-handle"
           aria-valuemin={SIDEBAR_WIDTH_MIN_PX} aria-valuemax={SIDEBAR_WIDTH_MAX_PX} aria-valuenow={sidebarWidthPx}
           onPointerDown={(event): void => {
             drag.current = { startX: event.clientX, startWidth: sidebarWidthPx };
@@ -517,8 +521,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           type="button"
           id={SIDEBAR_TOGGLE_ID}
           data-testid="sidebar-toggle"
-          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-label={t(sidebarCollapsed ? 'shell.sidebar.expand' : 'shell.sidebar.collapse')}
+          title={t(sidebarCollapsed ? 'shell.sidebar.expand' : 'shell.sidebar.collapse')}
           onClick={(): void => {
             useNavigationStore.getState().toggleSidebar();
           }}
@@ -533,7 +537,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       </div>
 
       {/* Primary Navigation */}
-      <nav aria-label="Primary navigation" className="shrink-0 space-y-px px-2 pt-1 pb-2">
+      <nav aria-label={t('shell.sidebar.primary')} className="shrink-0 space-y-px px-2 pt-1 pb-2">
         {APP_PAGES.map((page) => {
           const meta = getNavPageMeta(page);
           const isActive = activePage === page;
@@ -544,7 +548,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               key={page}
               type="button"
               data-testid={meta.testId}
-              title={meta.label}
+              title={t(meta.label)}
               onClick={(): void => {
                 useNavigationStore.getState().setActivePage(page);
                 if (
@@ -569,13 +573,13 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
             >
               {meta.icon}
               {!sidebarCollapsed ? (
-                <span className="truncate">{meta.label}</span>
+                <span className="truncate">{t(meta.label)}</span>
               ) : null}
               {page === 'home' && attentionCount > 0 ? (
                 sidebarCollapsed ? (
                   <span
                     data-testid="nav-home-attention-count"
-                    aria-label={`${String(attentionCount)} items need you`}
+                    aria-label={t('shell.sidebar.needYou', { count: attentionCount })}
                     className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-status-warning ring-2 ring-sidebar"
                   />
                 ) : (
@@ -615,7 +619,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       {/* One project list: each row opens its project, and expands to its sessions and triggers; flows below. */}
       <section
         data-testid="workspace-project-switcher"
-        aria-label="Projects and flows"
+        aria-label={t('shell.sidebar.projectsAndFlows')}
         className="flex min-h-0 flex-1 flex-col"
       >
         {sidebarCollapsed ? (
@@ -623,8 +627,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
             <button
               type="button"
               data-testid="projects-expand-button"
-              aria-label="Expand sidebar to browse projects"
-              title="Projects"
+              aria-label={t('shell.sidebar.expandToBrowse')}
+              title={t('shell.sidebar.projects')}
               onClick={(): void => {
                 useNavigationStore.getState().setSidebarCollapsed(false);
               }}
@@ -636,15 +640,15 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
         ) : (
           <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-px overflow-y-auto px-2 pt-3 pb-3">
             <div className="flex h-6 items-center justify-between pr-0.5 pl-2.5">
-              <span className="text-[11px] font-medium text-muted-foreground/80">Projects</span>
+              <span className="text-[11px] font-medium text-muted-foreground/80">{t('shell.sidebar.projects')}</span>
               <button
                 type="button"
                 data-testid="sidebar-all-workspaces-button"
-                title="Open Folder / All Project Workspaces"
+                title={t('shell.sidebar.openFolderTitle')}
                 onClick={(): void => {
                   handleOpenWorkspaceProject(null);
                 }}
-                aria-label="Open folder or browse all project workspaces"
+                aria-label={t('shell.sidebar.openFolderLabel')}
                 className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
               >
                 <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -657,12 +661,12 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                 <input
                   type="text"
                   data-testid="sidebar-search-input"
-                  aria-label="Search projects and flows"
+                  aria-label={t('shell.sidebar.search')}
                   value={searchQuery}
                   onChange={(event): void => {
                     setSearchQuery(event.target.value);
                   }}
-                  placeholder="Search projects and flows"
+                  placeholder={t('shell.sidebar.search')}
                   className="h-7 w-full rounded-md border border-input bg-field pr-2 pl-6 text-[11px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                 />
               </div>
@@ -678,7 +682,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                 className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
               >
                 <FolderPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="truncate">Open a folder…</span>
+                <span className="truncate">{t('shell.sidebar.openFolder')}</span>
               </button>
             ) : null}
             {shownProjects.map((workspaceProject) => {
@@ -698,7 +702,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       type="button"
                       data-testid={`sidebar-project-expand-${workspaceProject.id}`}
                       aria-expanded={expanded}
-                      aria-label={`${expanded ? 'Hide' : 'Show'} the sessions of ${workspaceProject.name}`}
+                      aria-label={t(expanded ? 'shell.sidebar.hideSessions' : 'shell.sidebar.showSessions', { name: workspaceProject.name })}
                       onClick={(): void => {
                         useNavigationStore.getState().toggleExpandedProject(workspaceProject.id);
                       }}
@@ -761,7 +765,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                                 className="h-2.5 w-2.5 shrink-0"
                                 aria-hidden="true"
                               />
-                              <span>Non-Git</span>
+                              <span>{t('shell.sidebar.nonGit')}</span>
                             </>
                           )}
                         </span>
@@ -799,7 +803,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               );
             })}
             {projects.length > 0 && shownProjects.length === 0 && normalizedQuery.length > 0 ? (
-              <p className="px-2.5 py-1.5 text-[11px] text-muted-foreground">No projects match "{searchQuery.trim()}"</p>
+              <p className="px-2.5 py-1.5 text-[11px] text-muted-foreground">{t('shell.sidebar.noMatch', { query: searchQuery.trim() })}</p>
             ) : null}
 
             <button
@@ -813,7 +817,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               }
             >
               <Bot className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="truncate">Global agent library</span>
+              <span className="truncate">{t('shell.sidebar.agentLibrary')}</span>
               <span
                 data-testid="sidebar-global-agent-count"
                 className="ml-auto text-[11px] leading-none tabular-nums text-muted-foreground/70"
@@ -823,7 +827,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
             </button>
 
             {shownFlows.length > 0 ? (
-              <div className="flex h-6 items-center pt-3 pl-2.5 text-[11px] font-medium text-muted-foreground/80">Flows</div>
+              <div className="flex h-6 items-center pt-3 pl-2.5 text-[11px] font-medium text-muted-foreground/80">{t('shell.page.flows')}</div>
             ) : null}
             {shownFlows.map((flow) => (
               <div key={flow.id} data-archived={flow.archived_at_utc_ms != null ? 'true' : 'false'} className="group flex items-center gap-0.5">
@@ -858,7 +862,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                 className="mt-2 flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
               >
                 <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                {showArchived ? 'Hide archived' : 'Show archived'}
+                {t(showArchived ? 'shell.sidebar.hideArchived' : 'shell.sidebar.showArchived')}
               </button>
             ) : null}
           </div>
@@ -880,7 +884,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           <TooltipTrigger>
             <Button
               type="button" variant="ghost" size="icon" testId="sidebar-stop-everything"
-              ariaLabel="Stop everything" ariaBusy={stopping} disabled={stopping} onClick={handleStopEverything}
+              ariaLabel={t('shell.sidebar.stopEverything')} ariaBusy={stopping} disabled={stopping} onClick={handleStopEverything}
               className="relative text-status-error hover:bg-status-error/12 hover:text-status-error"
             >
               <OctagonX aria-hidden="true" />
@@ -889,14 +893,14 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               ) : null}
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="top">{stopping ? 'Stopping…' : stopError !== null ? stopHint : `Stop everything: ${stopHint}`}</TooltipContent>
+          <TooltipContent side="top">{stopping ? t('shell.sidebar.stopping') : stopError !== null ? stopHint : t('shell.sidebar.stopEverythingHint', { hint: stopHint })}</TooltipContent>
         </Tooltip>
       </SidebarFooter>
 
       <Dialog open={shownPluginPage !== undefined} onOpenChange={(open): void => { if (!open) setOpenPluginPage(null); }}>
-        <DialogContent ariaLabel={shownPluginPage?.surface.title ?? 'Plugin page'} className="max-w-4xl overflow-y-auto p-6" testId="plugin-page">
+        <DialogContent ariaLabel={shownPluginPage?.surface.title ?? t('shell.sidebar.pluginPage')} className="max-w-4xl overflow-y-auto p-6" testId="plugin-page">
           {shownPluginPage !== undefined && pluginPageHost !== null ? (
-            <PluginSurfaceView selected={shownPluginPage} scope={APP_SCOPE} host={pluginPageHost} unavailable={activeProjectId === null ? 'Open a project to see this.' : null} />
+            <PluginSurfaceView selected={shownPluginPage} scope={APP_SCOPE} host={pluginPageHost} unavailable={activeProjectId === null ? t('shell.sidebar.pluginNeedsProject') : null} />
           ) : null}
         </DialogContent>
       </Dialog>

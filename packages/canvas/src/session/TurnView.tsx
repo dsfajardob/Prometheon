@@ -40,7 +40,8 @@ import {
 import type { RunningInvocation } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, useI18n } from '@prometheon/ui';
+import type { UseI18nResult } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
 import { PersonAnswers, personAnswered } from './PersonAnswers';
@@ -122,16 +123,16 @@ function getStatusPillClass(status: SessionTurn['status']): string {
 }
 
 /** When a step marked before or after runs, as the turn's metadata says it; `null` for a step of the rounds. */
-function placeText(place: StepPlace, round: number): string | null {
+function placeText(place: StepPlace, round: number, t: UseI18nResult['t']): string | null {
   switch (place) {
     case 'before':
-      return 'Once, before cards';
+      return t('turn.place.before');
     case 'main':
       return null;
     case 'each_round':
-      return `After each round · Round ${String(round)}`;
+      return t('turn.place.eachRound', { round });
     case 'session_end':
-      return 'Once, at session end';
+      return t('turn.place.sessionEnd');
     default:
       return place satisfies never;
   }
@@ -260,6 +261,7 @@ function FlowStepChildren(props: { readonly session: Session; readonly steps: re
   const [restarts, setRestarts] = useState<number>(0);
   const [busyNode, setBusyNode] = useState<string | null>(null);
   const [restartError, setRestartError] = useState<string | null>(null);
+  const { t } = useI18n();
   const tree = useSessionTree(client, session.id, true, session.updated_at_utc_ms + restarts);
   const latest = (nodeId: string): SessionTreeRow | undefined => {
     let found: SessionTreeRow | undefined;
@@ -273,13 +275,13 @@ function FlowStepChildren(props: { readonly session: Session; readonly steps: re
     setBusyNode(nodeId);
     setRestartError(null);
     client.restartSubFlow(session.id, nodeId).then((child) => { rememberSession(child); setRestarts((n) => n + 1); }, (error: unknown) => {
-      setRestartError(error instanceof Error ? error.message : 'The flow step could not start again.');
+      setRestartError(error instanceof Error ? error.message : t('turn.restartFailed'));
     }).finally(() => { setBusyNode(null); });
   };
   const started = steps.flatMap((step) => { const row = latest(step.node_id); return row === undefined ? [] : [{ step, row }]; });
   if (started.length === 0) return null;
   return (
-    <section data-testid="turn-flow-steps" aria-label="Sessions inside" className="space-y-1.5 text-xs">
+    <section data-testid="turn-flow-steps" aria-label={t('usage.sessionsInside')} className="space-y-1.5 text-xs">
       {started.map(({ step, row }) => {
         const state = childSessionState(row, known.find((s) => s.id === row.session_id));
         const open = (): void => { openTreeSession(client, row.session_id); };
@@ -288,14 +290,14 @@ function FlowStepChildren(props: { readonly session: Session; readonly steps: re
             <span className={`size-2 shrink-0 rounded-full ${formatSessionStatusDotClass(row.status)}${row.status === 'Running' ? ' animate-pulse' : ''}`} aria-hidden="true" />
             <span className="truncate font-medium text-foreground">{step.label}</span>
             <span data-testid={`turn-flow-step-state-${step.node_id}`} className={state.tone}>{state.text}</span>
-            {row.attempt != null ? <span className="tabular-nums text-muted-foreground">{`Attempt ${String(row.attempt)}`}</span> : null}
-            {state.action === 'open' ? <Button variant="secondary" size="xs" testId={`turn-flow-step-open-${step.node_id}`} onClick={open}>Open session inside</Button> : null}
+            {row.attempt != null ? <span className="tabular-nums text-muted-foreground">{t('turn.attempt', { n: row.attempt })}</span> : null}
+            {state.action === 'open' ? <Button variant="secondary" size="xs" testId={`turn-flow-step-open-${step.node_id}`} onClick={open}>{t('turn.openInside')}</Button> : null}
             {state.action === 'failed' ? (
               <>
-                <Button variant="secondary" size="xs" testId={`turn-flow-step-go-on-${step.node_id}`} onClick={open}>Go on inside</Button>
+                <Button variant="secondary" size="xs" testId={`turn-flow-step-go-on-${step.node_id}`} onClick={open}>{t('turn.goOnInside')}</Button>
                 <Button variant="ghost" size="xs" testId={`turn-flow-step-restart-${step.node_id}`} disabled={busyNode !== null} onClick={() => { restart(step.node_id); }}>
                   <RotateCcw />
-                  Start it again
+                  {t('turn.startAgain')}
                 </Button>
               </>
             ) : null}
@@ -358,6 +360,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     turn.output_spec.expected_kind ?? 'Text',
   );
   const [messageText, setMessageText] = useState<string>('');
+  const { t } = useI18n();
   const [cardsJsonDraft, setCardsJsonDraft] = useState<string>('');
   const [cardsSyncError, setCardsSyncError] = useState<string | null>(null);
   const [cardsSyncSuccess, setCardsSyncSuccess] = useState<string | null>(null);
@@ -451,7 +454,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
   const canReviseSpec = canReviseSpecForTurn(session, turn);
   const place = stepPlace(launchedStep(session, turn));
-  const runsText = placeText(place, Math.max(1, session.current_round));
+  const runsText = placeText(place, Math.max(1, session.current_round), t);
   const fromBefore = beforeOutputsFeeding(session, turn);
 
   const { supportsCards: turnSupportsCards, producerName: resolvedCardProducerName } =
@@ -502,18 +505,18 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       if (result === null) {
         const storeError = useSessionStore.getState().errorMessage;
         setCardsSyncError(
-          storeError ?? 'Failed to sync structured cards to the Kanban board.',
+          storeError ?? t('turn.syncFailed'),
         );
         return;
       }
       setCardsSyncSuccess(
-        `Synced ${String(parsed.cards.length)} card(s) to the Board.`,
+        t('turn.synced', { count: parsed.cards.length }),
       );
     } catch (err: unknown) {
       setCardsSyncError(
         err instanceof Error
           ? err.message
-          : 'Failed to sync structured cards to the Kanban board.',
+          : t('turn.syncFailed'),
       );
     } finally {
       setSyncingCards(false);
@@ -571,7 +574,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     if (reviseSubmitting) return;
     const trimmedNote = reviseNote.trim();
     const trimmedMd = reviseMarkdown.trim();
-    if (trimmedNote.length === 0 && trimmedMd.length === 0) { setReviseError('Enter a revision comment or updated spec markdown.'); return; }
+    if (trimmedNote.length === 0 && trimmedMd.length === 0) { setReviseError(t('turn.revise.empty')); return; }
     setReviseSubmitting(true);
     setReviseError(null);
     const req: ReviseSessionSpecRequest = {
@@ -581,9 +584,9 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     };
     try {
       const resp = await useSessionStore.getState().reviseSessionSpec(session.id, req);
-      if (resp === null) { setReviseError(useSessionStore.getState().errorMessage ?? 'Failed to revise spec.'); return; }
+      if (resp === null) { setReviseError(useSessionStore.getState().errorMessage ?? t('turn.revise.failed')); return; }
       setReviseOpen(false); setReviseNote(''); setReviseMarkdown(''); setReviseResetCards(false);
-      setReviseNotice(resp.spec_version != null ? `Spec revised to v${String(resp.spec_version)}.` : 'Spec revision recorded.');
+      setReviseNotice(resp.spec_version != null ? t('turn.revise.done', { version: resp.spec_version }) : t('turn.revise.recorded'));
     } finally { setReviseSubmitting(false); }
   };
 
@@ -621,7 +624,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             {canReviseSpec ? (
               <Button variant="secondary" testId="turn-revise-spec-button" onClick={() => { setReviseError(null); setReviseOpen(true); }}>
                 <FileText />
-                Revise spec
+                {t('turn.reviseSpec')}
               </Button>
             ) : null}
 
@@ -633,7 +636,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               }}
             >
               <Pencil />
-              Edit turn
+              {t('turn.edit')}
             </Button>
 
             {canCompleteWithoutOutput ? (
@@ -645,7 +648,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 }}
               >
                 <Check />
-                Complete (no output)
+                {t('turn.completeNoOutput')}
               </Button>
             ) : null}
 
@@ -660,7 +663,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 }}
               >
                 <Play />
-                Start turn
+                {t('turn.start')}
               </Button>
             ) : null}
 
@@ -674,7 +677,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 }}
               >
                 <Check />
-                Approve &amp; Continue
+                {t('turn.approveContinue')}
               </Button>
             ) : null}
 
@@ -685,12 +688,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 onClick={() => {
                   setRetryError(null);
                   void useSessionStore.getState().retryTurn(session.id, turn.id).then((ok) => {
-                    if (!ok) setRetryError(useSessionStore.getState().errorMessage ?? 'The turn could not be retried.');
+                    if (!ok) setRetryError(useSessionStore.getState().errorMessage ?? t('turn.retryFailed'));
                   });
                 }}
               >
                 <RotateCcw />
-                Retry turn
+                {t('turn.retry')}
               </Button>
             ) : null}
           </div>
@@ -698,7 +701,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
         {gatesReadFailed && gate === null && turn.status === 'WaitingForYou' ? (
           <p role="status" data-testid="turn-gates-read-failed" className="flex items-center gap-2 text-xs text-muted-foreground">
-            Could not read decisions.
+            {t('turn.gatesReadFailed')}
             <Button
               variant="ghost"
               size="sm"
@@ -709,7 +712,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 void useSessionStore.getState().loadGates().finally(() => { setRereading(false); });
               }}
             >
-              Try again
+              {t('ui.error.tryAgain')}
             </Button>
           </p>
         ) : null}
@@ -720,8 +723,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <ChangeSetReviewPanel session={session} turn={turn} onDraftsChange={setStepDrafts} />
         <AnswerGatePanel sessionId={session.id} scope={{ kind: 'turn', turnId: turn.id }} />
         {reviewQueue.length > 0 ? (
-          <section data-testid="turn-review-queue" aria-label="Waiting for your review" className="space-y-2">
-            <SectionHeading title={`Waiting for your review (${String(reviewQueue.length)})`} hint="↑/↓ or j/k, Enter to review" />
+          <section data-testid="turn-review-queue" aria-label={t('turn.reviewQueue')} className="space-y-2">
+            <SectionHeading title={`${t('turn.reviewQueue')} (${String(reviewQueue.length)})`} hint={t('turn.reviewQueueHint')} />
             <ul className="divide-y divide-border rounded-lg border border-border bg-card">
               {reviewQueue.map(({ card }, index) => {
                 const selected = index === activeReviewIndex;
@@ -737,7 +740,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                     >
                       <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{card.code}</span>
                       <span className="min-w-0 flex-1 truncate font-medium">{card.title}</span>
-                      <span className="shrink-0 text-[11px] text-muted-foreground">Review</span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">{t('turn.review')}</span>
                     </button>
                   </li>
                 );
@@ -765,25 +768,25 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
         <dl className="grid grid-cols-2 gap-x-6 gap-y-4 text-xs sm:grid-cols-4">
           <div>
-            <dt className="text-xs text-muted-foreground">{runsText === null ? 'Round' : 'Runs'}</dt>
+            <dt className="text-xs text-muted-foreground">{runsText === null ? t('glossary.round.label') : t('turn.meta.runs')}</dt>
             <dd data-testid="turn-meta-runs" className="mt-1 font-medium tabular-nums text-foreground">
               {runsText ?? String(turn.round)}
             </dd>
           </div>
           <div>
-            <dt className="text-xs text-muted-foreground">Started</dt>
+            <dt className="text-xs text-muted-foreground">{t('turn.meta.started')}</dt>
             <dd className="mt-1 font-medium tabular-nums text-foreground">
               {formatDateTimeStamp(turn.started_at_utc_ms)}
             </dd>
           </div>
           <div>
-            <dt className="text-xs text-muted-foreground">Ended</dt>
+            <dt className="text-xs text-muted-foreground">{t('turn.meta.ended')}</dt>
             <dd className="mt-1 font-medium tabular-nums text-foreground">
               {formatDateTimeStamp(turn.ended_at_utc_ms)}
             </dd>
           </div>
           <div>
-            <dt className="text-xs text-muted-foreground">Duration</dt>
+            <dt className="text-xs text-muted-foreground">{t('turn.meta.duration')}</dt>
             <dd className="mt-1 font-medium tabular-nums text-foreground">
               {turn.duration_ms > 0
                 ? formatDurationCompact(turn.duration_ms)
@@ -791,29 +794,29 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             </dd>
           </div>
           <div className="col-span-2">
-            <dt className="text-xs text-muted-foreground">Requires</dt>
+            <dt className="text-xs text-muted-foreground">{t('turn.meta.requires')}</dt>
             <dd className="mt-1 flex items-center gap-1.5 text-foreground">
               <Check className="size-3.5 text-status-success" />
-              <span>{turn.requires || 'Workspace ready'}</span>
+              <span>{turn.requires || t('turn.workspaceReady')}</span>
             </dd>
           </div>
           <div className="col-span-2">
-            <dt className="text-xs text-muted-foreground">Expected output</dt>
+            <dt className="text-xs text-muted-foreground">{t('turn.meta.expectedOutput')}</dt>
             <dd className="mt-1 text-foreground">
               {formatTurnOutputExpectation(turn.output_spec)}
             </dd>
           </div>
           {fromBefore.length > 0 ? (
             <div className="col-span-2">
-              <dt className="text-xs text-muted-foreground">Takes from before</dt>
+              <dt className="text-xs text-muted-foreground">{t('turn.meta.fromBefore')}</dt>
               <dd data-testid="turn-meta-from-before" className="mt-1 text-foreground">{fromBefore.join(', ')}</dd>
             </div>
           ) : null}
           {place === 'each_round' || place === 'session_end' ? (
             <div className="col-span-2">
-              <dt className="text-xs text-muted-foreground">Receives</dt>
+              <dt className="text-xs text-muted-foreground">{t('turn.meta.receives')}</dt>
               <dd data-testid="turn-meta-receives" className="mt-1 text-foreground">
-                {place === 'each_round' ? 'The finished cards and deliveries of this round' : 'The finished cards and deliveries of the session'}
+                {t(place === 'each_round' ? 'turn.receives.round' : 'turn.receives.session')}
               </dd>
             </div>
           ) : null}
@@ -824,23 +827,23 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       {canCompleteWithOutput ? (
         <form onSubmit={handleCompleteWithOutput} className="space-y-2">
           <SectionHeading
-            title="Record output and complete"
-            hint={`${turn.output_spec.requirement} output`}
+            title={t('turn.recordOutput')}
+            hint={t('newSession.outputRequirement', { requirement: t(`newSession.requirement.${turn.output_spec.requirement}`) })}
           />
           <div className="grid grid-cols-12 gap-2">
             <input
               type="text"
               data-testid="turn-output-label-input"
-              aria-label="Output label"
+              aria-label={t('turn.outputLabel')}
               value={outputLabel}
               onChange={(e) => {
                 setOutputLabel(e.target.value);
               }}
-              placeholder="Output label (e.g. Architecture notes)"
+              placeholder={t('turn.outputLabelPlaceholder')}
               className={`${FIELD_CLASS} col-span-4`}
             />
             <select
-              aria-label="Output kind"
+              aria-label={t('turn.outputKind')}
               value={outputKind}
               onChange={(e) => {
                 const found = ALL_OUTPUT_KINDS.find(
@@ -861,12 +864,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             <input
               type="text"
               data-testid="turn-output-summary-input"
-              aria-label="Output summary"
+              aria-label={t('turn.outputSummary')}
               value={outputSummary}
               onChange={(e) => {
                 setOutputSummary(e.target.value);
               }}
-              placeholder="Summary of what was done..."
+              placeholder={t('turn.outputSummaryPlaceholder')}
               className={`${FIELD_CLASS} col-span-4`}
             />
             <Button
@@ -875,7 +878,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               testId="turn-complete-with-output"
               className="col-span-2"
             >
-              Complete with output
+              {t('turn.completeWithOutput')}
             </Button>
           </div>
         </form>
@@ -885,11 +888,11 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       {turnSupportsCards ? (
         <section data-testid="turn-structured-cards-panel" className="space-y-2">
           <SectionHeading
-            title="Structured cards"
+            title={t('turn.structuredCards')}
             hint={
               resolvedCardProducerName !== null
-                ? `author: ${resolvedCardProducerName}`
-                : 'Unassigned'
+                ? t('turn.author', { name: resolvedCardProducerName })
+                : t('turn.unassigned')
             }
             actions={
               <Button
@@ -908,7 +911,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   setCardsSyncSuccess(null);
                 }}
               >
-                Draft template from brief
+                {t('turn.draftFromBrief')}
               </Button>
             }
           />
@@ -916,7 +919,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <textarea
             rows={6}
             data-testid="turn-cards-json-input"
-            aria-label="Structured cards JSON"
+            aria-label={t('turn.cardsJson')}
             value={cardsJsonDraft}
             onChange={(e) => {
               setCardsJsonDraft(e.target.value);
@@ -951,7 +954,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               }}
             >
               <Kanban />
-              Sync cards to Board
+              {t('turn.syncCards')}
             </Button>
           </div>
         </section>
@@ -959,10 +962,10 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
       {/* Outputs */}
       <section className="space-y-1">
-        <SectionHeading title="Outputs" count={turn.outputs.length} />
+        <SectionHeading title={t('turn.outputs')} count={turn.outputs.length} />
         {turn.outputs.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
-            No output recorded for this turn.
+            {t('turn.noOutputs')}
           </p>
         ) : (
           <ul>
@@ -998,7 +1001,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                       testId="turn-output-open-board"
                       onClick={onOpenBoard}
                     >
-                      View on Board
+                      {t('turn.viewOnBoard')}
                     </Button>
                   ) : null}
                   {output.branch_or_path !== null &&
@@ -1026,14 +1029,14 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       {/* Test results */}
       {turnTestRuns.length > 0 ? (
         <section data-testid="turn-test-results" className="space-y-2">
-          <SectionHeading title="Test results" count={turnTestRuns.length} />
+          <SectionHeading title={t('turn.testResults')} count={turnTestRuns.length} />
           <TestResultsPanel runs={turnTestRuns} testIdPrefix="turn-tests" />
         </section>
       ) : null}
 
       {showPreview ? (
         <section data-testid="turn-preview-section" className="space-y-2">
-          <SectionHeading title="Preview" />
+          <SectionHeading title={t('turn.preview')} />
           <PreviewControlsPanel
             folders={projectFolders} sessionId={session.id} client={client} testIdPrefix="turn-preview"
             onSubmitComment={async (body) => {
@@ -1049,21 +1052,19 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       {/* Agents, or for a per-card turn how far its selected cards got */}
       {turn.card_progress != null ? (
         <section className="space-y-1">
-          <SectionHeading title="Cards" />
-          <p data-testid="turn-card-progress" className="text-[13px] text-foreground">
-            <span className="tabular-nums">{String(turn.card_progress.moved_on)}</span> of{' '}
-            <span className="tabular-nums">{String(turn.card_progress.selected)}</span>{' '}
-            {turn.card_progress.selected === 1 ? 'card has' : 'cards have'} moved on
+          <SectionHeading title={t('palette.kind.card')} />
+          <p data-testid="turn-card-progress" className="text-[13px] tabular-nums text-foreground">
+            {t(turn.card_progress.selected === 1 ? 'turn.cardProgress.one' : 'turn.cardProgress.other', { moved: turn.card_progress.moved_on, selected: turn.card_progress.selected })}
           </p>
         </section>
       ) : (
       <section className="space-y-1">
-        <SectionHeading title="Agents" count={turn.agents.length} />
+        <SectionHeading title={t('shell.page.agents')} count={turn.agents.length} />
         {turn.agents.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
             {shownStatus === 'WaitingForYou'
-              ? 'No agent runs in this turn: waiting for you.'
-              : 'No agent runs recorded for this turn.'}
+              ? t('turn.noAgentRunsWaiting')
+              : t('turn.noAgentRuns')}
           </p>
         ) : (
           <ul>
@@ -1114,7 +1115,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
       {invocations.length > 0 ? (
         <section data-testid="turn-invocations-section" className="space-y-1">
-          <SectionHeading title="Invocations" count={invocations.length} />
+          <SectionHeading title={t('turn.invocations')} count={invocations.length} />
           <ul>{invocations.map((inv) => {
             const agentLabel = turn.agents.find((a) => a.agent_id === inv.agent_id)?.agent_name ?? agents.find((a) => a.id === inv.agent_id)?.name ?? inv.agent_id;
             // A run that asked ends as a cancelled run: it is never called failed or stopped.
@@ -1125,13 +1126,13 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   <span className="flex min-w-0 items-center gap-3">
                     <span className="font-medium text-foreground">{agentLabel}</span>
                     <span className="truncate font-mono text-[11px] text-muted-foreground">{inv.id}</span>
-                    <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{`Iteration ${String(inv.iteration)}`}</span>
+                    <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{t('turn.iteration', { n: inv.iteration })}</span>
                   </span>
                   <span className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
                     <span>{inv.duration_ms > 0 ? formatDurationCompact(inv.duration_ms) : '—'}</span>
                     <InvocationKpis kpis={inv.custom_kpis ?? []} />
                     <span>{invocationTokens(inv)}</span>
-                    <span className={inv.succeeded ? 'text-status-success' : asked ? 'text-muted-foreground' : 'text-status-error'}>{inv.succeeded ? 'Succeeded' : asked ? 'Asked a question' : 'Failed'}</span>
+                    <span className={inv.succeeded ? 'text-status-success' : asked ? 'text-muted-foreground' : 'text-status-error'}>{inv.succeeded ? t('status.succeeded') : asked ? t('turn.asked') : t('status.failed')}</span>
                   </span>
                 </button>
               </li>
@@ -1142,11 +1143,11 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
       {/* Conversation */}
       <section className="space-y-2">
-        <SectionHeading title="Conversation" />
+        <SectionHeading title={t('turn.conversation')} />
         <PersonAnswers questions={turnQuestions} testId="turn-person-answers" />
         {turn.conversation.length === 0 && personAnswered(turnQuestions).length > 0 ? null : turn.conversation.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
-            No question, answer or brief was exchanged.
+            {t('turn.noConversation')}
           </p>
         ) : (
           <div className="space-y-1.5">
@@ -1175,12 +1176,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <form onSubmit={handleSendMessage} className="flex gap-2">
           <input
             type="text"
-            aria-label="Message to this turn"
+            aria-label={t('turn.message')}
             value={messageText}
             onChange={(e) => {
               setMessageText(e.target.value);
             }}
-            placeholder="Post an answer or brief note to this turn..."
+            placeholder={t('turn.messagePlaceholder')}
             className={`${FIELD_CLASS} flex-1`}
           />
           <Button
@@ -1189,7 +1190,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             disabled={messageText.trim().length === 0}
           >
             <Send />
-            Send
+            {t('turn.send')}
           </Button>
         </form>
       </section>
@@ -1203,10 +1204,10 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
       {/* Activity */}
       <section className="space-y-2">
-        <SectionHeading title="Activity" />
+        <SectionHeading title={t('turn.activity')} />
         {turn.activity.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
-            No activity logged yet.
+            {t('turn.noActivity')}
           </p>
         ) : (
           <div className="space-y-1.5 text-xs">
@@ -1232,27 +1233,27 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       <Dialog open={reviseOpen} onOpenChange={setReviseOpen}>
         <DialogContent testId="revise-spec-dialog">
           <DialogHeader>
-            <DialogTitle>Revise linked spec</DialogTitle>
-            <DialogDescription>Submit a revision comment or updated spec markdown for this turn&apos;s contract.</DialogDescription>
+            <DialogTitle>{t('turn.revise.title')}</DialogTitle>
+            <DialogDescription>{t('turn.revise.description')}</DialogDescription>
           </DialogHeader>
           <form onSubmit={(event) => { void handleReviseSpecSubmit(event); }} className="space-y-3 px-5 py-4">
             <label className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-muted-foreground">Revision comment</span>
-              <textarea rows={2} data-testid="revise-spec-note-input" aria-label="Revision note" value={reviseNote} onChange={(e) => setReviseNote(e.target.value)} placeholder="Describe what changed in the requirements..." className={`${FIELD_CLASS} h-auto w-full py-2`} />
+              <span className="text-xs font-medium text-muted-foreground">{t('turn.revise.comment')}</span>
+              <textarea rows={2} data-testid="revise-spec-note-input" aria-label={t('turn.revise.comment')} value={reviseNote} onChange={(e) => setReviseNote(e.target.value)} placeholder={t('turn.revise.commentPlaceholder')} className={`${FIELD_CLASS} h-auto w-full py-2`} />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-muted-foreground">Updated spec markdown (optional)</span>
-              <textarea rows={5} data-testid="revise-spec-markdown-input" aria-label="Updated spec markdown" value={reviseMarkdown} onChange={(e) => setReviseMarkdown(e.target.value)} placeholder="# Updated Product Spec..." className={`${FIELD_CLASS} h-auto w-full py-2 font-mono text-[11px]`} />
+              <span className="text-xs font-medium text-muted-foreground">{t('turn.revise.markdown')}</span>
+              <textarea rows={5} data-testid="revise-spec-markdown-input" aria-label={t('turn.revise.markdown')} value={reviseMarkdown} onChange={(e) => setReviseMarkdown(e.target.value)} placeholder="# Updated Product Spec..." className={`${FIELD_CLASS} h-auto w-full py-2 font-mono text-[11px]`} />
             </label>
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
               <input type="checkbox" data-testid="revise-spec-reset-cards" checked={reviseResetCards} onChange={(e) => setReviseResetCards(e.target.checked)} className="size-3.5 accent-primary" />
-              <span>Reset board cards for updated spec</span>
+              <span>{t('turn.revise.resetCards')}</span>
             </label>
             {reviseError !== null ? <p data-testid="revise-spec-error" className="text-xs text-status-error">{reviseError}</p> : null}
             <DialogFooter className="border-t-0 px-0 pb-0">
-              <Button type="button" variant="ghost" size="sm" testId="revise-spec-cancel" disabled={reviseSubmitting} onClick={() => setReviseOpen(false)}>Cancel</Button>
+              <Button type="button" variant="ghost" size="sm" testId="revise-spec-cancel" disabled={reviseSubmitting} onClick={() => setReviseOpen(false)}>{t('ui.common.cancel')}</Button>
               <Button type="submit" variant="primary" size="sm" testId="revise-spec-submit" disabled={reviseSubmitting || (reviseNote.trim().length === 0 && reviseMarkdown.trim().length === 0)}>
-                {reviseSubmitting ? 'Revising...' : 'Submit revision'}
+                {reviseSubmitting ? t('turn.revise.submitting') : t('turn.revise.submit')}
               </Button>
             </DialogFooter>
           </form>
@@ -1305,6 +1306,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
   const turn = session.turns.find((t) => t.id === selectedTurnId) ?? null;
   const turnInvocations = useMemo<readonly InvocationRecord[]>(() => (turn === null ? [] : filterInvocationsForTurn(session, turn, allInvocations)), [session, turn, allInvocations]);
   const running = useRunningInvocations(session.id);
+  const { t: translateText } = useI18n();
 
   const handleUpdateTurn = async (
     turnId: TurnId,
@@ -1319,7 +1321,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
         data-testid="session-view-turn"
         className="mx-auto max-w-4xl px-6 py-10 text-center text-[13px] text-muted-foreground"
       >
-        Select or add a personalized turn from the turn line above.
+        {translateText('turn.empty')}
       </div>
     );
   }

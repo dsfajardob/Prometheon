@@ -4,26 +4,28 @@ import type {
   BrowseDirectoryResponse, PluginCopyFailure, PluginDataUsage, PluginListEntry, PluginSettingField,
   PluginState, PluginUpdatePreview, SettingsSectionProps, Value,
 } from '@prometheon/contracts';
-import { PluginsApiError, createPluginsApiClient, pluginErrorSentence, usePluginsStore } from '@prometheon/domain';
+import { PluginsApiError, createPluginsApiClient, usePluginsStore } from '@prometheon/domain';
+import { pluginErrorSentence } from './pluginErrorWords';
 import type { PluginsApiClient } from '@prometheon/domain';
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-  Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, PluginSettingsForm,
+  Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, PluginSettingsForm, getLocale, translate, useI18n,
 } from '@prometheon/ui';
+import type { Locale } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { PluginInstallBody } from './PluginInstallDialog';
 import { PluginUpdateBody, updateIsCurrent } from './PluginUpdateDialog';
 import { SettingsClientsContext } from './SettingsPage';
 
-const STATE_WORD: Readonly<Record<PluginState, string>> = { on: 'On', off: 'Off', needs_approval: 'Needs review', incompatible: 'Not compatible' };
+const STATE_WORD = { on: 'settings.plugins.state.on', off: 'settings.plugins.state.off', needs_approval: 'settings.plugins.state.review', incompatible: 'settings.plugins.state.incompatible' } as const satisfies Record<PluginState, string>;
 
 /** The one state word of a row. */
-export function pluginStateWord(entry: PluginListEntry): string {
+export function pluginStateWord(entry: PluginListEntry, locale: Locale = getLocale()): string {
   const ready = entry.update_available != null && (entry.state === 'on' || entry.state === 'off');
-  return ready ? 'Update ready' : STATE_WORD[entry.state];
+  return translate(locale, ready ? 'settings.plugins.state.update' : STATE_WORD[entry.state]);
 }
 
-const originOf = (e: PluginListEntry): string => (e.record == null ? 'Bundled' : e.record.pin.kind === 'commit' ? 'Git' : 'Local folder');
+const originOf = (e: PluginListEntry, locale: Locale): string => (e.record == null ? translate(locale, 'settings.plugins.bundled') : e.record.pin.kind === 'commit' ? 'Git' : translate(locale, 'settings.plugins.localFolder'));
 const projectName = (ws: string): string => ws.split(/[\\/]/).filter((p) => p.length > 0).pop() ?? ws;
 const appFields = (schema: readonly PluginSettingField[]): PluginSettingField[] => schema.filter((f) => f.scopes == null || f.scopes.includes('app'));
 const sizeText = (bytes: number): string => (bytes < 1024 ? `${String(bytes)} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
@@ -47,6 +49,7 @@ function SettingsBody(props: { readonly entry: PluginListEntry; readonly client:
   const values = { ...saved, ...draft };
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState<boolean>(false);
+  const { t } = useI18n();
   const save = async (): Promise<void> => {
     if (saving) return;
     setErrors({}); onError(null); setSaving(true);
@@ -65,7 +68,7 @@ function SettingsBody(props: { readonly entry: PluginListEntry; readonly client:
   return (
     <>
       <PluginSettingsForm schema={fields} values={values} errors={errors} onChange={(key, value): void => { setDraft((p) => ({ ...p, [key]: value })); }} />
-      <DialogFooter><Button variant="primary" size="sm" testId="plugin-settings-save" disabled={saving} onClick={(): void => { void save(); }}>Save</Button></DialogFooter>
+      <DialogFooter><Button variant="primary" size="sm" testId="plugin-settings-save" disabled={saving} onClick={(): void => { void save(); }}>{t('plans.save')}</Button></DialogFooter>
     </>
   );
 }
@@ -75,13 +78,14 @@ function UninstallBody(props: { readonly usage: readonly PluginDataUsage[] | nul
   const usage = props.usage?.filter((u) => u.bytes > 0) ?? null;
   const { busy } = props;
   const [deleteData, setDeleteData] = useState<boolean>(false);
+  const { t } = useI18n();
   // No size when it could not be read: '0 B' would look like a measurement.
   const bytes = usage?.reduce((sum, u) => sum + u.bytes, 0) ?? null;
   return (
     <>
-      <AlertDialogDescription>It is removed from the app. Its data stays in your projects unless you delete it too.</AlertDialogDescription>
-      {usage === null ? <p className="text-xs text-muted-foreground">The size of its data could not be read.</p>
-        : usage.length === 0 ? <p className="text-xs text-muted-foreground">It keeps no data in your projects.</p> : (
+      <AlertDialogDescription>{t('settings.plugins.uninstallBody')}</AlertDialogDescription>
+      {usage === null ? <p className="text-xs text-muted-foreground">{t('settings.plugins.sizeUnknown')}</p>
+        : usage.length === 0 ? <p className="text-xs text-muted-foreground">{t('settings.plugins.noData')}</p> : (
           <ul className="space-y-1 text-xs" data-testid="plugin-uninstall-projects">
             {usage.map((u) => <li key={u.workspace} className="flex justify-between gap-4"><span className="text-foreground">{projectName(u.workspace)}</span><span className="text-muted-foreground tabular-nums">{sizeText(u.bytes)}</span></li>)}
           </ul>
@@ -89,13 +93,13 @@ function UninstallBody(props: { readonly usage: readonly PluginDataUsage[] | nul
       {usage === null || usage.length > 0 ? (
         <label className="flex items-center gap-2 text-xs text-foreground">
           <input type="checkbox" checked={deleteData} data-testid="plugin-uninstall-delete-data" className="size-4 accent-primary" onChange={(e): void => { setDeleteData(e.currentTarget.checked); }} />
-          {usage !== null && usage.length > 1 ? 'Also delete its data in these projects' : 'Also delete its data'}
+          {t(usage !== null && usage.length > 1 ? 'settings.plugins.deleteDataMany' : 'settings.plugins.deleteData')}
           {bytes !== null && <span className="text-muted-foreground tabular-nums" data-testid="plugin-uninstall-size">{sizeText(bytes)}</span>}
         </label>
       ) : null}
       <AlertDialogFooter>
-        <Button variant="ghost" size="sm" testId="plugin-uninstall-cancel" onClick={props.onCancel}>Cancel</Button>
-        <Button variant="destructive" size="sm" testId="plugin-uninstall-confirm" disabled={busy} onClick={(): void => { props.onConfirm(deleteData); }}>Uninstall</Button>
+        <Button variant="ghost" size="sm" testId="plugin-uninstall-cancel" onClick={props.onCancel}>{t('ui.common.cancel')}</Button>
+        <Button variant="destructive" size="sm" testId="plugin-uninstall-confirm" disabled={busy} onClick={(): void => { props.onConfirm(deleteData); }}>{t('settings.plugins.uninstall')}</Button>
       </AlertDialogFooter>
     </>
   );
@@ -113,6 +117,7 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
   const { installed, available, loaded, error, copyFailures } = usePluginsStore();
   const [open, setOpen] = useState<Open | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const { t, locale } = useI18n();
   useEffect((): void => { void usePluginsStore.getState().refresh(client); }, [client]);
   useEffect((): void => {
     if (focusedEntryId === null || !loaded) return;
@@ -146,12 +151,12 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
       <li key={id} data-plugin-id={id} data-testid={`plugin-row-${id}`} className="flex items-start justify-between gap-6 py-3">
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-foreground">{name} <span className="text-xs font-normal text-muted-foreground tabular-nums">{version}</span></p>
-          <p className="text-xs text-muted-foreground">{originOf(entry)} · <span data-testid={`plugin-state-${id}`}>{pluginStateWord(entry)}</span></p>
+          <p className="text-xs text-muted-foreground">{originOf(entry, locale)} · <span data-testid={`plugin-state-${id}`}>{pluginStateWord(entry, locale)}</span></p>
           {(entry.state === 'needs_approval' || entry.state === 'incompatible') && entry.state_reason != null
             ? <p className="text-xs text-muted-foreground" data-testid={`plugin-reason-${id}`}>{entry.state_reason}</p> : null}
           {entry.env.length > 0 ? (
             <p className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground" data-testid={`plugin-env-${id}`}>
-              {entry.env.map((v) => <span key={v.name}><span className="font-mono">{v.name}</span> {v.is_set ? 'set' : 'not set'}</span>)}
+              {entry.env.map((v) => <span key={v.name}><span className="font-mono">{v.name}</span> {t(v.is_set ? 'settings.plugins.envSet' : 'settings.plugins.envNotSet')}</span>)}
             </p>
           ) : null}
         </div>
@@ -167,15 +172,15 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
     const on = typeof target === 'boolean' ? target : entry.state === 'on';
     return (
       <>
-        <ActionMenu ariaLabel={`More actions for ${name}`} testId={`plugin-menu-${id}`}>
-          {appFields(entry.manifest.settings_schema).length > 0 ? <DropdownMenuItem disabled={waiting} testId={`plugin-open-settings-${id}`} onSelect={(): void => { setOpen({ kind: 'settings', entry }); }}>Settings</DropdownMenuItem> : null}
-          <DropdownMenuItem disabled={waiting} testId={`plugin-update-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'update', entry, preview: await client.previewUpdate(id) })); }}>Check for updates</DropdownMenuItem>
-          {entry.record?.previous_pin != null ? <DropdownMenuItem disabled={waiting} testId={`plugin-rollback-${id}`} onSelect={(): void => { void act(id, name, async () => (await client.rollback(id)).copy_failures ?? []); }}>Roll back</DropdownMenuItem> : null}
-          <DropdownMenuItem disabled={waiting} testId={`plugin-usage-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'usage', entry, usage: await client.dataUsage(id) })); }}>Data usage</DropdownMenuItem>
-          <DropdownMenuItem disabled={waiting} destructive testId={`plugin-uninstall-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'uninstall', entry, usage: await client.dataUsage(id).catch(() => null) })); }}>Uninstall</DropdownMenuItem>
+        <ActionMenu ariaLabel={t('project.moreActions', { name })} testId={`plugin-menu-${id}`}>
+          {appFields(entry.manifest.settings_schema).length > 0 ? <DropdownMenuItem disabled={waiting} testId={`plugin-open-settings-${id}`} onSelect={(): void => { setOpen({ kind: 'settings', entry }); }}>{t('settings.plugins.settings')}</DropdownMenuItem> : null}
+          <DropdownMenuItem disabled={waiting} testId={`plugin-update-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'update', entry, preview: await client.previewUpdate(id) })); }}>{t('settings.plugins.checkUpdates')}</DropdownMenuItem>
+          {entry.record?.previous_pin != null ? <DropdownMenuItem disabled={waiting} testId={`plugin-rollback-${id}`} onSelect={(): void => { void act(id, name, async () => (await client.rollback(id)).copy_failures ?? []); }}>{t('settings.plugins.rollBack')}</DropdownMenuItem> : null}
+          <DropdownMenuItem disabled={waiting} testId={`plugin-usage-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'usage', entry, usage: await client.dataUsage(id) })); }}>{t('settings.plugins.dataUsage')}</DropdownMenuItem>
+          <DropdownMenuItem disabled={waiting} destructive testId={`plugin-uninstall-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'uninstall', entry, usage: await client.dataUsage(id).catch(() => null) })); }}>{t('settings.plugins.uninstall')}</DropdownMenuItem>
         </ActionMenu>
         <input
-          type="checkbox" role="switch" aria-checked={on} checked={on} aria-busy={waiting} aria-label={`${name} on for the app`} data-testid={`plugin-switch-${id}`}
+          type="checkbox" role="switch" aria-checked={on} checked={on} aria-busy={waiting} aria-label={t('settings.plugins.switch', { name })} data-testid={`plugin-switch-${id}`}
           disabled={waiting || (entry.state !== 'on' && entry.state !== 'off')} className="size-4 accent-primary disabled:opacity-50"
           onChange={(e): void => {
             const enabled = e.currentTarget.checked;
@@ -191,25 +196,25 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
     switch (open.kind) {
       case 'install':
         return {
-          title: 'Install a plugin',
+          title: t('settings.entry.plugins-install'),
           body: <PluginInstallBody client={client} busy={pending.has('install')} act={(name, change): Promise<boolean> => act('install', name, change)} onDone={close} onError={setNotice} onBrowseDirectory={onBrowseDirectory} />,
         };
       case 'settings':
-        return { title: `${open.entry.manifest.name} settings`, body: <SettingsBody entry={open.entry} client={client} onDone={close} onError={setNotice} /> };
+        return { title: t('settings.plugins.settingsTitle', { name: open.entry.manifest.name }), body: <SettingsBody entry={open.entry} client={client} onDone={close} onError={setNotice} /> };
       case 'uninstall':
         return null;
       case 'update': {
         const { entry, preview } = open;
         const { plugin_id: id, name } = entry.manifest;
         return {
-          title: updateIsCurrent(preview) ? `${name} is up to date` : `Update ${name} to ${preview.to_version}?`,
+          title: updateIsCurrent(preview) ? t('settings.plugins.upToDate', { name }) : t('settings.plugins.updateTo', { name, version: preview.to_version }),
           body: <PluginUpdateBody entry={entry} preview={preview} client={client} busy={pending.has(id)} act={(change): Promise<boolean> => act(id, name, change)} onDone={close} />,
         };
       }
       case 'usage':
         return {
-          title: `${open.entry.manifest.name} data`,
-          body: open.usage.length === 0 ? <p className="text-xs text-muted-foreground">No data in any project.</p> : (
+          title: t('settings.plugins.dataTitle', { name: open.entry.manifest.name }),
+          body: open.usage.length === 0 ? <p className="text-xs text-muted-foreground">{t('settings.plugins.noDataAny')}</p> : (
             <ul className="space-y-1 text-xs" data-testid="plugin-usage-list">
               {open.usage.map((u) => <li key={u.workspace} className="flex justify-between gap-4"><span className="text-foreground">{projectName(u.workspace)}</span><span className="text-muted-foreground tabular-nums">{sizeText(u.bytes)}</span></li>)}
             </ul>
@@ -223,22 +228,22 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
   return (
     <div className="flex max-w-2xl flex-col" data-testid="settings-section-plugins">
       <div className="flex items-center justify-between gap-6 py-3">
-        <p className="text-xs text-muted-foreground">Plugins are off until you turn them on. Nothing here runs plugin code.</p>
-        <Button variant="primary" size="sm" testId="plugins-install" onClick={(): void => { setNotice(null); setOpen({ kind: 'install' }); }}>Install a plugin</Button>
+        <p className="text-xs text-muted-foreground">{t('settings.plugins.intro')}</p>
+        <Button variant="primary" size="sm" testId="plugins-install" onClick={(): void => { setNotice(null); setOpen({ kind: 'install' }); }}>{t('settings.entry.plugins-install')}</Button>
       </div>
       {open === null ? errorLine : null}
       {error !== null ? <p className="text-xs text-destructive">{error}</p> : null}
       {copyFailures !== null ? (
         <p className="text-xs text-muted-foreground" data-testid="plugins-copy-failures">
-          {`${copyFailures.name}: its files could not be prepared in ${copyFailures.failures.map((f) => projectName(f.workspace)).join(', ')}; it still works in your other projects.`}
+          {t('settings.plugins.copyFailed', { name: copyFailures.name, projects: copyFailures.failures.map((f) => projectName(f.workspace)).join(', ') })}
         </p>
       ) : null}
       {loaded && installed.length === 0 && available.length === 0 && error === null
-        ? <p className="py-3 text-sm text-muted-foreground" data-testid="plugins-empty">No plugins yet. Install one from a folder or a Git URL.</p> : null}
+        ? <p className="py-3 text-sm text-muted-foreground" data-testid="plugins-empty">{t('settings.plugins.empty')}</p> : null}
       <ul className="flex flex-col">{installed.map((e) => row(e, controlsOf(e)))}</ul>
       {available.length > 0 ? (
         <section className="mt-4" data-testid="plugins-available">
-          <h3 className="text-xs font-medium text-muted-foreground">Available</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{t('settings.plugins.available')}</h3>
           <ul className="flex flex-col">{available.map((e) => row(e, null))}</ul>
         </section>
       ) : null}
@@ -252,7 +257,7 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
         <AlertDialogContent testId="plugin-uninstall-dialog">
           {open?.kind === 'uninstall' ? (
             <>
-              <AlertDialogHeader><AlertDialogTitle>{`Uninstall ${open.entry.manifest.name}?`}</AlertDialogTitle></AlertDialogHeader>
+              <AlertDialogHeader><AlertDialogTitle>{t('settings.plugins.uninstallTitle', { name: open.entry.manifest.name })}</AlertDialogTitle></AlertDialogHeader>
               <div className="space-y-3">
                 <UninstallBody usage={open.usage} busy={pending.has(open.entry.manifest.plugin_id)} onCancel={close} onConfirm={(d): void => { void uninstall(open.entry, d); }} />
                 {errorLine}
