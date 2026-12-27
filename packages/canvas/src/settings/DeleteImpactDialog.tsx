@@ -42,6 +42,9 @@ const COUNT_WORDS: readonly (readonly [keyof DeleteImpactCounts, MessageKey, Mes
 
 const plural = (locale: Locale, n: number, one: MessageKey, many: MessageKey): string =>
   translate(locale, n === 1 ? one : many, { n: formatNumber(n, locale) });
+/** The non-zero counts of `removed`, one line each ("2 sessions"). */
+export const countLines = (removed: DeleteImpactCounts, locale: Locale): string[] =>
+  COUNT_WORDS.filter(([k]) => removed[k] > 0).map(([k, one, many]) => plural(locale, removed[k], one, many));
 const branchKey = (b: UndeliveredBranch): string => `${b.folder}\n${b.branch}`;
 const folderName = (path: string): string => path.split(/[\\/]/).filter((p) => p.length > 0).pop() ?? path;
 /** A chosen branch and the folder it is deleted from: the same name in another folder stays. */
@@ -94,7 +97,7 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
   const preview = current?.preview ?? null;
   const branches = preview?.undelivered_branches ?? [];
   // A project's records stay in its folder: only its place in the app goes.
-  const removed = preview === null || target?.kind === 'project' ? [] : COUNT_WORDS.filter(([k]) => preview.removed[k] > 0).map(([k, one, many]) => plural(locale, preview.removed[k], one, many));
+  const removed = preview === null || target?.kind === 'project' ? [] : countLines(preview.removed, locale);
   const usedBy = preview?.used_by_flows ?? [];
 
   const close = (): void => {

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import type { Project, RetentionDeletedItem, StorageUsageResponse } from '@prometheon/contracts';
 import { createRetentionApiClient, createSpec002ApiClient, useProjectStore } from '@prometheon/domain';
 import type { RetentionApiClient, StorageApiClient } from '@prometheon/domain';
+import { setLocale } from '@prometheon/ui';
 import DataStorageSection from './DataStorageSection';
 import { goesForGoodIn } from './RecentlyDeletedPanel';
 import { SettingsClientsContext } from './SettingsPage';
@@ -114,6 +115,87 @@ describe('Settings > Data and storage: Recently deleted and cleanup (1440x900)',
     await waitFor(() => { expect(screen.queryByTestId('settings-recently-deleted-session-ses_1')).toBeNull(); });
     // The daemon purges with the choice it kept: the client sends no body.
     expect(fetchMock).toHaveBeenCalledWith('http://daemon.test/api/retention/purge/session/ses_1', { method: 'DELETE' });
+  });
+
+  it('a project purge keeps its records unless the person ticks the choice and confirms once more (FIX-018-RECORDS)', async () => {
+    const preview = { removed: { sessions: 2, runs: 3, cards: 0, flows: 0, agents: 1, assets: 0 }, kept_folders: ['/Users/dev/b'], kept_delivered_commits: 0, undelivered_branches: [], restorable_until_utc_ms: 1 };
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/retention/recently-deleted')) {
+        return Promise.resolve(new Response(JSON.stringify([
+          { ...deleted('project', 'prj_a', 'Alpha', 6), folder: '/Users/dev/app' }, { ...deleted('project', 'prj_b', 'Beta', 5), folder: '/Users/dev/b' },
+        ]), { status: 200 }));
+      }
+      if (url.includes('/delete-preview/')) return Promise.resolve(new Response(JSON.stringify(preview), { status: 200 }));
+      return Promise.resolve(new Response(null, { status: init?.method === 'GET' ? 404 : 204 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderData(createRetentionApiClient('http://daemon.test/'));
+    const deletes = (): unknown[][] => fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE');
+
+    // Off by default: a plain Forget sends no body, so the records stay.
+    fireEvent.click(await screen.findByTestId('settings-recently-deleted-purge-prj_a'));
+    const choice = screen.getByTestId('settings-recently-deleted-purge-records');
+    if (!(choice instanceof HTMLInputElement)) throw new Error('the choice is a checkbox');
+    expect(choice.checked).toBe(false);
+    expect(screen.getByTestId('settings-recently-deleted-purge-dialog').textContent).toContain('Also delete its records in /Users/dev/app/.prometheon');
+    fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-confirm'));
+    await waitFor(() => { expect(screen.queryByTestId('settings-recently-deleted-project-prj_a')).toBeNull(); });
+    expect(deletes()).toEqual([['http://daemon.test/api/retention/purge/project/prj_a', { method: 'DELETE' }]]);
+
+    // Ticked: the next step lists what goes, and only its own confirm sends the flag.
+    fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-prj_b'));
+    fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-records'));
+    expect(screen.getByTestId('settings-recently-deleted-purge-dialog').textContent).not.toContain('stay in .prometheon');
+    fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-confirm'));
+    // A double click's second click lands before the list is shown: the confirm is not yet enabled.
+    const confirm = screen.getByTestId('settings-recently-deleted-records-confirm');
+    fireEvent.click(confirm, { detail: 2 });
+    fireEvent.click(confirm);
+    expect(deletes()).toHaveLength(1);
+    // The focus is on Cancel, and Enter never presses the destructive button.
+    expect(document.activeElement).toBe(screen.getByTestId('settings-recently-deleted-records-cancel'));
+    const gone = await screen.findByTestId('settings-recently-deleted-records-gone');
+    await waitFor(() => { expect(gone.textContent).toContain('2 sessions'); });
+    await waitFor(() => { expect(confirm).toHaveProperty('disabled', false); });
+    expect(gone.textContent).toContain('3 runs');
+    expect(gone.textContent).toContain('Work left in run folders inside .prometheon is lost.');
+    expect(screen.getByTestId('settings-recently-deleted-purge-dialog').textContent).toContain('cannot be undone');
+    expect(fireEvent.keyDown(confirm, { key: 'Enter' })).toBe(false);
+    fireEvent.click(confirm, { detail: 2 });
+    expect(deletes()).toHaveLength(1);
+    fireEvent.click(confirm, { detail: 1 });
+    fireEvent.click(confirm, { detail: 1 });
+    await waitFor(() => { expect(screen.queryByTestId('settings-recently-deleted-project-prj_b')).toBeNull(); });
+    expect(deletes()).toHaveLength(2);
+    expect(deletes()[1]).toEqual(['http://daemon.test/api/retention/purge/project/prj_b', {
+      method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delete_records: true }),
+    }]);
+  });
+
+  it('asks about deleting a project\'s records in plain Spanish', async () => {
+    setLocale('es');
+    try {
+      const preview = { removed: { sessions: 2, runs: 0, cards: 0, flows: 0, agents: 0, assets: 0 }, kept_folders: [], kept_delivered_commits: 0, undelivered_branches: [], restorable_until_utc_ms: 1 };
+      vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(new Response(
+        url.endsWith('/api/retention/recently-deleted') ? JSON.stringify([{ ...deleted('project', 'prj_a', 'Alpha', 6), folder: '/Users/dev/app' }]) : JSON.stringify(preview),
+        { status: 200 },
+      ))));
+      renderData(createRetentionApiClient('http://daemon.test/'));
+      fireEvent.click(await screen.findByTestId('settings-recently-deleted-purge-prj_a'));
+      const dialog = screen.getByTestId('settings-recently-deleted-purge-dialog');
+      expect(dialog.textContent).toContain('Eliminar también sus registros en /Users/dev/app/.prometheon');
+      fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-records'));
+      expect(screen.getByTestId('settings-recently-deleted-purge-confirm').textContent).toBe('Continuar');
+      fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-confirm'));
+      const gone = await screen.findByTestId('settings-recently-deleted-records-gone');
+      await waitFor(() => { expect(gone.textContent).toContain('2 sesiones'); });
+      expect(gone.textContent).toContain('Lo que se elimina de /Users/dev/app/.prometheon');
+      expect(dialog.textContent).toContain('¿Eliminar del todo los registros de Alpha?');
+      expect(dialog.textContent).toContain('Esto no se puede deshacer.');
+      expect(screen.getByTestId('settings-recently-deleted-records-confirm').textContent).toBe('Eliminar registros');
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('cleans up unused files from the storage menu and shows what went', async () => {

@@ -5950,4 +5950,15 @@ export const en = {
   'validation.stepName.invalid': '{why} (step \'{step}\')',
   'validation.stepName.tooLong': 'A step name has at most {max} characters',
   'validation.step_name_taken': 'Two steps are named \'{name}\'',
+  // LANGUAGE-DEV2: dev merge strings
+  'projectRecords.alsoDelete': 'Also delete its records in {folder}',
+  'projectRecords.confirmHint': 'Prometheon forgets this project and deletes its records. This cannot be undone.',
+  'projectRecords.confirmTitle': 'Delete the records of {name} for good?',
+  'projectRecords.continue': 'Continue',
+  'projectRecords.deleteRecords': 'Delete records',
+  'projectRecords.deletedFrom': 'Deleted from {folder}',
+  'projectRecords.itsFolder': 'its folder',
+  'projectRecords.nextStepHint': 'Prometheon forgets this project. Next you see what deleting its records removes, and confirm again.',
+  'projectRecords.nothingElse': 'Nothing else in the folder is touched.',
+  'projectRecords.runWorkLost': 'Work left in run folders inside .prometheon is lost.',
 };

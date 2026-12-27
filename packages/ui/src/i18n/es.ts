@@ -5952,4 +5952,15 @@ export const es: Catalog = {
   'validation.stepName.invalid': '{why} (paso \'{step}\')',
   'validation.stepName.tooLong': 'El nombre de un paso tiene como máximo {max} caracteres',
   'validation.step_name_taken': 'Hay dos pasos con el nombre \'{name}\'',
+  // LANGUAGE-DEV2: dev merge strings
+  'projectRecords.alsoDelete': 'Eliminar también sus registros en {folder}',
+  'projectRecords.confirmHint': 'Prometheon olvida este proyecto y elimina sus registros. Esto no se puede deshacer.',
+  'projectRecords.confirmTitle': '¿Eliminar del todo los registros de {name}?',
+  'projectRecords.continue': 'Continuar',
+  'projectRecords.deleteRecords': 'Eliminar registros',
+  'projectRecords.deletedFrom': 'Lo que se elimina de {folder}',
+  'projectRecords.itsFolder': 'su carpeta',
+  'projectRecords.nextStepHint': 'Prometheon olvida este proyecto. A continuación verás qué se quita al eliminar sus registros y lo confirmarás otra vez.',
+  'projectRecords.nothingElse': 'No se toca nada más de la carpeta.',
+  'projectRecords.runWorkLost': 'Se pierde el trabajo que quede en las carpetas de ejecución dentro de .prometheon.',
 };
