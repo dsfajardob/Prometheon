@@ -58,3 +58,20 @@ Scope and size: 4 files, +2109, all owned. `lib.rs` gains three `pub mod` lines 
 5. **A JSON number with an exponent is accepted** (`:417-420`): `serde_json` has already made it a number, and it is bounded and written by the host. Only text with an exponent is refused. Fine; worth one line in the contract notes.
 6. `json_text` (`:460`) is public and returns the input text as it is. It is only an accessor, but in this module it is the one function that hands text back; `pub(crate)` or private would keep the rule simple for ENGINE-02.
 7. Accepted and normalized, not harmful: `5.`, `oklch(0.5,,,0.1 20)`, `rgb(255 0 0 0.5)`, `steps(04)`. A font family is always quoted, so `sans-serif` names a family, not the generic; the system stacks of §B.3 need their own form in ENGINE-02.
+
+## Fix check (10d9f2ec): PASS
+
+Delta `git diff 24176a79 10d9f2ec`: one file, `theme_values.rs`, +243 −56, read in full. In an isolated build its seven tests pass and `clippy -D warnings` is clean with the crate's denials; no `allow`, `unwrap` or `expect` was added.
+
+- **The blocking case is closed.** A path is refused as `TooLong` when its written form passes 8 KiB (`:1548-1554`). The 5,176-byte minified path, the run of `Z` and the implicit lines are refused; a path written at 8,184 and at 8,191 bytes is accepted and reads back equal. Over 3,000 repeated units near the cap and 230,000 random mixed paths, every accepted path was written within the cap and read back equal.
+- **Arc extents (`arc_inside`, `:1567-1635`): no bypass and no false refusal.** The centre form follows SVG F.6.5 and F.6.6. 2.5 million random arcs in five boxes were compared with a sampler written apart from it, which picks the centre by testing the flags and walks the arc in 6,000 steps. They covered rotated ellipses, all four flag pairs, absolute and relative forms, radii of 0 and of 0.0001, radii that must be scaled up, end points on the edges and end points 0.0001 apart. No accepted arc left its box by more than the 0.001 slack, and no arc that stayed inside with room was refused. A zero radius is a line and equal end points draw nothing, as the grammar says. An almost closed arc with the large flag is refused; the same with the small flag passes.
+- **`S` and `T`:** the mirrored control point is checked, a chain of `T` mirrors the mirrored point, and a command of another family resets it. An interpreter written apart from the parser sampled every curve of the accepted mixed paths: none drew outside.
+- **No panic:** 0 in 1.9 million inputs with overflow checks on, at the largest magnitudes a box can have too. No value in the arc code can become NaN for finite input, so the comparisons cannot fail open.
+- **Line breaks:** tab, line feed and carriage return now pass the first screen for every type, not only for paths. Font family, asset id and token names still refuse them; numbers, colors and easings trim them. No written form holds one (1.5 million inputs with line breaks in the alphabet).
+- **The hostile table** has 22 entry points, with the JSON number fields and `Time::from_json` and `FontWeight::from_json` among them; numbers now name the reason (`Exponent`, `NotFinite`). `json_text` is private.
+
+Notes for later tasks, none blocking:
+
+1. The slack is 0.001 in the box's own units, so it is a visible share of a box smaller than about 0.1. In a box a million wide, float error lets an arc with radii of 0.0001 and 1,000,000 pass about 0.1 outside. ENGINE-02 should hold `viewBox` sizes to a sane range (icons are 24).
+2. `ViewBox::new` takes a box that reaches past 1,000,000 (an origin plus a size), while a written number stops at 1,000,000. Harmless, and closed by the same range check.
+3. The segments of a long refused path are still built before the cap is checked (about 0.5 MiB for 8 KiB of `Z`), then dropped.
