@@ -15,6 +15,10 @@ import {
   ErrorBanner,
   NativeSelect,
   cn,
+  formatDateTime,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import { History, RotateCcw } from 'lucide-react';
@@ -35,7 +39,7 @@ export interface VersionHistoryDrawerProps {
 
 function formatVersionTimestamp(utcMs: number): string {
   try {
-    return new Date(utcMs).toLocaleString();
+    return formatDateTime(utcMs, getLocale());
   } catch {
     return String(utcMs);
   }
@@ -60,6 +64,7 @@ export function VersionHistoryDrawer(
     onClose,
     onRestored,
   } = props;
+  const { t } = useI18n();
 
   const client = useMemo<VersionsApiClient>(
     () => versionsClient ?? createVersionsApiClient(apiBaseUrl),
@@ -144,7 +149,7 @@ export function VersionHistoryDrawer(
         if (!cancelled) {
           setVersionsState({ key: targetKey, items: [] });
           setErrorMessage(
-            extractErrorMessage(err, 'Failed to load version history.'),
+            extractErrorMessage(err, translate(getLocale(), 'versionHistory.loadFailed')),
           );
         }
       });
@@ -177,7 +182,7 @@ export function VersionHistoryDrawer(
         if (!cancelled) {
           const msg = extractErrorMessage(
             err,
-            'Failed to compare selected versions.',
+            translate(getLocale(), 'versionHistory.compareFailed'),
           );
           setDiffError(msg);
           setErrorMessage(msg);
@@ -248,18 +253,18 @@ export function VersionHistoryDrawer(
       await onRestored?.(detail);
     } catch (err: unknown) {
       setErrorMessage(
-        extractErrorMessage(err, 'Failed to restore selected version.'),
+        extractErrorMessage(err, translate(getLocale(), 'versionHistory.restoreFailed')),
       );
     } finally {
       setRestoring(false);
     }
   };
 
-  const kindLabel = kind === 'agent' ? 'Agent' : 'Flow';
+  const kindLabel = t(kind === 'agent' ? 'versionHistory.kind.agent' : 'versionHistory.kind.flow');
 
   return (
     <DrawerShell
-      title={`Version history · ${entityName}`}
+      title={`${t('versionHistory.title')} · ${entityName}`}
       subtitle={`${kindLabel} · ${entityId}`}
       onClose={onClose}
       testId="version-history-drawer"
@@ -270,7 +275,7 @@ export function VersionHistoryDrawer(
       <div className="flex flex-col gap-4">
         {errorMessage !== null ? (
           <ErrorBanner
-            title="Version history error"
+            title={t('versionHistory.error')}
             messages={[errorMessage]}
             onDismiss={(): void => {
               setErrorMessage(null);
@@ -284,25 +289,25 @@ export function VersionHistoryDrawer(
             data-testid="version-history-loading"
             className="py-6 text-xs text-muted-foreground"
           >
-            Loading version history...
+            {t('versionHistory.loading')}
           </p>
         ) : versions.length === 0 ? (
           <div
             data-testid="version-history-empty"
             className="rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground"
           >
-            No saved versions yet. Save changes to start recording history.
+            {t('versionHistory.empty')}
           </div>
         ) : (
           <>
             <section
-              aria-label="Saved versions"
+              aria-label={t('versionHistory.saved')}
               className="flex flex-col gap-2"
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                   <History className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span>Saved versions</span>
+                  <span>{t('versionHistory.saved')}</span>
                   <span className="tabular-nums text-muted-foreground">
                     ({String(versions.length)})
                   </span>
@@ -344,7 +349,7 @@ export function VersionHistoryDrawer(
                             </Badge>
                             {isLatest ? (
                               <span className="text-[11px] font-medium text-status-running">
-                                Current
+                                {t('versionHistory.current')}
                               </span>
                             ) : null}
                             {ver.restored_from !== undefined &&
@@ -353,7 +358,7 @@ export function VersionHistoryDrawer(
                                 data-testid={`version-restored-from-${String(ver.revision)}`}
                                 className="text-[11px] tabular-nums text-status-accent"
                               >
-                                {`Restored from v${String(ver.restored_from)}`}
+                                {t('versionHistory.restoredFrom', { n: ver.restored_from })}
                               </span>
                             ) : null}
                           </div>
@@ -372,14 +377,14 @@ export function VersionHistoryDrawer(
             </section>
 
             <section
-              aria-label="Restore selected version"
+              aria-label={t('versionHistory.restoreSelected')}
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5"
             >
               <span className="text-xs tabular-nums text-muted-foreground">
                 {selectedRevision !== null &&
                 selectedRevision !== latestRevision
-                  ? `Selected: v${String(selectedRevision)}`
-                  : 'Select an earlier version to restore.'}
+                  ? t('versionHistory.selected', { n: selectedRevision })
+                  : t('versionHistory.selectEarlier')}
               </span>
               <Button
                 type="button"
@@ -393,19 +398,19 @@ export function VersionHistoryDrawer(
               >
                 <RotateCcw className="size-3.5" aria-hidden="true" />
                 <span>
-                  {restoring ? 'Restoring...' : 'Restore as a new version'}
+                  {restoring ? t('versionHistory.restoring') : t('versionHistory.restore')}
                 </span>
               </Button>
             </section>
 
             <section
-              aria-label="Compare revisions"
+              aria-label={t('versionHistory.compare')}
               className="flex flex-col gap-3 border-t border-border pt-3"
             >
               <div className="grid grid-cols-2 gap-2">
                 <NativeSelect
                   id="version-diff-from"
-                  label="Compare from"
+                  label={t('versionHistory.compareFrom')}
                   value={fromRevision !== null ? String(fromRevision) : ''}
                   onChange={(raw): void => {
                     const parsed = Number.parseInt(raw, 10);
@@ -419,7 +424,7 @@ export function VersionHistoryDrawer(
                 />
                 <NativeSelect
                   id="version-diff-to"
-                  label="To"
+                  label={t('versionHistory.compareTo')}
                   value={toRevision !== null ? String(toRevision) : ''}
                   onChange={(raw): void => {
                     const parsed = Number.parseInt(raw, 10);
@@ -438,7 +443,7 @@ export function VersionHistoryDrawer(
                   data-testid="version-diff-loading"
                   className="text-xs text-muted-foreground"
                 >
-                  Computing diff...
+                  {t('versionHistory.computing')}
                 </p>
               ) : diff === null || diff.entries.length === 0 ? (
                 <p
@@ -446,8 +451,8 @@ export function VersionHistoryDrawer(
                   className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
                 >
                   {fromRevision !== null && toRevision !== null
-                    ? `No differences between v${String(fromRevision)} and v${String(toRevision)}.`
-                    : 'Select two revisions to inspect changes.'}
+                    ? t('versionHistory.noDiff', { from: fromRevision, to: toRevision })
+                    : t('versionHistory.selectTwo')}
                 </p>
               ) : (
                 <ul
@@ -475,7 +480,7 @@ export function VersionHistoryDrawer(
                           )}
                         >
                           <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                            Before
+                            {t('mediaCompare.before')}
                           </div>
                           <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
                             {entry.before ?? '—'}
@@ -490,7 +495,7 @@ export function VersionHistoryDrawer(
                           )}
                         >
                           <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                            After
+                            {t('mediaCompare.after')}
                           </div>
                           <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
                             {entry.after ?? '—'}

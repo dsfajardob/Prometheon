@@ -6,6 +6,10 @@ use specta::Type;
 
 use crate::{AgentId, HarnessId, LoginState, SessionId};
 
+/// The kind of a limit hit whose CLI named no window. Such a hit holds the CLI as a whole: it is
+/// stored with no window, never as a window of this name (FTR-METER, follow-up 11).
+pub const UNNAMED_LIMIT_KIND: &str = "rate_limit";
+
 /// One window as a CLI printed it (a stream line, or its output after a run). `window_key` is
 /// the CLI's own name for the window (`5h`, `weekly`); `used_percent` is `None` when the CLI
 /// named the window without a share.
@@ -157,6 +161,34 @@ pub struct PlansOverviewResponse {
     /// readings, hits and tokens are not in these figures.
     #[serde(default)]
     pub stores_left_out: u32,
+    /// How many limit hits the 60 days hold; `limit_events` lists only the newest of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_events_total: Option<u32>,
+}
+
+/// The `/ws/global` frame sent after plan readings or a limit hit were saved: the app reads
+/// `GET /api/plans` again. It carries nothing else, is never stored and has no sequence number
+/// (`seq` is 0); it is told from the stream's other frames by its `plans_changed` field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PlansChangedFrame {
+    #[specta(type = specta_typescript::Number)]
+    pub seq: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub ts_utc_ms: i64,
+    /// Always `true`.
+    pub plans_changed: bool,
+}
+
+impl PlansChangedFrame {
+    /// The frame for a save seen at `ts_utc_ms`.
+    #[must_use]
+    pub const fn new(ts_utc_ms: i64) -> Self {
+        Self {
+            seq: 0,
+            ts_utc_ms,
+            plans_changed: true,
+        }
+    }
 }
 
 #[cfg(test)]

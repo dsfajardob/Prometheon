@@ -92,6 +92,17 @@ describe('watch wall store (WALL-01, WALL fix round)', () => {
     expect(store.getState().agents.map((a) => a.running.invocation_id)).toEqual(['inv_02']);
   });
 
+  it('a wall mounted while the socket is down reads again once it is up', async () => {
+    vi.useFakeTimers();
+    const getWatchActive = vi.fn(() => answer([]));
+    const stream = fakeStream();
+    createWatchWallStore().getState().start({ getWatchActive }, stream);
+    stream.global[0]?.onStateChange?.('disconnected');
+    stream.global[0]?.onStateChange?.('connected');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getWatchActive).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the text so far and a bounded tail, takes live frames in and reads again on a new card', async () => {
     vi.useFakeTimers();
     const getWatchActive = vi.fn(() => answer([agent(1, 'ses_a')]));

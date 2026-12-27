@@ -278,6 +278,7 @@ export interface SummaryViewProps extends SessionViewProps {
 /** Product screenshots as thumbnails; one opens larger under the grid until closed. */
 export function ScreenshotGallery(props: { readonly images: readonly SummaryImage[]; readonly contentUrl: (id: string) => string; readonly testIdPrefix: string }): ReactElement {
   const { images, contentUrl, testIdPrefix } = props;
+  const { t } = useI18n();
   const [open, setOpen] = useState<string | null>(null);
   const shown = images.find((i) => i.artifact_id === open);
   return (
@@ -296,7 +297,7 @@ export function ScreenshotGallery(props: { readonly images: readonly SummaryImag
         <figure data-testid={`${testIdPrefix}-open`} className="relative rounded-md border border-border bg-card p-2">
           <img src={contentUrl(shown.artifact_id)} alt={shown.name} className="max-h-[60vh] w-full object-contain" />
           <figcaption className="pt-1 text-[11px] text-muted-foreground">{shown.name}</figcaption>
-          <Button variant="ghost" size="sm" testId={`${testIdPrefix}-close`} aria-label="Close the screenshot" className="absolute top-1 right-1" onClick={() => { setOpen(null); }}><X /></Button>
+          <Button variant="ghost" size="sm" testId={`${testIdPrefix}-close`} ariaLabel={t('summary.closeScreenshot')} className="absolute top-1 right-1" onClick={() => { setOpen(null); }}><X /></Button>
         </figure>
       ) : null}
     </div>

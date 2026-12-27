@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ComponentType, ReactElement, ReactNode } from 'react';
 import type { FlowValue, OutputRendererProps, Value } from '@prometheon/contracts';
-import { Badge, Button, ScrollArea, formatCurrency, formatNumber as formatLocaleNumber, useI18n } from '@prometheon/ui';
+import { Badge, Button, ScrollArea, formatCurrency, formatNumber as formatLocaleNumber, translate, useI18n } from '@prometheon/ui';
 import type { Locale, UseI18nResult } from '@prometheon/ui';
 import { formatBytes } from '../AssetAndDiffPanel';
 import { JsonBlock, OutputFrame } from './OutputFrame';
@@ -30,10 +30,12 @@ const FOLD_AT = 240;
 const MAX_DEPTH = 3;
 
 function formatDuration(ms: number, locale: Locale): string {
-  if (Math.abs(ms) < 1000) return `${formatLocaleNumber(Math.round(ms), locale)} ms`;
-  if (Math.abs(ms) < 60_000) return `${formatLocaleNumber(ms / 1000, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+  if (Math.abs(ms) < 1000) return translate(locale, 'dataOutput.ms', { n: formatLocaleNumber(Math.round(ms), locale) });
+  if (Math.abs(ms) < 60_000) {
+    return translate(locale, 'dataOutput.s', { n: formatLocaleNumber(ms / 1000, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) });
+  }
   const minutes = Math.floor(ms / 60_000);
-  return `${formatLocaleNumber(minutes, locale)} min ${String(Math.round((ms % 60_000) / 1000))} s`;
+  return translate(locale, 'dataOutput.minS', { min: formatLocaleNumber(minutes, locale), s: Math.round((ms % 60_000) / 1000) });
 }
 
 /** Below this a date number is in seconds (what `date +%s` gives), from it on in milliseconds. */
