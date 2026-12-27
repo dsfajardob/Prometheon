@@ -7386,8 +7386,8 @@ impl Driver {
         Ok(Some((merges, patterns, session)))
     }
 
-    /// Work on cards done again (sent back or retried): their earlier QA result no longer
-    /// stands, so YOLO does not approve them on it.
+    /// Work on cards done again (sent back or retried): their earlier QA result and its
+    /// not-passed flag no longer stand, so YOLO neither approves nor holds them on it.
     async fn clear_qa(&self, key: &UnitKey) -> Result<(), DaemonError> {
         let redone: Vec<CardId> = match self.unit_card_id(key) {
             Some(card_id) => vec![card_id],
@@ -7400,11 +7400,12 @@ impl Driver {
             }
         };
         self.try_edit(|s| {
-            let stale = s.cards.iter_mut();
-            let stale = stale.filter(|c| redone.contains(&c.id) && c.qa_passed.is_some());
+            let stale = s.cards.iter_mut().filter(|c| {
+                redone.contains(&c.id) && (c.qa_passed.is_some() || c.qa_not_passed_flag.is_some())
+            });
             let mut any = false;
             for c in stale {
-                c.qa_passed = None;
+                (c.qa_passed, c.qa_not_passed_flag) = (None, None);
                 any = true;
             }
             Ok(any)

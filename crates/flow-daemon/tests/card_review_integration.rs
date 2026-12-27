@@ -205,7 +205,7 @@ impl Bench {
     async fn wait(
         &self,
         fast: bool,
-        done: impl Fn(&Session, &[OpenGate]) -> bool,
+        mut done: impl FnMut(&Session, &[OpenGate]) -> bool,
     ) -> TestResult<(Session, Vec<OpenGate>)> {
         let start = Instant::now();
         loop {
@@ -494,6 +494,46 @@ async fn a_verdict_of_the_gated_step_only_advises_and_a_send_back_reaches_the_bu
         // The build's developer, a step before the gate, and the checker at the gate.
         let noted = noted(&b.root)?;
         assert!(noted.contains(&false) && noted.contains(&true), "{noted:?}");
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// A card whose checks did not pass waits flagged at its gate; sent back, its rework starts
+/// with neither its old QA result nor its flag, so no read shows the flag without the result.
+#[tokio::test]
+async fn a_send_back_clears_the_checks_not_passed_flag_with_the_qa_result() -> TestResult {
+    let b = bench(|_| {}, &[("R", REJECT_ALWAYS)]).await?;
+    let outcome = async {
+        let flagged = |s: &Session, g: &[OpenGate]| {
+            card(s, "R")
+                .is_ok_and(|c| c.qa_not_passed_flag == Some(true) && gate_of(g, c).is_some())
+        };
+        let (s, gates) = b.wait(false, flagged).await?;
+        let first = gate_of(&gates, card(&s, "R")?).ok_or("no gate")?.clone();
+        let note = GateDecision::SendBack {
+            note: NOTE.to_owned(),
+        };
+        b.decide(&first, note).await?;
+        let (mut stale, mut cleared) = (Vec::new(), false);
+        let again = |s: &Session, g: &[OpenGate]| {
+            let Ok(r) = card(s, "R") else { return false };
+            if r.qa_passed.is_none() && r.qa_not_passed_flag == Some(true) {
+                stale.push(r.column);
+            }
+            cleared |= (r.qa_passed, r.qa_not_passed_flag) == (None, None);
+            gate_of(g, r).is_some_and(|g| g.gate_id != first.gate_id)
+        };
+        let (s, _) = b.wait(true, again).await?;
+        assert!(cleared, "the rework never started without its old result");
+        assert_eq!(
+            stale,
+            Vec::<BoardColumn>::new(),
+            "the flag outlived the QA result"
+        );
+        assert_eq!(card(&s, "R")?.sent_back_count, 1);
         Ok(())
     }
     .await;
