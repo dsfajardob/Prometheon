@@ -75,6 +75,22 @@ describe('Money reads as the daemon priced it (PRICING-04)', () => {
     expect(row?.textContent).toContain('$1.50');
   });
 
+  it('says the pause banner and the cost limit in Spanish, with Spanish dollars', async () => {
+    const session = makeSession({ id: 'ses_1', status: 'Paused', paused_at_utc_ms: 1, pause_reason: { reason: 'limit', kind: 'billed_cost' } });
+    const sessionCostLimit = (): Promise<{ max_billed_usd: number; own: boolean; billed_usd: number; billed_unpriced_runs: number }> =>
+      Promise.resolve({ max_billed_usd: 5, own: true, billed_usd: 6, billed_unpriced_runs: 1 });
+    const dollars = (n: number): string => new Intl.NumberFormat('es', { style: 'currency', currency: 'USD' }).format(n);
+    setLocale('es');
+    try {
+      render(<SessionPauseBanner session={session} busy={false} onStopNow={vi.fn()} onResume={vi.fn()} costLimit={{ plansClient: { saveSessionCostLimit: vi.fn(), sessionCostLimit }, onStop: vi.fn() }} />);
+      const banner = (await screen.findByTestId('session-pause-banner')).textContent ?? '';
+      for (const text of ['En pausa desde', 'porque sus ejecuciones facturadas llegaron al límite de coste de la sesión.', `Facturado hasta ahora ${dollars(6)} de un límite de ${dollars(5)}`, '1 ejecución facturada', 'Subir el límite de esta sesión']) expect(banner).toContain(text);
+      for (const text of ['Paused since', 'because', 'Billed so far']) expect(banner).not.toContain(text);
+    } finally {
+      setLocale(null);
+    }
+  });
+
   it('a session paused at its cost limit shows what it billed, raises the limit then resumes, or stops', async () => {
     const session = makeSession({ id: 'ses_1', status: 'Paused', paused_at_utc_ms: 1, pause_reason: { reason: 'limit', kind: 'billed_cost' } });
     const saveSessionCostLimit = vi.fn((_id: string, max: number) => Promise.resolve({ max_billed_usd: max }));
