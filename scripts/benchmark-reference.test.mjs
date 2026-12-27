@@ -16,7 +16,7 @@ const shippedCase = JSON.parse(readFileSync(new URL('../tests/benchmarks/referen
 const refCase = { ...shippedCase, appetite_minutes: 60, baseline_cost_usd: 3 };
 const reEscape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-test('refuses to run without --authorized, before reading or contacting anything', () => {
+void test('refuses to run without --authorized, before reading or contacting anything', () => {
   for (const args of [[], ['--daemon', 'http://127.0.0.1:9', '--workspace', '/nonexistent'], ['--bogus']]) {
     const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
     assert.equal(result.status, 2, `args ${args.join(' ')}`);
@@ -25,7 +25,7 @@ test('refuses to run without --authorized, before reading or contacting anything
   }
 });
 
-test('scores at most 1.5x appetite and strictly under a third of the baseline cost', () => {
+void test('scores at most 1.5x appetite and strictly under a third of the baseline cost', () => {
   const cases = [
     // [status, elapsed minutes, cost, timeOk, costOk, pass]
     ['Succeeded', 60, 0.5, true, true, true],
@@ -42,19 +42,19 @@ test('scores at most 1.5x appetite and strictly under a third of the baseline co
   }
 });
 
-test('a run costs the sum of its invocations, unknown when any is unreported', () => {
+void test('a run costs the sum of its invocations, unknown when any is unreported', () => {
   assert.equal(runCostUsd([{ cost_usd: 0.25 }, { cost_usd: 0.5 }]), 0.75);
   assert.equal(runCostUsd([{ cost_usd: 0.25 }, {}]), null);
   assert.equal(runCostUsd([]), null);
 });
 
-test('the case file holds only the known fields', () => {
+void test('the case file holds only the known fields', () => {
   assert.equal(validateCase(shippedCase).target_flow, shippedCase.target_flow);
   assert.throws(() => validateCase({ ...shippedCase, api_key: 'x' }), /unknown fields api_key/);
   assert.throws(() => validateCase({ ...shippedCase, baseline_cost_usd: 0 }), /baseline_cost_usd/);
 });
 
-test('the report puts each baseline screenshot beside the new one of the same name', () => {
+void test('the report puts each baseline screenshot beside the new one of the same name', () => {
   const pairs = pairScreenshots(['home.png', 'board.png'], ['home.png', 'new.png']);
   assert.deepEqual(pairs.map((p) => [p.name, p.baseline, p.candidate]), [
     ['board.png', true, false],
@@ -91,7 +91,7 @@ function stubDaemon(seen) {
   });
 }
 
-test('an authorized run sends the daemon its own Origin and reports the scored run', async () => {
+void test('an authorized run sends the daemon its own Origin and reports the scored run', async () => {
   const seen = [];
   const server = stubDaemon(seen);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

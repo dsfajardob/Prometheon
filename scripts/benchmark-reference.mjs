@@ -90,7 +90,7 @@ export function pairScreenshots(baselineNames, candidateNames) {
   const candidates = new Set(candidateNames);
   const baselines = new Set(baselineNames);
   return [...new Set([...baselineNames, ...candidateNames])]
-    .toSorted()
+    .toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     .map((name) => ({ name, baseline: baselines.has(name), candidate: candidates.has(name) }));
 }
 
