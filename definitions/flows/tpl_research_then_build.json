@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "definition_version": 1,
+  "definition_version": 2,
   "flow_id": "tpl_research_then_build",
   "sort_index": 11,
   "name": "Research, then build",
@@ -259,6 +259,22 @@
       }
     },
     {
+      "node_id": "agent-breaker",
+      "label": "Breaker",
+      "agent_id": "agt_starter_breaker",
+      "output_kind": "Code",
+      "turn_id": "turn_3_impl",
+      "round_id": null,
+      "parent_loop_id": "dev-loop",
+      "gate_role": null,
+      "output_globs": [],
+      "position": {
+        "x": 1892,
+        "y": 260
+      },
+      "enabled": false
+    },
+    {
       "node_id": "agent-qa",
       "label": "QA",
       "agent_id": "agt_starter_qa",
@@ -275,7 +291,7 @@
       ],
       "position": {
         "x": 1892,
-        "y": 340
+        "y": 400
       }
     },
     {
@@ -362,6 +378,7 @@
       "member_node_ids": [
         "agent-backend-dev",
         "agent-frontend-dev",
+        "agent-breaker",
         "agent-qa"
       ],
       "policy": {
@@ -583,22 +600,34 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-sf-backend-qa",
+      "id": "edge-sf-backend-breaker",
       "from_node": "agent-backend-dev",
       "from_port": "workspace",
-      "to_node": "agent-qa",
+      "to_node": "agent-breaker",
       "to_port": "workspace",
       "kind": "Forward",
-      "interaction": "OutputHandoff"
+      "interaction": "OutputHandoff",
+      "handoff_mode": "brief"
     },
     {
-      "id": "edge-sf-frontend-qa",
+      "id": "edge-sf-frontend-breaker",
       "from_node": "agent-frontend-dev",
+      "from_port": "workspace",
+      "to_node": "agent-breaker",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff",
+      "handoff_mode": "brief"
+    },
+    {
+      "id": "edge-sf-breaker-qa",
+      "from_node": "agent-breaker",
       "from_port": "workspace",
       "to_node": "agent-qa",
       "to_port": "workspace",
       "kind": "Forward",
-      "interaction": "OutputHandoff"
+      "interaction": "OutputHandoff",
+      "handoff_mode": "brief"
     },
     {
       "id": "edge-sf-backend-report-qa",

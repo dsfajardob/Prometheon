@@ -612,6 +612,34 @@ describe('Visual layout invariants & multi-resolution anti-clipping guarantees',
     ).toHaveLength(1);
   });
 
+  it('keeps the off-by-default Breaker inside Card Rounds, between the developers and QA, clear of every card', () => {
+    const sf = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
+    const breaker = sf.nodes.find((n) => n.id === 'agent-breaker');
+    expect(breaker?.ui_meta?.enabled).toBe(false);
+    expect(breaker?.ui_meta?.parent_loop_id).toBe('dev-loop');
+    const devLoop = detectLoopExecutionGroups(sf.nodes, sf.edges).find(
+      (g) => g.loopNodeId === 'dev-loop',
+    );
+    expect(devLoop?.memberNodeIds).toContain('agent-breaker');
+    const between = (pick: (e: FlowEdge) => string, keep: (e: FlowEdge) => boolean) =>
+      sf.edges.filter(keep).map(pick);
+    expect(between((e) => e.source_node, (e) => e.target_node === 'agent-breaker')).toEqual([
+      'agent-backend-dev',
+      'agent-frontend-dev',
+    ]);
+    expect(between((e) => e.target_node, (e) => e.source_node === 'agent-breaker')).toEqual([
+      'agent-qa',
+    ]);
+    if (breaker === undefined) return;
+    for (const other of sf.nodes) {
+      if (other.id === breaker.id || 'LoopController' in other.kind) continue;
+      expect(
+        rectGap(nodeRect(breaker), nodeRect(other)),
+        `Breaker clearance to ${other.id}`,
+      ).toBeGreaterThanOrEqual(MIN_VISUAL_GAP_PX);
+    }
+  });
+
   it('collects cross-turn Conversation edge partner names into consultAgentNames without overlap', () => {
     const baseSf = findBuiltInFlowGraphTemplate(
       'tpl_software_factory',

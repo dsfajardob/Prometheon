@@ -2097,10 +2097,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toBe(false);
     // Inner-loop edges remain visible inside dev-loop
     expect(
-      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-backend-qa'),
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-backend-breaker'),
     ).toBe(true);
     expect(
-      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-frontend-qa'),
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-frontend-breaker'),
     ).toBe(true);
     expect(
       readableTopology.rfEdges.some((e) => e.id === 'edge-sf-qa-loopback'),
@@ -2185,7 +2185,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       registry: createDefaultPluginRegistry(),
     });
     const wsEdge = executingTopology.rfEdges.find(
-      (e) => e.id === 'edge-sf-backend-qa',
+      (e) => e.id === 'edge-sf-backend-breaker',
     );
     expect(wsEdge?.className).toContain('prometheon-edge-executing');
   });
