@@ -43,6 +43,7 @@ import type {
   StopWhen,
   TriggerId,
   TurnId,
+  UndeliveredBranch,
 } from '@prometheon/contracts';
 import {
   buildSubRunTree,
@@ -483,6 +484,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   }, [session.id, session.status, activeTab, onChangeTab]);
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(session.title);
+  const [titleError, setTitleError] = useState<string | null>(null);
   const [addTurnOpen, setAddTurnOpen] = useState<boolean>(false);
   const [deliveryNotice, setDeliveryNotice] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const [copyDialogOpen, setCopyDialogOpen] = useState<boolean>(false);
@@ -506,9 +508,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       (err: unknown) => { setControlError(err instanceof Error ? err.message : String(err)); },
     );
   };
-  const deleteSession = async (): Promise<void> => {
+  const deleteSession = async (branches: readonly UndeliveredBranch[]): Promise<void> => {
     const store = useSessionStore.getState();
-    if (!(await store.deleteSession(session.id, spec003Client))) throw new Error(useSessionStore.getState().errorMessage ?? 'The session was not deleted.');
+    if (!(await store.deleteSession(session.id, spec003Client, branches.map(({ folder, branch }) => ({ folder, branch }))))) throw new Error(useSessionStore.getState().errorMessage ?? 'The session was not deleted.');
     setDeleting(false);
     onBackToHome();
   };
@@ -620,14 +622,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const handleRenameSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     const trimmed = titleDraft.trim();
-    setEditingTitle(false);
     if (trimmed.length === 0 || trimmed === session.title) {
+      setEditingTitle(false);
       setTitleDraft(session.title);
       return;
     }
-    void useSessionStore
-      .getState()
-      .updateSession(session.id, { title: trimmed });
+    // The daemon's refusal (a taken or unsafe name) stays under the field, as on the other renames.
+    void useSessionStore.getState().updateSession(session.id, { title: trimmed }).then((updated) => {
+      if (updated !== null) { setEditingTitle(false); setTitleError(null); return; }
+      setTitleError(useSessionStore.getState().errorMessage ?? 'The name was not saved.');
+    });
   };
 
   // What the daemon confirmed, plus the flips still on their way.
@@ -820,14 +824,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           {editingTitle ? (
             <form
               onSubmit={handleRenameSubmit}
-              className="flex items-center gap-1.5"
+              className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5"
             >
               <input
                 type="text"
                 data-testid="session-title-input"
                 value={titleDraft}
+                aria-label="Session name"
+                aria-invalid={titleError !== null}
                 onChange={(e) => {
                   setTitleDraft(e.target.value);
+                  setTitleError(null);
                 }}
                 autoFocus
                 className="h-8 w-72 rounded-md border border-input bg-field px-2.5 text-sm font-semibold text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
@@ -841,6 +848,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               >
                 <Check />
               </Button>
+              {titleError !== null ? <span role="alert" data-testid="session-title-input-error" className="basis-full text-[11px] text-status-error">{titleError}</span> : null}
             </form>
           ) : (
             <div className="flex min-w-0 items-center gap-0.5">
@@ -1082,7 +1090,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             )}
           </ActionMenu>
           <DeleteImpactDialog
-            target={deleting ? { kind: 'session', id: session.id, name: session.title } : null}
+            target={deleting ? { kind: 'session', id: session.id, name: session.title, stops: !sessionEnded } : null}
             client={retention}
             onCancel={() => { setDeleting(false); }}
             onConfirm={deleteSession}

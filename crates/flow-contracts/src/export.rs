@@ -643,6 +643,8 @@ pub fn collect_types() -> Types {
         .register::<crate::RestorePreview>()
         .register::<crate::DeleteImpactPreview>()
         .register::<crate::RetentionDeletedItem>()
+        .register::<crate::ChosenBranch>()
+        .register::<crate::SoftDeleteRequest>()
         .register::<crate::BlobSweepReport>()
         .register::<crate::DailyBackupSchedule>()
         .register::<crate::StorageUsageResponse>()

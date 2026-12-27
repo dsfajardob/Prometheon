@@ -427,7 +427,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   );
 
   const sortedProjects = useMemo<readonly Project[]>(
-    () => sortProjectsByRecency(projects),
+    // The store holds archived projects too; Home lists the live ones (the sidebar can show the rest).
+    () => sortProjectsByRecency(projects.filter((p) => p.archived_at_utc_ms == null)),
     [projects],
   );
 

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type { FlowId, HarnessId, ProjectId, Session, SessionStatus, SessionViewTab } from '@prometheon/contracts';
 import { clampSidebarWidth, readSidebarPrefs, sortPinnedFirst, toggleId, writeSidebarPrefs } from './sidebarPrefs';
+import type { ArchivedList } from './sidebarPrefs';
 import type { SidebarPrefs } from './sidebarPrefs';
 
 export type AppPage =
@@ -52,6 +53,7 @@ export interface NavigationStoreState {
   readonly pinnedFlowIds: readonly FlowId[];
   readonly expandedProjectIds: readonly ProjectId[];
   readonly showArchived: boolean;
+  readonly archivedShownIn: readonly ArchivedList[];
   readonly beforeLeaveGuard: ((proceed: () => void) => boolean) | null;
   readonly setActivePage: (page: AppPage) => void;
   readonly setBeforeLeaveGuard: (
@@ -77,6 +79,8 @@ export interface NavigationStoreState {
   readonly togglePinnedFlow: (flowId: FlowId) => void;
   readonly toggleExpandedProject: (projectId: ProjectId) => void;
   readonly setShowArchived: (showArchived: boolean) => void;
+  /** Turns a list's own Show archived on or off, kept with the sidebar's preferences. */
+  readonly toggleArchivedShown: (list: ArchivedList) => void;
   readonly resetNavigation: () => void;
 }
 
@@ -166,7 +170,7 @@ function writeTurnQuery(turnId: string | null): void {
 
 function sidebarFields(prefs: SidebarPrefs): Pick<
   NavigationStoreState,
-  'sidebarCollapsed' | 'sidebarCollapsedPreference' | 'sidebarWidthPx' | 'pinnedProjectIds' | 'pinnedFlowIds' | 'expandedProjectIds' | 'showArchived'
+  'sidebarCollapsed' | 'sidebarCollapsedPreference' | 'sidebarWidthPx' | 'pinnedProjectIds' | 'pinnedFlowIds' | 'expandedProjectIds' | 'showArchived' | 'archivedShownIn'
 > {
   return {
     sidebarCollapsed: prefs.collapsed,
@@ -176,6 +180,7 @@ function sidebarFields(prefs: SidebarPrefs): Pick<
     pinnedFlowIds: prefs.pinnedFlowIds,
     expandedProjectIds: prefs.expandedProjectIds,
     showArchived: prefs.showArchived,
+    archivedShownIn: prefs.archivedShownIn,
   };
 }
 
@@ -187,6 +192,7 @@ function saveSidebar(state: NavigationStoreState): void {
     pinnedFlowIds: state.pinnedFlowIds,
     expandedProjectIds: state.expandedProjectIds,
     showArchived: state.showArchived,
+    archivedShownIn: state.archivedShownIn,
   });
 }
 
@@ -322,6 +328,11 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
 
     setShowArchived(showArchived: boolean): void {
       set({ showArchived });
+      saveSidebar(get());
+    },
+
+    toggleArchivedShown(list: ArchivedList): void {
+      set((state) => ({ archivedShownIn: toggleId(state.archivedShownIn, list) }));
       saveSidebar(get());
     },
 

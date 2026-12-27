@@ -67,7 +67,7 @@ describe('Settings > Data and storage: Recently deleted and cleanup (1440x900)',
 
     const list = await screen.findByTestId('settings-recently-deleted-list');
     expect(list.querySelectorAll('li')).toHaveLength(4);
-    expect(screen.getByTestId('settings-recently-deleted-project-prj_a').textContent).toContain('Goes for good in 6 days');
+    expect(screen.getByTestId('settings-recently-deleted-project-prj_a').textContent).toContain('Forgotten in 6 days');
     expect(screen.getByTestId('settings-recently-deleted-session-ses_1').textContent).toContain('in 3 days');
     expect(screen.getByTestId('settings-recently-deleted-flow-flw_1').textContent).toContain('in 2 days');
     expect(screen.getByTestId('settings-recently-deleted-agent-agt_1').textContent).toContain('within a day');
@@ -87,6 +87,33 @@ describe('Settings > Data and storage: Recently deleted and cleanup (1440x900)',
     expect(screen.getByTestId('settings-section-data').querySelectorAll('button.bg-primary-solid')).toHaveLength(1);
     const classes = Array.from(document.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
     expect(classes.filter((c) => FORBIDDEN_CLASSES.test(c))).toEqual([]);
+  });
+
+  it('a project purge only forgets it, and a purge shows the branches ticked at delete, kept by the daemon (B3)', async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/retention/recently-deleted')) {
+        return Promise.resolve(new Response(JSON.stringify([
+          deleted('project', 'prj_a', 'Alpha', 6), { ...deleted('session', 'ses_1', 'Fix login', 3), delete_branches: [{ folder: '/Users/dev/app', branch: 'prometheon/session-aa' }] },
+        ]), { status: 200 }));
+      }
+      return Promise.resolve(new Response(null, { status: init?.method === 'GET' ? 404 : 204 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderData(createRetentionApiClient('http://daemon.test/'));
+
+    fireEvent.click(await screen.findByTestId('settings-recently-deleted-purge-prj_a'));
+    const dialog = screen.getByTestId('settings-recently-deleted-purge-dialog').textContent ?? '';
+    expect(dialog).toContain('Forget Alpha?');
+    expect(dialog).toContain('come back if you add the folder again');
+    expect(dialog).not.toMatch(/for good|cannot be restored/);
+    fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-cancel'));
+
+    fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-ses_1'));
+    expect(screen.getByTestId('settings-recently-deleted-purge-branches').textContent).toContain('prometheon/session-aa in app');
+    fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-confirm'));
+    await waitFor(() => { expect(screen.queryByTestId('settings-recently-deleted-session-ses_1')).toBeNull(); });
+    // The daemon purges with the choice it kept: the client sends no body.
+    expect(fetchMock).toHaveBeenCalledWith('http://daemon.test/api/retention/purge/session/ses_1', { method: 'DELETE' });
   });
 
   it('cleans up unused files from the storage menu and shows what went', async () => {

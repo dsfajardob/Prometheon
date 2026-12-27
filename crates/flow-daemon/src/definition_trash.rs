@@ -259,7 +259,7 @@ pub async fn sweep_expired_trash(data_dir: &Path, now_ms: i64) -> std::io::Resul
                 tracing::warn!(path = %meta_path.display(), "skipping malformed trash metadata during sweep");
                 continue;
             };
-            if now_ms.saturating_sub(meta.deleted_at_utc_ms) > TRASH_RETENTION_MS {
+            if now_ms.saturating_sub(meta.deleted_at_utc_ms) >= TRASH_RETENTION_MS {
                 remove_dir_if_exists(&path).await?;
                 removed += 1;
             }

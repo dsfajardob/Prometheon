@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentProfile,
@@ -128,16 +128,35 @@ export function ProjectSessionsTab(
   const [isNewModalOpen, setIsNewModalOpen] = useState<boolean>(false);
   const [groupBySpec, setGroupBySpec] = useState<boolean>(false);
 
-  const sessionsInside = useSessionsInside(sessions);
+  // Archived sessions leave the everyday list; Show archived (kept with the sidebar's preferences) reads them.
+  const showArchived = useNavigationStore((s) => s.archivedShownIn.includes('sessions'));
+  const [archivedSessions, setArchivedSessions] = useState<readonly Session[]>([]);
+  useEffect(() => {
+    if (!showArchived || spec003Client === undefined) return undefined;
+    let live = true;
+    spec003Client.listSessions(project.id, { includeArchived: true }).then(
+      (all) => { if (live) setArchivedSessions(all.filter((s) => s.archived_at_utc_ms != null)); },
+      () => undefined,
+    );
+    return (): void => { live = false; };
+  }, [showArchived, spec003Client, project.id]);
+  const listed = useMemo<readonly Session[]>(
+    () => (showArchived
+      ? [...sessions, ...archivedSessions.filter((a) => !sessions.some((s) => s.id === a.id))]
+      : sessions.filter((s) => s.archived_at_utc_ms == null)),
+    [showArchived, sessions, archivedSessions],
+  );
+
+  const sessionsInside = useSessionsInside(listed);
   const [openTrees, toggleTree] = useOpenTrees();
   const specById = useMemo(() => new Map(effectiveSpecs.map((s) => [s.id, s])), [effectiveSpecs]);
 
   const projectSessions = useMemo<readonly Session[]>(
     () =>
-      sessions
+      listed
         .filter((session) => session.project_id === project.id && isTopSession(session))
         .sort((a, b) => (b.updated_at_utc_ms !== a.updated_at_utc_ms ? b.updated_at_utc_ms - a.updated_at_utc_ms : b.created_at_utc_ms - a.created_at_utc_ms)),
-    [sessions, project.id],
+    [listed, project.id],
   );
 
   const groups = useMemo(() => {
@@ -187,6 +206,7 @@ export function ProjectSessionsTab(
             <button type="button" data-testid={`project-session-open-${session.id}`} onClick={() => handleOpenSession(session.id)} className="min-w-0 cursor-pointer truncate rounded-sm text-left text-[13px] font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{session.title}</button>
             <Badge tone={getSessionStatusTone(session.status)} testId={`project-session-status-${session.id}`}>{getSessionStatusLabel(session.status)}</Badge>
             {session.yolo_enabled ? <Badge tone="warning">YOLO</Badge> : null}
+            {session.archived_at_utc_ms != null ? <span data-testid={`project-session-archived-${session.id}`} className="text-[11px] text-muted-foreground">Archived</span> : null}
             {session.spec_id != null ? (
               <span data-testid={`project-session-spec-badge-${session.id}`} className="inline-flex items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground">
                 <FileText className="size-3 text-muted-foreground" aria-hidden="true" />
@@ -223,6 +243,12 @@ export function ProjectSessionsTab(
           count={projectSessions.length}
           actions={
             <div className="flex items-center gap-2">
+              {spec003Client !== undefined ? (
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                  <input type="checkbox" className="size-3.5 accent-primary" data-testid="project-sessions-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('sessions'); }} />
+                  Show archived
+                </label>
+              ) : null}
               <Button type="button" variant={groupBySpec ? 'secondary' : 'ghost'} size="sm" testId="project-sessions-group-by-spec-toggle" ariaPressed={groupBySpec} onClick={() => setGroupBySpec((p) => !p)}>
                 <Layers className="h-3.5 w-3.5" aria-hidden="true" /><span>Group by spec</span>
               </Button>

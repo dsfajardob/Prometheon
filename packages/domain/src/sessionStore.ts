@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
+  ChosenBranch,
   GitIdentitySource,
   BreakpointActionRequest,
   BreakpointTarget,
@@ -364,6 +365,7 @@ export interface SessionStoreState extends SessionStoreData {
   readonly deleteSession: (
     sessionId: SessionId,
     client?: Spec003ApiClient,
+    deleteBranches?: readonly ChosenBranch[],
   ) => Promise<boolean>;
   readonly addTurn: (
     sessionId: SessionId,
@@ -1130,12 +1132,13 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     async deleteSession(
       sessionId: SessionId,
       client?: Spec003ApiClient,
+      deleteBranches?: readonly ChosenBranch[],
     ): Promise<boolean> {
       set({ errorMessage: null });
       const activeClient = client ?? get().client ?? undefined;
       if (activeClient !== undefined) {
         try {
-          await activeClient.deleteSession(sessionId);
+          await (deleteBranches !== undefined && deleteBranches.length > 0 ? activeClient.deleteSession(sessionId, deleteBranches) : activeClient.deleteSession(sessionId));
           set((state) => ({
             sessions: state.sessions.filter((s) => s.id !== sessionId),
           }));

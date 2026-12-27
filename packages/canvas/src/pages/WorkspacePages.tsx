@@ -1,6 +1,7 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  ChosenBranch,
   AgentId,
   AgentProfile,
   BrowseDirectoryResponse,
@@ -277,8 +278,8 @@ function HomePage(props: {
   ): Promise<Project | null> =>
     useProjectStore.getState().createProject(spec002Client, req);
 
-  const handleDeleteProject = (projectId: ProjectId): Promise<boolean> =>
-    useProjectStore.getState().deleteProject(spec002Client, projectId);
+  const handleDeleteProject = (projectId: ProjectId, deleteBranches?: readonly ChosenBranch[]): Promise<boolean> =>
+    useProjectStore.getState().deleteProject(spec002Client, projectId, deleteBranches);
 
   const handleClearProjectErrors = (): void => {
     useProjectStore.getState().clearErrors();
@@ -417,8 +418,10 @@ function HomePage(props: {
           onBackToProjects={(): void => {
             onSelectWorkspaceProject(null);
           }}
-          onRemoveProject={async (): Promise<void> => {
-            if (await handleDeleteProject(activeBackendProject.id)) onSelectWorkspaceProject(null);
+          onRemoveProject={async (deleteBranches): Promise<boolean> => {
+            const removed = await handleDeleteProject(activeBackendProject.id, deleteBranches);
+            if (removed) onSelectWorkspaceProject(null);
+            return removed;
           }}
           projectFlows={projectFlows}
           agents={agents}

@@ -104,6 +104,8 @@ import {
   parseEtagRevision,
   tryParseApiErrorEnvelope,
   tryParseConcurrencyConflictPayload,
+  archivedQuery,
+  type ListArchivedOptions,
 } from './wireHelpers';
 
 export interface RunEventHandlers {
@@ -125,7 +127,7 @@ export type CreateFlowInput =
   | FlowGraph;
 
 export interface FlowApiClient {
-  listFlows(): Promise<FlowSummary[]>;
+  listFlows(opts?: ListArchivedOptions): Promise<FlowSummary[]>;
   getFlow(id: FlowId): Promise<FlowGraph>;
   createFlow?: ((input: CreateFlowInput) => Promise<FlowGraph>) | undefined;
   getFlowOverview?:
@@ -2431,9 +2433,9 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
     `${normalizedBase}/api/assets/${encodeURIComponent(hash)}`;
 
   return {
-    listFlows(): Promise<FlowSummary[]> {
+    listFlows(opts?: ListArchivedOptions): Promise<FlowSummary[]> {
       return fetchJson(
-        `${normalizedBase}/api/flows`,
+        `${normalizedBase}/api/flows${archivedQuery(opts)}`,
         { method: 'GET' },
         (raw) =>
           expectArray(raw, 'FlowSummary[]').map((item, idx) =>

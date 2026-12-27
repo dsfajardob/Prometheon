@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { RetentionDeletedItem, RetentionItemKind } from '@prometheon/contracts';
-import type { RetentionApiClient } from '@prometheon/domain';
+import type { RecentlyDeletedEntry, RetentionApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
   Button, FieldErrorText, SectionHeading,
 } from '@prometheon/ui';
+import { branchInFolder } from './DeleteImpactDialog';
 
 const DAY_MS = 86_400_000;
 
@@ -30,12 +31,12 @@ const key = (i: RetentionDeletedItem): string => `${i.kind}:${i.id}`;
 /** What waits in the bin for 7 days, each with Restore and a confirmed Delete now. */
 export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactElement {
   const { client, onRestored } = props;
-  const [items, setItems] = useState<readonly RetentionDeletedItem[] | null>(null);
+  const [items, setItems] = useState<readonly RecentlyDeletedEntry[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** When the list was read: the days left count from then. */
   const [readAt, setReadAt] = useState<number>(0);
-  const [purging, setPurging] = useState<RetentionDeletedItem | null>(null);
+  const [purging, setPurging] = useState<RecentlyDeletedEntry | null>(null);
 
   useEffect((): (() => void) => {
     let live = true;
@@ -45,11 +46,12 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
     return (): void => { live = false; };
   }, [client]);
 
-  const act = async (item: RetentionDeletedItem, purge: boolean): Promise<void> => {
+  const act = async (item: RecentlyDeletedEntry, purge: boolean): Promise<void> => {
     if (client === null) return;
     setBusy(key(item));
     setError(null);
     try {
+      // The daemon kept the branches ticked at the delete; the purge takes those, and only those.
       await (purge ? client.purge(item.kind, item.id) : client.restore(item.kind, item.id));
       setItems((list) => (list ?? []).filter((i) => key(i) !== key(item)));
       if (!purge) onRestored?.(item);
@@ -66,7 +68,7 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
     <div className="flex flex-col gap-2" data-testid="settings-recently-deleted">
       <SectionHeading title="Recently deleted" count={items?.length} testId="settings-recently-deleted-heading" />
       <p className="text-xs text-muted-foreground">
-        Deleted projects, sessions, flows and agents wait here for 7 days, then go for good. Project agents are deleted for good at once and never appear here.
+        Deleted projects, sessions, flows and agents wait here for 7 days. Project agents are deleted for good at once and never appear here.
       </p>
       {items === null ? null : items.length === 0 ? (
         <p className="py-2 text-sm text-muted-foreground" data-testid="settings-recently-deleted-empty">Nothing deleted in the last 7 days.</p>
@@ -76,7 +78,7 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
             <li key={key(item)} className="flex items-center gap-3 py-2 text-sm" data-testid={`settings-recently-deleted-${item.kind}-${item.id}`}>
               <span className="w-16 text-xs text-muted-foreground">{KIND_LABEL[item.kind]}</span>
               <span className="min-w-0 flex-1 truncate text-foreground" title={item.name}>{item.name}</span>
-              <span className="text-xs text-muted-foreground tabular-nums">Goes for good {goesForGoodIn(item.restorable_until_utc_ms, readAt)}</span>
+              <span className="text-xs text-muted-foreground tabular-nums">{item.kind === 'project' ? 'Forgotten' : 'Goes for good'} {goesForGoodIn(item.restorable_until_utc_ms, readAt)}</span>
               <Button variant="secondary" size="xs" disabled={busy !== null} testId={`settings-recently-deleted-restore-${item.id}`} onClick={(): void => { void act(item, false); }}>Restore</Button>
               <Button variant="ghost" size="xs" disabled={busy !== null} testId={`settings-recently-deleted-purge-${item.id}`} onClick={(): void => { setPurging(item); }}>Delete now</Button>
             </li>
@@ -88,12 +90,21 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
       <AlertDialog open={purging !== null} onOpenChange={(open): void => { if (!open && busy === null) setPurging(null); }}>
         <AlertDialogContent testId="settings-recently-deleted-purge-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete {purging?.name ?? ''} for good?</AlertDialogTitle>
-            <AlertDialogDescription>It cannot be restored afterwards. Your own folders and files are not touched.</AlertDialogDescription>
+            <AlertDialogTitle>{purging?.kind === 'project' ? `Forget ${purging.name}?` : `Delete ${purging?.name ?? ''} for good?`}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {purging?.kind === 'project'
+                ? 'Prometheon forgets this project. Its sessions and files stay in .prometheon inside its folder and come back if you add the folder again.'
+                : 'It cannot be restored afterwards. Your own folders and files are not touched.'}
+            </AlertDialogDescription>
           </AlertDialogHeader>
+          {(purging?.delete_branches?.length ?? 0) > 0 ? (
+            <p data-testid="settings-recently-deleted-purge-branches" className="text-xs text-muted-foreground">
+              {`Also deletes ${(purging?.delete_branches ?? []).map(branchInFolder).join(', ')}, as ticked when it was deleted.`}
+            </p>
+          ) : null}
           <AlertDialogFooter>
             <Button variant="secondary" size="sm" autoFocus disabled={busy !== null} testId="settings-recently-deleted-purge-cancel" onClick={(): void => { setPurging(null); }}>Cancel</Button>
-            <Button variant="danger" size="sm" disabled={busy !== null} testId="settings-recently-deleted-purge-confirm" onClick={(): void => { if (purging !== null) void act(purging, true); }}>Delete for good</Button>
+            <Button variant="danger" size="sm" disabled={busy !== null} testId="settings-recently-deleted-purge-confirm" onClick={(): void => { if (purging !== null) void act(purging, true); }}>{purging?.kind === 'project' ? 'Forget' : 'Delete for good'}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
