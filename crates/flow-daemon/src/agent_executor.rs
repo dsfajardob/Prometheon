@@ -29,6 +29,7 @@ use flow_engine::{
     asset_collection::assets_brief_part,
     asset_paths::{OutputPathNames, expand_output_path, output_paths_of},
     asset_worker::{asset_tool_grants, asset_worker_instructions, handed_in_part},
+    cas_pictures::{cas_picture_hashes, with_picture_paths},
     compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     effective_question_policy,
@@ -1387,6 +1388,17 @@ impl HarnessAdapter for InvocationBridge {
         }
         let told = (&mut prompt, &mut req.command_line);
         put_assets_before(told, assets_brief_part(&brief_records));
+        // A picture the brief names by its CAS address reaches the CLI as its read-only copy.
+        if node_vision != Some(false) {
+            let (paths, assets) = (self.store.paths(), self.store.asset_store().as_ref());
+            let told = (&mut prompt, &mut req.command_line);
+            let handed = hand_cas_pictures(paths, assets, &req.run_id, told).await;
+            for dir in handed.map_err(ContractError::Other)? {
+                if !read_only_list.contains(&dir) {
+                    read_only_list.push(dir);
+                }
+            }
+        }
         let snapshot = &snapshot;
         let read_only_dirs = (!read_only_list.is_empty()).then_some(read_only_list);
         let mut invocation = AgentInvocation {
@@ -1718,6 +1730,48 @@ fn put_assets_before(
             .replace(ASSETS_BEFORE_MARK, content);
     }
     prompt.main_parts.extend(part);
+}
+
+/// Points each `cas:` picture line of the node's prompt (a launch picture, or one pasted in a
+/// spec, a comment or an answer) at its read-only copy in the run's media folder, and returns
+/// the folders the CLI reads only. The stored texts keep their `cas:` address; one that names
+/// no picture of this workspace stays as it is.
+async fn hand_cas_pictures(
+    paths: &WorkspacePaths,
+    assets: &dyn AssetStore,
+    run: &RunId,
+    (prompt, command_line): (&mut ComposedPromptBundle, &mut HarnessCommandLine),
+) -> Result<Vec<PathBuf>, String> {
+    let mut hashes = Vec::new();
+    let files = command_line.scratch_files.iter().map(|f| &f.contents);
+    for text in (command_line.stdin.iter().chain(&command_line.args)).chain(files) {
+        for hash in cas_picture_hashes(text) {
+            if !hashes.contains(&hash) {
+                hashes.push(hash);
+            }
+        }
+    }
+    if hashes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(media) =
+        crate::run_media::materialize_cas_pictures(paths, assets, run, &hashes).await?
+    else {
+        return Ok(Vec::new());
+    };
+    let shown = (media.paths_by_asset.iter())
+        .map(|(hash, path)| (hash.clone(), path.display().to_string()))
+        .collect();
+    let texts = (command_line.stdin.iter_mut()).chain(command_line.args.iter_mut());
+    let files = command_line
+        .scratch_files
+        .iter_mut()
+        .map(|f| &mut f.contents);
+    let parts = (prompt.system_parts.iter_mut()).chain(prompt.main_parts.iter_mut());
+    for text in texts.chain(files).chain(parts.map(|p| &mut p.content)) {
+        *text = with_picture_paths(text, &shown);
+    }
+    Ok(media.read_only_dirs)
 }
 
 /// Runs the node's own prepared command line (bound agent, library injection, local model

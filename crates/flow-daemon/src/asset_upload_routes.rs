@@ -21,7 +21,7 @@ use axum::{
     routing::post,
 };
 use flow_contracts::{AssetHandle, AssetStore, FieldValidationError, NodeId, ProjectId};
-use flow_engine::asset_probe::probe_file_type;
+use flow_engine::{asset_probe::probe_file_type, session_engine::change_sets::is_direction_mark};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -42,7 +42,9 @@ const UPLOAD_MIMES: [&str; 3] = ["image/png", "image/jpeg", "image/webp"];
 
 #[derive(Debug, Deserialize, Serialize)]
 struct UploadQuery {
-    project_id: String,
+    /// Optional here so that a request without one answers the JSON error shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
 }
@@ -67,7 +69,20 @@ async fn upload_asset(
     body: Body,
 ) -> Result<(StatusCode, Json<AssetHandle>), Spec002ApiError> {
     ensure_no_secret(&query)?;
-    let project_id = ProjectId::new(query.project_id);
+    let Some(project_id) = query.project_id.filter(|id| !id.trim().is_empty()) else {
+        let message = "Say which project the picture is for (project_id).".to_owned();
+        let field = FieldValidationError {
+            field: "project_id".to_owned(),
+            code: "missing_project_id".to_owned(),
+            message: message.clone(),
+        };
+        return Err(Spec002ApiError::new(
+            StatusCode::BAD_REQUEST,
+            message,
+            vec![field],
+        ));
+    };
+    let project_id = ProjectId::new(project_id);
     let entry = (state.db.get_workspace(&project_id).await?)
         .ok_or_else(|| Spec002ApiError::not_found(format!("Project '{project_id}' not found")))?;
     let cap = usize::try_from(MAX_ASSET_UPLOAD_BYTES).unwrap_or(usize::MAX);
@@ -87,11 +102,17 @@ async fn upload_asset(
             )
         })?;
     let usual = probed.extensions.first().copied().unwrap_or("img");
+    // A direction mark could show the name reversed (`gnp.exe` drawn as `exe.png`): it goes.
     let label = (query.name.as_deref())
         .and_then(|name| Path::new(name).file_name())
         .and_then(|name| name.to_str())
+        .map(|name| {
+            name.chars()
+                .filter(|c| !is_direction_mark(*c))
+                .collect::<String>()
+        })
         .filter(|name| !name.trim().is_empty() && !name.chars().any(char::is_control))
-        .map_or_else(|| format!("pasted.{usual}"), str::to_owned);
+        .unwrap_or_else(|| format!("pasted.{usual}"));
 
     let store = open_project_store_for_write(&state, &entry.root_path).await?;
     let producer = NodeId::new(UPLOAD_PRODUCER);
