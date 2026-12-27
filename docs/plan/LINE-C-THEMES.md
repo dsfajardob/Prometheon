@@ -1282,3 +1282,10 @@ Nothing in the theme system changes with either answer. Answer 3 (a) needs one s
 - **What ships.** One built-in theme in the core, written as a pack and compiled by the same compiler. Five first-party themes under `themes/`, data layers only, the first of them built as a pilot. One check draws every plugin view kind in every slot under each theme, and a plugin repo can run it on its own views.
 - **The redesign.** It comes later, as a new default theme on an app that is already fully on the contract.
 - **Size.** 57 tasks in three milestones, all current work: token themes (23); skins, structure and raw CSS (17); every screen and the five themes (17). The compiler, the raw CSS suspension, the navigation split, the graph and the stylesheet layering are the hard ones. The screen sweep is the long one.
+
+## User answers, second round (2026-12-27)
+
+These are not yet folded into the sections above. Where they differ from the spec, these answers win.
+- **Six themes, not five.** Today's look ("Machined Titanium" light / "Carbon Graphite" dark) is a sixth theme, named **"bored"**. It is the built-in default, the look of the safe mode and of the level-1 trust surfaces. The user describes five more themes.
+- **Three ship with the app, three are downloadable.** The app ships three of the six, chosen by the orchestrator once the five descriptions arrive. "bored" is always one of them. The bundled ones install on first start through the normal pack checks (THEMEPACK path, the recommended option). The other three are downloadable packs, installed by hand like Spanish and the plugins.
+- **Every theme must be perfect.** Each of the six goes through the full contrast check, the themed-views check of every plugin view and slot, and the 1440x900 visual review of every screen in light and dark, before it ships or is offered for download.
