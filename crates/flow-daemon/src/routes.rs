@@ -607,6 +607,8 @@ pub struct AppState {
     /// responder holds this state, and a state that held its own responder would never be
     /// dropped (its data folder would stay locked after a stop).
     pub chat_dispatch: Arc<std::sync::RwLock<Option<ChatDispatchMaker>>>,
+    /// The Git version read at start and the launcher's stop request (`diagnostics`).
+    pub install: Arc<crate::diagnostics::InstallState>,
 }
 
 /// Builds the chat responder from the state it works on, at each use.
@@ -748,6 +750,7 @@ pub fn build_router(
         .merge(crate::session_ws_routes::session_ws_router())
         .merge(crate::disclaimer::disclaimer_router())
         .merge(crate::definition_updates::definition_updates_router())
+        .merge(crate::diagnostics::install_router())
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::disclaimer::launch_gate,

@@ -11,8 +11,7 @@ use std::{path::PathBuf, process::ExitCode};
 use clap::{Parser, Subcommand};
 use flow_contracts::RunTriggerRequest;
 use flow_daemon::{
-    DaemonConfig,
-    emergency_stop::request_stop,
+    DaemonConfig, cli, install,
     plugin_check::{CheckFailure, run_plugin_check},
     start_daemon,
     storage_compat::default_data_dir,
@@ -36,31 +35,73 @@ struct Cli {
     data_dir: Option<PathBuf>,
 
     /// Local bind host address: loopback only (127.0.0.1, ::1 or localhost); any other is refused.
-    #[arg(long, default_value = "127.0.0.1")]
+    #[arg(long, default_value = "127.0.0.1", global = true)]
     host: String,
 
     /// Local bind port (pass 0 for an OS-assigned ephemeral port).
-    #[arg(long, default_value_t = 3000)]
+    #[arg(long, default_value_t = cli::DEFAULT_PORT, global = true)]
     port: u16,
 
-    /// Optional directory containing built frontend static assets (SPA fallback).
-    #[arg(long)]
+    /// Directory of the built UI, served on the same port as /api (unknown paths answer its
+    /// index.html). Defaults to `ui/` next to this binary when it is there.
+    #[arg(long, global = true)]
     static_dir: Option<PathBuf>,
+
+    /// Do not open the browser when the daemon is ready (`FLOW_DISABLE_OS_OPEN` does the same).
+    #[arg(long, global = true)]
+    no_open: bool,
 
     /// Additional allowed browser origins (e.g., configured local dev server `http://127.0.0.1:5173`).
     #[arg(
         long = "allowed-origin",
         env = "FLOW_ALLOWED_ORIGINS",
-        value_delimiter = ','
+        value_delimiter = ',',
+        global = true
     )]
     allowed_origins: Vec<String>,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Stop everything the daemon running over --data-dir has going: sessions pause and
-    /// triggers are held back.
-    Stop,
+    /// Serve the UI and /api on one port and open the browser (the default command).
+    Start,
+    /// Check Git, the CLIs and their sign-in, the port and the data folder now.
+    Doctor {
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Replace this binary from a release archive already on this computer; never downloads.
+    Update {
+        /// The downloaded release archive (a .tar.gz holding the binary and `ui/`).
+        archive: PathBuf,
+    },
+    /// Back up a workspace through the daemon running over --data-dir.
+    Backup {
+        /// The workspace folder.
+        workspace: PathBuf,
+        /// Where to write the archive (default: the workspace's backups folder).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Shut down the daemon running over --data-dir.
+    Stop {
+        /// Instead stop everything it has going (sessions pause, agents end, triggers are held
+        /// back) and leave it running.
+        #[arg(long)]
+        agents: bool,
+    },
+    /// Print where the binary, the static UI and the data folder are.
+    Where,
+    /// Remove this binary and its UI, asking first; data is kept unless --remove-data.
+    Uninstall {
+        /// Confirm without asking (needed when no terminal can answer).
+        #[arg(long)]
+        yes: bool,
+        /// Also delete the data folder (definitions, settings, the list of workspaces).
+        #[arg(long)]
+        remove_data: bool,
+    },
     /// Fire a trigger now through the daemon running over --data-dir, as a local call.
     TriggerRun {
         /// The trigger's id.
@@ -118,11 +159,62 @@ async fn plugin_check(command: &PluginCommand) -> ExitCode {
     }
 }
 
+/// Prints a command's answer on stdout, or its reason on stderr and fails.
+fn finish(answer: Result<String, String>) -> ExitCode {
+    match answer {
+        Ok(report) => {
+            println!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("{reason}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Some(Command::Plugin { command }) = &cli.command {
         return plugin_check(command).await;
+    }
+    let Some(data_dir) = cli.data_dir.clone().or_else(default_data_dir) else {
+        eprintln!(
+            "No data folder: pass --data-dir or set FLOW_DATA_DIR (the OS data home is unknown)."
+        );
+        return ExitCode::FAILURE;
+    };
+    let request = match cli.command {
+        Some(Command::Update { archive }) => Some(install::update(&archive, &data_dir).await),
+        Some(Command::Stop { agents }) => Some(cli::stop(&data_dir, agents).await),
+        Some(Command::Backup { workspace, out }) => {
+            Some(cli::backup(&data_dir, workspace, out).await)
+        }
+        Some(Command::Where) => Some(Ok(cli::where_report(&data_dir, cli.static_dir.clone()))),
+        Some(Command::Uninstall { yes, remove_data }) => {
+            Some(install::uninstall(&data_dir, remove_data, yes))
+        }
+        Some(Command::Doctor { json }) => {
+            let (report, healthy) = cli::doctor(&data_dir, &cli.host, cli.port, json).await;
+            println!("{report}");
+            return if healthy {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        Some(Command::TriggerRun { id, key, input }) => {
+            let req = RunTriggerRequest {
+                idempotency_key: key,
+                input,
+            };
+            Some(request_trigger_run(&data_dir, &id, &req).await)
+        }
+        Some(Command::Plugin { .. } | Command::Start) | None => None,
+    };
+    if let Some(answer) = request {
+        return finish(answer);
     }
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new("flow_daemon=info,flow_engine=info,flow_git_cas=info,flow_harnesses=info,tower_http=info")
@@ -133,40 +225,16 @@ async fn main() -> ExitCode {
         .with(fmt::layer())
         .init();
 
-    let Some(data_dir) = cli.data_dir.or_else(default_data_dir) else {
-        eprintln!(
-            "No data folder: pass --data-dir or set FLOW_DATA_DIR (the OS data home is unknown)."
-        );
-        return ExitCode::FAILURE;
-    };
-    let request = match cli.command {
-        Some(Command::Stop) => Some(request_stop(&data_dir).await),
-        Some(Command::TriggerRun { id, key, input }) => {
-            let req = RunTriggerRequest {
-                idempotency_key: key,
-                input,
-            };
-            Some(request_trigger_run(&data_dir, &id, &req).await)
-        }
-        Some(Command::Plugin { .. }) | None => None,
-    };
-    if let Some(answer) = request {
-        return match answer {
-            Ok(report) => {
-                println!("{report}");
-                ExitCode::SUCCESS
-            }
-            Err(reason) => {
-                eprintln!("{reason}");
-                ExitCode::FAILURE
-            }
-        };
-    }
+    let static_dir = cli::resolve_static_dir(cli.static_dir);
+    // A `--static-dir` without an `index.html` serves no UI, so no browser opens on it.
+    let serves_ui = static_dir
+        .as_ref()
+        .is_some_and(|dir| dir.join("index.html").is_file());
     let config = DaemonConfig {
         data_dir,
         host: cli.host,
         port: cli.port,
-        static_dir: cli.static_dir,
+        static_dir,
         allowed_origins: cli.allowed_origins,
         git_config_global: None,
         plugin_clone_dir: std::env::temp_dir(),
@@ -182,14 +250,18 @@ async fn main() -> ExitCode {
     };
 
     tracing::info!(url = %daemon.origin(), "Prometheon flow-daemon ready");
+    // Taken before the browser opens, so a `stop` from then on is never refused.
+    let stop = daemon.stop_requested();
+    if serves_ui {
+        cli::open_browser(&daemon.origin(), cli.no_open);
+    }
 
-    match tokio::signal::ctrl_c().await {
-        Ok(()) => {
-            tracing::info!("received Ctrl-C signal, shutting down flow-daemon");
-        }
-        Err(err) => {
-            tracing::error!(error = %err, "failed to listen for Ctrl-C signal");
-        }
+    tokio::select! {
+        signal = tokio::signal::ctrl_c() => match signal {
+            Ok(()) => tracing::info!("received Ctrl-C signal, shutting down flow-daemon"),
+            Err(err) => tracing::error!(error = %err, "failed to listen for Ctrl-C signal"),
+        },
+        () = stop => tracing::info!("asked to stop, shutting down flow-daemon"),
     }
 
     daemon.shutdown().await;

@@ -5,8 +5,8 @@ export PATH := $(HOME)/.cargo/bin:$(PATH)
 endif
 
 HOST ?= 127.0.0.1
-PORT ?= 3000
-VITE_PORT ?= 5173
+PORT ?= 8421
+VITE_PORT ?= 5421
 DEV_ORIGINS = http://127.0.0.1:$(VITE_PORT),http://localhost:$(VITE_PORT)
 DATA_DIR ?= /tmp/prometheon-data
 

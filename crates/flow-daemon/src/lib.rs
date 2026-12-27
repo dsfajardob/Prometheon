@@ -44,6 +44,7 @@ pub mod change_sets_db;
 pub mod change_sets_routes;
 pub mod chat_db;
 pub mod chat_routes;
+pub mod cli;
 pub mod code_executor;
 pub mod code_routes;
 pub mod concurrency_pool;
@@ -67,6 +68,7 @@ pub mod definition_updates;
 pub mod definitions;
 pub mod delivery_db;
 pub mod delivery_routes;
+pub mod diagnostics;
 pub mod diff_routes;
 pub mod disclaimer;
 pub mod emergency_stop;
@@ -88,6 +90,7 @@ pub mod handovers_routes;
 pub mod inside_db;
 pub mod inside_fold;
 pub mod inside_routes;
+pub mod install;
 pub mod invocation_runner;
 pub mod invocations_db;
 pub mod invocations_routes;
@@ -243,7 +246,7 @@ impl Default for DaemonConfig {
         Self {
             data_dir: PathBuf::from(".flow-data"),
             host: "127.0.0.1".to_owned(),
-            port: 3000,
+            port: cli::DEFAULT_PORT,
             static_dir: None,
             allowed_origins: Vec::new(),
             git_config_global: None,
@@ -300,6 +303,26 @@ impl RunningDaemon {
     /// Returns a cloned [`Router`] backed by this daemon's live [`AppState`].
     pub fn router(&self) -> Router {
         self.router.clone()
+    }
+
+    /// Resolves once `POST /api/daemon/stop` (`prometheon stop`) asked this daemon to stop.
+    /// Calling it says an owner takes the request; until then the route answers 409.
+    pub fn stop_requested(&self) -> impl Future<Output = ()> + Send + '_ {
+        self.state
+            .install
+            .stop_listened
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.state.install.stop_requested.cancelled()
+    }
+
+    /// The same wait as [`Self::stop_requested`], owned: the desktop app holds it while the daemon
+    /// itself moves into the app's state.
+    pub fn stop_requested_owned(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.state
+            .install
+            .stop_listened
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.state.install.stop_requested.clone().cancelled_owned()
     }
 
     /// Waits until the start-up pass that upgrades older workspace stores is over.
@@ -445,6 +468,9 @@ async fn start_daemon_inner(
 ) -> Result<RunningDaemon, DaemonError> {
     // Refused before the data directory, the lock or any socket is touched.
     let bind_ip = security::loopback_bind_ip(&config.host)?;
+    // Read before the folder is made: only a folder this start makes, one found empty, or the
+    // default data folder is marked as Prometheon's.
+    let mark_data_dir = install::may_mark_data_dir(&config.data_dir);
     tokio::fs::create_dir_all(&config.data_dir).await?;
 
     let lock_dir = config.data_dir.clone();
@@ -462,6 +488,10 @@ async fn start_daemon_inner(
 
     // The store opens through the folder the lock was taken for, not the path passed in.
     let db = DaemonDb::connect(&db_lock.data_dir).await?;
+    // What lets `prometheon uninstall --remove-data` prove the folder is Prometheon's.
+    if let Err(err) = install::ensure_data_marker(&config.data_dir, mark_data_dir) {
+        tracing::warn!(error = %err, "data folder marker not written");
+    }
 
     agent_configs::seed_preconfigured_agents(&db, &config.data_dir, harness_registry.as_ref())
         .await?;
@@ -627,6 +657,8 @@ async fn start_daemon_inner(
         environment,
         attention,
         chat_dispatch: Arc::default(),
+        // Git is probed once here, so `GET /api/diagnostics` starts no process.
+        install: Arc::new(diagnostics::InstallState::probe().await),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state).await;

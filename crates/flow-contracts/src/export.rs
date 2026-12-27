@@ -1139,6 +1139,11 @@ pub fn collect_types() -> Types {
         .register::<crate::AutoDisabledNode>()
         .register::<crate::HandoverAssetEntry>()
         .register::<crate::HandoverAssetManifest>()
+        // INSTALL-01: the diagnostics report behind `doctor --json` and the Diagnostics page.
+        .register::<crate::DiagnosticCheckId>()
+        .register::<crate::DiagnosticSeverity>()
+        .register::<crate::DiagnosticCheckItem>()
+        .register::<crate::DiagnosticsReport>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

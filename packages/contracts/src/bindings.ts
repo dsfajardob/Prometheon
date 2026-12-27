@@ -3505,6 +3505,50 @@ export type DeliveryWaitInfo =
 
 export type DensityPreference = "comfortable" | "compact";
 
+/**  Which prerequisite one diagnostics item checks. */
+export type DiagnosticCheckId = 
+/**  Git is installed and is 2.38 or newer. */
+"git" | 
+/**  One CLI harness is installed and signed in. */
+"harness" | 
+/**  A local port Prometheon listens on is free or already its own. */
+"port" | 
+/**  The app's data folder can be written. */
+"data_dir" | 
+/**  The local server answers its health check. */
+"server";
+
+/**  One checked prerequisite. */
+export type DiagnosticCheckItem = {
+	id: DiagnosticCheckId,
+	/**
+	 *  What the item is about when a check repeats: a harness id, a port number
+	 *  or the data folder's path.
+	 */
+	subject?: string | null,
+	severity: DiagnosticSeverity,
+	/**  One plain sentence: what was found. */
+	summary: string,
+	/**  What the user can do about it; absent when the item is `ok`. */
+	remediation?: string | null,
+};
+
+/**  How bad one finding is. Ordered: the report's overall status is the worst item. */
+export type DiagnosticSeverity = "ok" | 
+/**  Prometheon runs, but something is missing or degraded. */
+"warning" | 
+/**  Prometheon cannot work until this is fixed. */
+"error";
+
+/**  The whole diagnostics answer. */
+export type DiagnosticsReport = {
+	/**  The worst severity among `checks`. */
+	overall: DiagnosticSeverity,
+	checks: DiagnosticCheckItem[],
+	/**  Every distinct remediation, errors before warnings. */
+	remediation_steps: string[],
+};
+
 export type DiffFileStat = {
 	path: string,
 	status: DiffFileStatus,

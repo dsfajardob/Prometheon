@@ -37,6 +37,7 @@ import {
   buildRunPriceLookup,
   createAssetCatalogApiClient,
   createContextFilesApiClient,
+  createDiagnosticsApiClient,
   createPlanMeterClient,
   createSearchApiClient,
   createSettingsApiClient,
@@ -58,6 +59,7 @@ import { resolveApiBaseUrl } from '../origin';
 import type {
   AppPage,
   AttentionResolutionDecision,
+  DiagnosticsApiClient,
   PlanMeterClient,
   AttentionRow,
   CatalogApiClient,
@@ -102,6 +104,7 @@ import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessi
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
 import { PlansPage } from '../plans/PlansPage';
+import { DiagnosticsPage } from './DiagnosticsPage';
 import { SessionComparePage } from './SessionComparePage';
 import { WatchWallPage } from './WatchWallPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
@@ -1197,6 +1200,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
   }, [catalogClient]);
   const settingsApiClient = useMemo<SettingsApiClient>(() => createSettingsApiClient(resolveApiBaseUrl()), []);
   const planMeterClient = useMemo<PlanMeterClient>(() => createPlanMeterClient(resolveApiBaseUrl()), []);
+  const diagnosticsClient = useMemo<DiagnosticsApiClient>(() => createDiagnosticsApiClient(resolveApiBaseUrl()), []);
 
   switch (activePage) {
     case 'home':
@@ -1298,6 +1302,8 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
       return <GlossaryPage />;
     case 'plans':
       return <PlansPage client={workerClient === undefined ? null : planMeterClient} workerClient={workerClient} />;
+    case 'diagnostics':
+      return <DiagnosticsPage client={workerClient === undefined ? null : diagnosticsClient} />;
     default:
       return activePage satisfies never;
   }

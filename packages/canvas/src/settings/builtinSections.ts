@@ -202,6 +202,7 @@ export const keyboardSectionPlugin: SettingsSectionPlugin = {
 export const ABOUT_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'about-version', label: 'Daemon version', keywords: ['version', 'about', 'release'] },
   { id: 'about-address', label: 'Daemon address', keywords: ['address', 'url', 'port', 'daemon', 'server'] },
+  { id: 'about-diagnostics', label: 'Diagnostics', keywords: ['diagnostics', 'doctor', 'git', 'prerequisites', 'check'] },
 ];
 
 export const aboutSectionPlugin: SettingsSectionPlugin = {

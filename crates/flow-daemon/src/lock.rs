@@ -418,6 +418,20 @@ fn open_private(path: &Path, fresh: bool) -> Result<File, DaemonError> {
     Ok(file)
 }
 
+/// Whether a Prometheon process holds `data_dir` now. Asks the OS locks themselves (the folder
+/// lock and the canonical `state.db` lock), never the owner files, so a daemon that has not yet
+/// recorded its address counts and a dead holder whose PID was reused does not. Creates nothing.
+#[must_use]
+pub fn data_dir_in_use(data_dir: &Path) -> bool {
+    let mut locks = vec![data_dir.join(LOCK_FILE_NAME)];
+    if let Ok([_, _, db_lock, _]) = state_db_lock_paths(data_dir) {
+        locks.push(db_lock);
+    }
+    locks.iter().any(|path| {
+        File::open(path).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+    })
+}
+
 /// Takes the single-writer OS lock on the canonical `state.db` of `data_dir` (an existing folder)
 /// before anything connects to, migrates, backs up or prunes it, and records the holder.
 ///
