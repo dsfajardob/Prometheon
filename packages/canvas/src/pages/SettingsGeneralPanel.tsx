@@ -4,7 +4,7 @@ import { DEFAULT_KEPT_ROUNDS } from '@prometheon/contracts';
 import type { AfterRestartPolicy, ConcurrencySettings, HarnessOverview } from '@prometheon/contracts';
 import { Spec002ApiError } from '@prometheon/domain';
 import type { Spec003ApiClient, WorkerApiClient } from '@prometheon/domain';
-import { Input, ToggleGroup, ToggleGroupItem } from '@prometheon/ui';
+import { Input, ToggleGroup, ToggleGroupItem, useI18n } from '@prometheon/ui';
 
 export interface SettingsGeneralPanelProps {
   readonly client: Pick<
@@ -139,6 +139,7 @@ const CHOICES: readonly { readonly value: AfterRestartPolicy; readonly label: st
  */
 export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactElement {
   const { client, harnesses, settingsClient } = props;
+  const { t } = useI18n();
   const [policy, setPolicy] = useState<AfterRestartPolicy>('wait_paused');
   const [error, setError] = useState<string | null>(null);
   // The choice is locked until the stored one is read and while a save is on its way, so a late
@@ -188,7 +189,7 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
     // An empty field goes back to the default; 0 or a fraction is refused here, as the daemon refuses it.
     const rounds = readCap(text);
     if (rounds === undefined || (rounds !== null && rounds < 2)) {
-      setError('Rounds kept in full is a whole number of 2 or more.');
+      setError(t('settingsGeneral.keptRoundsMin'));
       return;
     }
     setError(null);
