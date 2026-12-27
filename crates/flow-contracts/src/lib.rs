@@ -17,6 +17,7 @@ pub mod chat;
 pub mod child_sessions;
 pub mod coordinator;
 pub mod delivery;
+pub mod diagnostics;
 pub mod disclaimer;
 pub mod environment;
 pub mod export;
@@ -54,6 +55,9 @@ pub mod tools;
 pub mod traits;
 pub mod trials;
 pub mod triggers;
+pub use diagnostics::{
+    DiagnosticCheckId, DiagnosticCheckItem, DiagnosticSeverity, DiagnosticsReport,
+};
 pub use plans::{
     PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
     PlanWindowSample, PlanWindowState, PlansOverviewResponse, ProviderLimitEvent,

@@ -1122,6 +1122,11 @@ pub fn collect_types() -> Types {
         .register::<crate::OpenOutcome>()
         .register::<crate::KeepAwakeStatus>()
         .register::<crate::UpdateKeepAwakeRequest>()
+        // INSTALL-01: the diagnostics report behind `doctor --json` and the Diagnostics page.
+        .register::<crate::DiagnosticCheckId>()
+        .register::<crate::DiagnosticSeverity>()
+        .register::<crate::DiagnosticCheckItem>()
+        .register::<crate::DiagnosticsReport>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

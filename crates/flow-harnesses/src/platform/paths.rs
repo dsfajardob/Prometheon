@@ -94,6 +94,38 @@ pub fn is_executable(path: &Path) -> std::io::Result<bool> {
     Ok(meta.is_file() && runnable)
 }
 
+/// Whether the user may create files in `path`, asked of the OS without creating anything:
+/// `access(2)` on Unix, the read-only flag of `metadata` elsewhere.
+#[must_use]
+pub fn may_write(path: &Path, metadata: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = metadata;
+        rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        !metadata.permissions().readonly()
+    }
+}
+
+/// The space left for the user on the disk that holds `path`, in MiB; `None` where the OS
+/// does not say.
+#[must_use]
+pub fn free_space_mb(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let stats = rustix::fs::statvfs(path).ok()?;
+        Some(stats.f_bavail.saturating_mul(stats.f_frsize) / (1024 * 1024))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// The rule Windows starts programs by: the name ends in `.exe`, `.com`, `.bat` or `.cmd`.
 #[must_use]
 pub fn has_windows_program_extension(path: &Path) -> bool {

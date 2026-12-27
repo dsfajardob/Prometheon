@@ -115,6 +115,7 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     gates_routes::{ALL_CARDS_DONE_SEND_BACK, Taken, decide_or_take_winner},
     limit_holds::active_holds,
+    platform_routes::{AwakeHold, PlatformHub},
     recovery,
     round_compaction::{compact_old_rounds, trim_turn_items},
     round_outputs::load_checked_round_samples,
@@ -141,6 +142,16 @@ type RunResult = Result<RunDetailsResponse, String>;
 /// Chosen cards taken out of a round before they started (no `CardMoved` logged), per session.
 type Unselected = Mutex<HashMap<SessionId, (u32, BTreeSet<CardId>)>>;
 
+/// What a driver pass works with besides its store: the runs, the breakpoints held, the asks of
+/// routes, the cards taken out of a round and the platform.
+type DriveWith<'a> = (
+    &'a Arc<RunManager>,
+    &'a Arc<HeldBreakpoints>,
+    &'a Arc<AskQueue>,
+    &'a Arc<Unselected>,
+    &'a Arc<PlatformHub>,
+);
+
 /// The sessions whose driver task is alive. The flag asks a live driver to go over its
 /// session once more before it stops, so a wake-up is never lost.
 #[derive(Clone, Default)]
@@ -158,6 +169,8 @@ pub struct SessionDrivers {
     /// The wait of each session between two rounds: when its next round is due, and the task
     /// that wakes its driver then ([`Self::wake_at`]).
     waits: Arc<Mutex<HashMap<SessionId, (i64, tokio::task::AbortHandle)>>>,
+    /// The platform services: the keep-awake guard running sessions share, notifications.
+    platform: Arc<PlatformHub>,
 }
 
 /// What a session's driver answers a route that asked it for delivery work.
@@ -248,6 +261,36 @@ impl AskQueue {
 type Parked = (Arc<WorkspaceStore>, Arc<RunManager>);
 
 impl SessionDrivers {
+    /// The drivers of a daemon over `platform`.
+    #[must_use]
+    pub fn with_platform(platform: Arc<PlatformHub>) -> Self {
+        Self {
+            platform,
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn platform(&self) -> &Arc<PlatformHub> {
+        &self.platform
+    }
+
+    /// Asks the session's driver to tell the user that something of `kind` needs them
+    /// (`SessionCommand::Notify`).
+    ///
+    /// # Errors
+    /// The driver did not answer, or the session has no flow to drive.
+    pub async fn notify(
+        &self,
+        (store, runs): (Arc<WorkspaceStore>, Arc<RunManager>),
+        sid: SessionId,
+        kind: flow_contracts::AttentionKind,
+        text: String,
+    ) -> Result<(), Spec002ApiError> {
+        let command = SessionCommand::Notify { kind, text };
+        self.ask(store, runs, sid, vec![command]).await.map(drop)
+    }
+
     /// Starts the driver of `sid` unless one is alive (idempotent). Returns once a new driver
     /// has done everything it can do without waiting for a run.
     pub async fn ensure(&self, store: Arc<WorkspaceStore>, runs: Arc<RunManager>, sid: SessionId) {
@@ -286,7 +329,7 @@ impl SessionDrivers {
                     let unselected = &drivers.unselected;
                     match Box::pin(drive(
                         &store,
-                        (&runs, held, asks, unselected),
+                        (&runs, held, asks, unselected, &drivers.platform),
                         &sid,
                         &control,
                         &mut ready,
@@ -698,6 +741,9 @@ struct Driver {
     /// This pass ended the session as its flow decided (or failed): the sessions inside it
     /// stop with it once the pass is over ([`Driver::stop_inside`]).
     ends_tree: bool,
+    platform: Arc<PlatformHub>,
+    /// This session's share of the keep-awake guard, held while it runs.
+    awake: Option<AwakeHold>,
 }
 
 /// What the start of a per-card unit asks of its card: the move ([`start_move`]) with its
@@ -794,19 +840,14 @@ const PREREQUISITE_CUT: &str = "Stopped: a prerequisite of the card can no longe
 /// whether YOLO stopped on a plan limit, and when the next round is due if the session waits.
 async fn drive(
     store: &Arc<WorkspaceStore>,
-    (runs, held, asks, unselected): (
-        &Arc<RunManager>,
-        &Arc<HeldBreakpoints>,
-        &Arc<AskQueue>,
-        &Arc<Unselected>,
-    ),
+    (runs, held, asks, unselected, platform): DriveWith<'_>,
     sid: &SessionId,
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
 ) -> Result<(bool, Option<i64>), DaemonError> {
     let Some(mut d) = Box::pin(Driver::rebuild(
         store,
-        (runs, held, asks, unselected),
+        (runs, held, asks, unselected, platform),
         sid,
         control,
     ))
@@ -841,6 +882,11 @@ impl Driver {
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
             let halt = self.sync().await?;
+            // Awake while it runs: a pause or an end gives its share back, as does the driver
+            // stopping.
+            self.awake = halt
+                .is_none()
+                .then(|| self.awake.take().unwrap_or_else(|| self.platform.hold()));
             self.sync_auto_answers(halt).await?;
             if halt != Some(Halt::Ended) {
                 Box::pin(self.apply_pending_send_backs()).await?;
@@ -1958,12 +2004,7 @@ impl Driver {
     /// counts as failed; a `pending` one is a retry asked for.
     async fn rebuild(
         store: &Arc<WorkspaceStore>,
-        (runs, held, asks, unselected): (
-            &Arc<RunManager>,
-            &Arc<HeldBreakpoints>,
-            &Arc<AskQueue>,
-            &Arc<Unselected>,
-        ),
+        (runs, held, asks, unselected, platform): DriveWith<'_>,
         sid: &SessionId,
         control: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<Option<Self>, DaemonError> {
@@ -2407,6 +2448,8 @@ impl Driver {
             // still reaches the sessions inside; a cancel or a finish spreads from its route.
             ends_tree: logged.ended.is_some_and(|s| s != SessionStatus::Cancelled)
                 && session.finished_by_user_at_utc_ms.is_none(),
+            platform: Arc::clone(platform),
+            awake: None,
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -3491,6 +3534,9 @@ impl Driver {
         } = command
         {
             self.resume_after_questions(turn_id, card_id).await?;
+            Ok(Answer::TimingApplied)
+        } else if let SessionCommand::Notify { kind, text } = command {
+            self.platform.notify_attention(kind, &text);
             Ok(Answer::TimingApplied)
         } else {
             Err(DaemonError::BadRequest(format!(
