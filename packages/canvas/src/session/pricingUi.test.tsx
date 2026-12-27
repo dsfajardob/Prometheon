@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HarnessOverview, ModelPrice, PlanPriceEntry, SessionUsageReport, UsageTotals } from '@prometheon/contracts';
 import { moneyShown } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
+import { setLocale } from '@prometheon/ui';
 import { CostLimitsEditor, ModelPriceCatalogEditor, PlanPricesEditor, PlanWorthView } from '../settings/PlansPricesSection';
 import { SessionPauseBanner } from './SessionPauseBanner';
 import { UsageView } from './UsageView';
@@ -136,6 +137,28 @@ describe('Settings > Plans and prices (PRICING-04)', () => {
     expect(screen.getByTestId('plan-worth-left-out').textContent).toContain('1 project could not be read');
     // The latest whole month that is over: November 2026.
     expect(planWorth).toHaveBeenCalledWith(Date.UTC(2026, 10, 1), Date.UTC(2026, 11, 1));
+  });
+
+  it('says plan worth in Spanish, with dollars and months as Spanish writes them', async () => {
+    const planWorth = vi.fn(() => Promise.resolve({
+      rows: [
+        { harness_id: 'Pi', summary: { harness_id: 'Pi', plan_usd: 20, api_equivalent_usd: 30, unpriced_runs: 3, period_from_utc_ms: 0, period_to_utc_ms: 1, multiplier: null } },
+        { harness_id: 'Codex', omitted: 'no_plan_price' as const },
+      ],
+      workspaces_left_out: 0,
+    }));
+    const dollars = (n: number): string => new Intl.NumberFormat('es', { style: 'currency', currency: 'USD' }).format(n);
+    setLocale('es');
+    try {
+      render(<PlanWorthView client={{ planWorth }} harnesses={[harness([])]} nowUtcMs={Date.UTC(2026, 11, 25)} />);
+      const pi = (await screen.findByTestId('plan-worth-Pi')).textContent ?? '';
+      for (const text of [`${dollars(20)} pagados`, `al menos ${dollars(30)} en la API`, '3 ejecuciones sin precio']) expect(pi).toContain(text);
+      expect(screen.getByTestId('plan-worth-Codex').textContent).toContain('Esta CLI no tiene precio de plan.');
+      expect(screen.getByTestId('plan-worth-view').textContent).toContain('noviembre de 2026');
+      expect(screen.getByTestId('plan-worth-view').textContent).not.toContain('What your plans were worth');
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('a model with no price reads not priced and a saved price is marked as yours', async () => {
