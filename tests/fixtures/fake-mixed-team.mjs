@@ -76,8 +76,8 @@ function answer(role, prompt, card, session, round) {
       return build(card, session, round);
     case 'qa':
       return round === 1 && prompt.includes(SEND_BACK)
-        ? `rejected: ${card} needs another round`
-        : `approved: ${card} passes QA`;
+        ? `rejected\n${card} needs another round`
+        : `approved\n${card} passes QA`;
     case 'notes':
       if (prompt.includes('COMMIT_NOTES')) commit(`notes-r${round}.txt`, `${session} ${round}\n`, `Notes of round ${round}`);
       return `NOTES-OF-ROUND-${round}`;

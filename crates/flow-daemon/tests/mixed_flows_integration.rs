@@ -369,7 +369,7 @@ async fn before_runs_once_after_steps_follow_each_delivered_round_and_the_sessio
             vec![
                 "## The finished work in round 1",
                 "Card K-1 (round 1): Card A",
-                "  Summary: approved: K-1 passes QA",
+                "  Summary: approved K-1 passes QA",
                 "    card-K-1.txt",
                 delivered,
             ],
@@ -381,7 +381,7 @@ async fn before_runs_once_after_steps_follow_each_delivered_round_and_the_sessio
             vec![
                 "## The finished work in round 2",
                 "Card K-2 (round 2): Card B",
-                "  Summary: approved: K-2 passes QA",
+                "  Summary: approved K-2 passes QA",
                 "    card-K-2.txt",
                 delivered,
                 "NOTES-OF-ROUND-1",

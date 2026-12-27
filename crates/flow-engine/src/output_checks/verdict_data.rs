@@ -80,15 +80,17 @@ fn json_approval(json: &Value) -> Option<bool> {
     }
 }
 
+/// A verdict in words: the first line, trimmed, its closing punctuation removed and its case
+/// ignored, is exactly one approval or rejection word or phrase. Anything else ("Ok, but the
+/// tests fail") is no verdict.
 fn word_approval(text: &str) -> Option<bool> {
-    let word: String = text
-        .trim()
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-        .collect::<String>()
-        .to_lowercase()
-        .replace('-', "_");
-    match word.as_str() {
+    let line = text.trim().lines().next().unwrap_or_default();
+    let line = line.trim_end_matches(['.', '!', '?', ',', ';', ':']).trim();
+    let words: Vec<String> = (line.split(|c: char| c.is_whitespace() || c == '-'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    match words.join("_").as_str() {
         "approved" | "approve" | "accepted" | "accept" | "passed" | "pass" | "lgtm" | "yes"
         | "true" | "ok" => Some(true),
         "rejected" | "reject" | "failed" | "fail" | "changes_requested" | "send_back"
@@ -106,9 +108,13 @@ mod tests {
     fn verdict_approval_reads_words_booleans_and_fields() {
         let text = |s: &str| FlowValue::Text(s.to_owned());
         for (value, want) in [
-            (text("Approved: looks good"), Some(true)),
+            (text("Approved: looks good"), None),
+            (text("Ok, but the tests fail"), None),
             (text("rejected"), Some(false)),
-            (text("Send-back, tests fail"), Some(false)),
+            (text("Send back."), Some(false)),
+            (text("  LGTM!\nShip it"), Some(true)),
+            (text("Changes-requested"), Some(false)),
+            (text("Send-back, tests fail"), None),
             (text("Looks fine to me"), None),
             (FlowValue::Json(json!(true)), Some(true)),
             (FlowValue::Json(json!({"verdict": "rejected"})), Some(false)),
@@ -131,7 +137,8 @@ mod tests {
         for (text_port, result_port, want) in [
             (text("approved\nAll 12 tests pass."), None, Some(true)),
             (text("Approved"), None, Some(true)),
-            (text("rejected: the login test fails"), None, Some(false)),
+            (text("rejected: the login test fails"), None, None),
+            (text("rejected.\nThe login test fails"), None, Some(false)),
             (text("**Approved**"), None, None),
             (text(""), None, None),
             (text(r#"{"verdict":"approved"}"#), None, Some(true)),

@@ -682,7 +682,7 @@ const ROUND_ANSWERS: [(&str, &str); 3] = [
         "PLAN_STEP",
         r#"echo '[{"code":"K-1","title":"One","brief":"x"},{"code":"K-2","title":"FAILME two","brief":"FAILME"}]'"#,
     ),
-    ("REVIEW_STEP", "echo 'rejected: not yet'"),
+    ("REVIEW_STEP", "printf 'rejected\\nnot yet\\n'"),
     (
         "BUILD_STEP",
         "case \"$1\" in *FAILME*) exit 1 ;; esac\necho built",
