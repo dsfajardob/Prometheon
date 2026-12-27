@@ -3,7 +3,8 @@ import type { ReactElement, ReactNode } from 'react';
 import type {
   AgentProfile, HarnessId, InvocationMove, InvocationRecord, LimitHoldReason, LimitHoldSummary, NodeRunStatus,
 } from '@prometheon/contracts';
-import { Badge, useInvocationRecord } from '@prometheon/ui';
+import { Badge, getLocale, translate, useInvocationRecord } from '@prometheon/ui';
+import type { Locale } from '@prometheon/ui';
 
 type LoadInvocation = (invocationId: string) => Promise<InvocationRecord>;
 
@@ -29,13 +30,8 @@ export function useLimitHolds(): readonly LimitHoldSummary[] {
   return useContext(LimitHoldsContext).holds;
 }
 
-export function limitReasonLabel(why: LimitHoldReason): string {
-  switch (why) {
-    case 'quota': return 'out of quota';
-    case 'outage': return 'CLI outage';
-    case 'login_gone': return 'signed out';
-    default: return why satisfies never;
-  }
+export function limitReasonLabel(why: LimitHoldReason, locale: Locale = getLocale()): string {
+  return translate(locale, `agentForm.limit.${why}`);
 }
 
 export function findHold(holds: readonly LimitHoldSummary[], harnessId: HarnessId): LimitHoldSummary | undefined {
