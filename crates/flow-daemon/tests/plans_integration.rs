@@ -283,7 +283,11 @@ async fn a_refusal_no_window_can_show_holds_the_cli_itself() -> TestResult {
     let hour = 3_600_000;
     let unnamed = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected",
         "resetsAt": (now + hour) / 1000}});
-    let adapter = Arc::new(Printed(Mutex::new(vec![unnamed.to_string()]), true, AtomicUsize::new(0)));
+    let adapter = Arc::new(Printed(
+        Mutex::new(vec![unnamed.to_string()]),
+        true,
+        AtomicUsize::new(0),
+    ));
     runner(adapter, "ClaudeCode")
         .run(&store, request(plan(ws.path())?))
         .await;
@@ -337,7 +341,9 @@ async fn a_refusal_no_window_can_show_holds_the_cli_itself() -> TestResult {
             .map(|c| c["at_limit_until_utc_ms"].clone())
     };
     assert!(
-        until("ClaudeCode").and_then(|v| v.as_i64()).is_some_and(|t| t > now),
+        until("ClaudeCode")
+            .and_then(|v| v.as_i64())
+            .is_some_and(|t| t > now),
         "Claude is at its limit: {body}"
     );
     assert_eq!(until("Codex"), Some(json!(now + hour)), "{body}");
