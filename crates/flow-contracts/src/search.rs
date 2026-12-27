@@ -84,6 +84,11 @@ pub struct SearchHit {
     /// When the thing last changed, in Unix milliseconds.
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
+    /// When the thing was archived; missing when it is not. Lists hide archived things, a
+    /// search finds them with this mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at_utc_ms: Option<i64>,
 }
 
 /// How fresh the search index is.

@@ -5,8 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SearchHit, SearchResponse, SettingsSectionPlugin } from '@prometheon/contracts';
 import { parseSearchResponse, searchQueryString } from '@prometheon/domain';
 import type { AttentionRow } from '@prometheon/domain';
-import { GlobalCommandPalette, useGlobalShortcuts } from './GlobalCommandPalette';
-import { KeyboardShortcutsModal } from './KeyboardShortcutsModal';
+import { GlobalCommandPalette } from './GlobalCommandPalette';
+import type { PaletteEntry } from './GlobalCommandPalette';
+import { KeyboardShortcutsModal, useAppShortcuts } from './KeyboardShortcutsModal';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
@@ -27,10 +28,10 @@ const appearance: SettingsSectionPlugin = {
   searchEntries: () => [{ id: 'theme', label: 'Theme', keywords: ['dark', 'light'] }],
 };
 
-function Harness(props: { readonly search?: (q: string) => Promise<SearchResponse>; readonly calls: string[] }): ReactElement {
+function Harness(props: { readonly search?: (q: string) => Promise<SearchResponse>; readonly calls: string[]; readonly entries?: readonly PaletteEntry[] }): ReactElement {
   const [open, setOpen] = useState(false);
   const [keys, setKeys] = useState(false);
-  useGlobalShortcuts(() => { setOpen((was) => !was); }, () => { setKeys(true); });
+  useAppShortcuts({ onPalette: () => { setOpen((was) => !was); }, onShortcuts: () => { setKeys(true); }, onSidebar: () => undefined, onGo: () => undefined });
   const log = (what: string) => (): void => { props.calls.push(what); };
   return (
     <>
@@ -41,6 +42,7 @@ function Harness(props: { readonly search?: (q: string) => Promise<SearchRespons
         onOpenSettings={(id): void => { props.calls.push(`settings:${id}`); }}
         onOpenNeedsYou={(item): void => { props.calls.push(`needs:${item.id}`); }}
         onOpenHit={(hit): void => { props.calls.push(`hit:${hit.kind}:${hit.target.card_id ?? ''}`); }}
+        entries={props.entries}
       />
       <KeyboardShortcutsModal open={keys} onOpenChange={setKeys} />
     </>
@@ -96,6 +98,27 @@ describe('global search palette (SEARCH-04)', () => {
     expect(calls).toEqual(['hit:card:crd_1', 'settings:appearance']);
   });
 
+  it('reaches templates, harness screens, the glossary and the theme toggle (HOME-03)', () => {
+    const calls: string[] = [];
+    const entries: PaletteEntry[] = [
+      { id: 'template-tpl_fix', group: 'Templates', label: 'Small fix', keywords: ['Small fix', 'template'], hint: 'Use template', onSelect: (): void => { calls.push('template'); } },
+      { id: 'harness-codex', group: 'Harness screens', label: 'Codex', keywords: ['Codex', 'codex', 'harness'], onSelect: (): void => { calls.push('harness'); } },
+    ];
+    render(<Harness calls={calls} entries={entries} />);
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    // Nothing of these is listed before a word is typed; the theme toggle always is.
+    expect(screen.queryByTestId('palette-entry-template-tpl_fix')).toBeNull();
+    const before = document.documentElement.classList.contains('dark');
+    fireEvent.click(screen.getByTestId('palette-toggle-theme'));
+    expect(document.documentElement.classList.contains('dark')).toBe(!before);
+    for (const [word, row] of [['small', 'palette-entry-template-tpl_fix'], ['codex', 'palette-entry-harness-codex'], ['gloss', 'palette-page-glossary']] as const) {
+      fireEvent.keyDown(window, { key: 'k', metaKey: true });
+      fireEvent.change(screen.getByTestId('global-command-input'), { target: { value: word } });
+      fireEvent.click(screen.getByTestId(row));
+    }
+    expect(calls).toEqual(['template', 'harness', 'page:glossary']);
+  });
+
   it('opens the shortcuts on ? only while no text field is focused', async () => {
     render(<Harness calls={[]} />);
     const notes = screen.getByLabelText('Notes');
@@ -105,7 +128,7 @@ describe('global search palette (SEARCH-04)', () => {
     notes.blur();
     fireEvent.keyDown(window, { key: '?' });
     const modal = await screen.findByTestId('keyboard-shortcuts-modal');
-    for (const heading of ['Everywhere', 'Moving around', 'In a session', 'On a flow canvas']) {
+    for (const heading of ['Everywhere', 'Go to', 'In a session', 'On a flow canvas']) {
       expect(modal.textContent).toContain(heading);
     }
     expect(modal.textContent).toContain('Add a node');

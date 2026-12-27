@@ -25,12 +25,14 @@ pub mod backup_rules;
 pub mod branch_gate;
 pub mod break_rules;
 pub mod builder_draft;
+pub mod cas_pictures;
 pub mod catalog_rules;
 pub mod clean_code;
 pub mod code_output;
 pub mod concurrency_queue;
 pub mod conditions;
 pub mod consultations;
+pub mod consumption;
 pub mod context_files;
 pub mod coordinator;
 pub mod custom_program;
@@ -73,11 +75,13 @@ pub mod preview_policy;
 pub mod pricing;
 pub mod project_dashboard;
 pub mod project_rules;
+pub mod prompt_accounting;
 pub mod prompt_composer;
 pub mod prompt_history;
 pub mod prompt_lab;
 pub mod question_rules;
 pub mod replay_keys;
+pub mod retention_rules;
 pub mod review_comments;
 pub mod run_processes;
 pub mod sanitize;
@@ -207,7 +211,7 @@ pub use lab_scoring::{
 };
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, adds_hidden_char,
-    assemble_library_injection,
+    assemble_library_injection, label_plugin_skill_parts,
 };
 pub use library_scan::*;
 pub use local_models::{
@@ -260,6 +264,10 @@ pub use project_rules::{
     render_agent_main_prompt, resolve_agent_fallbacks, validate_agent_profile_fields,
     validate_asset_output_subdir, validate_folderless_session, validate_project_settings,
 };
+pub use prompt_accounting::{
+    aggregate_prompt_source_shares, categorize_prompt_part, measure_prompt_bundle,
+    merge_prompt_source_shares, split_main_template,
+};
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
 };
@@ -291,7 +299,7 @@ pub use session_engine::gates::{
 };
 pub use session_engine::launch::{
     PreflightFacts, build_turns_from_flow, compute_launch_defaults, derive_session_title,
-    effective_disabled_nodes, evaluate_session_preflight, skipped_step_ids,
+    effective_disabled_nodes, evaluate_session_preflight, off_by_flow_design, skipped_step_ids,
 };
 pub use session_engine::resolve_agent::{resolve_agent_with_snapshot, snapshot_from_agent_config};
 pub use session_summary::{SummarySources, render_summary_markdown, summarize_session};
@@ -307,7 +315,7 @@ pub use storage_compat::{
 pub use sub_runs::{
     SUB_RUN_MAX_DEPTH, SUB_RUN_TEXT_MAX_BYTES, SUB_RUN_TOOL_CALLS_KEPT,
     SUB_RUNS_MAX_PER_INVOCATION, SubAgentReconciliation, SubRunChange, SubRunFold,
-    join_sub_agent_usage, reconcile_sub_agent_usage, started_while_off,
+    join_sub_agent_usage, reconcile_sub_agent_usage, session_sub_agent_share, started_while_off,
 };
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,

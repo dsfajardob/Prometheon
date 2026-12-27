@@ -276,4 +276,7 @@ pub struct SessionUsageReport {
     pub consults: Vec<ConsultCell>,
     pub column_durations: Vec<ColumnDuration>,
     pub gate_waits: Vec<GateWaitTime>,
+    /// Its runs' sub-agents ("of which sub-agents"); `None` when no run started one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_agents: Option<crate::inside::SubAgentShare>,
 }

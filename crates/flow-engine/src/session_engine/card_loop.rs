@@ -284,7 +284,8 @@ mod tests {
             loop_node: NodeId::from("dev-loop"),
             max_iterations: 3,
             checkers: ids(&["agent-qa"]),
-            writers: ids(&["agent-backend-dev", "agent-frontend-dev"]),
+            // The Breaker is off in the template but still a member: the run graph drops it.
+            writers: ids(&["agent-backend-dev", "agent-frontend-dev", "agent-breaker"]),
         };
         assert_eq!(found, expected);
         assert_eq!(card_loop(&graph, &StepId::from("turn_1_spec")), None);
@@ -296,7 +297,7 @@ mod tests {
             .ok_or("no frontend dev")?;
         meta.gate_role = Some(flow_contracts::FlowGateRole::HumanReview);
         let found = card_loop(&gated, &StepId::from(IMPL)).ok_or("no loop")?;
-        assert_eq!(found.writers, ids(&["agent-backend-dev"]));
+        assert_eq!(found.writers, ids(&["agent-backend-dev", "agent-breaker"]));
         Ok(())
     }
 
@@ -602,7 +603,7 @@ mod tests {
         assert_eq!(found.checkers, ids(&["agent-qa"]));
         assert_eq!(
             found.writers,
-            ids(&["agent-backend-dev", "agent-frontend-dev"])
+            ids(&["agent-backend-dev", "agent-frontend-dev", "agent-breaker"])
         );
         Ok(())
     }
@@ -629,7 +630,7 @@ mod tests {
         };
         for (a_text, b_text, rounds, reason, expected) in [
             (
-                "rejected: missing tests",
+                "rejected\nmissing tests",
                 "approved",
                 1,
                 &data,
@@ -637,13 +638,13 @@ mod tests {
             ),
             (
                 "approved",
-                "rejected: security issue",
+                "rejected\nsecurity issue",
                 1,
                 &data,
                 not(1, &data),
             ),
             (
-                "rejected: missing tests",
+                "rejected\nmissing tests",
                 "approved",
                 3,
                 &limit,

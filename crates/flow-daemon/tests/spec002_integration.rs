@@ -2463,6 +2463,7 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
         "agent-pm",
         "agent-backend-dev",
         "agent-frontend-dev",
+        "agent-breaker",
         "agent-qa",
         "agent-review-gate",
         "agent-backend-int",
@@ -2511,11 +2512,13 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
         poll_run_until_terminal(&daemon, started.run_id.as_str(), Duration::from_secs(30)).await?;
     assert_eq!(details.summary.status, RunStatus::Succeeded);
     for slot in slot_keys {
-        let snap = details
-            .nodes
-            .iter()
-            .find(|n| n.node_id.as_str() == slot)
-            .ok_or_else(|| format!("missing execution snapshot for '{slot}'"))?;
+        let found = details.nodes.iter().find(|n| n.node_id.as_str() == slot);
+        // The Breaker is off in the template: the run goes around it and it never runs.
+        if slot == "agent-breaker" {
+            assert!(found.is_none(), "{found:?}");
+            continue;
+        }
+        let snap = found.ok_or_else(|| format!("missing execution snapshot for '{slot}'"))?;
         assert_eq!(snap.status, NodeRunStatus::Succeeded, "slot '{slot}'");
     }
     // The PM's answer carries no owner tag, so the card router takes only its default `backend`
@@ -4029,6 +4032,8 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         protected_documents: None,
         spec_unchecked: None,
         active_nodes: None,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     };
     store.db().create_session(&session).await?;
     sqlx::query("UPDATE sessions SET spec_id = ?1, spec_version = 2 WHERE id = ?2")

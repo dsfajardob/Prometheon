@@ -21,7 +21,7 @@ import type {
   EventStreamListener,
 } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
-import { AssetsView } from './AssetsView';
+import { AssetsView, oneRecordPerFile } from './AssetsView';
 import { CardDetailContext } from './CardDetailDrawer';
 
 const SESSION = 'ses_assets';
@@ -482,5 +482,14 @@ describe('AssetDetailModal preview/player, versions, candidates, used_by & Use a
     expect(err.getAttribute('role')).toBe('alert');
     expect(err.textContent).toBe(sentence);
     expect(btn.hasAttribute('disabled')).toBe(false);
+  });
+});
+
+describe('one document, one entry (browser check 9)', () => {
+  it('lists a file recorded twice once, as the record that knows its type', () => {
+    const plain = record('asc_doc1', 'Text', 'text/plain', { relative_path: 'jump-notes.md' });
+    const md = record('asc_doc2', 'Text', 'text/markdown', { relative_path: 'docs/jump-notes.md', file: { ...plain.file, mime: 'text/markdown' } });
+    const sameBytes = record('asc_doc3', 'Text', 'text/plain', { relative_path: 'other.md', file: { ...plain.file } });
+    expect(oneRecordPerFile([plain, md, sameBytes]).map((r) => r.id)).toEqual(['asc_doc2', 'asc_doc3']);
   });
 });

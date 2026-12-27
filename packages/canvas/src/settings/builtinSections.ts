@@ -184,6 +184,20 @@ export const dataStorageSectionPlugin: SettingsSectionPlugin = {
   searchEntries: () => DATA_STORAGE_SEARCH_ENTRIES,
 };
 
+/** The rows of Keyboard the search finds. */
+export const KEYBOARD_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+  { id: 'single-keys', label: 'Single-key shortcuts', keywords: ['keyboard', 'shortcut', 'keys', 'hotkey', 'single key'] },
+  { id: 'shortcut-list', label: 'Shortcuts', keywords: ['keyboard', 'shortcut', 'keys', 'hotkey', 'list'] },
+];
+
+export const keyboardSectionPlugin: SettingsSectionPlugin = {
+  id: 'keyboard',
+  label: 'Keyboard',
+  order: 80,
+  loadComponent: () => import('./KeyboardSection'),
+  searchEntries: () => KEYBOARD_SEARCH_ENTRIES,
+};
+
 /** The rows of About the search finds. */
 export const ABOUT_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'about-version', label: 'Daemon version', keywords: ['version', 'about', 'release'] },
@@ -209,6 +223,7 @@ export const BUILTIN_SETTINGS_SECTION_PLUGINS: readonly SettingsSectionPlugin[] 
   plansPricesSectionPlugin,
   pluginsSectionPlugin,
   dataStorageSectionPlugin,
+  keyboardSectionPlugin,
   aboutSectionPlugin,
   orchestratorSectionPlugin,
 ];

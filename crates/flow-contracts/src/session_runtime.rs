@@ -210,6 +210,8 @@ pub enum GateConflictReason {
     GateOpen,
     /// The card still has open inline review comments; confirm approval to continue anyway.
     OpenComments,
+    /// The decision names a round the session is no longer in (`gate_round_stale`).
+    GateRoundStale,
 }
 
 /// The body of a 409 on a gate decision: the plain reason and the version the gate is at now.
@@ -242,6 +244,10 @@ pub struct GateDecisionRequest {
     pub decision: GateDecision,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_open_comments: Option<bool>,
+    /// The session's round the person saw the gate in; another round answers 409
+    /// `gate_round_stale`. Absent: not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
 }
 
 /// The cards chosen at a select-cards gate (`POST /api/sessions/{id}/gates/{gate_id}/select-cards`).
@@ -249,6 +255,9 @@ pub struct GateDecisionRequest {
 pub struct SelectCardsRequest {
     pub expected_version: NonZeroU32,
     pub card_ids: Vec<CardId>,
+    /// As [`GateDecisionRequest::round`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
 }
 
 /// Why a card changed column (`SessionEvent::CardMoved`).
@@ -1894,6 +1903,10 @@ pub enum SessionCommand {
     /// new timing says its Done cards are due now (`DeliveryTrigger::TimingChanged`), as the
     /// delivery status bar would show them waiting. Nothing else changes.
     DeliveryTimingChanged,
+    /// Answer whether card or step work of the session has not settled: a run going (a card's,
+    /// a step's or a step check's) or a card's run about to start. Changes nothing; a spec
+    /// revision is refused while it has.
+    CheckWorkSettled,
     /// Commit the session's changed documents of record onto its own branch, when the project
     /// syncs them (DOCUMENTS-04); a failure is said on `turn_id` and never fails anything.
     CommitDocuments {

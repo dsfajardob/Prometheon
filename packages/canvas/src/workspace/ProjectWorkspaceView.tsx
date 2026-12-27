@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  ChosenBranch,
   AgentProfile,
   FlowGraph,
   HarnessOverview,
@@ -13,8 +14,9 @@ import type {
   SessionViewTab,
   UpdateProjectRequest,
 } from '@prometheon/contracts';
-import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
+import { PROJECT_WORKSPACE_TABS, createRetentionApiClient, useProjectStore } from '@prometheon/domain';
 import { ProjectDashboardTab } from './ProjectDashboardTab';
+import { ProjectConsumptionNumbers } from '../dashboard/dashboardLinks';
 import type {
   ArtDirectionApiClient,
   EstimateApiClient,
@@ -26,8 +28,12 @@ import type {
   Spec002ApiClient,
   ContextFilesApiClient,
   Spec003ApiClient,
+  RetentionApiClient,
 } from '@prometheon/domain';
-import { Button } from '@prometheon/ui';
+import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator } from '@prometheon/ui';
+import { resolveApiBaseUrl } from '../origin';
+import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
+import { RenameField } from '../settings/RenameField';
 import {
   ArrowLeft,
   Bot,
@@ -67,6 +73,11 @@ export interface ProjectWorkspaceViewProps {
   readonly activeTab?: ProjectWorkspaceTab | undefined;
   readonly onSelectTab?: ((tab: ProjectWorkspaceTab) => void) | undefined;
   readonly onBackToProjects: () => void;
+  /**
+   * Removes the project from the app (its files stay on disk), as Home's project menu does, with
+   * the undelivered branches the person ticked; `false` when the daemon refused.
+   */
+  readonly onRemoveProject?: ((deleteBranches: readonly ChosenBranch[]) => Promise<boolean | void>) | undefined;
   readonly projectFlows: readonly ProjectFlowView[];
   readonly agents: readonly AgentProfile[];
   readonly harnesses: readonly HarnessOverview[];
@@ -125,6 +136,8 @@ export interface ProjectWorkspaceViewProps {
   readonly libraryClient?: LibraryApiClient | undefined;
   readonly overridesClient?: OverridesApiClient | undefined;
   readonly artDirectionClient?: ArtDirectionApiClient | undefined;
+  /** Archive and the delete preview; by default the daemon's. */
+  readonly retentionClient?: RetentionApiClient | undefined;
 }
 
 interface WorkspaceTabMeta {
@@ -201,6 +214,7 @@ export function ProjectWorkspaceView(
     activeTab: controlledTab,
     onSelectTab,
     onBackToProjects,
+    onRemoveProject,
     projectFlows,
     agents,
     harnesses,
@@ -251,10 +265,32 @@ export function ProjectWorkspaceView(
     libraryClient,
     overridesClient,
     artDirectionClient,
+    retentionClient,
   } = props;
 
   const [uncontrolledTab, setUncontrolledTab] =
     useState<ProjectWorkspaceTab>('flows');
+  const [renaming, setRenaming] = useState<boolean>(false);
+  const [deleting, setDeleting] = useState<boolean>(false);
+  // Tied to the project: the next project shown starts from its own mark.
+  const [archivedFlip, setArchivedFlip] = useState<{ readonly id: string; readonly archived: boolean } | null>(null);
+  const [menuError, setMenuError] = useState<string | null>(null);
+  const retention = useMemo<RetentionApiClient>(() => retentionClient ?? createRetentionApiClient(resolveApiBaseUrl()), [retentionClient]);
+  const archived = archivedFlip?.id === project.id ? archivedFlip.archived : project.archived_at_utc_ms != null;
+
+  const renameProject = async (name: string): Promise<string | null> => {
+    if (onUpdateProject === undefined) return null;
+    if ((await onUpdateProject({ name })) !== null) return null;
+    const { fieldErrors, errorMessage } = useProjectStore.getState();
+    return fieldErrors['name'] ?? errorMessage ?? 'The name was not saved.';
+  };
+  const toggleArchived = (): void => {
+    setMenuError(null);
+    retention.setArchived('project', project.id, !archived).then(
+      () => { setArchivedFlip({ id: project.id, archived: !archived }); },
+      (err: unknown) => { setMenuError(err instanceof Error ? err.message : String(err)); },
+    );
+  };
 
   const activeTab: ProjectWorkspaceTab = controlledTab ?? uncontrolledTab;
 
@@ -286,7 +322,12 @@ export function ProjectWorkspaceView(
           />
         );
       case 'dashboard':
-        return <ProjectDashboardTab project={project} client={dashboardClient ?? null} />;
+        return (
+          <div className="space-y-6">
+            <ProjectConsumptionNumbers projectId={project.id} />
+            <ProjectDashboardTab project={project} client={dashboardClient ?? null} />
+          </div>
+        );
       case 'triggers':
         return (
           <TriggersTab
@@ -453,12 +494,17 @@ export function ProjectWorkspaceView(
               <span>Back to Home</span>
             </Button>
 
-            <h1
-              data-testid="workspace-project-name"
-              className="truncate text-xl font-semibold tracking-tight text-foreground"
-            >
-              {project.name}
-            </h1>
+            {renaming ? (
+              <RenameField value={project.name} label="Project name" testId="workspace-project-rename-input" onSave={renameProject} onDone={(): void => { setRenaming(false); }} />
+            ) : (
+              <h1
+                data-testid="workspace-project-name"
+                className="truncate text-xl font-semibold tracking-tight text-foreground"
+              >
+                {project.name}
+              </h1>
+            )}
+            {archived ? <Badge tone="warning" testId="workspace-project-archived">Archived</Badge> : null}
 
             <span
               data-testid="workspace-root-path-badge"
@@ -489,6 +535,35 @@ export function ProjectWorkspaceView(
                 </>
               )}
             </span>
+
+            <ActionMenu ariaLabel={`More actions for ${project.name}`} testId="workspace-project-menu" className="ml-auto">
+              {onUpdateProject !== undefined ? (
+                <DropdownMenuItem testId="workspace-rename-project" onSelect={(): void => { setRenaming(true); }}>Rename</DropdownMenuItem>
+              ) : null}
+              <DropdownMenuItem testId="workspace-archive-project" onSelect={toggleArchived}>{archived ? 'Unarchive' : 'Archive'}</DropdownMenuItem>
+              {onRemoveProject !== undefined ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem destructive testId="workspace-remove-project" onSelect={(): void => { setDeleting(true); }}>
+                    <span>Delete</span>
+                    <span className="text-[11px] text-muted-foreground">Files stay on disk</span>
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+            </ActionMenu>
+            {menuError !== null ? <p role="alert" className="w-full text-xs text-status-error">{menuError}</p> : null}
+            <DeleteImpactDialog
+              target={deleting ? { kind: 'project', id: project.id, name: project.name, folder: project.root_path } : null}
+              client={retention}
+              onCancel={(): void => { setDeleting(false); }}
+              onConfirm={async (branches): Promise<void> => {
+                // A refusal stays in the dialog with the daemon's words.
+                if ((await onRemoveProject?.(branches.map(({ folder, branch }) => ({ folder, branch })))) === false) {
+                  throw new Error(useProjectStore.getState().errorMessage ?? 'The project was not deleted.');
+                }
+                setDeleting(false);
+              }}
+            />
           </div>
 
           {/* Focused Workspace Tabs */}

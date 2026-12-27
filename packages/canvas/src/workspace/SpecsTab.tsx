@@ -8,9 +8,10 @@ import type {
 import { useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
 import {
-  Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, PageContainer, Panel, PromptTextarea, SectionHeading, Tabs, TabsList, TabsTrigger,
+  AttachmentPasteZone, Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, PageContainer, Panel, PictureThumbnails, PromptTextarea, SectionHeading, Tabs, TabsList, TabsTrigger, withAttachmentLinks,
 } from '@prometheon/ui';
-import type { NativeSelectOption } from '@prometheon/ui';
+import type { NativeSelectOption, PastedAttachment } from '@prometheon/ui';
+import { projectPictureHost } from '../pictureHost';
 import { AlertTriangle, CheckCircle2, Copy, FileText, History, Play, Save, Upload, X } from 'lucide-react';
 import { SpecDiffPanel } from './SpecDiffPanel';
 import { SpecProgressPanel } from './SpecProgressPanel';
@@ -143,6 +144,12 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
   const [isCreatingNew, setIsCreatingNew] = useState<boolean>(false);
   const [newTitle, setNewTitle] = useState<string>('');
   const [newBody, setNewBody] = useState<string>('');
+  // Pictures pasted into the new spec or the open document, saved as Markdown picture lines at its end.
+  const [newPictures, setNewPictures] = useState<readonly PastedAttachment[]>([]);
+  // Per spec and document: a picture belongs to the document it was pasted in.
+  const [docPictures, setDocPictures] = useState<Readonly<Record<string, readonly PastedAttachment[]>>>({});
+  const pictureHost = useMemo(() => projectPictureHost(project.id), [project.id]);
+  const pictureUpload = pictureHost?.upload ?? null;
   const [detailTab, setDetailTab] = useState<'editor' | 'diff' | 'progress'>('editor');
   const [activeHeadingOffset, setActiveHeadingOffset] = useState<number | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -196,6 +203,8 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
   const draftDocs = activeOverride !== null ? activeOverride.documents : defaultDocs;
   const activeDoc = draftDocs.find((d) => d.path === activeOverride?.activeDocPath) ?? draftDocs[0] ?? { path: 'product-spec.md', content: '' };
   const draftBody = activeDoc.content;
+  const docPictureKey = (path: string): string => `${activeSpecDetail?.spec.id ?? ''}\n${path}`;
+  const activeDocKey = docPictureKey(activeDoc.path);
   const headings = useMemo(() => extractHeadings(draftBody), [draftBody]);
 
   const progressById = propProgressById ?? storeProgressById;
@@ -336,7 +345,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
 
     const request: CreateProjectSpecRequest = {
       title: trimmedTitle,
-      markdown_body: newBody,
+      markdown_body: withAttachmentLinks(newBody, newPictures),
       author_label: 'user',
     };
 
@@ -345,6 +354,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
       if (created !== null && created !== undefined) {
         setNewTitle('');
         setNewBody('');
+        setNewPictures([]);
         setIsCreatingNew(false);
       }
     } catch (err: unknown) {
@@ -406,16 +416,20 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
     onClearErrors?.();
     setSubmittingUpdate(true);
 
+    const documents = draftDocs.map((d) => ({ ...d, content: withAttachmentLinks(d.content, docPictures[docPictureKey(d.path)] ?? []) }));
     const request: UpdateProjectSpecRequest = {
       title: trimmedTitle,
       status: draftStatus,
-      markdown_body: draftDocs[0]?.content ?? draftBody,
-      documents: [...draftDocs],
+      markdown_body: documents[0]?.content ?? draftBody,
+      documents,
       author_label: 'user',
     };
 
     try {
-      await onUpdateSpec(activeSpecDetail.spec.id, request);
+      if ((await onUpdateSpec(activeSpecDetail.spec.id, request)) !== null) {
+        const saved = new Set(draftDocs.map((d) => docPictureKey(d.path)));
+        setDocPictures((all) => Object.fromEntries(Object.entries(all).filter(([key]) => !saved.has(key))));
+      }
     } catch (err: unknown) {
       const extracted = extractSubmissionError(err);
       setLocalErrorMessage(extracted.errorMessage);
@@ -737,6 +751,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     />
                   </div>
 
+                  <AttachmentPasteZone upload={pictureUpload} attachments={newPictures} onAttachmentsChange={setNewPictures} disabled={submittingCreate} testId="new-spec-pictures">
                   <PromptTextarea
                     id="new-spec-body"
                     label="Markdown body"
@@ -749,6 +764,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     placeholder="# Product Specification&#10;&#10;## Goals&#10;- Describe deliverables and acceptance criteria"
                     testId="new-spec-body"
                   />
+                  </AttachmentPasteZone>
 
                   <div className="flex items-center justify-end gap-2 pt-1">
                     <Button
@@ -973,7 +989,10 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
                       <div className="md:col-span-9">
+                        <AttachmentPasteZone listKey={activeDocKey} upload={pictureUpload} attachments={docPictures[activeDocKey] ?? []} onAttachmentsChange={(next) => { setDocPictures((all) => ({ ...all, [activeDocKey]: next })); }} disabled={submittingUpdate} testId="spec-editor-pictures">
                         <PromptTextarea id="spec-editor-body" label={`Markdown (${activeDoc.path})`} value={draftBody} onChange={(nextValue: string): void => { patchEditorOverride({ documents: draftDocs.map((d) => d.path === activeDoc.path ? { ...d, content: nextValue } : d) }); }} rows={14} disabled={submittingUpdate} showMetrics error={bodyError} hint={`Saving appends v${String(activeSpecDetail.spec.current_version + 1)} without overwriting prior versions.`} testId="spec-editor-body" />
+                        <PictureThumbnails text={draftBody} pictureUrl={pictureHost?.url ?? null} testId="spec-editor-picture-lines" />
+                        </AttachmentPasteZone>
                       </div>
                       <aside data-testid="spec-heading-outline" className="rounded-md border border-border bg-muted/30 p-2.5 md:col-span-3">
                         <div className="mb-2 text-[11px] font-semibold text-muted-foreground">Outline</div>

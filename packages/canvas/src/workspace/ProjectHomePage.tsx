@@ -267,7 +267,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
   );
 
   return (
-    <main
+    <div
       data-testid="project-home-page"
       className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
@@ -538,8 +538,8 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
           <div className="space-y-1">
             <SectionHeading title="Recent projects" />
             <p className="text-xs text-muted-foreground">
-              Most recently updated first. Removing a project only removes
-              Prometheon metadata — files on disk are never deleted.
+              Most recently updated first. Removing a project never deletes
+              files on disk; its usage stays on the Dashboard until you forget it there.
             </p>
           </div>
 
@@ -695,7 +695,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                                   void runDeleteProject(project.id);
                                 }}
                               >
-                                <span>Remove metadata</span>
+                                <span>Remove from Prometheon</span>
                                 <Trash2 aria-hidden="true" />
                               </DropdownMenuItem>
                             </ActionMenu>
@@ -731,6 +731,6 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
           setIsFolderPickerOpen(false);
         }}
       />
-    </main>
+    </div>
   );
 }

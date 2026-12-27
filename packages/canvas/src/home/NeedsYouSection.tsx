@@ -24,7 +24,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { AttentionResolutionDecision, AttentionRow, LimitsApiClient } from '@prometheon/domain';
-import { Button, SectionHeading } from '@prometheon/ui';
+import { Button, SectionHeading, formatRelativeTime } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { rememberSession } from '../session/SessionTreeBreadcrumb';
 
@@ -40,13 +40,9 @@ export function useMinuteNow(): number {
   return now;
 }
 
-/** How long ago, in whole minutes, hours or days. */
+/** How long ago, in the app's one wording ("3 hours ago"); a moment ahead of the clock is "now". */
 export function formatAge(atUtcMs: number, now: number): string {
-  const minutes = Math.floor(Math.max(0, now - atUtcMs) / 60_000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${String(minutes)}m ago`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${String(hours)}h ago` : `${String(Math.floor(hours / 24))}d ago`;
+  return formatRelativeTime(Math.min(atUtcMs, now), now);
 }
 
 function dotClass(kind: AttentionRow['kind']): string {

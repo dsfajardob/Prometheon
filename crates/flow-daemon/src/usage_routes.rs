@@ -175,6 +175,32 @@ async fn get_usage(
     }))
 }
 
+/// "Of which sub-agents" for the session's own runs (not demo ones): each run that started one,
+/// as `/inside` reads it, summed by its standing.
+async fn session_sub_agents(
+    db: &crate::WorkspaceDb,
+    sid: &SessionId,
+) -> Result<Option<flow_contracts::SubAgentShare>, DaemonError> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT i.id FROM invocations i
+         WHERE i.session_id = ?1 AND i.is_demo = 0 AND (i.sub_agent_count > 0
+            OR EXISTS (SELECT 1 FROM sub_runs s WHERE s.invocation_id = i.id))
+         ORDER BY i.started_at_utc_ms, i.id",
+    )
+    .bind(sid.as_str())
+    .fetch_all(db.pool())
+    .await?;
+    let mut runs = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let columns = db.invocation_inside_columns(id).await?.unwrap_or_default();
+        let sub_runs = db.list_sub_runs(id).await?;
+        runs.extend(crate::inside_routes::stored_sub_agent_usage(
+            &columns, &sub_runs,
+        ));
+    }
+    Ok(flow_engine::session_sub_agent_share(&runs))
+}
+
 async fn get_session_usage(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -205,9 +231,11 @@ async fn get_session_usage(
             consults: usage_db::consults(pool, &sid).await?,
             column_durations: Vec::new(),
             gate_waits: Vec::new(),
+            sub_agents: None,
         })
     };
     let mut report = report.await.map_err(DaemonError::from)?;
+    report.sub_agents = session_sub_agents(store.db(), &sid).await?;
     // Column and gate times come from the session's card moves and gates.
     let events = (store.db().event_store())
         .board_and_gate_events(&sid)

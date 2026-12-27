@@ -26,7 +26,8 @@ use flow_contracts::{
     APP_BRANCH_PREFIX, CardWorktree, ChangeSetCommit, CommitAuthorMode, ContractError,
     ContractResult, DeliverRequest, DeliveryDriver, DeliveryOutcome, DiffSummary,
     GitIdentityReading, GitSnapshot, MergeCardRequest, MergeOutcome, SessionBranch, SessionId,
-    TakeBackOutcome, TakeBackPreview, TakeBackRequest, WorktreeDriver, session_branch_name,
+    TakeBackOutcome, TakeBackPreview, TakeBackRequest, UndeliveredBranch, WorktreeDriver,
+    session_branch_name,
 };
 use tokio::{
     io::AsyncReadExt,
@@ -1062,23 +1063,29 @@ fn is_full_hex(id: &str) -> bool {
 /// signature checked, no remote reachable (a missing object is never fetched), at most `cap`
 /// bytes of output. A non-zero exit is an answer for the caller to read.
 async fn read_only_raw(repo: &Path, args: &[&str], cap: usize) -> ContractResult<GitBytes> {
-    let lead = [
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "log.showSignature=false",
-    ];
-    let env = [
+    let all = [&SAFE_GIT_LEAD[..], args].concat();
+    let what = args.first().copied().unwrap_or_default();
+    (git_bytes_capped(repo, &all, &safe_git_env(), cap).await?)
+        .ok_or_else(|| ContractError::Git(format!("git {what} printed more than {cap} bytes")))
+}
+
+/// The options and the environment of [`read_only_raw`], also for the one ref write
+/// (`git branch -D`) of [`DeliveryDriver::delete_app_branches`].
+const SAFE_GIT_LEAD: [&str; 4] = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "log.showSignature=false",
+];
+
+fn safe_git_env() -> [(&'static str, Option<&'static OsStr>); 5] {
+    [
         ("GIT_CONFIG_PARAMETERS", None),
         ("GIT_CONFIG_COUNT", None),
         ("GIT_NO_LAZY_FETCH", Some(OsStr::new("1"))),
         ("GIT_NO_REPLACE_OBJECTS", Some(OsStr::new("1"))),
         ("GIT_ALLOW_PROTOCOL", Some(OsStr::new("none"))),
-    ];
-    let all = [&lead[..], args].concat();
-    let what = args.first().copied().unwrap_or_default();
-    (git_bytes_capped(repo, &all, &env, cap).await?)
-        .ok_or_else(|| ContractError::Git(format!("git {what} printed more than {cap} bytes")))
+    ]
 }
 
 /// [`read_only_raw`] that answers its output when git exits 0, an error otherwise.
@@ -1975,6 +1982,86 @@ impl DeliveryDriver for GitDeliveryDriver {
             .collect();
         names.sort();
         Ok(names)
+    }
+
+    /// Reads with [`read_only_git`] only: `for-each-ref` of the app's branches, then one
+    /// `rev-list --count <head> --not <target head>` per branch, the count `tidy_branches`
+    /// proves zero (`merge-base --is-ancestor`) before it deletes.
+    async fn undelivered_branches(
+        &self,
+        repo: &Path,
+        target_branch: &str,
+        prefix: &str,
+    ) -> ContractResult<Vec<UndeliveredBranch>> {
+        let prefix = prefix.trim();
+        app_branch_ref(&format!("{prefix}x"))?;
+        let target_ref = validate_branch_ref(target_branch)?;
+        let target_head = require_head(repo, &target_ref).await?;
+        let pattern = format!("refs/heads/{APP_BRANCH_PREFIX}");
+        let format = "--format=%(refname)%00%(objectname)%00%(symref)";
+        let listing = read_only_git(repo, &["for-each-ref", format, &pattern], 4 << 20).await?;
+        let mut found = Vec::new();
+        for line in String::from_utf8_lossy(&listing).lines() {
+            let mut fields = line.split('\0');
+            let (Some(full), Some(head), Some("")) = (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if full == target_ref || !short_name(full).starts_with(prefix) || !is_full_hex(head) {
+                continue;
+            }
+            let count = ["rev-list", "--count", head, "--not", &target_head, "--"];
+            let count = read_only_git(repo, &count, 64).await?;
+            let count = String::from_utf8_lossy(&count).trim().parse::<u32>();
+            let count = count.map_err(|e| ContractError::Git(e.to_string()))?;
+            if count > 0 {
+                found.push(UndeliveredBranch {
+                    folder: repo.to_path_buf(),
+                    branch: short_name(full).to_owned(),
+                    undelivered_commits: count,
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    /// Skips every branch it must not delete, as `tidy_branches` does, then runs `git branch
+    /// -D` under the repository's lock with [`SAFE_GIT_LEAD`] and [`safe_git_env`]: Git itself
+    /// refuses a branch any worktree has open, too.
+    async fn delete_app_branches(
+        &self,
+        repo: &Path,
+        branches: &[String],
+    ) -> ContractResult<Vec<String>> {
+        let lock = self.repo_lock(repo).await?;
+        let _guard = lock.lock().await;
+        let open = worktree_branches(repo).await?;
+        let mut deleted = Vec::new();
+        for branch in branches {
+            let Ok(full) = app_branch_ref(branch) else {
+                continue;
+            };
+            let name = short_name(&full);
+            if ref_head(repo, &full).await?.is_none()
+                || refuse_symbolic(repo, &full).await.is_err()
+                || busy(repo, &full, &open).await?.is_some()
+            {
+                continue;
+            }
+            if let Some(cards) = card_branch_prefix_of_session_branch(name) {
+                let cards = format!("refs/heads/{cards}");
+                if open.iter().any(|open| open.starts_with(&cards)) {
+                    continue;
+                }
+            }
+            let delete = SAFE_GIT_LEAD
+                .into_iter()
+                .chain(["branch", "-D", "--", name]);
+            if git_raw_env(repo, delete, &safe_git_env()).await?.code == Some(0) {
+                deleted.push(name.to_owned());
+            }
+        }
+        Ok(deleted)
     }
 
     async fn preview_take_back(&self, req: &TakeBackRequest) -> ContractResult<TakeBackPreview> {

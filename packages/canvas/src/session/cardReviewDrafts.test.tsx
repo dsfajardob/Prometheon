@@ -122,7 +122,7 @@ describe('CardReviewPanel merge dialog for drafts and open comments', () => {
     ctx.clearGates();
     fireEvent.click(screen.getByTestId('card-review-open-comments-confirm'));
     await waitFor(() => { expect(ctx.decides).toHaveLength(1); });
-    expect(ctx.decides[0]?.body).toEqual({ expected_version: 2, decision: { decision: 'approve' } });
+    expect(ctx.decides[0]?.body).toEqual({ expected_version: 2, round: 1, decision: { decision: 'approve' } });
     await waitFor(() => { expect(screen.queryByRole('alertdialog')).toBeNull(); });
   });
 
@@ -143,8 +143,8 @@ describe('CardReviewPanel merge dialog for drafts and open comments', () => {
     ctx.clearGates();
     fireEvent.click(screen.getByTestId('card-review-open-comments-confirm'));
     await waitFor(() => { expect(ctx.decides).toHaveLength(2); });
-    expect(ctx.decides[0]?.body).toEqual({ expected_version: 2, decision: { decision: 'approve' } });
-    expect(ctx.decides[1]?.body).toEqual({ expected_version: 2, decision: { decision: 'approve' }, confirm_open_comments: true });
+    expect(ctx.decides[0]?.body).toEqual({ expected_version: 2, round: 1, decision: { decision: 'approve' } });
+    expect(ctx.decides[1]?.body).toEqual({ expected_version: 2, round: 1, decision: { decision: 'approve' }, confirm_open_comments: true });
   });
 
   it('counts both open comments and drafts before sending approval and confirms with confirm_open_comments', async () => {
@@ -169,7 +169,7 @@ describe('CardReviewPanel merge dialog for drafts and open comments', () => {
     ctx.clearGates();
     fireEvent.click(screen.getByTestId('card-review-open-comments-confirm'));
     await waitFor(() => { expect(ctx.decides).toHaveLength(1); });
-    expect(ctx.decides[0]?.body).toEqual({ expected_version: 2, decision: { decision: 'approve' }, confirm_open_comments: true });
+    expect(ctx.decides[0]?.body).toEqual({ expected_version: 2, round: 1, decision: { decision: 'approve' }, confirm_open_comments: true });
     await waitFor(() => { expect(screen.queryByRole('alertdialog')).toBeNull(); });
   });
 });

@@ -205,7 +205,7 @@ impl Bench {
     async fn wait(
         &self,
         fast: bool,
-        done: impl Fn(&Session, &[OpenGate]) -> bool,
+        mut done: impl FnMut(&Session, &[OpenGate]) -> bool,
     ) -> TestResult<(Session, Vec<OpenGate>)> {
         let start = Instant::now();
         loop {
@@ -494,6 +494,46 @@ async fn a_verdict_of_the_gated_step_only_advises_and_a_send_back_reaches_the_bu
         // The build's developer, a step before the gate, and the checker at the gate.
         let noted = noted(&b.root)?;
         assert!(noted.contains(&false) && noted.contains(&true), "{noted:?}");
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// A card whose checks did not pass waits flagged at its gate; sent back, its rework starts
+/// with neither its old QA result nor its flag, so no read shows the flag without the result.
+#[tokio::test]
+async fn a_send_back_clears_the_checks_not_passed_flag_with_the_qa_result() -> TestResult {
+    let b = bench(|_| {}, &[("R", REJECT_ALWAYS)]).await?;
+    let outcome = async {
+        let flagged = |s: &Session, g: &[OpenGate]| {
+            card(s, "R")
+                .is_ok_and(|c| c.qa_not_passed_flag == Some(true) && gate_of(g, c).is_some())
+        };
+        let (s, gates) = b.wait(false, flagged).await?;
+        let first = gate_of(&gates, card(&s, "R")?).ok_or("no gate")?.clone();
+        let note = GateDecision::SendBack {
+            note: NOTE.to_owned(),
+        };
+        b.decide(&first, note).await?;
+        let (mut stale, mut cleared) = (Vec::new(), false);
+        let again = |s: &Session, g: &[OpenGate]| {
+            let Ok(r) = card(s, "R") else { return false };
+            if r.qa_passed.is_none() && r.qa_not_passed_flag == Some(true) {
+                stale.push(r.column);
+            }
+            cleared |= (r.qa_passed, r.qa_not_passed_flag) == (None, None);
+            gate_of(g, r).is_some_and(|g| g.gate_id != first.gate_id)
+        };
+        let (s, _) = b.wait(true, again).await?;
+        assert!(cleared, "the rework never started without its old result");
+        assert_eq!(
+            stale,
+            Vec::<BoardColumn>::new(),
+            "the flag outlived the QA result"
+        );
+        assert_eq!(card(&s, "R")?.sent_back_count, 1);
         Ok(())
     }
     .await;
@@ -1648,6 +1688,150 @@ async fn approving_a_card_already_merged_into_session_branch_goes_done_without_s
             })
             .collect();
         assert_eq!(merges, [pre_commit]);
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// A spec revision of a session linked to a spec (AUDIT-RISKY-2): refused (409
+/// `session_running`, nothing changed, no spec version written) while one card's CLI runs,
+/// also once another card waits at its gate and the session reads `NeedsYou`; taken once
+/// nothing runs and the card waits only at its gate.
+#[tokio::test]
+async fn a_spec_revision_is_refused_while_a_card_runs_and_another_waits_at_its_gate() -> TestResult
+{
+    let b = bench(no_review, &[]).await?;
+    let outcome = async {
+        let (bin, prompts) = (b.root.join("bin"), b.root.join("prompts"));
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+        let fake = std::fs::canonicalize(fixtures.join("fake-standard-team.mjs"))?;
+        let (hold_a, hold_b) = (b.root.join("hold_a"), b.root.join("hold_b"));
+        std::fs::write(&hold_a, "")?;
+        std::fs::write(&hold_b, "")?;
+        // The run of a card whose criteria name SLOW-A-1 (SLOW-B-2) waits while hold_a (hold_b)
+        // is there; a prompt naming both (a review of the round) does not.
+        for binary in ["claude", "codex"] {
+            let script = format!(
+                "#!/bin/sh\ninput=$(cat)\nf=$(mktemp '{p}/p.XXXXXX')\nprintf '%s\\n%s' \"$*\" \"$input\" > \"$f\"\n\
+                 case \"$*$input\" in\n\
+                 *SLOW-A-1*SLOW-B-2*|*SLOW-B-2*SLOW-A-1*) ;;\n\
+                 *SLOW-A-1*) n=0; while [ -f '{a}' ] && [ $n -lt 700 ]; do sleep 0.1; n=$((n+1)); done ;;\n\
+                 *SLOW-B-2*) n=0; while [ -f '{hb}' ] && [ $n -lt 700 ]; do sleep 0.1; n=$((n+1)); done ;;\n\
+                 esac\n\
+                 printf '%s' \"$input\" | exec node '{fake}' \"$@\"\n",
+                p = prompts.display(),
+                a = hold_a.display(),
+                hb = hold_b.display(),
+                fake = fake.display()
+            );
+            let tmp = bin.join(format!("{binary}.new"));
+            std::fs::write(&tmp, script)?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+            std::fs::rename(&tmp, bin.join(binary))?;
+        }
+        let first = format!("/api/sessions/{}", b.sid);
+        let first: Session =
+            serde_json::from_value(send(&b.d, Method::GET, &first, Value::Null).await?)?;
+        let pid = first.project_id.clone().ok_or("no project")?;
+        let spec = json!({"title": "Spec", "markdown_body": "# v1\n"});
+        let spec = send(&b.d, Method::POST, &format!("/api/projects/{pid}/specs"), spec).await?;
+        let spec_id = spec["spec"]["id"].as_str().ok_or("no spec id")?.to_owned();
+        let req = json!({"project_id": pid, "flow_id": "flw_team_copy", "title": "Linked",
+            "brief": "A notes app.", "yolo_enabled": false, "turns": [], "cards_by": "user",
+            "delivery_policy": "AfterEachCard", "spec_id": spec_id});
+        let sid = send(&b.d, Method::POST, "/api/sessions", req).await?["id"]
+            .as_str()
+            .ok_or("no session id")?
+            .to_owned();
+        for (code, criteria, deps, author) in [
+            ("A", "It works. SLOW-A-1", json!([]), "User"),
+            ("B", "It works. SLOW-B-2", json!([]), "User"),
+            ("C", "It works.", json!(["B"]), "Product Manager"),
+        ] {
+            let card = json!({"code": code, "title": format!("Card {code}"), "brief": "A card.",
+                "acceptance_criteria": criteria, "column": "Backlog", "tags": ["backend"],
+                "depends_on_codes": deps, "author_name": author});
+            send(&b.d, Method::POST, &format!("/api/sessions/{sid}/cards"), card).await?;
+        }
+        let uri = format!("/api/sessions/{sid}");
+        let read = || async {
+            let s: Session =
+                serde_json::from_value(send(&b.d, Method::GET, &uri, Value::Null).await?)?;
+            let WorkspaceLookup::Open(store) = b.d.state().workspaces.lookup(&b.ws).await? else {
+                return Err::<_, Box<dyn std::error::Error>>("store".into());
+            };
+            let gates = store.db().list_gates(Some(&s.id)).await?;
+            let open: Vec<OpenGate> =
+                (gates.into_iter()).filter_map(|(g, o)| o.then_some(g)).collect();
+            Ok((s, open))
+        };
+        let spec_uri = format!("/api/specs/{spec_id}");
+        let versions = async || -> TestResult<usize> {
+            let spec = send(&b.d, Method::GET, &spec_uri, Value::Null).await?;
+            Ok(spec["versions"].as_array().map_or(0, Vec::len))
+        };
+        let col = |s: &Session, code: &str| s.cards.iter().find(|c| c.code == code).map(|c| c.column);
+        let at_work =
+            |c: Option<BoardColumn>| matches!(c, Some(BoardColumn::InProgress | BoardColumn::ToTest));
+        let shape = |s: &Session| {
+            let cards: Vec<_> = s.cards.iter().map(|c| (c.code.clone(), c.column)).collect();
+            let turns: Vec<_> = s.turns.iter().map(|t| (t.title.clone(), t.status)).collect();
+            (cards, turns, s.spec_version)
+        };
+        let revise = json!({"markdown_body": "# v2\n", "reset_cards": true});
+        let rev = format!("{uri}/spec/revise");
+        let stored = versions().await?;
+        let refused = async |s: &Session| -> TestResult {
+            let (st, body) = send_raw(&b.d, Method::POST, &rev, revise.clone()).await?;
+            assert_eq!(st, StatusCode::CONFLICT, "{:?}: {body}", s.status);
+            assert_eq!(body["fields"][0]["code"], "session_running", "{body}");
+            let (after, _) = read().await?;
+            assert_eq!(shape(&after).0, shape(s).0, "the cards stay as they were");
+            assert_eq!(after.spec_version, s.spec_version);
+            assert_eq!(versions().await?, stored, "no spec version is written");
+            Ok(())
+        };
+        // Both cards at work.
+        let start = Instant::now();
+        let s = loop {
+            let (s, _) = read().await?;
+            if at_work(col(&s, "A")) && at_work(col(&s, "B")) {
+                break s;
+            }
+            assert!(start.elapsed() < WAIT, "never both at work: {:?}", shape(&s));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        refused(&s).await?;
+        // A at its gate, B's CLI still running: the session asks for the person.
+        std::fs::remove_file(&hold_a)?;
+        let start = Instant::now();
+        let s = loop {
+            let (s, g) = read().await?;
+            let a_gate = card(&s, "A").is_ok_and(|c| gate_of(&g, c).is_some());
+            if a_gate && at_work(col(&s, "B")) && s.status == SessionStatus::NeedsYou {
+                break s;
+            }
+            assert!(start.elapsed() < WAIT, "never A at its gate: {:?}", shape(&s));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        refused(&s).await?;
+        // B's run ends: with both waiting only at their gates the spec is revised.
+        std::fs::remove_file(&hold_b)?;
+        let start = Instant::now();
+        loop {
+            let (s, g) = read().await?;
+            let gated = |code| card(&s, code).is_ok_and(|c| gate_of(&g, c).is_some());
+            if gated("A") && gated("B") {
+                break;
+            }
+            assert!(start.elapsed() < WAIT, "never both at their gates: {:?}", shape(&s));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (st, body) = send_raw(&b.d, Method::POST, &rev, revise.clone()).await?;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(versions().await?, stored + 1);
         Ok(())
     }
     .await;

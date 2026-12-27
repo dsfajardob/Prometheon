@@ -17,7 +17,7 @@ use flow_contracts::{
 
 use crate::agent_profile_rules::is_valid_data_field_name;
 use crate::consultations::{ConsultablePeer, format_talk_roster};
-use crate::output_checks::{field_type_words, one_line};
+use crate::output_checks::{VERDICT_RULE, field_type_words, one_line};
 use crate::project_rules::{
     compose_system_prompt_for_output, owner_routes_part, render_agent_main_prompt,
     render_template_with_lookup,
@@ -412,7 +412,7 @@ fn describe_contract(contract: &OutputContract) -> String {
             out
         }
         OutputContract::Data { .. } => "JSON data".to_owned(),
-        OutputContract::Verdict => "a verdict: pass or fail, with the reasons".to_owned(),
+        OutputContract::Verdict => format!("a verdict. {VERDICT_RULE}"),
         OutputContract::Asset { accepted_mimes } if !accepted_mimes.is_empty() => {
             format!("an asset of type {}", accepted_mimes.join(", "))
         }
@@ -443,6 +443,8 @@ mod tests {
             updated_at_utc_ms: 0,
             available: None,
             settings: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         }
     }
 
@@ -835,7 +837,7 @@ mod tests {
                 &code,
                 Some(OutputKind::Verdict),
                 globs(&["report.md"]),
-                "a verdict: pass or fail, with the reasons",
+                "a verdict. Answer with the verdict word first, e.g. `Approved` or `Rejected: <reason>`",
             ),
         ];
         for (agent, kind, node_globs, words) in cases {

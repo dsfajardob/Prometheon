@@ -247,3 +247,54 @@ async fn card_writes_with_no_version_all_land_and_a_stale_version_is_refused() -
     daemon.shutdown().await;
     Ok(())
 }
+
+/// A spec revision of a session nothing of which runs (it has no flow) is taken whatever its
+/// status reads: only the session's driver says whether work goes on (AUDIT-RISKY-2).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_spec_revision_is_taken_while_nothing_runs_whatever_the_status_reads() -> TestResult {
+    let (data, folder) = (TempDir::new()?, TempDir::new()?);
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    }))
+    .await?;
+    let project = json!({"name": "Run", "description": "", "root_path": folder.path()});
+    let project = one(&daemon, Method::POST, "/api/projects", Some(project)).await?;
+    let id = project["id"].as_str().unwrap_or_default();
+    let spec = json!({"title": "Spec", "markdown_body": "# v1\n"});
+    let spec = one(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{id}/specs"),
+        Some(spec),
+    )
+    .await?;
+    let session = json!({"project_id": id, "title": "Run", "brief": "B", "yolo_enabled": false,
+        "turns": [], "spec_id": spec["spec"]["id"]});
+    let session = one(&daemon, Method::POST, "/api/sessions", Some(session)).await?;
+    let path = format!(
+        "/api/sessions/{}",
+        session["id"].as_str().unwrap_or_default()
+    );
+    one(
+        &daemon,
+        Method::POST,
+        &format!("{path}/cards"),
+        Some(card("Kept")),
+    )
+    .await?;
+    let revise = json!({"markdown_body": "# v2\n", "reset_cards": true});
+    for status in ["Running", "Paused"] {
+        let set = json!({"status": status});
+        one(&daemon, Method::PATCH, &path, Some(set)).await?;
+        let uri = format!("{path}/spec/revise");
+        let mut answers =
+            send_all(&daemon, vec![(Method::POST, uri, Some(revise.clone()))]).await?;
+        let (got, body) = answers.pop().ok_or("no answer")?;
+        assert_eq!(got, StatusCode::OK, "{status}: {body}");
+    }
+    daemon.shutdown().await;
+    Ok(())
+}

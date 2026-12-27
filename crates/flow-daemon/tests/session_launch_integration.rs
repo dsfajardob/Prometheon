@@ -393,21 +393,28 @@ async fn launch_honours_flow_offs_and_serves_active_files_as_downloads() -> Test
     assert_eq!(value(header::CONTENT_SECURITY_POLICY), "sandbox");
     assert_eq!(value(header::CONTENT_DISPOSITION), "attachment");
 
-    let (_, body) = send(&d, Method::POST, "/api/sessions/preflight", base.clone()).await?;
-    let resp: SessionPreflightResponse = serde_json::from_value(body)?;
-    assert_eq!(resp.defaults.disabled_node_ids, None);
-    let off: Vec<_> = resp
-        .report
-        .checks
-        .iter()
-        .filter(|c| c.id.starts_with("node_turned_off"))
-        .filter_map(|c| c.node_id.clone())
-        .collect();
-    assert_eq!(
-        off,
-        [NodeId::new("a1")],
-        "the modal sees the flow's off node"
-    );
+    // Off only in its file, a1 is the flow's design: no warning (the form reads its off state
+    // from the flow's node). Turned off by the project as well, it is warned of.
+    for (project_off, warned) in [(vec![], vec![]), (vec!["a1"], vec![NodeId::new("a1")])] {
+        let settings = json!({"settings": {"disabled_node_ids": project_off}});
+        let uri = format!("/api/projects/{}", project.id);
+        let (st, body) = send(&d, Method::PATCH, &uri, settings).await?;
+        assert!(st.is_success(), "{body}");
+        let (_, body) = send(&d, Method::POST, "/api/sessions/preflight", base.clone()).await?;
+        let resp: SessionPreflightResponse = serde_json::from_value(body)?;
+        assert_eq!(resp.defaults.disabled_node_ids, None);
+        let off: Vec<_> = resp
+            .report
+            .checks
+            .iter()
+            .filter(|c| c.id.starts_with("node_turned_off"))
+            .filter_map(|c| c.node_id.clone())
+            .collect();
+        assert_eq!(off, warned, "project off: {project_off:?}");
+    }
+    let settings = json!({"settings": {"disabled_node_ids": []}});
+    let uri = format!("/api/projects/{}", project.id);
+    send(&d, Method::PATCH, &uri, settings).await?;
 
     // The session turns a1 back on through its node changes.
     let mut req = base;

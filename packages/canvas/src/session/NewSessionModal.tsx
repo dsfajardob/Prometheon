@@ -77,6 +77,7 @@ import {
   PopoverContent,
   PopoverTrigger,
   SectionHeading,
+  TermHint,
   ToggleGroup,
   ToggleGroupItem,
 } from '@prometheon/ui';
@@ -716,18 +717,16 @@ function NewSessionModalBody(
   // The daemon's own set (flow < project < session) arrives as `node_turned_off` checks; it also
   // covers offs this form cannot see. The session's own switch always wins.
   const reportOffIds = new Set<string>((preflight?.report.checks ?? []).filter((c) => c.id.startsWith('node_turned_off')).flatMap((c) => (c.node_id != null ? [c.node_id] : [])));
-  const isNodeOff = (node: FlowNode): boolean => {
+  // Off because someone turned it off: the project, the daemon's report or this session.
+  const isTurnedOff = (node: FlowNode): boolean => {
     const override = choices.node_overrides?.find((o) => o.node_id === node.id)?.changes.enabled;
     if (override === true) return false;
-    return (
-      override === false ||
-      choices.disabled_node_ids?.includes(node.id) === true ||
-      isFlowNodeDisabled(node) ||
-      projectOffIds.has(node.id) ||
-      reportOffIds.has(node.id)
-    );
+    return override === false || choices.disabled_node_ids?.includes(node.id) === true || projectOffIds.has(node.id) || reportOffIds.has(node.id);
   };
-  const offNodes = flowLaunch ? agentNodes.filter(isNodeOff) : [];
+  const isNodeOff = (node: FlowNode): boolean =>
+    isTurnedOff(node) || (isFlowNodeDisabled(node) && choices.node_overrides?.find((o) => o.node_id === node.id)?.changes.enabled !== true);
+  // A node off only in the flow file is the flow's design: shown off, never asked about at Start.
+  const offNodes = flowLaunch ? agentNodes.filter(isTurnedOff) : [];
 
   // The switches shown and launched: the chosen ones, else the project's, else the flow's
   // default, else the user's default; none while YOLO is off.
@@ -1070,7 +1069,7 @@ function NewSessionModalBody(
 
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className={LABEL_CLASS}>Spec / Brief</span>
+                  <span className={LABEL_CLASS}>Spec / <TermHint term="brief" /></span>
                   <div role="group" aria-label="Session brief source" className="inline-flex rounded-md border border-border bg-muted p-0.5">
                     <button type="button" data-testid="new-session-brief-mode-typed" aria-pressed={briefSourceMode === 'brief'} onClick={() => setBriefSourceMode('brief')} className={briefSourceMode === 'brief' ? 'rounded-sm bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground'}>Typed brief</button>
                     <button type="button" data-testid="new-session-brief-mode-spec" aria-pressed={briefSourceMode === 'spec'} onClick={() => { setBriefSourceMode('spec'); if (selectedSpecId.length > 0) setSkipSpecTurn(true); }} className={briefSourceMode === 'spec' ? 'rounded-sm bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground'}>Link project spec</button>
@@ -1251,7 +1250,7 @@ function NewSessionModalBody(
                       return (
                         <div key={node.id} className="space-y-1.5">
                           <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                            <input type="checkbox" data-testid={`new-session-node-${node.id}`} checked={!isNodeOff(node)} onChange={(e) => { const on = e.target.checked; setChoices((c) => setNodeEnabled(c, node.id, on)); }} className="size-3.5 accent-primary" />
+                            <input type="checkbox" data-testid={`new-session-node-${node.id}`} checked={!isNodeOff(node)} onChange={(e) => { const on = e.target.checked; setChoices((c) => setNodeEnabled(c, node.id, on, isFlowNodeDisabled(node))); }} className="size-3.5 accent-primary" />
                             {node.label}
                           </label>
                           {[
@@ -1478,7 +1477,7 @@ function NewSessionModalBody(
                 {workOpen ? (
                   <div className="space-y-2 rounded-md bg-muted/50 p-3 text-xs">
                     <label className="flex items-center justify-between gap-3">
-                      <span className="text-muted-foreground">Deliver</span>
+                      <span className="text-muted-foreground"><TermHint term="delivery" /></span>
                       <DeliveryTimingSelect value={shownTiming} testId="new-session-delivery-timing" onChange={setTimingOverride} />
                     </label>
                     {chosenProject.linked_folders.filter((f) => checkedFolderIds.has(f.id)).map((folder) => (
@@ -1600,7 +1599,8 @@ function NewSessionModalBody(
                           }}
                           className="size-3 accent-primary"
                         />
-                        Human gate
+                        {/* Only the first row explains the word; the repeats below stay plain. */}
+                        Human {idx === 0 ? <TermHint term="gate">gate</TermHint> : 'gate'}
                       </label>
                       <div className="col-span-1 flex justify-end">
                         <Button

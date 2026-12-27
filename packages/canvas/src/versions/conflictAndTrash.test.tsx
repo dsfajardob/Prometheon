@@ -363,7 +363,7 @@ describe('VERSIONS-05 & VERSIONS-07: Concurrency conflict, Undo, and Recently de
         const url = requestUrl(input);
         const method = init?.method ?? 'GET';
 
-        if (method === 'GET' && url.endsWith('/api/flows')) {
+        if (method === 'GET' && url.replace('?include_archived=true', '').endsWith('/api/flows')) {
           return new Response(
             JSON.stringify([{ ...flowSummary, name: storedFlow.name }]),
             { status: 200 },
@@ -409,10 +409,10 @@ describe('VERSIONS-05 & VERSIONS-07: Concurrency conflict, Undo, and Recently de
             { status: 200, headers: { ETag: '"5"' } },
           );
         }
-        if (method === 'GET' && url.endsWith('/api/projects')) {
+        if (method === 'GET' && url.replace('?include_archived=true', '').endsWith('/api/projects')) {
           return new Response(JSON.stringify([]), { status: 200 });
         }
-        if (method === 'GET' && url.endsWith('/api/agents')) {
+        if (method === 'GET' && url.replace('?include_archived=true', '').endsWith('/api/agents')) {
           return new Response(JSON.stringify([makeAgentFixture()]), { status: 200 });
         }
         if (method === 'GET' && url.endsWith('/api/sessions')) {
@@ -665,6 +665,7 @@ describe('VERSIONS-05 & VERSIONS-07: Concurrency conflict, Undo, and Recently de
     fireEvent.click(screen.getByLabelText('Close drawer'));
     fireEvent.click(screen.getByTestId(`agent-actions-menu-${activeAgent.id}`));
     fireEvent.click(screen.getByTestId(`agent-delete-${activeAgent.id}`));
+    fireEvent.click(screen.getByTestId('delete-impact-confirm'));
 
     await waitFor(() => {
       expect(screen.queryByTestId(`agent-card-${activeAgent.id}`)).toBeNull();
@@ -707,7 +708,7 @@ describe('VERSIONS-05 & VERSIONS-07: Concurrency conflict, Undo, and Recently de
             { status: 200 },
           );
         }
-        if (method === 'GET' && url.endsWith('/api/flows')) {
+        if (method === 'GET' && url.replace('?include_archived=true', '').endsWith('/api/flows')) {
           return new Response(
             JSON.stringify(deletedFlowCalls.length > 0 ? [] : [summary]),
             { status: 200 },
@@ -716,10 +717,10 @@ describe('VERSIONS-05 & VERSIONS-07: Concurrency conflict, Undo, and Recently de
         if (method === 'POST' && url.endsWith(`/api/deleted-items/flow/${flow.id}/restore`)) {
           return new Response(JSON.stringify(flow), { status: 200 });
         }
-        if (method === 'GET' && url.endsWith('/api/projects')) {
+        if (method === 'GET' && url.replace('?include_archived=true', '').endsWith('/api/projects')) {
           return new Response(JSON.stringify([]), { status: 200 });
         }
-        if (method === 'GET' && url.endsWith('/api/agents')) {
+        if (method === 'GET' && url.replace('?include_archived=true', '').endsWith('/api/agents')) {
           return new Response(JSON.stringify([]), { status: 200 });
         }
         if (method === 'GET' && url.endsWith('/api/sessions')) {
@@ -783,7 +784,7 @@ describe('VERSIONS-05 & VERSIONS-07: Concurrency conflict, Undo, and Recently de
     await screen.findByTestId(`created-flow-card-${flow.id}`);
     fireEvent.click(screen.getByTestId(`created-flow-menu-${flow.id}`));
     fireEvent.click(screen.getByTestId(`delete-created-flow-${flow.id}`));
-    fireEvent.click(await screen.findByTestId('flow-confirm-accept'));
+    fireEvent.click(await screen.findByTestId('delete-impact-confirm'));
 
     await waitFor(() => {
       expect(screen.queryByTestId(`created-flow-card-${flow.id}`)).toBeNull();
@@ -811,9 +812,9 @@ describe('VERSIONS-05 & VERSIONS-07: Concurrency conflict, Undo, and Recently de
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = requestUrl(input);
       const method = init?.method ?? 'GET';
-      if (method === 'GET' && url.endsWith('/api/flows')) return new Response(JSON.stringify(deleted ? [] : [summary]), { status: 200 });
+      if (method === 'GET' && url.replace('?include_archived=true', '').endsWith('/api/flows')) return new Response(JSON.stringify(deleted ? [] : [summary]), { status: 200 });
       if (method === 'POST' && url.endsWith(`/api/deleted-items/flow/${flow.id}/restore`)) { deleted = false; return new Response(JSON.stringify(flow), { status: 200 }); }
-      if (method === 'GET' && (url.endsWith('/api/projects') || url.endsWith('/api/agents') || url.endsWith('/api/sessions'))) return new Response('[]', { status: 200 });
+      if (method === 'GET' && (url.replace('?include_archived=true', '').endsWith('/api/projects') || url.replace('?include_archived=true', '').endsWith('/api/agents') || url.endsWith('/api/sessions'))) return new Response('[]', { status: 200 });
       throw new Error(`Unexpected fetch: ${method} ${url}`);
     }));
     const deleteFlow = vi.fn(async (): Promise<void> => {

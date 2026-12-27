@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from '@prometheon/ui';
 import { ChevronDown, Repeat } from 'lucide-react';
+import { OfflineGuard } from '../ConnectionStatusStrip';
 import { formatSessionStop, formatTokensCompact, isSessionEnded, repeatRoundCount, sessionRepeat } from './sessionFormatters';
 
 export interface SessionRoundsBarProps {
@@ -101,29 +102,35 @@ export function SessionRoundsBar(props: SessionRoundsBarProps): ReactElement | n
       </span>
       {ended ? null : nextAt !== null ? (
         <span className="flex shrink-0 items-center gap-1.5">
-          <Button variant="secondary" size="sm" testId="session-rounds-start-now" disabled={busy} onClick={onStartNow}>
-            Start now
-          </Button>
+          <OfflineGuard control="rounds-start-now">{(offline) => (
+            <Button variant="secondary" size="sm" testId="session-rounds-start-now" disabled={busy || offline} onClick={onStartNow}>
+              Start now
+            </Button>
+          )}</OfflineGuard>
           {/* Between rounds nothing runs: Stop ends the session as it is, so it asks nothing. */}
-          <Button variant="ghost" size="sm" testId="session-rounds-stop" disabled={busy} onClick={(): void => { onStop('after_round'); }}>
-            Stop
-          </Button>
+          <OfflineGuard control="stop">{(offline) => (
+            <Button variant="ghost" size="sm" testId="session-rounds-stop" disabled={busy || offline} onClick={(): void => { onStop('after_round'); }}>
+              Stop
+            </Button>
+          )}</OfflineGuard>
         </span>
       ) : (
+        <OfflineGuard control="stop">{(offline) => (
         <DropdownMenu>
           <DropdownMenuTrigger variant="ghost" testId="session-rounds-stop" className="h-7 px-2">
             Stop
             <ChevronDown className="size-3 opacity-70" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" testId="session-rounds-stop-menu">
-            <DropdownMenuItem testId="session-rounds-stop-after" disabled={busy || stopAsked} onSelect={(): void => { onStop('after_round'); }}>
+            <DropdownMenuItem testId="session-rounds-stop-after" disabled={busy || stopAsked || offline} onSelect={(): void => { onStop('after_round'); }}>
               After this round
             </DropdownMenuItem>
-            <DropdownMenuItem testId="session-rounds-stop-now" destructive disabled={busy} onSelect={(): void => { setConfirmNow(true); }}>
+            <DropdownMenuItem testId="session-rounds-stop-now" destructive disabled={busy || offline} onSelect={(): void => { setConfirmNow(true); }}>
               Now
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        )}</OfflineGuard>
       )}
       <AlertDialog open={confirmNow} onOpenChange={(open): void => { if (!open) setConfirmNow(false); }}>
         <AlertDialogContent testId="session-rounds-stop-confirm">

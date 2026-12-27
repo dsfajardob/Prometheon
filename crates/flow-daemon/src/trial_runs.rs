@@ -898,7 +898,9 @@ mod step_value_tests {
         // (text port, result port, what both read)
         let rows = [
             (text("approved\nAll tests pass."), None, Some(true)),
+            (text("rejected\nLogin fails"), None, Some(false)),
             (text("rejected: login fails"), None, Some(false)),
+            (text("Ok, but login fails"), None, None),
             (
                 text("Looks fine to me"),
                 json(json!({"verdict": "approved"})),

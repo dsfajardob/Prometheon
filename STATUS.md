@@ -1,24 +1,24 @@
 # STATUS
 
-Updated 2026-12-24. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
+Updated 2026-12-27. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
 `docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` first. Board of both lines: `docs/plan/PROGRESS.md`.
 History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this file under 6 KB.
 
-## RESUME HERE (active Line A session, 2026-12-24, Opus only)
-Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus does all Line A work.
-- **H4 DELIVERED:** EPC-011 on `dev` (`51a698eb`, **workspace schema 41**). Epic gate: full gate green, Opus review
-  FIX (R1, R2 fixed), browser check 16 PNGs / 0 console errors (`_orchestration/captures/QUESTIONS/REPORT.md`).
-- **EPC-014 DONE:** on `dev` (`4e3b4228`, **schema 42**). Epic gate: full gate green x2, review R1-R2 and browser
-  check R1-R2 fixed (`_orchestration/captures/EPC-014/REPORT.md`). QUESTIONS-09 reviewed there: sound.
-- **H6 DELIVERED:** EPC-012 INSIDE on `dev` (`e95da540`, **schema 43**). Epic gate: full gate green, review R1-R3
-  and browser check R1 fixed (`_orchestration/captures/EPC-012/REPORT.md`).
-- **H8 DELIVERED:** EPC-006 KEYS, CUSTOM, CONTEXT, ROUND on `dev` (`181a8533`, **schema 45**). Epic gate: full gate
-  green, review R1-R2 and browser check R1-R7 fixed (`_orchestration/captures/EPC-006/REPORT.md`). Epic fast-forwarded to dev.
-- **MASKING DELIVERED:** EPC-018 on `dev` (`1392eb4c`, **schema 46**). Epic gate: full gate green, review R1-R4 and
-  browser check R1-R3 fixed (`_orchestration/captures/EPC-018/REPORT.md`); older stores upgrade at daemon start.
-- **Building:** dev -> feature/EPC-006-CHANGES (step 47), then CHANGES-04; ASSET-08B; ASSET into ASSETPATH (sync);
-  ASSETPATH-05B; MIXED-05 (last MIXED row, then the MIXED epic checks).
-- **Then:** dev into ASSET/ASSETPATH/MIXED; ASSETPATH-03/03B/04..; NESTED-01, HANDOVER, TREE; ASSET-07B (one real run).
+## RESUME HERE (active Line A session, 2026-12-27, Opus builds, Fable reviews)
+- **All Line A plan rows are done.** The 16 rows left are Line B's (LANGUAGE 7, INSTALL 3 incl. 01-03 fix round, QUALITY 2, + ticks).
+- **On dev:** epics 006, 015, PRICING, METER, CONSUMPTION, SEEN, the audit's risky follow-ups, and **018 + 016** (`6b8f408d`;
+  reviews `docs/plan/EPC-016-REVIEW.md`, `docs/plan/EPC-018-REVIEW.md`).
+- **Epic 022 BREAKER:** on dev (see the merge after `6b8f408d`); reviews `docs/plan/EPC-022-REVIEW.md`.
+- **Epic 020 PLATFORM:** review PASS, fixes merged, full gate green (`docs/plan/EPC-020-REVIEW.md`). It carries INSTALL-01/02,
+  whose review blocked (`docs/plan/lane-b/reviews/INSTALL-01-03.md`): wait for Line B's INSTALL fix tip, merge it into
+  feature/EPC-020-PLATFORM, re-run the cross-OS check, then land 020 on dev.
+- **Schema on dev:** workspace step 65, app step 3 (DAEMON_SCHEMA_VERSION 3). Next: 66 USAGE follow-up (Line B), app step 4.
+- **Gate (2026-12-27):** quick gates test only what the diff touches, retry a failed target once, clear the vitest cache in
+  worktrees; the whole suite runs in the full gate (`docs/plan/RULES.md`, testing strategy). Make every worktree with
+  `wt-new.sh` (for a plain `git worktree add`, run `wt-new.sh <slug> x x` after).
+- **Open user decision:** a purged project's records in `<folder>/.prometheon/`: kept (default, dialog says so) or deleted.
+- **Then:** Line B's feature reviews (LANGUAGE, INSTALL 04-05, QUALITY) and dev merges; close-out audits 013, 016, 018-022;
+  full gate on dev + the AGENTS.md section 8 five-part check for the user; **Line C** (`docs/plan/AUDIT-DECISIONS.md`).
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
@@ -36,7 +36,7 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
   4. Single `agy` recording run approved for `ASSET-07B` only.
   5. Compact rounds > 200 (configurable in Settings), keeping one-line summary, pinned KPIs, and usage totals (`ROUND-03D`).
 - **Earlier 2026-12-21 rulings still binding:** only the user resumes a session (`resume_session` unserved); unreadable project `settings.json` refuses the run; Settings app-level env-name tick for Builder (`ENVIRONMENT-06B`, merged); process watch shows program name only (`INSIDE`); run texts masked before storage with `[secret removed]` (`MASKING`); "Size" replaces "Appetite" on screen.
-- **Handoffs:** H1-H4 and H6 delivered (H6 2026-12-24). H8 delivered 2026-12-24. Next: **H9** (all of 006).
+- **Handoffs:** H1-H4 and H6 delivered (H6 2026-12-24). H8 delivered 2026-12-24. H9 delivered 2026-12-26.
 
 ## Waiting on the user
 1. Merge `dev` into `main` when ready (nothing is pushed).
@@ -52,5 +52,5 @@ Quality gate is now once per epic (`RULES.md`, Review levels, 2026-12-24). Opus 
 `lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `attention_integration::a_cli_limit_hold_lists…` (lock files caught mid-release), `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-785 of 844 plan rows done (93%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+828 of 844 plan rows done (98%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 014, 023, 024. In progress: 006, 008, 010, 011, 012 (Line B part), 015, 018.

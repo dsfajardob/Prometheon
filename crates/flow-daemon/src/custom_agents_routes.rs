@@ -158,6 +158,8 @@ pub(crate) fn build_custom_profile(
         created_at_utc_ms: ts,
         updated_at_utc_ms: ts,
         loop_guard: None,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     };
     ensure_no_secret(&profile)?;
     Ok(profile)

@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 use crate::asset_collection::asset_problem_findings;
 use crate::session_engine::routing::{draft_owner, owner_hint};
 pub use verdict_data::{
-    answer_approval, answer_verdict, check_consult_answer, is_result_envelope, verdict_approval,
+    VERDICT_RULE, answer_approval, answer_verdict, check_consult_answer, is_result_envelope,
+    verdict_approval,
 };
 
 #[derive(Clone, Copy, Debug, Default)]

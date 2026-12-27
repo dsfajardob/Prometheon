@@ -20,7 +20,7 @@ use axum::{
 };
 use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentProfile,
-    AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope, CliProviderDetector,
+    AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope, CliProviderDetector, ContextMode,
     CreateAgentProfileRequest, EffortId, FlowGraph, HarnessCommandReport, HarnessDetection,
     HarnessId, HarnessOverview, HarnessRegistry, HarnessReportSection, InvocationBudgets,
     InvocationPreview, InvocationPreviewRequest, LoginState, OutputContract, OutputKind,
@@ -337,6 +337,96 @@ fn count_agent_definitions_on_disk() -> TestResult<AgentDefinitionCounts> {
     })
 }
 
+fn source_files_naming(root: &Path, needle: &str, hits: &mut Vec<PathBuf>) -> TestResult {
+    for entry_res in std::fs::read_dir(root)? {
+        let path = entry_res?.path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if path.is_dir() {
+            if name != "node_modules" && name != "tests" {
+                source_files_naming(&path, needle, hits)?;
+            }
+        } else if (name.ends_with(".rs") || name.ends_with(".ts") || name.ends_with(".tsx"))
+            && !name.contains(".test.")
+            && name != "generatedDefinitions.ts"
+            && std::fs::read_to_string(&path)?.contains(needle)
+        {
+            hits.push(path);
+        }
+    }
+    Ok(())
+}
+
+// The adversarial tester is config only: its file loads as a fresh, blind, test-only Code agent
+// and no production source names it (HC1).
+#[test]
+fn breaker_definition_is_a_fresh_test_only_code_agent_named_by_no_source() -> TestResult {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let raw = std::fs::read_to_string(root.join("definitions/agents/agt_starter_breaker.json"))?;
+    let cfg: AgentConfigFile = serde_json::from_str(&raw)?;
+    assert_eq!(cfg.agent_id.as_str(), "agt_starter_breaker");
+    assert_eq!(cfg.backing_kind, Some(AgentBackingKind::ConfigFile));
+    assert_eq!(
+        cfg.output_contract,
+        OutputContract::Code {
+            check_command: None
+        }
+    );
+    assert_eq!(cfg.context_mode, Some(ContextMode::Fresh));
+    assert!(cfg.fallback_models.is_empty());
+    assert_eq!(cfg.budgets.max_consults, Some(0));
+    assert!(cfg.budgets.max_turns.is_some());
+    let glyph = cfg.icon_glyph.as_deref().unwrap_or_default();
+    assert!(glyph.len() == 3 && glyph.chars().all(|c| c.is_ascii_uppercase()));
+    for prompt in [&cfg.system_prompt, &cfg.main_prompt] {
+        for phrase in [
+            "at most 8",
+            "independent",
+            "acceptance criteria",
+            "public interfaces",
+            "card brief",
+        ] {
+            assert!(prompt.contains(phrase), "prompt lacks {phrase:?}: {prompt}");
+        }
+    }
+    assert!(cfg.system_prompt.contains("You write tests only"));
+    assert!(cfg.system_prompt.contains("Never edit"));
+    assert!(cfg.main_prompt.contains("never edit implementation code"));
+    // Its limit is per card, over every round, and its answer is the report QA is handed.
+    for prompt in [&cfg.system_prompt, &cfg.main_prompt] {
+        assert!(prompt.contains("earlier round"), "{prompt}");
+        assert!(prompt.contains("in all"), "{prompt}");
+    }
+    assert!(
+        cfg.system_prompt
+            .contains("Begin your answer with the line: The adversarial tester's report.")
+    );
+    // The developers may not weaken an adversarial test to pass; a wrong one goes to QA.
+    for dev in ["agt_starter_backend", "agt_starter_frontend"] {
+        let raw = std::fs::read_to_string(root.join(format!("definitions/agents/{dev}.json")))?;
+        let dev: AgentConfigFile = serde_json::from_str(&raw)?;
+        assert!(
+            dev.system_prompt
+                .contains("never weaken, skip or delete one to make it pass")
+        );
+        assert!(dev.system_prompt.contains("for QA to judge"));
+    }
+
+    let mut hits = Vec::new();
+    for dir in ["crates", "packages"] {
+        for member in std::fs::read_dir(root.join(dir))? {
+            let src = member?.path().join("src");
+            if src.is_dir() {
+                source_files_naming(&src, "agt_starter_breaker", &mut hits)?;
+            }
+        }
+    }
+    assert!(hits.is_empty(), "production code names the agent: {hits:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn seed_defaults_creates_all_defined_agents_is_idempotent_and_writes_config_files_only_for_config_agents()
 -> TestResult {
@@ -430,6 +520,7 @@ async fn seed_defaults_creates_all_defined_agents_is_idempotent_and_writes_confi
         "agt_starter_architect",
         "agt_starter_researcher",
         "agt_starter_writer",
+        "agt_starter_breaker",
     ] {
         assert!(config_agents.iter().any(|a| a.id.as_str() == bonus_id));
     }
@@ -1541,7 +1632,7 @@ async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_pres
             project_id: None,
             name: "Archived Avatar Agent".to_owned(),
             role: "Reviewer".to_owned(),
-            avatar_cas_hash: Some("b3_avatar_cas_01".to_owned()),
+            avatar_cas_hash: None,
             runtime: old_raw.runtime.clone(),
             output_contract: OutputContract::Any,
             budgets: old_raw.budgets.clone(),
@@ -1605,10 +1696,6 @@ async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_pres
     )
     .await?;
     assert_eq!(agent_main_prompt(&got_arch), Some("ARCHIVED_EDITED_V2"));
-    assert_eq!(
-        got_arch.avatar_cas_hash.as_deref(),
-        Some("b3_avatar_cas_01")
-    );
     let got_meta = got_arch.ui_meta.ok_or("missing ui_meta")?;
     assert!(got_meta.archived && got_meta.brain_write);
     assert_eq!(got_meta.quota_windows, quota);

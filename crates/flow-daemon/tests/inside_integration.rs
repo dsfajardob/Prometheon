@@ -941,6 +941,12 @@ mod inside_06c {
         Ok(json!({ "sub": ev }).to_string())
     }
 
+    async fn project_id(router: &Router, daemon: &RunningDaemon) -> TestResult<serde_json::Value> {
+        let (_, raw) = get(router, daemon, "/api/projects").await?;
+        let projects: serde_json::Value = serde_json::from_slice(&raw)?;
+        Ok(projects[0]["id"].clone())
+    }
+
     pub(super) fn make_plan(
         ws: &Path,
         id: &str,
@@ -2559,11 +2565,24 @@ mod inside_06c {
             holds: None,
             detection: Some(detection),
         };
+        // CONSUMPTION-06B: the run belongs to a real session, whose usage then names its sub-agent.
+        let body = json!({"project_id": project_id(&router, &daemon).await?, "title": "Proc", "brief": "", "yolo_enabled": false, "turns": []});
+        let (status, raw) = send(
+            &router,
+            daemon.addr(),
+            Method::POST,
+            "/api/sessions",
+            Some(body),
+        )
+        .await?;
+        assert!(status.is_success(), "{}", String::from_utf8_lossy(&raw));
+        let session: serde_json::Value = serde_json::from_slice(&raw)?;
+        let sid = session["id"].as_str().ok_or("no session id")?.to_owned();
         let res = runner
             .run(
                 &store,
                 InvocationRequest {
-                    plan: make_plan(&ws, "inv_proc_e2e", "sub-proc", Some("ses_proc"))?,
+                    plan: make_plan(&ws, "inv_proc_e2e", "sub-proc", Some(&sid))?,
                     owned_paths: None,
                     check_command: None,
                     publish_node_events: true,
@@ -2577,6 +2596,29 @@ mod inside_06c {
         let ans = inside(&router, &daemon, "inv_proc_e2e").await?;
         assert_eq!(ans.sub_runs.len(), 1);
         assert_eq!(ans.sub_runs[0].name.as_deref(), Some("Shell Subagent"));
+        let (status, raw) = get(&router, &daemon, &format!("/api/sessions/{sid}/usage")).await?;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&raw));
+        let report: flow_contracts::SessionUsageReport = serde_json::from_slice(&raw)?;
+        // Added once to the run (100 + 20 = the run's 120 tokens), never counted again here.
+        let share = report.sub_agents.ok_or("no sub-agent share")?;
+        assert_eq!(
+            (
+                share.runs,
+                share.sub_agents,
+                share.added_tokens,
+                share.included_tokens,
+                share.not_reported_runs
+            ),
+            (1, 1, Some(20), None, 0)
+        );
+        // A run whose sub-agent reported nothing is "not reported", never 0 tokens.
+        sqlx::query("UPDATE sub_runs SET tokens_reported = 0, input_tokens = NULL, output_tokens = NULL WHERE invocation_id = 'inv_proc_e2e'")
+            .execute(store.db().pool())
+            .await?;
+        let (_, raw) = get(&router, &daemon, &format!("/api/sessions/{sid}/usage")).await?;
+        let report: flow_contracts::SessionUsageReport = serde_json::from_slice(&raw)?;
+        let share = report.sub_agents.ok_or("no sub-agent share")?;
+        assert_eq!((share.added_tokens, share.not_reported_runs), (None, 1));
 
         daemon.shutdown().await;
         Ok(())

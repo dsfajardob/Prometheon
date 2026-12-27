@@ -190,6 +190,20 @@ describe('CardDiffViewer', () => {
     expect(target instanceof Element && target.getAttribute('data-path')).toBe('b.txt');
   });
 
+  it('answers no single key while the Keyboard setting has them off', () => {
+    const scroll = vi.fn();
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Element.prototype.scrollIntoView = scroll;
+    onTestFinished(() => {
+      if (original === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+    });
+    mount([file('a.txt'), file('b.txt')], { singleKeysEnabled: () => false });
+    fireEvent.keyDown(document.body, { key: 'j' });
+    fireEvent.keyDown(document.body, { key: 'k' });
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
   it('renders only the rows near the viewport for 300 files and for one 5,000-line file', () => {
     const tenLines = hunk(1, Array.from({ length: 10 }, (_, i) => ctx(i + 1)));
     const many = mount(Array.from({ length: 300 }, (_, i) => file(`f${String(i).padStart(3, '0')}.txt`, { hunks: [tenLines] })));

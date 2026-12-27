@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CardAdvice, CardReviewEntry, IdentityOverview, LinkedFolder, OpenGate, ReviewComment, Session, SessionCard, SessionViewTab } from '@prometheon/contracts';
-import { createSpec003ApiClient, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { KEYBOARD_PREFS_STORAGE_KEY, createSpec003ApiClient, useConnectionStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { CardReviewPanel } from './CardReviewPanel';
@@ -115,14 +115,18 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
 
     const mergeBtn = await screen.findByTestId('card-review-merge');
     await waitFor(() => { expect(mergeBtn.textContent).toBe('Merge as Ada Lovelace'); });
+    // Offline, the merge is off behind the guard (fix check 16).
+    act(() => { useConnectionStore.setState({ reach: 'offline' }); });
+    expect(screen.getByTestId('card-review-merge').hasAttribute('disabled')).toBe(true);
+    act(() => { useConnectionStore.setState({ reach: 'online' }); });
     expect(document.body.textContent).not.toContain('ada@example.com');
     const classes = Array.from(document.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
     expect(classes.filter((c) => FORBIDDEN.test(c))).toEqual([]);
 
     stub.gates = [];
-    fireEvent.click(mergeBtn);
+    fireEvent.click(screen.getByTestId('card-review-merge'));
     await waitFor(() => { expect(stub.decides).toHaveLength(1); });
-    expect(stub.decides[0]).toEqual({ url: 'http://daemon/api/sessions/ses_r/gates/gat_1/decide', body: { expected_version: 3, decision: { decision: 'approve' } } });
+    expect(stub.decides[0]).toEqual({ url: 'http://daemon/api/sessions/ses_r/gates/gat_1/decide', body: { expected_version: 3, round: 1, decision: { decision: 'approve' } } });
     await waitFor(() => { expect(screen.queryByTestId('card-review-merge')).toBeNull(); });
     expect(useSessionStore.getState().cardDiff?.cardId).toBe('crd_1');
 
@@ -154,13 +158,13 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
     fireEvent.click(submit);
     expect((await screen.findByTestId('card-review-refusal')).textContent).toBe('The gate changed since you saw it');
     expect(screen.getByTestId('card-review-merge')).toBeTruthy();
-    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, decision: { decision: 'send_back', note: 'Add null check' } });
+    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, round: 1, decision: { decision: 'send_back', note: 'Add null check' } });
 
     stub.decideReply = { status: 202, body: {} };
     stub.gates = [];
     fireEvent.click(screen.getByTestId('card-review-send-back-submit'));
     await waitFor(() => { expect(stub.decides).toHaveLength(2); });
-    expect(stub.decides[1]?.body).toEqual({ expected_version: 3, decision: { decision: 'send_back', note: 'Add null check' } });
+    expect(stub.decides[1]?.body).toEqual({ expected_version: 3, round: 1, decision: { decision: 'send_back', note: 'Add null check' } });
     await waitFor(() => { expect(screen.queryByTestId('card-review-merge')).toBeNull(); });
   });
 
@@ -242,6 +246,11 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
 
     fireEvent.keyDown(window, { key: 'j' });
     expect(screen.getByTestId('turn-review-queue-item-C-2').getAttribute('data-selected')).toBe('true');
+    // Settings > Keyboard turned single keys off: K stays quiet, the arrow still moves (ACCESS-02).
+    localStorage.setItem(KEYBOARD_PREFS_STORAGE_KEY, JSON.stringify({ singleKeys: false }));
+    fireEvent.keyDown(window, { key: 'k' });
+    expect(screen.getByTestId('turn-review-queue-item-C-2').getAttribute('data-selected')).toBe('true');
+    localStorage.removeItem(KEYBOARD_PREFS_STORAGE_KEY);
     fireEvent.keyDown(window, { key: 'ArrowUp' });
     expect(screen.getByTestId('turn-review-queue-item-C-1').getAttribute('data-selected')).toBe('true');
     fireEvent.keyDown(window, { key: 'ArrowDown' });
@@ -302,7 +311,7 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
     stub.gates = [];
     fireEvent.click(submit);
     await waitFor(() => { expect(stub.decides).toHaveLength(1); });
-    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, decision: { decision: 'send_back', note: '' } });
+    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, round: 1, decision: { decision: 'send_back', note: '' } });
 
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(json([{ ...makeComment(), side: 'Sideways' }]))));
     await expect(createSpec003ApiClient('http://daemon').listCardComments?.('ses_r', 'crd_1')).rejects.toThrow('ReviewComment[0].side');
@@ -333,8 +342,8 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
     stub.gates = [];
     fireEvent.click(screen.getByTestId('card-review-open-comments-confirm'));
     await waitFor(() => { expect(stub.decides).toHaveLength(2); });
-    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, decision: { decision: 'approve' } });
-    expect(stub.decides[1]?.body).toEqual({ expected_version: 2, decision: { decision: 'approve' }, confirm_open_comments: true });
+    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, round: 1, decision: { decision: 'approve' } });
+    expect(stub.decides[1]?.body).toEqual({ expected_version: 2, round: 1, decision: { decision: 'approve' }, confirm_open_comments: true });
     await waitFor(() => { expect(screen.queryByRole('alertdialog')).toBeNull(); });
   });
 

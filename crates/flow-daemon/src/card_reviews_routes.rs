@@ -520,7 +520,7 @@ mod tests {
                 )
             })
             .collect();
-        let unreadable = "The verdict could not be read: answer approved or rejected first.";
+        let unreadable = "The verdict could not be read. Answer with the verdict word first, e.g. `Approved` or `Rejected: <reason>`.";
         assert_eq!(
             summary,
             vec![

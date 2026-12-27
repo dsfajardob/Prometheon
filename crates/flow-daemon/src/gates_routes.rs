@@ -88,15 +88,8 @@ async fn decide_gate(
 ) -> Result<Accepted, GateRouteError> {
     let (sid, gate_id) = (SessionId::new(id), GateId::new(gate_id));
     let confirm = req.confirm_open_comments.unwrap_or(false);
-    record_decision(
-        &state,
-        sid,
-        gate_id,
-        req.expected_version,
-        req.decision,
-        confirm,
-    )
-    .await
+    let seen = (req.expected_version, req.round);
+    record_decision(&state, sid, gate_id, seen, req.decision, confirm).await
 }
 
 async fn select_cards(
@@ -107,18 +100,36 @@ async fn select_cards(
     let (sid, gate_id) = (SessionId::new(id), GateId::new(gate_id));
     let item_ids = req.card_ids.into_iter().map(|c| c.0).collect();
     let decision = GateDecision::Select { item_ids };
-    record_decision(&state, sid, gate_id, req.expected_version, decision, false).await
+    let seen = (req.expected_version, req.round);
+    record_decision(&state, sid, gate_id, seen, decision, false).await
 }
 
+/// Records a person's decision made against the gate `version` seen in the session's `round`
+/// (when the request names one): a round the session is no longer in answers 409
+/// `gate_round_stale` and changes nothing.
 async fn record_decision(
     state: &AppState,
     sid: SessionId,
     gate_id: GateId,
-    version: NonZeroU32,
+    (version, round): (NonZeroU32, Option<u32>),
     decision: GateDecision,
     confirm_open_comments: bool,
 ) -> Result<Accepted, GateRouteError> {
     let (store, session) = find_session_store_for_write(state, &sid).await?;
+    if let Some(seen) = round.filter(|r| *r != session.current_round) {
+        let gates = store.db().list_gates(Some(&sid)).await?;
+        let Some((gate, _)) = gates.into_iter().find(|(g, _)| g.gate_id == gate_id) else {
+            return Err(Spec002ApiError::not_found(format!("Gate '{gate_id}' not found")).into());
+        };
+        return Err(GateRouteError::Conflict(GateConflict {
+            error: format!(
+                "This decision was made in round {seen}; the session is in round {} now",
+                session.current_round
+            ),
+            reason: GateConflictReason::GateRoundStale,
+            current_version: gate.version,
+        }));
+    }
     let decided = decide_in_store_as_inner(
         store.db(),
         &session,

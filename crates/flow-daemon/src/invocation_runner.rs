@@ -40,7 +40,7 @@ use flow_engine::{
         effective_tool_permissions, may_consult, remaining_timeout,
     },
     loop_guard::{GuardSignal, GuardVerdict, LoopGuardSettings, LoopGuardTracker},
-    mask_json_text, mask_secrets,
+    mask_json_text, mask_secrets, measure_prompt_bundle,
     output_checks::{RepairDecision, decide_repair},
     secret_mask::MaskedStream,
 };
@@ -66,6 +66,7 @@ use crate::{
     limit_holds::{LimitHoldScheduler, Resume},
     live_progress::{LIVE_INPUT_SLOTS, LiveInput, LiveProgress, telemetry_note},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
+    prompt_parts_db::PromptPartsWrite,
     settings::settings_file_path,
     trial_runs::classify_file,
 };
@@ -1221,6 +1222,7 @@ impl InvocationRunner {
             &inside_columns,
         )
         .await;
+        record_prompt_parts(store, self.harnesses.as_ref(), plan).await;
         if let Some(payload) = &output
             && let Err(err) = store
                 .db()
@@ -2061,6 +2063,37 @@ async fn final_check(
 /// The raw log and the sealed log event only when the runner publishes the node's events for
 /// work: a flow node's log is the coordinator's, and a consult runs under the peer's node id,
 /// whose own sealed log it must not replace. A lost event is returned as the error.
+/// Counts each part of the plan's prompts by source and stores it (EPC-021 FTR-SEEN): by the
+/// tokenizer the model's definition names when one is registered, else estimated. A part's
+/// text is not stored again. A failed write loses only these counts.
+async fn record_prompt_parts(
+    store: &WorkspaceStore,
+    harnesses: &dyn HarnessRegistry,
+    plan: &InvocationPlan,
+) {
+    let model = plan.invocation.model.as_deref();
+    let hint = model.and_then(|m| {
+        let descriptor = harnesses.descriptor(&plan.agent_snapshot.provider)?;
+        descriptor.models.into_iter().find(|d| d.id == m)?.tokenizer
+    });
+    let tokenizer = hint
+        .as_deref()
+        .and_then(|id| harnesses.prompt_tokenizer(id));
+    let registered: Vec<&dyn PromptTokenizer> = tokenizer.iter().map(AsRef::as_ref).collect();
+    let parts = measure_prompt_bundle(&plan.prompt, hint.as_deref(), &registered);
+    let counted = tokenizer.as_ref().map(|t| t.id().to_owned());
+    let write = PromptPartsWrite {
+        plan,
+        model,
+        tokenizer: counted.as_deref(),
+        parts: &parts,
+        now_utc_ms: now_utc_ms(),
+    };
+    if let Err(err) = store.db().record_prompt_parts(&write).await {
+        tracing::warn!(invocation_id = %plan.invocation_id, error = %err, "prompt parts not counted");
+    }
+}
+
 async fn persist(
     store: &WorkspaceStore,
     events: &dyn EventStore,

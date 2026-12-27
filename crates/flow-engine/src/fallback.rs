@@ -396,6 +396,7 @@ mod tests {
                     }),
                     supports_vision: None,
                     local: None,
+                    tokenizer: None,
                 })
                 .into_iter()
                 .collect(),
@@ -656,6 +657,8 @@ mod tests {
             loop_guard: None,
             created_at_utc_ms: 0,
             updated_at_utc_ms: 0,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         };
         let project_list = FallbackList::new(vec![entry("y", "m")])?;
         let project = AgentOverride {

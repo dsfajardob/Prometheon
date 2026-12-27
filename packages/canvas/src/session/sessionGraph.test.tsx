@@ -1635,3 +1635,40 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     expect(spec003Client.getInvocationDetail).not.toHaveBeenCalled();
   });
 });
+
+describe('the off-by-default Breaker in a session of the standard team (1440x900)', () => {
+  afterEach(() => {
+    cleanup();
+    useAgentRosterStore.getState().reset();
+  });
+
+  // The launch switch that turns it on is driven in sessionLaunch.test.tsx.
+  it('draws no Breaker in a session that never ran it, and draws one that ran among the loop workers, not the checkers', () => {
+    expect(window.innerWidth).toBe(1440);
+    useAgentRosterStore.setState({ agents: createStarterAgents(1_765_000_000_000) });
+    const base = makeStarterCalcSession();
+    const offView = render(<GraphHarness session={base} initialTurnId="trn_calc_3" />);
+    expect(screen.queryByTestId('graph-turn-agent-trn_calc_3-agt_starter_breaker')).toBeNull();
+    offView.unmount();
+
+    const breaker = makeExec({ agent_id: 'agt_starter_breaker', agent_name: 'Breaker', agent_role: 'Adversarial Tester' });
+    const withBreaker: Session = {
+      ...base,
+      turns: base.turns.map((t) =>
+        t.id === 'trn_calc_3' ? { ...t, agents: [...t.agents.slice(0, 2), breaker, ...t.agents.slice(2)] } : t,
+      ),
+    };
+    const view = render(<GraphHarness session={withBreaker} initialTurnId="trn_calc_3" />);
+    const agent = screen.getByTestId('graph-turn-agent-trn_calc_3-agt_starter_breaker');
+    // Its answer is code, not a verdict: it works in the loop and QA still checks.
+    expect(screen.getByTestId('session-graph-loop-workers-trn_calc_3').textContent).toContain('Breaker');
+    const verifiers = screen.getByTestId('session-graph-loop-verifiers-trn_calc_3').textContent;
+    expect(verifiers).toContain('QA');
+    expect(verifiers).not.toContain('Breaker');
+    const tokenViolation = /#[0-9a-f]{3,6}|-(zinc|slate|gray|neutral)-|-(black|white)\b|dark:|transition-all/;
+    for (const el of [agent, ...agent.querySelectorAll('*')]) {
+      expect(el.getAttribute('class') ?? '').not.toMatch(tokenViolation);
+    }
+    view.unmount();
+  });
+});

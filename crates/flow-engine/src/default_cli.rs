@@ -115,6 +115,7 @@ pub(crate) mod tests {
                     price_per_mtok: None,
                     supports_vision: None,
                     local: None,
+                    tokenizer: None,
                 })
                 .collect(),
             default_model: Some("m-default".to_owned()),

@@ -85,6 +85,24 @@ interface Bucket<T> {
   readonly items: readonly T[];
 }
 
+const baseName = (path: string): string => path.split(/[\\/]/).pop() ?? path;
+const fileKey = (record: AssetCatalogRecord): string => `${record.file.hash}/${baseName(record.relative_path)}`;
+const vagueMime = (mime: string): boolean => mime === 'text/plain' || mime === 'application/octet-stream';
+
+/**
+ * One record per file: a file recorded twice (the same bytes under the same name, kept by its
+ * node and seen as written) is listed once, as the record that knows its type best.
+ */
+export function oneRecordPerFile(records: readonly AssetCatalogRecord[]): readonly AssetCatalogRecord[] {
+  const kept = new Map<string, AssetCatalogRecord>();
+  for (const record of records) {
+    const key = fileKey(record);
+    const before = kept.get(key);
+    if (before === undefined || (vagueMime(before.file.mime) && !vagueMime(record.file.mime))) kept.set(key, record);
+  }
+  return kept.size === records.length ? records : [...kept.values()];
+}
+
 /** One bucket per key in first-seen order; no key: one bucket for the whole session. */
 function groupItems<T>(items: readonly T[], keyOf: ((item: T) => string) | null): readonly Bucket<T>[] {
   if (items.length === 0) return [];
@@ -244,7 +262,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
   }, [catalogClient, stream, session.id, hasChildSessions]);
 
   const collectedList = useMemo<readonly AssetCatalogRecord[]>(
-    () => (catalogClient !== null && collected !== null && collected.sessionId === session.id ? collected.list : []),
+    () => (catalogClient !== null && collected !== null && collected.sessionId === session.id ? oneRecordPerFile(collected.list) : []),
     [catalogClient, collected, session.id],
   );
   const wayByAssetId = waysCache !== null && waysCache.sessionId === session.id ? waysCache.byId : EMPTY_WAYS;
@@ -358,7 +376,10 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
   ];
   // A file the wall shows (a tool's, or one a node kept) is not listed again with the artifacts.
   const wallPaths = new Set(collectedList.map((record) => record.relative_path));
-  const listedArtifacts = usesCollected ? artifacts.filter((artifact) => !wallPaths.has(artifact.relative_path)) : artifacts;
+  const wallFiles = new Set(collectedList.map(fileKey));
+  const listedArtifacts = usesCollected
+    ? artifacts.filter((artifact) => !wallPaths.has(artifact.relative_path) && !wallFiles.has(`${artifact.blake3_hash}/${baseName(artifact.relative_path)}`))
+    : artifacts;
   const showCollectedHeadings = groupMode !== 'flow' || hasMultipleSessions || collectedBuckets.length > 1;
 
   return (

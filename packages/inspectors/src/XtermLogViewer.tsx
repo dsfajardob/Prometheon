@@ -124,6 +124,14 @@ function scrollElementToBottom(element: HTMLElement): void {
   element.scrollTop = targetTop;
 }
 
+/**
+ * The log terminal is read-only: it keeps no key that moves focus or closes a drawer. Tab and
+ * Shift+Tab go on to the next control and Esc reaches the drawer, as everywhere else.
+ */
+export function terminalTakesKey(event: Pick<KeyboardEvent, 'key'>): boolean {
+  return event.key !== 'Tab' && event.key !== 'Escape';
+}
+
 export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
   const { nodeId, logs, testId } = props;
   const { resolvedTheme } = useTheme();
@@ -230,6 +238,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
         });
         terminal = nextTerminal;
 
+        nextTerminal.attachCustomKeyEventHandler(terminalTakesKey);
         const fitAddon = new FitAddon();
         nextTerminal.loadAddon(fitAddon);
         nextTerminal.open(container);
@@ -524,9 +533,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          <Badge tone="neutral">
-            {xtermFallback ? 'Plain-text view' : 'DOM Renderer'}
-          </Badge>
+          {xtermFallback ? <Badge tone="neutral">Plain-text view</Badge> : null}
           <Badge
             tone={logs.length > 0 ? 'info' : 'neutral'}
             className="tabular-nums"

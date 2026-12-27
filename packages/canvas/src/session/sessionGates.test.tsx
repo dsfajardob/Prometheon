@@ -120,7 +120,7 @@ describe('human gates in the session views', () => {
     await waitFor(() => { expect(posts).toHaveLength(1); });
     expect(posts[0]).toEqual({
       url: 'http://daemon/api/sessions/ses_g/gates/gate_1/decide',
-      body: { expected_version: 2, decision: { decision: 'stop' } },
+      body: { expected_version: 2, round: 1, decision: { decision: 'stop' } },
     });
   });
 
@@ -145,7 +145,7 @@ describe('human gates in the session views', () => {
     await waitFor(() => { expect(posts).toHaveLength(1); });
     expect(posts[0]).toEqual({
       url: 'http://daemon/api/sessions/ses_g/gates/gate_1/select-cards',
-      body: { expected_version: 1, card_ids: ['card_2'] },
+      body: { expected_version: 1, round: 1, card_ids: ['card_2'] },
     });
   });
 
@@ -165,8 +165,8 @@ describe('human gates in the session views', () => {
     await waitFor(() => { expect(screen.queryByTestId('turn-gate-banner')).toBeNull(); });
     expect(screen.queryByTestId('gate-notice')).toBeNull();
     expect(posts.map((p) => p.body)).toEqual([
-      { expected_version: 1, decision: { decision: 'approve' } },
-      { expected_version: 3, decision: { decision: 'approve' } },
+      { expected_version: 1, round: 1, decision: { decision: 'approve' } },
+      { expected_version: 3, round: 1, decision: { decision: 'approve' } },
     ]);
   });
 
@@ -178,7 +178,7 @@ describe('human gates in the session views', () => {
     expect(patches).toEqual([]);
     expect(posts).toEqual([{
       url: 'http://daemon/api/sessions/ses_g/gates/gate_1/decide',
-      body: { expected_version: 1, decision: { decision: 'approve' } },
+      body: { expected_version: 1, round: 1, decision: { decision: 'approve' } },
     }]);
   });
 

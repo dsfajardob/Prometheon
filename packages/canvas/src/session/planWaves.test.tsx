@@ -135,7 +135,7 @@ describe('Plan view', () => {
     expect(drawer.textContent).toContain('C-2');
     fireEvent.click(screen.getByTestId('plan-implement-selected'));
     await waitFor(() => { expect(client.selectGateCards).toHaveBeenCalledTimes(1); });
-    expect(client.selectGateCards).toHaveBeenCalledWith(S, 'gt_sel', { expected_version: 3, card_ids: ['crd_C-3', 'crd_C-2'] });
+    expect(client.selectGateCards).toHaveBeenCalledWith(S, 'gt_sel', { expected_version: 3, round: 1, card_ids: ['crd_C-3', 'crd_C-2'] });
   });
 
   it('starts from the plan preselection read from the wire, and Select wave 1 ticks exactly it', async () => {
@@ -207,7 +207,7 @@ describe('Plan view', () => {
     expect(screen.getByTestId('plan-select-gate').textContent).toContain('1 chosen');
     fireEvent.click(screen.getByTestId('plan-implement-selected'));
     await waitFor(() => { expect(client.selectGateCards).toHaveBeenCalledTimes(1); });
-    expect(client.selectGateCards).toHaveBeenCalledWith(S, 'gt_sel', { expected_version: 3, card_ids: ['crd_C-3'] });
+    expect(client.selectGateCards).toHaveBeenCalledWith(S, 'gt_sel', { expected_version: 3, round: 1, card_ids: ['crd_C-3'] });
   });
 
   it('putting a ticked card off for later unticks it', async () => {

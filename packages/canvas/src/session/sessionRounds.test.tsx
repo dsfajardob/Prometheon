@@ -148,7 +148,9 @@ describe('a session that repeats shows its round, its wait and why it stopped (1
     useSessionStore.getState().setClient(createSpec003ApiClient('http://daemon.test'));
     useSessionStore.getState().setSessions([waiting]);
     render(<Live fallback={waiting} />);
-    expect(screen.queryByTestId('session-controls-trigger')).toBeNull();
+    fireEvent.click(screen.getByTestId('session-controls-trigger'));
+    expect(screen.queryByTestId('session-control-finish')).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     fireEvent.click(screen.getByTestId('session-rounds-start-now'));
     await waitFor(() => { expect(barText()).toContain('Round 4 of 20'); });
     expect(posts).toEqual(['http://daemon.test/api/sessions/ses_r/rounds/start-now']);

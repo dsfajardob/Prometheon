@@ -40,3 +40,14 @@ pub mod take_back;
 pub mod tree;
 pub mod waves;
 pub mod yolo;
+
+/// How long a session that repeats waits before its next round after `failed_in_a_row` failed
+/// rounds: its own delay, or the failed-round backoff when that is longer (none for the first
+/// two failures, 5 s at the third, doubling up to 5 min; a round that does not fail resets it,
+/// [`crate::retention_rules::compute_failed_round_backoff_ms`]).
+#[must_use]
+pub fn next_round_wait_ms(delay_ms: u64, failed_in_a_row: u32) -> u64 {
+    delay_ms.max(crate::retention_rules::compute_failed_round_backoff_ms(
+        failed_in_a_row,
+    ))
+}

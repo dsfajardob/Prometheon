@@ -71,7 +71,7 @@ pub(crate) async fn flow_used_by(
 
 /// Archives the created flow `id`, or brings it back, in its file first and then in the index.
 /// A flow others run is archived all the same; `used_by` names them.
-async fn archive_flow(
+pub(crate) async fn archive_flow(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<ArchiveFlowRequest>,

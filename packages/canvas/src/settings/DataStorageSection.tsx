@@ -1,11 +1,13 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
-  BackupContentCounts, CreateBackupResponse, DailyBackupSchedule, FieldValidationError, ProjectId,
+  BackupContentCounts, BlobSweepReport, CreateBackupResponse, DailyBackupSchedule, FieldValidationError, ProjectId,
   RestoreBackupResponse, RestorePreview, SettingsImportPreview, SettingsSectionProps, SettingsStorageInfo,
   StorageUsageCategory, StorageUsageResponse,
 } from '@prometheon/contracts';
-import { Spec002ApiError, findSecretPatternMatches, useAppSettingsStore, useNavigationStore, useProjectStore } from '@prometheon/domain';
+import {
+  Spec002ApiError, createRetentionApiClient, findSecretPatternMatches, useAppSettingsStore, useNavigationStore, useProjectStore,
+} from '@prometheon/domain';
 import { formatBytes } from '@prometheon/inspectors';
 import {
   ActionMenu, Alert, AlertDescription, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
@@ -14,6 +16,8 @@ import {
   SectionHeading, Separator, SettingRow, StatTile,
 } from '@prometheon/ui';
 import { FolderOpen } from 'lucide-react';
+import { resolveApiBaseUrl } from '../origin';
+import { RecentlyDeletedPanel } from './RecentlyDeletedPanel';
 import { SettingsClientsContext } from './SettingsPage';
 
 /** The daemon's reason codes in words; any other reason shows the daemon's own sentence. */
@@ -115,7 +119,9 @@ function TargetSelector(props: { readonly id: string; readonly targets: readonly
 /** Data and storage: disk usage, workspace backup/restore, settings export/import, and reset. */
 export default function DataStorageSection(props: SettingsSectionProps): ReactElement {
   const { focusedEntryId } = props;
-  const { workerClient, storageClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = useContext(SettingsClientsContext);
+  const { workerClient, storageClient, retentionClient, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = useContext(SettingsClientsContext);
+  const retention = useMemo(() => retentionClient ?? (storageClient == null ? null : createRetentionApiClient(resolveApiBaseUrl())), [retentionClient, storageClient]);
+  const [cleanup, setCleanup] = useState<{ readonly busy: boolean; readonly result: BlobSweepReport | null; readonly error: string | null }>({ busy: false, result: null, error: null });
   const projects = useProjectStore((s) => s.projects);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -220,6 +226,15 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
     await useAppSettingsStore.getState().load(workerClient);
   }, 'The settings were not reset.');
 
+  const cleanUp = async (): Promise<void> => {
+    if (retention === null) return;
+    setCleanup({ busy: true, result: null, error: null });
+    try {
+      setCleanup({ busy: false, result: await retention.cleanUpBlobs(), error: null });
+      await refreshUsage().catch((): void => undefined);
+    } catch (err: unknown) { setCleanup({ busy: false, result: null, error: errorText(err, 'Unused files could not be cleaned up.') }); }
+  };
+
   const toggleDailyBackup = async (enabled: boolean): Promise<void> => {
     if (storageClient == null) return;
     setDailyState({ busy: true, error: null });
@@ -280,7 +295,16 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
   return (
     <div className="flex max-w-2xl flex-col gap-6" data-testid="settings-section-data">
       <div className="flex flex-col gap-3" data-testid="settings-data-usage">
-        <SectionHeading title="Storage usage" testId="settings-data-usage-heading" hint={usage === null ? undefined : `${count(usage.workspaces.length, 'project', 'projects')} · ${count(usage.total_files, 'file', 'files')}`} />
+        <SectionHeading
+          title="Storage usage" testId="settings-data-usage-heading" hint={usage === null ? undefined : `${count(usage.workspaces.length, 'project', 'projects')} · ${count(usage.total_files, 'file', 'files')}`}
+          actions={(
+            <ActionMenu ariaLabel="More actions for storage" testId="settings-data-usage-actions">
+              <DropdownMenuItem disabled={retention === null || cleanup.busy} testId="settings-data-cleanup" onSelect={(): void => { void cleanUp(); }}>
+                Clean up unused files
+              </DropdownMenuItem>
+            </ActionMenu>
+          )}
+        />
         <div className="grid grid-cols-3 gap-3" data-testid="settings-data-usage-grid">
           <StatTile label="Projects" value={fmtUsage(usage?.total_bytes ?? 0)} hint={usage === null ? undefined : `${count(usage.workspaces.length, 'project', 'projects')} · ${count(usage.total_files, 'file', 'files')}`} testId="settings-data-usage-projects" valueTestId="settings-data-usage-projects-value" />
           {USAGE_BUCKETS.map((b) => {
@@ -288,6 +312,12 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
             return <StatTile key={b.id} label={b.label} value={fmtUsage(totals.bytes)} hint={usage === null ? undefined : count(totals.files, 'file', 'files')} testId={`settings-data-usage-${b.id}`} valueTestId={`settings-data-usage-${b.id}-value`} />;
           })}
         </div>
+        {cleanup.result !== null ? (
+          <p className="text-xs text-muted-foreground tabular-nums" role="status" data-testid="settings-data-cleanup-result">
+            {cleanup.result.blobs_removed === 0 ? 'No unused files to remove.' : `Removed ${count(cleanup.result.blobs_removed, 'unused file', 'unused files')} (${formatBytes(cleanup.result.bytes_removed)}).`}
+          </p>
+        ) : null}
+        <FieldErrorText message={cleanup.error} testId="settings-data-cleanup-error" />
       </div>
 
       <div className="flex flex-col gap-2" data-testid="settings-data-backups">
@@ -318,6 +348,14 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
           </Alert>
         ) : null}
       </div>
+
+      <RecentlyDeletedPanel
+        client={retention}
+        onRestored={(item): void => {
+          if (item.kind === 'project' && spec002Client !== undefined) void useProjectStore.getState().loadProjects(spec002Client).catch((): void => undefined);
+          void refreshUsage().catch((): void => undefined);
+        }}
+      />
 
       <Separator />
 

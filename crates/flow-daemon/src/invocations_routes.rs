@@ -13,17 +13,22 @@ use std::collections::BTreeMap;
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, State},
+    extract::{Path as AxumPath, Query, State},
     routing::get,
 };
 use flow_contracts::{
     AgentConfigFile, AgentDefinitionSnapshot, AgentId, ArtifactFilter, Blake3Hash, CardId,
-    ComposedPromptBundle, InvocationDetailResponse, LiveRunningInvocation, PromptPartRecord, RunId,
-    SessionId, TurnId,
+    ComposedPromptBundle, InvocationDetailResponse, InvocationPromptPartsResponse,
+    LiveRunningInvocation, PromptPartRecord, PromptSourceBreakdownResponse, RunId, SessionId,
+    TurnId,
     session_runtime::{InspectableBlobRef, InvocationKind},
 };
-use flow_engine::{ARTIFACT_DB_MAX_BYTES, snapshot_from_agent_config};
+use flow_engine::{
+    ARTIFACT_DB_MAX_BYTES, aggregate_prompt_source_shares, merge_prompt_source_shares,
+    snapshot_from_agent_config,
+};
 
+use crate::prompt_parts_db::{PromptPartsFilter, StoredPromptParts};
 use crate::{WorkspaceDb, error::DaemonError, routes::AppState, workspace_stores::WorkspaceLookup};
 
 pub fn invocations_router() -> Router<AppState> {
@@ -35,6 +40,151 @@ pub fn invocations_router() -> Router<AppState> {
             get(list_running_invocations),
         )
         .route("/invocations/{id}", get(get_invocation))
+        .route(
+            "/invocations/{id}/prompt-parts",
+            get(get_invocation_prompt_parts),
+        )
+        .route("/runs/{id}/prompt-parts", get(list_run_prompt_parts))
+        .route("/prompt-parts/summary", get(get_prompt_parts_summary))
+}
+
+/// One invocation's stored parts as the inspector reads them.
+fn prompt_parts_response(stored: StoredPromptParts) -> InvocationPromptPartsResponse {
+    let shares = aggregate_prompt_source_shares(&stored.parts);
+    InvocationPromptPartsResponse {
+        invocation_id: stored.invocation_id,
+        recorded: true,
+        total_tokens: shares.iter().map(|s| s.tokens).fold(0, u64::saturating_add),
+        shares,
+        parts: stored.parts,
+        tokenizer: stored.tokenizer,
+    }
+}
+
+/// `GET /api/invocations/{id}/prompt-parts`: its parts by source with their tokens. An
+/// invocation from before they were counted answers `recorded: false`; an unknown one 404.
+async fn get_invocation_prompt_parts(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<InvocationPromptPartsResponse>, DaemonError> {
+    let workspaces =
+        (state.db.list_workspaces().await).map_err(|err| DaemonError::Database(err.to_string()))?;
+    for entry in workspaces {
+        let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? else {
+            continue;
+        };
+        if let Some(stored) = store.db().prompt_parts_of(false, &id, None).await?.pop() {
+            return Ok(Json(prompt_parts_response(stored)));
+        }
+        let known: Option<i64> = sqlx::query_scalar("SELECT 1 FROM invocations WHERE id = ?1")
+            .bind(&id)
+            .fetch_optional(store.db().pool())
+            .await?;
+        if known.is_some() {
+            return Ok(Json(InvocationPromptPartsResponse {
+                invocation_id: id,
+                recorded: false,
+                parts: Vec::new(),
+                shares: Vec::new(),
+                total_tokens: 0,
+                tokenizer: None,
+            }));
+        }
+    }
+    Err(DaemonError::NotFound(format!(
+        "invocation '{id}' not found"
+    )))
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct RunPromptPartsQuery {
+    node_id: Option<String>,
+}
+
+/// `GET /api/runs/{id}/prompt-parts[?node_id=]`: each counted invocation of the run, in the
+/// order they ran. A run no store knows is 404.
+async fn list_run_prompt_parts(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<RunPromptPartsQuery>,
+) -> Result<Json<Vec<InvocationPromptPartsResponse>>, DaemonError> {
+    let node = q.node_id.as_deref().filter(|n| !n.is_empty());
+    let workspaces =
+        (state.db.list_workspaces().await).map_err(|err| DaemonError::Database(err.to_string()))?;
+    for entry in workspaces {
+        let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? else {
+            continue;
+        };
+        let stored = store.db().prompt_parts_of(true, &id, node).await?;
+        let known: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM invocations WHERE run_id = ?1 LIMIT 1")
+                .bind(&id)
+                .fetch_optional(store.db().pool())
+                .await?;
+        if !stored.is_empty() || known.is_some() {
+            return Ok(Json(
+                stored.into_iter().map(prompt_parts_response).collect(),
+            ));
+        }
+    }
+    Err(DaemonError::NotFound(format!("run '{id}' not found")))
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct PromptPartsSummaryQuery {
+    agent_id: Option<String>,
+    session_id: Option<String>,
+    project_id: Option<String>,
+    days: Option<u32>,
+}
+
+/// The days a summary narrowed to no session and no agent covers by default, and at most.
+const SUMMARY_DEFAULT_DAYS: u32 = 30;
+const SUMMARY_MAX_DAYS: u32 = 366;
+
+/// `GET /api/prompt-parts/summary`: the prompts of every counted run by source, demo runs
+/// left out, narrowed by agent, session, project (its store) and the last `days` days. Each
+/// store sums its rows itself. Without a session or an agent the summary is bounded: the last
+/// 30 days unless `days` says otherwise, never more than 366.
+async fn get_prompt_parts_summary(
+    State(state): State<AppState>,
+    Query(q): Query<PromptPartsSummaryQuery>,
+) -> Result<Json<PromptSourceBreakdownResponse>, DaemonError> {
+    let some = |v: Option<String>| v.filter(|s| !s.is_empty());
+    let (project, session_id) = (some(q.project_id), some(q.session_id));
+    let now = state.triggers.clock().now_utc_ms();
+    let agent_id = some(q.agent_id);
+    let days = match (&agent_id, &session_id) {
+        (None, None) => Some(q.days.unwrap_or(SUMMARY_DEFAULT_DAYS).min(SUMMARY_MAX_DAYS)),
+        (Some(_), _) | (None, Some(_)) => q.days,
+    };
+    let filter = PromptPartsFilter {
+        agent_id,
+        session_id: session_id.clone(),
+        since_utc_ms: days.map(|d| now.saturating_sub(i64::from(d) * 86_400_000)),
+    };
+    let (mut sums, mut invocations) = (Vec::new(), 0_u32);
+    let workspaces =
+        (state.db.list_workspaces().await).map_err(|err| DaemonError::Database(err.to_string()))?;
+    for entry in workspaces {
+        if project.as_deref().is_some_and(|p| p != entry.id.as_str()) {
+            continue;
+        }
+        // A store that is missing, older or not made yet has no counted parts.
+        let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? else {
+            continue;
+        };
+        let (found, runs) = store.db().prompt_parts_summed(&filter).await?;
+        sums.extend(found);
+        invocations = invocations.saturating_add(runs);
+    }
+    let shares = merge_prompt_source_shares(sums);
+    Ok(Json(PromptSourceBreakdownResponse {
+        session_id: session_id.map(SessionId::new),
+        invocations,
+        total_tokens: shares.iter().map(|s| s.tokens).fold(0, u64::saturating_add),
+        shares,
+    }))
 }
 
 /// Which invocations [`read_invocations`] returns.

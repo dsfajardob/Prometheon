@@ -125,6 +125,10 @@ pub struct ChildSessionLink {
     /// Per folder (`LinkedFolder::id`), the commit this session's branch starts at: the work
     /// the flow step was handed. A restart makes the same branch again from it.
     pub start_commits: BTreeMap<String, String>,
+    /// Per Git folder it may only read (`LinkedFolder::id`), the lines of its
+    /// `git status --porcelain` when this session started: its end refuses only what differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_status: Option<BTreeMap<String, Vec<String>>>,
     /// The card whose work the step does, when it runs once per card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_code: Option<String>,

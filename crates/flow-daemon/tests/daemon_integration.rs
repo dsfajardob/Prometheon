@@ -184,6 +184,8 @@ fn fake_agent_profile() -> AgentProfile {
         created_at_utc_ms: 1,
         updated_at_utc_ms: 1,
         loop_guard: None,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     }
 }
 
@@ -774,7 +776,12 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
         "wildcard CORS header must not be emitted: {health_head}"
     );
     let health_json: serde_json::Value = serde_json::from_slice(&health_body)?;
-    assert_eq!(health_json, serde_json::json!({"status": "ok"}));
+    assert_eq!(health_json["status"], "ok");
+    assert_eq!(health_json["version"], env!("CARGO_PKG_VERSION"));
+    assert!(
+        health_json.get("startup_warnings").is_none(),
+        "{health_json}"
+    );
 
     // Verify SQLite WAL mode and all 5 SPEC-001 tables
     let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
@@ -2841,7 +2848,11 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             "name",
             "root_path",
             "created_at_utc_ms",
-            "updated_at_utc_ms"
+            "updated_at_utc_ms",
+            // A removed project's mark (EPC-013 CONSUMPTION-04): still a list entry, no records.
+            "removed_at_utc_ms",
+            // The branches ticked at a project's removal, deleted at its purge (EPC-018 review).
+            "removed_delete_branches_json"
         ]
     );
 
