@@ -369,6 +369,21 @@ async fn twenty_thousand_usage_records_sum_exactly_in_under_a_second() -> TestRe
         .collect();
     assert_eq!(cells, [("agt_4", "agt_0", u32::try_from(consults)?)]);
     assert!(report.column_durations.is_empty() && report.gate_waits.is_empty());
+    // A consult whose asker still runs (no record of its own yet) names it on its own record;
+    // the records above, written before that column, are read through the asker's record.
+    sqlx::query(
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, session_id,
+            parent_invocation_id, consult_target, asker_agent_id, started_at_utc_ms)
+         VALUES ('inv_live', 'run_live', 'node_x', 'agt_0', ?1, 'inv_running', 'node_x', 'agt_3', 1)",
+    )
+    .bind(&sid)
+    .execute(store.db().pool())
+    .await?;
+    let report: SessionUsageReport = timed(&d, &format!("/api/sessions/{sid}/usage")).await?;
+    let cells: Vec<_> = (report.consults.iter())
+        .map(|c| (c.asker_agent_id.as_str(), c.consults))
+        .collect();
+    assert_eq!(cells, [("agt_3", 1), ("agt_4", u32::try_from(consults)?)]);
     Ok(())
 }
 
