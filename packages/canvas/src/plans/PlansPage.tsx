@@ -1,8 +1,8 @@
 import { useContext, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { LoginState, PlanCliFacts, PlanMeterThresholds, PlanWindowState, ProviderLimitEvent } from '@prometheon/contracts';
-import { PlanWindowsContext, WINDOW_NOT_REPORTED, liveWindow, windowNotes, windowShare, windowTone } from '@prometheon/contracts';
-import type { MeterTone } from '@prometheon/contracts';
+import { PlanWindowsContext, liveWindow, windowNotes, windowShare, windowTone } from '@prometheon/contracts';
+import type { MeterTone, PlanText } from '@prometheon/contracts';
 import { thresholdsError, usePlanMeterStore, useAgentRosterStore } from '@prometheon/domain';
 import type { PlanMeterClient, WorkerApiClient } from '@prometheon/domain';
 import { Badge, Button, Input, PageContainer, PageHeader, SectionHeading, formatDateTime, formatNumber, translate, useI18n } from '@prometheon/ui';
@@ -34,9 +34,10 @@ const when = (ms: number, locale: Locale): string => formatDateTime(ms, locale);
 function WindowRow(props: { readonly window: PlanWindowState; readonly nowUtcMs: number }): ReactElement {
   const { window: w, nowUtcMs } = props;
   const { t } = useI18n();
+  const say: PlanText = (code, params) => t(`plans.text.${code}`, params);
   const share = windowShare(w);
   const tone = windowTone(w);
-  const shown = share === null ? WINDOW_NOT_REPORTED : t('plans.used', { percent: Math.round(share) });
+  const shown = share === null ? say('notReported', {}) : t('plans.used', { percent: Math.round(share) });
   const key = `${w.harness_id}-${w.sample.window_key}`;
   return (
     <li data-testid={`plan-window-${key}`} className="flex flex-col gap-1.5">
@@ -53,7 +54,7 @@ function WindowRow(props: { readonly window: PlanWindowState; readonly nowUtcMs:
           <div className={`h-full rounded-full transition-[width] duration-200 ${TONE_FILL[tone]}`} style={{ width: `${String(share)}%` }} />
         )}
       </div>
-      {windowNotes(w, nowUtcMs).map((note) => (
+      {windowNotes(w, nowUtcMs, say).map((note) => (
         <p key={note} className="text-xs tabular-nums text-muted-foreground">{note}</p>
       ))}
     </li>
@@ -83,7 +84,7 @@ function CliPlan(props: {
       {windows.length > 0 ? (
         <ul className="flex flex-col gap-3">{windows.map((w) => <WindowRow key={w.sample.window_key} window={w} nowUtcMs={nowUtcMs} />)}</ul>
       ) : (
-        <p className="text-xs text-muted-foreground">{t('plans.windowsNotReported', { state: WINDOW_NOT_REPORTED })}</p>
+        <p className="text-xs text-muted-foreground">{t('plans.windowsNotReported', { state: t('plans.text.notReported') })}</p>
       )}
       {since != null && facts.last_limit_at_utc_ms != null ? (
         <p data-testid={`plan-since-limit-${facts.harness_id}`} className="text-xs tabular-nums text-muted-foreground">

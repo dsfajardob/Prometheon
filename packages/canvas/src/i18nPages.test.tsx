@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ActivityDay, ActivityMetric } from '@prometheon/contracts';
-import { setLocale } from '@prometheon/ui';
+import { windowNotes } from '@prometheon/contracts';
+import type { ActivityDay, ActivityMetric, PlanWindowState } from '@prometheon/contracts';
+import { setLocale, translate } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 import { describeDay } from './home/ActivityCalendarSection';
 import { BUILTIN_SETTINGS_SECTION_PLUGINS } from './settings/builtinSections';
@@ -39,5 +40,15 @@ describe('settings, plans and Home pages in Spanish (LANGUAGE-05)', () => {
     ['plan_share', 'es', '2026-12-01: parte del plan 42%'],
   ] as const)('a %s square reads in %s', (metric: ActivityMetric, locale: Locale, text: string) => {
     expect(describeDay(DAY, metric, locale)).toBe(text);
+  });
+
+  it('writes the plan window notes in English by default and in Spanish from the catalog (LANGUAGE-05B)', () => {
+    const now = Date.UTC(2026, 11, 26, 12);
+    const w: PlanWindowState = {
+      harness_id: 'Codex', read_at_utc_ms: now - 26 * 3_600_000, level: 'ok', stale: true, reset_since: false,
+      sample: { window_key: 'five_hour', label: '5 hours', used_percent: 40, resets_at_utc_ms: now + 125 * 60_000 },
+    };
+    expect(windowNotes(w, now)).toEqual(['resets in 2h 05m', 'read 1d 2h ago']);
+    expect(windowNotes(w, now, (code, params) => translate('es', `plans.text.${code}`, params))).toEqual(['se renueva en 2 h 05 min', 'leído hace 1 d 2 h']);
   });
 });
