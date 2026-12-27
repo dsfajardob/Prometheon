@@ -710,8 +710,97 @@ async fn the_expired_purge_of_a_removed_project_deletes_its_chosen_branches() ->
     assert!(!git(&repo, &["branch", "--list", &names[1]])?.is_empty());
     // Its entry stays for the dashboard, its choice spent: a second run deletes nothing more.
     assert_eq!(d.state().db.list_removed_workspaces().await?.len(), 1);
+    // The 7-day purge never deletes a project's records (FIX-018-RECORDS).
+    assert!(repo.join(".prometheon/store.db").is_file());
     let pid = flow_contracts::ProjectId::new(&pid);
     assert!(d.state().db.removed_delete_branches(&pid).await?.is_empty());
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The project of `fixture`, deleted: it waits in Recently Deleted.
+async fn removed(d: &RunningDaemon, pid: &str) -> TestResult<String> {
+    let uri = format!("/api/projects/{pid}");
+    assert_eq!(
+        call(d, Method::DELETE, &uri, Value::Null).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    Ok(format!("/api/retention/purge/project/{pid}"))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_purge_asked_to_deletes_only_the_records_and_follows_no_link() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, repo, pid, _) = fixture(&tmp).await?;
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&outside)?;
+    std::fs::write(outside.join("keep.txt"), "mine")?;
+    std::os::unix::fs::symlink(&outside, repo.join(".prometheon/linked"))?;
+    let exclude = repo.join(".git/info/exclude");
+    let text = std::fs::read_to_string(&exclude)?;
+    assert!(text.lines().any(|l| l == ".prometheon/"), "{text}");
+    std::fs::write(&exclude, format!("*.log\n{text}"))?;
+    let purge = removed(&d, &pid).await?;
+    // Recently Deleted names its folder, and the preview counts what its records hold.
+    let list = "/api/retention/recently-deleted";
+    let (_, gone) = call(&d, Method::GET, list, Value::Null).await?;
+    assert_eq!(gone[0]["folder"], json!(repo));
+    let uri = format!("/api/retention/delete-preview/project/{pid}");
+    let (status, preview) = call(&d, Method::POST, &uri, Value::Null).await?;
+    assert_eq!(
+        (status, &preview["removed"]["sessions"]),
+        (StatusCode::OK, &json!(2))
+    );
+    let ask = json!({"delete_records": true});
+    assert_eq!(
+        call(&d, Method::DELETE, &purge, ask).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(std::fs::symlink_metadata(repo.join(".prometheon")).is_err());
+    assert!(repo.join("a.txt").is_file() && outside.join("keep.txt").is_file());
+    let text = std::fs::read_to_string(&exclude)?;
+    assert!(text.lines().any(|l| l == "*.log"), "{text}");
+    assert!(!text.lines().any(|l| l == ".prometheon/"), "{text}");
+    assert!(d.state().db.list_removed_workspaces().await?.is_empty());
+    d.shutdown().await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_records_folder_loses_the_link_and_keeps_its_target() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, repo, pid, _) = fixture(&tmp).await?;
+    let purge = removed(&d, &pid).await?;
+    let elsewhere = tmp.path().join("elsewhere");
+    std::fs::rename(repo.join(".prometheon"), &elsewhere)?;
+    std::os::unix::fs::symlink(&elsewhere, repo.join(".prometheon"))?;
+    let ask = json!({"delete_records": true});
+    assert_eq!(
+        call(&d, Method::DELETE, &purge, ask).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(std::fs::symlink_metadata(repo.join(".prometheon")).is_err());
+    assert!(elsewhere.join("store.db").is_file());
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn records_are_not_deleted_while_a_run_works_in_the_folder() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, repo, pid, _) = fixture(&tmp).await?;
+    let purge = removed(&d, &pid).await?;
+    let run = flow_contracts::RunId::from("run_busy");
+    let (_store, guard) = d.state().workspaces.open_for_run(&repo, run).await?;
+    let ask = json!({"delete_records": true});
+    let (status, body) = call(&d, Method::DELETE, &purge, ask).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["fields"][0]["code"], json!("project_has_active_run"));
+    assert!(repo.join(".prometheon/store.db").is_file());
+    assert_eq!(d.state().db.list_removed_workspaces().await?.len(), 1);
+    drop(guard);
     d.shutdown().await;
     Ok(())
 }

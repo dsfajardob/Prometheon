@@ -7,6 +7,7 @@ import {
   Button, FieldErrorText, SectionHeading,
 } from '@prometheon/ui';
 import { branchInFolder } from './DeleteImpactDialog';
+import { RecordsChoice, RecordsGoneList } from './ProjectRecordsChoice';
 
 const DAY_MS = 86_400_000;
 
@@ -37,6 +38,10 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
   /** When the list was read: the days left count from then. */
   const [readAt, setReadAt] = useState<number>(0);
   const [purging, setPurging] = useState<RecentlyDeletedEntry | null>(null);
+  /** A project's purge deletes its records too only when ticked, then confirmed once more. */
+  const [records, setRecords] = useState<boolean>(false);
+  const [recordsStep, setRecordsStep] = useState<boolean>(false);
+  const closePurge = (): void => { setPurging(null); setRecords(false); setRecordsStep(false); };
 
   useEffect((): (() => void) => {
     let live = true;
@@ -46,13 +51,13 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
     return (): void => { live = false; };
   }, [client]);
 
-  const act = async (item: RecentlyDeletedEntry, purge: boolean): Promise<void> => {
+  const act = async (item: RecentlyDeletedEntry, purge: boolean, deleteRecords = false): Promise<void> => {
     if (client === null) return;
     setBusy(key(item));
     setError(null);
     try {
       // The daemon kept the branches ticked at the delete; the purge takes those, and only those.
-      await (purge ? client.purge(item.kind, item.id) : client.restore(item.kind, item.id));
+      await (purge ? client.purge(item.kind, item.id, deleteRecords) : client.restore(item.kind, item.id));
       setItems((list) => (list ?? []).filter((i) => key(i) !== key(item)));
       if (!purge) onRestored?.(item);
     } catch (err: unknown) {
@@ -60,7 +65,7 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
       setError(err instanceof Error && err.message.trim() ? err.message : `${item.name} could not be ${verb}.`);
     } finally {
       setBusy(null);
-      setPurging(null);
+      closePurge();
     }
   };
 
@@ -87,24 +92,37 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
       )}
       <FieldErrorText message={error} testId="settings-recently-deleted-error" />
 
-      <AlertDialog open={purging !== null} onOpenChange={(open): void => { if (!open && busy === null) setPurging(null); }}>
+      <AlertDialog open={purging !== null} onOpenChange={(open): void => { if (!open && busy === null) closePurge(); }}>
         <AlertDialogContent testId="settings-recently-deleted-purge-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>{purging?.kind === 'project' ? `Forget ${purging.name}?` : `Delete ${purging?.name ?? ''} for good?`}</AlertDialogTitle>
+            <AlertDialogTitle>{recordsStep ? `Delete the records of ${purging?.name ?? ''} for good?` : purging?.kind === 'project' ? `Forget ${purging.name}?` : `Delete ${purging?.name ?? ''} for good?`}</AlertDialogTitle>
             <AlertDialogDescription>
-              {purging?.kind === 'project'
-                ? 'Prometheon forgets this project. Its sessions and files stay in .prometheon inside its folder and come back if you add the folder again.'
-                : 'It cannot be restored afterwards. Your own folders and files are not touched.'}
+              {recordsStep
+                ? 'Prometheon forgets this project and deletes its records. This cannot be undone.'
+                : purging?.kind === 'project'
+                  ? 'Prometheon forgets this project. Its sessions and files stay in .prometheon inside its folder and come back if you add the folder again.'
+                  : 'It cannot be restored afterwards. Your own folders and files are not touched.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {purging?.kind === 'project' && !recordsStep ? <RecordsChoice item={purging} checked={records} onChange={setRecords} /> : null}
+          {recordsStep && purging !== null && client !== null ? <RecordsGoneList item={purging} client={client} /> : null}
           {(purging?.delete_branches?.length ?? 0) > 0 ? (
             <p data-testid="settings-recently-deleted-purge-branches" className="text-xs text-muted-foreground">
               {`Also deletes ${(purging?.delete_branches ?? []).map(branchInFolder).join(', ')}, as ticked when it was deleted.`}
             </p>
           ) : null}
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" autoFocus disabled={busy !== null} testId="settings-recently-deleted-purge-cancel" onClick={(): void => { setPurging(null); }}>Cancel</Button>
-            <Button variant="danger" size="sm" disabled={busy !== null} testId="settings-recently-deleted-purge-confirm" onClick={(): void => { if (purging !== null) void act(purging, true); }}>{purging?.kind === 'project' ? 'Forget' : 'Delete for good'}</Button>
+            <Button variant="secondary" size="sm" autoFocus disabled={busy !== null} testId="settings-recently-deleted-purge-cancel" onClick={(): void => { if (recordsStep) setRecordsStep(false); else closePurge(); }}>{recordsStep ? 'Back' : 'Cancel'}</Button>
+            <Button
+              variant="danger" size="sm" disabled={busy !== null} testId="settings-recently-deleted-purge-confirm"
+              onClick={(): void => {
+                if (purging === null) return;
+                if (records && !recordsStep) setRecordsStep(true);
+                else void act(purging, true, records);
+              }}
+            >
+              {recordsStep ? 'Delete records' : purging?.kind === 'project' ? (records ? 'Continue' : 'Forget') : 'Delete for good'}
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
