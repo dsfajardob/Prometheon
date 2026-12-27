@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { KeepAwakeStatus, PlatformCapabilities } from '@prometheon/contracts';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { AppSettings, GeneralSettings, KeepAwakeStatus, PlatformCapabilities } from '@prometheon/contracts';
 import { parsePlatformCapabilities, useAppSettingsStore } from '@prometheon/domain';
 import type { PlatformApiClient } from '@prometheon/domain';
+import { SettingsGeneralPanel } from '../pages/SettingsGeneralPanel';
 import { BrowserOnlyNotificationsNotice, PlatformServicesPanel } from './PlatformServicesPanel';
 
 const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
@@ -20,8 +21,16 @@ const FALLBACK: PlatformCapabilities = {
   capabilities: [
     { capability: 'keep_awake', availability: { status: 'unsupported', manual_guidance: 'Turn off sleep in your system settings while sessions run.' } },
     { capability: 'notifications', availability: { status: 'fallback', note: 'Notifications show in the browser only.' } },
+    { capability: 'open_path', availability: { status: 'unsupported', manual_guidance: 'Install xdg-open yourself; Prometheon installs nothing.' } },
+    { capability: 'open_url', availability: { status: 'unsupported', manual_guidance: 'Install xdg-open yourself; Prometheon installs nothing.' } },
+    { capability: 'process_tree', availability: { status: 'supported' } },
   ],
-  host_tools: [{ name: 'notify-send', capability: 'notifications', found: false }],
+  // One tool behind two services: listed once per service by the daemon.
+  host_tools: [
+    { name: 'notify-send', capability: 'notifications', found: false },
+    { name: 'xdg-open', capability: 'open_path', found: false },
+    { name: 'xdg-open', capability: 'open_url', found: false },
+  ],
 };
 
 /** A daemon stand-in that keeps the keep-awake preference between reads. */
@@ -54,26 +63,42 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('PlatformServicesPanel', () => {
-  it('lists every service as available on a supported computer, with no notice and no auto-install', async () => {
+  it('says in one quiet line that everything is available, with no service rows and no auto-install', async () => {
     const { client } = fakeClient(SUPPORTED);
     render(<PlatformServicesPanel client={client} getDataFolder={() => Promise.resolve('/data/prometheon')} />);
-    expect((await screen.findByTestId('platform-os')).textContent).toContain('macOS');
-    expect(screen.getByTestId('platform-capability-keep_awake').getAttribute('data-status')).toBe('supported');
-    expect((screen.getByTestId('platform-capability-notifications')).textContent).toContain('Available');
+    expect((await screen.findByTestId('platform-all-available')).textContent).toBe(' Everything this app uses is available on this computer.');
+    expect(screen.getByTestId('platform-os').textContent).toContain('macOS');
+    expect(screen.queryByTestId('platform-capabilities')).toBeNull();
+    expect(screen.queryByText('Available')).toBeNull();
     expect(screen.queryByTestId('platform-keep-awake-notice')).toBeNull();
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByText(/^install$/i)).toBeNull();
-    fireEvent.click(await screen.findByTestId('platform-open-data-folder'));
+    // The Data folder label names the path itself, shown quietly in mono.
+    const path = await screen.findByLabelText('Data folder', { selector: 'output' });
+    expect(path.textContent).toBe('/data/prometheon');
+    expect(path.className).toContain('font-mono');
+    expect(path.className).toContain('text-muted-foreground');
+    fireEvent.click(screen.getByTestId('platform-open-data-folder'));
     await waitFor(() => { expect(client.open).toHaveBeenCalledWith({ target: 'path', path: '/data/prometheon' }); });
     expect(FORBIDDEN_CLASSES.test(screen.getByTestId('platform-services-panel').outerHTML)).toBe(false);
   });
 
-  it('explains fallbacks in plain words: browser-only notifications, no keep-awake and a tool to obtain by hand', async () => {
+  it('lists only what is limited or missing, each once with its plain reason, and no tool list', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { client } = fakeClient(FALLBACK);
     render(<PlatformServicesPanel client={client} />);
     expect((await screen.findByTestId('platform-keep-awake-notice')).textContent).toContain('Turn off sleep in your system settings');
-    expect((screen.getByTestId('platform-capability-notifications')).textContent).toContain('Notifications show in the browser only.');
-    expect((screen.getByTestId('platform-missing-tool-notify-send')).textContent).toContain('install it yourself');
+    const rows = within(screen.getByTestId('platform-capabilities')).getAllByRole('listitem');
+    expect(rows.map((r) => r.getAttribute('data-testid'))).toEqual([
+      'platform-capability-notifications', 'platform-capability-open_path', 'platform-capability-open_url',
+    ]);
+    expect(rows[0]?.textContent).toContain('Notifications show in the browser only.');
+    expect(rows[1]?.textContent).toContain('Not available');
+    expect(screen.queryByTestId('platform-all-available')).toBeNull();
+    expect(screen.queryAllByText(/xdg-open/)).toHaveLength(2);
+    expect(screen.queryByText(/is not installed/)).toBeNull();
+    expect(consoleError.mock.calls.some((call) => String(call[0]).includes('same key'))).toBe(false);
+    consoleError.mockRestore();
     // The toggle stays usable: a fallback never blocks the controls.
     await waitFor(() => { expect(switchOf().disabled).toBe(false); });
   });
@@ -89,6 +114,26 @@ describe('PlatformServicesPanel', () => {
     first.unmount();
     render(<PlatformServicesPanel client={client} />);
     await waitFor(() => { expect(switchOf().checked).toBe(true); });
+  });
+});
+
+describe('Runtime and limits', () => {
+  it('shows one keep-awake switch: the General panel has none of its own', async () => {
+    const patchSettings = vi.fn(async (patch: AppSettings) => patch);
+    const general = { getGeneralSettings: async () => ({ after_restart_policy: 'wait_paused' as const }), updateGeneralSettings: async (s: GeneralSettings) => s };
+    render(
+      <>
+        <SettingsGeneralPanel client={general} harnesses={[]} settingsClient={{ getSettings: async () => ({}), patchSettings }} />
+        <PlatformServicesPanel client={fakeClient(SUPPORTED).client} />
+      </>,
+    );
+    await waitFor(() => { expect(switchOf().disabled).toBe(false); });
+    expect(screen.getByTestId('settings-kept-rounds')).toBeTruthy();
+    expect(screen.getAllByRole('switch', { name: /awake/i })).toHaveLength(1);
+    expect(screen.queryByTestId('settings-keep-awake')).toBeNull();
+    fireEvent.click(switchOf());
+    await waitFor(() => { expect(switchOf().checked).toBe(true); });
+    expect(patchSettings).not.toHaveBeenCalled();
   });
 });
 
