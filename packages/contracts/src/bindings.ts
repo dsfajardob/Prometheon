@@ -5832,6 +5832,11 @@ export type InspectedToolCall = {
 /**
  *  Installs a pack the user confirmed. Refused with `NoticeNotConfirmed` when the pack no longer
  *  has the hash of the notice the user saw.
+ * 
+ *  Everything the request needs comes from the preview, so a client without a screen (a
+ *  developer's own script) can install too: preview the source, send the same source back with
+ *  `notice.notice_hash`, and set `replace` when the preview names a `replaces_version`.
+ *  Installing content that is already installed changes nothing and answers the installed pack.
  */
 export type InstallLanguagePackRequest = {
 	source: LanguagePackSource,
@@ -5849,6 +5854,10 @@ export type InstallLibrarySourceRequest = {
 /**
  *  Install a plugin. Refused with `ReviewChanged` when the review no longer has this hash, and
  *  with `NoticeNotConfirmed` when the third-party notice was not confirmed.
+ * 
+ *  Every value comes from the preview (`review_hash`, `pin`, `notice.notice_hash`), so a client
+ *  without a screen (a developer's own script) can install too. An id that is already installed
+ *  answers `DuplicatePlugin`: it is brought up to date through the update request instead.
  */
 export type InstallPluginRequest = {
 	source: PluginSourceRequest,
@@ -6803,6 +6812,11 @@ export type LanguagePackPreview = {
 	notice: LanguagePackNotice,
 	/**  The installed pack with this tag that the install would replace, when there is one. */
 	replaces_version?: string | null,
+	/**
+	 *  The installed pack with this tag is exactly this content (the same notice hash):
+	 *  installing it again would change nothing.
+	 */
+	unchanged?: boolean,
 };
 
 /**  Why a pack is refused. Nothing is written when one is answered. */
@@ -14281,7 +14295,13 @@ export type UpdateLibrarySourceRequest = {
 	apply: boolean,
 };
 
-/**  Check for an update, or apply it with the review hash and pin its preview showed. */
+/**
+ *  Check for an update, or apply it with the review hash and pin its preview showed.
+ * 
+ *  It also re-approves a local folder whose files changed. A check (`apply: false`) whose
+ *  `from_pin` equals its `to_pin` found nothing new; otherwise applying sends back the check's
+ *  `review_hash`, `to_pin` and, when it shows a notice, that notice's hash. No screen is needed.
+ */
 export type UpdatePluginRequest = {
 	apply: boolean,
 	approved_review_hash?: Blake3Hash | null,

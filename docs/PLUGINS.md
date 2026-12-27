@@ -9,7 +9,7 @@ Prometheon supports an open, schema-validated plugin format (`prometheon-plugin.
 - **The interface is the product.** What the core owes a plugin author is a stable, documented, versioned contract and the safety rails around it. It does not review, host or fix other people's code.
 - **The user is told, because we cannot answer for outside code.** Before anything is installed the app shows a notice: who the author is, that the plugin runs programs on this computer as the user, which grants it asks for, and that Prometheon has not checked it. Nothing is installed until the user confirms. The user can turn a plugin off or uninstall it from the same place.
 - **No marketplace now.** A plugin is installed from a folder the user picks, or from a Git repository the user names at a pinned commit. There is no catalog, no signing and no automatic update. One may come later; nothing here depends on it.
-- **The core finds plugins in one place only:** the ones the user installed. It never looks in a folder next to the app. Developers who keep the core and their plugins side by side install them like anyone else.
+- **The core finds plugins in one place only:** the ones the user installed. The app never looks in a folder next to it. Developers who keep the core and their plugins side by side install them through the same public routes, by hand or with a script of their own (§6.12).
 
 > **Status.** Sections 1 to 6 describe what is built. The third-party notice (§6.3), host grants and the host API (§7), and the view kinds and parts added for D-094 (§8) are the agreed contract of **host API 2**: their wire types are in `crates/flow-contracts/src/plugin_host.rs` and `plugin_views.rs`, and the host implements them in Line C step 2, when it also drops host modules and compiled screens and starts reporting `PROMETHEON_HOST_API_VERSION=2`.
 
@@ -267,6 +267,19 @@ Exit codes: `0` the plugin passes; `1` it is refused (the field is named, as in 
 
 ### 6.11 Prometheon's Own Plugins
 Knowledge (linked notes, ranked and budgeted retrieval, optional vector retrieval through the **user's own** endpoint, and the Brain) and Prompt Lab (experiments behind a confirmed run count, side-by-side scoring, and improvement proposals as diffs) are written by Prometheon's team and are plugins like any other. Each lives in its own repository, is installed like any plugin, shows the same notice and uses only this guide: declared views for its screens (§8) and, for Prompt Lab, the host API for its runs and proposals (§7). Neither is part of the core, and the core's tests know neither.
+
+### 6.12 Developing a Plugin Next to the Core
+The app never reads a sibling folder, in development either. What a developer can do is install through the public routes without a screen, because every value an install needs comes from its preview:
+
+1. `GET /api/plugins` lists what is installed.
+2. `POST /api/plugins/preview` with `{ "source": { "kind": "local_folder", "path" } }` answers the manifest, `review_hash`, `pin` and `notice`.
+3. **A new id:** `POST /api/plugins/install` with the same `source`, `approved_review_hash`, `expected_pin` and `confirmed_notice_hash` (the notice's `notice_hash`).
+4. **An installed id:** `POST /api/plugins/{id}/update` with `{ "apply": false }` answers `from_pin`, `to_pin`, `review_hash` and, when it changed, the `notice`. Equal pins mean nothing changed. Otherwise send `{ "apply": true, "approved_review_hash", "expected_pin": <to_pin>, "confirmed_notice_hash" }`. This is also how a local folder whose files changed is approved again.
+5. Turning the plugin on (`PUT /api/plugins/{id}/enablement`) and giving a grant (`PUT /api/plugins/{id}/grants`) stay separate, explicit calls.
+
+An update can be refused while something uses the plugin (`in_use`, `run_in_progress`, §6.10); a script tries again later.
+
+Prometheon's own development setup does exactly this. The core's repository has a dev-only script, `scripts/dev/sync-extensions.mjs`, that installs the plugins, language packs and themes kept in folders beside the core into the **development** instance when it starts, and again when a folder changed. It is not part of the product and nothing in the app calls it. A script that confirms a notice does so for the developer who ran it, on an instance that developer already controls; the notice exists for people who install through the app.
 
 ## 7. The Host API (host API 2, D-093)
 

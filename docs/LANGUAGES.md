@@ -7,7 +7,7 @@ How to write, test and install a language for Prometheon. English is built into 
 - **Prometheon's team owns the core app and this format. It does not own any language but English.** Languages belong to the people who translate them. Our own Spanish is a pack like anyone else's: it lives outside the core and gets no special treatment.
 - **Nobody at Prometheon reviews a pack.** Before a pack is installed, the app says who translated it and that Prometheon did not check it. The user confirms, and can remove the pack at any time.
 - **There is no catalog of packs and no marketplace now.** A pack is installed from a folder or a file the user picks. Nothing is downloaded, and nothing updates by itself.
-- **The core finds packs in one place only:** the ones the user installed. It never looks in a folder next to the app, in a plugin, or on the network.
+- **The core finds packs in one place only:** the ones the user installed. The app never looks in a folder next to it, in a plugin, or on the network. A developer who keeps a pack beside the core installs it through the same public routes (§7).
 - **A pack is data, never code.** It holds text. It cannot run anything, change a screen's layout or read a file.
 
 > **Status.** This is the agreed format (D-092). The wire types are in `crates/flow-contracts/src/languages.rs` and the checks in `crates/flow-engine/src/language_pack.rs`. Loading and serving packs, the language picker and the `language check` command arrive with Line C step 2; until then the routes below do not answer.
@@ -148,7 +148,7 @@ So a pack is never "broken" by a core update. It gets a few more English message
 4. The language appears in the picker under its own name. Picking it switches the app at once; the choice is the user's language preference, stored as the tag.
 5. Removing a pack deletes its folder. If it was the chosen language, the app reads in English again.
 
-Installing a pack whose tag is already installed replaces it, after the same notice, when the request says `replace`.
+Installing a pack whose tag is already installed replaces it, after the same notice, when the request says `replace`. The preview says so beforehand: `replaces_version` names the installed version, and `unchanged` is true when the installed pack already is this very content. Installing content that is already installed changes nothing.
 
 Diagnostics lists the installed packs (tag, name, version, author, how much is translated, whether it is the active language), so a problem report shows when text that Prometheon did not write is on screen.
 
@@ -157,7 +157,7 @@ Diagnostics lists the installed packs (tag, name, version, author, how much is t
 | Route | Body → answer |
 | --- | --- |
 | `GET /api/languages` | → `LanguagesListResponse`: the core version, English, and the installed packs with their compatibility and report. A read: it changes nothing. |
-| `POST /api/languages/preview` | `LanguagePackSource` → `LanguagePackPreview` (manifest, compatibility, report, notice). Nothing is written. |
+| `POST /api/languages/preview` | `LanguagePackSource` → `LanguagePackPreview` (manifest, compatibility, report, notice, `replaces_version`, `unchanged`). Nothing is written. |
 | `POST /api/languages` | `InstallLanguagePackRequest` (the source, `confirmed_notice_hash`, `replace`) → `201` `InstalledLanguagePack`. |
 | `GET /api/languages/{tag}` | → `InstalledLanguagePack`. |
 | `GET /api/languages/{tag}/catalog` | → `LanguageCatalogResponse`: only the messages the core uses, with a `catalog_hash` the app keeps its copy by. |
@@ -213,3 +213,13 @@ When a new core version ships, copy its `en.json` over yours, run the test, tran
 - **No fallback chain between packs.** A gap falls back to English, not to another pack.
 - **No plural rules, date formats or reading direction of its own.** The app decides those from the tag; a layout for right-to-left scripts is not built.
 - **No automatic install or update.** The user picks every pack and every new version of it.
+
+## 7. Developing a pack next to the core
+
+The app never reads a sibling folder, in development either. What a developer can do is install through the public routes without a screen, because everything an install needs comes from its preview:
+
+1. `POST /api/languages/preview` with `{ "kind": "folder", "path": "<the pack folder>" }`.
+2. If the answer says `unchanged`, stop: that content is installed already.
+3. `POST /api/languages` with the same source, `confirmed_notice_hash` set to the preview's `notice.notice_hash`, and `replace: true` when the preview names a `replaces_version`.
+
+Prometheon's own development setup does exactly this. The core's repository has a dev-only script, `scripts/dev/sync-extensions.mjs`, that installs the language packs, plugins and themes kept in folders beside the core into the **development** instance when it starts, and again when a folder changed. It is not part of the product and nothing in the app calls it. A script that confirms a notice does so for the developer who ran it, on an instance that developer already controls; the notice exists for people who install through the app.

@@ -292,10 +292,19 @@ pub struct LanguagePackPreview {
     /// The installed pack with this tag that the install would replace, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces_version: Option<String>,
+    /// The installed pack with this tag is exactly this content (the same notice hash):
+    /// installing it again would change nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
 }
 
 /// Installs a pack the user confirmed. Refused with `NoticeNotConfirmed` when the pack no longer
 /// has the hash of the notice the user saw.
+///
+/// Everything the request needs comes from the preview, so a client without a screen (a
+/// developer's own script) can install too: preview the source, send the same source back with
+/// `notice.notice_hash`, and set `replace` when the preview names a `replaces_version`.
+/// Installing content that is already installed changes nothing and answers the installed pack.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct InstallLanguagePackRequest {
     pub source: LanguagePackSource,
@@ -382,6 +391,16 @@ mod tests {
         let pack = json!({ "manifest": manifest, "catalog": catalog });
         let install = json!({ "source": { "kind": "inline", "pack": pack },
                               "confirmed_notice_hash": "h" });
+        let preview = json!({
+            "manifest": manifest, "compatibility": { "status": "compatible" },
+            "report": { "english_keys": 2, "translated": 2, "missing": 0, "missing_keys": [],
+                        "unknown": 0, "unknown_keys": [], "mismatched": 0,
+                        "placeholder_mismatches": [] },
+            "notice": { "language": "es", "name": "Español", "version": "1.0.0", "author": "Ada",
+                        "reviewed_by_prometheon": false, "notice_hash": "h" },
+            "replaces_version": "1.0.0", "unchanged": true
+        });
+        assert_eq!(round_trip::<LanguagePackPreview>(&preview), Some(preview));
         let folder = json!({ "source": { "kind": "folder", "path": "/packs/es" },
                              "confirmed_notice_hash": "h", "replace": true });
         let report = json!({

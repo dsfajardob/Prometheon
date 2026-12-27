@@ -792,6 +792,10 @@ pub struct PluginPreview {
 
 /// Install a plugin. Refused with `ReviewChanged` when the review no longer has this hash, and
 /// with `NoticeNotConfirmed` when the third-party notice was not confirmed.
+///
+/// Every value comes from the preview (`review_hash`, `pin`, `notice.notice_hash`), so a client
+/// without a screen (a developer's own script) can install too. An id that is already installed
+/// answers `DuplicatePlugin`: it is brought up to date through the update request instead.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct InstallPluginRequest {
     pub source: PluginSourceRequest,
@@ -808,6 +812,10 @@ pub struct InstallPluginRequest {
 }
 
 /// Check for an update, or apply it with the review hash and pin its preview showed.
+///
+/// It also re-approves a local folder whose files changed. A check (`apply: false`) whose
+/// `from_pin` equals its `to_pin` found nothing new; otherwise applying sends back the check's
+/// `review_hash`, `to_pin` and, when it shows a notice, that notice's hash. No screen is needed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct UpdatePluginRequest {
     pub apply: bool,
