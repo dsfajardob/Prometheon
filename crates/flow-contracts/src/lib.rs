@@ -34,6 +34,7 @@ pub mod media_review;
 pub mod mixed;
 pub mod overrides;
 pub mod plans;
+pub mod platform;
 pub mod plugins;
 pub mod preferences;
 pub mod pricing;
@@ -56,6 +57,11 @@ pub mod triggers;
 pub use plans::{
     PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
     PlanWindowSample, PlanWindowState, PlansOverviewResponse, ProviderLimitEvent,
+};
+pub use platform::{
+    CapabilityAvailability, DesktopNotification, HostTool, KeepAwakeStatus, OpenOutcome,
+    OpenRequest, OsKind, PlatformCapabilities, PlatformCapability, PlatformCapabilityReport,
+    UpdateKeepAwakeRequest,
 };
 pub use pricing::{
     BillingClass, BillingMode, CostCeilingSettings, CostSource, DEFAULT_ARTIFACT_LIMIT_BYTES,
