@@ -1,0 +1,55 @@
+# Offline quality gates on every push and pull request (QUALITY-03).
+# Runs `make check`: no secrets, no tokens and no real CLI. The tests drive the fake CLIs in
+# tests/fixtures/; the load-sensitive timing tests stay in `make check-timing`, run by hand.
+name: ci-quality
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: make check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_TEST_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      # Tauri's documented Linux build libraries, needed by `cargo clippy --workspace` (flow-tauri).
+      - name: Tauri system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: Install workspace packages (lockfile only)
+        run: pnpm install --frozen-lockfile
+
+      - name: Definitions bundle is current
+        run: node scripts/sync-definitions.mjs --check
+
+      - name: make check
+        run: make check
