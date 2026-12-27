@@ -13,7 +13,9 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 - **Explicit delete of a project's records** (user decision B3): on dev (`9762e22a`), `docs/plan/FIX-018-RECORDS-REVIEW.md`.
 - **Epic 019 INSTALL + QUALITY:** on dev (`a8603ee4`, Line B's full gate on the dev merge green at `4c16f4c0`).
 - **LANGUAGE-01..08:** on dev (`5ab09905`; review PASS + delta check PASS, `docs/plan/lane-b/reviews/LANGUAGE.md`).
-- **Left:** git cleanup; Line C contracts and themes spec finishing; folder move into `prometheon/` + `plugins/`, `languages/`, `themes/`.
+- **Workspace moved (2026-12-27):** the core is now `Documents/Prometheon/prometheon/`; siblings `../plugins/{knowledge,prompt-lab}`, `../languages/es`, `../themes/` (own repos, initial import from `09f7d58d`), `../theme-proposals/` (the user's 6 designs). Git cleanup done (only dev, main, task/LINEC-CONTRACTS).
+- **TOP PRIORITY (user, 2026-12-27): build ALL themes ASAP, UI perfect**, then finish Line C. Seven themes: bored (today's look, an ordinary pack), ink, ink_2, faceplate, bitfire, galley, kiln (tentative default). Spec `docs/plan/LINE-C-THEMES.md`; build plan from the theme-proposals gap analysis → `docs/plan/LINE-C-THEMES-BUILD.md`. Many agents allowed (watch CPU), Antigravity allowed.
+- **Split contracts:** `task/LINEC-CONTRACTS` 1f18318a (full gate green), independent review running → `docs/plan/LINEC-CONTRACTS-REVIEW.md`; then land. Six user questions in its report wait for the user (defaults chosen meanwhile).
 - **Line C step 1 started (user, 2026-12-27):** split core / plugins / languages, community-first: `docs/plan/LINE-C-SPLIT.md` (D-091..D-094). Contracts in `.worktrees/LINEC-CONTRACTS`. Other Line C items wait for the user.
 - **Schema on dev:** workspace step 66 (Line B follow-up batch, `415471aa`), app step 3 (DAEMON_SCHEMA_VERSION 3). Next free: workspace 67, app 4.
 - **Gate (2026-12-27):** quick gates test only what the diff touches, retry a failed target once, clear the vitest cache in
