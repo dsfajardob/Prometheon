@@ -79,26 +79,13 @@ function catalogProblems(catalog) {
       problems.push(`${key}: the message is not a string`);
     } else if (message.trim() === '') {
       problems.push(`${key}: the message is blank`);
-    } else if ([...message].length > MESSAGE_MAX_CHARS) {
+    } else if (Array.from(message).length > MESSAGE_MAX_CHARS) {
       problems.push(`${key}: the message is longer than ${MESSAGE_MAX_CHARS} characters`);
     } else if (hasControlCharacter(message)) {
       problems.push(`${key}: the message holds a control character`);
     }
   }
   return problems;
-}
-
-function compareCodePoints(a, b) {
-  if (a === b) return 0;
-  // Code-point order, the order of a Rust BTreeMap<String, _> and of the daemon's reports.
-  const left = [...a];
-  const right = [...b];
-  const shared = Math.min(left.length, right.length);
-  for (let index = 0; index < shared; index += 1) {
-    const difference = (left[index]?.codePointAt(0) ?? 0) - (right[index]?.codePointAt(0) ?? 0);
-    if (difference !== 0) return difference;
-  }
-  return left.length - right.length;
 }
 
 /** A path as a message names it: relative inside the repository, whole outside it. */
@@ -116,8 +103,8 @@ if (!existsSync(options.source)) {
   );
 }
 
-const module_ = await import(pathToFileURL(options.source).href);
-const english = module_.en;
+const imported = await import(pathToFileURL(options.source).href);
+const english = imported.en;
 if (english === null || typeof english !== 'object' || Array.isArray(english)) {
   fail(`${label(options.source)} does not export an object named "en".`);
 }
@@ -131,9 +118,11 @@ if (problems.length > 0) {
   );
 }
 
+// Every key is ASCII (checked above), so the default order is code-point order: the order of a
+// Rust BTreeMap<String, _> and of the daemon's reports.
 const sorted = Object.fromEntries(
   Object.keys(english)
-    .sort(compareCodePoints)
+    .sort()
     .map((key) => [key, english[key]]),
 );
 const json = `${JSON.stringify(sorted, null, 2)}\n`;

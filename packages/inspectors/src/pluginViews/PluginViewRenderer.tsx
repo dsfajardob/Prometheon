@@ -162,6 +162,13 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
       );
     case 'graph':
       return <GraphList data={data} />;
+    // D-094: declared in the contract and not drawn yet; their renderers land with Line C step 2.
+    case 'form':
+    case 'matrix':
+    case 'stack':
+    case 'runs':
+    case 'proposals':
+      return null;
     default:
       return null;
   }
