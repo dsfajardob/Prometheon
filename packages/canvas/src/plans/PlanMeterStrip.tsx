@@ -17,10 +17,13 @@ export function usePlanMeterView(): PlanMeterView | null {
   const [now, setNow] = useState<number>(() => Date.now());
   const weighed = overview !== null
     && (overview.windows.length > 0 || (overview.clis ?? []).some((c) => c.at_limit_until_utc_ms != null));
+  // A new overview is weighed at the time it arrives, not at the last tick (or when the app
+  // started, after a time with nothing to weigh).
+  useEffect(() => usePlanMeterStore.subscribe((state, previous) => {
+    if (state.overview !== previous.overview) setNow(Date.now());
+  }), []);
   useEffect(() => {
     if (!weighed) return undefined;
-    // The first windows are weighed at the time they arrive, not when the app started.
-    setNow(Date.now());
     const tick = setInterval((): void => { setNow(Date.now()); }, PLAN_CLOCK_MS);
     return (): void => { clearInterval(tick); };
   }, [weighed]);
