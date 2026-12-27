@@ -639,7 +639,9 @@ impl Trace {
             } else if let E::PlanWindow { sample } = event {
                 self.note_window(sample, PlanReadingSource::Stream);
             } else if let E::LimitHit { kind, .. } = event {
-                self.limit_window = Some(kind.clone());
+                // A hit that names no window holds the CLI itself: it keeps no window.
+                self.limit_window =
+                    (kind != flow_contracts::plans::UNNAMED_LIMIT_KIND).then(|| kind.clone());
             } else if let E::Reasoning { text } | E::ReasoningDelta { text } = event {
                 self.reasoning.push_str(text);
             } else if let E::ToolCall { .. } = event {

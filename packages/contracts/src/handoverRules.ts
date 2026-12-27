@@ -36,6 +36,13 @@ export interface FlowInterfaceProblem {
   readonly message: string;
 }
 
+/** One problem of what a flow takes and returns, as a code and the names it is about (`name`: shown, quoted). */
+export type FlowInterfaceFinding =
+  | { readonly code: 'flow_takes_invalid'; readonly why: string }
+  | { readonly code: 'flow_returns_too_many'; readonly max: number }
+  | { readonly code: 'flow_return_name_invalid' | 'flow_return_name_reserved' | 'flow_return_duplicate'; readonly name: string }
+  | { readonly code: 'flow_return_source_invalid'; readonly name: string; readonly problem: ContextRefProblem; readonly text: string };
+
 const shown = (text: string): string => quotedName(trimStepText(text));
 
 /** Whether a flow works cards: one of its steps runs once per card. */
@@ -120,31 +127,45 @@ export function contextNameProblem(
  * many returns, a return named unlike a field, like what every flow step returns or twice, or read
  * from a name of the flow context that cannot be read (`contracts` of its nodes).
  */
-export function validateFlowInterface(def: FlowInterfaceDef, contracts: ReadonlyMap<NodeId, OutputContract>): FlowInterfaceProblem[] {
+export function flowInterfaceFindings(def: FlowInterfaceDef, contracts: ReadonlyMap<NodeId, OutputContract>): FlowInterfaceFinding[] {
   const [takes, returns] = [def.takes ?? [], def.returns ?? []];
-  const found: FlowInterfaceProblem[] = [];
+  const found: FlowInterfaceFinding[] = [];
   if (takes.length > 0) {
-    for (const why of Object.values(validateDataFields(takes))) found.push({ code: 'flow_takes_invalid', message: `What this flow takes: ${why}` });
+    for (const why of Object.values(validateDataFields(takes))) found.push({ code: 'flow_takes_invalid', why });
   }
-  if (returns.length > FLOW_RETURNS_MAX) {
-    return [{ code: 'flow_returns_too_many', message: `This flow returns more than ${String(FLOW_RETURNS_MAX)} values.` }];
-  }
+  if (returns.length > FLOW_RETURNS_MAX) return [{ code: 'flow_returns_too_many', max: FLOW_RETURNS_MAX }];
   const names = new Set<string>();
   for (const one of returns) {
     const name = shown(one.name);
-    const wrong: readonly [string, string] | undefined = !isValidDataFieldName(one.name)
-      ? ['flow_return_name_invalid', 'it is not a field name']
+    const wrong = !isValidDataFieldName(one.name)
+      ? 'flow_return_name_invalid'
       : RESERVED_HANDOVER_FIELDS.includes(one.name)
-        ? ['flow_return_name_reserved', 'every flow step returns it']
-        : names.has(one.name) ? ['flow_return_duplicate', 'it is returned twice'] : undefined;
+        ? 'flow_return_name_reserved'
+        : names.has(one.name) ? 'flow_return_duplicate' : undefined;
     names.add(one.name);
-    if (wrong !== undefined) found.push({ code: wrong[0], message: `This flow returns '${name}': ${wrong[1]}.` });
+    if (wrong !== undefined) found.push({ code: wrong, name });
     const problem = contextNameProblem(one.source, contracts, takes);
-    if (problem !== undefined) {
-      found.push({ code: 'flow_return_source_invalid', message: `This flow returns '${name}': ${contextRefProblemText(problem, one.source)}.` });
-    }
+    if (problem !== undefined) found.push({ code: 'flow_return_source_invalid', name, problem, text: one.source });
   }
   return found;
+}
+
+/** A finding of `flowInterfaceFindings` in the engine's words. */
+export function flowInterfaceFindingText(f: FlowInterfaceFinding): string {
+  switch (f.code) {
+    case 'flow_takes_invalid': return `What this flow takes: ${f.why}`;
+    case 'flow_returns_too_many': return `This flow returns more than ${String(f.max)} values.`;
+    case 'flow_return_name_invalid': return `This flow returns '${f.name}': it is not a field name.`;
+    case 'flow_return_name_reserved': return `This flow returns '${f.name}': every flow step returns it.`;
+    case 'flow_return_duplicate': return `This flow returns '${f.name}': it is returned twice.`;
+    case 'flow_return_source_invalid': return `This flow returns '${f.name}': ${contextRefProblemText(f.problem, f.text)}.`;
+    default: return f satisfies never;
+  }
+}
+
+/** `flowInterfaceFindings` in the engine's words. */
+export function validateFlowInterface(def: FlowInterfaceDef, contracts: ReadonlyMap<NodeId, OutputContract>): FlowInterfaceProblem[] {
+  return flowInterfaceFindings(def, contracts).map((f) => ({ code: f.code, message: flowInterfaceFindingText(f) }));
 }
 
 /** Each `{name}` of `template` shaped like a name of the flow context: its braces' range and the name. */

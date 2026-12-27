@@ -22,6 +22,7 @@ import {
   SectionHeading,
   useI18n,
 } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { ArrowLeft } from 'lucide-react';
 import {
   DefaultHarnessCommandDisplay,
@@ -58,7 +59,8 @@ function isRunnableCommand(spec: HarnessCommandSpec): boolean {
 
 export interface CommandDisplayOptions {
   readonly testId: string;
-  readonly badgeLabel: string;
+  /** Read at render, so the badge follows the chosen language. */
+  readonly badgeLabel: MessageKey;
   readonly preferredKinds?: readonly HarnessReportSection['kind'][] | undefined;
   readonly showDiffLineStats?: boolean | undefined;
 }
@@ -94,7 +96,7 @@ export function createCommandDisplay(options: CommandDisplayOptions): ComponentT
       <div data-testid={testId} className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge tone="neutral">{badgeLabel}</Badge>
+            <Badge tone="neutral">{t(badgeLabel)}</Badge>
             <span className="font-mono text-xs text-muted-foreground">{spec.cli_args_preview}</span>
           </div>
           {diffStats !== null && (diffStats.added > 0 || diffStats.removed > 0) ? (

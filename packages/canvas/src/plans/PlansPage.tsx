@@ -95,12 +95,12 @@ function CliPlan(props: {
   );
 }
 
-function LimitTimeline(props: { readonly hits: readonly ProviderLimitEvent[]; readonly nameOf: (id: string) => string }): ReactElement {
+function LimitTimeline(props: { readonly hits: readonly ProviderLimitEvent[]; readonly total: number | undefined; readonly nameOf: (id: string) => string }): ReactElement {
   const shown = [...props.hits].reverse().slice(0, 20);
   const { t, locale } = useI18n();
   return (
     <section aria-labelledby="plans-limits-heading" className="flex flex-col gap-3">
-      <SectionHeading title={t('plans.limitsReached')} count={props.hits.length} testId="plans-limits-heading" />
+      <SectionHeading title={t('plans.limitsReached')} count={props.total ?? props.hits.length} testId="plans-limits-heading" />
       {shown.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t('plans.noLimits')}</p>
       ) : (
@@ -208,7 +208,7 @@ export function PlansPage(props: PlansPageProps): ReactElement {
                 {t('plans.storesLeftOut', { projects: count(locale, overview.stores_left_out ?? 0, 'project') })}
               </p>
             ) : null}
-            <LimitTimeline hits={overview.limit_events} nameOf={nameOf} />
+            <LimitTimeline hits={overview.limit_events} total={overview.limit_events_total ?? undefined} nameOf={nameOf} />
             {client !== null ? (
               <ThresholdsEditor
                 key={`${String(overview.thresholds.warn_percent)}-${String(overview.thresholds.critical_percent)}`}

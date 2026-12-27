@@ -45,7 +45,11 @@ pub fn limit_holds_until(
     window_reset: Option<i64>,
     read_at: i64,
 ) -> i64 {
-    match hit_reset.or(window_reset.filter(|at| *at > hit_at)) {
+    let after_hit = |at: &i64| *at > hit_at;
+    match hit_reset
+        .filter(after_hit)
+        .or(window_reset.filter(after_hit))
+    {
         Some(at) => at,
         None => hit_at.max(read_at).saturating_add(STALE_AFTER_MS),
     }
@@ -95,7 +99,8 @@ pub fn ring_severity(
     now_utc_ms: i64,
     thresholds: PlanMeterThresholds,
 ) -> RingSeverity {
-    let live = windows.iter().filter(|w| !has_reset(&w.sample, now_utc_ms));
+    let live = (windows.iter())
+        .filter(|w| w.level == PlanWindowLevel::Exhausted || !has_reset(&w.sample, now_utc_ms));
     let tightest = live
         .filter_map(|w| match w.level {
             PlanWindowLevel::Exhausted => Some(100.0),
@@ -206,6 +211,11 @@ mod tests {
         assert_eq!(
             limit_holds_until(-min, Some(60 * min), None, -min),
             60 * min
+        );
+        // A hit reset that is not after the hit (a 0 or a past time) is no reset: 15 minutes.
+        assert_eq!(
+            limit_holds_until(10 * min, Some(0), None, 10 * min),
+            25 * min
         );
     }
 

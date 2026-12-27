@@ -4,8 +4,8 @@ import {
   ALL_DATA_FIELD_TYPES,
   BROKEN_RETURN_REF,
   MISSING_REQUIRED_GIVEN,
+  flowInterfaceFindings,
   nodeContracts,
-  validateFlowInterface,
 } from '@prometheon/contracts';
 import type {
   AgentId,
@@ -39,6 +39,7 @@ import {
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Trash2 } from 'lucide-react';
+import { formatFlowInterfaceFinding } from './subflowProblemWords';
 
 export interface FlowInterfaceEditorDrawerProps {
   /** The agents the flow's nodes name, to check the name each return reads. */
@@ -73,7 +74,9 @@ export function FlowInterfaceEditorDrawer(props: FlowInterfaceEditorDrawerProps)
     ),
     [agents, flowUiMeta, nodes],
   );
-  const problems = useMemo(() => validateFlowInterface({ takes, returns }, contracts), [contracts, returns, takes]);
+  const findings = useMemo(() => flowInterfaceFindings({ takes, returns }, contracts), [contracts, returns, takes]);
+  // Worded at each render, so the sentences follow the chosen language.
+  const problems: readonly FlowInterfaceProblem[] = findings.map((f) => ({ code: f.code, message: formatFlowInterfaceFinding(f) }));
   const setReturn = (at: number, patch: Partial<FlowReturnDef>): void => {
     setReturns(returns.map((each, idx) => (idx === at ? { ...each, ...patch } : each)));
   };
