@@ -2112,15 +2112,18 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       }
       set({ errorMessage: null, gateNotice: null, lastGateError: null, lastGateConflictReason: null });
       const expected_version = gate.version;
+      // The round the person sees the session in: a decision from an earlier round is refused.
+      const round = get().sessions.find((s) => s.id === gate.session_id)?.current_round;
+      const seen = round === undefined ? {} : { round };
       let ok = true;
       let keepOpen = false;
       try {
         if (decision.decision === 'select') {
-          await activeClient.selectGateCards(gate.session_id, gate.gate_id, { expected_version, card_ids: decision.item_ids });
+          await activeClient.selectGateCards(gate.session_id, gate.gate_id, { expected_version, card_ids: decision.item_ids, ...seen });
         } else {
           const req: GateDecisionRequest = options?.confirmOpenComments === true
-            ? { expected_version, decision, confirm_open_comments: true }
-            : { expected_version, decision };
+            ? { expected_version, decision, confirm_open_comments: true, ...seen }
+            : { expected_version, decision, ...seen };
           await activeClient.decideGate(gate.session_id, gate.gate_id, req);
         }
       } catch (err: unknown) {
@@ -2134,7 +2137,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           });
           return false;
         }
-        const stale = err.conflict.reason === 'stale';
+        const stale = err.conflict.reason === 'stale' || err.conflict.reason === 'gate_round_stale';
         keepOpen = stale || err.conflict.reason === 'open_comments';
         set({
           lastGateError: err.conflict.error,

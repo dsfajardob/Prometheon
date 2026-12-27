@@ -101,15 +101,16 @@ use crate::{
     },
     routes::AppState,
     session_driver::{
-        Answer, RUN_GONE, ReturnCardOutcome, SessionDrivers, StoredCheck, edit_session,
-        findings_note, remove_session_card_worktrees,
+        Answer, RUN_GONE, ReturnCardOutcome, StoredCheck, edit_session, findings_note,
+        remove_cards, remove_session_card_worktrees,
     },
     session_estimates::refreshed_session,
     session_storage::SessionStorage,
     sessions_db::{
         RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, build_session_turn,
-        check_answer_gate, compute_session_status, find_next_active_turn_id, gate_closed_by,
-        keeps_ended_status, make_turn_activity_item, next_card_code,
+        card_with_branch_of, check_answer_gate, compute_session_status, find_next_active_turn_id,
+        free_card_code, gate_closed_by, keeps_ended_status, make_turn_activity_item,
+        next_card_code,
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
@@ -2379,9 +2380,7 @@ async fn get_session(
                 return Ok(None);
             };
             // Card Git state is stored by whoever changes it (`card_git`): read, never Git.
-            Ok(Some(
-                with_stopped_by(&store, &state.session_drivers, session).await?,
-            ))
+            Ok(Some(with_stopped_by(&store, session).await?))
         })
         .await?;
     let WorkspaceSearch::Found(session) = found else {
@@ -2395,12 +2394,11 @@ async fn get_session(
 /// A session a route answers with, its stopped work marked from one read of its checkpoints.
 async fn with_stopped_by(
     store: &WorkspaceStore,
-    drivers: &SessionDrivers,
     mut session: Session,
 ) -> Result<Session, DaemonError> {
     let checkpoints = store.db().list_checkpoints(&session.id).await?;
     fill_stopped_by(&mut session, &checkpoints);
-    Box::pin(fill_card_work(store, drivers, &mut session, &checkpoints)).await?;
+    Box::pin(fill_card_work(store, &mut session, &checkpoints)).await?;
     Ok(crate::card_git::present_card_git(session))
 }
 
@@ -2411,7 +2409,6 @@ async fn with_stopped_by(
 /// gate chose it while its work has not started. Reads only.
 async fn fill_card_work(
     store: &WorkspaceStore,
-    drivers: &SessionDrivers,
     session: &mut Session,
     checkpoints: &[SessionCheckpoint],
 ) -> Result<(), DaemonError> {
@@ -2450,11 +2447,7 @@ async fn fill_card_work(
         return Ok(());
     }
     let log = (db.event_store().selection_events(&session.id).await).map_err(DaemonError::from)?;
-    let mut selected = round_selection(&session.cards, gated, &log).unwrap_or_default();
-    let unselected = drivers.unselected_in_round(&session.id, session.current_round);
-    if !unselected.is_empty() {
-        selected.retain(|id| !unselected.contains(id));
-    }
+    let selected = round_selection(&session.cards, gated, &log).unwrap_or_default();
     let progress = turn_card_progress(&session.cards, &selected);
     for turn in (session.turns.iter_mut()).filter(|t| per_card.contains(&t.id)) {
         turn.card_progress = progress;
@@ -2560,9 +2553,7 @@ async fn update_session(
             }
         });
     }
-    Ok(Json(
-        with_stopped_by(&store, &state.session_drivers, saved).await?,
-    ))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 /// One try of [`update_session`] on `session` as read: the saved session and whether YOLO and
@@ -2735,9 +2726,7 @@ async fn update_session_yolo(
         }
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(
-        with_stopped_by(&store, &state.session_drivers, saved?).await?,
-    ))
+    Ok(Json(with_stopped_by(&store, saved?).await?))
 }
 
 async fn delete_session(
@@ -2819,7 +2808,7 @@ async fn create_session_turn(
     wake_driver(&state, &store, &session_id).await;
     Ok((
         StatusCode::CREATED,
-        Json(with_stopped_by(&store, &state.session_drivers, saved).await?),
+        Json(with_stopped_by(&store, saved).await?),
     ))
 }
 
@@ -2879,9 +2868,7 @@ async fn update_session_turn(
         }
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(
-        with_stopped_by(&store, &state.session_drivers, saved).await?,
-    ))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 /// One try of [`update_session_turn`], its open-gate check included; `Ok(None)` when its write
@@ -3724,7 +3711,7 @@ async fn control_one(
             && matches!(control, SessionControl::Stop | SessionControl::Cancel)
             && live_inside(db, &sid).await?
         {
-            let session = with_stopped_by(store, &state.session_drivers, session).await?;
+            let session = with_stopped_by(store, session).await?;
             return Ok((false, (StatusCode::ACCEPTED, Json(session))));
         }
         let next = next.map_err(|err| {
@@ -3750,7 +3737,7 @@ async fn control_one(
         };
         if next == current {
             release_holds(false).await;
-            let session = with_stopped_by(store, &state.session_drivers, session).await?;
+            let session = with_stopped_by(store, session).await?;
             return Ok((false, (StatusCode::ACCEPTED, Json(session))));
         }
         let now = now_utc_ms();
@@ -3863,7 +3850,7 @@ async fn control_one(
         let _ = state.run_manager.cancel_run(run_id).await;
     }
     wake_driver(state, store, &sid).await;
-    let session = with_stopped_by(store, &state.session_drivers, session).await?;
+    let session = with_stopped_by(store, session).await?;
     Ok((true, (StatusCode::ACCEPTED, Json(session))))
 }
 
@@ -3883,9 +3870,7 @@ async fn delete_session_turn(
         }
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(
-        with_stopped_by(&store, &state.session_drivers, saved).await?,
-    ))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 /// One try of [`delete_session_turn`]; `Ok(None)` when its write met another write.
@@ -4113,7 +4098,7 @@ pub(crate) async fn add_session_card(
     if !is_chat_draft {
         wake_driver(state, &store, session_id).await;
     }
-    let saved = with_stopped_by(&store, &state.session_drivers, saved).await?;
+    let saved = with_stopped_by(&store, saved).await?;
     Ok((saved, code))
 }
 
@@ -4159,9 +4144,18 @@ async fn create_session_card_once(
         Some(code) => code,
         None => {
             let issued = store.db().card_code_high(&session_id).await?;
-            next_card_code(&session.cards, issued)
+            next_card_code(&session_id, &session.cards, issued)
         }
     };
+
+    // Two codes that make one branch name ("K 1", "k-1" and "K-1") would share one card branch.
+    if let Some(other) = card_with_branch_of(&session_id, &session.cards, &code) {
+        let why = format!(
+            "Card {} already has the branch the code '{code}' makes; choose another code",
+            other.code
+        );
+        return Err(unprocessable_field("code", "card_branch_taken", why));
+    }
 
     // A card starts on the Backlog; only its work moves it on.
     if req.column != BoardColumn::Backlog {
@@ -4308,9 +4302,7 @@ async fn change_card(
     let saved = store.db().get_session(&session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
     let saved = refreshed_session(store, &state.run_manager, saved).await;
-    Ok(Json(
-        with_stopped_by(store, &state.session_drivers, saved).await?,
-    ))
+    Ok(Json(with_stopped_by(store, saved).await?))
 }
 
 /// Hands a person's change of a card to the session's driver and answers what it decided.
@@ -4333,7 +4325,8 @@ async fn ask_card_change(
             | Answer::CardDeleted(_)
             | Answer::TakenBack(_)
             | Answer::Requeued(_)
-            | Answer::TimingApplied,
+            | Answer::TimingApplied
+            | Answer::Settled(_),
         )
         | None => Err(crate::delivery_routes::unexpected()),
     }
@@ -4687,7 +4680,7 @@ async fn start_round_now(
         return Err(Spec002ApiError::conflict(why, Vec::new()));
     };
     wake_driver(&state, &store, &sid).await;
-    let saved = with_stopped_by(&store, &state.session_drivers, saved).await?;
+    let saved = with_stopped_by(&store, saved).await?;
     Ok((StatusCode::ACCEPTED, Json(saved)))
 }
 
@@ -4740,7 +4733,7 @@ async fn stop_rounds(
         }
     };
     wake_driver(&state, &store, &sid).await;
-    let saved = with_stopped_by(&store, &state.session_drivers, saved).await?;
+    let saved = with_stopped_by(&store, saved).await?;
     Ok((StatusCode::ACCEPTED, Json(saved)))
 }
 
@@ -5058,9 +5051,7 @@ async fn delete_session_card(
                     Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
                 })?;
                 let saved = refreshed_session(&store, &state.run_manager, saved).await;
-                Ok(Json(
-                    with_stopped_by(&store, &state.session_drivers, saved).await?,
-                ))
+                Ok(Json(with_stopped_by(&store, saved).await?))
             }
             Some(Answer::CardDeleted(Err((code, why)))) => {
                 let field = field_err("card_id", code, why.clone());
@@ -5074,6 +5065,7 @@ async fn delete_session_card(
                 | Answer::TakenBack(_)
                 | Answer::Requeued(_)
                 | Answer::TimingApplied
+                | Answer::Settled(_)
                 | Answer::CardChanged(_),
             )
             | None => Err(crate::delivery_routes::unexpected()),
@@ -5096,7 +5088,7 @@ async fn delete_session_card(
         {
             return Err(card_refused(locked_code(&locked), locked.to_string()));
         }
-        session.cards.retain(|card| card.id != card_id);
+        remove_cards(&mut session, &[&card_id]);
         recompute_status_preserving_explicit_pause(&mut session, false);
         session.updated_at_utc_ms = now_utc_ms();
         if let Some(saved) = write_session(&store, &session, read).await? {
@@ -5105,9 +5097,7 @@ async fn delete_session_card(
     };
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(
-        with_stopped_by(&store, &state.session_drivers, saved).await?,
-    ))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 async fn return_session_card(
@@ -5212,6 +5202,7 @@ async fn return_card_to_backlog_inner(
                 | Answer::CardDeleted(_)
                 | Answer::TakenBack(_)
                 | Answer::TimingApplied
+                | Answer::Settled(_)
                 | Answer::CardChanged(_),
             )
             | None => return Err(crate::delivery_routes::unexpected()),
@@ -5232,8 +5223,7 @@ async fn return_card_to_backlog_inner(
             if !live_work {
                 let refreshed =
                     refreshed_session(&store, &state.run_manager, session.clone()).await;
-                if let Ok(filled) = with_stopped_by(&store, &state.session_drivers, refreshed).await
-                {
+                if let Ok(filled) = with_stopped_by(&store, refreshed).await {
                     live_work = filled
                         .active_nodes
                         .as_ref()
@@ -5318,10 +5308,7 @@ async fn return_card_to_backlog_inner(
     let saved = store.db().get_session(session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    Ok((
-        with_stopped_by(&store, &state.session_drivers, saved).await?,
-        outcome,
-    ))
+    Ok((with_stopped_by(&store, saved).await?, outcome))
 }
 
 /// Tries the merge of a card that a failed merge left in Blocked again, through the session's
@@ -5348,9 +5335,7 @@ async fn retry_card_merge(
     let saved = store.db().get_session(&session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    Ok(Json(
-        with_stopped_by(&store, &state.session_drivers, saved).await?,
-    ))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 /// Puts taken-back cards (one, some, or every one; an empty body means every one) from Done
@@ -5377,9 +5362,7 @@ async fn requeue_taken_back_cards(
             let saved = saved.ok_or_else(|| {
                 Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
             })?;
-            Ok(Json(
-                with_stopped_by(&store, &state.session_drivers, saved).await?,
-            ))
+            Ok(Json(with_stopped_by(&store, saved).await?))
         }
         Some(Answer::Requeued(Err((code, why)))) => {
             Err(crate::delivery_routes::refused("card_ids", code, why))
@@ -5392,6 +5375,7 @@ async fn requeue_taken_back_cards(
             | Answer::CardDeleted(_)
             | Answer::TakenBack(_)
             | Answer::TimingApplied
+            | Answer::Settled(_)
             | Answer::CardChanged(_),
         )
         | None => Err(crate::delivery_routes::unexpected()),
@@ -5600,7 +5584,11 @@ pub(crate) fn apply_card_drafts(
             continue;
         }
 
-        let code = explicit_code.unwrap_or_else(|| next_card_code(&session.cards, issued));
+        // A code whose branch another card has is renamed: a sync never fails on it.
+        let code = match explicit_code {
+            Some(code) => free_card_code(&session_id, &session.cards, code),
+            None => next_card_code(&session_id, &session.cards, issued),
+        };
         synced_summaries.push(format!("{code}: {trimmed_title}"));
         synced_codes.push(code.clone());
 
@@ -5859,9 +5847,7 @@ async fn sync_turn_cards(
     };
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(
-        with_stopped_by(&store, &state.session_drivers, saved).await?,
-    ))
+    Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
 /// One try of [`sync_turn_cards`]: the drafts are applied to `session` as read; `Ok(None)` when
@@ -6609,7 +6595,8 @@ async fn apply_spec_revision_version(
 /// written once, then the session part ([`revise_session_once`]) is tried on the session as read
 /// and, after a write by a card or a turn change, on the session read again. When the session
 /// part does not land (another revision moved the session's specification version meanwhile,
-/// 409 `spec_revised_meanwhile`; the target turn is gone, 422; the tries run out), the stored
+/// 409 `spec_revised_meanwhile`; a run started since the driver was asked, 409
+/// `session_running`; the target turn is gone, 422; the tries run out), the stored
 /// specification version is left behind with no session pointing to it, as it always was when
 /// the session write failed.
 async fn revise_session_spec(
@@ -6663,6 +6650,8 @@ async fn revise_session_spec(
         ));
     }
 
+    // Asked before the new version is written: a refusal leaves no version behind.
+    refuse_while_working(&state, &store, &session).await?;
     let now = now_utc_ms();
     let (next_spec_version, rewritten) =
         apply_spec_revision_version(&store, &session, &detail, &req, now).await?;
@@ -6674,8 +6663,13 @@ async fn revise_session_spec(
     // Only the session part is tried again: the new specification version is written once.
     let read_spec_version = session.spec_version;
     let mut tries = SessionTries::new(&store, session);
+    let mut retry = false;
     let (saved, plan, comment_turn_id) = loop {
         let session = tries.next().await?;
+        // Only a write met since the driver was asked (a run may have started) asks it again.
+        if std::mem::replace(&mut retry, true) {
+            refuse_while_working(&state, &store, &session).await?;
+        }
         // Another revision that landed meanwhile is never set back to this one's version.
         if session.spec_version != read_spec_version {
             let now_at = session
@@ -6720,13 +6714,49 @@ async fn revise_session_spec(
     wake_driver(&state, &store, &session_id).await;
 
     Ok(Json(ReviseSessionSpecResponse {
-        session: with_stopped_by(&store, &state.session_drivers, saved).await?,
+        session: with_stopped_by(&store, saved).await?,
         spec_version: Some(next_spec_version),
         reset_turn_id: plan.reset_turn_id,
         reopened_turn_ids: plan.reopened_turn_ids,
         preserved_card_ids: plan.preserved_card_ids,
         replaced_card_ids: plan.replaceable_card_ids,
     }))
+}
+
+/// A spec revision would take cards and turns away from work that goes on: 409
+/// `session_running` while the session's driver still has a card or a step running, whatever
+/// the status reads (a round waiting at one card's gate may run another). Paused, or waiting
+/// only at gates, it is revised; with no driver alive (or no flow to drive) nothing runs.
+async fn refuse_while_working(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    session: &Session,
+) -> Result<(), Spec002ApiError> {
+    let (drivers, sid) = (&state.session_drivers, &session.id);
+    if session.launch_snapshot.is_none() || !drivers.driving(sid) {
+        return Ok(());
+    }
+    let (store, runs) = (Arc::clone(store), Arc::clone(&state.run_manager));
+    let command = vec![SessionCommand::CheckWorkSettled];
+    match drivers.ask(store, runs, sid.clone(), command).await?.pop() {
+        Some(Answer::Settled(Ok(()))) => Ok(()),
+        Some(Answer::Settled(Err((code, why)))) => {
+            let field = field_err("status", code, why.clone());
+            Err(Spec002ApiError::conflict(why, vec![field]))
+        }
+        Some(
+            Answer::Delivered(_)
+            | Answer::BroughtIn(_)
+            | Answer::Tidied(_)
+            | Answer::Committed
+            | Answer::CardDeleted(_)
+            | Answer::TakenBack(_)
+            | Answer::Requeued(_)
+            | Answer::TimingApplied
+            | Answer::CardChanged(_),
+        )
+        | None => Err(crate::delivery_routes::unexpected()),
+    }
 }
 
 /// The session part of one try of [`revise_session_spec`] on `session` as read, at the spec
@@ -6794,10 +6824,8 @@ async fn revise_session_once(
             session.current_round = t.round;
         }
     }
-    if !plan.replaceable_card_ids.is_empty() {
-        let replace_set: HashSet<&CardId> = plan.replaceable_card_ids.iter().collect();
-        session.cards.retain(|c| !replace_set.contains(&c.id));
-    }
+    let replaced: Vec<&CardId> = plan.replaceable_card_ids.iter().collect();
+    remove_cards(&mut session, &replaced);
 
     recompute_status_preserving_explicit_pause(&mut session, !plan.reopened_turn_ids.is_empty());
     session.updated_at_utc_ms = now;
@@ -6816,6 +6844,27 @@ mod tests {
     use serde_json::json;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A card an agent syncs whose code makes the branch of a card on the board (case ignored)
+    /// is renamed with the next free suffix, and one without a code skips a taken branch: the
+    /// sync never fails on it.
+    #[test]
+    fn a_synced_card_whose_branch_is_taken_is_renamed() -> TestResult {
+        let mut s = session()?;
+        let drafts = serde_json::from_value(json!([
+            {"code": "c-1", "title": "Twin", "brief": ""},
+            {"code": "c 2", "title": "Typed", "brief": ""},
+            {"title": "Coded by the app", "brief": ""},
+        ]))?;
+        let synced = apply_card_drafts(&mut s, 0, drafts, "Agent", &[], 2, 0, None);
+        assert!(
+            synced.is_ok(),
+            "the sync is never refused on a taken branch"
+        );
+        let codes: Vec<&str> = s.cards.iter().map(|c| c.code.as_str()).collect();
+        assert_eq!(codes, ["C-1", "c-1-2", "c 2", "C-3"]);
+        Ok(())
+    }
 
     fn session() -> Result<Session, serde_json::Error> {
         let turn = json!({"id": "trn", "session_id": "ses", "order_index": 0, "round": 1, "title": "Build",

@@ -6901,7 +6901,18 @@ mod tests {
                 3,
                 BreakReason::MaxIterationsReached,
             ),
-            ("**Approved**", None, 3, BreakReason::MaxIterationsReached),
+            (
+                "**Approved**",
+                None,
+                1,
+                BreakReason::DataConditionMet { predicate_index: 0 },
+            ),
+            (
+                "Ok, but the login test fails",
+                None,
+                3,
+                BreakReason::MaxIterationsReached,
+            ),
             (
                 "",
                 Some(envelope.clone()),

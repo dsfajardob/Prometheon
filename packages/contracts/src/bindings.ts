@@ -2311,6 +2311,11 @@ export type ChildSessionLink = {
 	 *  the flow step was handed. A restart makes the same branch again from it.
 	 */
 	start_commits: { [key in string]: string },
+	/**
+	 *  Per Git folder it may only read (`LinkedFolder::id`), the lines of its
+	 *  `git status --porcelain` when this session started: its end refuses only what differs.
+	 */
+	read_only_status?: { [key in string]: string[] } | null,
 	/**  The card whose work the step does, when it runs once per card. */
 	card_code?: string | null,
 	/**
@@ -4748,7 +4753,9 @@ export type GateConflictReason =
 /**  A turn change that would pass the turn's open gate (decide the gate first). */
 "gate_open" | 
 /**  The card still has open inline review comments; confirm approval to continue anyway. */
-"open_comments";
+"open_comments" | 
+/**  The decision names a round the session is no longer in (`gate_round_stale`). */
+"gate_round_stale";
 
 export type GateDecision = { decision: "approve" } | { decision: "send_back"; note: string } | 
 /**  The ids of the chosen items, for `GateKind::SelectItems`. */
@@ -4776,6 +4783,11 @@ export type GateDecisionRequest = {
 	expected_version: number,
 	decision: GateDecision,
 	confirm_open_comments?: boolean | null,
+	/**
+	 *  The session's round the person saw the gate in; another round answers 409
+	 *  `gate_round_stale`. Absent: not checked.
+	 */
+	round?: number | null,
 };
 
 export type GateId = string;
@@ -9642,6 +9654,8 @@ export type SelectCandidateResponse = {
 export type SelectCardsRequest = {
 	expected_version: number,
 	card_ids: CardId[],
+	/**  As [`GateDecisionRequest::round`]. */
+	round?: number | null,
 };
 
 export type Session = {
@@ -10012,6 +10026,12 @@ dependency?: CardDependencyEdit | null } |
  *  delivery status bar would show them waiting. Nothing else changes.
  */
 { type: "delivery_timing_changed" } | 
+/**
+ *  Answer whether card or step work of the session has not settled: a run going (a card's,
+ *  a step's or a step check's) or a card's run about to start. Changes nothing; a spec
+ *  revision is refused while it has.
+ */
+{ type: "check_work_settled" } | 
 /**
  *  Commit the session's changed documents of record onto its own branch, when the project
  *  syncs them (DOCUMENTS-04); a failure is said on `turn_id` and never fails anything.

@@ -133,6 +133,7 @@ fn inside(
         depth: NonZeroU32::new(u32::try_from(path.len())?).ok_or("depth")?,
         session_path: path,
         start_commits: BTreeMap::new(),
+        read_only_status: None,
         card_code: None,
         paused_with_parent: None,
         given_values: None,

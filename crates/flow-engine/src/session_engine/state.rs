@@ -19,7 +19,7 @@ use super::{
     integration::{IntegrationEnd, all_settled, integration_due, integration_step},
     rounds::{RoundPlan, fold_round_end},
 };
-use crate::output_checks::{RepairDecision, decide_repair, verdict_approval};
+use crate::output_checks::{RepairDecision, VERDICT_RULE, decide_repair, verdict_approval};
 
 /// One attempt at one unit of a turn's work: the checkpoint key without its session.
 /// `card_id` is `None` when the step runs once over its whole input.
@@ -1093,7 +1093,7 @@ pub fn read_verdict(value: Option<&FlowValue>) -> Result<bool, OutputFinding> {
         .and_then(verdict_approval)
         .ok_or_else(|| OutputFinding {
             severity: FindingSeverity::Error,
-            message: "The verdict could not be read: answer approved or rejected first.".to_owned(),
+            message: format!("The verdict could not be read. {VERDICT_RULE}."),
             path: None,
         })
 }

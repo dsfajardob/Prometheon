@@ -629,7 +629,7 @@ mod tests {
         };
         for (a_text, b_text, rounds, reason, expected) in [
             (
-                "rejected: missing tests",
+                "rejected\nmissing tests",
                 "approved",
                 1,
                 &data,
@@ -637,13 +637,13 @@ mod tests {
             ),
             (
                 "approved",
-                "rejected: security issue",
+                "rejected\nsecurity issue",
                 1,
                 &data,
                 not(1, &data),
             ),
             (
-                "rejected: missing tests",
+                "rejected\nmissing tests",
                 "approved",
                 3,
                 &limit,

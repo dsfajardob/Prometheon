@@ -491,19 +491,54 @@ fn highest_card_code(cards: &[SessionCard]) -> u32 {
 /// Generates the next sequential board card code (`C-1`, `C-2`, ...) above every code the
 /// session holds and above `issued`, the highest it ever issued
 /// (`WorkspaceDb::card_code_high`): a deleted card's code is never issued again, so a new
-/// card never gets the branch a deleted one left.
+/// card never gets the branch a deleted one left. A code whose branch a card of `sid` has
+/// ([`card_with_branch_of`], a typed `C 5` for `C-5`) is skipped.
 #[must_use]
-pub fn next_card_code(cards: &[SessionCard], issued: u32) -> String {
-    let existing_codes: HashSet<&str> = cards.iter().map(|card| card.code.as_str()).collect();
+pub fn next_card_code(sid: &SessionId, cards: &[SessionCard], issued: u32) -> String {
     let max_suffix = highest_card_code(cards).max(issued);
 
     let mut candidate_num = max_suffix.saturating_add(1).max(1);
     loop {
         let candidate = format!("C-{candidate_num}");
-        if !existing_codes.contains(candidate.as_str()) {
+        if card_with_branch_of(sid, cards, &candidate).is_none() {
             return candidate;
         }
         candidate_num = candidate_num.saturating_add(1);
+    }
+}
+
+/// The card of session `sid` on `cards` whose branch is the one `code` makes, compared without
+/// case (a file system that ignores case keeps one of the two): two such cards would share one
+/// branch. `None` when `code` makes no branch.
+#[must_use]
+pub fn card_with_branch_of<'a>(
+    sid: &SessionId,
+    cards: &'a [SessionCard],
+    code: &str,
+) -> Option<&'a SessionCard> {
+    let branch = flow_contracts::card_branch_name(sid, code)?.to_ascii_lowercase();
+    let same = |c: &&SessionCard| {
+        flow_contracts::card_branch_name(sid, &c.code)
+            .is_some_and(|b| b.eq_ignore_ascii_case(&branch))
+    };
+    cards.iter().find(same)
+}
+
+/// `code`, or when another card has its branch ([`card_with_branch_of`]) the first
+/// `<code>-<n>` (`n` from 2) whose branch is free: a card an agent syncs is renamed, never
+/// refused.
+#[must_use]
+pub fn free_card_code(sid: &SessionId, cards: &[SessionCard], code: String) -> String {
+    if card_with_branch_of(sid, cards, &code).is_none() {
+        return code;
+    }
+    let mut n: u32 = 2;
+    loop {
+        let candidate = format!("{code}-{n}");
+        if card_with_branch_of(sid, cards, &candidate).is_none() {
+            return candidate;
+        }
+        n = n.saturating_add(1);
     }
 }
 
@@ -2452,8 +2487,8 @@ mod tests {
             (db.update_session(&shrunk, grown.updated_at_utc_ms).await?).ok_or("no session")?;
         let issued = db.card_code_high(&sid).await?;
         assert_eq!(issued, 2);
-        assert_eq!(next_card_code(&shrunk.cards, issued), "C-3");
-        assert_eq!(next_card_code(&shrunk.cards, 0), "C-2");
+        assert_eq!(next_card_code(&sid, &shrunk.cards, issued), "C-3");
+        assert_eq!(next_card_code(&sid, &shrunk.cards, 0), "C-2");
 
         // What a read derives is never stored, whoever writes the filled copy back.
         let mut filled = shrunk.clone();

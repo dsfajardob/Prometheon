@@ -122,7 +122,7 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
     stub.gates = [];
     fireEvent.click(mergeBtn);
     await waitFor(() => { expect(stub.decides).toHaveLength(1); });
-    expect(stub.decides[0]).toEqual({ url: 'http://daemon/api/sessions/ses_r/gates/gat_1/decide', body: { expected_version: 3, decision: { decision: 'approve' } } });
+    expect(stub.decides[0]).toEqual({ url: 'http://daemon/api/sessions/ses_r/gates/gat_1/decide', body: { expected_version: 3, round: 1, decision: { decision: 'approve' } } });
     await waitFor(() => { expect(screen.queryByTestId('card-review-merge')).toBeNull(); });
     expect(useSessionStore.getState().cardDiff?.cardId).toBe('crd_1');
 
@@ -154,13 +154,13 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
     fireEvent.click(submit);
     expect((await screen.findByTestId('card-review-refusal')).textContent).toBe('The gate changed since you saw it');
     expect(screen.getByTestId('card-review-merge')).toBeTruthy();
-    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, decision: { decision: 'send_back', note: 'Add null check' } });
+    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, round: 1, decision: { decision: 'send_back', note: 'Add null check' } });
 
     stub.decideReply = { status: 202, body: {} };
     stub.gates = [];
     fireEvent.click(screen.getByTestId('card-review-send-back-submit'));
     await waitFor(() => { expect(stub.decides).toHaveLength(2); });
-    expect(stub.decides[1]?.body).toEqual({ expected_version: 3, decision: { decision: 'send_back', note: 'Add null check' } });
+    expect(stub.decides[1]?.body).toEqual({ expected_version: 3, round: 1, decision: { decision: 'send_back', note: 'Add null check' } });
     await waitFor(() => { expect(screen.queryByTestId('card-review-merge')).toBeNull(); });
   });
 
@@ -302,7 +302,7 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
     stub.gates = [];
     fireEvent.click(submit);
     await waitFor(() => { expect(stub.decides).toHaveLength(1); });
-    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, decision: { decision: 'send_back', note: '' } });
+    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, round: 1, decision: { decision: 'send_back', note: '' } });
 
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(json([{ ...makeComment(), side: 'Sideways' }]))));
     await expect(createSpec003ApiClient('http://daemon').listCardComments?.('ses_r', 'crd_1')).rejects.toThrow('ReviewComment[0].side');
@@ -333,8 +333,8 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
     stub.gates = [];
     fireEvent.click(screen.getByTestId('card-review-open-comments-confirm'));
     await waitFor(() => { expect(stub.decides).toHaveLength(2); });
-    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, decision: { decision: 'approve' } });
-    expect(stub.decides[1]?.body).toEqual({ expected_version: 2, decision: { decision: 'approve' }, confirm_open_comments: true });
+    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, round: 1, decision: { decision: 'approve' } });
+    expect(stub.decides[1]?.body).toEqual({ expected_version: 2, round: 1, decision: { decision: 'approve' }, confirm_open_comments: true });
     await waitFor(() => { expect(screen.queryByRole('alertdialog')).toBeNull(); });
   });
 

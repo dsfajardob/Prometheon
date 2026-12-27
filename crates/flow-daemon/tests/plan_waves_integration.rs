@@ -119,7 +119,7 @@ async fn boot(dirs: &Dirs) -> TestResult<(RunningDaemon, Value)> {
     let cards =
         r#"[{"code":"K-1","title":"One","brief":"x"},{"code":"K-2","title":"Two","brief":"y"}]"#;
     let script = format!(
-        "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) if [ -f \"$d/reject\" ]; then echo 'rejected: vague'; else echo approved; fi ;;\n\
+        "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) if [ -f \"$d/reject\" ]; then printf 'rejected\\nvague\\n'; else echo approved; fi ;;\n\
          *WRITE_SPEC*) n=0; while [ ! -f \"$d/go\" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done; printf '# Spec\\n' > spec.md; echo written ;;\n\
          *MAKE_CARDS*) echo x >> \"$d/plan.log\"; printf '%s\\n' '{cards}' ;;\n*) echo x >> \"$d/build.log\"; echo built ;;\nesac\n",
         dirs.2.path().display()

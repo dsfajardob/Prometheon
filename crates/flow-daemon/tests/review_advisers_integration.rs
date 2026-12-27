@@ -463,7 +463,7 @@ async fn code_adviser_stops_yolo_and_unreadable_last_adviser_or_failed_read_spen
     const CODE_REJ: &str = "Code check found a blocking issue.";
     const CODE_OK: &str = "Code check passed.";
     const LAST_OK: &str = "Last adviser looks good.";
-    const UNREADABLE: &str = "The verdict could not be read: answer approved or rejected first.";
+    const UNREADABLE: &str = "The verdict could not be read. Answer with the verdict word first, e.g. `Approved` or `Rejected: <reason>`.";
 
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
