@@ -22,8 +22,8 @@ const CAPABILITY_LABELS: Readonly<Record<PlatformCapability, string>> = {
   open_url: 'Opening links in your browser',
 };
 
-const STATUS: Readonly<Record<CapabilityAvailability['status'], { readonly label: string; readonly tone: BadgeTone }>> = {
-  supported: { label: 'Available', tone: 'success' },
+/** The badge of a service that is limited or missing; an available one shows no row. */
+const STATUS: Readonly<Record<Exclude<CapabilityAvailability['status'], 'supported'>, { readonly label: string; readonly tone: BadgeTone }>> = {
   fallback: { label: 'Limited', tone: 'warning' },
   unsupported: { label: 'Not available', tone: 'neutral' },
 };
@@ -62,7 +62,7 @@ export interface PlatformServicesPanelProps {
   readonly getDataFolder?: (() => Promise<string>) | undefined;
 }
 
-/** This computer: what the OS provides, the keep-awake preference and the app's data folder. One quiet list. */
+/** This computer: the keep-awake preference, the app's data folder, and only the services that are limited or missing. */
 export function PlatformServicesPanel(props: PlatformServicesPanelProps): ReactElement {
   const { client, getDataFolder } = props;
   const { report, failed } = useCapabilities(client);
@@ -102,13 +102,19 @@ export function PlatformServicesPanel(props: PlatformServicesPanelProps): ReactE
   };
 
   const awakeReason = awake === null ? null : availabilityReason(awake.availability);
-  const missingTools = (report?.host_tools ?? []).filter((t) => !t.found);
+  const limited = (report?.capabilities ?? []).flatMap(({ capability, availability }) => {
+    const reason = availabilityReason(availability);
+    return availability.status === 'supported' || reason === null ? [] : [{ capability, status: availability.status, reason }];
+  });
+  // Keep-awake already shows its reason under its switch.
+  const listed = limited.filter((c) => c.capability !== 'keep_awake' || awakeReason === null);
 
   return (
     <div id={PLATFORM_SETTINGS_ANCHOR} className="flex max-w-2xl flex-col gap-1" data-testid="platform-services-panel">
       <h2 id="settings-section-platform-heading" className="text-sm font-semibold tracking-tight text-foreground">This computer</h2>
       <p className="text-xs text-muted-foreground" data-testid="platform-os">
         {report !== null ? `Prometheon runs on ${OS_LABELS[report.os]}.` : failed ? 'What this computer provides could not be read.' : 'Reading what this computer provides…'}
+        {report !== null && limited.length === 0 ? <span data-testid="platform-all-available"> Everything this app uses is available on this computer.</span> : null}
       </p>
       <SettingRow
         label="Keep the computer awake while sessions run"
@@ -126,27 +132,23 @@ export function PlatformServicesPanel(props: PlatformServicesPanelProps): ReactE
       {awakeReason !== null ? <p className="-mt-2 pb-2 text-xs text-muted-foreground" data-testid="platform-keep-awake-notice">{awakeReason}</p> : null}
       {getDataFolder !== undefined && folder !== null ? (
         <SettingRow label="Data folder" description="Settings and the definitions of your agents and flows." source="app_default" error={openNote} testId="platform-data-folder">
-          <span className="max-w-72 truncate font-mono text-xs text-foreground" title={folder}>{folder}</span>
-          <Button variant="ghost" size="xs" testId="platform-open-data-folder" onClick={(): void => { void openFolder(folder); }}>Open data folder</Button>
+          {(control) => (
+            <>
+              <output {...control} className="max-w-72 truncate font-mono text-xs text-muted-foreground" title={folder} data-testid="platform-data-folder-path">{folder}</output>
+              <Button variant="ghost" size="xs" testId="platform-open-data-folder" onClick={(): void => { void openFolder(folder); }}>Open data folder</Button>
+            </>
+          )}
         </SettingRow>
       ) : null}
-      {report !== null ? (
+      {listed.length > 0 ? (
         <ul className="flex flex-col gap-2 py-3" data-testid="platform-capabilities">
-          {report.capabilities.map(({ capability, availability }) => {
-            const reason = availabilityReason(availability);
-            return (
-              <li key={capability} className="flex flex-col gap-0.5" data-testid={`platform-capability-${capability}`} data-status={availability.status}>
-                <span className="flex items-center justify-between gap-4 text-sm text-foreground">
-                  {CAPABILITY_LABELS[capability]}
-                  <Badge tone={STATUS[availability.status].tone}>{STATUS[availability.status].label}</Badge>
-                </span>
-                {reason !== null ? <span className="text-xs text-muted-foreground">{reason}</span> : null}
-              </li>
-            );
-          })}
-          {missingTools.map((tool) => (
-            <li key={tool.name} className="text-xs text-muted-foreground" data-testid={`platform-missing-tool-${tool.name}`}>
-              <span className="font-mono text-foreground">{tool.name}</span> is not installed. To get {CAPABILITY_LABELS[tool.capability].toLowerCase()}, install it yourself with your system’s package manager; Prometheon installs nothing.
+          {listed.map(({ capability, status, reason }) => (
+            <li key={capability} className="flex flex-col gap-0.5" data-testid={`platform-capability-${capability}`} data-status={status}>
+              <span className="flex items-center justify-between gap-4 text-sm text-foreground">
+                {CAPABILITY_LABELS[capability]}
+                <Badge tone={STATUS[status].tone}>{STATUS[status].label}</Badge>
+              </span>
+              <span className="text-xs text-muted-foreground">{reason}</span>
             </li>
           ))}
         </ul>
