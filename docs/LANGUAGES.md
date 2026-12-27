@@ -1,0 +1,215 @@
+# Prometheon Language Packs
+
+How to write, test and install a language for Prometheon. English is built into the app. Every other language is a **language pack**: two JSON files that anyone can write and the user installs.
+
+## Who owns what
+
+- **Prometheon's team owns the core app and this format. It does not own any language but English.** Languages belong to the people who translate them. Our own Spanish is a pack like anyone else's: it lives outside the core and gets no special treatment.
+- **Nobody at Prometheon reviews a pack.** Before a pack is installed, the app says who translated it and that Prometheon did not check it. The user confirms, and can remove the pack at any time.
+- **There is no catalog of packs and no marketplace now.** A pack is installed from a folder or a file the user picks. Nothing is downloaded, and nothing updates by itself.
+- **The core finds packs in one place only:** the ones the user installed. It never looks in a folder next to the app, in a plugin, or on the network.
+- **A pack is data, never code.** It holds text. It cannot run anything, change a screen's layout or read a file.
+
+> **Status.** This is the agreed format (D-092). The wire types are in `crates/flow-contracts/src/languages.rs` and the checks in `crates/flow-engine/src/language_pack.rs`. Loading and serving packs, the language picker and the `language check` command arrive with Line C step 2; until then the routes below do not answer.
+
+## 1. What a pack is
+
+A folder with two files:
+
+```text
+es/
+├── prometheon-language.json     # the manifest: what the pack is and who wrote it
+└── catalog.json                 # the catalog: message key → translated text
+```
+
+The same pack can be passed around as one file, `<tag>.prometheon-language-pack.json`, which holds both: `{ "manifest": { … }, "catalog": { … } }`. That file is the only "archive" form; there is no zip.
+
+### 1.1 The manifest: `prometheon-language.json`
+
+```json
+{
+  "schema_version": 1,
+  "language": "es",
+  "name": "Español",
+  "english_name": "Spanish",
+  "version": "1.0.0",
+  "author": "Your name or group",
+  "homepage": "https://example.org/prometheon-es",
+  "license": "MIT",
+  "core": { "min": "0.1.0", "max": "0.1.0" },
+  "catalog": "catalog.json"
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `schema_version` | Yes | `1`. The pack format, raised only on a breaking change. |
+| `language` | Yes | The language tag (§1.2). It is also the pack's folder name once installed. |
+| `name` | Yes | The language named in itself (`Español`), as the language picker shows it. |
+| `english_name` | No | The language named in English (`Spanish`). |
+| `version` | Yes | The pack's own version, `MAJOR.MINOR.PATCH`. |
+| `author` | Yes | Who translated it. Shown in the notice before install. Nobody checks it. |
+| `homepage` | No | Where the pack lives. Shown as text; the app never opens or fetches it. |
+| `license` | No | An SPDX license identifier. |
+| `core.min` | Yes | The oldest core version the pack works with, `MAJOR.MINOR.PATCH`. |
+| `core.max` | No | The newest core version the author checked the pack against. |
+| `catalog` | Yes | The catalog's file name beside the manifest: a plain `.json` name, no folder. |
+
+Each text field is at most 200 characters, and the manifest file at most 16 KiB.
+
+### 1.2 The language tag
+
+A tag is `language[-Script][-REGION]` in its usual case: `es`, `pt-BR`, `es-419`, `zh-Hans`, `zh-Hans-CN`. The language is two or three lowercase letters, the script four letters with the first one capital, the region two capitals or three digits. Nothing else is accepted, and `en` is taken: English cannot be replaced by a pack.
+
+One pack is one tag. `es` and `es-MX` are two packs that know nothing of each other; a regional pack holds every message it wants shown, not only the ones that differ.
+
+### 1.3 The catalog
+
+A flat JSON object from message key to text:
+
+```json
+{
+  "language.label": "Idioma",
+  "language.changed": "La aplicación ahora habla {language}.",
+  "home.activity.day.cards.one": "{day}: {n} tarjeta entregada",
+  "home.activity.day.cards.other": "{day}: {n} tarjetas entregadas"
+}
+```
+
+- **Keys** are the keys of the English catalog. A key is 1 to 120 of `A-Z a-z 0-9 . _ -`.
+- **Messages** are plain text, at most 4,000 characters. They are drawn as text: no HTML, no markdown. A line break and a tab are allowed; no other control character is.
+- **Placeholders.** `{name}` marks a value the app fills in. A translation must hold exactly the placeholders of the English message: the same names, each as many times. Their order is free.
+- **Plurals.** There is no plural syntax. Where English needs two forms the app has two keys (`….one` and `….other`) and picks by count. Translate both; a language with more forms words its `other` message so it reads right for any count.
+- **Dates, numbers and durations** are written by the app from the language tag and the user's regional settings. A pack does not format them.
+
+The catalog file is at most 2 MiB and 20,000 keys. (The English catalog is about a third of a megabyte and 6,000 keys.)
+
+## 2. Where the English keys come from
+
+English is typed source in the core (`packages/ui/src/i18n/en.ts`), so a wrong key in the app is a compile error. The core exports it as data:
+
+```sh
+node scripts/export-english-catalog.mjs            # writes definitions/languages/en.json
+node scripts/export-english-catalog.mjs --check    # exits 1 when the file is stale
+```
+
+`definitions/languages/en.json` is the one list of English keys and messages. It has the catalog's own shape (a flat map, keys in order), so:
+
+- the daemon checks every pack against it;
+- a translator starts a pack by copying it to `catalog.json` and translating the values;
+- a pack's repository keeps a copy of the `en.json` of the core version it was checked against, and tests itself with it (§5).
+
+The file changes with the core: each core version can add, drop or reword messages. That is why a pack names the core versions it fits.
+
+## 3. What is checked
+
+The checks run when a pack is previewed, when it is installed, and again on every read of an installed pack (so they are right after the core was updated). They are pure functions in `flow-engine`, the same ones `language check` runs.
+
+A pack is **refused**, and nothing is written, only for what makes it unsafe or unreadable:
+
+| Code | When |
+| --- | --- |
+| `unreadable` | A file is missing, is a link, or is not JSON of the right shape. |
+| `unsafe_tag` | The tag is not `language[-Script][-REGION]` in its usual case. |
+| `builtin_language` | The tag is `en`. |
+| `unsupported_schema_version` | A pack format this core does not read. |
+| `invalid_manifest` | A manifest field is empty, too long or not in its form; the field is named. |
+| `needs_newer_core` | The core is older than `core.min`. |
+| `manifest_too_large`, `catalog_too_large`, `too_many_keys` | A size cap is passed. |
+| `invalid_key` | A key is not a message key. |
+| `message_too_long`, `control_character` | A message breaks its bounds; the key is named. |
+| `secret_found` | A manifest field or a message looks like a credential (`definitions/secret-patterns.json`, the same scan as every imported definition). |
+| `nothing_to_use` | No message of the pack is one this core can use. |
+| `notice_not_confirmed` | The install did not confirm the notice, or the pack changed since it was shown. |
+| `already_installed`, `not_installed`, `too_many_packs` | The install or removal does not fit what is installed (at most 64 packs). |
+
+Everything else is **reported** and the pack is installed. Each reported key simply reads in English:
+
+| In the report | Meaning | What the user sees |
+| --- | --- | --- |
+| `missing` | An English key the pack does not hold, or holds blank. | English for that message. |
+| `unknown` | A key of the pack the core does not have (dropped or renamed since). | Nothing: it is ignored. |
+| `mismatched` | A translation whose placeholders differ from the English message's. | English for that message. |
+| `translated` | A message the core uses. | The translation. |
+
+So a pack is never "broken" by a core update. It gets a few more English messages, and the report says which.
+
+**Compatibility** comes from `core`:
+
+- inside the range: `compatible`;
+- core newer than `core.max`: `outdated`. The pack still works and the picker says it was written for an older version;
+- core older than `core.min`: `needs_newer_core`. The pack cannot be installed, and an installed one cannot be chosen.
+
+## 4. Installing and removing
+
+1. The user picks a pack folder or a single-file pack in **Settings → Language**.
+2. The app shows the **notice**: the language, the pack's version, its author, that it was translated by that author and not reviewed by Prometheon, and the report (how many messages are translated, how many stay in English). Nothing is written yet.
+3. The user confirms. The pack is copied to `{FLOW_DATA_DIR}/languages/<tag>/` (the manifest, the catalog and `install.json`, which records when it was installed and the hash of the notice the user confirmed). That folder is app-level configuration: a pack is not part of any project.
+4. The language appears in the picker under its own name. Picking it switches the app at once; the choice is the user's language preference, stored as the tag.
+5. Removing a pack deletes its folder. If it was the chosen language, the app reads in English again.
+
+Installing a pack whose tag is already installed replaces it, after the same notice, when the request says `replace`.
+
+Diagnostics lists the installed packs (tag, name, version, author, how much is translated, whether it is the active language), so a problem report shows when text that Prometheon did not write is on screen.
+
+### Routes
+
+| Route | Body → answer |
+| --- | --- |
+| `GET /api/languages` | → `LanguagesListResponse`: the core version, English, and the installed packs with their compatibility and report. A read: it changes nothing. |
+| `POST /api/languages/preview` | `LanguagePackSource` → `LanguagePackPreview` (manifest, compatibility, report, notice). Nothing is written. |
+| `POST /api/languages` | `InstallLanguagePackRequest` (the source, `confirmed_notice_hash`, `replace`) → `201` `InstalledLanguagePack`. |
+| `GET /api/languages/{tag}` | → `InstalledLanguagePack`. |
+| `GET /api/languages/{tag}/catalog` | → `LanguageCatalogResponse`: only the messages the core uses, with a `catalog_hash` the app keeps its copy by. |
+| `DELETE /api/languages/{tag}` | → `204`. |
+
+A `LanguagePackSource` is `{ "kind": "folder", "path" }`, `{ "kind": "file", "path" }` or `{ "kind": "inline", "pack" }` (a single-file pack the app read itself, as in a browser). A refusal is the one error envelope with `language_refusal: { "code": … }` (§3).
+
+The app lays the served messages over English, so a gap is always English and never a raw key.
+
+## 5. Testing a pack
+
+A pack's repository tests itself; the core's own tests know no language but English.
+
+**With the core's command** (arrives with Line C step 2):
+
+```sh
+flow-daemon language check ./es                     # the checks of §3 against this core's English
+flow-daemon language check ./es --strict            # also fail on any missing, unknown or mismatched key
+flow-daemon language check ./es --english ./en.json # against the en.json of another core version
+```
+
+It prints the compatibility line and the report, reads nothing but the files named, binds no port and never touches `FLOW_DATA_DIR`. Exit codes: `0` the pack passes, `1` it is refused (or, with `--strict`, incomplete), `2` bad usage.
+
+**With a parity test of your own.** Keep the `en.json` of the core version you target next to the catalog, and check three things: every English key is translated, no key is unknown, and each message has the English message's placeholders.
+
+```js
+// parity.test.mjs: node --test
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+const english = JSON.parse(readFileSync(new URL('./en.json', import.meta.url), 'utf8'));
+const catalog = JSON.parse(readFileSync(new URL('./catalog.json', import.meta.url), 'utf8'));
+const placeholders = (text) => [...text.matchAll(/\{(\w+)\}/gu)].map((m) => m[1]).sort();
+
+test('the catalog matches English key for key', () => {
+  assert.deepEqual(Object.keys(catalog).sort(), Object.keys(english).sort());
+});
+
+test('every message keeps the placeholders of the English one', () => {
+  for (const [key, text] of Object.entries(catalog)) {
+    assert.deepEqual(placeholders(text), placeholders(english[key] ?? ''), key);
+  }
+});
+```
+
+When a new core version ships, copy its `en.json` over yours, run the test, translate what it names, raise `core.max` and the pack's `version`.
+
+## 6. What a pack cannot do
+
+- **No code and no markup.** A message is text.
+- **No English.** `en` is the core's.
+- **No fallback chain between packs.** A gap falls back to English, not to another pack.
+- **No plural rules, date formats or reading direction of its own.** The app decides those from the tag; a layout for right-to-left scripts is not built.
+- **No automatic install or update.** The user picks every pack and every new version of it.
