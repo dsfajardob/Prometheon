@@ -2,8 +2,11 @@ import { useEffect, useState } from 'react';
 import type { FormEvent, ReactElement, ReactNode } from 'react';
 import type { AgentProfile, CreateSessionCardRequest, LinkedFolder, Session, SessionCard, UpdateSessionCardRequest } from '@prometheon/contracts';
 import { ownerRoutesKey, useAppSettingsStore, useSessionStore } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { ownerLabel } from './sessionFormatters';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface CardEditDialogProps {
   readonly session: Session;
@@ -38,6 +41,7 @@ function Row(props: { readonly label: string; readonly children: ReactNode }): R
  */
 export function CardEditDialog(props: CardEditDialogProps): ReactElement {
   const { session, agents, card, folders, onClose } = props;
+  useI18n();
   const [title, setTitle] = useState(card?.title ?? '');
   const [brief, setBrief] = useState(card?.brief ?? '');
   const [criteria, setCriteria] = useState(card?.acceptance_criteria ?? '');
@@ -106,7 +110,7 @@ export function CardEditDialog(props: CardEditDialogProps): ReactElement {
     for (const change of changes) {
       const refused = await store.editCardDependency(session.id, current.id, change.code, change.remove);
       if (refused !== null) {
-        setError(wrote ? `${refused} Your other changes were saved.` : refused);
+        setError(wrote ? `${refused} ${tr('cardEdit.othersSaved')}` : refused);
         return false;
       }
       wrote = true;
@@ -139,45 +143,45 @@ export function CardEditDialog(props: CardEditDialogProps): ReactElement {
       <DialogContent testId="card-edit-dialog">
         <form onSubmit={(e) => { void submit(e); }} className="flex min-h-0 flex-col">
           <DialogHeader>
-            <DialogTitle>{card === null ? 'New card' : `Edit ${card.code}`}</DialogTitle>
+            <DialogTitle>{card === null ? tr('cardEdit.newCard') : tr('cardEdit.edit', { code: card.code })}</DialogTitle>
           </DialogHeader>
           <div className="grid grid-cols-2 gap-3 overflow-y-auto px-5 py-4">
             <div className="col-span-2">
-              <Row label="Title">
-                <input required autoFocus value={title} onChange={(e) => { setTitle(e.target.value); }} placeholder="Card title..." className={FIELD_CLASS} />
+              <Row label={tr('cardEdit.title')}>
+                <input required autoFocus value={title} onChange={(e) => { setTitle(e.target.value); }} placeholder={tr('cardEdit.titlePlaceholder')} className={FIELD_CLASS} />
               </Row>
             </div>
             <div className="col-span-2">
-              <Row label="Brief">
-                <textarea rows={3} value={brief} onChange={(e) => { setBrief(e.target.value); }} placeholder="What the card asks for" className={`${FIELD_CLASS} min-h-16 py-1.5`} />
+              <Row label={tr('glossary.brief.label')}>
+                <textarea rows={3} value={brief} onChange={(e) => { setBrief(e.target.value); }} placeholder={tr('cardEdit.briefPlaceholder')} className={`${FIELD_CLASS} min-h-16 py-1.5`} />
               </Row>
             </div>
             <div className="col-span-2">
-              <Row label="Acceptance criteria">
+              <Row label={tr('cardEdit.acceptance')}>
                 <textarea rows={3} data-testid="board-add-card-ac" value={criteria} onChange={(e) => { setCriteria(e.target.value); }} className={`${FIELD_CLASS} min-h-16 py-1.5`} />
               </Row>
             </div>
-            <Row label="Tags">
-              <input value={tags} onChange={(e) => { setTags(e.target.value); }} placeholder="Comma-separated" className={FIELD_CLASS} />
+            <Row label={tr('cardEdit.tags')}>
+              <input value={tags} onChange={(e) => { setTags(e.target.value); }} placeholder={tr('cardEdit.commaSeparated')} className={FIELD_CLASS} />
             </Row>
-            <Row label="Waits for">
+            <Row label={tr('cardEdit.waitsFor')}>
               <input data-testid="board-add-card-deps" value={deps} onChange={(e) => { setDeps(e.target.value); }} placeholder="C-1, C-2" className={`${FIELD_CLASS} tabular-nums`} />
             </Row>
-            <Row label="Group">
+            <Row label={tr('cardEdit.group')}>
               <input value={group} onChange={(e) => { setGroup(e.target.value); }} className={FIELD_CLASS} />
             </Row>
             {folders.length > 0 ? (
-              <Row label="Folder">
+              <Row label={tr('dashboard.folder')}>
                 <select data-testid="board-add-card-folder" value={folder} onChange={(e) => { setFolder(e.target.value); setOwner(''); }} className={FIELD_CLASS}>
-                  <option value="">Default folder</option>
+                  <option value="">{tr('cardEdit.defaultFolder')}</option>
                   {folders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
                 </select>
               </Row>
             ) : null}
             {card === null ? (
-              <Row label="Owner">
+              <Row label={tr('plan.owner')}>
                 <select data-testid="board-add-card-owner" value={owner} onChange={(e) => { setOwner(e.target.value); }} className={FIELD_CLASS}>
-                  <option value="">Any owner</option>
+                  <option value="">{tr('plan.anyOwner')}</option>
                   {ownersChecked
                     ? routes.map((r, i) => <option key={`${r.node_id}-${r.tag ?? ''}`} value={String(i)}>{ownerLabel(r)}</option>)
                     : agents.map((a) => <option key={a.id} value={a.name}>{a.name}</option>)}
@@ -189,8 +193,8 @@ export function CardEditDialog(props: CardEditDialogProps): ReactElement {
             {error !== null ? <p role="alert" data-testid="card-edit-error" className="col-span-2 text-xs text-status-error">{error}</p> : null}
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={close}>Cancel</Button>
-            <Button type="submit" variant="primary" disabled={busy} testId="card-edit-save">{card === null ? 'Create' : 'Save'}</Button>
+            <Button variant="ghost" onClick={close}>{tr('ui.common.cancel')}</Button>
+            <Button type="submit" variant="primary" disabled={busy} testId="card-edit-save">{tr(card === null ? 'ui.folder.create' : 'plans.save')}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

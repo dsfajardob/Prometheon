@@ -7,8 +7,12 @@ import { Spec002ApiError } from '@prometheon/domain';
 import type { PreviewListQuery } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button, FIELD_CLASS, Textarea,
+  getLocale, translate, useI18n,
 } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { ExternalLink, Image, Play, Square, Terminal, X } from 'lucide-react';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface PreviewCommentAttachment {
   readonly name: string; readonly mime: string; readonly sizeBytes: number; readonly hash: string; readonly assetUrl: string;
@@ -38,18 +42,18 @@ export interface PreviewControlsPanelProps {
 
 function statusMeta(status: PreviewStatus): { readonly label: string; readonly dot: string } {
   switch (status) {
-    case 'starting': return { label: 'Starting', dot: 'bg-status-running' };
-    case 'running': return { label: 'Running', dot: 'bg-status-running animate-pulse' };
-    case 'stopped': return { label: 'Stopped', dot: 'bg-status-idle' };
-    case 'failed': return { label: 'Failed', dot: 'bg-status-error' };
+    case 'starting': return { label: tr('preview.status.starting'), dot: 'bg-status-running' };
+    case 'running': return { label: tr('status.running'), dot: 'bg-status-running animate-pulse' };
+    case 'stopped': return { label: tr('preview.status.stopped'), dot: 'bg-status-idle' };
+    case 'failed': return { label: tr('status.failed'), dot: 'bg-status-error' };
     default: return status satisfies never;
   }
 }
 
 function openLabel(mode: PreviewMode): string {
   switch (mode) {
-    case 'command': return 'Open in browser';
-    case 'static_files': return 'Open folder';
+    case 'command': return tr('preview.openBrowser');
+    case 'static_files': return tr('preview.openFolder');
     default: return mode satisfies never;
   }
 }
@@ -78,9 +82,10 @@ function extractPastedImages(clipboard: DataTransfer | null): File[] {
   return fromItems.length > 0 ? fromItems : clipboard.files !== undefined ? Array.from(clipboard.files).filter((f) => f.type.startsWith('image/')) : [];
 }
 
-const errorText = (err: unknown): string => (err instanceof Spec002ApiError ? err.detail : err instanceof Error ? err.message : 'Preview request failed.');
+const errorText = (err: unknown): string => (err instanceof Spec002ApiError ? err.detail : err instanceof Error ? err.message : tr('preview.failed'));
 
 export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactElement | null {
+  useI18n();
   const { folders, defaultFolderId, sessionId, cardId, client, testIdPrefix = 'preview', embedded = false, onFolderUpdated, onSubmitComment, uploadAttachment } = props;
   const [selectedFolderId, setSelectedFolderId] = useState<string>(defaultFolderId ?? folders[0]?.id ?? '');
   const [folderOverrides, setFolderOverrides] = useState<Readonly<Record<string, LinkedFolder>>>({});
@@ -183,9 +188,9 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
     <div data-testid={`${testIdPrefix}-panel`} className={embedded ? 'border-t border-border pt-2 space-y-2 text-xs' : 'rounded-lg border border-border bg-card p-3 space-y-2.5 text-xs'}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="font-medium text-foreground">Preview</span>
+          <span className="font-medium text-foreground">{tr('preview.title')}</span>
           {folders.length > 1 ? (
-            <select aria-label="Preview folder" data-testid={`${testIdPrefix}-folder-select`} value={folder.id} onChange={(e) => { setSelectedFolderId(e.target.value); setInstance(null); setLogs(''); setError(null); }} className={`${FIELD_CLASS} h-7 w-auto`}>
+            <select aria-label={tr('preview.folder')} data-testid={`${testIdPrefix}-folder-select`} value={folder.id} onChange={(e) => { setSelectedFolderId(e.target.value); setInstance(null); setLogs(''); setError(null); }} className={`${FIELD_CLASS} h-7 w-auto`}>
               {folders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
             </select>
           ) : <span className="text-muted-foreground">{folder.label}</span>}
@@ -197,34 +202,34 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-start`} disabled={busy || isActive || needsAccept || client?.startPreview === undefined} onClick={() => { if (previewCmd.length > 0 && !isWarned) { setError(null); setWarningOpen(true); } else { void executeStart(false); } }}><Play className="size-3" aria-hidden="true" /><span>Start preview</span></Button>
+          <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-start`} disabled={busy || isActive || needsAccept || client?.startPreview === undefined} onClick={() => { if (previewCmd.length > 0 && !isWarned) { setError(null); setWarningOpen(true); } else { void executeStart(false); } }}><Play className="size-3" aria-hidden="true" /><span>{tr('preview.start')}</span></Button>
           {canOpen ? <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-open`} disabled={busy} onClick={() => { const open = client.openPreview; if (open !== undefined) void runAction(async () => { setInstance(await open(instance.id)); }); }}><ExternalLink className="size-3" aria-hidden="true" /><span>{openLabel(instance.mode)}</span></Button> : null}
-          {isActive && client?.stopPreview !== undefined ? <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-stop`} disabled={busy} onClick={() => { const stop = client.stopPreview; if (stop !== undefined) void runAction(async () => { setInstance(await stop(instance.id)); }); }}><Square className="size-3" aria-hidden="true" /><span>Stop</span></Button> : null}
-          {activeInstanceId !== null && client?.getPreviewLogs !== undefined ? <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-logs-toggle`} onClick={() => { setLogsOpen((p) => !p); }}><Terminal className="size-3" aria-hidden="true" /><span>{logsOpen ? 'Hide logs' : 'Show logs'}</span></Button> : null}
+          {isActive && client?.stopPreview !== undefined ? <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-stop`} disabled={busy} onClick={() => { const stop = client.stopPreview; if (stop !== undefined) void runAction(async () => { setInstance(await stop(instance.id)); }); }}><Square className="size-3" aria-hidden="true" /><span>{tr('preview.stop')}</span></Button> : null}
+          {activeInstanceId !== null && client?.getPreviewLogs !== undefined ? <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-logs-toggle`} onClick={() => { setLogsOpen((p) => !p); }}><Terminal className="size-3" aria-hidden="true" /><span>{tr(logsOpen ? 'preview.hideLogs' : 'preview.showLogs')}</span></Button> : null}
         </div>
       </div>
       {needsAccept ? (
         <div data-testid={`${testIdPrefix}-accept-banner`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-2 text-[11px]">
           <div className="min-w-0 flex-1 space-y-0.5">
-            <span className="font-medium text-status-warning">{proposedCmd.length > 0 ? 'Accept proposed preview command before starting' : 'Accept preview command in Workspace Folders before starting'}</span>
+            <span className="font-medium text-status-warning">{tr(proposedCmd.length > 0 ? 'preview.acceptProposed' : 'preview.acceptInFolders')}</span>
             <code className="block font-mono text-foreground break-all">{pendingCmd}</code>
           </div>
-          {client?.acceptFolderPreview !== undefined ? <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-accept-command`} disabled={busy} onClick={() => { const accept = client.acceptFolderPreview; if (accept !== undefined) void runAction(async () => { const u = await accept(folder.id); setFolderOverrides((p) => ({ ...p, [u.id]: u })); onFolderUpdated?.(u); }); }}>Accept preview command</Button> : null}
+          {client?.acceptFolderPreview !== undefined ? <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-accept-command`} disabled={busy} onClick={() => { const accept = client.acceptFolderPreview; if (accept !== undefined) void runAction(async () => { const u = await accept(folder.id); setFolderOverrides((p) => ({ ...p, [u.id]: u })); onFolderUpdated?.(u); }); }}>{tr('preview.accept')}</Button> : null}
         </div>
       ) : (
         <p className="truncate text-[11px] text-muted-foreground">
           {previewCmd.length > 0
-            ? <>Command: <code className="font-mono text-foreground">{previewCmd}</code>{previewPath.length > 0 ? <> · <code className="font-mono text-foreground">{previewPath}</code></> : null}</>
-            : <>Direct open: <code className="font-mono text-foreground">{previewPath || folder.path}</code></>}
+            ? <>{`${tr('preview.command')} `}<code className="font-mono text-foreground">{previewCmd}</code>{previewPath.length > 0 ? <> · <code className="font-mono text-foreground">{previewPath}</code></> : null}</>
+            : <>{`${tr('preview.directOpen')} `}<code className="font-mono text-foreground">{previewPath || folder.path}</code></>}
         </p>
       )}
       {error !== null ? <p role="alert" data-testid={`${testIdPrefix}-error`} className="text-status-error">{error}</p> : null}
       {activeInstanceId !== null && logsOpen ? (
-        <pre data-testid={`${testIdPrefix}-logs`} className="max-h-36 overflow-auto rounded-md bg-muted/60 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-words">{logs.length > 0 ? logs : 'Waiting for preview output...'}</pre>
+        <pre data-testid={`${testIdPrefix}-logs`} className="max-h-36 overflow-auto rounded-md bg-muted/60 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-words">{logs.length > 0 ? logs : tr('preview.waitingOutput')}</pre>
       ) : null}
       <div data-testid={`${testIdPrefix}-comment-box`} onPaste={handleCommentPaste} className="space-y-1.5">
         <form onSubmit={(e) => { void handleCommentSubmit(e); }} className="space-y-1.5">
-          <Textarea ariaLabel="Preview review comment" testId={`${testIdPrefix}-comment-input`} rows={2} disabled={commentBusy} value={commentDraft} onChange={(e) => { setCommentDraft(e.target.value); setCommentSaved(false); }} placeholder="Add a preview note or paste a screenshot (Ctrl/Cmd+V)..." />
+          <Textarea ariaLabel={tr('preview.commentLabel')} testId={`${testIdPrefix}-comment-input`} rows={2} disabled={commentBusy} value={commentDraft} onChange={(e) => { setCommentDraft(e.target.value); setCommentSaved(false); }} placeholder={tr('preview.commentPlaceholder')} />
           {attachments.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {attachments.map((att, idx) => (
@@ -232,27 +237,27 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
                   <Image className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" /><span className="font-medium text-foreground">{att.name}</span>
                   <span className="tabular-nums text-muted-foreground">{att.sizeBytes < 1024 ? `${String(att.sizeBytes)} B` : `${(att.sizeBytes / 1024).toFixed(1)} KB`}</span>
                   <span className="font-mono text-muted-foreground">{att.assetUrl.slice(0, 24)}</span>
-                  <button type="button" aria-label={`Remove ${att.name}`} onClick={() => { setAttachments((prev) => prev.filter((_, i) => i !== idx)); }} className="text-muted-foreground transition-colors hover:text-foreground"><X className="size-3" aria-hidden="true" /></button>
+                  <button type="button" aria-label={tr('preview.remove', { name: att.name })} onClick={() => { setAttachments((prev) => prev.filter((_, i) => i !== idx)); }} className="text-muted-foreground transition-colors hover:text-foreground"><X className="size-3" aria-hidden="true" /></button>
                 </span>
               ))}
             </div>
           ) : null}
           <div className="flex items-center justify-between gap-2">
-            {commentSaved ? <span role="status" data-testid={`${testIdPrefix}-comment-saved`} className="text-[11px] text-status-success">Preview note added</span> : <span className="text-[11px] text-muted-foreground">Paste a picture to attach it.</span>}
-            <Button type="submit" variant="secondary" size="xs" testId={`${testIdPrefix}-comment-submit`} disabled={commentBusy || (commentDraft.trim().length === 0 && attachments.length === 0)}>Add preview note</Button>
+            {commentSaved ? <span role="status" data-testid={`${testIdPrefix}-comment-saved`} className="text-[11px] text-status-success">{tr('preview.noteAdded')}</span> : <span className="text-[11px] text-muted-foreground">{tr('preview.pasteHint')}</span>}
+            <Button type="submit" variant="secondary" size="xs" testId={`${testIdPrefix}-comment-submit`} disabled={commentBusy || (commentDraft.trim().length === 0 && attachments.length === 0)}>{tr('preview.addNote')}</Button>
           </div>
         </form>
       </div>
       <AlertDialog open={warningOpen} onOpenChange={setWarningOpen}>
         <AlertDialogContent testId={`${testIdPrefix}-first-start-dialog`}>
           <AlertDialogHeader>
-            <AlertDialogTitle>Start local preview command?</AlertDialogTitle>
-            <AlertDialogDescription>This command runs locally on your host with your user permissions and opens the preview URL in your system browser.</AlertDialogDescription>
+            <AlertDialogTitle>{tr('preview.warnTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{tr('preview.warnBody')}</AlertDialogDescription>
           </AlertDialogHeader>
           <div className="px-5 py-1"><pre className="rounded-md bg-muted/60 px-3 py-2 font-mono text-xs text-foreground whitespace-pre-wrap break-all">{previewCmd}</pre></div>
           <AlertDialogFooter>
-            <Button type="button" variant="ghost" size="sm" autoFocus testId={`${testIdPrefix}-first-start-cancel`} disabled={busy} onClick={() => { setWarningOpen(false); }}>Cancel</Button>
-            <Button type="button" variant="primary" size="sm" testId={`${testIdPrefix}-first-start-confirm`} disabled={busy} onClick={() => { void executeStart(true); }}>Start &amp; open in browser</Button>
+            <Button type="button" variant="ghost" size="sm" autoFocus testId={`${testIdPrefix}-first-start-cancel`} disabled={busy} onClick={() => { setWarningOpen(false); }}>{tr('ui.common.cancel')}</Button>
+            <Button type="button" variant="primary" size="sm" testId={`${testIdPrefix}-first-start-confirm`} disabled={busy} onClick={() => { void executeStart(true); }}>{tr('preview.startOpen')}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
