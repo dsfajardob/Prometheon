@@ -695,6 +695,7 @@ pub fn build_router(
         .merge(crate::usage_routes::usage_router())
         .merge(crate::plans_routes::plans_router())
         .merge(crate::consumption_routes::consumption_router())
+        .merge(crate::retention::retention_router())
         .merge(harness_templates_router())
         .merge(flow_configs_router())
         .merge(crate::flow_tree_routes::flow_tree_router())
@@ -826,8 +827,19 @@ async fn health_check(State(state): State<AppState>) -> Json<flow_contracts::Dae
     })
 }
 
-async fn list_flows(State(state): State<AppState>) -> Result<Json<Vec<FlowSummary>>, DaemonError> {
+#[derive(Debug, Deserialize)]
+struct ListFlowsQuery {
+    #[serde(default)]
+    include_archived: bool,
+}
+
+/// The flows; an archived one only with `include_archived=true`.
+async fn list_flows(
+    State(state): State<AppState>,
+    Query(query): Query<ListFlowsQuery>,
+) -> Result<Json<Vec<FlowSummary>>, DaemonError> {
     let mut summaries = state.db.list_flows().await?;
+    summaries.retain(|f| query.include_archived || f.archived_at_utc_ms.is_none());
     if summaries.is_empty() {
         return Ok(Json(summaries));
     }

@@ -269,10 +269,11 @@ pub use storage::{
     BackupContentCounts, CreateBackupRequest, CreateBackupResponse, DAILY_BACKUP_INTERVAL_MS,
     DaemonSettingsFile, DailyBackupSchedule, DeleteImpactCounts, DeleteImpactPreview,
     FLOW_FILE_SCHEMA_VERSION, PROJECT_SETTINGS_SCHEMA_VERSION, RestoreBackupRequest,
-    RestoreBackupResponse, RestorePreview, RestoreReplacementCounts,
-    SESSION_TEMPLATE_FILE_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION, StorageSettingsResponse,
-    StorageUsageBreakdown, StorageUsageCategory, StorageUsageCategoryEntry, StorageUsageResponse,
-    StorageVersionHeader, UndeliveredBranch, UnknownKeys, UpdateStorageSettingsRequest,
+    RestoreBackupResponse, RestorePreview, RestoreReplacementCounts, RetentionDeletedItem,
+    RetentionItemKind, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION,
+    StorageSettingsResponse, StorageUsageBreakdown, StorageUsageCategory,
+    StorageUsageCategoryEntry, StorageUsageResponse, StorageVersionHeader, UndeliveredBranch,
+    UnknownKeys, UpdateStorageSettingsRequest,
 };
 pub use studio::*;
 pub use tools::{

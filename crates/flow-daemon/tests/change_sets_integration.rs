@@ -479,6 +479,9 @@ async fn reads_then_delete(
     let kept = paths_below(&paths.sessions_dir(), &changes)?;
     assert!(changes.is_dir() && kept.contains(&copy));
     send(d, Method::DELETE, &base, Value::Null).await?;
+    // The delete waits in Recently Deleted; its purge takes the changes.
+    let purge = format!("/api/retention/purge/session/{}", s.id);
+    send(d, Method::DELETE, &purge, Value::Null).await?;
     assert!(!changes.exists(), "{}", changes.display());
     assert_eq!(paths_below(&paths.sessions_dir(), &changes)?, kept);
     assert!(store.db().list_change_sets(&s.id).await?.is_empty());

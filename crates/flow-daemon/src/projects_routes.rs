@@ -75,6 +75,8 @@ struct ListSpecsQuery {
 #[derive(Debug, Deserialize)]
 struct ListAgentsQuery {
     project_id: Option<String>,
+    #[serde(default)]
+    include_archived: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -245,6 +247,7 @@ async fn hydrate_project_readonly(
                     default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id)
                 });
             let mut project = build_project_from_parts(entry, record, true);
+            project.archived_at_utc_ms = store.db().project_archived_at().await?;
             refresh_project_folders_readonly(&mut project).await;
             Ok(project)
         }
@@ -377,13 +380,18 @@ async fn find_spec_across_workspaces(
 
 // ─── PROJECTS ───────────────────────────────────────────────────────────────
 
+/// The projects; an archived one only with `include_archived=true`.
 async fn list_projects(
     State(state): State<AppState>,
+    Query(query): Query<ListSpecsQuery>,
 ) -> Result<Json<Vec<Project>>, Spec002ApiError> {
     let entries = state.db.list_workspaces().await?;
     let mut projects = Vec::with_capacity(entries.len());
     for entry in entries {
-        projects.push(hydrate_project_readonly(&state, entry).await?);
+        let project = hydrate_project_readonly(&state, entry).await?;
+        if query.include_archived || project.archived_at_utc_ms.is_none() {
+            projects.push(project);
+        }
     }
     Ok(Json(projects))
 }
@@ -2124,9 +2132,9 @@ async fn list_agents(
         .filter(|value| !value.is_empty())
         .map(ProjectId::from);
 
-    Ok(Json(
-        list_agents_for_scope(&state, project_id.as_ref()).await?,
-    ))
+    let mut agents = list_agents_for_scope(&state, project_id.as_ref()).await?;
+    agents.retain(|a| query.include_archived || a.archived_at_utc_ms.is_none());
+    Ok(Json(agents))
 }
 
 pub(crate) fn append_agent_security_errors<T: serde::Serialize>(
