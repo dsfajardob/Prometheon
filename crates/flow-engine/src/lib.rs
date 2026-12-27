@@ -58,6 +58,7 @@ pub mod git_identity;
 pub mod handover;
 pub mod invocation_rules;
 pub mod lab_scoring;
+pub mod language_pack;
 pub mod library_inject;
 pub mod library_scan;
 pub mod local_models;
@@ -71,6 +72,7 @@ pub mod overrides;
 pub mod plan_meter;
 pub mod plugin_enablement;
 pub mod plugin_manifest;
+pub mod plugin_notice;
 pub mod preferences;
 pub mod preview_policy;
 pub mod pricing;
@@ -210,6 +212,12 @@ pub use lab_scoring::{
     MIN_SCORED_CASES, RUBRIC_PASS_SCORE, check_rubric_reading, rubric_criteria, score_experiment,
     validate_rubric,
 };
+pub use language_pack::{
+    check_language_catalog, check_language_pack_sizes, effective_language_catalog,
+    is_safe_catalog_file_name, is_safe_language_tag, is_safe_message_key, language_catalog_hash,
+    language_pack_compatibility, language_pack_notice, message_placeholders, parse_core_version,
+    validate_language_manifest,
+};
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, adds_hidden_char,
     assemble_library_injection, label_plugin_skill_parts,
@@ -245,6 +253,7 @@ pub use plugin_manifest::{
     PluginManifestError, SUPPORTED_PLUGIN_SCHEMA_VERSIONS, build_trust_review,
     check_plugin_compatibility, diff_trust_reviews, trust_review_hash, validate_plugin_manifest,
 };
+pub use plugin_notice::{plugin_third_party_notice, requested_host_grants};
 pub use preferences::{MAX_DISPLAY_NAME_CHARS, resolve_preferences, validate_preferences};
 pub use preview_policy::{
     MAX_ACTIVE_PREVIEWS_TOTAL, MAX_PREVIEWS_PER_WORKTREE, PREVIEW_IDLE_TIMEOUT_MS, PreviewRefusal,
