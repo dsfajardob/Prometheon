@@ -1013,6 +1013,7 @@ mod e2e_session_events {
             environment: Arc::new(flow_daemon::env_policy::StartupEnvironment::load(&data)),
             attention: Arc::default(),
             chat_dispatch: Arc::default(),
+            install: Arc::default(),
             previews: Arc::new(flow_daemon::preview_manager::PreviewManager::new(Arc::new(
                 flow_daemon::preview_manager::RecordingPreviewOpener::default(),
             ))),
