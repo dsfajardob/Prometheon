@@ -8841,6 +8841,16 @@ export type ProviderLimitEvent = {
 	tokens_before?: number | null,
 };
 
+/**
+ *  Optional body of `DELETE /api/retention/purge/{kind}/{id}`. With `delete_records`, a
+ *  project's purge also deletes its records, `<folder>/.prometheon`, for good; nothing else in
+ *  the folder is touched. Only the person sets it, in Recently Deleted; the 7-day purge never
+ *  does, so by default a purged project's records stay in its folder.
+ */
+export type PurgeRequest = {
+	delete_records?: boolean | null,
+};
+
 /**  The person's answer to one question. */
 export type QuestionAnswerInput = {
 	question_id: QuestionId,
@@ -9199,6 +9209,8 @@ export type RetentionDeletedItem = {
 	restorable_until_utc_ms: number,
 	/**  The branches chosen at the delete that its purge deletes too, each in its folder only. */
 	delete_branches?: ChosenBranch[] | null,
+	/**  A deleted project's folder, which holds its records in `.prometheon`. */
+	folder?: string | null,
 };
 
 /**  What Recently Deleted holds. */
