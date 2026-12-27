@@ -1,7 +1,7 @@
 //! The tokens each source put into an invocation's prompts, one row per part (EPC-021
 //! FTR-SEEN). The texts stay in the invocation row; a row holds labels and counts only.
 
-use flow_contracts::{RecordedPromptPart, session_runtime::InvocationPlan};
+use flow_contracts::{PromptSourceShare, RecordedPromptPart, session_runtime::InvocationPlan};
 use flow_engine::mask_secrets;
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{Row, sqlite::SqliteRow};
@@ -94,7 +94,7 @@ impl WorkspaceDb {
             .bind(plan.node_id.as_str())
             .bind(plan.session_id.as_ref().map(|s| s.as_str()))
             .bind(plan.agent_id.as_str())
-            .bind(w.model)
+            .bind(w.model.map(mask_secrets))
             .bind(word(&part.section)?)
             .bind(word(&part.category)?)
             .bind(word(&part.origin)?)
@@ -150,31 +150,120 @@ impl WorkspaceDb {
         Ok(out)
     }
 
-    /// The parts of the runs `filter` keeps, demo runs left out, with how many invocations they
-    /// came from.
+    /// The parts of the runs `filter` keeps, demo runs left out, summed in the store by source
+    /// and item (percent left 0), with how many invocations they came from. Only the filters
+    /// given are in the query, so each reads its index: a session's or an agent's rows by
+    /// `(session_id | agent_id, created_at_ms)`, a time window by `created_at_ms`.
     pub async fn prompt_parts_summed(
         &self,
         filter: &PromptPartsFilter,
-    ) -> Result<(Vec<RecordedPromptPart>, u32), DaemonError> {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {COLUMNS} FROM prompt_parts p
-             LEFT JOIN invocations i ON i.id = p.invocation_id
-             WHERE COALESCE(i.is_demo, 0) = 0
-               AND (?1 IS NULL OR p.agent_id = ?1) AND (?2 IS NULL OR p.session_id = ?2)
-               AND (?3 IS NULL OR p.created_at_ms >= ?3)
-             ORDER BY p.invocation_id, p.ordinal"
-        )))
-        .bind(filter.agent_id.as_deref())
-        .bind(filter.session_id.as_deref())
-        .bind(filter.since_utc_ms)
-        .fetch_all(self.pool())
-        .await?;
-        let mut ids = std::collections::BTreeSet::new();
-        let mut parts = Vec::with_capacity(rows.len());
-        for row in &rows {
-            ids.insert(row.try_get::<String, _>("invocation_id")?);
-            parts.push(part_of(row)?);
+    ) -> Result<(Vec<PromptSourceShare>, u32), DaemonError> {
+        let sql = summary_query(filter);
+        let sums = bind_filter(sqlx::query(sqlx::AssertSqlSafe(sql)), filter)
+            .fetch_all(self.pool())
+            .await?;
+        let (mut shares, mut invocations) = (Vec::with_capacity(sums.len()), 0_i64);
+        for row in &sums {
+            let (tokens, parts, estimated, firsts): (i64, i64, i64, i64) = (
+                row.try_get("tokens")?,
+                row.try_get("parts")?,
+                row.try_get("estimated")?,
+                row.try_get("firsts")?,
+            );
+            invocations = invocations.saturating_add(firsts);
+            shares.push(PromptSourceShare {
+                category: unword(row.try_get("source")?)?,
+                item: row.try_get("origin_item")?,
+                tokens: u64::try_from(tokens).unwrap_or(0),
+                parts: u32::try_from(parts).unwrap_or(u32::MAX),
+                percent: 0.0,
+                estimated: estimated != 0,
+            });
         }
-        Ok((parts, u32::try_from(ids.len()).unwrap_or(u32::MAX)))
+        Ok((shares, u32::try_from(invocations).unwrap_or(u32::MAX)))
+    }
+}
+
+/// The summary's query, its sums by source and item, with a `WHERE` of the filters `filter`
+/// holds, bound in the order of [`bind_filter`]. Each invocation's first part (ordinal 0) is
+/// counted in `firsts`, so the invocations are counted in the same pass.
+fn summary_query(filter: &PromptPartsFilter) -> String {
+    let mut clauses = vec![
+        "NOT EXISTS (SELECT 1 FROM invocations i WHERE i.id = p.invocation_id AND i.is_demo = 1)",
+    ];
+    if filter.agent_id.is_some() {
+        clauses.push("p.agent_id = ?");
+    }
+    if filter.session_id.is_some() {
+        clauses.push("p.session_id = ?");
+    }
+    if filter.since_utc_ms.is_some() {
+        clauses.push("p.created_at_ms >= ?");
+    }
+    let filtered = clauses.join(" AND ");
+    format!(
+        "SELECT p.source, p.origin_item, SUM(p.token_count) AS tokens, COUNT(*) AS parts,
+            MAX(p.count_method = 'estimated') AS estimated, SUM(p.ordinal = 0) AS firsts
+         FROM prompt_parts p WHERE {filtered} GROUP BY p.source, p.origin_item"
+    )
+}
+
+fn bind_filter<'q>(
+    mut query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
+    filter: &'q PromptPartsFilter,
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+    if let Some(agent) = &filter.agent_id {
+        query = query.bind(agent.as_str());
+    }
+    if let Some(session) = &filter.session_id {
+        query = query.bind(session.as_str());
+    }
+    if let Some(since) = filter.since_utc_ms {
+        query = query.bind(since);
+    }
+    query
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flow_contracts::WorkspacePaths;
+    use tempfile::TempDir;
+
+    /// Every index of the table serves a query (SEEN review 6): the run route reads
+    /// `idx_prompt_parts_run`, and each filter of the summary its own index.
+    #[tokio::test]
+    async fn each_query_reads_an_index_of_its_own() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let detail = |rows: Vec<SqliteRow>| -> Result<String, sqlx::Error> {
+            let details: Vec<String> = (rows.iter())
+                .map(|r| r.try_get::<String, _>("detail"))
+                .collect::<Result<_, _>>()?;
+            Ok(details.join(" | "))
+        };
+        let filter = |agent: bool, session: bool| PromptPartsFilter {
+            agent_id: agent.then(|| "agt".to_owned()),
+            session_id: session.then(|| "ses".to_owned()),
+            since_utc_ms: Some(0),
+        };
+        for (f, index) in [
+            (filter(false, true), "idx_prompt_parts_session"),
+            (filter(true, false), "idx_prompt_parts_agent"),
+            (filter(false, false), "idx_prompt_parts_created"),
+        ] {
+            let sql = format!("EXPLAIN QUERY PLAN {}", summary_query(&f));
+            let explained = sqlx::query(sqlx::AssertSqlSafe(sql));
+            let plan = detail(bind_filter(explained, &f).fetch_all(db.pool()).await?)?;
+            assert!(plan.contains(index), "{index}: {plan}");
+        }
+        let run =
+            sqlx::query("EXPLAIN QUERY PLAN SELECT * FROM prompt_parts p WHERE p.run_id = ?1")
+                .bind("run")
+                .fetch_all(db.pool())
+                .await?;
+        let run = detail(run)?;
+        assert!(run.contains("idx_prompt_parts_run"), "{run}");
+        Ok(())
     }
 }

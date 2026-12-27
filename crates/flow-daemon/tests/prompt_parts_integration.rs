@@ -416,6 +416,18 @@ async fn runs_store_their_prompt_parts_by_source_and_the_routes_sum_them_without
     .await?;
     assert_eq!(other.invocations, 0);
 
+    // A key-shaped model is masked on its rows as it is on the usage row (SEEN review 3).
+    run(&runner, &store, plan(&ws, ("inv_keyed", "dev", KEY), None)?).await?;
+    let model: Option<String> = sqlx::query_scalar(
+        "SELECT model FROM prompt_parts WHERE invocation_id = 'inv_keyed' LIMIT 1",
+    )
+    .fetch_one(store.db().pool())
+    .await?;
+    assert!(
+        model.as_deref().is_some_and(|m| !m.contains(KEY)),
+        "{model:?}"
+    );
+
     // The session's project is on its rows; no stored value holds the key.
     let project_of: Option<String> = sqlx::query_scalar(
         "SELECT project_id FROM prompt_parts WHERE invocation_id = 'inv_counted' LIMIT 1",
@@ -430,7 +442,7 @@ async fn runs_store_their_prompt_parts_by_source_and_the_routes_sum_them_without
     )
     .fetch_all(store.db().pool())
     .await?;
-    assert_eq!(rows.len(), 15);
+    assert_eq!(rows.len(), 20);
     assert!(rows.iter().all(|r| !r.contains(KEY)), "{rows:?}");
 
     // A run from before the counts reads not recorded; an unknown one is 404.
