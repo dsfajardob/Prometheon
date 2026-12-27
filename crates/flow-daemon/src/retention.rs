@@ -211,14 +211,15 @@ fn refuse_branches(message: String) -> Spec002ApiError {
     Spec002ApiError::unprocessable(message, vec![field])
 }
 
-/// The branches a soft delete's `body` (a [`SoftDeleteRequest`], or empty) chose for its purge.
+/// The branches a soft delete's `body` (a [`SoftDeleteRequest`], `null` or empty) chose for its
+/// purge.
 pub(crate) fn parse_chosen(body: &[u8]) -> Result<Vec<String>, Spec002ApiError> {
     if body.trim_ascii().is_empty() {
         return Ok(Vec::new());
     }
-    let request: SoftDeleteRequest = serde_json::from_slice(body)
+    let request: Option<SoftDeleteRequest> = serde_json::from_slice(body)
         .map_err(|err| refuse_branches(format!("Invalid body: {err}")))?;
-    Ok(request.delete_branches.unwrap_or_default())
+    Ok(request.and_then(|r| r.delete_branches).unwrap_or_default())
 }
 
 /// Refuses (422) a name of `chosen` that `listed` does not hold.
