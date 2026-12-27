@@ -54,8 +54,8 @@ describe('Needs you on Home', () => {
     expect(screen.getByTestId('home-needs-you-count').textContent).toBe('3');
     const old = screen.getByTestId('attention-item-old');
     expect(old.textContent).toContain('The merge found 2 conflicts');
-    expect(old.textContent).toContain('calc · Calculator · 3h ago');
-    expect(within(old).getByText('3h ago').className).toContain('tabular-nums');
+    expect(old.textContent).toContain('calc · Calculator · 3 hours ago');
+    expect(within(old).getByText('3 hours ago').className).toContain('tabular-nums');
     expect(within(old).getAllByRole('button').map((b) => b.textContent)).toEqual(['Look']);
     // A kind this build does not know keeps its sentence and opens its session, or has no button.
     fireEvent.click(within(screen.getByTestId('attention-item-new')).getByText('Open'));
@@ -228,7 +228,7 @@ describe('What happened on Home', () => {
     const { onOpenSession } = renderHome();
     const section = screen.getByTestId('home-section-what-happened');
     expect(section.textContent).toContain('What happened');
-    expect(screen.getByTestId('activity-item-a').textContent).toBe("'a' endedcalcjust now");
+    expect(screen.getByTestId('activity-item-a').textContent).toBe("'a' endedcalcnow");
     fireEvent.click(within(screen.getByTestId('activity-item-a')).getByRole('button'));
     expect(onOpenSession).toHaveBeenCalledWith('ses_a');
     expect(within(screen.getByTestId('activity-item-b')).queryByRole('button')).toBeNull();

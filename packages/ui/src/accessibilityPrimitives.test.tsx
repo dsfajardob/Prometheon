@@ -126,7 +126,8 @@ describe('SkipToContentLink', () => {
     );
     const link = screen.getByRole('link', { name: 'Skip to content' });
     expect(focusablesIn(document.body)[0]).toBe(link);
-    expect(link.className.split(/\s+/)).toEqual(expect.arrayContaining(['sr-only', 'focus-visible:not-sr-only']));
+    // Focused: a solid row with its own padding and the header's width, never a chip over half the wordmark.
+    expect(link.className.split(/\s+/)).toEqual(expect.arrayContaining(['sr-only', 'focus-visible:not-sr-only', 'bg-popover', 'focus-visible:min-w-56', 'focus-visible:px-3!']));
     link.focus();
     fireEvent.click(link);
     const main = document.getElementById('main-content');

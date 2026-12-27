@@ -418,6 +418,9 @@ function HomePage(props: {
           onBackToProjects={(): void => {
             onSelectWorkspaceProject(null);
           }}
+          onRemoveProject={async (): Promise<void> => {
+            if (await handleDeleteProject(activeBackendProject.id)) onSelectWorkspaceProject(null);
+          }}
           projectFlows={projectFlows}
           agents={agents}
           harnesses={harnesses}
@@ -484,6 +487,7 @@ function HomePage(props: {
       <HomeOverviewPage
         onOpenCompare={(): void => { useNavigationStore.getState().setActivePage('compare'); }}
         dashboardClient={spec002Client}
+        agentsClient={spec002Client}
         activityClient={spec003Client}
         sessions={sessions}
         agents={agents}

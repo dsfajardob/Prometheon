@@ -135,7 +135,8 @@ describe('Stop everything', () => {
     expect(client.emergencyStop).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect((await screen.findByTestId('emergency-stop-counts')).textContent).toBe('Stopped everything: 2 sessions paused, 3 runs cut in 1.2 s');
-    expect(screen.getByTestId('recovery-banner-waiting').textContent).toBe('2 sessions wait after an emergency stop in Alpha, Beta');
+    // Said once: the counts line, not a second line saying the same sessions wait (calm, FIX-016-C).
+    expect(screen.queryByTestId('recovery-banner-waiting')).toBeNull();
     expect(screen.getByTestId('recovery-banner-resume-all')).toBeTruthy();
     expect(screen.getByTestId('recovery-banner-resume-triggers')).toBeTruthy();
   });

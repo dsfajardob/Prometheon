@@ -1,8 +1,8 @@
 import type { ReactElement, ReactNode } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArtifactRecord, CardDiffResponse, CardTimelineResponse, InvocationRecord, OpenGate, SessionCard } from '@prometheon/contracts';
-import { createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
+import { createSpec003ApiClient, useConnectionStore, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, ConversationsListing, Spec003ApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { BoardView } from './BoardView';
@@ -138,6 +138,10 @@ describe('Card detail drawer (1440x900)', () => {
       <Viewport><CardDetailDrawer session={sessionWith(inReview)} card={inReview} client={client()} artifactsClient={null} invocations={[]} onInspectInvocation={noop} onClose={noop} initialTab="review" /></Viewport>,
     );
     expect(screen.getByTestId('card-detail-approve').hasAttribute('disabled')).toBe(false);
+    // Offline, Approve is off behind the guard, as the Board's is (fix check 16).
+    act(() => { useConnectionStore.setState({ reach: 'offline' }); });
+    expect(screen.getByTestId('card-detail-approve').hasAttribute('disabled')).toBe(true);
+    act(() => { useConnectionStore.setState({ reach: 'online' }); });
     fireEvent.click(screen.getByTestId('card-detail-send-back'));
     expect(screen.getByTestId('card-detail-send-back-submit').hasAttribute('disabled')).toBe(true);
     fireEvent.change(screen.getByTestId('card-detail-send-back-note'), { target: { value: 'Check the input on change' } });

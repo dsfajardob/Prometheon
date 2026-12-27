@@ -151,11 +151,17 @@ interface MessageItemProps {
   readonly label: string;
   /** Who wrote it, as one line; null on a person's message, a note, or one stored without it. */
   readonly attribution: string | null;
-  /** The names of the thread's files known so far, by artifact id. */
-  readonly fileNames: Readonly<Record<string, string>>;
+  /** The thread's files known so far, by artifact id: their names and whether each is a picture. */
+  readonly fileNames: Readonly<Record<string, ChatFile>>;
   readonly artifacts: ArtifactsApiClient | null;
   /** The first orchestrator message of the feed explains the word; its repeats stay plain. */
   readonly explainsRole?: boolean | undefined;
+}
+
+interface ChatFile {
+  readonly name: string;
+  /** A PNG, JPEG, GIF or WebP: drawn as a thumbnail, not only named. */
+  readonly picture: boolean;
 }
 
 /** One message; drawn again only when one of its props changes, not on each keystroke. */
@@ -165,10 +171,14 @@ const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactEle
   const fileList = message.attachment_ids.length === 0 ? null : (
     <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]">
       {message.attachment_ids.map((id) => {
-        const name = fileNames[id] ?? STRINGS.file;
+        const name = fileNames[id]?.name ?? STRINGS.file;
         return (
           <li key={id} className="min-w-0 max-w-full">
-            {artifacts === null ? <span className="block truncate" title={name}>{name}</span> : (
+            {artifacts === null ? <span className="block truncate" title={name}>{name}</span> : fileNames[id]?.picture === true ? (
+              <a href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" title={name} className={cn('block rounded-md', FOCUS_RING)}>
+                <img src={artifacts.contentUrl(id)} alt={name} loading="lazy" data-testid={`chat-picture-${id}`} className="max-h-32 max-w-full rounded-md border border-border" />
+              </a>
+            ) : (
               <a href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" title={name} className={cn('block truncate rounded-sm text-primary underline-offset-2 hover:underline', FOCUS_RING)}>{name}</a>
             )}
           </li>
@@ -292,7 +302,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const [mentionIndex, setMentionIndex] = useState(0);
   // A reopened draft that ends in an `@` word keeps its list closed until the person types.
   const [dismissedAt, setDismissedAt] = useState<string | null>(`${draft}\0${String(draft.length)}`);
-  const [fileNames, setFileNames] = useState<Readonly<Record<string, string>>>({});
+  const [fileNames, setFileNames] = useState<Readonly<Record<string, ChatFile>>>({});
   const awaiting = useChatStore(lastSent === null ? (): boolean => false : selectIsAwaitingReply(lastSent.chatId, lastSent.id));
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -385,7 +395,8 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     if (artifacts === null || chatId === null || unnamed === '') return undefined;
     let live = true;
     artifacts.listArtifacts({ chat_id: chatId }).then((list) => {
-      if (live) setFileNames((prev) => ({ ...prev, ...Object.fromEntries(list.map((a) => [a.id, a.name])) }));
+      const known = list.map((a): [string, ChatFile] => [a.id, { name: a.name, picture: PICTURE_TYPES.includes(a.mime) || a.mime === 'image/gif' }]);
+      if (live) setFileNames((prev) => ({ ...prev, ...Object.fromEntries(known) }));
     }, () => undefined);
     return (): void => { live = false; };
   }, [artifacts, chatId, unnamed]);

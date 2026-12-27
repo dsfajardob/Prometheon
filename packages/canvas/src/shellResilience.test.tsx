@@ -162,7 +162,8 @@ describe('shell resilience at 1440x900', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Something else' }));
     fireEvent.change(screen.getByTestId('answer-text-qst_1'), { target: { value: 'B' } });
     expect(screen.getByTestId('answer-send').hasAttribute('disabled')).toBe(true);
-    expect(screen.getByTestId('offline-guard').getAttribute('data-guarded-control')).toBe('answer-submit');
+    expect(screen.getByTestId('answer-you-decide-rest').hasAttribute('disabled')).toBe(true);
+    expect(screen.getAllByTestId('offline-guard').map((g) => g.getAttribute('data-guarded-control'))).toEqual(['answer-submit', 'answer-submit']);
     act(() => { useConnectionStore.setState({ reach: 'online' }); });
     expect(screen.getByTestId('answer-send').hasAttribute('disabled')).toBe(false);
     useQuestionStore.setState({ sessions: {} });

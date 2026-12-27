@@ -60,7 +60,9 @@ describe('sessions inside on Home and in the session lists (1440x900)', () => {
   it('Home lists top sessions only, each with how many sessions are inside it and how many of them wait', () => {
     // The kid waits by an item of "Needs you"; the grandchild by its own status.
     useAttentionStore.setState({ items: [item({})], notices: [], activity: [], loaded: true });
-    render(<HomeOverviewPage sessions={ALL} agents={[]} projects={[PROJECT]} onOpenSession={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
+    // A running top session is listed under Running now only; one that waits stays under Continue.
+    const sessions = ALL.map((s) => (s.id === 'ses_top' ? { ...s, status: 'NeedsYou' as const } : s));
+    render(<HomeOverviewPage sessions={sessions} agents={[]} projects={[PROJECT]} onOpenSession={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
     expect(idsOf('home-continue-card-').sort()).toEqual(['ses_alone', 'ses_top']);
     const inside = screen.getByTestId('home-continue-inside-ses_top');
     expect(inside.textContent).toBe('2 inside · 2 waiting');

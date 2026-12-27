@@ -23,6 +23,7 @@ import {
   buildRunPriceLookup,
   computeContinueSessions,
   computeLast30DaysOverview,
+  computeRunningNowStrips,
   createBuilderApiClient,
   createPictureRequestApiClient,
   describeSessionStand,
@@ -99,6 +100,8 @@ import {
 export interface HomeOverviewPageProps {
   /** The daemon client of the 30-day strip; without one (tests) the strip is computed here. */
   readonly dashboardClient?: Pick<Spec002ApiClient, 'getHomeStrip'> | undefined;
+  /** Reads a project's agents, for the pictures of Running now's project agents. */
+  readonly agentsClient?: Pick<Spec002ApiClient, 'listAgents'> | undefined;
   /** Opens the compare page; without it Home offers no comparison. */
   readonly onOpenCompare?: (() => void) | undefined;
   /** The daemon client of the activity calendar; without one no calendar is shown. */
@@ -269,6 +272,7 @@ function findLatestSessionForProject(
 export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const {
     dashboardClient,
+    agentsClient,
     activityClient,
     onOpenCompare,
     sessions,
@@ -370,10 +374,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
 
   // A session stopped at a gate does not go on, so it is not offered under Continue.
   // A session inside is counted under its top session, never listed on its own.
-  const resumableSessions = useMemo<readonly Session[]>(
-    () => sessions.filter((session) => session.status !== 'Stopped' && isTopSession(session)),
-    [sessions],
-  );
+  // A session that Running now lists is not listed again under Continue.
+  const resumableSessions = useMemo<readonly Session[]>(() => {
+    const running = new Set(computeRunningNowStrips(sessions, 0).map((strip) => strip.session.id));
+    return sessions.filter((session) => session.status !== 'Stopped' && isTopSession(session) && !running.has(session.id));
+  }, [sessions]);
   const sessionsInside = useSessionsInside(sessions);
 
   const continueSessions = useMemo<readonly Session[]>(
@@ -920,10 +925,10 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             onClose={() => { setWantedPicture(null); }}
           />
         ) : null}
-        <RunningNowSection sessions={sessions} agents={agents} onOpenSession={onOpenSession} />
+        <RunningNowSection sessions={sessions} agents={agents} agentsClient={agentsClient} onOpenSession={onOpenSession} />
 
         {/* 2. Continue: left out when there is nothing to continue and nothing went wrong */}
-        {displayedSessions.length === 0 && sessions.length === 0 && (sessionErrorMessage === null || sessionErrorMessage.trim().length === 0) ? null : (
+        {displayedSessions.length === 0 && (sessionErrorMessage === null || sessionErrorMessage.trim().length === 0) ? null : (
         <section
           data-testid="home-section-continue"
           aria-label="Continue"

@@ -94,7 +94,7 @@ const RESIZE_STEP_PX = 16;
 
 const SESSION_SHAPE: Readonly<Record<SessionStatus, StatusShape>> = {
   Running: 'running',
-  Pausing: 'running',
+  Pausing: 'idle',
   BetweenRounds: 'waiting',
   NeedsYou: 'blocked',
   BlockedNeedsYou: 'blocked',
@@ -882,7 +882,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               ) : null}
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="top" className="left-0! translate-x-0!">{stopping ? 'Stopping…' : stopError !== null ? stopHint : `Stop everything: ${stopHint}`}</TooltipContent>
+          <TooltipContent side="top">{stopping ? 'Stopping…' : stopError !== null ? stopHint : `Stop everything: ${stopHint}`}</TooltipContent>
         </Tooltip>
       </SidebarFooter>
 

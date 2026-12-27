@@ -245,19 +245,25 @@ pub async fn materialize_cas_pictures(
     refuse_links(&paths.workspace_root, &dest).await?;
     let mut items = Vec::new();
     for hash in hashes.iter().take(ASSETS_IN_BRIEF_MAX as usize) {
-        let Ok(file) = assets.open_read(hash).await else {
-            continue;
-        };
-        let mut head = Vec::with_capacity(16);
-        if file.take(16).read_to_end(&mut head).await.is_err() {
-            continue;
-        }
-        let picture = probe_file_type(&head).filter(is_hand_in_picture);
-        if let Some(name) = picture.and_then(|p| media_file_name(hash.as_str(), p.mime)) {
+        let picture = stored_picture_mime(assets, hash).await;
+        if let Some(name) = picture.and_then(|mime| media_file_name(hash.as_str(), mime)) {
             items.push((hash.clone(), name, hash.clone()));
         }
     }
     copy_into_run_media(paths, assets, &dest, items).await
+}
+
+/// The type of the stored blob `hash` when its bytes are a PNG, JPEG, GIF or WebP picture.
+pub async fn stored_picture_mime(
+    assets: &dyn AssetStore,
+    hash: &Blake3Hash,
+) -> Option<&'static str> {
+    let file = assets.open_read(hash).await.ok()?;
+    let mut head = Vec::with_capacity(16);
+    file.take(16).read_to_end(&mut head).await.ok()?;
+    probe_file_type(&head)
+        .filter(is_hand_in_picture)
+        .map(|p| p.mime)
 }
 
 /// Copies each `(key, file name, blob)` read-only into the run's media folder `dest`, made if

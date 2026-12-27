@@ -52,7 +52,7 @@ import { SessionWorkspace } from '../session/SessionWorkspace';
 import { HomeOverviewPage } from './HomeOverviewPage';
 import { FlowRunFacts } from '../flows/FlowsOverviewPage';
 import { SessionTurnLine } from '../session/SessionTurnLine';
-import { AgentAvatarStack, formatElapsed } from './RunningNowSection';
+import { AgentAvatarStack, RunningNowSection, formatElapsed } from './RunningNowSection';
 
 function makeProject(overrides: Partial<Project> = {}): Project {
   const rootPath = overrides.root_path ?? '/Users/dev/calculadora';
@@ -901,8 +901,13 @@ describe('Home sections, flow facts and running turn avatars (HOME-03, 1440x900)
     expect(screen.getByTestId('home-running-elapsed-ses_run').textContent).toBe('10 min');
     expect(formatElapsed(72 * 3_600_000 + 5 * 60_000)).toBe('3 d 0 h');
 
-    // Continue lists three; flows show the daemon's counts and nothing it did not report.
+    // One pulsing dot per row: the session's, never its running turn's too.
+    const row = screen.getByTestId('home-running-ses_run');
+    expect([...row.querySelectorAll('.animate-pulse')].filter((dot) => !dot.classList.contains('animate-none!'))).toHaveLength(1);
+
+    // Continue lists three, none of them running now; flows show the daemon's counts and nothing it did not report.
     expect(within(screen.getByTestId('home-section-continue')).getAllByTestId(/^home-continue-card-/)).toHaveLength(3);
+    expect(screen.queryByTestId('home-continue-card-ses_run')).toBeNull();
     expect(screen.getByTestId('flow-runs-flw_ran').textContent).toBe('4 runs');
     expect(screen.getByTestId('flow-last-run-flw_ran').textContent).toBe('1 hour ago');
     expect(screen.queryByTestId('flow-run-facts-flw_new')).toBeNull();
@@ -937,5 +942,17 @@ describe('Home sections, flow facts and running turn avatars (HOME-03, 1440x900)
     render(<AgentAvatarStack agentIds={[uploaded.id, withFile.id]} agents={[uploaded, withFile]} testId="stack" />);
     expect(screen.getByTestId(`stack-${uploaded.id}`).getAttribute('src')).toMatch(new RegExp(`/api/assets/${'d'.repeat(64)}$`));
     expect(screen.getByTestId(`stack-${withFile.id}`).getAttribute('src')).toMatch(/avatar\?v=\d+$/);
+  });
+
+  it('Running now reads the running session\'s project agents, so a project agent\'s uploaded picture shows (browser check 1)', async () => {
+    const [starter] = createStarterAgents(1);
+    if (starter === undefined) throw new Error('a starter agent');
+    const painter = { ...starter, id: 'agt_starter_backend', project_id: 'prj_01JCALCULADORA', avatar_cas_hash: 'e'.repeat(64) };
+    const listAgents = vi.fn().mockResolvedValue([painter]);
+    render(<RunningNowSection sessions={[running]} agents={[]} agentsClient={{ listAgents }} onOpenSession={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('home-running-agents-ses_run-agt_starter_backend').getAttribute('src')).toMatch(new RegExp(`/api/assets/${'e'.repeat(64)}$`));
+    });
+    expect(listAgents).toHaveBeenCalledWith('prj_01JCALCULADORA');
   });
 });

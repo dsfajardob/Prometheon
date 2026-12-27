@@ -1388,25 +1388,13 @@ impl HarnessAdapter for InvocationBridge {
         }
         let told = (&mut prompt, &mut req.command_line);
         put_assets_before(told, assets_brief_part(&brief_records));
-        // A picture the brief names by its CAS address reaches the CLI as its read-only copy.
-        if node_vision != Some(false) {
-            let (paths, assets) = (self.store.paths(), self.store.asset_store().as_ref());
-            let told = (&mut prompt, &mut req.command_line);
-            let handed = hand_cas_pictures(paths, assets, &req.run_id, told).await;
-            for dir in handed.map_err(ContractError::Other)? {
-                if !read_only_list.contains(&dir) {
-                    read_only_list.push(dir);
-                }
-            }
-        }
         let snapshot = &snapshot;
-        let read_only_dirs = (!read_only_list.is_empty()).then_some(read_only_list);
         let mut invocation = AgentInvocation {
-            read_only_dirs: read_only_dirs.clone(),
+            read_only_dirs: None,
             model: Some(snapshot.model.clone()).filter(|m| !m.is_empty()),
             effort: snapshot.effort.clone(),
             system_prompt: snapshot.system_prompt.clone(),
-            prompt: req.command_line.stdin.clone().unwrap_or_default(),
+            prompt: String::new(),
             conversation: ConversationMode::Fresh,
             permissions: snapshot.tools.clone(),
             working_dir: req.workdir.clone(),
@@ -1420,9 +1408,43 @@ impl HarnessAdapter for InvocationBridge {
             workspace_root: Some(self.store.paths().workspace_root.clone()),
             sub_agents: node.sub_agents,
         };
+        let backend = self.runner.harnesses.get(&snapshot.provider);
+        let system_line = |line: String| RawLogChunk {
+            node_id: req.node_id.clone(),
+            stream: LogStream::System,
+            bytes: line.into_bytes(),
+            timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or_default(),
+        };
+        // A picture the brief names by its CAS address reaches the CLI as its read-only copy,
+        // only when the CLI can keep the media folder read-only; else its `cas:` lines stay.
+        let media = self.store.paths().run_media_dir(&req.run_id);
+        let refused = (backend.as_ref().zip(media)).filter(|(backend, dir)| {
+            let probe = AgentInvocation {
+                read_only_dirs: Some(vec![dir.clone()]),
+                ..invocation.clone()
+            };
+            backend.validate_invocation(&probe).is_err()
+        });
+        let wants = node_vision != Some(false) && !cas_hashes_of(&req.command_line).is_empty();
+        if let (true, Some((backend, dir))) = (wants, refused) {
+            let (cli, dir) = (backend.display_name(), dir.display());
+            let line = format!("Pictures not handed over: {cli} cannot keep {dir} read-only\n");
+            let _ = log_tx.send(system_line(line)).await;
+        } else if wants {
+            let (paths, assets) = (self.store.paths(), self.store.asset_store().as_ref());
+            let told = (&mut prompt, &mut req.command_line);
+            let handed = hand_cas_pictures(paths, assets, &req.run_id, told).await;
+            for dir in handed.map_err(ContractError::Other)? {
+                if !read_only_list.contains(&dir) {
+                    read_only_list.push(dir);
+                }
+            }
+        }
+        let read_only_dirs = (!read_only_list.is_empty()).then_some(read_only_list);
+        invocation.read_only_dirs = read_only_dirs.clone();
+        invocation.prompt = req.command_line.stdin.clone().unwrap_or_default();
         // A folder the CLI's write-deny form cannot hold fails the node; a CLI without one runs
         // and its log says which folders it cannot protect.
-        let backend = self.runner.harnesses.get(&snapshot.provider);
         if let (Some(backend), Some(dirs)) = (backend, &read_only_dirs) {
             backend.validate_invocation(&invocation)?;
             if backend
@@ -1438,13 +1460,7 @@ impl HarnessAdapter for InvocationBridge {
                     backend.display_name(),
                     names.join(", ")
                 );
-                let chunk = RawLogChunk {
-                    node_id: req.node_id.clone(),
-                    stream: LogStream::System,
-                    bytes: line.into_bytes(),
-                    timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or_default(),
-                };
-                let _ = log_tx.send(chunk).await;
+                let _ = log_tx.send(system_line(line)).await;
             }
         }
         // A cut node picks up its work: its CLI conversation, or its patch replayed.
@@ -1732,6 +1748,20 @@ fn put_assets_before(
     prompt.main_parts.extend(part);
 }
 
+/// The CAS addresses the `cas:` picture lines of a node's command line name, each once.
+fn cas_hashes_of(command_line: &HarnessCommandLine) -> Vec<Blake3Hash> {
+    let mut hashes = Vec::new();
+    let files = command_line.scratch_files.iter().map(|f| &f.contents);
+    for text in (command_line.stdin.iter().chain(&command_line.args)).chain(files) {
+        for hash in cas_picture_hashes(text) {
+            if !hashes.contains(&hash) {
+                hashes.push(hash);
+            }
+        }
+    }
+    hashes
+}
+
 /// Points each `cas:` picture line of the node's prompt (a launch picture, or one pasted in a
 /// spec, a comment or an answer) at its read-only copy in the run's media folder, and returns
 /// the folders the CLI reads only. The stored texts keep their `cas:` address; one that names
@@ -1742,15 +1772,7 @@ async fn hand_cas_pictures(
     run: &RunId,
     (prompt, command_line): (&mut ComposedPromptBundle, &mut HarnessCommandLine),
 ) -> Result<Vec<PathBuf>, String> {
-    let mut hashes = Vec::new();
-    let files = command_line.scratch_files.iter().map(|f| &f.contents);
-    for text in (command_line.stdin.iter().chain(&command_line.args)).chain(files) {
-        for hash in cas_picture_hashes(text) {
-            if !hashes.contains(&hash) {
-                hashes.push(hash);
-            }
-        }
-    }
+    let hashes = cas_hashes_of(command_line);
     if hashes.is_empty() {
         return Ok(Vec::new());
     }

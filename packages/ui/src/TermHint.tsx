@@ -1,6 +1,8 @@
-import { createContext, useContext, useEffect, useId, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { FocusEvent, KeyboardEvent, ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
+import { useFloating } from './floating';
+import type { FloatingSide } from './floating';
 import { GLOSSARY_TERMS } from './glossary';
 import type { GlossaryTermId } from './glossary';
 
@@ -29,6 +31,8 @@ export interface TermHintProps {
   /** The words shown in the text; the term's own label when left out. */
   readonly children?: ReactNode;
   readonly className?: string | undefined;
+  /** Where the explanation goes: below the word (the default) or left of it, off a panel's controls. */
+  readonly side?: FloatingSide | undefined;
 }
 
 /**
@@ -40,6 +44,9 @@ export function TermHint(props: TermHintProps): ReactElement {
   const navigate = useContext(GlossaryNavigationContext);
   const [open, setOpen] = useState<boolean>(false);
   const hintId = useId();
+  const anchorRef = useRef<HTMLSpanElement>(null);
+  // Fixed and kept in the window, so a dialog's scroll area never cuts it off.
+  const { floatingRef, style } = useFloating<HTMLSpanElement>(anchorRef, open, props.side ?? 'below', { gap: 0 });
 
   useEffect(() => {
     if (!open) {
@@ -73,6 +80,7 @@ export function TermHint(props: TermHintProps): ReactElement {
 
   return (
     <span
+      ref={anchorRef}
       className={cn('relative inline-block', props.className)}
       onMouseEnter={(): void => {
         setOpen(true);
@@ -99,7 +107,7 @@ export function TermHint(props: TermHintProps): ReactElement {
         {props.children ?? entry.label}
       </span>
       {open ? (
-        <span className="absolute top-full left-0 z-50 pt-1.5">
+        <span ref={floatingRef} style={style} data-testid={`term-hint-${entry.id}-hint`} className="z-50 p-1.5">
           <span className="flex w-64 flex-col items-start gap-1.5 rounded-md border border-border bg-popover px-2.5 py-2 text-xs font-normal whitespace-normal text-popover-foreground shadow-pop">
             <span id={hintId} role="tooltip">
               {entry.explanation}

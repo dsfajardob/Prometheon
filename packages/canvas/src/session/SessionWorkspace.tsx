@@ -54,10 +54,12 @@ import {
   selectInvocationInside,
   selectLiveInside,
   selectLiveUnreachable,
+  selectOfflineReason,
   selectPendingTotal,
   selectSessionQuestions,
   sessionYoloSwitches,
   useAttentionStore,
+  useConnectionStore,
   useDisclaimerStore,
   useFlowGraphStore,
   useNavigationStore,
@@ -554,6 +556,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   useEffect(() => useRunTelemetryStore.getState().watchLiveSession(session.id), [session.id]);
   // Whether the session's socket lost the daemon: a flag that flips rarely, never once per frame.
   const unreachable = useRunTelemetryStore(selectLiveUnreachable(session.id));
+  // While the whole app is offline its strip says so: the header does not say it again.
+  const appOffline = useConnectionStore(selectOfflineReason) !== null;
   const insideRead = useRunTelemetryStore(selectInvocationInside(inspectedInvocationId ?? ''));
   const liveInside = useRunTelemetryStore(selectLiveInside(inspectedInvocationId ?? ''));
   const watchInside = useCallback((id: string): (() => void) => useRunTelemetryStore.getState().watchInvocationInside(session.id, id), [session.id]);
@@ -894,7 +898,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           </span>
 
           {/* Last, in the free room only (no basis of its own): when it comes or goes nothing else in the header moves. */}
-          {unreachable ? (
+          {unreachable && !appOffline ? (
             <span role="status" data-testid="session-not-connected" title="Not connected to the app. Trying again…" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
               Not connected to the app. Trying again…
             </span>
