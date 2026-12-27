@@ -94,7 +94,7 @@ const RESIZE_STEP_PX = 16;
 
 const SESSION_SHAPE: Readonly<Record<SessionStatus, StatusShape>> = {
   Running: 'running',
-  Pausing: 'running',
+  Pausing: 'idle',
   BetweenRounds: 'waiting',
   NeedsYou: 'blocked',
   BlockedNeedsYou: 'blocked',

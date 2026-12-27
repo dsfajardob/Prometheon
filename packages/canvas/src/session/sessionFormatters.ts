@@ -228,26 +228,6 @@ export function formatClockTime(utcMs: number, withSeconds = true): string {
   return formatTime(stampParts(utcMs), withSeconds);
 }
 
-export function formatRelativeTime(
-  utcMs: number,
-  nowMs: number = Date.now(),
-): string {
-  const diffMs = Math.max(0, nowMs - utcMs);
-  const mins = Math.floor(diffMs / 60_000);
-  if (mins < 1) {
-    return 'just now';
-  }
-  if (mins < 60) {
-    return `${String(mins)}m ago`;
-  }
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) {
-    return `${String(hours)}h ago`;
-  }
-  const days = Math.floor(hours / 24);
-  return `${String(days)}d ago`;
-}
-
 export function formatTurnOutputExpectation(spec: TurnOutputSpec): string {
   switch (spec.requirement) {
     case 'None':

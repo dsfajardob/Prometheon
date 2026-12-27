@@ -40,7 +40,7 @@ import {
 import type { RunningInvocation } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isDialogOpen, isEditableElementFocused } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
 import { PersonAnswers, personAnswered } from './PersonAnswers';
@@ -60,7 +60,6 @@ import {
   formatDateTimeStamp,
   formatDurationCompact,
   formatSessionStatusDotClass,
-  formatRelativeTime,
   formatTokensCompact,
   formatTurnOutputExpectation,
   formatTurnStatusLabel,

@@ -41,6 +41,13 @@ afterEach(() => {
 });
 
 describe('AppSidebar project tree (1440x900)', () => {
+  it('shows a pausing session as the rest of the app does: still, not running (fix check 15)', () => {
+    useSessionStore.setState({ sessions: [makeSession({ id: 'ses_pause', project_id: 'prj_a', status: 'Pausing', title: 'Winding down' })] });
+    renderSidebar();
+    fireEvent.click(screen.getByTestId('sidebar-project-expand-prj_a'));
+    expect(screen.getByTestId('sidebar-session-status-ses_pause').getAttribute('data-shape')).toBe('idle');
+  });
+
   it('lists each project once and expands a row to its sessions, with shapes and card progress, and its triggers read once', async () => {
     const cards = [makeCard({ code: 'C-1', column: 'Done' }), makeCard({ code: 'C-2' }), makeCard({ code: 'C-3', column: 'Done' })];
     useSessionStore.setState({
