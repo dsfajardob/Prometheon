@@ -12352,6 +12352,11 @@ export type UsageResponse = {
 	groups: UsageTotals[],
 	/**  The groups past the read's limit, summed as one row; absent when none were left out. */
 	rest?: UsageTotals | null,
+	/**
+	 *  Projects whose store could not be read (older than this Prometheon, unavailable or
+	 *  failing): their usage is not in these totals. Absent when every store was read.
+	 */
+	stores_left_out?: number | null,
 };
 
 /**
