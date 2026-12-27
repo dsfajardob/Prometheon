@@ -107,3 +107,9 @@ BLOCK(2) accepted. One fix round on task/FIX-018-RECORDS:
   - delete in this order: rename `.prometheon` aside atomically, remove it, and only then forget the project. On failure, answer an error naming what's left, keep the project in Recently Deleted so a retry works, and never leave half a store in place;
   - the body must be an object (an array gives 422);
   - keep CRLF line endings.
+
+## Fix round 1 (2026-12-27)
+d40ac75e: B1, B2 and all five take-now items. Accepted by the orchestrator:
+- the store holds no project id, so identity is "the store lists this root among its folders"; no migration;
+- a project whose folder contains the data folder (e.g. the home folder) can never delete its records from the app. That is conservative and acceptable; the 409 must say why.
+A Fable fix check follows.
