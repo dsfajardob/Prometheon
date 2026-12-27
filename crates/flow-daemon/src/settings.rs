@@ -321,6 +321,17 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
             message: "Keep at least 2 rounds.".to_owned(),
         });
     }
+    // The language is a tag, the folder name of its pack (D-092). Whether a pack with that tag
+    // is installed is not asked here: a tag without a usable pack shows English and is kept.
+    if let Some(tag) = settings.locale.as_ref().and_then(|l| l.language.as_ref())
+        && !flow_engine::is_safe_language_tag(tag.as_str())
+    {
+        errors.push(FieldValidationError {
+            field: "locale.language".to_owned(),
+            code: "invalid_language_tag".to_owned(),
+            message: "The language is a tag such as en, es or pt-BR.".to_owned(),
+        });
+    }
     if !errors.is_empty() {
         let detail = if errors.len() == 1 {
             errors[0].message.clone()
@@ -1043,6 +1054,29 @@ mod tests {
                 errors.iter().any(|e| e.field == "plan_meter"),
                 "{warn}/{critical}"
             );
+        }
+    }
+
+    #[test]
+    fn the_saved_language_is_any_tag_of_the_accepted_shape() {
+        // The two languages the choice was once closed to still read, and so does a pack's tag.
+        for tag in ["en", "es", "pt-BR", "zh-Hans-CN"] {
+            let patch = serde_json::json!({"locale": {"language": tag}});
+            let language = parse_settings_object(&patch)
+                .ok()
+                .and_then(|s| s.locale)
+                .and_then(|l| l.language);
+            assert_eq!(language.as_ref().map(|t| t.as_str()), Some(tag), "{tag}");
+        }
+        for tag in ["", "ES", "../es", "es_ES", "nul", "english"] {
+            let patch = serde_json::json!({"locale": {"language": tag}});
+            let fields: Vec<String> = match parse_settings_object(&patch) {
+                Ok(_) => Vec::new(),
+                Err(Spec002ApiError(envelope)) => {
+                    envelope.fields.into_iter().map(|f| f.field).collect()
+                }
+            };
+            assert_eq!(fields, ["locale.language"], "{tag}");
         }
     }
 

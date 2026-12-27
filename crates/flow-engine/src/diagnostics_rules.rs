@@ -379,6 +379,7 @@ pub fn evaluate_diagnostics_report(inputs: &DiagnosticsInputs<'_>) -> Diagnostic
         overall,
         checks,
         remediation_steps,
+        extensions: None,
     }
 }
 

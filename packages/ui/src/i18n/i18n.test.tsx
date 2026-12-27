@@ -11,6 +11,7 @@ import {
   formatRelative,
   formatTime,
   getLocale,
+  localeForSavedLanguage,
   setLocale,
   syncLocaleFromStorage,
   translate,
@@ -28,6 +29,17 @@ afterEach(() => {
 });
 
 describe('i18n store', () => {
+  it.each([
+    [null, null],
+    [undefined, null],
+    ['en', 'en'],
+    ['es', 'es'],
+    // A pack this build has no catalog for: English shows, and the saved tag is not touched.
+    ['pt-BR', 'en'],
+  ] as const)('shows the saved language %s as %s', (saved, expected) => {
+    expect(localeForSavedLanguage(saved)).toBe(expected);
+  });
+
   it.each([
     ['es-ES', 'es'],
     ['es', 'es'],

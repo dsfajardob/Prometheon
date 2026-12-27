@@ -46,6 +46,7 @@ pub mod documents_sync;
 pub mod env_filter;
 pub mod executors;
 pub mod expr;
+pub mod extension_pack;
 pub mod fallback;
 pub mod flow_context;
 pub mod flow_engine_class;
@@ -58,6 +59,7 @@ pub mod git_identity;
 pub mod handover;
 pub mod invocation_rules;
 pub mod lab_scoring;
+pub mod language_pack;
 pub mod library_inject;
 pub mod library_scan;
 pub mod local_models;
@@ -71,6 +73,7 @@ pub mod overrides;
 pub mod plan_meter;
 pub mod plugin_enablement;
 pub mod plugin_manifest;
+pub mod plugin_notice;
 pub mod preferences;
 pub mod preview_policy;
 pub mod pricing;
@@ -179,6 +182,10 @@ pub use executors::{
     format_unregistered_executor_errors, validate_registered_executors, wait_for_me_steps,
 };
 pub use expr::{Expr, eval_expr, eval_when, parse_expr};
+pub use extension_pack::{
+    PackTextProblem, check_pack_manifest_text, extension_compatibility, is_safe_pack_file_name,
+    is_windows_device_name, pack_notice_hash, parse_core_version, parse_running_core_version,
+};
 pub use fallback::{
     FallbackAction, FallbackChoice, FallbackContext, FallbackHarnessFacts, FallbackNeeds,
     FallbackSignal, LimitHit, LimitHold, LimitWhy, compute_backoff_next_try,
@@ -209,6 +216,12 @@ pub use git_identity::{
 pub use lab_scoring::{
     MIN_SCORED_CASES, RUBRIC_PASS_SCORE, check_rubric_reading, rubric_criteria, score_experiment,
     validate_rubric,
+};
+pub use language_pack::{
+    LanguagePackInstallFiles, check_language_catalog, check_language_pack_file_size,
+    check_language_pack_sizes, effective_language_catalog, is_safe_language_tag,
+    is_safe_message_key, language_catalog_hash, language_pack_install_files, language_pack_notice,
+    message_placeholders, validate_language_manifest,
 };
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, adds_hidden_char,
@@ -244,6 +257,9 @@ pub use plugin_enablement::{
 pub use plugin_manifest::{
     PluginManifestError, SUPPORTED_PLUGIN_SCHEMA_VERSIONS, build_trust_review,
     check_plugin_compatibility, diff_trust_reviews, trust_review_hash, validate_plugin_manifest,
+};
+pub use plugin_notice::{
+    plugin_notice_text_problem, plugin_third_party_notice, requested_host_grants,
 };
 pub use preferences::{MAX_DISPLAY_NAME_CHARS, resolve_preferences, validate_preferences};
 pub use preview_policy::{

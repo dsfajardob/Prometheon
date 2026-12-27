@@ -22,6 +22,7 @@ pub mod diagnostics;
 pub mod disclaimer;
 pub mod environment;
 pub mod export;
+pub mod extensions;
 mod flow_context;
 pub mod flow_schema;
 pub mod flow_tree;
@@ -30,6 +31,7 @@ pub mod harness;
 pub mod inside;
 pub mod invocations;
 pub mod lab_proposals;
+pub mod languages;
 pub mod library;
 pub mod live;
 pub mod media_review;
@@ -37,6 +39,8 @@ pub mod mixed;
 pub mod overrides;
 pub mod plans;
 pub mod platform;
+pub mod plugin_host;
+pub mod plugin_views;
 pub mod plugins;
 pub mod preferences;
 pub mod pricing;
@@ -64,7 +68,8 @@ pub use dashboard::{
     RecentConsumptionSummary,
 };
 pub use diagnostics::{
-    DiagnosticCheckId, DiagnosticCheckItem, DiagnosticSeverity, DiagnosticsReport,
+    DiagnosticCheckId, DiagnosticCheckItem, DiagnosticLanguagePackEntry, DiagnosticPluginEntry,
+    DiagnosticSeverity, DiagnosticsExtensions, DiagnosticsReport,
 };
 pub use plans::{
     PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
@@ -137,6 +142,7 @@ pub use environment::{
     EnvScope, EnvStartPreview, HarnessEnvFacts, ProjectEnvPolicy, ProjectEnvironmentResponse,
     StartupWarning, StartupWarningKind,
 };
+pub use extensions::*;
 pub use flow_context::*;
 pub use flow_schema::{
     FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,
@@ -155,6 +161,7 @@ pub use harness::{
 pub use inside::*;
 pub use invocations::*;
 pub use lab_proposals::*;
+pub use languages::*;
 pub use library::*;
 pub use live::*;
 pub use media_review::*;
@@ -166,29 +173,31 @@ pub use overrides::{
     ProjectSettingsFile, ResolvedAgent, ResolvedAgentSettings, SettingOrigins,
     UpsertProjectAgentOverridesRequest,
 };
+pub use plugin_host::*;
+pub use plugin_views::*;
 pub use plugins::{
-    EffectivePlugin, InstallPluginRequest, InstalledPluginRecord,
-    PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS, PLUGIN_HOST_API_VERSION, PluginActionDef,
-    PluginActionLogEntry, PluginActionRequest, PluginApproval, PluginCallReason,
-    PluginCompatibility, PluginContextProviderDef, PluginContributions, PluginCopyFailure,
-    PluginDataUsage, PluginEnablementResult, PluginEnablementScope, PluginEnvVarStatus,
-    PluginGraphEdge, PluginGraphNode, PluginHostApiRange, PluginHostModuleId, PluginId,
-    PluginIncompatibility, PluginKeyValue, PluginLayer, PluginListEntry, PluginOverride,
-    PluginPermissions, PluginPin, PluginPreview, PluginProjectQuery, PluginRefusal, PluginRunKind,
-    PluginScopeEntry, PluginScopesQuery, PluginScopesResponse, PluginServerEnv, PluginSessionUse,
-    PluginSessionView, PluginSettingScope, PluginSlot, PluginSourceRequest, PluginState,
-    PluginSurfaceDef, PluginToolOutcome, PluginToolResult, PluginTraceFile, PluginTraceList,
-    PluginTraceQuery, PluginTraceStep, PluginTrustDiff, PluginTrustReview, PluginUpdatePreview,
-    PluginViewCard, PluginViewData, PluginViewKind, PluginsListResponse,
-    SetPluginEnablementRequest, SetPluginSettingsRequest, UpdatePluginRequest,
+    EffectivePlugin, InstallPluginRequest, InstalledPluginRecord, PLUGIN_AGENT_SWITCHES_MAX,
+    PLUGIN_AGENT_SWITCHES_VAR, PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS, PLUGIN_HOST_API_VERSION,
+    PluginActionDef, PluginActionLogEntry, PluginActionRequest, PluginAgentSwitchDef,
+    PluginAgentSwitchValues, PluginApproval, PluginCallReason, PluginCompatibility,
+    PluginContextProviderDef, PluginContributions, PluginCopyFailure, PluginDataUsage,
+    PluginEnablementResult, PluginEnablementScope, PluginEnvVarStatus, PluginGraphEdge,
+    PluginGraphNode, PluginHostApiRange, PluginHostModuleId, PluginId, PluginIncompatibility,
+    PluginKeyValue, PluginLayer, PluginListEntry, PluginOverride, PluginPermissions, PluginPin,
+    PluginPreview, PluginProjectQuery, PluginRefusal, PluginRunKind, PluginScopeEntry,
+    PluginScopesQuery, PluginScopesResponse, PluginServerEnv, PluginSessionUse, PluginSessionView,
+    PluginSettingScope, PluginSlot, PluginSourceRequest, PluginState, PluginSurfaceDef,
+    PluginToolOutcome, PluginToolResult, PluginTraceFile, PluginTraceList, PluginTraceQuery,
+    PluginTraceStep, PluginTrustDiff, PluginTrustReview, PluginUpdatePreview, PluginViewCard,
+    PluginViewData, PluginViewKind, PluginsListResponse, SetPluginEnablementRequest,
+    SetPluginSettingsRequest, UpdatePluginRequest,
 };
 pub use preferences::{
     AppearancePreferences, ConfirmableAction, ConfirmationPreferences, DateStyle, DefaultCli,
     DefaultCliResolution, DefaultCliStatus, DensityPreference, EffectivePreferences, HourCycle,
     LocalePreferences, MotionPreference, NotificationKind, NotificationPreferences,
     ProjectPreferenceOverrides, SettingSource, SettingsExportFile, SettingsImportPreview,
-    SettingsStorageInfo, StartPage, ThemePreference, UiLanguage, UserProfile,
-    preference_app_defaults,
+    SettingsStorageInfo, StartPage, ThemePreference, UserProfile, preference_app_defaults,
 };
 pub use processes::{
     OrphanSweepDecision, OsProcessIdentity, TrackedProcessRecord, TrackedProcessState,

@@ -215,6 +215,9 @@ fn default_settings(p: &CheckedPackage) -> Option<EffectivePlugin> {
         previous_pin: None,
         manifest: None,
         content_hash: None,
+        confirmed_notice_hash: None,
+        grants: None,
+        project_grants: std::collections::BTreeMap::new(),
     };
     let input = InstalledPluginInput {
         record: &record,

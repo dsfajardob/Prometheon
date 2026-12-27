@@ -1263,6 +1263,7 @@ mod tests {
             }],
             missing_git_identity: None,
             plugin_refusal: None,
+            language_refusal: None,
         };
         let detail = super::failure_detail(&err);
         assert!(

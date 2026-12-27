@@ -633,6 +633,8 @@ fn entry(p: Package, record: Option<InstalledPluginRecord>, drifted: bool) -> Pl
         state_reason: reason,
         copy_failures: None,
         app_settings: None,
+        notice: None,
+        grants: None,
     }
 }
 
@@ -654,6 +656,8 @@ fn unfit_entry(u: Unfit, record: Option<InstalledPluginRecord>) -> PluginListEnt
         state_reason: Some(u.reason),
         copy_failures: None,
         app_settings: None,
+        notice: None,
+        grants: None,
     }
 }
 
@@ -955,6 +959,7 @@ async fn preview_plugin(
                 compatibility: p.compatibility,
                 trust_review: p.review,
                 review_hash: p.review_hash,
+                notice: None,
             }))
         }
         Err(u) if !is_unreadable(&u.incompatibility) => {
@@ -967,6 +972,7 @@ async fn preview_plugin(
                 review_hash: trust_review_hash(&review),
                 trust_review: review,
                 pin: None,
+                notice: None,
             }))
         }
         Err(u) => Err(unfit_refusal(*u)),
@@ -1017,6 +1023,9 @@ fn approved_record(
         previous_pin: None,
         manifest: Some(p.manifest.clone()),
         content_hash: Some(p.content_hash.clone()),
+        confirmed_notice_hash: None,
+        grants: None,
+        project_grants: BTreeMap::new(),
     }
 }
 
@@ -1720,6 +1729,7 @@ async fn update_plugin(
             diff,
             compatibility: p.compatibility,
             review_hash: Some(p.review_hash),
+            notice: None,
         };
         return Ok(Json(preview).into_response());
     }

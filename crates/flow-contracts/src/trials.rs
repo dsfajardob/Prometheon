@@ -43,6 +43,11 @@ pub struct TrialRunSummary {
     /// Like `lab`, it marks a run the lab started: one that takes a pool permit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<crate::lab_proposals::LabReviewId>,
+    /// The plugin run this trial ran for (D-093); `None` for every other trial. It marks a run
+    /// a plugin started through the host API: one that takes a pool permit and is listed under
+    /// that plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<crate::PluginRunRef>,
 }
 
 /// `GET /api/trials/{run_id}`: the run with what makes it a trial.

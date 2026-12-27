@@ -321,6 +321,7 @@ export {
   formatTime,
   getLocale,
   getStoredLocale,
+  localeForSavedLanguage,
   setLocale,
   subscribeLocale,
   syncLocaleFromStorage,
