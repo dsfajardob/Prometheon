@@ -14,6 +14,9 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 - **Line B:** CONSUMPTION fix round done (`b4ea7227..2d12bab9`), Fable fix check running; SEEN 01-03 + 02B on
   feature/EPC-021-SEEN (re-merges fixed CONSUMPTION before its review); LANGUAGE starts from `fix/016-review` after its gate.
 - **fix/audit-risky** (`.worktrees/AUDIT-RISKY`): the audit's 8 risky follow-ups, building.
+- **Schema steps in landing order:** 63 CONSUMPTION, 64 SEEN, 65 RETENTION-04, 66 USAGE follow-up 14 (Line B); step N
+  merges to dev only after N-1. **Shared CPU cap:** load > 12 starts nothing; Line B 3 builders, Line A 2; CARGO_BUILD_JOBS=4;
+  one full gate on the machine at a time; LANGUAGE phase 1 from `fix/016-review`, phase 2 after RETENTION-06/07.
 - **Priority (user, 2026-12-26): finish Line A and Line B first.** The audit's build tasks and ~25 small gaps are
   **Line C**, started only after A and B are done.
 
