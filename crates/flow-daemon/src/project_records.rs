@@ -296,16 +296,21 @@ pub(crate) async fn delete(
     );
     let (dir, aside) = (paths.root.clone(), paths.workspace_root.join(name));
     // Absent on a retry after a delete that failed midway: nothing is left to move.
-    let moved = present.then(|| move || move_aside_and_remove(&dir, &aside));
-    tokio::task::spawn_blocking(move || moved.map_or(Ok(()), |run| run()))
-        .await
-        .map_err(|err| Spec002ApiError::internal(format!("delete task failed: {err}")))?
-        .map_err(|why| {
-            let root = paths.root.display();
-            Spec002ApiError::internal(format!(
-                "The records in '{root}' were not all deleted: {why}"
-            ))
-        })?;
+    tokio::task::spawn_blocking(move || {
+        if present {
+            move_aside_and_remove(&dir, &aside)
+        } else {
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|err| Spec002ApiError::internal(format!("delete task failed: {err}")))?
+    .map_err(|why| {
+        let root = paths.root.display();
+        Spec002ApiError::internal(format!(
+            "The records in '{root}' were not all deleted: {why}"
+        ))
+    })?;
     for folder in &folders {
         // Removes only the worktree entries whose folder is gone.
         let _ = crate::session_driver::git_text(folder, &["worktree", "prune"]).await;
