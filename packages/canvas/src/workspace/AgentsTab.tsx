@@ -1763,7 +1763,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         >
           <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 px-6 pt-6">
             <nav
-              aria-label="Breadcrumb"
+              aria-label={t('agentDialogs.breadcrumb')}
               className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
             >
               <button
@@ -1772,24 +1772,24 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
                 <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Back to Agents</span>
+                <span>{t('agentDialogs.back')}</span>
               </button>
               <span aria-hidden="true">/</span>
               <span className="truncate">
                 {editorState.mode === 'edit'
-                  ? `Edit Agent · ${editorState.agent.name}`
-                  : 'New Agent Profile'}
+                  ? t('agentDialogs.editTitle', { name: editorState.agent.name })
+                  : t('agentDialogs.newTitle')}
               </span>
             </nav>
             <div className="flex items-center gap-2">
               {editorPageOffer !== undefined && editorState.mode === 'edit' ? (
                 <>
                   <Badge variant="secondary" className="h-5 shrink-0" title={definitionUpdateLabel(editorPageOffer)} testId={`agent-page-update-badge-${editorState.agent.id}`}>
-                    <span aria-hidden="true">Update</span><span className="sr-only tabular-nums">{definitionUpdateLabel(editorPageOffer)}</span>
+                    <span aria-hidden="true">{t('agentDialogs.update')}</span><span className="sr-only tabular-nums">{definitionUpdateLabel(editorPageOffer)}</span>
                   </Badge>
                   <Button type="button" variant="ghost" size="sm" testId="agent-page-install-update" onClick={(): void => { setInstallAgent(editorState.agent); }}>
                     <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Install updated version</span>
+                    <span>{t('agentDialogs.installUpdate')}</span>
                   </Button>
                 </>
               ) : null}
@@ -1810,9 +1810,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
                   <span>
-                    {exportedAgentId === editorState.agent.id
-                      ? 'Exported'
-                      : 'Export .json'}
+                    {t(exportedAgentId === editorState.agent.id ? 'agentDialogs.exported' : 'agentDialogs.export')}
                   </span>
                 </Button>
               ) : null}
@@ -2446,12 +2444,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   id="agent-import-modal-title"
                   className="text-sm font-semibold text-popover-foreground"
                 >
-                  Import Declarative Agent JSON
+                  {t('agentDialogs.import.title')}
                 </h3>
               </div>
               <button
                 type="button"
-                aria-label="Close import agent JSON modal"
+                aria-label={t('agentDialogs.import.close')}
                 data-testid="agent-import-close"
                 disabled={isImporting}
                 onClick={handleCloseImportModal}
@@ -2462,11 +2460,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             </div>
 
             <p className="mb-4 text-xs leading-relaxed text-muted-foreground">
-              Upload a declarative{' '}
-              <code className="font-mono text-foreground">AgentConfigFile</code>{' '}
-              (<code className="font-mono text-foreground">.json</code>) or paste
-              raw JSON below. Schema version, harness class mapping, safe IDs,
-              and zero-credential checks are enforced before saving.
+              {t('agentDialogs.import.description')}
             </p>
 
             <form
@@ -2484,7 +2478,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     className="h-3.5 w-3.5 text-muted-foreground"
                     aria-hidden="true"
                   />
-                  <span>Choose .json file</span>
+                  <span>{t('agentDialogs.import.choose')}</span>
                 </label>
                 <input
                   id="agent-import-file-input"
@@ -2512,7 +2506,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   htmlFor="agent-import-json-textarea"
                   className="block text-xs font-medium text-foreground"
                 >
-                  Declarative Agent JSON
+                  {t('agentDialogs.import.label')}
                 </label>
                 <textarea
                   id="agent-import-json-textarea"
@@ -2535,7 +2529,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               </div>
 
               <ErrorBanner
-                title="Invalid Agent Definition"
+                title={t('agentDialogs.import.invalid')}
                 messages={importErrors}
                 onDismiss={(): void => {
                   setImportErrors([]);
@@ -2552,7 +2546,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   onClick={handleCloseImportModal}
                   testId="agent-import-cancel"
                 >
-                  Cancel
+                  {t('ui.common.cancel')}
                 </Button>
                 <Button
                   type="submit"
@@ -2561,7 +2555,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   disabled={isImporting}
                   testId="agent-import-submit"
                 >
-                  {isImporting ? 'Importing...' : 'Import Agent'}
+                  {t(isImporting ? 'agentDialogs.importing' : 'agentDialogs.import.submit')}
                 </Button>
               </div>
             </form>
@@ -2573,16 +2567,16 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         <Dialog open onOpenChange={(open): void => { if (!open && !importingCustomPy) setIsCustomPyModalOpen(false); }}>
           <DialogContent testId="agent-import-custom-py-modal" className="max-w-lg">
             <DialogHeader>
-              <DialogTitle>Import Python agent (.py)</DialogTitle>
+              <DialogTitle>{t('agentsPage.importPython')}</DialogTitle>
               <DialogDescription>
-                Enter the local path to a Python agent file (.py) outside FLOW_DATA_DIR.
+                {t('agentDialogs.py.description')}
               </DialogDescription>
             </DialogHeader>
             <form onSubmit={(e): void => { void handleImportCustomPySubmit(e); }} className="space-y-3 px-5 py-4">
               <div className="flex items-center gap-2">
                 <Input
                   testId="agents-import-custom-py-input"
-                  ariaLabel="Python agent file path"
+                  ariaLabel={t('agentDialogs.py.pathLabel')}
                   placeholder="/path/to/my_agent.py"
                   disabled={importingCustomPy}
                   value={customPyPath}
@@ -2592,21 +2586,21 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   }}
                 />
                 <Button type="button" variant="secondary" size="md" disabled={importingCustomPy} onClick={(): void => { setIsCustomPyFolderOpen(true); }}>
-                  Browse
+                  {t('agentDialogs.py.browse')}
                 </Button>
               </div>
               {customPyError !== null ? <ErrorBanner messages={[customPyError]} /> : null}
               <DialogFooter>
-                <Button type="button" variant="ghost" size="sm" disabled={importingCustomPy} onClick={(): void => { setIsCustomPyModalOpen(false); }}>Cancel</Button>
+                <Button type="button" variant="ghost" size="sm" disabled={importingCustomPy} onClick={(): void => { setIsCustomPyModalOpen(false); }}>{t('ui.common.cancel')}</Button>
                 <Button type="submit" variant="primary" size="sm" disabled={importingCustomPy || customPyPath.trim().length === 0} testId="agents-import-custom-py-submit">
-                  {importingCustomPy ? 'Importing...' : 'Import .py'}
+                  {t(importingCustomPy ? 'agentDialogs.importing' : 'agentDialogs.py.submit')}
                 </Button>
               </DialogFooter>
             </form>
           </DialogContent>
           <FolderPickerModal
             isOpen={isCustomPyFolderOpen}
-            title="Select folder containing .py agent"
+            title={t('agentDialogs.py.pickFolder')}
             initialPath={defaultWorkspaceRoot ?? undefined}
             onBrowse={(path, includeHidden) => resolvedSpec003Client.browseDirectory(path, includeHidden)}
             onSelect={(selectedPath): void => {

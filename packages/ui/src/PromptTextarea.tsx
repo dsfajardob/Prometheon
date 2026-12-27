@@ -214,7 +214,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
             data-testid={`${id}-metrics`}
             className="font-mono text-[11px] leading-4 tabular-nums text-muted-foreground"
           >
-            {`${String(charCount)} chars · ~${String(estimatedTokens)} tokens`}
+            {t('agentDialogs.prompts.metrics', { chars: charCount, tokens: estimatedTokens })}
           </span>
         ) : null}
       </div>
@@ -245,7 +245,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
       {keyedVariables.length > 0 ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           <span className="text-[11px] text-muted-foreground">
-            Insert variable:
+            {t('agentDialogs.prompts.insert')}
           </span>
           {keyedVariables.map((entry) => (
             <button

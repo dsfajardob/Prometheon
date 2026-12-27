@@ -12,7 +12,7 @@ import type {
   InvocationPreview,
   ProjectId,
 } from '@prometheon/contracts';
-import { Button } from '@prometheon/ui';
+import { Button, useI18n } from '@prometheon/ui';
 import { Code2, Terminal } from 'lucide-react';
 import {
   buildPreviewAgentConfigJson,
@@ -154,6 +154,7 @@ export function HarnessCommandsPanel(
     setCommandPreviewState,
     onRunPersonalizedCommand,
   } = props;
+  const { t } = useI18n();
 
   const isEditing = initialAgent !== undefined && initialAgent !== null;
 
@@ -243,8 +244,8 @@ export function HarnessCommandsPanel(
             )}
           >
             {backingKind === 'CliHarnessClass'
-              ? 'Direct CLI Harness Class'
-              : `Config File -> ${resolvedHarnessClass}`}
+              ? t('agentDialogs.cmd.direct')
+              : t('agentDialogs.cmd.configFile', { harnessClass: resolvedHarnessClass })}
           </span>
           {backingKind !== 'CliHarnessClass' ? (
             <span className="font-mono text-[11px] text-muted-foreground">
@@ -275,9 +276,7 @@ export function HarnessCommandsPanel(
               aria-hidden="true"
             />
             <span>
-              {isCommandPreviewOpen
-                ? 'Hide Command Preview'
-                : 'View Command Preview'}
+              {t(isCommandPreviewOpen ? 'agentDialogs.cmd.hidePreview' : 'agentDialogs.cmd.viewPreview')}
             </span>
           </Button>
           {backingKind !== 'CliHarnessClass' ? (
@@ -292,7 +291,7 @@ export function HarnessCommandsPanel(
             >
               <Code2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>
-                {isConfigJsonOpen ? 'Hide Config JSON' : 'View Config JSON'}
+                {t(isConfigJsonOpen ? 'agentDialogs.cmd.hideJson' : 'agentDialogs.cmd.viewJson')}
               </span>
             </Button>
           ) : null}
@@ -317,7 +316,7 @@ export function HarnessCommandsPanel(
             </span>
           ) : effectiveCommandPreview.status === 'loading' ? (
             <span data-testid="agent-invocation-preview-loading">
-              Loading command preview...
+              {t('agentDialogs.cmd.previewLoading')}
             </span>
           ) : effectiveCommandPreview.status === 'error' ? (
             <span data-testid="agent-invocation-preview-error">
@@ -325,7 +324,7 @@ export function HarnessCommandsPanel(
             </span>
           ) : (
             <span data-testid="agent-invocation-preview-offline">
-              Command preview unavailable while the daemon is offline.
+              {t('agentDialogs.cmd.previewOffline')}
             </span>
           )}
         </pre>
@@ -342,7 +341,7 @@ export function HarnessCommandsPanel(
 
       <div className="space-y-1.5">
         <p className="text-xs font-medium text-muted-foreground">
-          Personalized commands
+          {t('agentDialogs.cmd.title')}
         </p>
         <div className="space-y-1.5">
           {personalizedCommands.map((cmd) => {
@@ -366,7 +365,7 @@ export function HarnessCommandsPanel(
                     </span>
                     {!runnable ? (
                       <span className="text-[11px] text-muted-foreground">
-                        Interactive session only
+                        {t('agentDialogs.cmd.interactiveOnly')}
                       </span>
                     ) : null}
                   </div>
@@ -387,7 +386,7 @@ export function HarnessCommandsPanel(
                       void onRunPersonalizedCommand(cmd.command);
                     }}
                   >
-                    {isRunningThis ? 'Running...' : 'Run'}
+                    {t(isRunningThis ? 'agentDialogs.cmd.running' : 'agentDialogs.cmd.run')}
                   </Button>
                 ) : null}
               </div>
@@ -422,22 +421,22 @@ export function HarnessCommandsPanel(
                       : 'text-status-error'
                   }
                 >
-                  {`exit ${String(harnessCommandOutput.exit_code)}`}
+                  {t('agentDialogs.cmd.exit', { code: harnessCommandOutput.exit_code })}
                 </span>
               ) : !harnessCommandOutput.timed_out ? (
                 <span className="text-status-error">
-                  ended by signal
+                  {t('agentDialogs.cmd.signal')}
                 </span>
               ) : null}
               {harnessCommandOutput.timed_out ? (
-                <span className="text-status-warning">timed out</span>
+                <span className="text-status-warning">{t('agentDialogs.cmd.timedOut')}</span>
               ) : null}
             </div>
           </div>
           <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-foreground">
             {harnessCommandOutput.raw.length > 0
               ? harnessCommandOutput.raw
-              : '(no output)'}
+              : t('agentDialogs.cmd.noOutput')}
           </pre>
         </div>
       ) : null}

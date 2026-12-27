@@ -52,7 +52,6 @@ const PAGES: readonly (readonly [AppPage, string | null, readonly string[]])[] =
   // TODO(LANGUAGE-SWEEP2): the Dashboard's money and token words are still in English.
   ['dashboard', null, []],
   ['watch', 'Seguimiento', ['Watch', 'Second screen', 'No agent is at work right now.', '0 agents at work']],
-  // The agent category names ("Dev", "Artist", …) come with AgentCard (LANGUAGE-SWEEP2).
   ['agents', 'Agentes', ['Agents', 'Global agent library', 'List', 'Cards', 'New agent by chat', '+ New agent', 'Open the Library']],
   ['library', 'Biblioteca', ['Library', 'Your library is empty', 'Install', 'Local MCP servers', 'Add MCP']],
   ['builder', 'Empieza una conversación con Builder', ['New chat', 'Include archived', 'No builder chats yet.', 'Send', 'Draft preview', 'Open in editor']],

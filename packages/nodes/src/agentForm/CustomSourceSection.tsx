@@ -1,5 +1,5 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
-import { FieldErrorText, NativeSelect } from '@prometheon/ui';
+import { FieldErrorText, NativeSelect, useI18n } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 import { INPUT_BASE_CLASS } from './shared';
@@ -25,10 +25,11 @@ export function CustomSourceSection(
 ): ReactElement {
   const { values, submitting, sourcePathError, setValues, clearLocalErrors } =
     props;
+  const { t } = useI18n();
 
   return (
     <section className="space-y-4">
-      <h2 className="text-sm font-semibold tracking-tight text-foreground">Custom Source Runtime</h2>
+      <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('agentDialogs.custom.title')}</h2>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="flex flex-col gap-1">
@@ -36,7 +37,7 @@ export function CustomSourceSection(
             htmlFor="agent-custom-source-path"
             className="text-xs font-medium text-foreground"
           >
-            Source File Path
+            {t('agentDialogs.custom.path')}
           </label>
           <input
             id="agent-custom-source-path"
@@ -71,7 +72,7 @@ export function CustomSourceSection(
         <NativeSelect
           id="agent-custom-framework"
           name="runtime.recognized_framework"
-          label="Recognized Framework"
+          label={t('agentDialogs.custom.framework')}
           disabled={submitting}
           value={values.customRecognizedFramework}
           options={CUSTOM_FRAMEWORK_OPTIONS}
@@ -99,7 +100,7 @@ export function CustomSourceSection(
           }}
           className="h-3.5 w-3.5 accent-primary"
         />
-        <span>I have read this code, enable</span>
+        <span>{t('agentDialogs.custom.enable')}</span>
       </label>
     </section>
   );

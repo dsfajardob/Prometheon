@@ -2,7 +2,7 @@ import type { ReactElement } from 'react';
 import type {
   FallbackEntry, HarnessId, HarnessModelDef, HarnessOverview, ModelCatalogOverridesFile,
 } from '@prometheon/contracts';
-import { Badge, NativeSelect } from '@prometheon/ui';
+import { Badge, NativeSelect, getLocale, translate, useI18n } from '@prometheon/ui';
 import { ArrowUp, X } from 'lucide-react';
 
 /** The model id prefix that points an agent at the user's local model server (`local/<id>`). */
@@ -50,13 +50,13 @@ export function proposeFallbackCandidates(
   for (const h of harnesses) {
     if (!h.detection.installed) continue;
     const caps = h.descriptor.capabilities;
-    const missing = needs.shell && caps.permission_rules !== true ? 'shell' : needs.mcp && caps.mcp !== true ? 'MCP servers' : null;
+    const missing = needs.shell && caps.permission_rules !== true ? 'fallback.cannotShell' : needs.mcp && caps.mcp !== true ? 'fallback.cannotMcp' : null;
     for (const model of fallbackModelsFor(h, catalog)) {
       out.push({
         entry: { harness_id: h.descriptor.harness_id, model: model.id, effort: model.default_effort ?? null },
         label: `${model.label} · ${h.descriptor.display_name}`,
         tier: tierOf(model),
-        refusal: missing === null ? null : `${h.descriptor.display_name} cannot give this agent ${missing}`,
+        refusal: missing === null ? null : translate(getLocale(), missing, { cli: h.descriptor.display_name }),
       });
     }
   }
@@ -80,9 +80,10 @@ export interface FallbackModelsPickerProps {
 
 export function FallbackModelsPicker(props: FallbackModelsPickerProps): ReactElement {
   const { harnesses, catalog = null, primary, needs, value, whenJudging, disabled = false, onChange, onWhenJudgingChange } = props;
+  const { t } = useI18n();
   // A fallback on the agent's own CLI is never used: a hold stops the whole CLI.
   const candidates = proposeFallbackCandidates(harnesses, catalog, needs).map((c) =>
-    primary !== null && c.refusal === null && c.entry.harness_id === primary.harnessId ? { ...c, refusal: 'Same CLI: a hold stops both' } : c);
+    primary !== null && c.refusal === null && c.entry.harness_id === primary.harnessId ? { ...c, refusal: t('fallback.sameCli') } : c);
   const byKey = new Map(candidates.map((c) => [keyOf(c.entry), c]));
   const chosen = new Set(value.map(keyOf));
   const primaryKey = primary === null ? '' : `${primary.harnessId}::${primary.model}`;
@@ -97,10 +98,10 @@ export function FallbackModelsPicker(props: FallbackModelsPickerProps): ReactEle
 
   return (
     <div data-testid="agent-fallback-section" className="space-y-2.5">
-      <p className="text-xs font-medium text-foreground">If it runs out</p>
+      <p className="text-xs font-medium text-foreground">{t('fallback.title')}</p>
       {value.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          Nothing is chosen. When its model cannot be used, the agent stops and goes on when it is back.
+          {t('fallback.none')}
         </p>
       ) : (
         <ol className="space-y-1">
@@ -111,15 +112,15 @@ export function FallbackModelsPicker(props: FallbackModelsPickerProps): ReactEle
                 <span className="tabular-nums text-muted-foreground">{idx + 1}</span>
                 <span className="min-w-0 truncate">{known?.label ?? `${entry.model} · ${entry.harness_id}`}</span>
                 {entry.effort !== undefined && entry.effort !== null ? <span className="text-muted-foreground">{entry.effort}</span> : null}
-                {known?.tier === 'billed' ? <Badge tone="warning" className="px-1.5 py-0 text-[11px]">billed</Badge> : null}
+                {known?.tier === 'billed' ? <Badge tone="warning" className="px-1.5 py-0 text-[11px]">{t('fallback.tier.billed')}</Badge> : null}
                 {known?.refusal !== undefined && known.refusal !== null ? <span className="text-status-error">{known.refusal}</span> : null}
                 <span className="ml-auto flex items-center gap-1">
                   {idx > 0 ? (
-                    <button type="button" disabled={disabled} aria-label={`Try ${entry.model} earlier`} onClick={(): void => { move(idx); }} className="text-muted-foreground transition-colors hover:text-foreground">
+                    <button type="button" disabled={disabled} aria-label={t('fallback.earlier', { model: entry.model })} onClick={(): void => { move(idx); }} className="text-muted-foreground transition-colors hover:text-foreground">
                       <ArrowUp className="h-3 w-3" aria-hidden="true" />
                     </button>
                   ) : null}
-                  <button type="button" disabled={disabled} aria-label={`Remove fallback ${entry.model}`} onClick={(): void => { onChange(value.filter((_, i) => i !== idx)); }} className="text-muted-foreground transition-colors hover:text-foreground">
+                  <button type="button" disabled={disabled} aria-label={t('fallback.remove', { model: entry.model })} onClick={(): void => { onChange(value.filter((_, i) => i !== idx)); }} className="text-muted-foreground transition-colors hover:text-foreground">
                     <X className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </span>
@@ -130,15 +131,15 @@ export function FallbackModelsPicker(props: FallbackModelsPickerProps): ReactEle
       )}
       {value.length < MAX_FALLBACKS ? (
         <NativeSelect
-          id="agent-fallback-add" label="Add a fallback" testId="agent-fallback-add" value="" disabled={disabled}
-          placeholder="Choose a model"
+          id="agent-fallback-add" label={t('fallback.add')} testId="agent-fallback-add" value="" disabled={disabled}
+          placeholder={t('fallback.choose')}
           onChange={(key): void => {
             const picked = byKey.get(key);
             if (picked !== undefined && picked.refusal === null) onChange([...value, picked.entry]);
           }}
           options={proposals.map((c) => ({
             value: keyOf(c.entry),
-            label: c.refusal !== null ? `${c.label} — ${c.refusal}` : c.tier === 'plan' ? c.label : `${c.label} · ${c.tier}`,
+            label: c.refusal !== null ? `${c.label} — ${c.refusal}` : c.tier === 'plan' ? c.label : `${c.label} · ${t(`fallback.tier.${c.tier}`)}`,
             disabled: c.refusal !== null,
           }))}
         />
@@ -149,14 +150,14 @@ export function FallbackModelsPicker(props: FallbackModelsPickerProps): ReactEle
           onChange={(event): void => { onWhenJudgingChange(event.currentTarget.checked); }}
           className="h-3.5 w-3.5 accent-primary"
         />
-        <span>Also when it judges</span>
+        <span>{t('fallback.whenJudging')}</span>
       </label>
       {whenJudging ? (
         <p data-testid="agent-fallback-judging-warning" className="text-xs text-status-warning">
-          Another model may judge differently: its verdicts can change when it moves.
+          {t('fallback.judgingWarning')}
         </p>
       ) : (
-        <p className="text-xs text-muted-foreground">Otherwise it waits for its own model whenever it gives a verdict.</p>
+        <p className="text-xs text-muted-foreground">{t('fallback.judgingWait')}</p>
       )}
     </div>
   );

@@ -3,7 +3,7 @@ import type { FormEvent, ReactElement } from 'react';
 import type { AgentProfile, BrowseDirectoryResponse, CheckDirectoryResponse, StartTrialRunRequest } from '@prometheon/contracts';
 import {
   Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-  ErrorBanner, Field, FieldErrorText, FieldGroup, FieldLabel, FolderPickerModal, Select, SelectGroup, SelectItem, Textarea,
+  ErrorBanner, Field, FieldErrorText, FieldGroup, FieldLabel, FolderPickerModal, Select, SelectGroup, SelectItem, Textarea, useI18n,
 } from '@prometheon/ui';
 
 export interface TestAgentWorkspaceOption { readonly path: string; readonly label: string }
@@ -28,6 +28,7 @@ export function TestAgentDialog(props: TestAgentDialogProps): ReactElement | nul
     open, agent, defaultWorkspaceRoot, workspaceOptions = [], submitting = false,
     errorMessage, fieldErrors, onSubmit, onClose, onBrowseDirectory, onCheckDirectory, onCreateDirectory,
   } = props;
+  const { t: tr } = useI18n();
   const baseId = useId();
   const dialogKey = open && agent !== null ? `${agent.id}:${defaultWorkspaceRoot ?? ''}` : 'closed';
   const [lastDialogKey, setLastDialogKey] = useState<string>(dialogKey);
@@ -73,8 +74,8 @@ export function TestAgentDialog(props: TestAgentDialogProps): ReactElement | nul
     event.preventDefault();
     if (submitting) return;
     const next: Record<string, string> = {};
-    if (currentWorkspace.length === 0) next['workspace_root'] = 'Select a workspace folder.';
-    if (brief.trim().length === 0) next['brief'] = 'Provide a non-empty trial brief.';
+    if (currentWorkspace.length === 0) next['workspace_root'] = tr('agentDialogs.test.needWorkspace');
+    if (brief.trim().length === 0) next['brief'] = tr('agentDialogs.test.needBrief');
     if (Object.keys(next).length > 0) { setLocalErrors(next); return; }
     setLocalErrors({});
     void onSubmit({ workspace_root: currentWorkspace, brief: brief.trim() });
@@ -85,15 +86,15 @@ export function TestAgentDialog(props: TestAgentDialogProps): ReactElement | nul
       <Dialog open={open} onOpenChange={(next): void => { if (!next && !submitting && !isFolderPickerOpen) onClose(); }}>
         <DialogContent testId="test-agent-dialog">
           <DialogHeader>
-            <DialogTitle>{`Test ${agent.name}`}</DialogTitle>
-            <DialogDescription>Run a single-agent trial in an isolated scratch repo inside the selected workspace.</DialogDescription>
+            <DialogTitle>{tr('agentDialogs.test.title', { name: agent.name })}</DialogTitle>
+            <DialogDescription>{tr('agentDialogs.test.description')}</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} noValidate>
             <div className="flex flex-col gap-4 px-5 py-4">
-              {bannerMessages.length > 0 ? <ErrorBanner title="Could not start trial" messages={bannerMessages} testId="test-agent-error-banner" /> : null}
+              {bannerMessages.length > 0 ? <ErrorBanner title={tr('agentDialogs.test.startFailed')} messages={bannerMessages} testId="test-agent-error-banner" /> : null}
               <FieldGroup>
                 <Field invalid={workspaceError !== undefined}>
-                  <FieldLabel htmlFor={`${baseId}-workspace`} required={true}>Workspace folder</FieldLabel>
+                  <FieldLabel htmlFor={`${baseId}-workspace`} required={true}>{tr('agentDialogs.test.workspace')}</FieldLabel>
                   <div className="flex items-center gap-2">
                     <Select
                       id={`${baseId}-workspace`} value={currentWorkspace} disabled={submitting} ariaInvalid={workspaceError !== undefined}
@@ -101,22 +102,22 @@ export function TestAgentDialog(props: TestAgentDialogProps): ReactElement | nul
                       onValueChange={(next): void => { setWorkspaceRoot(next); clearField('workspace_root'); }}
                     >
                       <SelectGroup>
-                        <SelectItem value="">Select a workspace folder…</SelectItem>
+                        <SelectItem value="">{tr('agentDialogs.test.pickWorkspace')}</SelectItem>
                         {resolvedOptions.map((opt) => <SelectItem key={opt.path} value={opt.path}>{opt.label}</SelectItem>)}
                       </SelectGroup>
                     </Select>
                     {onBrowseDirectory !== undefined ? (
-                      <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="test-agent-browse-folder" onClick={(): void => { setIsFolderPickerOpen(true); }}>Browse…</Button>
+                      <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="test-agent-browse-folder" onClick={(): void => { setIsFolderPickerOpen(true); }}>{tr('agentDialogs.test.browse')}</Button>
                     ) : null}
                   </div>
                   {currentWorkspace.length > 0 ? <p data-testid="test-agent-workspace-path" className="truncate font-mono text-[11px] text-muted-foreground">{currentWorkspace}</p> : null}
                   <FieldErrorText message={workspaceError} testId="test-agent-workspace-error" />
                 </Field>
                 <Field invalid={briefError !== undefined}>
-                  <FieldLabel htmlFor={`${baseId}-brief`} required={true}>Trial brief</FieldLabel>
+                  <FieldLabel htmlFor={`${baseId}-brief`} required={true}>{tr('agentDialogs.test.brief')}</FieldLabel>
                   <Textarea
                     id={`${baseId}-brief`} rows={4} required={true} disabled={submitting} value={brief} ariaInvalid={briefError !== undefined}
-                    placeholder="Describe a task to run and verify this agent's output…" testId="test-agent-brief-input"
+                    placeholder={tr('agentDialogs.test.briefPlaceholder')} testId="test-agent-brief-input"
                     onChange={(e): void => { setBrief(e.currentTarget.value); clearField('brief'); }}
                   />
                   <FieldErrorText message={briefError} testId="test-agent-brief-error" />
@@ -124,15 +125,15 @@ export function TestAgentDialog(props: TestAgentDialogProps): ReactElement | nul
               </FieldGroup>
             </div>
             <DialogFooter>
-              <Button type="button" variant="ghost" size="sm" disabled={submitting} testId="test-agent-cancel" onClick={onClose}>Cancel</Button>
-              <Button type="submit" variant="primary" size="sm" disabled={submitting || currentWorkspace.length === 0} testId="test-agent-submit">{submitting ? 'Starting…' : 'Run trial'}</Button>
+              <Button type="button" variant="ghost" size="sm" disabled={submitting} testId="test-agent-cancel" onClick={onClose}>{tr('ui.common.cancel')}</Button>
+              <Button type="submit" variant="primary" size="sm" disabled={submitting || currentWorkspace.length === 0} testId="test-agent-submit">{tr(submitting ? 'agentDialogs.test.starting' : 'agentDialogs.test.run')}</Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
       {onBrowseDirectory !== undefined ? (
         <FolderPickerModal
-          isOpen={isFolderPickerOpen} title="Select workspace folder" initialPath={currentWorkspace || undefined} requireWritable={true}
+          isOpen={isFolderPickerOpen} title={tr('agentDialogs.test.pickFolder')} initialPath={currentWorkspace || undefined} requireWritable={true}
           onBrowse={onBrowseDirectory} onCheckFolder={onCheckDirectory} onCreateFolder={onCreateDirectory}
           onSelect={(p): void => { setWorkspaceRoot(p); clearField('workspace_root'); setIsFolderPickerOpen(false); }}
           onClose={(): void => { setIsFolderPickerOpen(false); }}
