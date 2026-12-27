@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import { validateDataFields } from '@prometheon/contracts';
 import type {
   AgentOverride, CodeLanguage, CodeNodeTestRunRequest, CodeNodeTestRunResponse, DataFieldDef, FlowGraph,
   FlowNode, FlowNodeUiMeta, FlowValue, InspectorPanelProps, OutputKind, PortId, Value,
@@ -8,6 +7,7 @@ import type {
 import { Badge, Button, DataFieldsEditor, DrawerShell, ErrorBanner, FIELD_CLASS, Panel, cn, getLocale, translate, useI18n } from '@prometheon/ui';
 import { Lock, Play, Plus, RotateCcw, ShieldAlert, X } from 'lucide-react';
 import { getHighlightTokenClassName, tokenizeCode } from './codeHighlight';
+import { dataFieldErrors } from './dataFieldWords';
 
 export interface CodeNodeInspectorProps extends InspectorPanelProps {
   readonly onTestRunCodeNode?: ((req: CodeNodeTestRunRequest) => Promise<CodeNodeTestRunResponse>) | undefined;
@@ -119,7 +119,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
   const knowledgeEnabled = knowledgeOverridden ? overridePatch.knowledge_enabled === true : true;
   const dataFields: readonly DataFieldDef[] = code.data_fields ?? [];
   const liveDataErrors: Record<string, string> =
-    code.output_kind === 'Data' && dataFields.length > 0 ? validateDataFields(dataFields) : {};
+    code.output_kind === 'Data' && dataFields.length > 0 ? dataFieldErrors(dataFields) : {};
   const updateCode = (patch: Partial<CodeKindPayload>): void => {
     const nextCode: CodeKindPayload = { ...code, ...patch };
     if (nextCode.data_fields === null || nextCode.data_fields === undefined) delete nextCode.data_fields;
