@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionDocumentItem, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab, UpdateProjectRequest } from '@prometheon/contracts';
-import { createEventStreamClient, createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, parsePluginManifest, useConnectionStore, useDisclaimerStore, useNavigationStore, usePluginsStore, useProjectStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
+import { createEventStreamClient, describeSessionStand, createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, parsePluginManifest, useConnectionStore, useDisclaimerStore, useNavigationStore, usePluginsStore, useProjectStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, EventWebSocketLike, GitDeliveryApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
@@ -26,12 +26,12 @@ import { NewSessionModal, SessionWorkspace } from './index';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { STARTER_SESSION_VIEW_PLUGINS, boardSessionViewPlugin, replaySessionViewPlugin, summarySessionViewPlugin } from './sessionViews';
 import { TurnView } from './TurnView';
-import { BoardView } from './BoardView';
+import { BoardView, moveReasonWords } from './BoardView';
 import { SessionGraphView } from './SessionGraphView';
 import { UsageView } from './UsageView';
 import { TimelineView } from './TimelineView';
 import { SummaryView } from './SummaryView';
-import { formatBoardColumnLabel, formatDateTimeStamp, formatLastAction, formatLiveElapsed, formatTokensInteger, formatTurnStatusLabel, formatUsd } from './sessionFormatters';
+import { formatBoardColumnLabel, formatBreakReasonText, formatDateTimeStamp, formatLastAction, formatLiveElapsed, formatSessionStand, formatTokensInteger, formatTurnStatusLabel, formatUsd } from './sessionFormatters';
 
 function makeStarterProject(): Project {
   return {
@@ -295,6 +295,26 @@ describe('SessionWorkspace & 9 Views', () => {
         [formatUsd(12.5), /^12,50\sUS\$$/u],
       ];
       for (const [written, expected] of cases) expect(written).toMatch(expected);
+    } finally {
+      setLocale(null);
+    }
+  });
+
+  it('words the stand, loop breaks, card moves and the new-session form in Spanish', () => {
+    const session = makeSession({ current_round: 2, turns: [makeTurn({ status: 'Running', title: 'Build' })], cards: [makeCard({ id: 'crd_a', code: 'C-1', column: 'Done' }), makeCard({ id: 'crd_b', code: 'C-2', column: 'Backlog' })] });
+    expect(describeSessionStand(session)).toBe('Round 2 · Running Build · 1 of 2 cards done');
+    setLocale('es');
+    try {
+      render(<NewSessionModal isOpen projects={[]} agents={[]} onClose={vi.fn()} onCreated={vi.fn()} />);
+      const cases: readonly (readonly [string, string])[] = [
+        [formatSessionStand(session), 'Ronda 2 · Ejecutando Build · 1 de 2 tarjetas hechas'],
+        [formatBreakReasonText('TimeoutReached'), 'Se agotó el tiempo'],
+        [formatBreakReasonText({ DataConditionMet: { predicate_index: 1 } }), 'Se cumplió la condición de datos n.º 1'],
+        [moveReasonWords('returned'), 'Devuelta a Pendientes'],
+        [screen.getByTestId('new-session-brief').getAttribute('placeholder') ?? '', '¿Qué debe lograr esta sesión?'],
+        [screen.getByText('Elige un proyecto').tagName, 'OPTION'],
+      ];
+      for (const [written, expected] of cases) expect(written).toBe(expected);
     } finally {
       setLocale(null);
     }

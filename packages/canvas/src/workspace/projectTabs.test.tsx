@@ -1994,7 +1994,7 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     ).toContain('After final turn');
     expect(
       within(modal).getByTestId('new-session-project-defaults').textContent,
-    ).toContain('UseGitConfig');
+    ).toContain('Squash under my name');
 
     fireEvent.change(within(modal).getByTestId('new-session-title'), {
       target: { value: 'Pre-seeded Project Session' },

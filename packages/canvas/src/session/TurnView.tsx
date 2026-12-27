@@ -505,7 +505,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       if (result === null) {
         const storeError = useSessionStore.getState().errorMessage;
         setCardsSyncError(
-          storeError ?? 'Failed to sync structured cards to the Kanban board.',
+          storeError ?? t('turn.syncFailed'),
         );
         return;
       }
@@ -516,7 +516,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       setCardsSyncError(
         err instanceof Error
           ? err.message
-          : 'Failed to sync structured cards to the Kanban board.',
+          : t('turn.syncFailed'),
       );
     } finally {
       setSyncingCards(false);
@@ -574,7 +574,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     if (reviseSubmitting) return;
     const trimmedNote = reviseNote.trim();
     const trimmedMd = reviseMarkdown.trim();
-    if (trimmedNote.length === 0 && trimmedMd.length === 0) { setReviseError('Enter a revision comment or updated spec markdown.'); return; }
+    if (trimmedNote.length === 0 && trimmedMd.length === 0) { setReviseError(t('turn.revise.empty')); return; }
     setReviseSubmitting(true);
     setReviseError(null);
     const req: ReviseSessionSpecRequest = {
@@ -584,9 +584,9 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     };
     try {
       const resp = await useSessionStore.getState().reviseSessionSpec(session.id, req);
-      if (resp === null) { setReviseError(useSessionStore.getState().errorMessage ?? 'Failed to revise spec.'); return; }
+      if (resp === null) { setReviseError(useSessionStore.getState().errorMessage ?? t('turn.revise.failed')); return; }
       setReviseOpen(false); setReviseNote(''); setReviseMarkdown(''); setReviseResetCards(false);
-      setReviseNotice(resp.spec_version != null ? `Spec revised to v${String(resp.spec_version)}.` : 'Spec revision recorded.');
+      setReviseNotice(resp.spec_version != null ? t('turn.revise.done', { version: resp.spec_version }) : t('turn.revise.recorded'));
     } finally { setReviseSubmitting(false); }
   };
 
@@ -828,22 +828,22 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <form onSubmit={handleCompleteWithOutput} className="space-y-2">
           <SectionHeading
             title={t('turn.recordOutput')}
-            hint={`${turn.output_spec.requirement} output`}
+            hint={t('newSession.outputRequirement', { requirement: t(`newSession.requirement.${turn.output_spec.requirement}`) })}
           />
           <div className="grid grid-cols-12 gap-2">
             <input
               type="text"
               data-testid="turn-output-label-input"
-              aria-label="Output label"
+              aria-label={t('turn.outputLabel')}
               value={outputLabel}
               onChange={(e) => {
                 setOutputLabel(e.target.value);
               }}
-              placeholder="Output label (e.g. Architecture notes)"
+              placeholder={t('turn.outputLabelPlaceholder')}
               className={`${FIELD_CLASS} col-span-4`}
             />
             <select
-              aria-label="Output kind"
+              aria-label={t('turn.outputKind')}
               value={outputKind}
               onChange={(e) => {
                 const found = ALL_OUTPUT_KINDS.find(
@@ -864,12 +864,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             <input
               type="text"
               data-testid="turn-output-summary-input"
-              aria-label="Output summary"
+              aria-label={t('turn.outputSummary')}
               value={outputSummary}
               onChange={(e) => {
                 setOutputSummary(e.target.value);
               }}
-              placeholder="Summary of what was done..."
+              placeholder={t('turn.outputSummaryPlaceholder')}
               className={`${FIELD_CLASS} col-span-4`}
             />
             <Button
@@ -919,7 +919,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           <textarea
             rows={6}
             data-testid="turn-cards-json-input"
-            aria-label="Structured cards JSON"
+            aria-label={t('turn.cardsJson')}
             value={cardsJsonDraft}
             onChange={(e) => {
               setCardsJsonDraft(e.target.value);
@@ -1233,27 +1233,27 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       <Dialog open={reviseOpen} onOpenChange={setReviseOpen}>
         <DialogContent testId="revise-spec-dialog">
           <DialogHeader>
-            <DialogTitle>Revise linked spec</DialogTitle>
-            <DialogDescription>Submit a revision comment or updated spec markdown for this turn&apos;s contract.</DialogDescription>
+            <DialogTitle>{t('turn.revise.title')}</DialogTitle>
+            <DialogDescription>{t('turn.revise.description')}</DialogDescription>
           </DialogHeader>
           <form onSubmit={(event) => { void handleReviseSpecSubmit(event); }} className="space-y-3 px-5 py-4">
             <label className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-muted-foreground">Revision comment</span>
-              <textarea rows={2} data-testid="revise-spec-note-input" aria-label="Revision note" value={reviseNote} onChange={(e) => setReviseNote(e.target.value)} placeholder="Describe what changed in the requirements..." className={`${FIELD_CLASS} h-auto w-full py-2`} />
+              <span className="text-xs font-medium text-muted-foreground">{t('turn.revise.comment')}</span>
+              <textarea rows={2} data-testid="revise-spec-note-input" aria-label={t('turn.revise.comment')} value={reviseNote} onChange={(e) => setReviseNote(e.target.value)} placeholder={t('turn.revise.commentPlaceholder')} className={`${FIELD_CLASS} h-auto w-full py-2`} />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-muted-foreground">Updated spec markdown (optional)</span>
-              <textarea rows={5} data-testid="revise-spec-markdown-input" aria-label="Updated spec markdown" value={reviseMarkdown} onChange={(e) => setReviseMarkdown(e.target.value)} placeholder="# Updated Product Spec..." className={`${FIELD_CLASS} h-auto w-full py-2 font-mono text-[11px]`} />
+              <span className="text-xs font-medium text-muted-foreground">{t('turn.revise.markdown')}</span>
+              <textarea rows={5} data-testid="revise-spec-markdown-input" aria-label={t('turn.revise.markdown')} value={reviseMarkdown} onChange={(e) => setReviseMarkdown(e.target.value)} placeholder="# Updated Product Spec..." className={`${FIELD_CLASS} h-auto w-full py-2 font-mono text-[11px]`} />
             </label>
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
               <input type="checkbox" data-testid="revise-spec-reset-cards" checked={reviseResetCards} onChange={(e) => setReviseResetCards(e.target.checked)} className="size-3.5 accent-primary" />
-              <span>Reset board cards for updated spec</span>
+              <span>{t('turn.revise.resetCards')}</span>
             </label>
             {reviseError !== null ? <p data-testid="revise-spec-error" className="text-xs text-status-error">{reviseError}</p> : null}
             <DialogFooter className="border-t-0 px-0 pb-0">
-              <Button type="button" variant="ghost" size="sm" testId="revise-spec-cancel" disabled={reviseSubmitting} onClick={() => setReviseOpen(false)}>Cancel</Button>
+              <Button type="button" variant="ghost" size="sm" testId="revise-spec-cancel" disabled={reviseSubmitting} onClick={() => setReviseOpen(false)}>{t('ui.common.cancel')}</Button>
               <Button type="submit" variant="primary" size="sm" testId="revise-spec-submit" disabled={reviseSubmitting || (reviseNote.trim().length === 0 && reviseMarkdown.trim().length === 0)}>
-                {reviseSubmitting ? 'Revising...' : 'Submit revision'}
+                {reviseSubmitting ? t('turn.revise.submitting') : t('turn.revise.submit')}
               </Button>
             </DialogFooter>
           </form>
