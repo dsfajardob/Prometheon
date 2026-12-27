@@ -26,7 +26,6 @@ import {
   computeRunningNowStrips,
   createBuilderApiClient,
   createPictureRequestApiClient,
-  describeSessionStand,
   differingFolders,
   instantiateTemplateWithFallback,
   listBuiltInFlowGraphTemplates,
@@ -69,7 +68,7 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
-import { formatSessionStop } from '../session/sessionFormatters';
+import { formatSessionStand, formatSessionStop } from '../session/sessionFormatters';
 import { PictureRequestDialog } from '../session/PictureRequestDialog';
 import { ActivityCalendarSection } from './ActivityCalendarSection';
 import type { ActivityCalendarClient } from './ActivityCalendarSection';
@@ -963,7 +962,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             <ul>
               {displayedSessions.map((session) => {
                 // A stopped session says where and why in place of where it stands.
-                const standSummary = formatSessionStop(session) ?? describeSessionStand(session);
+                const standSummary = formatSessionStop(session) ?? formatSessionStand(session);
 
                 return (
                   <li
@@ -1336,7 +1335,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     ) : (
                       <p className="truncate text-xs text-muted-foreground">
                         {latestSession !== null
-                          ? `${latestSession.title} · ${describeSessionStand(latestSession)}`
+                          ? `${latestSession.title} · ${formatSessionStand(latestSession)}`
                           : project.description.trim().length > 0
                             ? project.description
                             : t('shell.sidebar.noSessions')}

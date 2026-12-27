@@ -80,6 +80,9 @@ import {
   TermHint,
   ToggleGroup,
   ToggleGroupItem,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import { formatOverrideLayerLabel } from '@prometheon/nodes';
 import {
@@ -213,9 +216,9 @@ const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
 /** Why these files cannot be added to the `held` ones, or null when they can. */
 function attachmentLimitError(held: number, files: readonly File[]): string | null {
-  if (held + files.length > MAX_ATTACHMENTS) return `At most ${String(MAX_ATTACHMENTS)} files can be attached.`;
+  if (held + files.length > MAX_ATTACHMENTS) return translate(getLocale(), 'newSession.attachTooMany', { max: MAX_ATTACHMENTS });
   const big = files.find((f) => f.size > MAX_ATTACHMENT_BYTES);
-  return big !== undefined ? `${big.name} is larger than 10 MiB.` : null;
+  return big !== undefined ? translate(getLocale(), 'newSession.attachTooBig', { name: big.name }) : null;
 }
 
 /** Reads a file as a base64 data URL, the form the daemon stores attachments from. */
@@ -404,6 +407,7 @@ function NewSessionModalBody(
   );
   const [importingTemplate, setImportingTemplate] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const { t: tr, locale } = useI18n();
   const storeFolderBranches = useProjectStore((s) => s.folderBranchesById);
   const [checkedFolderIds, setCheckedFolderIds] = useState<ReadonlySet<string>>(() => defaultCheckedFolderIds(initialMatchedProject));
   const [targetBranchByFolderId, setTargetBranchByFolderId] = useState<Readonly<Record<string, string>>>(() => defaultBranchMap(initialMatchedProject));
@@ -496,7 +500,7 @@ function NewSessionModalBody(
           setTemplatesLoadError(
             err instanceof Error && err.message.trim().length > 0
               ? err.message
-              : 'Failed to load session templates.',
+              : translate(getLocale(), 'newSession.templatesFailed'),
           );
         }
       });
@@ -694,10 +698,10 @@ function NewSessionModalBody(
     if (chosenProject === undefined) return null;
     const checked = chosenProject.linked_folders.filter((f) => checkedFolderIds.has(f.id));
     const missing = checked.find((f) => f.link_status === 'NotFound');
-    if (missing !== undefined) return `Checked folder "${missing.label}" was not found on disk.`;
-    if (selectedFlowProducesCode && !checked.some(isWritableGitFolder)) return 'Code-producing flows require at least one checked writable Git folder (ReadWrite).';
+    if (missing !== undefined) return translate(locale, 'newSession.folderMissing', { label: missing.label });
+    if (selectedFlowProducesCode && !checked.some(isWritableGitFolder)) return translate(locale, 'newSession.needsWritableGit');
     return null;
-  }, [chosenProject, checkedFolderIds, selectedFlowProducesCode]);
+  }, [chosenProject, checkedFolderIds, selectedFlowProducesCode, locale]);
 
   const selectedTemplateDoc =
     templates.find((doc) => doc.template_id === selectedTemplateId) ?? null;
@@ -944,7 +948,7 @@ function NewSessionModalBody(
       const atRepeat = fields.length > 0 && fields.every((f) => isRepeatField(f.field));
       setLaunchFields(fields);
       if (atRepeat) setShowChange(true);
-      else if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
+      else if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : tr('newSession.startFailed'));
       setLaunchIdentityBlockers(gitIdentityBlockers(err));
     } finally {
       setSubmitting(false);
@@ -990,10 +994,10 @@ function NewSessionModalBody(
               id="new-session-modal-title"
               className="text-sm font-semibold tracking-tight text-popover-foreground"
             >
-              Start a personalized session
+              {tr('newSession.title')}
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Each turn can require an output, emit one optionally, or emit none.
+              {tr('newSession.subtitle')}
             </p>
           </div>
           <Button
@@ -1001,7 +1005,7 @@ function NewSessionModalBody(
             size="icon-sm"
             onClick={onClose}
             disabled={submitting}
-            ariaLabel="Close new session modal"
+            ariaLabel={tr('newSession.close')}
           >
             <X className="size-4" />
           </Button>
@@ -1015,7 +1019,7 @@ function NewSessionModalBody(
             <div className="space-y-3">
               <div className="grid grid-cols-3 gap-3">
                 <label className="block">
-                  <span className={LABEL_CLASS}>Project</span>
+                  <span className={LABEL_CLASS}>{tr('newSession.project')}</span>
                   <select
                     data-testid="new-session-project"
                     value={projectId}
@@ -1038,7 +1042,7 @@ function NewSessionModalBody(
                     }}
                     className={`${FIELD_CLASS} mt-1 w-full`}
                   >
-                    <option value="">Choose a project</option>
+                    <option value="">{tr('newSession.chooseProject')}</option>
                     {projects.map((p) => (
                       <option
                         key={p.id}
@@ -1046,7 +1050,7 @@ function NewSessionModalBody(
                         disabled={p.available === false}
                       >
                         {p.available === false
-                          ? `${p.name} — Folder unavailable`
+                          ? `${p.name} — ${tr('newSession.folderUnavailable')}`
                           : p.name}
                       </option>
                     ))}
@@ -1054,7 +1058,7 @@ function NewSessionModalBody(
                 </label>
 
                 <label className="col-span-2 block">
-                  <span className={LABEL_CLASS}>Session title</span>
+                  <span className={LABEL_CLASS}>{tr('newSession.sessionTitle')}</span>
                   <input
                     type="text"
                     required
@@ -1063,7 +1067,7 @@ function NewSessionModalBody(
                     onChange={(e) => {
                       setTitle(e.target.value);
                     }}
-                    placeholder="e.g. Build interactive 3D asset inspector"
+                    placeholder={tr('newSession.titlePlaceholder')}
                     className={`${FIELD_CLASS} mt-1 w-full`}
                   />
                 </label>
@@ -1071,21 +1075,21 @@ function NewSessionModalBody(
 
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className={LABEL_CLASS}>Spec / <TermHint term="brief" /></span>
-                  <div role="group" aria-label="Session brief source" className="inline-flex rounded-md border border-border bg-muted p-0.5">
-                    <button type="button" data-testid="new-session-brief-mode-typed" aria-pressed={briefSourceMode === 'brief'} onClick={() => setBriefSourceMode('brief')} className={briefSourceMode === 'brief' ? 'rounded-sm bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground'}>Typed brief</button>
-                    <button type="button" data-testid="new-session-brief-mode-spec" aria-pressed={briefSourceMode === 'spec'} onClick={() => { setBriefSourceMode('spec'); if (selectedSpecId.length > 0) setSkipSpecTurn(true); }} className={briefSourceMode === 'spec' ? 'rounded-sm bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground'}>Link project spec</button>
+                  <span className={LABEL_CLASS}>{`${tr('newSession.spec')} / `}<TermHint term="brief" /></span>
+                  <div role="group" aria-label={tr('newSession.briefSource')} className="inline-flex rounded-md border border-border bg-muted p-0.5">
+                    <button type="button" data-testid="new-session-brief-mode-typed" aria-pressed={briefSourceMode === 'brief'} onClick={() => setBriefSourceMode('brief')} className={briefSourceMode === 'brief' ? 'rounded-sm bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground'}>{tr('newSession.typedBrief')}</button>
+                    <button type="button" data-testid="new-session-brief-mode-spec" aria-pressed={briefSourceMode === 'spec'} onClick={() => { setBriefSourceMode('spec'); if (selectedSpecId.length > 0) setSkipSpecTurn(true); }} className={briefSourceMode === 'spec' ? 'rounded-sm bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground'}>{tr('newSession.linkSpec')}</button>
                   </div>
                 </div>
                 {briefSourceMode === 'brief' ? (
-                  <textarea rows={2} aria-label="Spec / Brief" data-testid="new-session-brief" value={brief} onChange={(e) => setBrief(e.target.value)} placeholder="What should this session accomplish?" className={`${FIELD_CLASS} h-auto w-full py-2`} />
+                  <textarea rows={2} aria-label={`${tr('newSession.spec')} / ${tr('glossary.brief.label')}`} data-testid="new-session-brief" value={brief} onChange={(e) => setBrief(e.target.value)} placeholder={tr('newSession.briefPlaceholder')} className={`${FIELD_CLASS} h-auto w-full py-2`} />
                 ) : (
                   <div className="space-y-2 rounded-md border border-border bg-card p-3">
                     {availableSpecs.length === 0 ? (
-                      <p data-testid="new-session-specs-empty" className="text-xs text-muted-foreground">No active specs in this project. Archived specs cannot be linked.</p>
+                      <p data-testid="new-session-specs-empty" className="text-xs text-muted-foreground">{tr('newSession.noSpecs')}</p>
                     ) : (
-                      <select aria-label="Project spec" data-testid="new-session-spec-select" value={selectedSpecId} onChange={(e) => { const nextId = e.target.value; setSelectedSpecId(nextId); const matched = availableSpecs.find((s) => s.id === nextId); setSelectedSpecVersion(matched?.current_version ?? null); if (nextId.length > 0) setSkipSpecTurn(true); }} className={`${FIELD_CLASS} w-full`}>
-                        <option value="">Choose a project spec</option>
+                      <select aria-label={tr('newSession.projectSpec')} data-testid="new-session-spec-select" value={selectedSpecId} onChange={(e) => { const nextId = e.target.value; setSelectedSpecId(nextId); const matched = availableSpecs.find((s) => s.id === nextId); setSelectedSpecVersion(matched?.current_version ?? null); if (nextId.length > 0) setSkipSpecTurn(true); }} className={`${FIELD_CLASS} w-full`}>
+                        <option value="">{tr('newSession.chooseSpec')}</option>
                         {availableSpecs.map((spec) => <option key={spec.id} value={spec.id}>{`${spec.title} · v${String(spec.current_version)} (${spec.status})`}</option>)}
                       </select>
                     )}
@@ -1093,9 +1097,9 @@ function NewSessionModalBody(
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                         <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
                           <input type="checkbox" data-testid="new-session-skip-spec-turn" checked={skipSpecTurn} onChange={(e) => setSkipSpecTurn(e.target.checked)} className="size-3.5 accent-primary" />
-                          <span>Skip optional spec step</span>
+                          <span>{tr('newSession.skipSpecStep')}</span>
                         </label>
-                        <span className="text-[11px] tabular-nums text-muted-foreground">{`Linked v${String(selectedSpecVersion ?? selectedSpec.current_version)} · ${selectedSpec.status}`}</span>
+                        <span className="text-[11px] tabular-nums text-muted-foreground">{tr('newSession.linkedVersion', { version: selectedSpecVersion ?? selectedSpec.current_version, status: selectedSpec.status })}</span>
                       </div>
                     ) : null}
                   </div>
@@ -1106,7 +1110,7 @@ function NewSessionModalBody(
               <div className="flex flex-wrap items-center gap-1.5">
                 <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground">
                   <Paperclip className="size-3" aria-hidden="true" />
-                  Attach files
+                  {tr('newSession.attach')}
                   <input
                     type="file"
                     multiple
@@ -1127,7 +1131,7 @@ function NewSessionModalBody(
                 {attachments.map((a, idx) => (
                   <span key={`${a.name}-${String(idx)}`} data-testid="new-session-attachment" className="inline-flex items-center gap-1 rounded-sm bg-secondary py-0.5 pr-1 pl-2 text-[11px] text-secondary-foreground">
                     {a.name}
-                    <button type="button" aria-label={`Remove ${a.name}`} onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))} className="inline-flex cursor-pointer items-center text-muted-foreground transition-colors hover:text-foreground">
+                    <button type="button" aria-label={tr('ui.attachment.remove', { name: a.name })} onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))} className="inline-flex cursor-pointer items-center text-muted-foreground transition-colors hover:text-foreground">
                       <X className="size-2.5" aria-hidden="true" />
                     </button>
                   </span>
@@ -1136,7 +1140,7 @@ function NewSessionModalBody(
               ) : null}
 
               <label className="block">
-                <span className={LABEL_CLASS}>Flow</span>
+                <span className={LABEL_CLASS}>{tr('glossary.flow.label')}</span>
                 <select
                   data-testid="new-session-flow-select"
                   value={flowLaunch && selectedFlowId !== null ? selectedFlowId : ''}
@@ -1149,13 +1153,13 @@ function NewSessionModalBody(
                   }}
                   className={`${FIELD_CLASS} mt-1 w-full`}
                 >
-                  <option value="">Turns from a template</option>
+                  <option value="">{tr('newSession.turnsFromTemplate')}</option>
                   {resolvedFlows.map((f) => (
                     <option key={f.id} value={f.id}>{f.name}</option>
                   ))}
                 </select>
                 {flowFromPlugin !== null ? (
-                  <span data-testid="new-session-flow-source" className="mt-1 block text-[11px] text-muted-foreground">From {flowFromPlugin}</span>
+                  <span data-testid="new-session-flow-source" className="mt-1 block text-[11px] text-muted-foreground">{tr('newSession.fromPlugin', { name: flowFromPlugin })}</span>
                 ) : null}
               </label>
               {sizesTheFlow ? <AppetiteChoiceField value={appetite} onChange={setAppetite} preRun={preRun} /> : null}
@@ -1185,34 +1189,34 @@ function NewSessionModalBody(
                     {hasSpecStep ? (
                       <label className="inline-flex cursor-pointer items-center gap-2">
                         <input type="checkbox" data-testid="new-session-input-is-spec" checked={choices.input_is_spec === true} onChange={(e) => { const on = e.target.checked; setChoices((c) => ({ ...c, input_is_spec: on })); }} className="size-3.5 accent-primary" />
-                        My brief is a finished spec
+                        {tr('newSession.briefIsSpec')}
                       </label>
                     ) : null}
                     {hasCardsStep ? (
                       <label className="inline-flex cursor-pointer items-center gap-2">
                         <input type="checkbox" data-testid="new-session-cards-by-user" checked={choices.cards_by === 'user'} onChange={(e) => { const by: CardsBy = e.target.checked ? 'user' : 'agents'; setChoices((c) => ({ ...c, cards_by: by })); }} className="size-3.5 accent-primary" />
-                        I write the cards
+                        {tr('newSession.iWriteCards')}
                       </label>
                     ) : null}
                   </div>
                 ) : null}
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground" title="Starts with the breakpoints of the latest session of this project and flow.">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground" title={tr('newSession.reusePausesHint')}>
                   <input type="checkbox" data-testid="new-session-reuse-breakpoints" checked={choices.carry_over_breakpoints !== false} onChange={(e) => { const on = e.target.checked; setChoices((c) => ({ ...c, carry_over_breakpoints: on })); }} className="size-3.5 accent-primary" />
-                  Reuse pauses from the previous session
+                  {tr('newSession.reusePauses')}
                   {carriedPauses > 0 ? <span className="tabular-nums text-muted-foreground">{`· ${String(carriedPauses)}`}</span> : null}
                 </label>
                 {missingIdentity.length > 0 ? (
                   <Alert variant="warning" testId="new-session-missing-git-identity">
-                    <AlertTitle>Git needs a name and email before this flow can commit code</AlertTitle>
+                    <AlertTitle>{tr('newSession.gitIdentity')}</AlertTitle>
                     <AlertDescription>
                       <IdentityBlockerList blockers={missingIdentity} testId="new-session-missing-git-identity-list" />
-                      <Button variant="ghost" size="xs" testId="new-session-identity-check" onClick={recheckIdentity}>Check again</Button>
+                      <Button variant="ghost" size="xs" testId="new-session-identity-check" onClick={recheckIdentity}>{tr('newSession.checkAgain')}</Button>
                     </AlertDescription>
                   </Alert>
                 ) : null}
                 {preflightRefusal !== null ? (
                   <Alert variant="destructive" testId="new-session-preflight-refused">
-                    <AlertTitle>The session cannot start like this</AlertTitle>
+                    <AlertTitle>{tr('newSession.cannotStart')}</AlertTitle>
                     <AlertDescription>{preflightRefusal}</AlertDescription>
                   </Alert>
                 ) : null}
@@ -1232,7 +1236,7 @@ function NewSessionModalBody(
                 <div className="flex items-start justify-between gap-3">
                   <p data-testid="new-session-launch-summary" className="text-xs text-muted-foreground">{launchSummary.join(' ')}</p>
                   <Button variant="ghost" size="sm" testId="new-session-change-toggle" ariaPressed={showChange} onClick={() => setShowChange((prev) => !prev)}>
-                    Change
+                    {tr('newSession.change')}
                     <ChevronDown />
                   </Button>
                 </div>
@@ -1256,8 +1260,8 @@ function NewSessionModalBody(
                             {node.label}
                           </label>
                           {[
-                            ...(activeGrants.brainWrite ? [{ key: 'brain_write' as const, slug: 'brain-write', label: 'May write to the Brain', val: bwVal, layer: bwLayer }] : []),
-                            ...(activeGrants.knowledgeEnabled ? [{ key: 'knowledge_enabled' as const, slug: 'knowledge', label: 'Project knowledge', val: knVal, layer: knLayer }] : []),
+                            ...(activeGrants.brainWrite ? [{ key: 'brain_write' as const, slug: 'brain-write', label: tr('agentForm.brainWrite'), val: bwVal, layer: bwLayer }] : []),
+                            ...(activeGrants.knowledgeEnabled ? [{ key: 'knowledge_enabled' as const, slug: 'knowledge', label: tr('agentForm.knowledge'), val: knVal, layer: knLayer }] : []),
                           ].map((g) => (
                             <div key={g.key} className="flex items-center justify-between gap-2 pl-5 text-xs">
                               <label className="flex cursor-pointer items-center gap-2 text-foreground">
@@ -1268,7 +1272,7 @@ function NewSessionModalBody(
                                 <Badge variant="outline" testId={`new-session-node-${g.slug}-provenance-${node.id}`}>{formatOverrideLayerLabel(g.layer)}</Badge>
                                 {g.layer === 'session' ? (
                                   <Button type="button" variant="link" size="xs" testId={`new-session-node-${g.slug}-reset-${node.id}`} onClick={(): void => { setChoices((c) => setSessionNodeGrant(c, node.id, g.key, null)); }} className="h-auto px-0 py-0 text-[11px]">
-                                    <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>Reset</span>
+                                    <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{tr('ui.setting.reset')}</span>
                                   </Button>
                                 ) : null}
                               </div>
@@ -1295,7 +1299,7 @@ function NewSessionModalBody(
             ) : (
             <section className="space-y-2">
               <SectionHeading
-                title="Template"
+                title={tr('newSession.template')}
                 actions={
                   <Button
                     variant="ghost"
@@ -1308,13 +1312,13 @@ function NewSessionModalBody(
                     }}
                   >
                     <FileUp />
-                    Import template JSON
+                    {tr('newSession.importTemplateJson')}
                   </Button>
                 }
               />
               <div className="flex flex-wrap items-center gap-2">
                 <select
-                  aria-label="Session template"
+                  aria-label={tr('newSession.sessionTemplate')}
                   data-testid="new-session-template-select"
                   value={selectedTemplateId}
                   onChange={(event): void => {
@@ -1337,10 +1341,10 @@ function NewSessionModalBody(
                       {doc.config.name}
                     </option>
                   ))}
-                  <option value={CUSTOM_PRESET_ID}>Custom from scratch</option>
+                  <option value={CUSTOM_PRESET_ID}>{tr('newSession.custom')}</option>
                 </select>
                 {templateFromPlugin !== null ? (
-                  <span data-testid="new-session-template-source" className="text-[11px] text-muted-foreground">From {templateFromPlugin}</span>
+                  <span data-testid="new-session-template-source" className="text-[11px] text-muted-foreground">{tr('newSession.fromPlugin', { name: templateFromPlugin })}</span>
                 ) : null}
                 {selectedTemplateDoc !== null &&
                 selectedTemplateDoc.has_cards_contract ? (
@@ -1349,7 +1353,7 @@ function NewSessionModalBody(
                     className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-status-running/14 px-2 text-[11px] font-medium text-status-running"
                   >
                     <Kanban className="size-3" aria-hidden="true" />
-                    <span>Kanban Board</span>
+                    <span>{tr('newSession.kanban')}</span>
                   </span>
                 ) : null}
               </div>
@@ -1369,7 +1373,7 @@ function NewSessionModalBody(
                   <textarea
                     rows={4}
                     data-testid="new-session-import-template-input"
-                    aria-label="Session template JSON"
+                    aria-label={tr('newSession.templateJson')}
                     value={importTemplateJson}
                     onChange={(e) => {
                       setImportTemplateJson(e.target.value);
@@ -1398,7 +1402,7 @@ function NewSessionModalBody(
                         void handleImportTemplate();
                       }}
                     >
-                      Import template
+                      {tr('newSession.importTemplate')}
                     </Button>
                   </div>
                 </div>
@@ -1408,17 +1412,15 @@ function NewSessionModalBody(
 
             <section className="space-y-2" data-testid="new-session-folder-scope">
               <SectionHeading
-                title={selectedFlowProducesCode ? 'Linked folders' : 'Folders its agents may read'}
+                title={tr(selectedFlowProducesCode ? 'newSession.linkedFolders' : 'newSession.readFolders')}
                 count={chosenProject?.linked_folders.length ?? 0}
               />
               {chosenProject === undefined ? (
                 <p className="text-[11px] text-muted-foreground">
-                  {selectedFlowProducesCode
-                    ? 'Choose a project to configure folder scope and target branches.'
-                    : 'Choose a project to configure folder scope.'}
+                  {tr(selectedFlowProducesCode ? 'newSession.chooseProjectBranches' : 'newSession.chooseProjectFolders')}
                 </p>
               ) : chosenProject.linked_folders.length === 0 ? (
-                <p data-testid="new-session-folders-empty" className="text-[11px] text-muted-foreground">No linked folders on this project.</p>
+                <p data-testid="new-session-folders-empty" className="text-[11px] text-muted-foreground">{tr('newSession.noFolders')}</p>
               ) : (
                 <div className="space-y-1.5">
                   {chosenProject.linked_folders.map((folder) => {
@@ -1442,7 +1444,7 @@ function NewSessionModalBody(
                           {isGit && checked && folder.access === 'ReadWrite' ? (() => {
                             const reading = folderIdentity.overview?.folders.find((f) => f.folder_id === folder.id)?.reading ?? null;
                             return reading !== null ? (
-                              <span data-testid={`new-session-folder-identity-${folder.id}`} title={`Merges are committed as ${formatGitIdentity(reading)} (${reading.source} config)`} className="truncate text-[11px] text-muted-foreground">{`Merges as ${formatGitIdentity(reading)}`}</span>
+                              <span data-testid={`new-session-folder-identity-${folder.id}`} title={tr('newSession.mergesCommittedAs', { identity: formatGitIdentity(reading), source: reading.source })} className="truncate text-[11px] text-muted-foreground">{tr('newSession.mergesAs', { identity: formatGitIdentity(reading) })}</span>
                             ) : null;
                           })() : null}
                         </label>
@@ -1467,11 +1469,11 @@ function NewSessionModalBody(
                   onClick={(): void => setWorkOpen((o) => !o)}
                   className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-xs transition-colors hover:bg-accent"
                 >
-                  <span className="shrink-0 font-medium text-foreground">Where the work goes</span>
+                  <span className="shrink-0 font-medium text-foreground">{tr('newSession.whereWorkGoes')}</span>
                   <span data-testid="new-session-delivery-summary" className="min-w-0 flex-1 truncate text-muted-foreground">
                     {[
                       DELIVERY_TIMING_LABELS[shownTiming],
-                      ...deliveryFolders.map((f) => `${f.label} → ${targetBranchByFolderId[f.id] || 'its default branch'}`),
+                      ...deliveryFolders.map((f) => `${f.label} → ${targetBranchByFolderId[f.id] || tr('newSession.itsDefaultBranch')}`),
                     ].join(' · ')}
                   </span>
                   <ChevronDown className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${workOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
@@ -1495,7 +1497,7 @@ function NewSessionModalBody(
                               setBranchErrorByFolderId(({ [folder.id]: _cleared, ...rest }) => rest);
                               readBranches(folder.id);
                             }}
-                            placeholder="Default branch"
+                            placeholder={tr('newSession.defaultBranch')}
                             align="end"
                             testIdPrefix="new-session-folder-branch"
                             testIdSuffix={`-${folder.id}`}
@@ -1512,7 +1514,7 @@ function NewSessionModalBody(
             {!flowLaunch ? (
             <section className="space-y-1">
               <SectionHeading
-                title="Turns"
+                title={tr('palette.kind.turn')}
                 count={turns.length}
                 actions={
                   <Button
@@ -1522,7 +1524,7 @@ function NewSessionModalBody(
                     onClick={addDraftTurn}
                   >
                     <Plus />
-                    Add turn
+                    {tr('session.addTurn')}
                   </Button>
                 }
               />
@@ -1539,16 +1541,16 @@ function NewSessionModalBody(
                       <input
                         type="text"
                         value={turn.title}
-                        aria-label="Turn title"
+                        aria-label={tr('newSession.turnTitle')}
                         onChange={(e) => {
                           updateDraft(turn.key, { title: e.target.value });
                         }}
-                        placeholder="Turn title"
+                        placeholder={tr('newSession.turnTitle')}
                         className={`${FIELD_CLASS} col-span-4 font-medium`}
                       />
                       <select
                         value={turn.requirement}
-                        aria-label={`Output requirement for ${turn.title}`}
+                        aria-label={tr('newSession.outputRequirementFor', { turn: turn.title })}
                         onChange={(e) => {
                           const found = ALL_TURN_OUTPUT_REQUIREMENTS.find(
                             (r) => r === e.target.value,
@@ -1561,14 +1563,14 @@ function NewSessionModalBody(
                       >
                         {ALL_TURN_OUTPUT_REQUIREMENTS.map((req) => (
                           <option key={req} value={req}>
-                            Output: {req}
+                            {tr('newSession.outputRequirement', { requirement: tr(`newSession.requirement.${req}`) })}
                           </option>
                         ))}
                       </select>
                       {turn.requirement !== 'None' ? (
                         <select
                           value={turn.expectedKind}
-                          aria-label={`Output kind for ${turn.title}`}
+                          aria-label={tr('newSession.outputKindFor', { turn: turn.title })}
                           onChange={(e) => {
                             const found = ALL_OUTPUT_KINDS.find(
                               (k) => k === e.target.value,
@@ -1587,7 +1589,7 @@ function NewSessionModalBody(
                         </select>
                       ) : (
                         <span className="col-span-2 text-[11px] text-muted-foreground">
-                          No output
+                          {tr('newSession.noOutput')}
                         </span>
                       )}
                       <label className="col-span-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -1602,7 +1604,7 @@ function NewSessionModalBody(
                           className="size-3 accent-primary"
                         />
                         {/* Only the first row explains the word; the repeats below stay plain. */}
-                        Human {idx === 0 ? <TermHint term="gate">gate</TermHint> : 'gate'}
+                        {idx === 0 ? <TermHint term="gate">{tr('newSession.humanGate')}</TermHint> : tr('newSession.humanGate')}
                       </label>
                       <div className="col-span-1 flex justify-end">
                         <Button
@@ -1611,7 +1613,7 @@ function NewSessionModalBody(
                           onClick={() => {
                             removeDraftTurn(turn.key);
                           }}
-                          ariaLabel={`Remove ${turn.title}`}
+                          ariaLabel={tr('ui.attachment.remove', { name: turn.title })}
                           className="hover:text-status-error"
                         >
                           <Trash2 />
@@ -1623,33 +1625,33 @@ function NewSessionModalBody(
                       <input
                         type="text"
                         value={turn.requires}
-                        aria-label="Requires"
+                        aria-label={tr('turn.meta.requires')}
                         onChange={(e) => {
                           updateDraft(turn.key, { requires: e.target.value });
                         }}
-                        placeholder="Requires..."
+                        placeholder={`${tr('turn.meta.requires')}...`}
                         className={`${FIELD_CLASS} col-span-4`}
                       />
                       <input
                         type="text"
                         value={turn.outputDescription}
-                        aria-label="Output expectation note"
+                        aria-label={tr('newSession.outputNote')}
                         onChange={(e) => {
                           updateDraft(turn.key, {
                             outputDescription: e.target.value,
                           });
                         }}
-                        placeholder="Output expectation note..."
+                        placeholder={`${tr('newSession.outputNote')}...`}
                         className={`${FIELD_CLASS} col-span-5`}
                       />
                       <input
                         type="text"
                         value={turn.loopLabel}
-                        aria-label="Loop label"
+                        aria-label={tr('newSession.loopLabel')}
                         onChange={(e) => {
                           updateDraft(turn.key, { loopLabel: e.target.value });
                         }}
-                        placeholder="Loop label (opt.)"
+                        placeholder={tr('newSession.loopLabelOptional')}
                         className={`${FIELD_CLASS} col-span-3`}
                       />
                     </div>
@@ -1657,7 +1659,7 @@ function NewSessionModalBody(
                     {agents.length > 0 || turn.agentNames.length > 0 ? (
                       <div
                         role="group"
-                        aria-label={`Agents for ${turn.title}`}
+                        aria-label={tr('newSession.agentsFor', { turn: turn.title })}
                         className="flex flex-wrap items-center gap-1.5"
                       >
                         {turn.agentNames.map((agentName) => (
@@ -1668,7 +1670,7 @@ function NewSessionModalBody(
                             <span>{agentName}</span>
                             <button
                               type="button"
-                              aria-label={`Remove ${agentName} from ${turn.title}`}
+                              aria-label={tr('newSession.removeAgent', { agent: agentName, turn: turn.title })}
                               onClick={() => {
                                 toggleTurnAgent(turn.key, agentName);
                               }}
@@ -1682,12 +1684,12 @@ function NewSessionModalBody(
                           <Popover>
                             <PopoverTrigger
                               variant="ghost"
-                              ariaLabel={`Add agent to ${turn.title}`}
+                              ariaLabel={tr('newSession.addAgentTo', { turn: turn.title })}
                               testId={`new-session-turn-add-agent-${String(idx)}`}
                               className="h-6 gap-1 rounded-sm px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
                             >
                               <Plus className="size-3" aria-hidden="true" />
-                              <span>Add agent</span>
+                              <span>{tr('newSession.addAgent')}</span>
                             </PopoverTrigger>
                             <PopoverContent
                               align="start"
@@ -1758,7 +1760,7 @@ function NewSessionModalBody(
                   data-testid="new-session-project-defaults"
                   className="text-[11px] text-muted-foreground"
                 >
-                  {`Author: ${chosenProject.settings.commit_author_mode}`}
+                  {tr('newSession.author', { mode: tr(chosenProject.settings.commit_author_mode === 'KeepAgentName' ? 'session.commitAuthor.keepAgentName' : 'session.commitAuthor.useGitConfig') })}
                 </span>
               ) : null}
               <EnvironmentStartLine projectId={chosenProject?.id ?? null} harnessIds={sessionHarnessIds(agents, flowLaunch ? agentNodes : [], flowLaunch ? [] : turns.flatMap((t) => t.agentNames))} />
@@ -1768,7 +1770,7 @@ function NewSessionModalBody(
                   data-testid="new-session-project-hint"
                   className="text-[11px] text-muted-foreground"
                 >
-                  Select a project to start
+                  {tr('newSession.selectProject')}
                 </p>
               ) : null}
             </div>
@@ -1778,7 +1780,7 @@ function NewSessionModalBody(
                 onClick={onClose}
                 disabled={submitting}
               >
-                Cancel
+                {tr('ui.common.cancel')}
               </Button>
               <Button
                 type="submit"
@@ -1786,7 +1788,7 @@ function NewSessionModalBody(
                 testId="new-session-submit"
                 disabled={cannotStart}
               >
-                Start session
+                {tr('newSession.start')}
               </Button>
             </div>
           </div>
@@ -1861,17 +1863,18 @@ function usePreRunEstimate(client: EstimateApiClient | undefined, flowId: string
 function AppetiteChoiceField(props: { readonly value: AppetiteChoice; readonly onChange: (next: AppetiteChoice) => void; readonly preRun: PreRunRead | null }): ReactElement {
   const { value, onChange, preRun } = props;
   const policy = typeof preRun === 'object' && preRun !== null ? preRun.appetite_policy ?? null : null;
+  const { t: tr } = useI18n();
   return (
     <div>
-      <span className={`block ${LABEL_CLASS}`}>Appetite</span>
+      <span className={`block ${LABEL_CLASS}`}>{tr('newSession.appetite')}</span>
       <ToggleGroup
         value={value}
         onValueChange={(next) => { onChange(next === 'small' || next === 'medium' || next === 'large' ? next : 'auto'); }}
-        ariaLabel="Appetite"
+        ariaLabel={tr('newSession.appetite')}
         testId="new-session-appetite"
         className="mt-1 flex w-fit"
       >
-        <ToggleGroupItem value="auto" testId="new-session-appetite-auto">Let the team size it</ToggleGroupItem>
+        <ToggleGroupItem value="auto" testId="new-session-appetite-auto">{tr('newSession.appetiteAuto')}</ToggleGroupItem>
         {APPETITE_SIZES.map((size) => (
           <ToggleGroupItem key={size} value={size} testId={`new-session-appetite-${size}`}>
             {appetiteLabel(size)}
@@ -1892,6 +1895,7 @@ function AppetiteChoiceField(props: { readonly value: AppetiteChoice; readonly o
  */
 function PreRunEstimate(props: { readonly answer: PreRunRead }): ReactElement | null {
   const { answer } = props;
+  const { t: tr } = useI18n();
   if (answer === 'failed') return null;
   if (answer === 'loading') return <div data-testid="new-session-estimate-loading" aria-busy="true" className={ESTIMATE_BLOCK_CLASS} />;
   if (answer.sizes.length === 0) return null;
@@ -1903,7 +1907,7 @@ function PreRunEstimate(props: { readonly answer: PreRunRead }): ReactElement | 
           <EstimateRanges estimate={e} />
         </p>
       ))}
-      <p className="text-xs text-muted-foreground">The cards are known after Planning</p>
+      <p className="text-xs text-muted-foreground">{tr('newSession.cardsAfterPlanning')}</p>
     </div>
   );
 }

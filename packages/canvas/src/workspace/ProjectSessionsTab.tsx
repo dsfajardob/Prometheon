@@ -10,7 +10,7 @@ import type {
   SessionStatus,
   SessionViewTab,
 } from '@prometheon/contracts';
-import { describeSessionStand, useNavigationStore, useProjectStore } from '@prometheon/domain';
+import { useNavigationStore, useProjectStore } from '@prometheon/domain';
 import type { EstimateApiClient, GitDeliveryApiClient, Spec003ApiClient } from '@prometheon/domain';
 import {
   Badge,
@@ -22,12 +22,14 @@ import {
   EmptyTitle,
   PageContainer,
   SectionHeading,
+  getLocale,
+  translate,
 } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { ArrowRight, FileText, Layers, MessageSquare, Play } from 'lucide-react';
 import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
 import { NewSessionModal } from '../session/NewSessionModal';
-import { formatDateTimeStamp, formatSessionStop } from '../session/sessionFormatters';
+import { formatDateTimeStamp, formatSessionStand, formatSessionStop } from '../session/sessionFormatters';
 import { formatUtcTimestamp } from './shared';
 
 export interface ProjectSessionsTabProps {
@@ -103,7 +105,7 @@ export function describeSessionRounds(session: Session): string | null {
   const stopped = formatSessionStop(session);
   if (stopped !== null) return stopped;
   const nextAt = session.status === 'BetweenRounds' ? session.repeat_state?.next_round_at_utc_ms : null;
-  return nextAt == null ? null : `Round ${String(Math.max(1, session.current_round) + 1)} starts ${formatDateTimeStamp(nextAt)}`;
+  return nextAt == null ? null : translate(getLocale(), 'session.roundStarts', { round: Math.max(1, session.current_round) + 1, at: formatDateTimeStamp(nextAt) });
 }
 
 export function ProjectSessionsTab(
@@ -197,7 +199,7 @@ export function ProjectSessionsTab(
             <SessionsInsideCount inside={sessionsInside.get(session.id)} open={openTrees.has(session.id)} onToggle={() => { toggleTree(session.id); }} testId={`project-session-inside-${session.id}`} />
           </div>
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
-            <span data-testid={`project-session-stand-${session.id}`}>{rounds ?? describeSessionStand(session)}</span>
+            <span data-testid={`project-session-stand-${session.id}`}>{rounds ?? formatSessionStand(session)}</span>
             <span aria-hidden="true">·</span>
             <span>{`${String(doneTurns)}/${String(session.turns.length)} turns`}</span>
             <span aria-hidden="true">·</span>

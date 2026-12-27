@@ -269,8 +269,26 @@ function stripLeadingStepNumber(title: string): string {
   return title.replace(/^\d+\s+/, '').trim() || title;
 }
 
+/** One part of a session's stand line: a code a screen words in its language, with its values. */
+export interface SessionStandPart {
+  readonly code: 'round' | 'turnOf' | 'stepWaitingOnCard' | 'waitingOn' | 'failed' | 'running' | 'completedTurns' | 'completed' | 'pausedBefore' | 'readyFor' | 'status' | 'cardsDone';
+  readonly params: Readonly<Record<string, string | number>>;
+}
+
+const STAND_ENGLISH: Readonly<Record<SessionStandPart['code'], string>> = {
+  round: 'Round {round}', turnOf: 'Turn {n} of {total}', stepWaitingOnCard: '{step} waiting on {card}', waitingOn: 'Waiting on {name}',
+  failed: '{step} failed', running: 'Running {step}', completedTurns: 'Completed {count} turns', completed: 'Completed',
+  pausedBefore: 'Paused before {step}', readyFor: 'Ready for {step}', status: '{status}', cardsDone: '{done} of {total} cards done',
+};
+
+/** The stand line in English, its parts joined by " · ". */
 export function describeSessionStand(session: Session): string {
-  const parts: string[] = [];
+  return sessionStandParts(session).map((p) => STAND_ENGLISH[p.code].replace(/\{(\w+)\}/gu, (whole, name: string) => String(p.params[name] ?? whole))).join(' · ');
+}
+
+/** Where a session stands, as parts: its round or turn, what it waits on or runs, its cards done. */
+export function sessionStandParts(session: Session): readonly SessionStandPart[] {
+  const parts: SessionStandPart[] = [];
   const totalCards = session.cards.length;
   const doneCards = session.cards.filter(
     (card) => card.column === 'Done',
@@ -294,48 +312,36 @@ export function describeSessionStand(session: Session): string {
     session.turns[session.turns.length - 1];
 
   if (session.current_round > 0 && totalCards > 0) {
-    parts.push(`Round ${String(session.current_round)}`);
+    parts.push({ code: 'round', params: { round: session.current_round } });
   } else if (session.turns.length > 0 && activeTurn !== undefined) {
     const idx = session.turns.findIndex((t) => t.id === activeTurn.id);
     const turnNumber = idx >= 0 ? idx + 1 : 1;
-    parts.push(
-      `Turn ${String(turnNumber)} of ${String(session.turns.length)}`,
-    );
+    parts.push({ code: 'turnOf', params: { n: turnNumber, total: session.turns.length } });
   }
 
   if (waitingTurn !== undefined && waitingCard !== undefined) {
-    parts.push(
-      `${stripLeadingStepNumber(waitingTurn.title)} waiting on ${waitingCard.code}`,
-    );
+    parts.push({ code: 'stepWaitingOnCard', params: { step: stripLeadingStepNumber(waitingTurn.title), card: waitingCard.code } });
   } else if (waitingTurn !== undefined) {
-    parts.push(`Waiting on ${stripLeadingStepNumber(waitingTurn.title)}`);
+    parts.push({ code: 'waitingOn', params: { name: stripLeadingStepNumber(waitingTurn.title) } });
   } else if (waitingCard !== undefined) {
-    parts.push(`Waiting on ${waitingCard.code}`);
+    parts.push({ code: 'waitingOn', params: { name: waitingCard.code } });
   } else if (failedTurn !== undefined) {
-    parts.push(`${stripLeadingStepNumber(failedTurn.title)} failed`);
+    parts.push({ code: 'failed', params: { step: stripLeadingStepNumber(failedTurn.title) } });
   } else if (runningTurn !== undefined) {
-    parts.push(`Running ${stripLeadingStepNumber(runningTurn.title)}`);
+    parts.push({ code: 'running', params: { step: stripLeadingStepNumber(runningTurn.title) } });
   } else if (session.status === 'Completed') {
-    parts.push(
-      session.turns.length > 0
-        ? `Completed ${String(session.turns.length)} turns`
-        : 'Completed',
-    );
+    parts.push(session.turns.length > 0 ? { code: 'completedTurns', params: { count: session.turns.length } } : { code: 'completed', params: {} });
   } else if (pendingTurn !== undefined) {
-    parts.push(
-      session.status === 'Paused'
-        ? `Paused before ${stripLeadingStepNumber(pendingTurn.title)}`
-        : `Ready for ${stripLeadingStepNumber(pendingTurn.title)}`,
-    );
+    parts.push({ code: session.status === 'Paused' ? 'pausedBefore' : 'readyFor', params: { step: stripLeadingStepNumber(pendingTurn.title) } });
   } else {
-    parts.push(session.status);
+    parts.push({ code: 'status', params: { status: session.status } });
   }
 
   if (totalCards > 0) {
-    parts.push(`${String(doneCards)} of ${String(totalCards)} cards done`);
+    parts.push({ code: 'cardsDone', params: { done: doneCards, total: totalCards } });
   }
 
-  return parts.join(' · ');
+  return parts;
 }
 
 function utcMidnightMs(timestampMs: number): number {
