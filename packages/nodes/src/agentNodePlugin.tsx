@@ -30,6 +30,8 @@ import {
   FieldDescription,
   FieldLabel,
   NodeStatusBadge,
+  getLocale,
+  translate,
   useI18n,
 } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
@@ -470,7 +472,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         node={node}
         nodeId={node.id}
         title={node.label}
-        kindLabel="Agent"
+        kindLabel={t('modelControl.layer.agent')}
         kindBadgeTone="info"
         accentClass={AGENT_ACCENT_CLASS}
         icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
@@ -543,7 +545,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
       node={node}
       nodeId={node.id}
       title={described.title}
-      kindLabel="Agent"
+      kindLabel={t('modelControl.layer.agent')}
       kindBadgeTone="info"
       accentClass={outputStyle.className}
       icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
@@ -1011,9 +1013,8 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 
 export const agentNodePlugin: NodePlugin = {
   kind: 'Agent',
-  displayName: 'Agent',
-  description:
-    'Runs a configured agent or local CLI harness over an isolated git worktree.',
+  get displayName(): string { return translate(getLocale(), 'modelControl.layer.agent'); },
+  get description(): string { return translate(getLocale(), 'nodes.palette.agent'); },
   accentClass: AGENT_ACCENT_CLASS,
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = {

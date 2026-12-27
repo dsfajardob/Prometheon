@@ -2,14 +2,13 @@ import { useLayoutEffect, useRef } from 'react';
 import type { MouseEvent, ReactElement } from 'react';
 import {
   OUTPUT_PATH_NAMES,
-  assetFolderProblem,
   expandOutputPath,
   outputPathForWay,
-  outputPathProblem,
   outsideAssetPaths,
 } from '@prometheon/contracts';
 import type { AssetWay, OutputPathName, OutputPathNames } from '@prometheon/contracts';
 import { Button, FieldErrorText, useI18n } from '@prometheon/ui';
+import { outputPathSentence } from './assetRuleText';
 import { joinClassNames } from './classNames';
 import { INPUT_BASE_CLASS } from './agentForm/shared';
 
@@ -34,10 +33,7 @@ const EXAMPLE_NAMES: OutputPathNames = EXAMPLE;
 const CHIP_CLASS =
   'inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 font-mono text-[11px] text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45';
 
-/** What the path check says about `value`, or null when it can be used. */
-export function outputPathSentence(value: string): string | null {
-  return assetFolderProblem(value) ?? outputPathProblem(value)?.message ?? null;
-}
+
 
 /** The pattern that puts `value` inside the asset paths: its folders before the first name in braces, then `/**`. */
 export function assetPathPatternFor(value: string): string {
