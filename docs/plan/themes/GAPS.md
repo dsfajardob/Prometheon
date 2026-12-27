@@ -9,3 +9,4 @@
 | ENGINE-01 | theme_values.rs is 1,578 + 526 test lines (row `[size-ok]`) | Accepted; reviewer reads it in full |
 | TOKENS-01 | Token names, two easings, Tailwind default shadows not themable, control heights vs density, picked values | Sent to CONTRACT-01 (in flight): adopt TOKENS-01 names; shadow tokens; control heights follow density |
 | TOKENS-01 | capture.sh daemon read ~/.gitconfig: captures showed the user's git name/email | Fixed on dev: stand-in GIT_CONFIG_GLOBAL in capture.sh. Old captures in scratchpad stay local, never shared |
+| WAVE1-A fix check | arc slack 0.001 is absolute; ENGINE-02 should hold viewBox sizes to a sane range and count segments against the file cap | Carry into ENGINE-02 brief |
