@@ -339,3 +339,23 @@ fn file_under_holds(dir: &Path, needle: &[u8]) -> TestResult<bool> {
     }
     Ok(false)
 }
+
+/// Fix check, defect 2: the bytes decide. A launch file the browser calls an image but that is
+/// no PNG, JPEG, GIF or WebP is named under "Attached files", never as a picture line.
+#[tokio::test]
+async fn a_launch_file_that_is_no_picture_is_named_as_an_attached_file() -> TestResult {
+    let ws = TempDir::new()?;
+    let bench = bench(ws.path()).await?;
+    let svg =
+        flow_engine::media_review::encode_base64(b"<svg xmlns='http://www.w3.org/2000/svg'/>");
+    let attachments = json!([{"name": "logo.svg", "path": format!("data:image/svg+xml;base64,{svg}"), "kind": "Image"}]);
+    bench
+        .run(json!({"brief": "Use the logo", "attachments": attachments}))
+        .await?;
+    for prompt in bench.prompts()? {
+        assert!(prompt.contains("## Attached files\n- logo.svg"), "{prompt}");
+        assert!(!prompt.contains("## Attached pictures"), "{prompt}");
+    }
+    bench.d.shutdown().await;
+    Ok(())
+}

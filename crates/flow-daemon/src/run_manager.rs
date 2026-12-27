@@ -408,16 +408,29 @@ impl EventPublisher {
 }
 
 /// The files the person attached at launch: a picture by its workspace CAS address, which the
-/// node hands over as a read-only copy when it starts (the bytes decide whether it is one).
-fn launch_attachments(session: Option<&flow_contracts::Session>) -> Vec<BriefAttachment> {
+/// node hands over as a read-only copy when it starts. The bytes decide, as in the upload: only
+/// a stored PNG, JPEG, GIF or WebP is a picture, whatever kind the browser gave the file.
+async fn launch_attachments(
+    session: Option<&flow_contracts::Session>,
+    assets: &dyn AssetStore,
+) -> Vec<BriefAttachment> {
     let files = session.map_or(&[][..], crate::sessions_routes::attached_by_person);
-    (files.iter())
-        .map(|file| BriefAttachment {
+    let mut attached = Vec::with_capacity(files.len());
+    for file in files {
+        let mut picture = file.hash.clone();
+        if let Some(hash) = &picture
+            && crate::run_media::stored_picture_mime(assets, hash)
+                .await
+                .is_none()
+        {
+            picture = None;
+        }
+        attached.push(BriefAttachment {
             name: file.name.clone(),
-            picture: (file.hash.clone())
-                .filter(|_| matches!(file.kind, flow_contracts::AssetKind::Image)),
-        })
-        .collect()
+            picture,
+        });
+    }
+    attached
 }
 
 fn default_node_snapshot(node_id: &NodeId, iteration: u32) -> NodeExecutionSnapshot {
@@ -2427,7 +2440,7 @@ impl RunManager {
             .and_then(|s| s.child_of.clone())
             .map(|link| link.top_session_id);
         // The files the person attached at launch, named in every brief (SHELL-01).
-        let attached = launch_attachments(session_row.as_ref());
+        let attached = launch_attachments(session_row.as_ref(), store.asset_store().as_ref()).await;
         // Flow steps find or start their child sessions, with the round's values for a brief.
         let has_subflow = (flow.nodes.iter()).any(|n| matches!(n.kind, NodeKind::SubFlow { .. }));
         let subflows = match (self.subflows.get().and_then(Weak::upgrade), &session) {
