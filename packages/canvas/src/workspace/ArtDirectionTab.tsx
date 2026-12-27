@@ -10,15 +10,28 @@ import type {
   ArtDirection, ArtDirectionDraft, ArtDirectionResponse, ArtReferenceId, Project, SaveArtDirectionRequest,
 } from '@prometheon/contracts';
 import {
-  ART_REFERENCE_NOT_SUPPORTED_MESSAGE, ART_REFERENCE_TOO_LARGE_MESSAGE,
+  ART_DIRECTION_CONFLICT_MESSAGE, ART_DIRECTION_INVALID_MESSAGE, ART_REFERENCE_NOT_SUPPORTED_MESSAGE, ART_REFERENCE_TOO_LARGE_MESSAGE,
   createArtDirectionApiClient, useProjectStore,
 } from '@prometheon/domain';
 import type { ArtDirectionApiClient } from '@prometheon/domain';
 import {
-  Badge, Button, ErrorBanner, FieldErrorText, Input, PageContainer, Panel, SectionHeading, Textarea,
+  Badge, Button, ErrorBanner, FieldErrorText, Input, PageContainer, Panel, SectionHeading, Textarea, getLocale, translate, useI18n,
 } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { ArrowDown, ArrowUp, CheckCircle2, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
+
+// The client's own plain sentences, each worded in the language in force; the daemon's text is shown as sent.
+const ART_MESSAGE_KEYS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>([
+  [ART_DIRECTION_CONFLICT_MESSAGE, 'artMessage.conflict'],
+  [ART_DIRECTION_INVALID_MESSAGE, 'artMessage.invalid'],
+  [ART_REFERENCE_NOT_SUPPORTED_MESSAGE, 'artMessage.notSupported'],
+  [ART_REFERENCE_TOO_LARGE_MESSAGE, 'artMessage.tooLarge'],
+]);
+const shownArtMessage = (message: string): string => {
+  const key = ART_MESSAGE_KEYS.get(message);
+  return key === undefined ? message : translate(getLocale(), key);
+};
 
 const COPY = {
   pageTitle: 'Art direction',
@@ -187,6 +200,7 @@ function OrderRemoveControls(p: OrderRemoveProps): ReactElement {
 
 export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
   const { project, artDirectionClient } = props;
+  useI18n();
   const apiBaseUrl = resolveApiBaseUrl();
   const client = useMemo<ArtDirectionApiClient>(
     () => artDirectionClient ?? createArtDirectionApiClient(apiBaseUrl),
@@ -237,7 +251,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
   const canSave = !isBusy && isLoaded && isDirty && validationErrors.length === 0;
   const styleLength = Array.from(draft.style).length;
   const assetsMadeBefore = response?.assets_made_before ?? 0;
-  const bannerMessages = [localError, storeError].filter((m): m is string => m !== null && m.trim().length > 0);
+  const bannerMessages = [localError, storeError].filter((m): m is string => m !== null && m.trim().length > 0).map(shownArtMessage);
 
   function editDraft(updater: (prev: FormDraft) => FormDraft): void {
     setDraft(updater);
@@ -309,7 +323,7 @@ export function ArtDirectionTab(props: ArtDirectionTabProps): ReactElement {
             <div role="alert" data-testid="art-direction-conflict-banner" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-status-warning/50 bg-status-warning/10 px-3.5 py-2.5 text-foreground">
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-semibold text-status-warning">{COPY.conflictTitle}</p>
-                <p className="mt-0.5 text-xs text-foreground/90">{conflictMessage}</p>
+                <p className="mt-0.5 text-xs text-foreground/90">{shownArtMessage(conflictMessage)}</p>
               </div>
               <Button type="button" variant="secondary" size="sm" disabled={loading} onClick={(): void => { void handleReload(); }} testId="art-direction-reload-button">
                 <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{COPY.reloadButton}</span>

@@ -6,6 +6,7 @@ import type { RefusalText } from '@prometheon/domain';
 import { AlertTriangle, ArrowLeft } from 'lucide-react';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
+import { formatRefusal } from './sessionFormatters';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -47,7 +48,7 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
   const [deliveries, setDeliveries] = useState<readonly DeliveryRecord[] | null>(null);
   const [chosen, setChosen] = useState<DeliveryRecord | null>(null);
   const [preview, setPreview] = useState<TakeBackPreview | null>(null);
-  const [error, setError] = useState<RefusalText | null>(client === null ? { sentence: tr('takeBack.needsDaemon'), detail: null } : null);
+  const [error, setError] = useState<RefusalText | null>(client === null ? { code: null, said: tr('takeBack.needsDaemon'), detail: null } : null);
   const [busy, setBusy] = useState<boolean>(false);
 
   useEffect(() => {
@@ -55,7 +56,7 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
     let live = true;
     client.listDeliveries(session.id)
       .then((list) => { if (live) setDeliveries([...list].reverse()); })
-      .catch((err: unknown) => { if (live) setError({ sentence: err instanceof Error ? err.message : tr('takeBack.unread'), detail: null }); });
+      .catch((err: unknown) => { if (live) setError({ code: null, said: err instanceof Error ? err.message : tr('takeBack.unread'), detail: null }); });
     return () => { live = false; };
   }, [client, session.id]);
 
@@ -66,7 +67,7 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
     if (record === null || client === null) return;
     client.previewTakeBack(session.id, record.delivery_id)
       .then(setPreview)
-      .catch((err: unknown) => { setError({ sentence: err instanceof Error ? err.message : tr('takeBack.unworked'), detail: null }); });
+      .catch((err: unknown) => { setError({ code: null, said: err instanceof Error ? err.message : tr('takeBack.unworked'), detail: null }); });
   };
 
   const confirm = (): void => {
@@ -164,7 +165,7 @@ export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactE
           )}
           {error !== null ? (
             <div role="alert" data-testid="take-back-error" className="text-status-error">
-              <p>{error.sentence}</p>
+              <p>{formatRefusal(error)}</p>
               {error.detail !== null ? <p className="text-muted-foreground">{error.detail}</p> : null}
             </div>
           ) : null}

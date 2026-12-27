@@ -275,13 +275,13 @@ function FlowStepChildren(props: { readonly session: Session; readonly steps: re
     setBusyNode(nodeId);
     setRestartError(null);
     client.restartSubFlow(session.id, nodeId).then((child) => { rememberSession(child); setRestarts((n) => n + 1); }, (error: unknown) => {
-      setRestartError(error instanceof Error ? error.message : 'The flow step could not start again.');
+      setRestartError(error instanceof Error ? error.message : t('turn.restartFailed'));
     }).finally(() => { setBusyNode(null); });
   };
   const started = steps.flatMap((step) => { const row = latest(step.node_id); return row === undefined ? [] : [{ step, row }]; });
   if (started.length === 0) return null;
   return (
-    <section data-testid="turn-flow-steps" aria-label="Sessions inside" className="space-y-1.5 text-xs">
+    <section data-testid="turn-flow-steps" aria-label={t('usage.sessionsInside')} className="space-y-1.5 text-xs">
       {started.map(({ step, row }) => {
         const state = childSessionState(row, known.find((s) => s.id === row.session_id));
         const open = (): void => { openTreeSession(client, row.session_id); };
