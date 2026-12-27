@@ -302,6 +302,12 @@ impl RunningDaemon {
         self.state.install.stop_requested.cancelled().await;
     }
 
+    /// The same wait as [`Self::stop_requested`], owned: the desktop app holds it while the daemon
+    /// itself moves into the app's state.
+    pub fn stop_requested_owned(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.state.install.stop_requested.clone().cancelled_owned()
+    }
+
     /// Waits until the start-up pass that upgrades older workspace stores is over.
     pub async fn boot_upgrades_done(&self) {
         self.store_upgrade_done.cancelled().await;

@@ -226,3 +226,98 @@ fn uninstall_asks_first_and_keeps_the_data_folder_unless_told() -> TestResult {
     }
     Ok(())
 }
+
+/// `scripts/install.sh` (INSTALL-04) over a temporary HOME, from a release archive built here
+/// whose `flow-daemon` links to the binary under test: it refuses a missing archive, installs
+/// twice to the same result, the launcher runs the installed binary beside its `ui/`, and
+/// `--uninstall` asks first and keeps the data folder unless told.
+#[test]
+fn install_script_installs_from_a_local_archive_twice_and_uninstalls() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = tmp.path();
+    let (home, data, release) = (root.join("home"), root.join("data"), root.join("release"));
+    std::fs::create_dir_all(&home)?;
+    std::fs::create_dir_all(release.join("ui"))?;
+    std::fs::create_dir_all(&data)?;
+    std::fs::write(release.join("ui/index.html"), "<html></html>")?;
+    std::fs::write(data.join("state.db"), "")?;
+    std::os::unix::fs::symlink(BIN, release.join("flow-daemon"))?;
+    let archive = root.join("prometheon-test.tar.gz");
+    let packed = Command::new("tar")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&release)
+        .args(["flow-daemon", "ui"])
+        .status()?;
+    assert!(packed.success());
+    let archive = archive.to_str().ok_or("archive path is not UTF-8")?;
+    let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install.sh");
+    let run = |args: &[&str]| {
+        Command::new("/bin/sh")
+            .arg(&installer)
+            .args(args)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("TMPDIR", root)
+            .env("FLOW_DATA_DIR", &data)
+            .env("RUST_LOG", "off")
+            .stdin(Stdio::null())
+            .output()
+    };
+    let (app, shim) = (
+        home.join(".local/lib/prometheon"),
+        home.join(".local/bin/prometheon"),
+    );
+
+    let missing = run(&["--from-archive", "/nonexistent/prometheon.tar.gz"])?;
+    assert!(!missing.status.success());
+    assert!(String::from_utf8(missing.stderr)?.contains("never downloads"));
+    assert!(!shim.exists());
+
+    for _ in 0..2 {
+        let out = run(&["--from-archive", archive])?;
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8(out.stdout)?.starts_with("==> Unpacking "));
+    }
+    assert!(app.join("ui/index.html").is_file());
+    assert!(!app.join("flow-daemon").is_symlink());
+    let shown = Command::new(&shim)
+        .env_clear()
+        .env("HOME", &home)
+        .env("RUST_LOG", "off")
+        .arg("where")
+        .arg("--data-dir")
+        .arg(&data)
+        .stdin(Stdio::null())
+        .output()?;
+    let shown = String::from_utf8(shown.stdout)?;
+    assert!(
+        shown
+            .lines()
+            .any(|l| l.starts_with("static_ui: ") && l.ends_with(".local/lib/prometheon/ui")),
+        "{shown}"
+    );
+
+    // (arguments, succeeds, removes the install, removes the data folder)
+    let cases: [(&[&str], bool, bool, bool); 3] = [
+        (&["--uninstall"], false, false, false),
+        (&["--uninstall", "--yes"], true, true, false),
+        (&["--uninstall", "--yes", "--remove-data"], true, true, true),
+    ];
+    for (args, succeeds, removes_install, removes_data) in cases {
+        if !shim.exists() {
+            assert!(run(&["--from-archive", archive])?.status.success());
+        }
+        let out = run(args)?;
+        assert_eq!(out.status.success(), succeeds, "{args:?} {out:?}");
+        assert_eq!(shim.exists(), !removes_install, "{args:?}");
+        assert_eq!(app.exists(), !removes_install, "{args:?}");
+        assert_eq!(data.join("state.db").exists(), !removes_data, "{args:?}");
+    }
+    let again = run(&["--uninstall", "--yes"])?;
+    assert!(again.status.success());
+    assert!(String::from_utf8(again.stdout)?.contains("nothing to remove"));
+    Ok(())
+}

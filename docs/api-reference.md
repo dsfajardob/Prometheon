@@ -22,7 +22,7 @@ cargo run -p flow-daemon -- [OPTIONS]
 | --- | --- | --- | --- | --- |
 | `--data-dir <PATH>` | `FLOW_DATA_DIR` | `PathBuf` | `<OS data home>/dev.prometheon.flow` | App data folder (definitions, settings, `state.db`), shared with the desktop app. The OS data home is `~/Library/Application Support` (macOS), `%APPDATA%` (Windows) or `$XDG_DATA_HOME` / `~/.local/share` (Linux). Created automatically if missing; on Unix the folder is 0700 and the app's files 0600. A `state.db` written by a newer Prometheon is refused at start without being changed; an older one is backed up beside itself (`state.db.pre-migration.<ms>.v<schema>.bak`, newest five kept) before its upgrade and restored if the upgrade fails. |
 | `--host <ADDR>` | — | `String` | `127.0.0.1` | Local TCP bind host address. |
-| `--port <PORT>` | — | `u16` | `3000` | Local TCP bind port. Pass `0` to bind an OS-assigned ephemeral port (`127.0.0.1:0`). |
+| `--port <PORT>` | — | `u16` | `8421` | Local TCP bind port. Pass `0` to bind an OS-assigned ephemeral port (`127.0.0.1:0`). |
 | `--static-dir <PATH>` | — | `PathBuf` (optional) | `None` | Optional directory containing built frontend SPA assets (e.g., `packages/canvas/dist`). When the directory exists, non-`/api/*` routes serve static files with SPA fallback to `{static_dir}/index.html`. |
 | `-h`, `--help` | — | — | — | Prints CLI usage information. |
 | `-V`, `--version` | — | — | — | Prints crate version (`0.1.0`). |
@@ -70,7 +70,7 @@ Source: `crates/flow-tauri/src/lib.rs`, `crates/flow-tauri/tauri.conf.json`, `pa
    - Ancestor `packages/canvas/dist` relative to `current_dir`
    - Ancestor `packages/canvas/dist` relative to `current_exe`
 2. If a static directory is found, the embedded `flow-daemon` mounts it via `static_dir` and the WebView opens `WebviewUrl::External(daemon.origin())`.
-3. Otherwise, the WebView opens `WebviewUrl::App("index.html")` (using `devUrl = http://127.0.0.1:5173` in Tauri dev mode, or the bundled `crates/flow-tauri/web-shell/index.html` fallback which probes `window.__PROMETHEON_DAEMON_ORIGIN__`).
+3. Otherwise, the WebView opens `WebviewUrl::App("index.html")` (using `devUrl = http://127.0.0.1:5421` in Tauri dev mode, or the bundled `crates/flow-tauri/web-shell/index.html` fallback which probes `window.__PROMETHEON_DAEMON_ORIGIN__`).
 
 #### Frontend API Base URL Resolution (`packages/canvas/src/origin.ts`)
 
@@ -79,7 +79,7 @@ Source: `crates/flow-tauri/src/lib.rs`, `crates/flow-tauri/tauri.conf.json`, `pa
 1. `window.__PROMETHEON_DAEMON_ORIGIN__` (non-blank string injected by `flow-tauri`)
 2. `import.meta.env.VITE_API_BASE_URL` (optional Vite build/runtime override)
 3. `window.location.origin` (when `http:` or `https:`, excluding `file:`, `tauri:`, `about:`, `tauri.localhost`, and `"null"`)
-4. Fallback default: `http://127.0.0.1:3000`
+4. Fallback default: `http://127.0.0.1:8421`
 
 ---
 
