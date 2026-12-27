@@ -1327,3 +1327,88 @@ async fn an_index_row_from_before_default_yolo_gets_it_at_start() -> TestResult 
     daemon.shutdown().await;
     Ok(())
 }
+
+/// The shipped team template carries the Breaker off by default, between the developers and QA
+/// in the Card Rounds loop, with brief handoffs. Off, it is a clean bypass: the developers'
+/// work reaches QA exactly as it did before the Breaker was added.
+#[test]
+fn the_team_templates_breaker_is_off_by_default_and_a_clean_bypass() -> TestResult {
+    use flow_contracts::{DisabledImpactSeverity, FlowConfigFile, FlowEngineBackend, HandoffMode};
+    use flow_engine::{
+        TurnRoundFlowEngine, bypass_disabled_nodes, predict_disabled_node_effects, validate_flow,
+    };
+    use std::collections::BTreeSet;
+
+    let text = include_str!("../../../definitions/flows/tpl_software_factory.json");
+    let cfg: FlowConfigFile = serde_json::from_str(text)?;
+    let breaker = (cfg.agents.iter())
+        .find(|a| a.node_id.as_str() == "agent-breaker")
+        .ok_or("no Breaker node")?;
+    assert_eq!(
+        breaker.agent_id.as_ref().map(|id| id.as_str()),
+        Some("agt_starter_breaker")
+    );
+    assert_eq!(breaker.enabled, Some(false));
+    assert_eq!(
+        breaker.parent_loop_id.as_ref().map(NodeId::as_str),
+        Some("dev-loop")
+    );
+    let dev_loop = (cfg.loops.iter())
+        .find(|l| l.node_id.as_str() == "dev-loop")
+        .ok_or("no dev-loop")?;
+    let members: Vec<&str> = dev_loop
+        .member_node_ids
+        .iter()
+        .map(NodeId::as_str)
+        .collect();
+    assert_eq!(
+        members,
+        [
+            "agent-backend-dev",
+            "agent-frontend-dev",
+            "agent-breaker",
+            "agent-qa"
+        ]
+    );
+    for c in (cfg.connections.iter())
+        .filter(|c| c.from_node == breaker.node_id || c.to_node == breaker.node_id)
+    {
+        assert_eq!(c.handoff_mode, Some(HandoffMode::Brief), "{}", c.id);
+    }
+
+    let graph = TurnRoundFlowEngine
+        .compile_config_to_graph(&cfg)
+        .map_err(|e| format!("{e:?}"))?;
+    validate_flow(&graph).map_err(|e| format!("{e:?}"))?;
+    let off = BTreeSet::from([breaker.node_id.clone()]);
+    let effects = predict_disabled_node_effects(&graph, &off);
+    assert_eq!(effects.len(), 1);
+    assert!(
+        effects
+            .iter()
+            .all(|e| e.severity != DisabledImpactSeverity::BreaksFlow
+                && e.validation_errors.is_empty()),
+        "{effects:?}"
+    );
+
+    let run = bypass_disabled_nodes(&graph, &BTreeSet::new());
+    assert!(run.nodes.iter().all(|n| n.id != breaker.node_id));
+    let into_qa: Vec<(&str, &str, &str)> = (run.edges.iter())
+        .filter(|e| e.target_node.as_str() == "agent-qa" && e.kind == EdgeKind::Forward)
+        .filter(|e| e.interaction != Some(EdgeInteraction::Conversation))
+        .map(|e| {
+            let (src, port) = (e.source_node.as_str(), e.source_port.as_str());
+            (src, port, e.target_port.as_str())
+        })
+        .collect();
+    assert_eq!(
+        into_qa,
+        [
+            ("agent-backend-dev", "workspace", "workspace"),
+            ("agent-frontend-dev", "workspace", "workspace"),
+            ("agent-backend-dev", "text", "prompt"),
+            ("agent-frontend-dev", "text", "prompt"),
+        ]
+    );
+    Ok(())
+}
