@@ -20,7 +20,9 @@ export type AppPage =
   /** Two sessions of one flow side by side; opened from Home's and Dashboard's menus. */
   | 'compare'
   /** Each CLI's plan windows and limits; opened from the sidebar's meter strip. */
-  | 'plans';
+  | 'plans'
+  /** The prerequisite checks (Git, CLIs, ports, data folder); opened from Settings > About and the palette. */
+  | 'diagnostics';
 
 export const APP_PAGES: readonly AppPage[] = [
   'home',

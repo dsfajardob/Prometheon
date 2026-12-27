@@ -60,6 +60,7 @@ import {
   Workflow,
   Zap,
   Gauge,
+  Stethoscope,
 } from 'lucide-react';
 import { resolveApiBaseUrl } from './origin';
 import { PlanMeterStrip } from './plans/PlanMeterStrip';
@@ -251,6 +252,12 @@ function getNavPageMeta(page: AppPage): NavPageMeta {
         label: 'shell.page.plans',
         testId: 'nav-item-plans',
         icon: <Gauge className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
+    case 'diagnostics':
+      return {
+        label: 'shell.page.diagnostics',
+        testId: 'nav-item-diagnostics',
+        icon: <Stethoscope className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'compare':
       return {

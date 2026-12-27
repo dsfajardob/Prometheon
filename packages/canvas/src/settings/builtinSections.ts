@@ -14,6 +14,7 @@ export const RUNTIME_LIMITS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'models', get label() { return L('settings.entry.models'); }, keywords: ['model list', 'catalog', 'labels', 'refresh'] },
   { id: 'local-models', get label() { return L('settings.entry.local-models'); }, keywords: ['local', 'server', 'address', 'url', 'openai-compatible'] },
   { id: 'stall-guard', get label() { return L('settings.entry.stall-guard'); }, keywords: ['stall', 'warn', 'stop', 'minutes', 'quiet', 'limits'] },
+  { id: 'platform', get label() { return L('settings.entry.platform'); }, keywords: ['keep awake', 'sleep', 'operating system', 'notifications', 'data folder', 'open', 'platform'] },
 ];
 
 export const runtimeLimitsSectionPlugin: SettingsSectionPlugin = {
@@ -208,6 +209,7 @@ export const keyboardSectionPlugin: SettingsSectionPlugin = {
 export const ABOUT_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'about-version', get label() { return L('settings.entry.about-version'); }, keywords: ['version', 'about', 'release'] },
   { id: 'about-address', get label() { return L('settings.entry.about-address'); }, keywords: ['address', 'url', 'port', 'daemon', 'server'] },
+  { id: 'about-diagnostics', get label() { return L('settings.entry.about-diagnostics'); }, keywords: ['diagnostics', 'doctor', 'git', 'prerequisites', 'check'] },
 ];
 
 export const aboutSectionPlugin: SettingsSectionPlugin = {

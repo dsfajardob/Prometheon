@@ -44,6 +44,7 @@ pub mod change_sets_db;
 pub mod change_sets_routes;
 pub mod chat_db;
 pub mod chat_routes;
+pub mod cli;
 pub mod code_executor;
 pub mod code_routes;
 pub mod concurrency_pool;
@@ -67,6 +68,7 @@ pub mod definition_updates;
 pub mod definitions;
 pub mod delivery_db;
 pub mod delivery_routes;
+pub mod diagnostics;
 pub mod diff_routes;
 pub mod disclaimer;
 pub mod emergency_stop;
@@ -88,6 +90,7 @@ pub mod handovers_routes;
 pub mod inside_db;
 pub mod inside_fold;
 pub mod inside_routes;
+pub mod install;
 pub mod invocation_runner;
 pub mod invocations_db;
 pub mod invocations_routes;
@@ -111,6 +114,7 @@ pub mod picture_requests_db;
 pub mod picture_requests_routes;
 pub mod plans_db;
 pub mod plans_routes;
+pub mod platform_routes;
 pub mod plugin_check;
 pub mod plugin_context;
 pub mod plugin_definitions;
@@ -178,10 +182,10 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::Router;
 use flow_contracts::{
-    CliProviderDetector, HarnessAdapter, HarnessRegistry, ProcessWatchPolicy,
+    CliProviderDetector, HarnessAdapter, HarnessRegistry, PlatformServices, ProcessWatchPolicy,
     traits::ProcessRegistrySink,
 };
-use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector};
+use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector, native_platform_services};
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -244,7 +248,7 @@ impl Default for DaemonConfig {
         Self {
             data_dir: PathBuf::from(".flow-data"),
             host: "127.0.0.1".to_owned(),
-            port: 3000,
+            port: cli::DEFAULT_PORT,
             static_dir: None,
             allowed_origins: Vec::new(),
             git_config_global: None,
@@ -301,6 +305,26 @@ impl RunningDaemon {
     /// Returns a cloned [`Router`] backed by this daemon's live [`AppState`].
     pub fn router(&self) -> Router {
         self.router.clone()
+    }
+
+    /// Resolves once `POST /api/daemon/stop` (`prometheon stop`) asked this daemon to stop.
+    /// Calling it says an owner takes the request; until then the route answers 409.
+    pub fn stop_requested(&self) -> impl Future<Output = ()> + Send + '_ {
+        self.state
+            .install
+            .stop_listened
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.state.install.stop_requested.cancelled()
+    }
+
+    /// The same wait as [`Self::stop_requested`], owned: the desktop app holds it while the daemon
+    /// itself moves into the app's state.
+    pub fn stop_requested_owned(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.state
+            .install
+            .stop_listened
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.state.install.stop_requested.clone().cancelled_owned()
     }
 
     /// Waits until the start-up pass that upgrades older workspace stores is over.
@@ -386,11 +410,42 @@ pub async fn start_daemon_as(
     config: DaemonConfig,
     origin: LockOrigin,
 ) -> Result<RunningDaemon, DaemonError> {
+    start_platform_daemon(config, native_platform_services(), origin).await
+}
+
+/// Same as [`start_daemon`] over `platform` in place of this computer's own services: every
+/// CLI, folder probe, keep-awake guard, notification and opener goes through it.
+pub async fn start_daemon_with_platform(
+    config: DaemonConfig,
+    platform: Arc<dyn PlatformServices>,
+) -> Result<RunningDaemon, DaemonError> {
+    start_platform_daemon(config, platform, LockOrigin::Daemon).await
+}
+
+async fn start_platform_daemon(
+    config: DaemonConfig,
+    platform: Arc<dyn PlatformServices>,
+    origin: LockOrigin,
+) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
-    let detector = Arc::new(HostCliProviderDetector::from_registry(Arc::clone(
-        &harness_registry,
-    )));
-    start_daemon_inner(config, harness_registry, detector, origin, None).await
+    let detector = HostCliProviderDetector::from_registry(Arc::clone(&harness_registry))
+        .with_platform(Arc::clone(&platform));
+    let start = (
+        harness_registry,
+        Arc::new(detector) as Arc<dyn CliProviderDetector>,
+    );
+    start_daemon_inner(config, start, origin, None, platform).await
+}
+
+/// Same as [`start_daemon_with_detector`] over `platform`: for tests with a fake of both.
+pub async fn start_daemon_with_detector_and_platform(
+    config: DaemonConfig,
+    provider_detector: Arc<dyn CliProviderDetector>,
+    platform: Arc<dyn PlatformServices>,
+) -> Result<RunningDaemon, DaemonError> {
+    let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
+    let start = (harness_registry, provider_detector);
+    start_daemon_inner(config, start, LockOrigin::Daemon, None, platform).await
 }
 
 /// Same as [`start_daemon`] with a detector that searches no folder, so no CLI on this computer
@@ -402,20 +457,21 @@ pub async fn start_daemon_without_clis(config: DaemonConfig) -> Result<RunningDa
 }
 
 /// Same as [`start_daemon`], running the identical startup definition reconciliation while
-/// accepting a custom [`CliProviderDetector`] (e.g., deterministic fake-`PATH` detectors in tests).
+/// accepting a custom [`CliProviderDetector`] (e.g., deterministic fake-`PATH` detectors in tests),
+/// over the fake platform: for tests only.
 pub async fn start_daemon_with_detector(
     config: DaemonConfig,
     provider_detector: Arc<dyn CliProviderDetector>,
 ) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
-    start_daemon_inner(
-        config,
-        harness_registry,
-        provider_detector,
-        LockOrigin::Daemon,
-        None,
-    )
-    .await
+    let start = (harness_registry, provider_detector);
+    start_daemon_inner(config, start, LockOrigin::Daemon, None, test_platform()).await
+}
+
+/// The platform of the test daemons: no keep-awake, notification or opener of this computer
+/// is ever started by a test (a CLI's process tree is still the real one).
+fn test_platform() -> Arc<dyn PlatformServices> {
+    Arc::new(flow_harnesses::FakePlatformServices::new())
 }
 
 /// Same as [`start_daemon_with_detector`] with the triggers reading `clock` from their first
@@ -427,25 +483,23 @@ pub async fn start_daemon_with_clock(
     clock: Arc<dyn triggers_service::TriggerClock>,
 ) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
-    start_daemon_inner(
-        config,
-        harness_registry,
-        provider_detector,
-        LockOrigin::Daemon,
-        Some(clock),
-    )
-    .await
+    let start = (harness_registry, provider_detector);
+    let platform = test_platform();
+    start_daemon_inner(config, start, LockOrigin::Daemon, Some(clock), platform).await
 }
 
 async fn start_daemon_inner(
     config: DaemonConfig,
-    harness_registry: Arc<dyn HarnessRegistry>,
-    provider_detector: Arc<dyn CliProviderDetector>,
+    (harness_registry, provider_detector): (Arc<dyn HarnessRegistry>, Arc<dyn CliProviderDetector>),
     origin: LockOrigin,
     trigger_clock: Option<Arc<dyn triggers_service::TriggerClock>>,
+    platform: Arc<dyn PlatformServices>,
 ) -> Result<RunningDaemon, DaemonError> {
     // Refused before the data directory, the lock or any socket is touched.
     let bind_ip = security::loopback_bind_ip(&config.host)?;
+    // Read before the folder is made: only a folder this start makes, one found empty, or the
+    // default data folder is marked as Prometheon's.
+    let mark_data_dir = install::may_mark_data_dir(&config.data_dir, platform.as_ref());
     tokio::fs::create_dir_all(&config.data_dir).await?;
 
     let lock_dir = config.data_dir.clone();
@@ -463,6 +517,10 @@ async fn start_daemon_inner(
 
     // The store opens through the folder the lock was taken for, not the path passed in.
     let db = DaemonDb::connect(&db_lock.data_dir).await?;
+    // What lets `prometheon uninstall --remove-data` prove the folder is Prometheon's.
+    if let Err(err) = install::ensure_data_marker(&config.data_dir, mark_data_dir) {
+        tracing::warn!(error = %err, "data folder marker not written");
+    }
 
     agent_configs::seed_preconfigured_agents(&db, &config.data_dir, harness_registry.as_ref())
         .await?;
@@ -486,6 +544,7 @@ async fn start_daemon_inner(
     )));
     let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(
         HeadlessHarnessAdapter::with_registry(Arc::clone(&harness_registry))
+            .with_platform(Arc::clone(&platform))
             .with_process_registry(Arc::clone(&process_registry) as Arc<dyn ProcessRegistrySink>),
     );
     let process_watch_policy: Arc<dyn ProcessWatchPolicy> =
@@ -494,6 +553,7 @@ async fn start_daemon_inner(
         ));
     let watched_harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(
         HeadlessHarnessAdapter::with_registry(Arc::clone(&harness_registry))
+            .with_platform(Arc::clone(&platform))
             .with_process_registry(Arc::clone(&process_registry) as Arc<dyn ProcessRegistrySink>)
             .with_process_watch(process_watch_policy),
     );
@@ -577,7 +637,15 @@ async fn start_daemon_inner(
     }
 
     // A plan limit hold that clears wakes the sessions YOLO parked on it.
-    let session_drivers = session_driver::SessionDrivers::default();
+    // The keep-awake and notification preferences in effect from the start; every settings
+    // write updates them.
+    let hub = platform_routes::PlatformHub::new(Arc::clone(&platform), Arc::clone(&attention));
+    hub.apply_settings(
+        &settings::read_user_settings(&config.data_dir)
+            .await
+            .unwrap_or_default(),
+    );
+    let session_drivers = session_driver::SessionDrivers::with_platform(Arc::new(hub));
     let (mut cleared, drivers) = (limit_holds.cleared(), session_drivers.clone());
     let stop = shutdown_token.clone();
     tokio::spawn(async move {
@@ -599,7 +667,7 @@ async fn start_daemon_inner(
     let previews = Arc::new(PreviewManager::new(if no_open {
         Arc::new(RecordingPreviewOpener::default()) as Arc<dyn PreviewOpener>
     } else {
-        Arc::new(HostPreviewOpener)
+        Arc::new(HostPreviewOpener::new(platform))
     }));
     let state = AppState {
         data_dir: config.data_dir.clone(),
@@ -628,6 +696,8 @@ async fn start_daemon_inner(
         environment,
         attention,
         chat_dispatch: Arc::default(),
+        // Git is probed once here, so `GET /api/diagnostics` starts no process.
+        install: Arc::new(diagnostics::InstallState::probe().await),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state).await;

@@ -1,8 +1,10 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type { SettingsSectionProps } from '@prometheon/contracts';
-import { useAgentRosterStore, useAppSettingsStore } from '@prometheon/domain';
-import type { WorkerApiClient } from '@prometheon/domain';
+import { createPlatformApiClient, useAgentRosterStore, useAppSettingsStore } from '@prometheon/domain';
+import type { PlatformApiClient, WorkerApiClient } from '@prometheon/domain';
+import { resolveApiBaseUrl } from '../origin';
+import { PlatformServicesPanel } from '../platform/PlatformServicesPanel';
 import { SettingsGeneralPanel } from '../pages/SettingsGeneralPanel';
 import { GeneralGuardSettings } from './GeneralGuardSettings';
 import { LocalModelServerSettings } from './LocalModelServerSettings';
@@ -55,6 +57,8 @@ export default function RuntimeLimitsSection(props: SettingsSectionProps): React
       },
     };
   }, [rawWorkerClient]);
+  const platformClient = useMemo((): PlatformApiClient | null => (rawWorkerClient == null ? null : createPlatformApiClient(resolveApiBaseUrl())), [rawWorkerClient]);
+  const getDataFolder = useMemo(() => (rawWorkerClient == null ? undefined : async (): Promise<string> => (await rawWorkerClient.getSettingsStorage()).data_dir), [rawWorkerClient]);
   const storeHarnesses = useAgentRosterStore((s) => s.harnesses);
   const resolvedHarnesses = harnesses ?? storeHarnesses;
   const [dirtyPanels, setDirtyPanels] = useState<ReadonlySet<string>>(() => new Set<string>());
@@ -90,6 +94,11 @@ export default function RuntimeLimitsSection(props: SettingsSectionProps): React
           <PanelSlot id="stall-guard" focused={focusedEntryId === 'stall-guard'}>
             <GeneralGuardSettings workerClient={workerClient} onDirtyChange={onStallGuardDirty} />
           </PanelSlot>
+          {platformClient !== null ? (
+            <PanelSlot id="platform" focused={focusedEntryId === 'platform'}>
+              <PlatformServicesPanel client={platformClient} getDataFolder={getDataFolder} />
+            </PanelSlot>
+          ) : null}
         </>
       ) : null}
     </div>

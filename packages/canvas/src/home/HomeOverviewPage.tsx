@@ -46,6 +46,7 @@ import type {
   HarnessConfigApiClient,
   InstantiateTemplateResponse,
   PictureRequestApiClient,
+  PlatformApiClient,
   Spec002ApiClient,
 } from '@prometheon/domain';
 import {
@@ -93,6 +94,7 @@ import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import { CommitIdentityChip, ProjectIdentityNote, useIdentityOverviews } from './CommitIdentityChip';
 import { NeedsYouSection } from './NeedsYouSection';
+import { BrowserOnlyNotificationsNotice } from '../platform/PlatformServicesPanel';
 import { FlowStepSegments, SessionsInsideCount, isTopSession, useSessionsInside } from './SessionsInside';
 import { WhatHappenedSection } from './WhatHappenedSection';
 import {
@@ -164,6 +166,8 @@ export interface HomeOverviewPageProps {
   readonly identityClient?: GitDeliveryApiClient | undefined;
   /** Reads and fulfils the pictures agents asked for; without it one is made for the daemon's address. */
   readonly pictureClient?: PictureRequestApiClient | undefined;
+  /** Reads what this computer provides; without it no browser-only notification notice shows. */
+  readonly platformClient?: Pick<PlatformApiClient, 'getCapabilities'> | undefined;
   readonly onOpenBuilder?: (() => void) | undefined;
   readonly onUseTemplate?:
     | ((template: FlowGraph) => void | Promise<void>)
@@ -306,6 +310,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     builderClient,
     identityClient,
     pictureClient: pictureClientProp,
+    platformClient,
     onOpenBuilder,
     onUseTemplate,
     onTemplateInstantiated,
@@ -909,6 +914,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           </section>
         ) : null}
 
+        {platformClient !== undefined ? <BrowserOnlyNotificationsNotice client={platformClient} /> : null}
         {/* 1. Needs you, then what happened */}
         <NeedsYouSection
           sessions={sessions}

@@ -1190,6 +1190,7 @@ dependencies = [
  "flow-engine",
  "glob",
  "libc",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

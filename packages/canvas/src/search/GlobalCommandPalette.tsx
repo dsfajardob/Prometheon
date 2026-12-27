@@ -138,6 +138,7 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
             <CommandItem keywords={[pageLabel('glossary'), 'Glossary', 'terms', 'words', 'help']} testId="palette-page-glossary" onSelect={done(() => { props.onGoTo('glossary'); })}>
               {pageLabel('glossary')}
             </CommandItem>
+            <CommandItem keywords={[pageLabel('diagnostics'), 'Diagnostics', 'doctor', 'git', 'prerequisites']} testId="palette-page-diagnostics" onSelect={done(() => { props.onGoTo('diagnostics'); })}>{pageLabel('diagnostics')}</CommandItem>
             <CommandItem keywords={[t('palette.newSession'), 'New session', 'start session']} testId="palette-new-session" onSelect={done(props.onStartSession)}>
               {t('palette.newSession')}
             </CommandItem>
