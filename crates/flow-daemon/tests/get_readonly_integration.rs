@@ -646,6 +646,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         depth: std::num::NonZeroU32::MIN,
         session_path: vec![session.id.clone()],
         start_commits: BTreeMap::new(),
+        read_only_status: None,
         card_code: None,
         paused_with_parent: None,
         given_values: None,

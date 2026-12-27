@@ -2245,6 +2245,7 @@ mod tests {
             depth: depth.unwrap_or(NonZeroU32::MIN),
             session_path: above.iter().copied().map(SessionId::new).collect(),
             start_commits: BTreeMap::new(),
+            read_only_status: None,
             card_code: None,
             paused_with_parent: None,
             given_values: None,

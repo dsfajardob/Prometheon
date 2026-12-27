@@ -2302,6 +2302,11 @@ export type ChildSessionLink = {
 	 *  the flow step was handed. A restart makes the same branch again from it.
 	 */
 	start_commits: { [key in string]: string },
+	/**
+	 *  Per Git folder it may only read (`LinkedFolder::id`), the lines of its
+	 *  `git status --porcelain` when this session started: its end refuses only what differs.
+	 */
+	read_only_status?: { [key in string]: string[] } | null,
 	/**  The card whose work the step does, when it runs once per card. */
 	card_code?: string | null,
 	/**
