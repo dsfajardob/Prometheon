@@ -341,6 +341,8 @@ mod tests {
             previous_pin: None,
             content_hash: None,
             manifest: None,
+            confirmed_notice_hash: None,
+            grants: None,
         }
     }
 

@@ -30,6 +30,7 @@ pub mod harness;
 pub mod inside;
 pub mod invocations;
 pub mod lab_proposals;
+pub mod languages;
 pub mod library;
 pub mod live;
 pub mod media_review;
@@ -37,6 +38,8 @@ pub mod mixed;
 pub mod overrides;
 pub mod plans;
 pub mod platform;
+pub mod plugin_host;
+pub mod plugin_views;
 pub mod plugins;
 pub mod preferences;
 pub mod pricing;
@@ -64,7 +67,8 @@ pub use dashboard::{
     RecentConsumptionSummary,
 };
 pub use diagnostics::{
-    DiagnosticCheckId, DiagnosticCheckItem, DiagnosticSeverity, DiagnosticsReport,
+    DiagnosticCheckId, DiagnosticCheckItem, DiagnosticLanguagePackEntry, DiagnosticPluginEntry,
+    DiagnosticSeverity, DiagnosticsExtensions, DiagnosticsReport,
 };
 pub use plans::{
     PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
@@ -155,6 +159,7 @@ pub use harness::{
 pub use inside::*;
 pub use invocations::*;
 pub use lab_proposals::*;
+pub use languages::*;
 pub use library::*;
 pub use live::*;
 pub use media_review::*;
@@ -166,6 +171,8 @@ pub use overrides::{
     ProjectSettingsFile, ResolvedAgent, ResolvedAgentSettings, SettingOrigins,
     UpsertProjectAgentOverridesRequest,
 };
+pub use plugin_host::*;
+pub use plugin_views::*;
 pub use plugins::{
     EffectivePlugin, InstallPluginRequest, InstalledPluginRecord,
     PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS, PLUGIN_HOST_API_VERSION, PluginActionDef,

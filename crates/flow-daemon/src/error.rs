@@ -233,6 +233,7 @@ impl Spec002ApiError {
             fields,
             missing_git_identity: None,
             plugin_refusal: None,
+            language_refusal: None,
         })
     }
 

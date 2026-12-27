@@ -1083,6 +1083,9 @@ pub struct ApiErrorEnvelope {
     /// Set when a plugin route refused the request: the structured reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_refusal: Option<Box<crate::PluginRefusal>>,
+    /// Set when a language route refused the request: the structured reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language_refusal: Option<Box<crate::LanguagePackRefusal>>,
 }
 
 // ─── 4. REST API REQUEST / RESPONSE DTOS & PROMPT COMPOSITION ───────────────

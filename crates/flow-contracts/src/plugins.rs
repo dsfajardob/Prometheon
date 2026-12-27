@@ -4,6 +4,12 @@
 //!
 //! Types only: no logic, no I/O. The pure checks live in `flow-engine` (`plugin_manifest`).
 //!
+//! Line C (D-093, D-094): the core holds no code of any plugin. What a plugin needs from the
+//! host it asks for through the host API of [`crate::plugin_host`] (runs, proposals, behind
+//! grants the user gives), and every screen it has is a declared view, whose parts are in
+//! [`crate::plugin_views`]. `host_module` and `ui_module` are read until the tasks that remove
+//! the compiled modules land; nothing new may use them.
+//!
 //! Zero credentials (HC2): no type here holds a secret value. Every environment entry is a
 //! variable NAME that the manifest validator checks as an identifier (`[A-Za-z_][A-Za-z0-9_]*`);
 //! values come from the user's own environment at run time and are never stored. The UI only
@@ -18,6 +24,16 @@ use specta::Type;
 use crate::{
     AgentId, Blake3Hash, FlowId, LibrarySourceId, NodeId, PluginCapabilityKind, PluginSettingField,
     ProjectId, PrometheonPluginManifest, RunId, impl_branded_id,
+    plugin_host::{
+        PluginGrantSetting, PluginGrantsView, PluginHostGrant, PluginHostRefusal,
+        PluginProposalStatus, PluginRunListenerDef, PluginThirdPartyNotice,
+    },
+    plugin_views::{
+        PluginActionCall, PluginActionPresentation, PluginActionScope, PluginBadge,
+        PluginFormField, PluginFormSubmit, PluginGraphLayout, PluginKeyValueFormat,
+        PluginMatrixCell, PluginMatrixColumn, PluginMatrixRow, PluginTableColumn,
+        PluginTableFilter, PluginTableRow, PluginTone, PluginViewSection,
+    },
 };
 
 /// The host's plugin API version. Raised only on a breaking change; a plugin declares the range
@@ -33,7 +49,8 @@ pub const PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS: u32 = 2000;
 pub struct PluginId(pub String);
 impl_branded_id!(PluginId);
 
-/// The name of a first-party feature compiled into the daemon.
+/// The name of a first-party feature compiled into the daemon. Going away with the host
+/// modules (D-093): the host API of [`crate::plugin_host`] replaces them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct PluginHostModuleId(pub String);
@@ -60,7 +77,9 @@ pub struct PluginPermissions {
     pub writes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub network_hosts: Vec<String>,
-    /// Host grants it uses, such as `brain_write`.
+    /// Host grants it asks for, by token: `runs.start` and `definitions.propose`
+    /// ([`PluginHostGrant`]), or an agent grant such as `brain_write`. Asking grants nothing:
+    /// the user gives each one after install.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses_grants: Vec<String>,
     /// It starts CLI runs, which spend the user's CLI subscription quota.
@@ -88,6 +107,9 @@ pub struct PluginContributions {
     pub flows: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_templates: Vec<String>,
+    /// The tool the host calls when a run or a proposal of this plugin changes (D-093).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_listener: Option<PluginRunListenerDef>,
 }
 
 /// A tool the user runs from a surface by an explicit click.
@@ -106,6 +128,14 @@ pub struct PluginActionDef {
     /// plugin starts, and the action form is drawn from it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arguments: Vec<PluginSettingField>,
+    /// The action takes any JSON object: the values of a declared form, or the arguments a
+    /// row or a cell gives it. The host checks only their size and the secret scan; the form's
+    /// own rules are checked where the form is drawn, and the plugin's tool checks the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_arguments: Option<bool>,
+    /// The tool answers with a view (`PluginActionAnswer::view`) that the host draws here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presents: Option<PluginActionPresentation>,
 }
 
 /// A tool the host may call at run start to pin context into a prompt, for agents or steps that
@@ -157,6 +187,16 @@ pub enum PluginViewKind {
     Diff,
     Trace,
     Graph,
+    /// Typed fields the user fills in and sends to one action.
+    Form,
+    /// Rows × columns of scored cells.
+    Matrix,
+    /// Several views under one another, each with its own heading.
+    Stack,
+    /// The plugin's run batches, drawn by the host from its own records.
+    Runs,
+    /// The plugin's definition proposals, drawn by the host from its own records.
+    Proposals,
 }
 
 /// A screen the host draws from data the plugin writes as JSON in its data folder. No plugin
@@ -167,7 +207,10 @@ pub struct PluginSurfaceDef {
     pub title: String,
     pub slot: PluginSlot,
     pub view: PluginViewKind,
-    /// File relative to the plugin's data folder, matched by one of `data_globs`.
+    /// File relative to the plugin's data folder, matched by one of `data_globs`. It may hold
+    /// `{run_id}`, `{node_id}`, `{session_id}`, `{turn_id}` and `{agent_id}`: the host puts in
+    /// the id of the place the surface is drawn in (letters, digits, `-` and `_` only), and
+    /// draws nothing where that place has no such id.
     pub data_file: String,
     /// The session view the section goes in; only for `SessionViewSection`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,16 +226,26 @@ pub struct PluginKeyValue {
     pub value: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct PluginViewCard {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub badges: Vec<String>,
+    /// Badges with a tone, drawn after `badges`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toned_badges: Option<Vec<PluginBadge>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<PluginTone>,
+    /// Label and value lines under the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entries: Option<Vec<PluginKeyValue>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<PluginActionCall>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct PluginTraceStep {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,12 +253,34 @@ pub struct PluginTraceStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub at_utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badges: Option<Vec<PluginBadge>>,
+    /// Label and value lines under the detail (who wrote it, in which session).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entries: Option<Vec<PluginKeyValue>>,
+    /// Buttons of this step only ("Undo").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<PluginActionCall>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct PluginGraphNode {
     pub id: String,
     pub label: String,
+    /// A second line (a path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    /// Which ring or tier the node is in, from 0 at the focus outwards; it sets the node's
+    /// style and, in a radial layout, its ring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<PluginBadge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<PluginTone>,
+    /// What a click on the node does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<PluginActionCall>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -214,37 +289,135 @@ pub struct PluginGraphEdge {
     pub to: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Drawn stronger than the others (it touches the focus).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emphasis: Option<bool>,
 }
 
-/// Typed data a surface's file holds, drawn by the host.
+/// Typed data a surface's file holds, or an action answers with, drawn by the host. Every
+/// field added since the first seven kinds is optional, so older data stays valid.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginViewData {
     Table {
         columns: Vec<String>,
         rows: Vec<Vec<serde_json::Value>>,
+        /// How each column is written, by position.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column_formats: Option<Vec<PluginTableColumn>>,
+        /// Tone, badges, a note and buttons of each row, by position.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row_extras: Option<Vec<PluginTableRow>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<PluginTableFilter>,
+        /// What to say when there are no rows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        empty_text: Option<String>,
     },
     KeyValue {
         entries: Vec<PluginKeyValue>,
+        /// Draw the entries as figures side by side, or as a plain list when missing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<PluginKeyValueFormat>,
     },
     Cards {
         cards: Vec<PluginViewCard>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        empty_text: Option<String>,
     },
     Text {
         text: String,
+        /// With a title or a tone, the text is drawn as a notice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<PluginTone>,
+        /// Fixed-width, line breaks kept (an output, a prompt).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mono: Option<bool>,
     },
     Diff {
         before: String,
         after: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
+        /// A unified diff to draw in place of the two texts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unified: Option<String>,
+        /// Draw only the changed lines between the two texts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed_lines_only: Option<bool>,
     },
     Trace {
         steps: Vec<PluginTraceStep>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        empty_text: Option<String>,
     },
     Graph {
         nodes: Vec<PluginGraphNode>,
         edges: Vec<PluginGraphEdge>,
+        /// The node the graph is about; a radial layout puts it in the middle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<PluginGraphLayout>,
+        /// One line above the graph ("12 notes · 30 links").
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        empty_text: Option<String>,
+    },
+    /// Typed fields with their rules, sent to one action.
+    Form {
+        fields: Vec<PluginFormField>,
+        submit: PluginFormSubmit,
+        /// What the fields hold when the form opens, by field key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        values: Option<BTreeMap<String, serde_json::Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        /// Other buttons beside the sending one ("Remove").
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secondary: Option<Vec<PluginActionCall>>,
+    },
+    /// Rows × columns of cells, each with its own scores, figures and buttons.
+    Matrix {
+        columns: Vec<PluginMatrixColumn>,
+        rows: Vec<PluginMatrixRow>,
+        /// At most one cell per row and column; a pair without one is an empty cell.
+        cells: Vec<PluginMatrixCell>,
+        /// What the row headers are ("Case").
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corner_label: Option<String>,
+        /// What an empty cell says ("Not run").
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        empty_cell_text: Option<String>,
+        /// What to say when there are no rows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        empty_text: Option<String>,
+    },
+    /// Views under one another. A stack with no section hides its surface.
+    Stack { sections: Vec<PluginViewSection> },
+    /// The plugin's run batches, drawn by the host from its own records: the count to confirm,
+    /// the progress, and the way to stop. The plugin's data only says which.
+    Runs {
+        /// Only batches of this group.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        empty_text: Option<String>,
+    },
+    /// The plugin's proposals, drawn by the host from its own records, each with its diff and
+    /// the user's accept, edit, refuse and undo. The plugin's data only says which.
+    Proposals {
+        /// Only proposals of this group.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        /// Only proposals in one of these states; all of them when missing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        statuses: Option<Vec<PluginProposalStatus>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        empty_text: Option<String>,
     },
 }
 
@@ -340,6 +513,15 @@ pub struct InstalledPluginRecord {
     /// workspace copy must match both its commit and this hash to stay approved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<Blake3Hash>,
+    /// The hash of the third-party notice the user confirmed at install or at the last update
+    /// that changed it. A plugin installed before the notice existed has none and is listed
+    /// as needing approval until the user confirms it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_notice_hash: Option<Blake3Hash>,
+    /// The user's answers to the plugin's host grants for the whole app
+    /// (`PUT /api/plugins/{id}/grants`, app scope). Installing gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants: Option<Vec<PluginGrantSetting>>,
 }
 
 /// Why a plugin cannot be turned on in this host.
@@ -457,6 +639,8 @@ pub enum PluginCallReason {
     Action,
     ContextProvider,
     ToolRelay,
+    /// The host told the plugin about its runs or proposals (`contributes.run_listener`).
+    RunEvent,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -545,6 +729,13 @@ pub struct PluginListEntry {
     /// settings form opens from them; absent when none were saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_settings: Option<BTreeMap<String, serde_json::Value>>,
+    /// The third-party notice of the plugin as it is on disk now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<PluginThirdPartyNotice>,
+    /// The host grants it asks for and the user's answers for the whole app; absent when it
+    /// asks for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants: Option<PluginGrantsView>,
 }
 
 /// The answer of an app-level turn-on that could not make a Git plugin's copy everywhere (`200`;
@@ -593,9 +784,14 @@ pub struct PluginPreview {
     /// the plugin cannot be installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<PluginPin>,
+    /// What the user must read and confirm before the install: the plugin is a third party's
+    /// program. Absent only when the plugin cannot be installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<PluginThirdPartyNotice>,
 }
 
-/// Install a plugin. Refused with `ReviewChanged` when the review no longer has this hash.
+/// Install a plugin. Refused with `ReviewChanged` when the review no longer has this hash, and
+/// with `NoticeNotConfirmed` when the third-party notice was not confirmed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct InstallPluginRequest {
     pub source: PluginSourceRequest,
@@ -604,6 +800,11 @@ pub struct InstallPluginRequest {
     /// absent or the files changed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_pin: Option<PluginPin>,
+    /// The hash of the third-party notice the user confirmed (`PluginPreview::notice`).
+    /// Required: install refuses with `NoticeNotConfirmed` when it is absent or the notice
+    /// changed since. Nothing is installed before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_notice_hash: Option<Blake3Hash>,
 }
 
 /// Check for an update, or apply it with the review hash and pin its preview showed.
@@ -616,6 +817,10 @@ pub struct UpdatePluginRequest {
     /// `ReviewChanged` when absent or the files changed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_pin: Option<PluginPin>,
+    /// The hash of the new version's third-party notice, when the update preview showed one
+    /// (`PluginUpdatePreview::notice`). Required to apply then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_notice_hash: Option<Blake3Hash>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -629,6 +834,10 @@ pub struct PluginUpdatePreview {
     /// The new version's review hash: applying an update that widens the review needs it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_hash: Option<Blake3Hash>,
+    /// The new version's third-party notice, when it differs from the one the user confirmed
+    /// (another author, other programs, other grants): it must be confirmed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<PluginThirdPartyNotice>,
 }
 
 /// How much data a plugin keeps in one workspace, shown before it is deleted.
@@ -713,6 +922,17 @@ pub enum PluginRefusal {
     /// A workspace's `.prometheon` folder, or a folder inside it, is a symlink: nothing is
     /// deleted through it.
     SymlinkedWorkspaceFolder,
+    /// The third-party notice was not confirmed, or it changed since the user saw it. Nothing
+    /// was installed or updated.
+    NoticeNotConfirmed,
+    /// The manifest does not ask for this grant, so it cannot be given.
+    GrantNotRequested {
+        grant: PluginHostGrant,
+    },
+    /// A request about a run batch or a proposal was refused (D-093).
+    Host {
+        refusal: PluginHostRefusal,
+    },
 }
 
 /// `POST /api/plugins/{id}/actions/{action}`: run a declared action once in a project. The
@@ -722,6 +942,11 @@ pub struct PluginActionRequest {
     pub project_id: ProjectId,
     #[serde(default)]
     pub arguments: BTreeMap<String, serde_json::Value>,
+    /// Where the action was clicked. Each id is checked to belong to the project and reaches
+    /// the plugin's server as `PROMETHEON_RUN_ID`, `PROMETHEON_NODE_ID`,
+    /// `PROMETHEON_SESSION_ID`, `PROMETHEON_TURN_ID` or `PROMETHEON_AGENT_ID`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<PluginActionScope>,
 }
 
 /// The project a plugin read is for (`GET /api/plugins/{id}/data/{path}`).
@@ -842,7 +1067,10 @@ mod tests {
                                    "session_view": "plan", "actions": ["a"] }],
                     "actions": [{ "id": "a", "label": "A", "tool": "t", "timeout_seconds": 30,
                                   "arguments": [{ "key": "q", "label": "Q",
-                                                  "field_type": "string" }] }],
+                                                  "field_type": "string" }] },
+                                { "id": "save", "label": "Save", "tool": "save",
+                                  "open_arguments": true, "presents": "drawer" }],
+                    "run_listener": { "tool": "on_run_event", "timeout_seconds": 60 },
                     "context_providers": [{ "id": "c", "label": "C", "tool": "t" }],
                     "data_globs": ["*.json"], "agents": ["agents/a.json"],
                     "flows": ["flows/f.json"], "session_templates": ["sessions/s.json"]
@@ -921,6 +1149,48 @@ mod tests {
             json!({ "kind": "trace", "steps": [{ "label": "s", "at_utc_ms": 3 }] }),
             json!({ "kind": "graph", "nodes": [{ "id": "n", "label": "N" }],
                     "edges": [{ "from": "n", "to": "n" }] }),
+            // D-094: the same kinds with their optional parts, and the new kinds.
+            json!({ "kind": "table", "columns": ["Name", "Updated"], "rows": [["a", 5]],
+                    "column_formats": [{ "format": "mono", "truncate": true },
+                                       { "format": "date_time", "sortable": true }],
+                    "row_extras": [{ "badges": [{ "label": "Active", "tone": "success" }],
+                                     "actions": [{ "action": "undo", "arguments": { "seq": 1 } }],
+                                     "open": { "action": "history" } }],
+                    "filter": { "column": 0, "prefix": true }, "empty_text": "Nothing yet." }),
+            json!({ "kind": "key_value", "entries": [{ "label": "Notes", "value": "12" }],
+                    "format": "tiles" }),
+            json!({ "kind": "cards", "cards": [{ "title": "t", "tone": "warning",
+                    "toned_badges": [{ "label": "Stale" }],
+                    "entries": [{ "label": "a", "value": "b" }],
+                    "actions": [{ "action": "open" }] }] }),
+            json!({ "kind": "text", "text": "x", "title": "Vectors unavailable",
+                    "tone": "warning", "mono": true }),
+            json!({ "kind": "diff", "before": "", "after": "", "unified": "@@ -1 +1 @@" }),
+            json!({ "kind": "trace", "steps": [{ "label": "#4",
+                    "badges": [{ "label": "Undone", "tone": "warning" }],
+                    "entries": [{ "label": "Agent", "value": "writer" }],
+                    "actions": [{ "action": "undo" }] }], "empty_text": "No writes." }),
+            json!({ "kind": "graph", "focus": "n", "layout": "radial", "summary": "1 note",
+                    "nodes": [{ "id": "n", "label": "N", "subtitle": "n.md", "group": 0,
+                                "badge": { "label": "Center", "tone": "info" },
+                                "open": { "action": "graph", "arguments": { "note": "n" } } }],
+                    "edges": [{ "from": "n", "to": "n", "emphasis": true }] }),
+            json!({ "kind": "form",
+                    "fields": [{ "key": "label", "label": "Label", "field": { "type": "text" } }],
+                    "submit": { "action": "save_variant", "label": "Save variant",
+                                "arguments": { "experiment_id": "lab_1" } },
+                    "values": { "label": "Variant 1" },
+                    "secondary": [{ "action": "remove_variant", "tone": "danger" }] }),
+            json!({ "kind": "matrix", "corner_label": "Case", "empty_cell_text": "Not run",
+                    "columns": [{ "id": "baseline", "label": "Current version" }],
+                    "rows": [{ "id": "c_1", "label": "Greeting",
+                               "notes": [{ "title": "The judge's verdict", "text": "A tie." }] }],
+                    "cells": [{ "row": "c_1", "column": "baseline",
+                                "status": { "label": "Done", "tone": "success" } }] }),
+            json!({ "kind": "stack", "sections": [
+                    { "title": "Runs", "view": { "kind": "runs", "group": "lab_1" } },
+                    { "title": "Proposals", "collapsed": true,
+                      "view": { "kind": "proposals", "statuses": ["pending"] } }] }),
         ] {
             assert_eq!(round_trip::<PluginViewData>(&data), Some(data));
         }

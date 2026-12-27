@@ -205,6 +205,12 @@ pub struct ProjectSettingsFile {
     /// `PUT /api/projects/{id}/environment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<crate::environment::ProjectEnvPolicy>,
+    /// The user's answers to each plugin's host grants for this project (D-093); they win over
+    /// the answers for the whole app. Written only by `PUT /api/plugins/{id}/grants`. It is not
+    /// part of `plugins`, which agents, flows and sessions also carry: no definition file can
+    /// give a grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_grants: Option<BTreeMap<PluginId, Vec<crate::PluginGrantSetting>>>,
 }
 
 /// Origin and harness-support status for a single resolved agent setting.
