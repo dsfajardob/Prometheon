@@ -96,6 +96,7 @@ pub fn spec002_router() -> Router<AppState> {
                 .patch(update_project)
                 .delete(delete_project),
         )
+        .route("/projects/{id}/forget", post(forget_project))
         .route(
             "/projects/{id}/folders",
             get(list_project_folders).post(create_project_folder),
@@ -459,20 +460,37 @@ async fn create_project(
     };
 
     let now = now_utc_ms();
-    let entry = WorkspaceListEntry {
-        id: ProjectId::generate(),
-        name: trimmed_name.to_owned(),
-        root_path: inspection.canonical_path.clone(),
-        created_at_utc_ms: now,
-        updated_at_utc_ms: now,
+    // A removed project's folder added again comes back as itself, its totals with it.
+    let root = &inspection.canonical_path;
+    let readded = state
+        .db
+        .unremove_workspace_at(root, trimmed_name, now)
+        .await?;
+    let entry = match &readded {
+        Some(entry) => entry.clone(),
+        None => {
+            let entry = WorkspaceListEntry {
+                id: ProjectId::generate(),
+                name: trimmed_name.to_owned(),
+                root_path: root.clone(),
+                created_at_utc_ms: now,
+                updated_at_utc_ms: now,
+            };
+            state.db.create_workspace(&entry).await?
+        }
     };
-
-    state.db.create_workspace(&entry).await?;
+    let undo = async |state: &AppState| {
+        if readded.is_some() {
+            let _ = state.db.mark_workspace_removed(&entry.id, now).await;
+        } else {
+            let _ = state.db.delete_workspace(&entry.id).await;
+        }
+    };
 
     let store = match open_project_store_for_write(&state, &entry.root_path).await {
         Ok(store) => store,
         Err(err) => {
-            let _ = state.db.delete_workspace(&entry.id).await;
+            undo(&state).await;
             return Err(err);
         }
     };
@@ -514,7 +532,7 @@ async fn create_project(
             if let Err(err) = store.db().upsert_workspace_project(&record).await {
                 drop(store);
                 state.workspaces.evict(&entry.root_path).await;
-                let _ = state.db.delete_workspace(&entry.id).await;
+                undo(&state).await;
                 return Err(err.into());
             }
             record
@@ -522,7 +540,7 @@ async fn create_project(
         Err(err) => {
             drop(store);
             state.workspaces.evict(&entry.root_path).await;
-            let _ = state.db.delete_workspace(&entry.id).await;
+            undo(&state).await;
             return Err(err.into());
         }
     };
@@ -860,13 +878,36 @@ async fn delete_project(
             }],
         ));
     }
-    let deleted = state.db.delete_workspace(&project_id).await?;
-    if !deleted {
+    // The entry stays, marked removed: its store is still summed in the consumption dashboard
+    // until it is forgotten for good.
+    let removed = state
+        .db
+        .mark_workspace_removed(&project_id, now_utc_ms())
+        .await?;
+    if !removed {
         return Err(Spec002ApiError::not_found(format!(
             "Project '{project_id}' not found"
         )));
     }
     state.workspaces.evict(&entry.root_path).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Forgets a removed project for good (the UI asks first): its entry goes, and with it its
+/// share of the consumption dashboard. Its folder and store on disk are not touched.
+async fn forget_project(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, Spec002ApiError> {
+    let project_id = ProjectId::new(id);
+    let removed = state.db.list_removed_workspaces().await?;
+    let Some(entry) = removed.into_iter().find(|e| e.id == project_id) else {
+        let why = format!("No removed project '{project_id}' to forget");
+        return Err(Spec002ApiError::not_found(why));
+    };
+    if state.db.forget_removed_workspace(&project_id).await? {
+        state.workspaces.evict(&entry.root_path).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

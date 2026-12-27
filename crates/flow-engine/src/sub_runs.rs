@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, VecDeque};
 use flow_contracts::session_runtime::InvocationModelUsage;
 use flow_contracts::{
     HarnessStreamEvent, INSIDE_LIVE_WINDOW, InsideChangedEvent, InvocationSubAgentUsage,
-    LiveToolCall, LiveWorkerState, SubAgentEnd, SubAgentStart, SubAgentStreamEvent,
+    LiveToolCall, LiveWorkerState, SubAgentEnd, SubAgentShare, SubAgentStart, SubAgentStreamEvent,
     SubAgentTokenAccounting, SubRunId, SubRunLive, SubRunMode, SubRunRecord, SubRunState,
     SubRunTokens, TokenUsage, UsageScope, live_last_action, live_line,
 };
@@ -500,6 +500,43 @@ pub fn reconcile_sub_agent_usage(
     SubAgentReconciliation { usage, add }
 }
 
+/// A session's runs' sub-agents together, from each run's usage as
+/// [`reconcile_sub_agent_usage`] gave it under its stored standing: the tokens of a run whose
+/// total has them are "included", those of one that added them "added", and a run whose
+/// sub-agents reported nothing, or whose standing is `NotReported`, counts as not reported, its
+/// tokens in neither figure. `None` when no run started a sub-agent.
+#[must_use]
+pub fn session_sub_agent_share(runs: &[InvocationSubAgentUsage]) -> Option<SubAgentShare> {
+    let mut share = SubAgentShare::default();
+    for run in runs.iter().filter(|r| r.sub_agents > 0) {
+        share.runs = share.runs.saturating_add(1);
+        share.sub_agents = share.sub_agents.saturating_add(run.sub_agents);
+        let tokens = run.tokens.map(|t| {
+            if has_split(&t) {
+                t.input_tokens
+                    .unwrap_or(0)
+                    .saturating_add(t.output_tokens.unwrap_or(0))
+            } else {
+                t.total_tokens.unwrap_or(0)
+            }
+        });
+        let slot = match (run.accounting, tokens) {
+            (SubAgentTokenAccounting::IncludedInParent, Some(n)) => {
+                Some((&mut share.included_tokens, n))
+            }
+            (SubAgentTokenAccounting::AddedSeparately, Some(n)) => {
+                Some((&mut share.added_tokens, n))
+            }
+            (SubAgentTokenAccounting::NotReported, _) | (_, None) => None,
+        };
+        match slot {
+            Some((sum, n)) => *sum = Some(sum.unwrap_or(0).saturating_add(n)),
+            None => share.not_reported_runs = share.not_reported_runs.saturating_add(1),
+        }
+    }
+    (share.runs > 0).then_some(share)
+}
+
 /// The usage of two attempts of one invocation together. The counts add; the breakdowns add
 /// where both gave a count, and a count one of them did not give is not given (never 0). The
 /// standing is `NotReported` when either is, else `AddedSeparately` when either is (the stored
@@ -728,6 +765,56 @@ mod tests {
             reasoning_tokens: 0,
             cost_usd: t.cost_usd,
         }
+    }
+
+    #[test]
+    fn a_sessions_sub_agents_sum_by_each_runs_standing_and_none_reported_is_not_zero() {
+        use SubAgentTokenAccounting as M;
+        let run = |sub_agents, accounting, tokens: Option<SubRunTokens>| InvocationSubAgentUsage {
+            sub_agents,
+            reported: u32::from(tokens.is_some()),
+            accounting,
+            tokens,
+        };
+        let split = |i, o| {
+            Some(SubRunTokens {
+                input_tokens: Some(i),
+                output_tokens: Some(o),
+                ..SubRunTokens::default()
+            })
+        };
+        let total = |n| {
+            Some(SubRunTokens {
+                total_tokens: Some(n),
+                ..SubRunTokens::default()
+            })
+        };
+        let share = session_sub_agent_share(&[
+            run(2, M::IncludedInParent, split(100, 20)),
+            run(1, M::IncludedInParent, total(30)),
+            run(1, M::AddedSeparately, split(5, 5)),
+            run(3, M::NotReported, split(9, 9)),
+            run(0, M::IncludedInParent, None),
+        ]);
+        assert_eq!(
+            share,
+            Some(SubAgentShare {
+                runs: 4,
+                sub_agents: 7,
+                included_tokens: Some(150),
+                added_tokens: Some(10),
+                not_reported_runs: 1
+            })
+        );
+        let silent = session_sub_agent_share(&[run(2, M::IncludedInParent, None)]);
+        assert_eq!(
+            silent.map(|s| (s.included_tokens, s.not_reported_runs)),
+            Some((None, 1))
+        );
+        assert_eq!(
+            session_sub_agent_share(&[run(0, M::AddedSeparately, None)]),
+            None
+        );
     }
 
     #[test]

@@ -377,7 +377,7 @@ export function ProjectDashboardTab(props: ProjectDashboardTabProps): ReactEleme
 }
 
 /** Saves a file the daemon made; a window that cannot download files saves nothing. */
-function saveFile(blob: Blob, name: string): void {
+export function saveFile(blob: Blob, name: string): void {
   if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') return;
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');

@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { BoardColumn, InvocationRecord, Session, SessionUsageReport, UsageTotals } from '@prometheon/contracts';
+import type { BoardColumn, InvocationRecord, Session, SessionUsageReport, SubAgentShare, UsageTotals } from '@prometheon/contracts';
 import {
   type UsageApiClient,
   buildRunPriceLookup,
@@ -11,7 +11,6 @@ import {
   moneyShown,
   reportedTotal,
   useAgentRosterStore,
-  useNavigationStore,
   useSessionStore,
 } from '@prometheon/domain';
 import { Badge, Button, SectionHeading, StatTile } from '@prometheon/ui';
@@ -25,6 +24,7 @@ import {
 import { SessionInvocationContext } from './SessionWorkspace';
 import { childSessionState, openTreeSession, rowsInside, useSessionTree } from './SessionTreeBreadcrumb';
 import { resolveApiBaseUrl } from '../origin';
+import { openDashboard } from '../dashboard/dashboardLinks';
 
 const NO_INVOCATIONS: readonly InvocationRecord[] = [];
 
@@ -166,6 +166,19 @@ function SmallTable(props: SmallTableProps): ReactElement | null {
   );
 }
 
+/** " · N sub-agents, X of these tokens, M runs not reported": a part of the figure, never added. */
+function subAgentHint(share: SubAgentShare | null | undefined, counted: number): string {
+  const n = share?.sub_agents ?? counted;
+  if (n === 0) return '';
+  let hint = ` · ${String(n)} sub-agent${n === 1 ? '' : 's'}`;
+  if (share == null) return hint;
+  if (share.included_tokens !== undefined || share.added_tokens !== undefined) {
+    hint += `, ${formatTokensCompact((share.included_tokens ?? 0) + (share.added_tokens ?? 0))} of these tokens`;
+  }
+  const silent = share.not_reported_runs;
+  return silent === 0 ? hint : `${hint}, ${String(silent)} run${silent === 1 ? '' : 's'} not reported`;
+}
+
 export function UsageView(props: UsageViewProps): ReactElement {
   const { session } = props;
 
@@ -190,13 +203,16 @@ export function UsageView(props: UsageViewProps): ReactElement {
     (acc, row) => ({ input: acc.input + row.tokens.input_tokens, output: acc.output + row.tokens.output_tokens, ms: acc.ms + row.active_ms, cards: acc.cards + row.cards_count }),
     { input: 0, output: 0, ms: 0, cards: 0 },
   );
-  const insideHint = inside.length === 0 ? '' : ` · ${String(inside.length)} inside`;
   const storeClient = client;
   const usageClient = useMemo(
     () => props.usageClient ?? (storeClient == null ? null : createUsageApiClient(resolveApiBaseUrl())),
     [props.usageClient, storeClient],
   );
   const report = useUsageReport(usageClient, session.id, session.updated_at_utc_ms);
+  // The sub-agents its runs started: the daemon's share once read, else the count the ends recorded.
+  const subAgentCount = invocations.reduce((n, inv) => n + (inv.sub_agent_count ?? 0), 0);
+  const insideHint = (inside.length === 0 ? '' : ` · ${String(inside.length)} inside`)
+    + subAgentHint(report?.sub_agents, subAgentCount);
   // A record is kept when a run ends: while one runs, an empty report is not "nothing ran".
   const running = session.turns.some((t) => t.status === 'Running' || t.agents.some((a) => a.status === 'Running'));
   // The header: the daemon's SQL totals once read (a count not reported stays so), else the session's own.
@@ -235,10 +251,9 @@ export function UsageView(props: UsageViewProps): ReactElement {
             <Button
               variant="ghost"
               size="sm"
+              testId="usage-open-dashboard"
               onClick={() => {
-                const nav = useNavigationStore.getState();
-                nav.closeSession();
-                nav.setActivePage('dashboard');
+                openDashboard(session.project_id == null ? { level: 'all' } : { level: 'session', project_id: session.project_id, session_id: session.id });
               }}
             >
               Open in the dashboard
