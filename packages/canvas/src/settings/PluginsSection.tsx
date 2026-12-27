@@ -4,7 +4,8 @@ import type {
   BrowseDirectoryResponse, PluginCopyFailure, PluginDataUsage, PluginListEntry, PluginSettingField,
   PluginState, PluginUpdatePreview, SettingsSectionProps, Value,
 } from '@prometheon/contracts';
-import { PluginsApiError, createPluginsApiClient, pluginErrorSentence, usePluginsStore } from '@prometheon/domain';
+import { PluginsApiError, createPluginsApiClient, usePluginsStore } from '@prometheon/domain';
+import { pluginErrorSentence } from './pluginErrorWords';
 import type { PluginsApiClient } from '@prometheon/domain';
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,

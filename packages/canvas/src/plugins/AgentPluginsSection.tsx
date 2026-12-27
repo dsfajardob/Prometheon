@@ -5,7 +5,8 @@ import type {
   PluginHostApi, PluginListEntry, PluginOverride, PluginScopeEntry, PluginSettingField, PluginSettingScope, PluginSlot,
   PluginSurfaceScope, PluginSurfaceSource, ProjectId, Value,
 } from '@prometheon/contracts';
-import { PluginsApiError, createPluginsApiClient, pluginErrorSentence, usePluginsStore, useProjectStore, useRunTelemetryStore } from '@prometheon/domain';
+import { PluginsApiError, createPluginsApiClient, usePluginsStore, useProjectStore, useRunTelemetryStore } from '@prometheon/domain';
+import { pluginErrorSentence } from '../settings/pluginErrorWords';
 import type { PluginsApiClient } from '@prometheon/domain';
 import { Button, NativeSelect, Panel, PluginSettingsForm, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
