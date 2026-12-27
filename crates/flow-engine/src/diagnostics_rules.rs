@@ -56,17 +56,48 @@ pub struct PortProbe {
     pub state: PortState,
 }
 
+/// One CLI as the person knows it: its detection, its name and the program to install.
+#[derive(Clone, Copy, Debug)]
+pub struct HarnessFacts<'a> {
+    pub detection: &'a HarnessDetection,
+    /// The descriptor's display name (`Claude Code`).
+    pub display_name: &'a str,
+    /// The program on the PATH (`claude`).
+    pub program: &'a str,
+    /// The descriptor's one-line install instruction, when it has one.
+    pub install_hint: Option<&'a str>,
+}
+
+/// The data folder as found: writable, missing with a writable folder above it (it is made at
+/// the first start), or not writable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataDirState {
+    Writable,
+    MadeAtFirstStart,
+    NotWritable,
+}
+
+/// The daemon over the data folder: none holds it, it answers, or it holds the folder and does
+/// not answer its health call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerState {
+    NotRunning,
+    Answers,
+    Silent,
+}
+
 /// Every fact the report is computed from, gathered by the daemon.
 #[derive(Clone, Copy, Debug)]
 pub struct DiagnosticsInputs<'a> {
     pub os: HostOs,
     /// What `git --version` printed; `None` when no `git` was found.
     pub git_version_output: Option<&'a str>,
-    pub harnesses: &'a [HarnessDetection],
+    pub harnesses: &'a [HarnessFacts<'a>],
     pub ports: &'a [PortProbe],
     pub data_dir: &'a Path,
-    pub data_dir_writable: bool,
-    pub server_healthy: bool,
+    pub data_dir_state: DataDirState,
+    /// `None` leaves the item out (the app's own report: it is answering).
+    pub server: Option<ServerState>,
 }
 
 /// Reads the version from `git --version` output on macOS (`2.39.5 (Apple Git-154)`),
@@ -96,13 +127,13 @@ pub fn parse_git_version(output: &str) -> Option<GitVersion> {
 fn git_install_steps(os: HostOs) -> &'static str {
     match os {
         HostOs::MacOs => {
-            "Install Git 2.38 or newer: run `xcode-select --install` for Apple Git, or `brew install git` with Homebrew. Then restart Prometheon."
+            "Install Git 2.38 or newer: run xcode-select --install for Apple Git, or brew install git with Homebrew. Then restart Prometheon."
         }
         HostOs::Linux => {
-            "Install Git 2.38 or newer with your package manager (for example `sudo apt install git` or `sudo dnf install git`), or from https://git-scm.com/download/linux. Then restart Prometheon."
+            "Install Git 2.38 or newer with your package manager (for example sudo apt install git or sudo dnf install git), or from https://git-scm.com/download/linux. Then restart Prometheon."
         }
         HostOs::Windows => {
-            "Install Git for Windows 2.38 or newer from https://git-scm.com/download/win, or run `winget install --id Git.Git -e`. Then restart Prometheon."
+            "Install Git for Windows 2.38 or newer from https://git-scm.com/download/win, or run winget install --id Git.Git -e. Then restart Prometheon."
         }
     }
 }
@@ -165,57 +196,77 @@ pub fn evaluate_git(os: HostOs, git_version_output: Option<&str>) -> DiagnosticC
     }
 }
 
-fn evaluate_harness(detection: &HarnessDetection) -> DiagnosticCheckItem {
-    let id = detection.harness_id.0.as_str();
-    let subject = Some(id.to_owned());
-    if !detection.installed {
+fn evaluate_harness(cli: HarnessFacts<'_>) -> DiagnosticCheckItem {
+    let (name, program) = (cli.display_name, cli.program);
+    let subject = Some(program.to_owned());
+    if !cli.detection.installed {
+        let fix = cli.install_hint.map_or_else(
+            || format!("Install {name} ({program}) and put it on your PATH, then check again."),
+            str::to_owned,
+        );
         return item(
             DiagnosticCheckId::Harness,
             subject,
             DiagnosticSeverity::Warning,
-            format!("The `{id}` CLI is not installed."),
-            Some(format!(
-                "Install the `{id}` CLI and put it on your PATH, then refresh the harness list."
-            )),
+            format!("{name} ({program}) is not installed."),
+            Some(fix),
         );
     }
-    match detection.login {
+    match cli.detection.login {
         LoginState::SignedOut => item(
             DiagnosticCheckId::Harness,
             subject,
             DiagnosticSeverity::Warning,
-            format!("The `{id}` CLI is installed but signed out."),
+            format!("{name} is installed but signed out."),
             Some(format!(
-                "Open the `{id}` CLI in a terminal and sign in, then refresh the harness list."
+                "Run {program} in a terminal and sign in, then check again."
             )),
         ),
         LoginState::SignedIn | LoginState::Unknown => {
-            let version = detection
+            let version = cli
+                .detection
                 .version
                 .as_deref()
-                .map(|v| format!(" ({v})"))
+                .map(|v| format!(" {v}"))
                 .unwrap_or_default();
             ok(
                 DiagnosticCheckId::Harness,
                 subject,
-                format!("The `{id}` CLI is installed{version}."),
+                format!("{name} is installed ({program}{version})."),
             )
         }
     }
 }
 
-fn evaluate_harnesses(harnesses: &[HarnessDetection]) -> Vec<DiagnosticCheckItem> {
-    let mut items: Vec<DiagnosticCheckItem> = harnesses.iter().map(evaluate_harness).collect();
+/// While one CLI is usable, the CLIs that are not installed fold into one `ok` line with no
+/// step: nobody has to install tools they do not want. With none usable each one says how.
+fn evaluate_harnesses(harnesses: &[HarnessFacts<'_>]) -> Vec<DiagnosticCheckItem> {
     let usable = harnesses
         .iter()
-        .any(|h| h.installed && h.login != LoginState::SignedOut);
+        .any(|h| h.detection.installed && h.detection.login != LoginState::SignedOut);
     if !usable {
+        let mut items: Vec<DiagnosticCheckItem> =
+            harnesses.iter().copied().map(evaluate_harness).collect();
         items.push(item(
             DiagnosticCheckId::Harness,
             None,
             DiagnosticSeverity::Error,
-            "No signed-in CLI harness is available, so flows have nothing to run.".to_owned(),
-            Some("Install at least one supported CLI and sign in to it in a terminal, then refresh the harness list.".to_owned()),
+            "No signed-in CLI is available, so flows have nothing to run.".to_owned(),
+            Some("Install at least one supported CLI and sign in to it in a terminal, then check again.".to_owned()),
+        ));
+        return items;
+    }
+    let (installed, missing): (Vec<_>, Vec<_>) = harnesses
+        .iter()
+        .copied()
+        .partition(|h| h.detection.installed);
+    let mut items: Vec<DiagnosticCheckItem> = installed.into_iter().map(evaluate_harness).collect();
+    if !missing.is_empty() {
+        let names: Vec<&str> = missing.iter().map(|h| h.display_name).collect();
+        items.push(ok(
+            DiagnosticCheckId::Harness,
+            None,
+            format!("Not installed (optional): {}.", names.join(", ")),
         ));
     }
     items
@@ -241,48 +292,59 @@ fn evaluate_port(probe: PortProbe) -> DiagnosticCheckItem {
             DiagnosticSeverity::Error,
             format!("Port {port} is used by another program."),
             Some(format!(
-                "Stop the program that uses port {port}, or start Prometheon on another port with `--port <PORT>`."
+                "Stop the program that uses port {port}, or start Prometheon on another port with --port <PORT>."
             )),
         ),
     }
 }
 
-fn evaluate_data_dir(data_dir: &Path, writable: bool) -> DiagnosticCheckItem {
-    let shown = data_dir.display().to_string();
-    if writable {
-        return ok(
+fn evaluate_data_dir(data_dir: &Path, state: DataDirState) -> DiagnosticCheckItem {
+    let shown = Some(data_dir.display().to_string());
+    match state {
+        DataDirState::Writable => ok(
             DiagnosticCheckId::DataDir,
-            Some(shown),
+            shown,
             "The data folder can be written.".to_owned(),
-        );
+        ),
+        DataDirState::MadeAtFirstStart => ok(
+            DiagnosticCheckId::DataDir,
+            shown,
+            "The data folder does not exist yet; Prometheon makes it at the first start."
+                .to_owned(),
+        ),
+        DataDirState::NotWritable => item(
+            DiagnosticCheckId::DataDir,
+            Some(data_dir.display().to_string()),
+            DiagnosticSeverity::Error,
+            "The data folder cannot be written.".to_owned(),
+            Some(format!(
+                "Give your user write access to {}, or start Prometheon with --data-dir <PATH> pointing at a folder you own.",
+                data_dir.display()
+            )),
+        ),
     }
-    let fix = format!(
-        "Give your user write access to {shown}, or start Prometheon with `--data-dir <PATH>` pointing at a folder you own."
-    );
-    item(
-        DiagnosticCheckId::DataDir,
-        Some(shown),
-        DiagnosticSeverity::Error,
-        "The data folder cannot be written.".to_owned(),
-        Some(fix),
-    )
 }
 
-fn evaluate_server(healthy: bool) -> DiagnosticCheckItem {
-    if healthy {
-        return ok(
+fn evaluate_server(state: ServerState) -> DiagnosticCheckItem {
+    match state {
+        ServerState::NotRunning => ok(
+            DiagnosticCheckId::Server,
+            None,
+            "Prometheon is not running.".to_owned(),
+        ),
+        ServerState::Answers => ok(
             DiagnosticCheckId::Server,
             None,
             "The local server answers.".to_owned(),
-        );
+        ),
+        ServerState::Silent => item(
+            DiagnosticCheckId::Server,
+            None,
+            DiagnosticSeverity::Error,
+            "Prometheon holds this data folder, but its local server did not answer.".to_owned(),
+            Some("Quit Prometheon and start it again. If it still fails, check that nothing blocks connections to 127.0.0.1.".to_owned()),
+        ),
     }
-    item(
-        DiagnosticCheckId::Server,
-        None,
-        DiagnosticSeverity::Error,
-        "The local server did not answer its health check.".to_owned(),
-        Some("Restart Prometheon. If it still fails, check that nothing blocks connections to 127.0.0.1.".to_owned()),
-    )
 }
 
 /// The whole report: every item, the worst severity, and each distinct fix with
@@ -292,8 +354,8 @@ pub fn evaluate_diagnostics_report(inputs: &DiagnosticsInputs<'_>) -> Diagnostic
     let mut checks = vec![evaluate_git(inputs.os, inputs.git_version_output)];
     checks.extend(evaluate_harnesses(inputs.harnesses));
     checks.extend(inputs.ports.iter().copied().map(evaluate_port));
-    checks.push(evaluate_data_dir(inputs.data_dir, inputs.data_dir_writable));
-    checks.push(evaluate_server(inputs.server_healthy));
+    checks.push(evaluate_data_dir(inputs.data_dir, inputs.data_dir_state));
+    checks.extend(inputs.server.map(evaluate_server));
 
     let overall = checks
         .iter()
@@ -403,14 +465,38 @@ mod tests {
         }
     }
 
+    fn facts(detection: &HarnessDetection) -> HarnessFacts<'_> {
+        let program = if detection.harness_id.0 == "AlphaId" {
+            "alpha"
+        } else {
+            "beta"
+        };
+        HarnessFacts {
+            detection,
+            display_name: if program == "alpha" {
+                "Alpha Code"
+            } else {
+                "Beta"
+            },
+            program,
+            install_hint: None,
+        }
+    }
+
     #[test]
-    fn report_flags_ports_data_dir_and_harnesses() {
-        let good = [detection("alpha", true, LoginState::SignedIn)];
-        let mixed = [
-            detection("alpha", false, LoginState::Unknown),
-            detection("beta", true, LoginState::SignedOut),
+    fn report_flags_ports_data_dir_server_and_harnesses() {
+        let signed_in = [detection("AlphaId", true, LoginState::SignedIn)];
+        let one_missing = [
+            detection("AlphaId", true, LoginState::SignedIn),
+            detection("BetaId", false, LoginState::Unknown),
         ];
-        let free = [PortProbe {
+        let none_usable = [
+            detection("AlphaId", false, LoginState::Unknown),
+            detection("BetaId", true, LoginState::SignedOut),
+        ];
+        let [good, one_missing, none_usable] = [&signed_in[..], &one_missing, &none_usable]
+            .map(|list| list.iter().map(facts).collect::<Vec<_>>());
+        let ours = [PortProbe {
             port: 8421,
             state: PortState::Ours,
         }];
@@ -422,13 +508,23 @@ mod tests {
             os: HostOs::Linux,
             git_version_output: Some("git version 2.43.0"),
             harnesses: &good,
-            ports: &free,
+            ports: &ours,
             data_dir: Path::new("/data"),
-            data_dir_writable: true,
-            server_healthy: true,
+            data_dir_state: DataDirState::Writable,
+            server: Some(ServerState::Answers),
         };
-        let cases: [(DiagnosticsInputs<'_>, DiagnosticSeverity, &[&str]); 5] = [
+        let cases: [(DiagnosticsInputs<'_>, DiagnosticSeverity, &[&str]); 8] = [
             (base, DiagnosticSeverity::Ok, &[]),
+            // Not running and before the first start: a healthy computer.
+            (
+                DiagnosticsInputs {
+                    server: Some(ServerState::NotRunning),
+                    data_dir_state: DataDirState::MadeAtFirstStart,
+                    ..base
+                },
+                DiagnosticSeverity::Ok,
+                &[],
+            ),
             (
                 DiagnosticsInputs {
                     ports: &taken,
@@ -439,7 +535,7 @@ mod tests {
             ),
             (
                 DiagnosticsInputs {
-                    data_dir_writable: false,
+                    data_dir_state: DataDirState::NotWritable,
                     ..base
                 },
                 DiagnosticSeverity::Error,
@@ -447,28 +543,46 @@ mod tests {
             ),
             (
                 DiagnosticsInputs {
-                    server_healthy: false,
+                    server: Some(ServerState::Silent),
                     ..base
                 },
                 DiagnosticSeverity::Error,
-                &["Restart"],
+                &["Quit Prometheon"],
+            ),
+            // A CLI that is not installed is no warning while another one is usable.
+            (
+                DiagnosticsInputs {
+                    harnesses: &one_missing,
+                    ..base
+                },
+                DiagnosticSeverity::Ok,
+                &[],
             ),
             (
                 DiagnosticsInputs {
-                    harnesses: &mixed,
+                    harnesses: &none_usable,
                     ..base
                 },
                 DiagnosticSeverity::Error,
                 &[
                     "at least one",
-                    "Install the `alpha`",
-                    "`beta` CLI in a terminal",
+                    "Install Alpha Code (alpha)",
+                    "Run beta in a terminal",
                 ],
+            ),
+            (
+                DiagnosticsInputs {
+                    server: None,
+                    ports: &[],
+                    ..base
+                },
+                DiagnosticSeverity::Ok,
+                &[],
             ),
         ];
         for (inputs, overall, steps) in cases {
             let report = evaluate_diagnostics_report(&inputs);
-            assert_eq!(report.overall, overall);
+            assert_eq!(report.overall, overall, "{report:?}");
             assert_eq!(
                 report.remediation_steps.len(),
                 steps.len(),
@@ -478,6 +592,30 @@ mod tests {
             for (step, needle) in report.remediation_steps.iter().zip(steps.iter()) {
                 assert!(step.contains(needle), "{step} lacks {needle}");
             }
+            for check in &report.checks {
+                // The person reads names and programs, never the internal id or Markdown.
+                assert!(!check.summary.contains('`') && !check.summary.contains("Id"));
+            }
         }
+        let folded = evaluate_diagnostics_report(&DiagnosticsInputs {
+            harnesses: &one_missing,
+            server: None,
+            ..base
+        });
+        let summaries: Vec<&str> = folded.checks.iter().map(|c| c.summary.as_str()).collect();
+        assert!(
+            summaries.contains(&"Alpha Code is installed (alpha)."),
+            "{summaries:?}"
+        );
+        assert!(
+            summaries.contains(&"Not installed (optional): Beta."),
+            "{summaries:?}"
+        );
+        assert!(
+            folded
+                .checks
+                .iter()
+                .all(|c| c.id != DiagnosticCheckId::Server)
+        );
     }
 }

@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DiagnosticCheckId, DiagnosticCheckItem, DiagnosticSeverity, DiagnosticsReport } from '@prometheon/contracts';
 import type { DiagnosticsApiClient } from '@prometheon/domain';
-import { ActionMenu, Badge, Button, DropdownMenuItem, PageContainer, PageHeader, SectionHeading } from '@prometheon/ui';
+import { ActionMenu, Badge, Button, DropdownMenuItem, PageContainer, PageHeader, SectionHeading, toast } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 
 /** Every visible string of the page, in one place for the language catalogs. */
 const DIAGNOSTICS_COPY = {
   title: 'Diagnostics',
-  description: 'Whether this computer has what Prometheon needs: Git, the CLIs, the port it answers on and its data folder.',
+  description: 'Whether this computer has what Prometheon needs: Git, the CLIs and its data folder.',
   rerun: 'Re-run checks',
   rerunning: 'Checking…',
   moreActions: 'More diagnostics actions',
@@ -51,7 +51,8 @@ function CheckRow(props: { readonly check: DiagnosticCheckItem; readonly testId:
         ) : null}
         {check.remediation != null ? <p className="mt-1 text-xs text-muted-foreground">{check.remediation}</p> : null}
       </div>
-      <Badge tone={TONE[check.severity]}>{DIAGNOSTICS_COPY.severity[check.severity]}</Badge>
+      {/* One mark per row: the dot says OK; a row that needs something also says so in words. */}
+      {check.severity !== 'ok' ? <Badge tone={TONE[check.severity]}>{DIAGNOSTICS_COPY.severity[check.severity]}</Badge> : null}
     </li>
   );
 }
@@ -67,7 +68,6 @@ export function DiagnosticsPage(props: DiagnosticsPageProps): ReactElement {
   const [report, setReport] = useState<DiagnosticsReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(client !== null);
-  const [copied, setCopied] = useState<string | null>(null);
   const asked = useRef(0);
 
   const read = useCallback((load: (c: DiagnosticsApiClient) => Promise<DiagnosticsReport>): void => {
@@ -94,7 +94,7 @@ export function DiagnosticsPage(props: DiagnosticsPageProps): ReactElement {
   const dataPath = report?.checks.find((c) => c.id === 'data_dir')?.subject ?? null;
   const copy = (text: string, done: string): void => {
     if (navigator.clipboard === undefined) return;
-    void navigator.clipboard.writeText(text).then(() => { setCopied(done); }, () => undefined);
+    void navigator.clipboard.writeText(text).then(() => { toast.success(done); }, () => undefined);
   };
 
   return (
@@ -106,7 +106,7 @@ export function DiagnosticsPage(props: DiagnosticsPageProps): ReactElement {
           meta={report !== null ? <Badge tone={TONE[report.overall]} testId="diagnostics-overall">{DIAGNOSTICS_COPY.severity[report.overall]}</Badge> : undefined}
           actions={(
             <>
-              <Button type="button" size="sm" variant="primary" testId="diagnostics-rerun" disabled={client === null || busy} ariaBusy={busy} onClick={(): void => { setBusy(true); setCopied(null); read((c) => c.rerunChecks()); }}>
+              <Button type="button" size="sm" variant="primary" testId="diagnostics-rerun" disabled={client === null || busy} ariaBusy={busy} onClick={(): void => { setBusy(true); read((c) => c.rerunChecks()); }}>
                 {busy ? DIAGNOSTICS_COPY.rerunning : DIAGNOSTICS_COPY.rerun}
               </Button>
               <ActionMenu ariaLabel={DIAGNOSTICS_COPY.moreActions} testId="diagnostics-actions">
@@ -120,7 +120,6 @@ export function DiagnosticsPage(props: DiagnosticsPageProps): ReactElement {
             </>
           )}
         />
-        {copied !== null ? <p role="status" className="-mt-4 text-xs text-muted-foreground">{copied}</p> : null}
         {client === null ? <p className="text-xs text-muted-foreground">{DIAGNOSTICS_COPY.noDaemon}</p> : null}
         {error !== null ? <p role="alert" data-testid="diagnostics-error" className="text-xs text-status-error">{error}</p> : null}
         {client !== null && report === null && error === null ? <p className="text-xs text-muted-foreground">{DIAGNOSTICS_COPY.loading}</p> : null}

@@ -42,36 +42,26 @@ $BinDir = Join-Path $Prefix "bin"
 $Shim = Join-Path $BinDir "prometheon.cmd"
 $Daemon = Join-Path $AppDir "flow-daemon.exe"
 
-function Confirm-Removal {
-    if ($Yes) { return }
-    if ([Console]::IsInputRedirected) { Fail "nothing was removed: no console can confirm, so pass -Yes." }
-    $answer = Read-Host "Type yes to continue"
-    if ($answer -ne "yes") { Fail "cancelled; nothing was removed." }
-}
-
+# Uninstalling is the binary's own `uninstall`, so both ways follow one set of rules: it refuses
+# while Prometheon runs, lists what goes and asks unless -Yes, removes only the files the
+# installer put here (the binary, ui\ with its manifest, the launcher naming it), and with
+# -RemoveData only what Prometheon wrote in a data folder that carries its marker. Windows cannot
+# delete a running program, so the binary sets itself aside and its file is removed here after.
 function Invoke-Uninstall {
     if (-not (Test-Path -LiteralPath $Shim) -and -not (Test-Path -LiteralPath $AppDir)) {
         Write-Host "Prometheon is not installed under $Prefix; nothing to remove."
         return
     }
-    Write-Host "This removes:`n  $Shim`n  $AppDir"
-    if ($RemoveData) {
-        Write-Host "  and your Prometheon data folder. Workspaces keep their .prometheon folders."
-    } else {
-        Write-Host "Your data is kept (add -RemoveData to delete it). Workspaces keep their .prometheon folders."
+    if (-not (Test-Path -LiteralPath $Daemon)) { Fail "cannot find $Daemon; remove $Shim and $AppDir by hand." }
+    $arguments = @("uninstall")
+    if ($RemoveData) { $arguments += "--remove-data" }
+    if ($Yes) { $arguments += "--yes" }
+    & $Daemon @arguments
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+    Remove-Item -LiteralPath (Join-Path $AppDir "flow-daemon.removed") -Force -ErrorAction SilentlyContinue
+    if ((Test-Path -LiteralPath $AppDir) -and -not (Get-ChildItem -LiteralPath $AppDir -Force)) {
+        Remove-Item -LiteralPath $AppDir -Force
     }
-    Confirm-Removal
-    if ($RemoveData) {
-        if (-not (Test-Path -LiteralPath $Daemon)) { Fail "cannot find $Daemon to remove your data; nothing was removed." }
-        Step "Removing your data folder (prometheon uninstall --remove-data)"
-        & $Daemon uninstall --remove-data --yes
-        if ($LASTEXITCODE -ne 0) { Fail "your data folder was not removed; nothing else was removed." }
-    }
-    Step "Removing $Shim"
-    Remove-Item -LiteralPath $Shim -Force -ErrorAction SilentlyContinue
-    Step "Removing $AppDir"
-    if (Test-Path -LiteralPath $AppDir) { Remove-Item -LiteralPath $AppDir -Recurse -Force }
-    Write-Host "Prometheon is uninstalled."
 }
 
 function Invoke-Install {
@@ -104,6 +94,7 @@ function Invoke-Install {
         $ui = Join-Path $AppDir "ui"
         if (Test-Path -LiteralPath "$ui.new") { Remove-Item -LiteralPath "$ui.new" -Recurse -Force }
         Copy-Item -LiteralPath (Join-Path $src "ui") -Destination "$ui.new" -Recurse -Force
+        Set-Content -LiteralPath (Join-Path "$ui.new" ".prometheon-ui") -Value "Installed by Prometheon: prometheon uninstall removes this folder." -Encoding ASCII
         if (Test-Path -LiteralPath $ui) { Remove-Item -LiteralPath $ui -Recurse -Force }
         Move-Item -LiteralPath "$ui.new" -Destination $ui
         Step "Writing the prometheon launcher to $Shim"

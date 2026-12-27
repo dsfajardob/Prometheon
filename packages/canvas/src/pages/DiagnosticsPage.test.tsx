@@ -20,7 +20,7 @@ const HEALTHY = report('ok', {});
 const CASES: readonly (readonly [string, DiagnosticsReport, string, string | null])[] = [
   ['healthy', HEALTHY, 'git', null],
   ['outdated Git', report('error', { git: { id: 'git', severity: 'error', summary: 'Git 2.30.1 is older than 2.38.0, which Prometheon needs.', remediation: 'Install Git 2.38 or newer.' } }), 'git', 'Install Git 2.38 or newer.'],
-  ['missing CLI', report('warning', { harness: { id: 'harness', subject: 'codex', severity: 'warning', summary: 'The `codex` CLI is not installed.', remediation: 'Install the `codex` CLI and put it on your PATH.' } }), 'harness', 'Install the `codex` CLI and put it on your PATH.'],
+  ['signed-out CLI', report('warning', { harness: { id: 'harness', subject: 'codex', severity: 'warning', summary: 'Codex is installed but signed out.', remediation: 'Run codex in a terminal and sign in, then check again.' } }), 'harness', 'Run codex in a terminal and sign in, then check again.'],
   ['port conflict', report('error', { port: { id: 'port', subject: '8421', severity: 'error', summary: 'Port 8421 is used by another program.', remediation: 'Stop the program that uses port 8421.' } }), 'port', 'Stop the program that uses port 8421.'],
 ];
 
@@ -45,6 +45,10 @@ describe('DiagnosticsPage (1440x900)', () => {
     expect(row.getAttribute('data-severity')).toBe(check?.severity);
     expect(row.textContent).toContain(check?.summary);
     if (fix !== null) expect(row.textContent).toContain(fix);
+    // One severity mark per row: a healthy row has its dot and no badge.
+    expect(row.textContent?.includes('OK')).toBe(false);
+    const mark = { ok: null, warning: 'Warning', error: 'Needs a fix' }[check?.severity ?? 'ok'];
+    if (mark !== null) expect(row.textContent).toContain(mark);
     expect(screen.getByTestId('diagnostics-overall').textContent).toBe({ ok: 'OK', warning: 'Warning', error: 'Needs a fix' }[shown.overall]);
     expect(screen.getByTestId('diagnostics-check-data_dir-0').textContent).toContain(DATA_OK.subject);
     expect(screen.getByTestId('diagnostics-check-port-0').querySelector('.tabular-nums')).not.toBeNull();

@@ -87,6 +87,7 @@ pub mod handovers_routes;
 pub mod inside_db;
 pub mod inside_fold;
 pub mod inside_routes;
+pub mod install;
 pub mod invocation_runner;
 pub mod invocations_db;
 pub mod invocations_routes;
@@ -298,13 +299,22 @@ impl RunningDaemon {
     }
 
     /// Resolves once `POST /api/daemon/stop` (`prometheon stop`) asked this daemon to stop.
-    pub async fn stop_requested(&self) {
-        self.state.install.stop_requested.cancelled().await;
+    /// Calling it says an owner takes the request; until then the route answers 409.
+    pub fn stop_requested(&self) -> impl Future<Output = ()> + Send + '_ {
+        self.state
+            .install
+            .stop_listened
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.state.install.stop_requested.cancelled()
     }
 
     /// The same wait as [`Self::stop_requested`], owned: the desktop app holds it while the daemon
     /// itself moves into the app's state.
     pub fn stop_requested_owned(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.state
+            .install
+            .stop_listened
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.state.install.stop_requested.clone().cancelled_owned()
     }
 
@@ -451,6 +461,9 @@ async fn start_daemon_inner(
 ) -> Result<RunningDaemon, DaemonError> {
     // Refused before the data directory, the lock or any socket is touched.
     let bind_ip = security::loopback_bind_ip(&config.host)?;
+    // Read before the folder is made: only a folder this start makes, one found empty, or the
+    // default data folder is marked as Prometheon's.
+    let mark_data_dir = install::may_mark_data_dir(&config.data_dir);
     tokio::fs::create_dir_all(&config.data_dir).await?;
 
     let lock_dir = config.data_dir.clone();
@@ -468,6 +481,10 @@ async fn start_daemon_inner(
 
     // The store opens through the folder the lock was taken for, not the path passed in.
     let db = DaemonDb::connect(&db_lock.data_dir).await?;
+    // What lets `prometheon uninstall --remove-data` prove the folder is Prometheon's.
+    if let Err(err) = install::ensure_data_marker(&config.data_dir, mark_data_dir) {
+        tracing::warn!(error = %err, "data folder marker not written");
+    }
 
     agent_configs::seed_preconfigured_agents(&db, &config.data_dir, harness_registry.as_ref())
         .await?;
