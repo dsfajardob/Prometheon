@@ -1,0 +1,86 @@
+import { useState } from 'react';
+import type { FormEvent, ReactElement } from 'react';
+import type { ProjectId } from '@prometheon/contracts';
+import { createBuilderApiClient, useBuilderStore, useNavigationStore } from '@prometheon/domain';
+import type { BuilderApiClient } from '@prometheon/domain';
+import { Button, useI18n } from '@prometheon/ui';
+import { Sparkles } from 'lucide-react';
+import { resolveApiBaseUrl } from '../origin';
+import { buildInputClassName } from '../workspace/shared';
+
+export interface BuilderStarterProps {
+  /** The project a chat started here belongs to; none when `null`. */
+  readonly activeProjectId: ProjectId | null;
+  /** Starts the chat; without one it is made for the daemon's address. */
+  readonly builderClient?: BuilderApiClient | undefined;
+  /** Opens the Builder once the chat started; without it the app's navigation does. */
+  readonly onOpenBuilder?: (() => void) | undefined;
+}
+
+/** One line that starts a Builder chat with what was typed, then opens the Builder. */
+export function BuilderStarter(props: BuilderStarterProps): ReactElement {
+  const { activeProjectId, builderClient, onOpenBuilder } = props;
+  const { t } = useI18n();
+  const [builderPrompt, setBuilderPrompt] = useState<string>('');
+  const [launchingBuilder, setLaunchingBuilder] = useState<boolean>(false);
+
+  async function handleBuilderStarterSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    const trimmed = builderPrompt.trim();
+    if (trimmed.length === 0 || launchingBuilder) return;
+    setLaunchingBuilder(true);
+    try {
+      const client = builderClient ?? createBuilderApiClient(resolveApiBaseUrl());
+      const store = useBuilderStore.getState();
+      const created = await store.startChat(client, {
+        title: trimmed.slice(0, 48),
+        ...(activeProjectId !== null ? { project_id: activeProjectId } : {}),
+        initial_message: trimmed,
+      });
+      if (created !== null) {
+        await store.sendChatMessage(
+          client,
+          created.id,
+          trimmed,
+          activeProjectId !== null ? { projectId: activeProjectId } : undefined,
+        );
+      }
+      setBuilderPrompt('');
+      if (onOpenBuilder !== undefined) onOpenBuilder();
+      else useNavigationStore.getState().setActivePage('builder');
+    } finally {
+      setLaunchingBuilder(false);
+    }
+  }
+
+  return (
+    <section
+      data-testid="home-builder-starter"
+      aria-label={t('home.builder.label')}
+      className="rounded-lg border border-border bg-card p-3.5 shadow-card"
+    >
+      <form onSubmit={(e): void => { void handleBuilderStarterSubmit(e); }} className="flex flex-wrap items-center gap-2">
+        <Sparkles className="size-4 shrink-0 text-primary" aria-hidden="true" />
+        <input
+          type="text"
+          data-testid="home-builder-prompt-input"
+          aria-label={t('home.builder.prompt')}
+          value={builderPrompt}
+          disabled={launchingBuilder}
+          onChange={(e): void => { setBuilderPrompt(e.currentTarget.value); }}
+          placeholder={t('home.builder.placeholder')}
+          className={buildInputClassName(false, 'min-w-[240px] flex-1')}
+        />
+        <Button
+          type="submit"
+          variant="secondary"
+          size="md"
+          disabled={launchingBuilder || builderPrompt.trim().length === 0}
+          testId="home-builder-prompt-submit"
+        >
+          <span>{t(launchingBuilder ? 'home.builder.opening' : 'home.builder.start')}</span>
+        </Button>
+      </form>
+    </section>
+  );
+}
