@@ -196,7 +196,7 @@ describe('worker questions on the session screen', () => {
     harness([q('qst_1', { turn_id: 'trn_2' }), ON_CARD], 'summary');
     const banner = await screen.findByTestId('session-questions-banner');
     expect(banner.textContent).toContain('2 questions wait for your answer');
-    expect(within(banner).getByText('2').className).toContain('tabular-nums');
+    expect(within(banner).getByText('2 questions wait for your answer').className).toContain('tabular-nums');
     fireEvent.click(screen.getByTestId('session-questions-go-first'));
     await waitFor(() => { expect(block('qst_1').contains(document.activeElement)).toBe(true); });
     expect(screen.getByTestId('session-tab-turn').getAttribute('aria-current')).toBe('page');

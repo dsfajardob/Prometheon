@@ -80,6 +80,7 @@ import {
   TermHint,
   ToggleGroup,
   ToggleGroupItem,
+  useI18n,
 } from '@prometheon/ui';
 import { formatOverrideLayerLabel } from '@prometheon/nodes';
 import {
@@ -404,6 +405,7 @@ function NewSessionModalBody(
   );
   const [importingTemplate, setImportingTemplate] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const { t: tr } = useI18n();
   const storeFolderBranches = useProjectStore((s) => s.folderBranchesById);
   const [checkedFolderIds, setCheckedFolderIds] = useState<ReadonlySet<string>>(() => defaultCheckedFolderIds(initialMatchedProject));
   const [targetBranchByFolderId, setTargetBranchByFolderId] = useState<Readonly<Record<string, string>>>(() => defaultBranchMap(initialMatchedProject));
@@ -990,7 +992,7 @@ function NewSessionModalBody(
               id="new-session-modal-title"
               className="text-sm font-semibold tracking-tight text-popover-foreground"
             >
-              Start a personalized session
+              {tr('newSession.title')}
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
               Each turn can require an output, emit one optionally, or emit none.
@@ -1015,7 +1017,7 @@ function NewSessionModalBody(
             <div className="space-y-3">
               <div className="grid grid-cols-3 gap-3">
                 <label className="block">
-                  <span className={LABEL_CLASS}>Project</span>
+                  <span className={LABEL_CLASS}>{tr('newSession.project')}</span>
                   <select
                     data-testid="new-session-project"
                     value={projectId}
@@ -1054,7 +1056,7 @@ function NewSessionModalBody(
                 </label>
 
                 <label className="col-span-2 block">
-                  <span className={LABEL_CLASS}>Session title</span>
+                  <span className={LABEL_CLASS}>{tr('newSession.sessionTitle')}</span>
                   <input
                     type="text"
                     required
@@ -1136,7 +1138,7 @@ function NewSessionModalBody(
               ) : null}
 
               <label className="block">
-                <span className={LABEL_CLASS}>Flow</span>
+                <span className={LABEL_CLASS}>{tr('glossary.flow.label')}</span>
                 <select
                   data-testid="new-session-flow-select"
                   value={flowLaunch && selectedFlowId !== null ? selectedFlowId : ''}
@@ -1512,7 +1514,7 @@ function NewSessionModalBody(
             {!flowLaunch ? (
             <section className="space-y-1">
               <SectionHeading
-                title="Turns"
+                title={tr('palette.kind.turn')}
                 count={turns.length}
                 actions={
                   <Button
@@ -1522,7 +1524,7 @@ function NewSessionModalBody(
                     onClick={addDraftTurn}
                   >
                     <Plus />
-                    Add turn
+                    {tr('session.addTurn')}
                   </Button>
                 }
               />
@@ -1768,7 +1770,7 @@ function NewSessionModalBody(
                   data-testid="new-session-project-hint"
                   className="text-[11px] text-muted-foreground"
                 >
-                  Select a project to start
+                  {tr('newSession.selectProject')}
                 </p>
               ) : null}
             </div>
@@ -1778,7 +1780,7 @@ function NewSessionModalBody(
                 onClick={onClose}
                 disabled={submitting}
               >
-                Cancel
+                {tr('ui.common.cancel')}
               </Button>
               <Button
                 type="submit"
@@ -1786,7 +1788,7 @@ function NewSessionModalBody(
                 testId="new-session-submit"
                 disabled={cannotStart}
               >
-                Start session
+                {tr('newSession.start')}
               </Button>
             </div>
           </div>

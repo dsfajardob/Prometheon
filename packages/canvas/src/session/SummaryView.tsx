@@ -43,6 +43,7 @@ import {
   SectionHeading,
   TextWithPictures,
   useAttachmentHost,
+  useI18n,
 } from '@prometheon/ui';
 import { AnswerContext } from './AnswerGatePanel';
 import {
@@ -71,12 +72,6 @@ import { LatestRoundOutputs, RoundsList, useSessionRounds } from './RoundsList';
 import { ChildFlowsPanel, useNestedSummaryFold } from './ChildFlowsPanel';
 import { ShareableReportModal } from './ShareableReportModal';
 
-const STRINGS = {
-  decidedForYou: 'Decided for you',
-  agentDecisions: 'Agent decisions & assumptions',
-  answerPrefix: 'Answer: ',
-} as const;
-
 /** What deleting a card would lose, which the user must agree to first. */
 type DeleteLoss = 'commits' | 'uncommitted';
 
@@ -89,6 +84,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
   const { session, cards } = props;
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<{ readonly card: SessionCard; readonly loss: DeleteLoss } | null>(null);
+  const { t: tr } = useI18n();
 
   const keep = async (card: SessionCard): Promise<void> => {
     setError(null);
@@ -122,7 +118,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
 
   return (
     <section className="space-y-1">
-      <SectionHeading title="What unfinished cards left" count={cards.length} />
+      <SectionHeading title={tr('summary.unfinishedCards')} count={cards.length} />
       {error !== null ? (
         <p data-testid="summary-unfinished-error" role="alert" className="text-xs text-status-error">
           {error}
@@ -157,7 +153,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
               <div className="flex shrink-0 items-center gap-1">
                 {kept ? (
                   <span data-testid={`summary-kept-${card.code}`} className="px-2 text-xs text-muted-foreground">
-                    Branch kept
+                    {tr('summary.branchKept')}
                   </span>
                 ) : inBacklog ? (
                   <Button
@@ -168,7 +164,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                       void keep(card);
                     }}
                   >
-                    Keep
+                    {tr('summary.keep')}
                   </Button>
                 ) : null}
                 {cardDeletable(card, session.cards) ? (
@@ -181,7 +177,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                         else void remove(card, false);
                       }}
                     >
-                      Delete
+                      {tr('summary.delete')}
                     </DropdownMenuItem>
                   </ActionMenu>
                 ) : null}
@@ -198,7 +194,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
       >
         <AlertDialogContent testId="summary-delete-card-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>{`Delete card ${confirming?.card.code ?? ''}?`}</AlertDialogTitle>
+            <AlertDialogTitle>{tr('summary.deleteCard', { code: confirming?.card.code ?? '' })}</AlertDialogTitle>
             <AlertDialogDescription>
               {confirming?.loss === 'uncommitted'
                 ? 'Its uncommitted changes will be lost, with its branch and folder.'
@@ -213,7 +209,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                 setConfirming(null);
               }}
             >
-              Cancel
+              {tr('ui.common.cancel')}
             </Button>
             <Button
               variant="destructive"
@@ -225,7 +221,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                 if (target !== null) void remove(target.card, true);
               }}
             >
-              Delete
+              {tr('summary.delete')}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -357,20 +353,21 @@ const NO_PATHS: ReadonlySet<string> = new Set();
 function ServerFacts(props: { readonly report: SessionSummaryReport; readonly contentUrl: ((id: string) => string) | null; readonly shownAsAssets?: ReadonlySet<string> | undefined }): ReactElement {
   const { report, contentUrl, shownAsAssets = NO_PATHS } = props;
   const images = report.images.filter((image) => image.relative_path == null || !shownAsAssets.has(image.relative_path));
+  const { t: tr } = useI18n();
   return (
     <>
-      <FactList title="What each turn returned" testId="summary-outputs" lines={report.outputs.filter((o) => o.summary.length > 0).map((o, i) => ({ key: String(i), text: `${o.turn_title} · ${o.label}: ${o.summary}` }))} />
-      <FactList title="Where agents disagreed" testId="summary-disagreements" lines={report.disagreements.map((d) => ({
+      <FactList title={tr('summary.facts.outputs')} testId="summary-outputs" lines={report.outputs.filter((o) => o.summary.length > 0).map((o, i) => ({ key: String(i), text: `${o.turn_title} · ${o.label}: ${o.summary}` }))} />
+      <FactList title={tr('summary.facts.disagreements')} testId="summary-disagreements" lines={report.disagreements.map((d) => ({
         key: d.card_code,
         text: `${d.card_code}: approved by ${d.approved_by.join(', ')}; not by ${d.objections.map((o) => (o.finding != null ? `${o.agent_label} (${o.finding})` : o.agent_label)).join(', ')}`,
       }))} />
-      <FactList title="Sent back" testId="summary-send-backs" lines={report.send_backs.map((s, i) => ({ key: `${s.card_code}-${String(i)}`, text: `${s.card_code} in round ${String(s.round)}: ${s.note}` }))} />
-      <FactList title="Moved to another model" testId="summary-fallbacks" lines={report.fallbacks.map((f, i) => ({ key: String(i), text: formatSummaryFallback(f) }))} />
-      <FactList title="Who did what" testId="summary-agents" lines={report.agents.map((a) => ({ key: a.agent_name, text: formatSummaryAgentUsage(a) }))} />
-      <FactList title="Where it was delivered" testId="summary-deliveries" lines={report.deliveries.map((d, i) => ({ key: String(i), text: `${d.target_branch} at ${d.delivered_head}${d.taken_back ? ' (taken back)' : ''} · ${formatDateTimeStamp(d.delivered_at_utc_ms)}` }))} />
+      <FactList title={tr('summary.facts.sentBack')} testId="summary-send-backs" lines={report.send_backs.map((s, i) => ({ key: `${s.card_code}-${String(i)}`, text: `${s.card_code} in round ${String(s.round)}: ${s.note}` }))} />
+      <FactList title={tr('summary.facts.fallbacks')} testId="summary-fallbacks" lines={report.fallbacks.map((f, i) => ({ key: String(i), text: formatSummaryFallback(f) }))} />
+      <FactList title={tr('summary.facts.agents')} testId="summary-agents" lines={report.agents.map((a) => ({ key: a.agent_name, text: formatSummaryAgentUsage(a) }))} />
+      <FactList title={tr('summary.facts.deliveries')} testId="summary-deliveries" lines={report.deliveries.map((d, i) => ({ key: String(i), text: `${d.target_branch} at ${d.delivered_head}${d.taken_back ? ' (taken back)' : ''} · ${formatDateTimeStamp(d.delivered_at_utc_ms)}` }))} />
       {images.length > 0 && contentUrl !== null ? (
         <section data-testid="summary-gallery" className="space-y-2">
-          <SectionHeading title="What it looks like" count={images.length} />
+          <SectionHeading title={tr('summary.facts.gallery')} count={images.length} />
           <ScreenshotGallery images={images} contentUrl={contentUrl} testIdPrefix="summary-shot" />
         </section>
       ) : null}
@@ -389,6 +386,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
   } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
   const [showPlainText, setShowPlainText] = useState<boolean>(false);
+  const { t: tr } = useI18n();
   const [exportError, setExportError] = useState<string | null>(null);
   const [loadedManifest, setLoadedManifest] = useState<{
     readonly sessionId: string;
@@ -655,12 +653,9 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
               {`Went on without a passing spec check${uncheckedTurns.length > 0 ? `: ${uncheckedTurns.join(', ')}` : ''}.`}
             </p>
           ) : null}
-          <p>
-            Made by the app from what was stored, the same each time. Nothing in it was written by an agent.
-          </p>
+          <p>{tr('summary.madeByApp')}</p>
           <p className="tabular-nums">
-            From {formatDateTimeStamp(session.created_at_utc_ms)} to{' '}
-            {formatDateTimeStamp(session.updated_at_utc_ms)}.
+            {`${tr('summary.fromTo', { from: formatDateTimeStamp(session.created_at_utc_ms), to: formatDateTimeStamp(session.updated_at_utc_ms) })}.`}
           </p>
           <SessionEstimateCompare session={session} actuals={actuals} />
         </div>
@@ -671,12 +666,12 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
             onClick={() => {
               void copyTextSafe(
                 summaryMarkdown(),
-                'Copied Markdown summary to clipboard.',
+                tr('summary.copied'),
               );
             }}
           >
             <Copy />
-            Copy as Markdown
+            {tr('summary.copyMarkdown')}
           </Button>
           <ActionMenu
             ariaLabel="More export options"
@@ -688,14 +683,14 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
             >
               <span className="inline-flex items-center gap-2">
                 <Download />
-                Save as a file
+                {tr('summary.saveFile')}
               </span>
             </DropdownMenuItem>
             {exportSession !== undefined ? (
               <DropdownMenuItem testId="summary-export-session" onSelect={handleExportSession}>
                 <span className="inline-flex items-center gap-2">
                   <Archive />
-                  Export session (.zip)
+                  {tr('summary.exportZip')}
                 </span>
               </DropdownMenuItem>
             ) : null}
@@ -705,14 +700,14 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
             >
               <span className="inline-flex items-center gap-2">
                 <FileText />
-                Write it as text
+                {tr('summary.writeText')}
               </span>
             </DropdownMenuItem>
             {previewReport !== undefined && writeReport !== undefined ? (
               <DropdownMenuItem testId="summary-shareable-report" onSelect={() => { setReportOpen(true); }}>
                 <span className="inline-flex items-center gap-2">
                   <Share2 />
-                  Shareable report
+                  {tr('summary.shareable')}
                 </span>
               </DropdownMenuItem>
             ) : null}
@@ -749,7 +744,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
             }}
             className="text-[11px] text-muted-foreground underline hover:text-foreground"
           >
-            Dismiss
+            {tr('ui.common.dismiss')}
           </button>
         </div>
       ) : null}
@@ -764,7 +759,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
       ) : null}
 
       <section className="space-y-2">
-        <SectionHeading title="What was asked" />
+        <SectionHeading title={tr('summary.whatWasAsked')} />
         <p className="text-[13px] leading-relaxed text-secondary-foreground">
           {session.brief}
         </p>
@@ -782,18 +777,18 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
 
       {testRuns.length > 0 ? (
         <section data-testid="summary-test-results" className="space-y-2">
-          <SectionHeading title="Test results" count={testRuns.length} />
+          <SectionHeading title={tr('turn.testResults')} count={testRuns.length} />
           <TestResultsPanel runs={testRuns} testIdPrefix="summary-tests" />
         </section>
       ) : null}
 
       <section data-testid="summary-built" className="space-y-2">
-        <SectionHeading title="What was built or returned" />
+        <SectionHeading title={tr('summary.whatWasBuilt')} />
         {repeating ? (
           <LatestRoundOutputs session={session} answer={rounds} />
         ) : doneCards.length === 0 && doneTurns.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
-            No completed cards or turns recorded yet.
+            {tr('summary.nothingRecorded')}
           </p>
         ) : (
           <ul className="space-y-1.5 text-xs text-secondary-foreground">
@@ -805,7 +800,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
                     {card.code}
                   </span>{' '}
                   {card.title} &middot;{' '}
-                  <span className="text-muted-foreground">Done</span>
+                  <span className="text-muted-foreground">{tr('session.done')}</span>
                   <CardEstimateLine card={card} numbers={cardNumbers(session, card.id, actuals)} hasForecast={false} className="mt-0.5" />
                 </span>
               </li>
@@ -826,7 +821,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
                     </span>
                   ) : (
                     <span className="text-muted-foreground">
-                      Completed (no output required)
+                      {tr('summary.completedNoOutput')}
                     </span>
                   )}
                   <span className="ml-1.5 inline-flex gap-1.5 align-middle">
@@ -841,10 +836,10 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
 
       <ChildFlowsPanel session={session} />
       {server !== null ? <ServerFacts report={server.report} contentUrl={contentUrl} shownAsAssets={mediaPaths} /> : null}
-      <FactList title="Sub-agents and processes" testId="summary-inside" lines={insideLines(server?.inside ?? [])} />
+      <FactList title={tr('summary.facts.inside')} testId="summary-inside" lines={insideLines(server?.inside ?? [])} />
       {mediaThumbs.length > 0 ? (
         <section data-testid="summary-media-thumbnails" className="space-y-2">
-          <SectionHeading title="Media assets" count={mediaThumbs.length} />
+          <SectionHeading title={tr('summary.mediaAssets')} count={mediaThumbs.length} />
           <ul className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {mediaThumbs.map((item) => (
               <li key={item.id} data-testid={`summary-asset-thumb-${item.id}`} className="flex items-start gap-2.5 rounded-md border border-border bg-card p-2.5 text-xs">
@@ -863,7 +858,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
       {decidedQuestions.length > 0 ? (
         <section data-testid="summary-decided-for-you" className="space-y-1">
           <SectionHeading
-            title={STRINGS.decidedForYou}
+            title={tr('summary.decidedForYou')}
             count={decidedQuestions.length}
             countTestId="summary-decided-for-you-count"
           />
@@ -882,7 +877,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
                     {question.prompt_text}
                   </p>
                   <div className="flex gap-1 text-secondary-foreground">
-                    <span className="shrink-0 whitespace-pre text-muted-foreground">{STRINGS.answerPrefix}</span>
+                    <span className="shrink-0 whitespace-pre text-muted-foreground">{tr('summary.answerPrefix')}</span>
                     <TextWithPictures text={answer} pictureUrl={pictureUrl} className="min-w-0" testId={`summary-decided-answer-${question.id}`} />
                   </div>
                   <p
@@ -909,7 +904,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
       {decisions.length > 0 ? (
         <section data-testid="summary-agent-decisions" className="space-y-1">
           <SectionHeading
-            title={STRINGS.agentDecisions}
+            title={tr('summary.agentDecisions')}
             count={decisions.length}
             countTestId="summary-agent-decisions-count"
           />
