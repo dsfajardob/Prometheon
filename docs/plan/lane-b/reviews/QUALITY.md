@@ -60,3 +60,38 @@ BLOCK(2) accepted. The delivery answer stands: delivering onto the user's branch
   - the benchmark test runs on Windows;
   - OpenCode output tokens are pinned;
   - the card-story claim gets its assertion.
+
+## Fix check (2026-12-27): BLOCK (1)
+
+Commit `cafce422` on `task/FIX-QUALITY` (`git diff a85afbc4 cafce422`), checked in a detached worktree that is now removed together with its target folder. One point is left; everything else is done and proven.
+
+**What ran, all exit 0:** `acceptance_stories_integration` 8 passed; both delivery stories 12 more times in pairs (24 story runs, load 12 to 14), none failed; `acceptance_diagnostics_integration` 2 passed, 1 ignored as before; `recorded_streams_replay` 3 passed, 1 ignored; `recorded_replay_integration` 1 passed; `node --test scripts/benchmark-reference.test.mjs` 6 passed.
+
+### Blocking
+
+1. **The plain-run half of `story_local_git_delivery` now runs on an empty change** (`acceptance_stories_integration.rs:739-782`) (probe). The ruling said to keep the isolation checks for the run's own branches, and the commit message says they stay. The lines stay, but the plain run now starts after the delivery, on a `main` that already holds `out.txt` = `work`. The fake CLI writes the same file, so its commit has nothing to commit: the run's published commit has the same tree as the delivered head (`git diff --stat <delivered head> <run commit>` is empty). So:
+   - `git show <run branch>:out.txt == "work"` (`:775-776`) holds because of what `main` already had. It no longer shows that a run's work lands on its own branch (AGENTS.md §3.3).
+   - "a plain run leaves the person's repository as it was" (`:778-782`) is checked on a run that had no file to put anywhere. A moved `main` or a switched HEAD would still be caught; a run that wrote its files into the person's index or working tree would not.
+   - At a85afbc4 this half was real: the run added `out.txt` on an untouched `main`.
+
+   **Fix, tried and green:** move the plain-run block (`:739-776`) before the `POST …/deliver` call (`:708`), right after the "nothing moves until the delivery is asked for" assertions, and compare the person's view with `before` there. In my probe I also asserted `git diff --name-only <user head> <run commit> == out.txt`, so the run's own commit has to bring the file; the delivery after it passed every assertion unchanged. The other way is to let `ACC_COMMIT` write new content on each call.
+
+### Done and proven
+
+- **B1, on request.** Under `Manual` the story asserts that nothing moved and that there is no delivery record. `POST /deliver` answers 200 `delivered` with `previous_head` equal to the old head. Then `main` is at the delivered head, `main:out.txt` is `work`, HEAD is `refs/heads/main`, the status is empty, there is no remote, and there is exactly one record `(main, old head, delivered head)`. These assertions prove the claim.
+- **B1, default timing.** `story_local_git_delivery_at_the_default_timing` (`:794`) sends no policy and no request, waits for the record and ends in the same state through the same `assert_delivered`, plus one record with `target_branch` `main` and `previous_head` the old head. A record exists only for a delivery that reached the branch (`flow-contracts/src/delivery.rs:464`).
+- **B2.** `api()` adds `origin: new URL(daemon).origin` to every request (`benchmark-reference.mjs:127`), and it holds the script's only `fetch`. The stub refuses a POST without Origin, or with another one, with 403 as the daemon does, and the test checks that every request carried it. With the header removed in my copy the test fails: `POST /api/flows/tpl_software_factory/runs: 403 … ORIGIN_FORBIDDEN` (probe). The daemon accepts its bound address as Origin (`routes.rs:1492`, "bound address POST").
+- **Take 1, Git identity: real** (probe). The fake CLI exports `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1` and commits with `-c commit.gpgsign=false … --no-verify`; the bench gives the repository its own identity. With `HOME` and `XDG_CONFIG_HOME` on a folder whose `.gitconfig` forces signing through `/usr/bin/false` and points `core.hooksPath` at failing `pre-commit` and `commit-msg` hooks, all 8 stories pass. The same config makes an ordinary commit fail ("hostile hook ran", exit 1), so the probe bites. The commits that reach `main` are authored `Acceptance <acceptance@prometheon.invalid>` and unsigned.
+- **Take 2, quick gate.** On dev (`3567f3f1`) `gate.sh:330` and `:473` match `tests/*/fixtures/*`; for this fixture the selection finds both acceptance test files (simulated).
+- **Take 3, Windows.** The expected links are built with `pathToFileURL(path.join(dir, 'home.png'))`, as the script builds them (`benchmark-reference.mjs:99`) (by reading; no Windows machine here).
+- **Take 4, OpenCode tokens.** `output_tokens: 198` is pinned and compared: with 199 the replay fails with `OpenCode/usage: output_tokens "198", expected "199"` (probe). The daemon replay reads the same file and passes.
+- **Take 5, card story.** Each build prompt is logged. With the plan step's whole output set aside, each prompt names exactly one card and the two prompts name both cards (`:466-481`). The logged prompts show why the output is set aside: the handoff lists both cards, then comes `## Card ACC-1: Login form` (probe). A wrong routing, or a prompt without its card, fails the assertion (by reading).
+
+### Seen, not judged
+
+- The delivery puts the engine's checkpoint commit on the person's branch: after it, `main` reads `flow checkpoint refs/flows/<run>/n_code/iter_1` on top of `Add out.txt` (probe). This is Line A's delivery and outside this fix; whether that subject line belongs on a person's branch is theirs to rule.
+
+
+## Orchestrator ruling on the fix check (2026-12-27)
+BLOCK(1) accepted. Move the plain-run block before `POST /deliver`, compare with `before`, and assert that the run's own commit brings `out.txt`. No further fix check; the orchestrator checks the test.
+The `flow checkpoint refs/flows/...` commit message that delivery leaves on the user's branch is existing DELIVERY behaviour. It goes to Line C: the delivered commits should carry a message that says what the run did.

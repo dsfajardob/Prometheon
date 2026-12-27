@@ -245,3 +245,71 @@ BLOCK(1) accepted. Fix round 2 on task/FIX-018-RECORDS:
 - **Take 3:** the aside name is unique per delete. Only the aside path this delete recorded is ever removed, and a folder merely named `.prometheon-deleting` is never deleted.
 - **Line C:** the swap of the parent folder between check and move (needs a racing same-user process); a missing folder's 204; a moved project can never delete its records; prune scope.
 Note: the reviewer ran one `git worktree prune` in the main checkout. It is harmless (stale entries only); every worktree is still listed.
+
+## Second fix check (2026-12-27)
+
+**Verdict: PASS.** Two small misses, in takes 1 and 2, are worth taking before the merge. Neither deletes anything the person wanted kept.
+
+Checked `git diff d40ac75e 46bd9dbc` and the whole of `crates/flow-daemon/src/project_records.rs` at 46bd9dbc, in `.worktrees/REVIEW-REC3`.
+
+"(probe)" means run, in temporary folders only: 7 Rust probe tests against an in-process daemon, written into the review worktree and never committed, and two plain-Git checks. "By reading" means not run.
+
+The change's own `retention_recovery_integration` passes, 22 of 22. Not run: clippy, the full gate, Windows, and the UI tests (this diff has no UI change). The worktree and `target/wt-REVIEW-REC3` are removed; no `git worktree prune` was run in the main checkout.
+
+### Take before the merge
+
+1. **Take 1: the exclude line is still dropped when Git quotes the path of the kept records.**
+   `crates/flow-daemon/src/project_records.rs:359-365`, `:371`.
+   - `git ls-files` prints a path with a character outside ASCII, a `"` or a `\` inside quotes, escaped: `"dise\303\261o/.prometheon/"`. That line does not end in `/.prometheon/`, so the kept folder is not seen.
+   - Probe: a project in `diseño/` of the repository is forgotten the plain way (records kept). The last other project of that repository is deleted with its records: 204, the line is gone, and `git status` shows `?? "dise\303\261o/"`.
+   - Only a kept `.prometheon` below such a name is missed. One at the top of a work tree prints as `.prometheon/` and is seen.
+   - Fix: add `-z` to the `ls-files` call and split on NUL. Git then prints every path as it is (plain-Git probe: `diseño/.prometheon/`, `we"ird/.prometheon/`). Add a folder with an accent to the test.
+
+2. **Take 2: on a retry, a ticked branch of another folder stays when it was checked out inside the records.**
+   `crates/flow-daemon/src/retention.rs:483-499`; `project_records.rs:314-317`.
+   - On the retry the store is gone, so Git is asked to forget worktrees in the root only. In the project's other folders the worktree that was inside the records is still listed, `delete_app_branches` takes the branch as in use and leaves it, and the choice is cleared with the project.
+   - Probe: a project with a second Git folder; the ticked branch of that folder checked out in `.prometheon/worktrees/`. In one go both ticked branches go. After a failure and a retry: 204, the root's branch is gone, the second folder's branch is still there (`+ prometheon/session-…`, 2 worktrees listed), and the project is forgotten.
+   - Fix: before `delete_chosen` on that path, run `git worktree prune` in each folder named in `chosen`. Test it with the second folder.
+   - Same family, outside the ruled wording (probe): after a failed delete, the 7-day purge and a purge with no body leave the ticked branch and forget the choice, because `chosen_project_branches` finds no store (`retention.rs:559`).
+
+### Follow-ups
+
+1. **A leftover is hidden from Git only when the removal itself reports the failure.** `project_records.rs:266-268` (by reading).
+   - The `.gitignore` is written in the error path. A daemon stopped in the middle of the removal leaves the folder with none, and the retry forgets the project without a word about it.
+   - Write the `.gitignore` right after the move; the removal takes it away with the rest.
+
+2. **`same_folder` answers "not the same" when this project's own root cannot be read.** `project_records.rs:64-70` (by reading). The root was read two lines earlier, so it needs a race. Refusing would be the careful answer.
+
+3. **Two mounts of one network share can report two devices**, so `dev`+`ino` would not match there (by reading; not made here). What stands then is what stood before: the folder lock and the store's folder list. A Linux bind mount keeps device and inode and is caught.
+
+4. `project_records.rs:36`: the comment on `present` still says a leftover goes on a retry. Nothing goes now.
+
+5. One `ls-files` scan per work tree of the repository (`:366`), up to 120 s each. It runs only after the delete has succeeded and no known project shares the exclude file; the first work tree usually answers.
+
+### What holds
+
+- **B2: another project on the same folder is found by device and inode** (probe; `project_records.rs:61-79`, `:130-141`).
+  - The same folder through `/System/Volumes/Data/…`, added while the first project is live: purging the first with records answers 409 "another project uses this folder". The live project lists 2 of its 2 sessions and the store is there.
+  - The other way round (the alias entry purged while the first is live): 409.
+  - Both in Recently Deleted: each purge with records answers 409. Once one is forgotten the plain way, the other deletes its records (204).
+  - Case rename, added again, renamed back: 409, 3 of 3 sessions, the store is there.
+  - Another live project whose stored path now links to this folder: 409 (links are followed).
+  - Another project whose folder cannot be read (its parent at mode 000), and a third whose folder is gone: neither is the same folder; this project's own records go (204) and the unreadable project's store is untouched.
+  - A hard link to a folder cannot be made on this volume ("Operation not permitted"). The `/.vol/<dev>/<ino>` spelling cannot be added as a project (422: `canonicalize` fails on it).
+  - Elsewhere than Unix the canonical paths are compared without case (by reading; not compiled).
+- **Take 1, the cases the ruling named** (probe).
+  - A forgotten project's kept records at the top of the repository: the line stays and `git status` is clean (the change's test).
+  - Kept records in a linked worktree of the repository: the line stays, and that worktree's `git status` is clean.
+  - A locked worktree whose folder is not there cannot be read: the line stays (any doubt keeps it).
+  - No `.prometheon` left anywhere: the line goes (the change's test).
+- **Take 2, the root folder.** After a failure the ticked branch is still there; the retry deletes it and forgets the project (the change's test). The pairs come from what was ticked at the delete; `delete_app_branches` takes only `prometheon/` names and never a branch in use.
+- **Take 3: each delete has its own folder, and nothing else is touched** (probe; `project_records.rs:257-275`, `:292-305`).
+  - The name is `.prometheon-deleting-<time>-<pid>`. If something is already there, nothing is moved ("is in the way").
+  - Look-alikes stay through a failure, a retry and a later delete: a folder named `.prometheon-deleting`, one named `.prometheon-deleting-1-1`, and a link named `.prometheon-deleting-2-2` with its target.
+  - After a failure the leftover holds a `.gitignore` and what could not be removed; `git status` does not show it; the 500 names it and says to remove it by hand.
+  - The retry answers 204 and removes nothing: the leftover is still there. The folder added again and deleted again with records: 204, the old leftover still there.
+- **Failure, then retry.** The project stays in Recently Deleted after the 500, `.prometheon` is gone from its place in one step, and the retry removes no folder: it drops the exclude line and the ticked branches, then forgets the project.
+
+
+## Orchestrator ruling on the second fix check (2026-12-27)
+PASS. Take both misses before the merge: `git ls-files -z` split on NUL (with a test using a folder name Git quotes), and on a retry prune each folder named in the ticked branches before deleting them (with a test). No further fix check; the orchestrator verifies the tests and a full gate on the dev merge.

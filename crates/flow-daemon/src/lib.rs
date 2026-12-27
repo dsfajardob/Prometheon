@@ -123,6 +123,7 @@ pub mod preview_routes;
 pub mod pricing_db;
 pub mod process_command_routes;
 pub mod processes_db;
+pub mod project_records;
 pub mod projects_db;
 pub mod projects_routes;
 pub mod prompt_parts_db;

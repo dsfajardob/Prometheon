@@ -88,3 +88,6 @@ fix/020-review at ad730702 (FIX-020-D 3ba06ef3, FIX-020-U 0338ab01). Fast gate e
 
 ## Full gate (2026-12-27)
 Green on the pre-fix tip 2f868f3f: tsc, oxlint, vitest, design tokens, definitions, rustfmt, specta, workspace clippy, workspace cargo test. The fixes were fast-gated separately. Landing on dev waits for the INSTALL-01..03 review, since this epic carries INSTALL-01/02.
+
+## INSTALL merge (2026-12-27)
+feature/EPC-019-INSTALL 8a1b4e22 (with the INSTALL fix round) merged at 76fa8175. The data folder comes from `platform_data_dir` everywhere; update and uninstall go only through install.rs; the stop wait is taken before the browser opens; `default_data_dir` is a thin wrapper used by Tauri. Accepted: the marker's "default folder" check ignores `FLOW_DATA_DIR` (a folder named there counts as typed by hand, like `--data-dir`). Cross-OS clippy green; fast gate exit 0. Epic merge bd7f5c1d; full gate on the dev merge next.

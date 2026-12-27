@@ -479,7 +479,7 @@ impl WorkspaceStores {
         Arc::clone(&self.repo_locks)
     }
 
-    fn has_active_runs(&self, workspace_root: &Path) -> bool {
+    pub(crate) fn has_active_runs(&self, workspace_root: &Path) -> bool {
         self.active_runs
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
