@@ -1,0 +1,9 @@
+{
+  "source": "tests/fixtures/subagents/pi-first.stdout.jsonl line 1 and its tool_execution_* lines",
+  "exit_code": 0,
+  "quota": "healthy",
+  "events": [
+    "tool_call",
+    "tool_result"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "source": "tests/fixtures/subagents/claude-first.stdout.jsonl lines 1, 10, 28",
+  "exit_code": 0,
+  "quota": "healthy",
+  "events": [
+    "tool_call",
+    "tool_result"
+  ]
+}
