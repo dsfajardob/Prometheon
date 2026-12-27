@@ -11,6 +11,7 @@ import {
 import type { KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react';
 import { Button } from './Button';
 import { cn } from './classNames';
+import { useFloating } from './floating';
 import { focusablesIn, trapTab, useFocusReturn } from './focusTrap';
 
 /* -------------------------------------------------------------------------- */
@@ -988,6 +989,7 @@ export function TooltipProvider(props: TooltipProviderProps): ReactElement {
 interface TooltipContextValue {
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
+  readonly anchorRef: RefObject<HTMLSpanElement | null>;
 }
 
 const TooltipContext = createContext<TooltipContextValue | null>(null);
@@ -998,9 +1000,11 @@ export interface TooltipProps {
 
 export function Tooltip(props: TooltipProps): ReactElement {
   const [open, setOpen] = useState<boolean>(false);
+  const anchorRef = useRef<HTMLSpanElement>(null);
   return (
-    <TooltipContext.Provider value={{ open, setOpen }}>
+    <TooltipContext.Provider value={{ open, setOpen, anchorRef }}>
       <span
+        ref={anchorRef}
         className="relative inline-flex"
         onMouseEnter={(): void => {
           setOpen(true);
@@ -1035,16 +1039,21 @@ export function TooltipContent(
   props: TooltipContentProps,
 ): ReactElement | null {
   const ctx = useContext(TooltipContext);
-  if (ctx === null || !ctx.open) {
+  const { side = 'bottom', className, children } = props;
+  const fallbackAnchor = useRef<HTMLSpanElement>(null);
+  const open = ctx?.open ?? false;
+  // Fixed and kept in the window: a tooltip by the window's edge is never cut off.
+  const { floatingRef, style } = useFloating<HTMLSpanElement>(ctx?.anchorRef ?? fallbackAnchor, open, side === 'top' ? 'above' : 'below', { center: true });
+  if (!open) {
     return null;
   }
-  const { side = 'bottom', className, children } = props;
   return (
     <span
+      ref={floatingRef}
+      style={style}
       role="tooltip"
       className={cn(
-        'pointer-events-none absolute left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-md border border-border bg-popover px-2 py-1 text-[11px] font-medium whitespace-nowrap text-popover-foreground shadow-pop',
-        side === 'top' ? 'bottom-full mb-1.5' : 'top-full mt-1.5',
+        'pointer-events-none z-50 flex w-max max-w-80 items-center gap-1.5 rounded-md border border-border bg-popover px-2 py-1 text-[11px] font-medium text-popover-foreground shadow-pop',
         className,
       )}
     >

@@ -75,7 +75,7 @@ export function YoloSwitchesPopover(props: YoloSwitchesPopoverProps): ReactEleme
       <PopoverContent align={openUp ? 'start' : 'end'} testId={`${testId}-popover`} className={openUp ? 'top-auto! bottom-full! mt-0! mb-1.5 w-[20rem] p-3' : 'w-[20rem] p-3'}>
         <div className="flex flex-col gap-2.5">
           <p className="text-xs text-muted-foreground">
-            <span className="font-medium text-popover-foreground"><TermHint term="yolo" /></span>{' · '}{STRINGS.intro}
+            <span className="font-medium text-popover-foreground"><TermHint term="yolo" side="start" /></span>{' · '}{STRINGS.intro}
           </p>
           {YOLO_SWITCHES.map((s) => {
             const checked = isYoloSwitchChecked(value, s.kind);
