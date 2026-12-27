@@ -224,9 +224,11 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
                 Send answers
               </Button>
             )}</OfflineGuard>
-            <Button variant="ghost" size="sm" testId="answer-you-decide-rest" disabled={busy} onClick={() => { send(true); }}>
-              You decide the rest
-            </Button>
+            <OfflineGuard control="answer-submit">{(offline) => (
+              <Button variant="ghost" size="sm" testId="answer-you-decide-rest" disabled={busy || offline} onClick={() => { send(true); }}>
+                You decide the rest
+              </Button>
+            )}</OfflineGuard>
             {cardId === null ? (
               <label className="ml-auto inline-flex cursor-pointer items-center gap-2 text-muted-foreground">
                 <input type="checkbox" checked={askMore} disabled={busy} onChange={(event) => { setAskMore(event.target.checked); }} className={BOX_CLASS} />
