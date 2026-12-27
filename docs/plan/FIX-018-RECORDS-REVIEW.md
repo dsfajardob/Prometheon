@@ -113,3 +113,135 @@ d40ac75e: B1, B2 and all five take-now items. Accepted by the orchestrator:
 - the store holds no project id, so identity is "the store lists this root among its folders"; no migration;
 - a project whose folder contains the data folder (e.g. the home folder) can never delete its records from the app. That is conservative and acceptable; the 409 must say why.
 A Fable fix check follows.
+
+## Fix check (2026-12-27)
+
+**Verdict: BLOCK (1).**
+
+Checked `git diff c76eca53 d40ac75e` and the whole of `crates/flow-daemon/src/project_records.rs` at d40ac75e, in `.worktrees/REVIEW-REC2`.
+
+B1 holds. All five take-now items are done and hold. B2's guards hold for both of the first review's probes and for most of the new ones. One guard does not: "another project uses this folder" compares the stored text, and two stored paths can name one folder. A live project then loses its records.
+
+"(probe)" means run, in temporary folders only: 18 Rust probe tests against an in-process daemon and 3 vitest cases, written into the review worktree and never committed. "By reading" means not run.
+
+The change's own checks pass: `retention_recovery_integration` 18 of 18, the unit test of `project_records`, `recentlyDeleted.test.tsx` 5 of 5, `tsc --build`, `oxlint --type-aware` on the four UI files, and the 68 tests of `packages/ui`. Not run: clippy, the full gate, and Windows (as in the first review). The worktree and `target/wt-REVIEW-REC2` are removed.
+
+### Blocking
+
+1. **A live project on the same folder under another name loses its records.**
+   `crates/flow-daemon/src/project_records.rs:109-116`.
+   - The ruling: the canonical root must not be any live project's root. The check is `o.root_path == root`, byte for byte.
+   - Probe, macOS, nothing renamed:
+     - Project A is `/private/var/…/repo`.
+     - The same folder is added again as `/System/Volumes/Data/private/var/…/repo`. `canonicalize` leaves that path as it is, so it becomes a second, live project B on the same folder and the same store (201).
+     - A is deleted, then purged with `delete_records`: 204. The store is gone and B lists 0 of its 2 sessions.
+   - Probe, case:
+     - A is `…/repo`, deleted. The folder is renamed `REPO` and added again (live project B, 201), then renamed back.
+     - Purging A with records: 204, and B lists 0 of its 3 sessions.
+     - Without the rename back the purge is refused ("its path now leads somewhere else"), which is right.
+   - Only the folder lock stands in the way, and only while this daemon has B's store open for writing (probe: 409 `workspace_locked`). After a restart, or once that store is idle, nothing does.
+   - The store check does not help: the store lists A's path, because A made it.
+   - Both doors are narrow (a path typed or browsed through `/System/Volumes/Data`; two case renames). The harm is the one B2 was raised for, and nothing in it needs a race.
+   - Fix: compare folders, not text. For every other known project, live or removed, refuse when its root is the same folder as `root`:
+     - on Unix, the same `dev` and `ino` (`std::os::unix::fs::MetadataExt`, links followed);
+     - elsewhere, the same canonical path without regard to case. `same-file` is already in `Cargo.lock` and does both.
+     - A root that cannot be read is not the same folder.
+   - Optional, with no migration: the store's `sessions` rows carry `project_id` (`migrations/epc004_session_launch.sql:1`). Refuse when any session names another project. This is closer to the ruling's "the store names this project" than the folder list is.
+   - Tests: the two probes above.
+   - Outside this task: `projects_routes.rs:477` makes the second project because it compares text too.
+
+### Take with the fix
+
+1. **The exclude line is dropped while kept records are still in the repository.**
+   `project_records.rs:344-348`.
+   - Only projects Prometheon still knows are asked. A project forgotten the plain way keeps its `.prometheon` and is no longer known.
+   - Probe: project R is the repository's root, project S is `sub/` in it. R is forgotten with no body (records kept, the default). S is deleted with its records: 204, the line is gone, and `git status` shows `?? .prometheon/`. A `git add -A` commits R's store.
+   - Fix: keep the line while any `.prometheon` folder is left in that work tree. One call does it: `git ls-files --others --ignored --exclude-standard --directory`, read before the line is dropped, kept when an entry is `.prometheon/` or ends in `/.prometheon/`. Test it.
+
+2. **After a failed delete and a retry, the ticked branches stay, and nothing says so.**
+   `crates/flow-daemon/src/retention.rs:477-483`, `:543`.
+   - The first try fails after the move, so `delete_chosen` is never reached. On the retry the store is gone, `chosen_project_branches` answers `None`, and the project is forgotten with its choice.
+   - Probe: a ticked branch, a read-only folder in the records. First purge 500, branch there. Retry 204, the branch is still there and the project is gone from Recently Deleted. The dialog had said "Also deletes …".
+   - In one go it works (probe): a ticked branch checked out in a worktree inside the records is deleted with them.
+   - Fix: once the records are moved aside, prune and delete the chosen branches whether or not the rest of the removal succeeds. Or, on a retry with no store, delete the chosen pairs directly: `delete_app_branches` already refuses names that are not the app's and branches in use.
+
+3. **The folder the records are moved to is not proven to be Prometheon's, and Git sees it.**
+   `project_records.rs:29`, `:233`.
+   - Whatever is named `<root>/.prometheon-deleting` is deleted first. Probe: a folder of that name with a file of the person's in it is gone after a 204. The module header says only `.prometheon` goes.
+   - On a retry with `.prometheon` absent, no store is checked at all (`:129`): that folder goes on the strength of the root checks alone.
+   - After a failed delete the folder is not covered by the exclude line. Probe: `git status` shows `?? .prometheon-deleting/`, with what is left of the records in it.
+   - Fix: name it with the project's id (`.prometheon-deleting-<id>`), so a leftover is this project's and nothing else is touched. Write a `.gitignore` holding `*` into it right after the move.
+
+### Follow-ups
+
+1. **The folder above the root swapped between the check and the move. Moving aside does not narrow it.**
+   `project_records.rs:88-108` (check), `:241-244` (move, remove).
+   - `.prometheon` itself swapped for a link is safe, before and after this change: the rename moves the link and only the link is removed (by reading; the same holds for a link at the aside name, probe).
+   - A folder above it is followed. Probe: a helper process exchanges the root's parent with a link to the parent of live project B's folder, every 0.4 ms, while the purge is asked again and again. In 8 rounds:
+     - 3 times B's `.prometheon` ended as `B/.prometheon-deleting` (its store gone from its place) with a 204;
+     - once A's records were moved aside and left there with a 204, the project forgotten;
+     - 4 times A's own records went.
+   - Nothing is checked after the rename, so the rename buys nothing here. It could: it can be undone, the removal cannot.
+   - Fix: keep `dev` and `ino` of the checked `.prometheon` in `RecordsToDelete`. After the rename, compare them with the aside folder's; when they differ, rename back and answer 409. Answer an error, not 204, when the aside folder is not there right after a rename that succeeded.
+   - It needs another process of the same person swapping folders within milliseconds, so it does not block.
+
+2. **A folder that is not there answers 204.** `project_records.rs:90`.
+   - Probe (the folder moved away, as with a drive that is not mounted): the preview shows all zeros, the purge with `delete_records` answers 204, the project is forgotten and its records are still on the drive.
+   - Better: 409 "the folder is not there now", and the project stays so the person can ask again.
+
+3. **A project whose folder was renamed or moved can never delete its records.** `project_records.rs:152`.
+   - Probe: the folder is moved, added again at its new place, deleted, purged with records: 409 "its store belongs to another folder". The store still lists the old path.
+   - Nothing is deleted, so it is safe. The text does not tell the person what to do (remove the folder by hand). Re-pointing the root folder when a project is added on an existing store would end it; that is outside this task.
+
+4. **`git worktree prune` takes every stale entry of every folder the store lists**, not only those that were inside the records. `project_records.rs:285-288`.
+   - Probe: a stale worktree of another live project's repository, outside any `.prometheon`, was pruned because the deleted project's store listed that folder.
+   - Git removes only entries whose folder is gone, and the app already prunes this way (`flow-git-cas/src/worktree.rs:631`, `:1316`). Noted, not asked.
+
+### What holds
+
+- **B1, the second confirmation** (probe; `RecentlyDeletedPanel.tsx:125-136`).
+  - The second step has its own Cancel and its own "Delete records"; step one's buttons are gone from the page.
+  - "Delete records" is disabled until the list has rendered: clicks with `detail` 0 to 3 before that send nothing. It stays disabled when the list cannot be read, and an earlier dialog's list does not leave it enabled.
+  - Enter on "Continue" lands on Cancel; a second Enter closes the dialog. Enter held down from the row's "Delete now" sends nothing. Enter on "Delete records" is swallowed.
+  - After the list shows, a click with `detail` 2 or more sends nothing, and two single clicks send one DELETE.
+  - A click with `detail` 0 (Space, or an assistive tool) on the focused "Delete records" confirms. That is a deliberate press.
+  - A refused purge shows the daemon's reason, keeps the project listed and can be asked again. A session's purge after it sends no flag. Escape resets everything.
+  - `Button`'s `onKeyDown` is passed on only when given (`packages/ui/src/Button.tsx:97`); no other button gives one.
+  - The first step no longer says the records stay when the box is ticked.
+- **B2, what is refused with nothing deleted** (409 `records_not_this_project`).
+  - The stored path now a link to a live project; the data folder inside `.prometheon` (the change's tests).
+  - Another Prometheon's data folder deep inside the records (probe).
+  - The root replaced by a copy of another live project's folder: "its store belongs to another folder", all three stores kept (probe).
+  - A case-only rename of the folder (probe). Adding the live project again through another case answers 409: `canonicalize` gives the case on disk.
+  - A linked `.prometheon` (the change's test).
+- **B2, what is deleted and is right.**
+  - The root replaced by a copy of the project's own folder, whose store lists the root: 204, the copy's records go. The original, moved away, keeps its store and its exclude line (probe). This is what the accepted deviation allows.
+  - A live project in a subfolder keeps its store, its session and the exclude line, and `git status` stays clean (probe). The reverse is the change's test. A project cannot be made inside a `.prometheon` (`workspace_stores.rs:120`), so none can sit inside the records.
+- **Failure, then retry** (probe).
+  - A leftover that cannot be removed: 500 "nothing was deleted", the store untouched, the project listed, and the retry answers 204.
+  - A failure midway: `.prometheon` is gone from its place in one step, what is left is in `.prometheon-deleting`, the 500 names it, the project stays listed. The retry removes only that folder and the exclude line.
+  - The leftover swapped for a link to another live project's `.prometheon`: the retry removes the link and that store stays.
+  - Restore after a failure brings the project back with 0 sessions; the leftover stays until the next delete. The 500 has told the person where it is.
+- **The five take-now items.**
+  - The line stays for a live project that reads the same exclude file, a linked worktree included (the change's test).
+  - Git forgets the worktrees; a ticked branch that was checked out inside the records is deleted (probe).
+  - Moved aside, removed, then forgotten (above).
+  - Bodies (probe). 422 with nothing changed: `[true]`, `[{"delete_records":true}]`, `true`, `1`, `"x"`, `{`, and `delete_records` as `"true"`, `1` or `[true]`. 204 with the records kept and nothing moved: no body, blanks, `null`, `{}`, `delete_records` as `null` or `false`, `deleteRecords`, `DELETE_RECORDS`.
+  - A CRLF exclude file keeps its other bytes, a last line with no newline included (probe).
+- **The 7-day purge and a purge with no body keep the records** (probe).
+  - `purge_expired` 7 days and 400 days later: the same files in `.prometheon`, nothing moved aside, the exclude line kept.
+  - A purge with no body, and the dashboard's forget even with `{"delete_records":true}` as its body: the store is kept.
+  - By reading: `project_records` has two callers, both in `recover` behind the flag (`retention.rs:470`, `:479`). `purge_expired` (`:582`) and `forget_project` (`projects_routes.rs:925`) never reach it.
+- **Git** (by reading).
+  - The prune is `["worktree", "prune"]` through flow-git-cas's runner: closed stdin, no prompt, no `GIT_*` variable, hooks off, 120 s (`flow-git-cas/src/delivery.rs:42`, `:767-769`).
+  - A branch is deleted with `branch -D -- <name>`, only a `prometheon/` name, only a (folder, branch) pair ticked at the delete, under the repository's lock, never one open in a worktree (`delivery.rs:2031-2060`).
+
+
+## Orchestrator ruling on the fix check (2026-12-27)
+BLOCK(1) accepted. Fix round 2 on task/FIX-018-RECORDS:
+- **B2:** compare folders by identity, not text, against every other known project, live or in Recently Deleted. On Unix use std `MetadataExt` dev+ino. Elsewhere compare canonical paths case-insensitively. No new dependency. Add the review's two probes as tests: a different spelling through another mount path, and a case rename.
+- **Take 1:** keep the exclude line while any `.prometheon` folder remains in that repository, including a forgotten project's kept one.
+- **Take 2:** a retry after a failed delete still deletes the ticked branches.
+- **Take 3:** the aside name is unique per delete. Only the aside path this delete recorded is ever removed, and a folder merely named `.prometheon-deleting` is never deleted.
+- **Line C:** the swap of the parent folder between check and move (needs a racing same-user process); a missing folder's 204; a moved project can never delete its records; prune scope.
+Note: the reviewer ran one `git worktree prune` in the main checkout. It is harmless (stale entries only); every worktree is still listed.
