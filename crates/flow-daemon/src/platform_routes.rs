@@ -11,22 +11,25 @@
 //! `keep_awake_while_running` key of the app settings file; nothing else is stored.
 
 use std::{
+    collections::BTreeSet,
     net::IpAddr,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use axum::{
     Json, Router,
     extract::State,
-    http::StatusCode,
+    http::{StatusCode, Uri},
     routing::{get, post},
 };
 use flow_contracts::{
     AppSettings, AttentionKind, CapabilityAvailability, DesktopNotification, KeepAwakeGuard,
     KeepAwakeStatus, NotificationKind, NotificationPreferences, OpenOutcome, OpenRequest,
-    PlatformCapabilities, PlatformCapability, PlatformServices, UpdateKeepAwakeRequest,
+    PlatformCapabilities, PlatformCapability, PlatformServices, SessionId, SessionStatus,
+    UpdateKeepAwakeRequest,
 };
+use flow_harnesses::platform::paths;
 use serde_json::json;
 
 use crate::{attention_watch::AttentionWatch, error::Spec002ApiError, routes::AppState, settings};
@@ -45,8 +48,8 @@ pub struct PlatformHub {
 struct HubState {
     keep_awake: bool,
     notifications: Option<NotificationPreferences>,
-    /// Running sessions holding the computer awake.
-    holders: usize,
+    /// The sessions holding the computer awake.
+    holders: BTreeSet<SessionId>,
     guard: Option<Box<dyn KeepAwakeGuard>>,
 }
 
@@ -58,11 +61,14 @@ pub enum Notified {
     Desktop,
     /// This computer shows notifications in the browser only (or the desktop one failed).
     BrowserOnly,
+    /// A tab watches "Needs you" and shows it there: never twice on the desktop.
+    InTab,
 }
 
+/// Over [`flow_harnesses::FakePlatformServices`], for tests only: a state a test builds by hand
+/// reaches no service of the OS, and no release build can ship a hub that notifies nobody.
+#[cfg(any(test, feature = "test-support"))]
 impl Default for PlatformHub {
-    /// Over [`flow_harnesses::FakePlatformServices`]: a state a test builds by hand reaches no
-    /// service of the OS.
     fn default() -> Self {
         let fake = flow_harnesses::FakePlatformServices::new();
         Self::new(Arc::new(fake), Arc::default())
@@ -97,11 +103,17 @@ impl PlatformHub {
         });
     }
 
-    /// One running session's share of the keep-awake guard, until it is dropped.
-    #[must_use]
-    pub fn hold(self: &Arc<Self>) -> AwakeHold {
-        self.change(|s| s.holders += 1);
-        AwakeHold(Arc::clone(self))
+    /// Whether session `sid` holds its share of the keep-awake guard: while work is in flight
+    /// or its status says it is still going ([`keeps_awake`]). Idempotent; a session that
+    /// holds nothing takes no guard.
+    pub fn hold_for(&self, sid: &SessionId, holds: bool) {
+        self.change(|s| {
+            if holds {
+                s.holders.insert(sid.clone());
+            } else {
+                s.holders.remove(sid);
+            }
+        });
     }
 
     /// Whether the computer is kept awake now.
@@ -113,7 +125,7 @@ impl PlatformHub {
     fn change(&self, edit: impl FnOnce(&mut HubState)) {
         let mut s = self.lock();
         edit(&mut s);
-        if !s.keep_awake || s.holders == 0 {
+        if !s.keep_awake || s.holders.is_empty() {
             s.guard = None;
         } else if s.guard.is_none() {
             match self.services.keep_awake() {
@@ -136,14 +148,26 @@ impl PlatformHub {
         )
     }
 
-    /// Tells the user that something of `kind` needs them: on the desktop when this computer
-    /// can, else in the browser, as the user's notification preferences allow.
+    /// Tells the user that something of `kind` needs them ([`Self::notify`]).
     pub fn notify_attention(&self, kind: AttentionKind, text: &str) -> Notified {
         let kind = if kind == AttentionKind::QuotaExhausted {
             NotificationKind::QuotaExhausted
         } else {
             NotificationKind::NeedsYou
         };
+        self.notify(kind, text)
+    }
+
+    /// [`Self::notify`] off the async threads (a notifier may take seconds), not waited for.
+    pub fn tell(self: &Arc<Self>, kind: NotificationKind, text: String) {
+        let hub = Arc::clone(self);
+        drop(tokio::task::spawn_blocking(move || hub.notify(kind, &text)));
+    }
+
+    /// Tells the user about `kind`, as their notification preferences allow: in an open tab
+    /// when one watches "Needs you", else on the desktop when this computer can, else in the
+    /// browser. Blocks while the notifier runs.
+    pub fn notify(&self, kind: NotificationKind, text: &str) -> Notified {
         let prefs = self.lock().notifications.clone().unwrap_or_default();
         let wanted = prefs
             .kinds
@@ -152,9 +176,16 @@ impl PlatformHub {
         if prefs.enabled != Some(true) || !wanted {
             return Notified::Off;
         }
+        if self.attention.has_tabs() {
+            return Notified::InTab;
+        }
+        let title = match kind {
+            NotificationKind::SessionEnded => "A session ended",
+            NotificationKind::NeedsYou | NotificationKind::QuotaExhausted => "Needs you",
+        };
         let notification = DesktopNotification {
             kind,
-            title: "Needs you".to_owned(),
+            title: title.to_owned(),
             body: flow_engine::mask_secrets(text).into_owned(),
         };
         let native = self.availability(PlatformCapability::Notifications)
@@ -173,12 +204,21 @@ impl PlatformHub {
     }
 }
 
-/// A running session's share of the keep-awake guard; dropping it gives the share back.
-pub struct AwakeHold(Arc<PlatformHub>);
-
-impl Drop for AwakeHold {
-    fn drop(&mut self) {
-        self.0.change(|s| s.holders = s.holders.saturating_sub(1));
+/// Whether a session in `status` keeps the computer awake with no work in flight: it runs,
+/// waits between rounds or is parked on a plan limit. A paused, waiting or ended one does not.
+#[must_use]
+pub const fn keeps_awake(status: SessionStatus) -> bool {
+    match status {
+        SessionStatus::Running | SessionStatus::BetweenRounds => true,
+        SessionStatus::Pausing
+        | SessionStatus::Paused
+        | SessionStatus::NeedsYou
+        | SessionStatus::BlockedNeedsYou
+        | SessionStatus::Completed
+        | SessionStatus::Cancelled
+        | SessionStatus::Stopped
+        | SessionStatus::StoppedAtLimit
+        | SessionStatus::Failed => false,
     }
 }
 
@@ -236,23 +276,27 @@ async fn patch_preferences(
     keep_awake_status(&state).await.map(Json)
 }
 
-/// Opens the app's data folder, a project folder (or what is inside them) or a loopback
-/// address; anything else is refused (403).
+/// Opens the app's data folder, a project folder or a folder inside them (never a file nor a
+/// bundle, which the OS would start) or a loopback address; anything else is refused (403).
+/// A folder is opened by its checked, canonical path.
 async fn open(
     State(state): State<AppState>,
     Json(req): Json<OpenRequest>,
 ) -> Result<Json<OpenOutcome>, Spec002ApiError> {
-    let allowed = match &req {
-        OpenRequest::Path { path } => path_allowed(&state, path).await?,
-        OpenRequest::Url { url } => is_loopback_url(url),
+    let req = match req {
+        OpenRequest::Path { path } => {
+            let folder = allowed_folder(&state, &path).await?;
+            folder.map(|path| OpenRequest::Path { path })
+        }
+        OpenRequest::Url { url } => is_loopback_url(&url).then_some(OpenRequest::Url { url }),
     };
-    if !allowed {
+    let Some(req) = req else {
         return Err(Spec002ApiError::new(
             StatusCode::FORBIDDEN,
             "Only the app's data folder, a project folder or a local address can be opened.",
             Vec::new(),
         ));
-    }
+    };
     let services = Arc::clone(state.platform().services());
     let opened = tokio::task::spawn_blocking(move || services.open(&req)).await;
     opened
@@ -260,10 +304,20 @@ async fn open(
         .map_err(|err| Spec002ApiError::internal(format!("opening failed: {err}")))
 }
 
-async fn path_allowed(state: &AppState, path: &Path) -> Result<bool, Spec002ApiError> {
+/// The canonical path of `path` when it is a folder (not a bundle) inside the data folder or a
+/// project folder, Windows' `\\?\` prefix taken off. A network share or a path without a drive
+/// is refused before the disk is looked at.
+async fn allowed_folder(state: &AppState, path: &Path) -> Result<Option<PathBuf>, Spec002ApiError> {
+    if !paths::is_local_full_path(path) {
+        return Ok(None);
+    }
     let Ok(path) = tokio::fs::canonicalize(path).await else {
-        return Ok(false);
+        return Ok(None);
     };
+    let folder = tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir());
+    if !folder || paths::is_bundle(&path) {
+        return Ok(None);
+    }
     let mut roots = vec![state.data_dir.clone()];
     roots.extend(
         state
@@ -278,25 +332,31 @@ async fn path_allowed(state: &AppState, path: &Path) -> Result<bool, Spec002ApiE
             .await
             .is_ok_and(|root| path.starts_with(root))
         {
-            return Ok(true);
+            return Ok(Some(paths::without_verbatim_prefix(path)));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
-/// Whether `url` is an `http(s)` address on this computer's loopback, with no user part.
+/// Whether `url` is an `http(s)` address on this computer's loopback (`localhost` or a loopback
+/// IP) with a port and no user part, holding no whitespace, control character or `"` (which
+/// an opener's command line could split at).
 fn is_loopback_url(url: &str) -> bool {
-    let Some(rest) = (url.strip_prefix("http://")).or_else(|| url.strip_prefix("https://")) else {
+    let unsafe_char = |c: char| c.is_whitespace() || c.is_control() || c == '"';
+    if url.chars().any(unsafe_char) {
+        return false;
+    }
+    let Ok(uri) = url.parse::<Uri>() else {
         return false;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split_once(']').map_or("", |(host, _)| host),
-        None => authority
-            .split_once(':')
-            .map_or(authority, |(host, _)| host),
+    let Some(authority) = uri.authority() else {
+        return false;
     };
-    !authority.contains('@')
+    let host = authority.host();
+    let ip = host.trim_start_matches('[').trim_end_matches(']');
+    (url.starts_with("http://") || url.starts_with("https://"))
+        && !authority.as_str().contains('@')
+        && authority.port_u16().is_some_and(|port| port > 0)
         && (host.eq_ignore_ascii_case("localhost")
-            || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+            || ip.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
 }

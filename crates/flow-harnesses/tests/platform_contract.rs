@@ -243,6 +243,25 @@ fn every_backend_keeps_the_platform_contract() -> TestResult {
     Ok(())
 }
 
+/// No backend takes hold of pid 1 or 0: ending such a tree would signal every process of the
+/// user (`kill(-1)`) or the caller's own group.
+#[test]
+fn no_backend_adopts_pid_one_or_below() {
+    let (fake, native) = (FakePlatformServices::new(), native_platform_services());
+    for platform in [&fake as &dyn PlatformServices, &*native] {
+        for pid in [0, 1] {
+            match platform.adopt(pid) {
+                Err(_) => {}
+                // Never dropped: dropping it is what would signal every process.
+                Ok(tree) => {
+                    std::mem::forget(tree);
+                    panic!("pid {pid} was adopted");
+                }
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_detector_and_the_runner_start_clis_through_the_injected_platform() -> TestResult {

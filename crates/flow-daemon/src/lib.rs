@@ -433,15 +433,21 @@ pub async fn start_daemon_without_clis(config: DaemonConfig) -> Result<RunningDa
 }
 
 /// Same as [`start_daemon`], running the identical startup definition reconciliation while
-/// accepting a custom [`CliProviderDetector`] (e.g., deterministic fake-`PATH` detectors in tests).
+/// accepting a custom [`CliProviderDetector`] (e.g., deterministic fake-`PATH` detectors in tests),
+/// over the fake platform: for tests only.
 pub async fn start_daemon_with_detector(
     config: DaemonConfig,
     provider_detector: Arc<dyn CliProviderDetector>,
 ) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
     let start = (harness_registry, provider_detector);
-    let platform = native_platform_services();
-    start_daemon_inner(config, start, LockOrigin::Daemon, None, platform).await
+    start_daemon_inner(config, start, LockOrigin::Daemon, None, test_platform()).await
+}
+
+/// The platform of the test daemons: no keep-awake, notification or opener of this computer
+/// is ever started by a test (a CLI's process tree is still the real one).
+fn test_platform() -> Arc<dyn PlatformServices> {
+    Arc::new(flow_harnesses::FakePlatformServices::new())
 }
 
 /// Same as [`start_daemon_with_detector`] with the triggers reading `clock` from their first
@@ -454,7 +460,7 @@ pub async fn start_daemon_with_clock(
 ) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
     let start = (harness_registry, provider_detector);
-    let platform = native_platform_services();
+    let platform = test_platform();
     start_daemon_inner(config, start, LockOrigin::Daemon, Some(clock), platform).await
 }
 
@@ -602,7 +608,7 @@ async fn start_daemon_inner(
     // A plan limit hold that clears wakes the sessions YOLO parked on it.
     // The keep-awake and notification preferences in effect from the start; every settings
     // write updates them.
-    let hub = platform_routes::PlatformHub::new(platform, Arc::clone(&attention));
+    let hub = platform_routes::PlatformHub::new(Arc::clone(&platform), Arc::clone(&attention));
     hub.apply_settings(
         &settings::read_user_settings(&config.data_dir)
             .await
@@ -630,7 +636,7 @@ async fn start_daemon_inner(
     let previews = Arc::new(PreviewManager::new(if no_open {
         Arc::new(RecordingPreviewOpener::default()) as Arc<dyn PreviewOpener>
     } else {
-        Arc::new(HostPreviewOpener)
+        Arc::new(HostPreviewOpener::new(platform))
     }));
     let state = AppState {
         data_dir: config.data_dir.clone(),

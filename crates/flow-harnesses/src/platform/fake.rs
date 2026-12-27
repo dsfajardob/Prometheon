@@ -40,6 +40,7 @@ pub struct FakePlatformCalls {
 pub struct FakePlatformServices {
     capabilities: Vec<PlatformCapabilityReport>,
     data_dir: PathBuf,
+    home_dir: Option<PathBuf>,
     executables: BTreeSet<PathBuf>,
     calls: Arc<Mutex<FakePlatformCalls>>,
 }
@@ -70,6 +71,7 @@ impl FakePlatformServices {
         Self {
             capabilities: capabilities.into(),
             data_dir: data_dir.join(DATA_HOME_DIR_NAME),
+            home_dir: None,
             executables: BTreeSet::new(),
             calls: Arc::default(),
         }
@@ -94,6 +96,13 @@ impl FakePlatformServices {
     #[must_use]
     pub fn with_data_dir(mut self, dir: PathBuf) -> Self {
         self.data_dir = dir;
+        self
+    }
+
+    /// The made-up home folder (none by default).
+    #[must_use]
+    pub fn with_home_dir(mut self, dir: PathBuf) -> Self {
+        self.home_dir = Some(dir);
         self
     }
 
@@ -200,6 +209,10 @@ impl PlatformServices for FakePlatformServices {
     fn os_data_dir(&self) -> Option<PathBuf> {
         let usable = self.usable(PlatformCapability::DataDir).is_ok();
         usable.then(|| self.data_dir.clone())
+    }
+
+    fn home_dir(&self) -> Option<PathBuf> {
+        self.home_dir.clone()
     }
 
     fn is_writable_dir(&self, dir: &Path) -> ContractResult<bool> {

@@ -234,6 +234,7 @@ mod tests {
         assert_eq!(report.os, OsKind::current());
         assert!(report.capabilities.is_empty());
         assert_eq!(platform.os_data_dir(), None);
+        assert_eq!(platform.home_dir(), None);
         assert!(platform.is_writable_dir(Path::new("/tmp")).is_err());
         assert!(platform.is_executable(Path::new("/bin/sh")).is_err());
     }

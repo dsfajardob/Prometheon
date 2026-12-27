@@ -4,7 +4,8 @@
     clippy::expect_used,
     clippy::wildcard_enum_match_arm
 )]
-#![cfg(unix)]
+// Only the session cases need a Unix shell for their fake CLI.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 //! The daemon over `FakePlatformServices` (PLATFORM-04): the platform routes inside the local
 //! boundary, the keep-awake guard a running session holds, notifications through the platform,
@@ -13,9 +14,10 @@
 
 mod support;
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     io::{BufRead, BufReader},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
@@ -30,10 +32,10 @@ use axum::{
 use flow_contracts::{
     AgentProfile, AppSettings, AttentionKind, CapabilityAvailability, CliProviderDetector,
     FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, NotificationKind,
-    NotificationPreferences, PlatformCapability, Session,
+    NotificationPreferences, OpenRequest, PlatformCapability, Session,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon,
+    DaemonConfig, HostPreviewOpener, PreviewOpener, RunningDaemon,
     agent_configs::persist_global_agent_profile_file_first,
     cli,
     platform_routes::{Notified, PlatformHub},
@@ -148,20 +150,38 @@ async fn platform_routes_keep_the_settings_and_open_only_local_places() -> TestR
 
     let project = json!({"name": "P", "description": "", "root_path": ws.path()});
     call(&d, Method::POST, "/api/projects", project).await?;
-    std::fs::create_dir(ws.path().join("sub"))?;
+    let sub = ws.path().join("sub");
+    std::fs::create_dir(&sub)?;
+    // A program or a bundle inside a project is never started (fix 1).
+    std::fs::write(ws.path().join("run.command"), "#!/bin/sh\n")?;
+    std::fs::create_dir(ws.path().join("Evil.app"))?;
+    // A network share is refused before the disk is looked at (F9): on Unix `//x` reads as `/x`.
+    let share = format!("/{}", sub.display());
     let path = |p: &Path| json!({"target": "path", "path": p});
     let url = |u: &str| json!({"target": "url", "url": u});
     for (body, status) in [
         (path(data.path()), StatusCode::OK),
-        (path(&ws.path().join("sub")), StatusCode::OK),
+        (path(&sub), StatusCode::OK),
+        (path(&sub.join("..").join("sub")), StatusCode::OK),
         (path(Path::new("/")), StatusCode::FORBIDDEN),
         (path(&ws.path().join("missing")), StatusCode::FORBIDDEN),
+        (path(&ws.path().join("run.command")), StatusCode::FORBIDDEN),
+        (path(&ws.path().join("Evil.app")), StatusCode::FORBIDDEN),
+        (path(Path::new(&share)), StatusCode::FORBIDDEN),
+        (path(Path::new(r"\\host\share\sub")), StatusCode::FORBIDDEN),
         (url("http://127.0.0.1:8421/sessions"), StatusCode::OK),
         (url("http://[::1]:9/"), StatusCode::OK),
         (url("https://example.com/"), StatusCode::FORBIDDEN),
         (url("http://localhost.evil.example/"), StatusCode::FORBIDDEN),
         (url("http://127.0.0.1@evil.example/"), StatusCode::FORBIDDEN),
         (url("file:///etc/passwd"), StatusCode::FORBIDDEN),
+        // Read by `http::Uri` (fix 3): a port is needed, and nothing an opener could split.
+        (url("http://[::1]evil.example/"), StatusCode::FORBIDDEN),
+        (url("http://localhost:80:80/"), StatusCode::FORBIDDEN),
+        (url("http://localhost/"), StatusCode::FORBIDDEN),
+        (url("http://127.0.0.1:8421/a\"b,c"), StatusCode::FORBIDDEN),
+        (url("http://127.0.0.1:8421/a\nb"), StatusCode::FORBIDDEN),
+        (url("HTTP://127.0.0.1:8421/"), StatusCode::FORBIDDEN),
     ] {
         let (got, answer) = send(
             &d,
@@ -175,8 +195,25 @@ async fn platform_routes_keep_the_settings_and_open_only_local_places() -> TestR
             assert_eq!(answer, json!({"outcome": "opened"}), "{body}");
         }
     }
-    assert_eq!(fake.calls().opened.len(), 4);
+    // Every folder is opened by its canonical path (fix 2).
+    let opened = fake.calls().opened;
+    assert_eq!(opened.len(), 5);
+    let canonical = OpenRequest::Path {
+        path: std::fs::canonicalize(&sub)?,
+    };
+    assert_eq!(opened.get(2), Some(&canonical));
+    assert_eq!(opened.get(1), Some(&canonical));
     d.shutdown().await;
+
+    // A preview opens through the platform too (F1).
+    let preview = FakePlatformServices::new();
+    let opener = HostPreviewOpener::new(Arc::new(preview.clone()));
+    opener.open_url("http://127.0.0.1:5173/")?;
+    assert!(opener.open_url("http://127.0.0.1:5173/ x").is_err());
+    let want = OpenRequest::Url {
+        url: "http://127.0.0.1:5173/".into(),
+    };
+    assert_eq!(preview.calls().opened, [want]);
 
     // The launcher opens the browser through the platform, unless told not to.
     let origin = "http://127.0.0.1:8421";
@@ -245,28 +282,73 @@ fn notifications_follow_the_preferences_and_fall_back_to_the_browser() {
             "{want:?}"
         );
     }
+
+    // Ruling 2: a kept "session ended" is shown natively, and nothing is while a tab watches.
+    let fake = FakePlatformServices::new();
+    let attention: Arc<flow_daemon::attention_watch::AttentionWatch> = Arc::default();
+    let hub = PlatformHub::new(Arc::new(fake.clone()), Arc::clone(&attention));
+    hub.apply_settings(&prefs(true, Some(vec![NotificationKind::SessionEnded])));
+    assert_eq!(
+        hub.notify(NotificationKind::SessionEnded, "'a' ended"),
+        Notified::Desktop
+    );
+    let tab = attention.subscribe();
+    assert_eq!(
+        hub.notify(NotificationKind::SessionEnded, "'b' ended"),
+        Notified::InTab
+    );
+    drop(tab);
+    let shown = ("A session ended".to_owned(), "'a' ended".to_owned());
+    assert_eq!(fake.calls().notifications, [shown]);
 }
 
+/// Ruling 1: the folder browser starts at the home folder the platform knows.
+#[tokio::test]
+async fn the_folder_browser_starts_at_the_platform_home() -> TestResult {
+    let (data, home) = (TempDir::new()?, TempDir::new()?);
+    let fake = FakePlatformServices::new().with_home_dir(home.path().to_path_buf());
+    let d = boot(data.path(), no_clis(), &fake).await?;
+    let listed = call(&d, Method::GET, "/api/fs/browse", Value::Null).await?;
+    let want = std::fs::canonicalize(home.path())?;
+    assert_eq!(listed["current_path"], json!(want), "{listed}");
+    let first = listed["shortcuts"].get(0).cloned().unwrap_or_default();
+    assert_eq!(first, json!({"label": "Home", "path": want}));
+    d.shutdown().await;
+    Ok(())
+}
+
+/// F7: the fake hub, which notifies nobody, is built only for tests.
+#[test]
+fn the_fake_hub_is_for_tests_only() -> TestResult {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let routes = std::fs::read_to_string(src.join("platform_routes.rs"))?;
+    let gated = "#[cfg(any(test, feature = \"test-support\"))]\nimpl Default for PlatformHub";
+    assert!(routes.contains(gated));
+    let drivers = std::fs::read_to_string(src.join("session_driver.rs"))?;
+    let gated = "#[cfg(any(test, feature = \"test-support\"))]\nimpl Default for SessionDrivers";
+    assert!(drivers.contains(gated));
+    Ok(())
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn a_running_session_keeps_the_computer_awake_until_paused_and_reads_the_same_after_a_restart()
 -> TestResult {
     let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
     let cli_path = bin.path().join("hermes");
-    let pids = bin.path().join("pids");
+    let (pids, fast) = (bin.path().join("pids"), bin.path().join("fast"));
     let script = format!(
-        "#!/bin/sh\nsleep 60 & echo $! >> '{}'; wait\necho done\n",
+        "#!/bin/sh\n[ -f '{}' ] && echo done && exit 0\nsleep 60 & echo $! >> '{}'; wait\necho done\n",
+        fast.display(),
         pids.display()
     );
     std::fs::write(&cli_path, script)?;
     std::fs::set_permissions(&cli_path, std::fs::Permissions::from_mode(0o755))?;
-    // Read at start: the guard is wanted and notifications are on.
-    let settings = json!({"keep_awake_while_running": true, "notifications": {"enabled": true}});
+    // Read at start: the guard is wanted and only "session ended" notifications are on.
+    let settings = json!({"keep_awake_while_running": true,
+        "notifications": {"enabled": true, "kinds": ["session_ended"]}});
     std::fs::write(data.path().join("settings.json"), settings.to_string())?;
-    let browser_only = CapabilityAvailability::Fallback {
-        note: "browser only".into(),
-    };
-    let fake = FakePlatformServices::new()
-        .with_availability(PlatformCapability::Notifications, browser_only);
+    let fake = FakePlatformServices::new();
     let d = boot(data.path(), Arc::new(FakeHermes(cli_path)), &fake).await?;
     let project = slow_flow(&d, data.path(), ws.path()).await?;
     let req = json!({"project_id": project["id"], "flow_id": "flw_awake", "title": "a", "brief": "Goal",
@@ -290,8 +372,22 @@ async fn a_running_session_keeps_the_computer_awake_until_paused_and_reads_the_s
     }
 
     let uri = format!("/api/sessions/{sid}");
-    // Stop now pauses the session and cuts its run (a plain pause lets the run finish first,
-    // and the computer stays awake for it meanwhile).
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let runs = Arc::clone(&d.state().run_manager);
+    // Fix 4: a plain pause lets the run finish first, and the computer stays awake for it
+    // meanwhile, whatever wakes the driver.
+    call(&d, Method::POST, &format!("{uri}/pause"), json!({})).await?;
+    let status = call(&d, Method::GET, &uri, Value::Null).await?["status"].clone();
+    assert_eq!(status, "Pausing");
+    let drivers = &d.state().session_drivers;
+    drivers
+        .rebuild(Arc::clone(&store), Arc::clone(&runs), sid.clone())
+        .await;
+    assert_eq!(
+        (fake.calls().awake_held, fake.calls().awake_acquired),
+        (1, 2)
+    );
+    // Stop now cuts its run.
     call(&d, Method::POST, &format!("{uri}/stop-now"), json!({})).await?;
     let child: Vec<u32> = std::fs::read_to_string(&pids)?
         .lines()
@@ -313,23 +409,34 @@ async fn a_running_session_keeps_the_computer_awake_until_paused_and_reads_the_s
         "Paused"
     );
 
-    // A notification asked of the session's driver shows in the browser only here.
-    let store = d.state().workspaces.open(ws.path()).await?;
-    let pokes = d.state().attention.pokes();
-    let runs = Arc::clone(&d.state().run_manager);
-    let text = "Review the plan".to_owned();
-    d.state()
-        .session_drivers
-        .notify(
-            (store, runs),
-            sid.clone(),
-            AttentionKind::HumanReviewGate,
-            text,
-        )
-        .await
-        .map_err(|err| err.0.detail)?;
     assert!(fake.calls().notifications.is_empty());
-    assert!(d.state().attention.pokes() > pokes);
+
+    // A session that ends is told natively (no tab watches), and no later pass over it takes a
+    // guard (fix 4, ruling 2).
+    std::fs::write(&fast, "")?;
+    let req = json!({"project_id": project["id"], "flow_id": "flw_awake", "title": "b", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "max_rounds": 1});
+    let ended: Session =
+        serde_json::from_value(call(&d, Method::POST, "/api/sessions", req).await?)?;
+    let shown = ("A session ended".to_owned(), "'b' ended".to_owned());
+    until("the ended session is told", || {
+        fake.calls().notifications == [shown.clone()]
+    })
+    .await?;
+    let ended_uri = format!("/api/sessions/{}", ended.id);
+    let status = call(&d, Method::GET, &ended_uri, Value::Null).await?["status"].clone();
+    assert_eq!(status, "Completed");
+    until("the ended session holds nothing", || {
+        fake.calls().awake_held == 0
+    })
+    .await?;
+    let acquired = fake.calls().awake_acquired;
+    for _ in 0..3 {
+        let (store, runs) = (Arc::clone(&store), Arc::clone(&runs));
+        drivers.ensure(store, runs, ended.id.clone()).await;
+    }
+    assert_eq!(fake.calls().awake_acquired, acquired);
+    assert_eq!(fake.calls().notifications.len(), 1);
 
     // The stored session, its rounds and the project read the same after a restart.
     let reads = [
@@ -355,6 +462,7 @@ async fn a_running_session_keeps_the_computer_awake_until_paused_and_reads_the_s
     Ok(())
 }
 
+#[cfg(unix)]
 async fn until(what: &str, done: impl Fn() -> bool) -> TestResult {
     for _ in 0..300 {
         if done() {
@@ -365,6 +473,7 @@ async fn until(what: &str, done: impl Fn() -> bool) -> TestResult {
     Err(format!("timed out: {what}").into())
 }
 
+#[cfg(unix)]
 /// Saves the agent `agt_awake` of Hermes, the one-step flow `flw_awake` running it and a
 /// project over `ws`, and returns the project.
 async fn slow_flow(d: &RunningDaemon, data: &Path, ws: &Path) -> TestResult<Value> {
@@ -408,12 +517,17 @@ fn the_launcher_resolves_the_data_folder_and_prints_its_address() -> TestResult 
         cmd.env_clear()
             .env("PATH", &empty)
             .env("HOME", &home)
+            .env("APPDATA", &home)
             .env("TMPDIR", tmp.path());
+        // Windows needs it to open a socket; absent elsewhere.
+        if let Some(root) = std::env::var_os("SYSTEMROOT") {
+            cmd.env("SYSTEMROOT", root);
+        }
         cmd.env("RUST_LOG", "off").args(args).stdin(Stdio::null());
         cmd
     };
     let os_home = flow_harnesses::platform::paths::data_home_for(std::env::consts::OS, |name| {
-        (name == "HOME").then(|| home.clone().into_os_string())
+        matches!(name, "HOME" | "APPDATA").then(|| home.clone().into_os_string())
     });
     let chosen = tmp.path().join("chosen");
     for (env, want) in [(None, os_home), (Some(&chosen), Some(chosen.clone()))] {
