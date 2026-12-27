@@ -19,6 +19,8 @@ export function usePlanMeterView(): PlanMeterView | null {
     && (overview.windows.length > 0 || (overview.clis ?? []).some((c) => c.at_limit_until_utc_ms != null));
   useEffect(() => {
     if (!weighed) return undefined;
+    // The first windows are weighed at the time they arrive, not when the app started.
+    setNow(Date.now());
     const tick = setInterval((): void => { setNow(Date.now()); }, PLAN_CLOCK_MS);
     return (): void => { clearInterval(tick); };
   }, [weighed]);
