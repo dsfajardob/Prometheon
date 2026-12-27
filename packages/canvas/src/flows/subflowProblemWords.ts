@@ -4,6 +4,7 @@ import type {
 import { formatNumber, getLocale, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatContextRefProblem } from '../session/repeatProblemWords';
+import { dataFieldText } from './dataFieldWords';
 
 // The flow-step and flow-interface problems of `@prometheon/contracts` in the language in force:
 // the contracts keep the codes and the engine's English sentences, the canvas says them here.
@@ -55,7 +56,7 @@ export function formatSubflowNodeFinding(f: SubflowNodeFinding): string {
 /** A problem of what a flow takes and returns. */
 export function formatFlowInterfaceFinding(f: FlowInterfaceFinding): string {
   switch (f.code) {
-    case 'flow_takes_invalid': return tr('flowInterface.takes', { why: f.why });
+    case 'flow_takes_invalid': return tr('flowInterface.takes', { why: f.field !== undefined ? dataFieldText(f.field) : f.why });
     case 'flow_returns_too_many': return tr('flowInterface.tooMany', { max: count(f.max) });
     case 'flow_return_name_invalid': return tr('flowInterface.nameInvalid', { name: f.name });
     case 'flow_return_name_reserved': return tr('flowInterface.nameReserved', { name: f.name });

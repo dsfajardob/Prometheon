@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import { describeNodeAgent, stepAfterCadence, stepNameRefusal, stepSegment, stepWaitsForMe } from '@prometheon/contracts';
+import { describeNodeAgent, stepAfterCadence, stepSegment, stepWaitsForMe } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowNode,
@@ -37,6 +37,7 @@ import { formatNumber, translate, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey, MessageParams } from '@prometheon/ui';
 import { FlowRepeatDrawer } from './FlowRepeatDrawer';
 import { FlowRoundsManagerPopover } from './FlowRoundsManagerPopover';
+import { stepNameRefusalText } from './validationWords';
 import { useStepHoverStore } from './stepHoverStore';
 
 export interface FlowUpperTimelineHeaderProps {
@@ -574,7 +575,7 @@ export function FlowUpperTimelineHeader(
   const beginRename = (turn: FlowTurnDef, element: HTMLElement): void => {
     skipRenameBlurRef.current = false;
     dismissStepPreview();
-    setRenaming({ stepId: turn.id, left: anchorLeft(element), draft: turn.title, error: stepNameRefusal(turn.title, otherStepNames(turn.id)) });
+    setRenaming({ stepId: turn.id, left: anchorLeft(element), draft: turn.title, error: stepNameRefusalText(turn.title, otherStepNames(turn.id)) });
   };
 
   /** Closes the field without a second commit from its blur, and gives the focus back to the step. */
@@ -685,7 +686,7 @@ export function FlowUpperTimelineHeader(
               value={renaming.draft}
               onChange={(event): void => {
                 const draft = event.currentTarget.value;
-                setRenaming({ ...renaming, draft, error: stepNameRefusal(draft, otherStepNames(turn.id)) });
+                setRenaming({ ...renaming, draft, error: stepNameRefusalText(draft, otherStepNames(turn.id)) });
               }}
               onKeyDown={(event): void => {
                 if (event.key === 'Enter') {

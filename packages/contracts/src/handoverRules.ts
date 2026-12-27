@@ -2,7 +2,8 @@ import type {
   DataFieldDef, DataFieldType, FlowContextSnapshot, FlowGraph, FlowId, FlowInterfaceBreakage, FlowInterfaceDef, FlowNode, FlowReturnDef,
   FlowTurnDef, FlowUsageRef, NodeId, OutputContract, OutputKind, Value,
 } from './bindings';
-import { isValidDataFieldName, validateDataFields } from './agentProfileRules';
+import { dataFieldFindings, dataFieldFindingText, isValidDataFieldName } from './agentProfileRules';
+import type { DataFieldFinding } from './agentProfileRules';
 import { checkContextRef, checkContextRefWithTakes, contextRefProblemText, parseContextRef, quotedName, resolveContextRef } from './contextNames';
 import type { ContextRefProblem } from './contextNames';
 import { trimStepText } from './stepRules';
@@ -38,7 +39,7 @@ export interface FlowInterfaceProblem {
 
 /** One problem of what a flow takes and returns, as a code and the names it is about (`name`: shown, quoted). */
 export type FlowInterfaceFinding =
-  | { readonly code: 'flow_takes_invalid'; readonly why: string }
+  | { readonly code: 'flow_takes_invalid'; readonly why: string; readonly field?: DataFieldFinding }
   | { readonly code: 'flow_returns_too_many'; readonly max: number }
   | { readonly code: 'flow_return_name_invalid' | 'flow_return_name_reserved' | 'flow_return_duplicate'; readonly name: string }
   | { readonly code: 'flow_return_source_invalid'; readonly name: string; readonly problem: ContextRefProblem; readonly text: string };
@@ -131,7 +132,7 @@ export function flowInterfaceFindings(def: FlowInterfaceDef, contracts: Readonly
   const [takes, returns] = [def.takes ?? [], def.returns ?? []];
   const found: FlowInterfaceFinding[] = [];
   if (takes.length > 0) {
-    for (const why of Object.values(validateDataFields(takes))) found.push({ code: 'flow_takes_invalid', why });
+    for (const taken of dataFieldFindings(takes)) found.push({ code: 'flow_takes_invalid', why: dataFieldFindingText(taken), field: taken });
   }
   if (returns.length > FLOW_RETURNS_MAX) return [{ code: 'flow_returns_too_many', max: FLOW_RETURNS_MAX }];
   const names = new Set<string>();

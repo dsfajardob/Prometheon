@@ -33,6 +33,7 @@ import { Badge, formatNumber, getLocale, toast, translate, useI18n } from '@prom
 import type { MessageKey } from '@prometheon/ui';
 
 const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
+import { connectionErrorText } from '../connectionErrorText';
 import { resolveFlowEdgePresentation } from './FlowEdgeRenderers';
 import {
   ArrowRight,
@@ -422,6 +423,7 @@ export function FlowGraphListView(
   const lastConnectionError = useFlowGraphStore(
     (state) => state.lastConnectionError,
   );
+  const lastConnectionErrorNote = useFlowGraphStore((state) => state.lastConnectionErrorNote);
   const selectNode = useFlowGraphStore((state) => state.selectNode);
   const assignNodeToTurn = useFlowGraphStore((state) => state.assignNodeToTurn);
   const quickConnectNewAgent = useFlowGraphStore(
@@ -662,7 +664,7 @@ export function FlowGraphListView(
             role="alert"
             className="rounded-md bg-status-error/12 px-3 py-2 text-xs text-status-error"
           >
-            {lastConnectionError}
+            {connectionErrorText(lastConnectionError, lastConnectionErrorNote)}
           </div>
         ) : null}
 

@@ -274,6 +274,7 @@ export function DedicatedFlowGraphView(
   const edges = useFlowGraphStore((state) => state.edges);
   const isFlowDirty = useFlowGraphStore((state) => state.isDirty);
   const validationDiagnostics = useFlowGraphStore((state) => state.validationDiagnostics);
+  const validationFindings = useFlowGraphStore((state) => state.validationFindings);
   const isValidatingDraft = useFlowGraphStore((state) => state.isValidatingDraft);
   const harnesses = useAgentRosterStore((state) => state.harnesses);
   const catalogSaved = useCatalogStore((state) => state.saved);
@@ -1014,7 +1015,7 @@ export function DedicatedFlowGraphView(
           {isValidationPanelOpen ? (
             <div className="absolute top-3 right-3 z-30">
               <FlowValidationPanel
-                diagnostics={validationDiagnostics} nodes={nodes} turns={orderedSteps} isValidating={isValidatingDraft}
+                diagnostics={validationDiagnostics} findings={validationFindings} nodes={nodes} turns={orderedSteps} isValidating={isValidatingDraft}
                 onSelectDiagnostic={handleSelectDiagnostic} onClose={(): void => { setIsValidationPanelOpen(false); }}
               />
             </div>

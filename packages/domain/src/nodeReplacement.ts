@@ -814,7 +814,7 @@ function evaluateCandidate(params: {
   for (const error of validationErrors) {
     const formatted = formatValidationError(error);
     if (!reasons.includes(formatted)) {
-      refuse(formatted, { code: 'validation', text: formatted });
+      refuse(formatted, { code: 'validation', text: formatted, error });
     }
   }
 

@@ -16,6 +16,7 @@ import type {
 import { Badge, Button, Input, Panel, cn, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { replacementMessageText } from './nodeReplacementText';
+import type { ValidationErrorWords } from './nodeReplacementText';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -73,6 +74,8 @@ export interface NodeReplacementPanelProps {
     replacementNode: FlowNode,
     remappedEdges: readonly FlowEdge[],
   ) => void;
+  /** Says the graph errors that refuse a candidate, in the person's language. */
+  readonly validationText?: ValidationErrorWords | undefined;
 }
 
 type CandidateKindFilter = 'all' | ReplacementCandidateKindView;
@@ -148,9 +151,9 @@ const shownLabel = (c: ReplacementCandidateView): string =>
   c.labelMessage !== undefined ? replacementMessageText(c.labelMessage) : c.label;
 const shownSubtitle = (c: ReplacementCandidateView): string =>
   c.subtitleMessage !== undefined ? replacementMessageText(c.subtitleMessage) : c.subtitle;
-const shownReasons = (c: ReplacementCandidateView): readonly string[] =>
+const shownReasons = (c: ReplacementCandidateView, validationText?: ValidationErrorWords): readonly string[] =>
   c.incompatibilityMessages?.length === c.incompatibilityReasons.length
-    ? c.incompatibilityMessages.map(replacementMessageText)
+    ? c.incompatibilityMessages.map((m) => replacementMessageText(m, validationText))
     : c.incompatibilityReasons;
 
 function matchesFilter(
@@ -204,6 +207,7 @@ function NodeReplacementPanelBody(
     incidentUpstreamCount,
     incidentDownstreamCount,
     onReplaceNode,
+    validationText,
   } = props;
 
   const { t } = useI18n();
@@ -629,7 +633,7 @@ function NodeReplacementPanelBody(
                         <span>{t('nodeReplace.connectionIssues')}</span>
                       </div>
                       <ul className="list-disc space-y-0.5 pl-5 text-foreground/90">
-                        {shownReasons(candidate).map(
+                        {shownReasons(candidate, validationText).map(
                           (reason, index) => (
                             <li
                               key={`${candidate.candidateId}-reason-${String(index)}`}

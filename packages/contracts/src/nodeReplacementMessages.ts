@@ -1,4 +1,4 @@
-import type { FlowInputMediaKind } from './bindings';
+import type { FlowInputMediaKind, ValidationError } from './bindings';
 import type { LoopEndConditionSummary } from './loopPolicyRules';
 import type { NodeKindTag } from './plugins';
 
@@ -20,7 +20,7 @@ export type NodeReplacementMessage =
   | { readonly code: 'loop_data'; readonly label: string; readonly output: string; readonly edge: string; readonly loop: string }
   | { readonly code: 'loop_answer'; readonly loop: string; readonly label: string }
   | { readonly code: 'auto_decision'; readonly label: string; readonly output: string; readonly gate: string }
-  | { readonly code: 'validation'; readonly text: string }
+  | { readonly code: 'validation'; readonly text: string; readonly error?: ValidationError }
   | { readonly code: 'lost_prompt' }
   | { readonly code: 'lost_globs'; readonly globs: string }
   | { readonly code: 'lost_gate_role'; readonly role: string }

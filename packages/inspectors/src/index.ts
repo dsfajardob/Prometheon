@@ -69,6 +69,7 @@ export type {
 } from './AssetAndDiffPanel';
 export { NodeReplacementPanel } from './NodeReplacementPanel';
 export { replacementMessageText } from './nodeReplacementText';
+export type { ValidationErrorWords } from './nodeReplacementText';
 export type {
   NodeReplacementEvaluationView,
   NodeReplacementPanelProps,

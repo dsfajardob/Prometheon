@@ -1,10 +1,14 @@
 import type { ReactElement } from 'react';
 import type { FlowNode, FlowTurnDef, ValidationDiagnostic } from '@prometheon/contracts';
+import type { ValidationFinding } from '@prometheon/domain';
 import { Badge, formatNumber, useI18n } from '@prometheon/ui';
 import { AlertCircle, AlertTriangle, CheckCircle2, X } from 'lucide-react';
+import { diagnosticText } from './validationWords';
 
 export interface FlowValidationPanelProps {
   readonly diagnostics: readonly ValidationDiagnostic[];
+  /** The latest local check, which says each diagnostic in the person's language. */
+  readonly findings?: readonly ValidationFinding[] | undefined;
   readonly nodes: readonly FlowNode[];
   readonly turns: readonly FlowTurnDef[];
   readonly isValidating?: boolean | undefined;
@@ -22,7 +26,7 @@ function targetLabelFor(d: ValidationDiagnostic, nodes: readonly FlowNode[], tur
 }
 
 export function FlowValidationPanel(props: FlowValidationPanelProps): ReactElement {
-  const { diagnostics, nodes, turns, isValidating = false, onSelectDiagnostic, onClose } = props;
+  const { diagnostics, findings, nodes, turns, isValidating = false, onSelectDiagnostic, onClose } = props;
   const errors = diagnostics.filter((d) => d.severity === 'error');
   const warnings = diagnostics.filter((d) => d.severity === 'warning');
   const ordered = [...errors, ...warnings];
@@ -68,7 +72,7 @@ export function FlowValidationPanel(props: FlowValidationPanelProps): ReactEleme
                         {target !== null ? <span className="truncate font-medium text-[11px] text-foreground">{target}</span> : null}
                         <span className="font-mono text-[10px] text-muted-foreground">{d.code}</span>
                       </div>
-                      <span className="text-[11px] leading-4 text-foreground">{d.message}</span>
+                      <span className="text-[11px] leading-4 text-foreground">{diagnosticText(d, findings, { nodes })}</span>
                     </div>
                   </button>
                 </li>
