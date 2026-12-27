@@ -10,6 +10,7 @@ import type {
   BreakReason,
   HarnessOverview,
   FlowRepeat,
+  LiveWorkerState,
   RepeatMode,
   RouteTarget,
   Session,
@@ -222,6 +223,11 @@ export function formatTurnStatusLabel(status: TurnStatus): string {
       return unreachable;
     }
   }
+}
+
+/** What an agent at work does now, in the language in force ("Thinking", "Using Bash", …). */
+export function formatLiveStateLabel(state: LiveWorkerState): string {
+  return state.kind === 'tool_call' ? tr('live.state.tool_call', { tool: state.tool_name }) : tr(`live.state.${state.kind}`);
 }
 
 export function formatSessionStatusDotClass(status: SessionStatus): string {

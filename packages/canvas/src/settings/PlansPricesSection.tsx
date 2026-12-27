@@ -7,7 +7,7 @@ import {
   PLAN_WORTH_OMITTED_TEXT, Spec002ApiError, createPlansApiClient, formatDollars, pastWholeMonths, useAgentRosterStore,
 } from '@prometheon/domain';
 import type { PlansApiClient, WorkerApiClient } from '@prometheon/domain';
-import { Badge, Button, Input, NativeSelect } from '@prometheon/ui';
+import { Badge, Button, Input, NativeSelect, useI18n } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { SettingsClientsContext } from './SettingsPage';
 
@@ -337,9 +337,10 @@ export default function PlansPricesSection(props: SettingsSectionProps): ReactEl
   );
   const [revision, setRevision] = useState<number>(0);
   const [nowUtcMs] = useState<number>(() => Date.now());
+  const { t } = useI18n();
   // Each editor saves on its own; nothing here is held back from a section switch.
   useEffect((): void => { onDirtyChange(false); }, [onDirtyChange]);
-  if (client === null) return <p className="text-xs text-muted-foreground">Prices are read from the daemon.</p>;
+  if (client === null) return <p className="text-xs text-muted-foreground">{t('plansPrices.fromDaemon')}</p>;
   return (
     <div className="flex flex-col gap-10">
       <section data-testid="settings-section-plan-prices" aria-labelledby="settings-section-plan-prices-heading">
