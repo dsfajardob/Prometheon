@@ -12,7 +12,7 @@ import type {
   NodeKindTag,
   OutputKind,
 } from '@prometheon/contracts';
-import { Badge, Button, Input, Panel, cn } from '@prometheon/ui';
+import { Badge, Button, Input, Panel, cn, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import {
   AlertTriangle,
@@ -76,26 +76,7 @@ interface ConfirmationFeedback {
 }
 
 function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
-  switch (tag) {
-    case 'Start':
-      return 'Start';
-    case 'End':
-      return 'End';
-    case 'Input':
-      return 'Input';
-    case 'Agent':
-      return 'Agent';
-    case 'Code':
-      return 'Code';
-    case 'LoopController':
-      return 'Loop';
-    case 'Router':
-      return 'Router';
-    case 'SubFlow':
-      return 'Flow';
-    default:
-      return tag satisfies never;
-  }
+  return translate(getLocale(), `inspector.kind.${tag}`);
 }
 
 function getOutputKindBadgeTone(kind: OutputKind): BadgeTone {
@@ -153,7 +134,7 @@ function resolveAssignedTurnLabel(
   if (turnId !== null && turnId.trim().length > 0) {
     return turnId;
   }
-  return 'Unassigned';
+  return translate(getLocale(), 'nodeReplace.unassigned');
 }
 
 function matchesFilter(
@@ -207,6 +188,7 @@ function NodeReplacementPanelBody(
     onReplaceNode,
   } = props;
 
+  const { t } = useI18n();
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [kindFilter, setKindFilter] = useState<CandidateKindFilter>('all');
   const [isIncompatibleOpen, setIsIncompatibleOpen] = useState<boolean>(false);
@@ -254,7 +236,7 @@ function NodeReplacementPanelBody(
   );
 
   const renderSummaryHeader = (): ReactElement => (
-    <Panel title="Selected Node" testId="replace-current-summary">
+    <Panel title={t('nodeReplace.selected')} testId="replace-current-summary">
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="truncate text-sm font-semibold text-card-foreground">
@@ -271,14 +253,14 @@ function NodeReplacementPanelBody(
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span>
-            Turn:{' '}
+            {t('nodeReplace.turn')}{' '}
             <span className="font-medium text-card-foreground">
               {assignedTurnLabel}
             </span>
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono text-[11px] tabular-nums text-foreground">
-            {`${String(incidentCounts.upstream)} upstream · ${String(incidentCounts.downstream)} downstream`}
+            {t('nodeReplace.counts', { up: incidentCounts.upstream, down: incidentCounts.downstream })}
           </span>
         </div>
       </div>
@@ -300,11 +282,11 @@ function NodeReplacementPanelBody(
           />
           <div className="space-y-1">
             <p className="font-semibold text-card-foreground">
-              Replacement unavailable
+              {t('nodeReplace.unavailable')}
             </p>
             <p className="leading-5 text-muted-foreground">
               {evaluation.nonReplaceableReason ??
-                'This node cannot be replaced.'}
+                t('nodeReplace.cannot')}
             </p>
           </div>
         </div>
@@ -328,7 +310,7 @@ function NodeReplacementPanelBody(
               aria-hidden="true"
             />
             <span>
-              Replaced node with{' '}
+              {t('nodeReplace.replacedWith')}{' '}
               <strong className="font-semibold text-foreground">
                 {confirmation.label}
               </strong>
@@ -342,7 +324,7 @@ function NodeReplacementPanelBody(
             }}
             className="rounded-sm text-[11px] font-medium text-status-success underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
           >
-            Dismiss
+            {t('nodeReplace.dismiss')}
           </button>
         </div>
       ) : null}
@@ -359,8 +341,8 @@ function NodeReplacementPanelBody(
             onChange={(event): void => {
               setSearchQuery(event.target.value);
             }}
-            placeholder="Search compatible agents or nodes..."
-            ariaLabel="Search compatible agents or nodes"
+            placeholder={t('nodeReplace.searchPlaceholder')}
+            ariaLabel={t('nodeReplace.search')}
             testId="replace-candidate-search"
             className="rounded-lg pl-8 pr-3"
           />
@@ -368,7 +350,7 @@ function NodeReplacementPanelBody(
 
         <div
           role="group"
-          aria-label="Filter replacement candidates by kind"
+          aria-label={t('nodeReplace.filter')}
           className="flex items-center gap-1 rounded-lg bg-muted p-0.5"
         >
           <button
@@ -385,7 +367,7 @@ function NodeReplacementPanelBody(
                 : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
             )}
           >
-            All
+            {t('nodeReplace.all')}
           </button>
           <button
             type="button"
@@ -401,7 +383,7 @@ function NodeReplacementPanelBody(
                 : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
             )}
           >
-            Agents
+            {t('nodeReplace.agents')}
           </button>
           <button
             type="button"
@@ -417,19 +399,19 @@ function NodeReplacementPanelBody(
                 : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
             )}
           >
-            Nodes
+            {t('nodeReplace.nodes')}
           </button>
         </div>
       </div>
 
       <section
-        aria-label="Compatible replacement candidates"
+        aria-label={t('nodeReplace.compatibleAria')}
         data-testid="replace-compatible-list"
         className="space-y-2.5"
       >
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-medium text-muted-foreground">
-            Compatible candidates
+            {t('nodeReplace.compatible')}
           </h3>
           <Badge
             tone={filteredCompatible.length > 0 ? 'success' : 'neutral'}
@@ -446,8 +428,8 @@ function NodeReplacementPanelBody(
             className="rounded-xl border border-border bg-card p-4 text-xs text-muted-foreground"
           >
             {normalizedQuery.length > 0 || kindFilter !== 'all'
-              ? 'No compatible replacements match the current search or filter.'
-              : 'No compatible agents or node kinds satisfy all upstream and downstream port contracts.'}
+              ? t('nodeReplace.noMatch')
+              : t('nodeReplace.noneCompatible')}
           </div>
         ) : (
           <ul className="space-y-2.5">
@@ -464,7 +446,7 @@ function NodeReplacementPanelBody(
                         {candidate.label}
                       </span>
                       <Badge tone="neutral">
-                        {candidate.candidateKind === 'agent' ? 'Agent' : 'Node'}
+                        {t(candidate.candidateKind === 'agent' ? 'inspector.kind.Agent' : 'nodeReplace.node')}
                       </Badge>
                       {candidate.outputKind !== null ? (
                         <Badge
@@ -495,13 +477,13 @@ function NodeReplacementPanelBody(
                     }}
                   >
                     <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
-                    <span>Replace</span>
+                    <span>{t('nodeReplace.replace')}</span>
                   </Button>
                 </div>
 
                 <div className="flex items-center gap-1.5 text-[11px] text-status-running">
                   <span className="font-mono tabular-nums">
-                    {`${String(candidate.preservedUpstreamCount)} upstream · ${String(candidate.preservedDownstreamCount)} downstream preserved`}
+                    {t('nodeReplace.preserved', { up: candidate.preservedUpstreamCount, down: candidate.preservedDownstreamCount })}
                   </span>
                 </div>
 
@@ -515,7 +497,7 @@ function NodeReplacementPanelBody(
                         className="h-3.5 w-3.5 shrink-0"
                         aria-hidden="true"
                       />
-                      <span>Configuration not preserved</span>
+                      <span>{t('nodeReplace.configLost')}</span>
                     </div>
                     <ul className="list-disc space-y-0.5 pl-5 text-foreground/90">
                       {candidate.lostConfigWarnings.map((warning, index) => (
@@ -533,7 +515,7 @@ function NodeReplacementPanelBody(
       </section>
 
       <section
-        aria-label="Incompatible replacement candidates"
+        aria-label={t('nodeReplace.incompatibleAria')}
         data-testid="replace-incompatible-section"
         className="border-t border-border pt-3"
       >
@@ -559,7 +541,7 @@ function NodeReplacementPanelBody(
               />
             )}
             <span className="tabular-nums">
-              {`Incompatible candidates (${String(filteredIncompatible.length)})`}
+              {t('nodeReplace.incompatibleCount', { count: filteredIncompatible.length })}
             </span>
           </span>
           <Badge
@@ -574,7 +556,7 @@ function NodeReplacementPanelBody(
           <div className="mt-2.5 space-y-2.5">
             {filteredIncompatible.length === 0 ? (
               <p className="rounded-xl border border-border bg-card p-3 text-xs text-muted-foreground">
-                No incompatible candidates match the current search or filter.
+                {t('nodeReplace.noIncompatibleMatch')}
               </p>
             ) : (
               <ul className="space-y-2.5">
@@ -591,9 +573,7 @@ function NodeReplacementPanelBody(
                             {candidate.label}
                           </span>
                           <Badge tone="neutral">
-                            {candidate.candidateKind === 'agent'
-                              ? 'Agent'
-                              : 'Node'}
+                            {t(candidate.candidateKind === 'agent' ? 'inspector.kind.Agent' : 'nodeReplace.node')}
                           </Badge>
                           {candidate.outputKind !== null ? (
                             <Badge
@@ -617,7 +597,7 @@ function NodeReplacementPanelBody(
                         data-testid={`replace-disabled-${candidate.candidateId}`}
                         className="inline-flex h-7 shrink-0 cursor-not-allowed items-center justify-center rounded-lg bg-status-error/12 px-2.5 text-xs font-medium text-status-error opacity-70"
                       >
-                        Incompatible
+                        {t('nodeReplace.incompatible')}
                       </button>
                     </div>
 
@@ -627,7 +607,7 @@ function NodeReplacementPanelBody(
                           className="h-3.5 w-3.5 shrink-0"
                           aria-hidden="true"
                         />
-                        <span>Connection incompatibilities</span>
+                        <span>{t('nodeReplace.connectionIssues')}</span>
                       </div>
                       <ul className="list-disc space-y-0.5 pl-5 text-foreground/90">
                         {candidate.incompatibilityReasons.map(
