@@ -102,12 +102,12 @@ function nearLimit(count: number, max: number): boolean {
 }
 
 /** Why the daemon would refuse this message, as a sentence; null when it fits. */
-function limitProblem(text: string, files: readonly File[], limits: ChatLimits, s: ChatStrings): string | null {
-  if (charCount(text) > limits.max_chars) return s.tooLong(limits.max_chars);
-  if (files.length > limits.max_attachments) return s.tooManyFiles(limits.max_attachments);
-  if (findSecretPatternMatches(text).length > 0) return s.secret;
+function limitProblem(text: string, files: readonly File[], limits: ChatLimits, words: ChatStrings): string | null {
+  if (charCount(text) > limits.max_chars) return words.tooLong(limits.max_chars);
+  if (files.length > limits.max_attachments) return words.tooManyFiles(limits.max_attachments);
+  if (findSecretPatternMatches(text).length > 0) return words.secret;
   const big = files.find((file) => file.size > limits.max_attachment_bytes);
-  return big === undefined ? null : s.tooBig(big.name, limits.max_attachment_bytes);
+  return big === undefined ? null : words.tooBig(big.name, limits.max_attachment_bytes);
 }
 
 interface LeadingMention { readonly start: number; readonly end: number; readonly query: string }
@@ -121,12 +121,12 @@ function leadingMention(text: string, caret: number): LeadingMention | null {
   return caret > start && caret <= end ? { start, end, query: text.slice(start + 1, caret).toLowerCase() } : null;
 }
 
-function roleLabel(message: ChatMessage, targets: readonly ChatMentionTarget[], s: ChatStrings): string {
+function roleLabel(message: ChatMessage, targets: readonly ChatMentionTarget[], words: ChatStrings): string {
   switch (message.role) {
-    case 'user': return s.you;
-    case 'orchestrator': return s.orchestrator;
-    case 'agent': return targets.find((t) => t.node_id === message.agent_node_id)?.name ?? s.agent;
-    case 'system': return s.note;
+    case 'user': return words.you;
+    case 'orchestrator': return words.orchestrator;
+    case 'agent': return targets.find((t) => t.node_id === message.agent_node_id)?.name ?? words.agent;
+    case 'system': return words.note;
     default: {
       const unreachable: never = message.role;
       return unreachable;
@@ -135,10 +135,10 @@ function roleLabel(message: ChatMessage, targets: readonly ChatMentionTarget[], 
 }
 
 /** `<agent> · <CLI> · <model>`, the model by its label in that CLI's descriptor; null without an attribution. */
-function attributionText(attribution: AgentAttribution | null | undefined, harnesses: readonly HarnessOverview[], s: ChatStrings): string | null {
+function attributionText(attribution: AgentAttribution | null | undefined, harnesses: readonly HarnessOverview[], words: ChatStrings): string | null {
   if (attribution == null) return null;
   const id = attribution.model_id ?? null;
-  const model = id === null ? s.defaultModel : getModelsForProvider(harnesses, attribution.harness_id).find((m) => m.id === id)?.label ?? id;
+  const model = id === null ? words.defaultModel : getModelsForProvider(harnesses, attribution.harness_id).find((m) => m.id === id)?.label ?? id;
   return `${attribution.agent_name} · ${attribution.harness_display_name} · ${model}`;
 }
 
@@ -146,12 +146,12 @@ const openOrchestratorSettings = (): void => { useNavigationStore.getState().ope
 
 /** An attribution as one muted link to Settings > Orchestrator, where who answers is chosen. */
 function AttributionLink(props: { readonly text: string; readonly testId: string }): ReactElement {
-  const s = useChatStrings();
+  const words = useChatStrings();
   return (
     <button
       type="button"
       data-testid={props.testId}
-      title={s.changeAnswers}
+      title={words.changeAnswers}
       onClick={openOrchestratorSettings}
       className="min-w-0 truncate rounded-sm text-left underline-offset-2 transition-colors hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
     >
@@ -182,12 +182,12 @@ interface ChatFile {
 const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactElement {
   const { message, label, attribution, fileNames, artifacts, explainsRole = false } = props;
   const { locale } = useI18n();
-  const s = useChatStrings();
+  const words = useChatStrings();
   const time = formatTime(message.created_at_utc_ms, locale);
   const fileList = message.attachment_ids.length === 0 ? null : (
     <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]">
       {message.attachment_ids.map((id) => {
-        const name = fileNames[id]?.name ?? s.file;
+        const name = fileNames[id]?.name ?? words.file;
         return (
           <li key={id} className="min-w-0 max-w-full">
             {artifacts === null ? <span className="block truncate" title={name}>{name}</span> : fileNames[id]?.picture === true ? (
@@ -242,7 +242,7 @@ export function SessionChatToggle(props: { readonly open: boolean; readonly onTo
   const { open, onToggle } = props;
   const wrapRef = useRef<HTMLSpanElement>(null);
   const wasOpen = useRef(open);
-  const s = useChatStrings();
+  const words = useChatStrings();
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent): void => {
       if (event.key.toLowerCase() !== 'c' || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -264,9 +264,9 @@ export function SessionChatToggle(props: { readonly open: boolean; readonly onTo
   }, [open]);
   return (
     <span ref={wrapRef} className="contents">
-      <Button variant="ghost" size="sm" testId="session-chat-toggle" ariaPressed={open} title={s.toggleHint} onClick={onToggle}>
+      <Button variant="ghost" size="sm" testId="session-chat-toggle" ariaPressed={open} title={words.toggleHint} onClick={onToggle}>
         <MessageSquare />
-        {s.title}
+        {words.title}
       </Button>
     </span>
   );
@@ -289,7 +289,7 @@ interface SentMessage { readonly chatId: ChatId; readonly id: ChatMessageId; rea
 /** The session's conversation: one thread at a time, its messages, and one composer. */
 export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const { sessionId, client, streamClient, drafts, focusKey, onClose } = props;
-  const s = useChatStrings();
+  const words = useChatStrings();
   const storeStream = useSessionStore((s) => s.eventStreamClient);
   const stream = streamClient ?? storeStream;
   const artifacts = useSessionStore((s) => s.artifactsClient);
@@ -393,9 +393,9 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   }, [drafts, sessionId]);
 
   const feedState = thread?.loaded !== true
-    ? (chat?.error != null ? s.loadFailed : messages.length === 0 ? s.loading : null)
-    : messages.length === 0 ? s.empty : null;
-  const footer = lastSent?.chatId !== chatId ? null : awaiting ? s.waiting : lastSent.unanswered ? s.noReply : null;
+    ? (chat?.error != null ? words.loadFailed : messages.length === 0 ? words.loading : null)
+    : messages.length === 0 ? words.empty : null;
+  const footer = lastSent?.chatId !== chatId ? null : awaiting ? words.waiting : lastSent.unanswered ? words.noReply : null;
   // After each render: follow the newest message only while the reader is at the bottom, and
   // put the caret after a mention just chosen.
   useLayoutEffect(() => {
@@ -420,7 +420,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   }, [artifacts, chatId, unnamed]);
 
   const targets = listing?.mention_targets ?? [];
-  const answers = attributionText(listing?.responder, harnesses, s);
+  const answers = attributionText(listing?.responder, harnesses, words);
   const mention = leadingMention(draft, caret);
   const candidates = mention === null ? [] : targets.filter((t) => [t.name, t.node_id].some((word) => word.toLowerCase().startsWith(mention.query)));
   const caretKey = `${draft}\0${String(caret)}`;
@@ -433,7 +433,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   };
   const createThread = async (): Promise<void> => {
     const created = await useChatStore.getState().createThread(client, sessionId, {});
-    if (created === null) setNotice(s.createFailed);
+    if (created === null) setNotice(words.createFailed);
     else switchThread(created.id);
     composerRef.current?.focus();
   };
@@ -480,7 +480,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   };
   const send = async (): Promise<void> => {
     if (!canSend) return;
-    const problem = limitProblem(content, sentFiles, listing.limits, s);
+    const problem = limitProblem(content, sentFiles, listing.limits, words);
     if (problem !== null) {
       setNotice(problem);
       takeFocusBack();
@@ -506,7 +506,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
       const attachments = await Promise.all(sentFiles.map(readAttachment));
       const answer = await useChatStore.getState().sendMessage(watched, chatId, { content, ...(attachments.length > 0 ? { attachments } : {}) });
       if (answer === null) {
-        setNotice(refusal ?? s.sendFailed);
+        setNotice(refusal ?? words.sendFailed);
         return;
       }
       back = null;
@@ -519,7 +519,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
       // The note listing whom one can ask is stored with the message: fetch it if the stream is late.
       if (unknown) void useChatStore.getState().loadMessages(client, chatId);
     } catch {
-      setNotice(s.readFailed);
+      setNotice(words.readFailed);
     } finally {
       inFlight.current = null;
       settle(back);
@@ -569,28 +569,28 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const threadActions = listing === null ? null : (
     <>
       {listing.chats.length < 2 ? null : (
-        <Select value={chatId ?? ''} onValueChange={switchThread} ariaLabel={s.threads} testId="chat-thread-switcher" className="-my-0.5 w-40">
-          {listing.chats.map((c) => <SelectItem key={c.id} value={c.id}>{c.is_default ? s.mainThread : c.title}</SelectItem>)}
+        <Select value={chatId ?? ''} onValueChange={switchThread} ariaLabel={words.threads} testId="chat-thread-switcher" className="-my-0.5 w-40">
+          {listing.chats.map((c) => <SelectItem key={c.id} value={c.id}>{c.is_default ? words.mainThread : c.title}</SelectItem>)}
         </Select>
       )}
-      <Button variant="ghost" size="icon-sm" testId="chat-new-thread" ariaLabel={s.newThread} title={s.newThread} onClick={() => { void createThread(); }}>
+      <Button variant="ghost" size="icon-sm" testId="chat-new-thread" ariaLabel={words.newThread} title={words.newThread} onClick={() => { void createThread(); }}>
         <Plus />
       </Button>
     </>
   );
 
   return (
-    <DrawerShell title={s.title} onClose={onClose} headerActions={threadActions} testId={DRAWER_TEST_ID} defaultWidth={384} resizable storageKey={DRAWER_WIDTH_KEY}>
+    <DrawerShell title={words.title} onClose={onClose} headerActions={threadActions} testId={DRAWER_TEST_ID} defaultWidth={384} resizable storageKey={DRAWER_WIDTH_KEY}>
       <div className="flex h-full flex-col">
         {answers === null ? null : (
           <div className="mb-2 shrink-0">
             <p data-testid="chat-responder" className="flex min-w-0 items-baseline gap-1 text-[11px] text-muted-foreground">
-              <span className="shrink-0">{s.answers}</span>{' '}
+              <span className="shrink-0">{words.answers}</span>{' '}
               <AttributionLink text={answers} testId="chat-responder-link" />
             </p>
             {listing?.responder?.harness_id === 'Codex' ? (
               <p data-testid="chat-responder-codex-note" className="mt-0.5 text-[11px] text-muted-foreground">
-                {s.codexNote}
+                {words.codexNote}
               </p>
             ) : null}
           </div>
@@ -598,18 +598,18 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
         <div
           ref={feedRef}
           role="log"
-          aria-label={s.feed}
+          aria-label={words.feed}
           data-testid="chat-feed"
           onScroll={(event) => { const el = event.currentTarget; followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32; }}
           className="min-h-0 flex-1 space-y-3 overflow-y-auto"
         >
-          {feedState === null ? null : <p role={feedState === s.loadFailed ? 'alert' : 'status'} className="text-xs text-muted-foreground">{feedState}</p>}
+          {feedState === null ? null : <p role={feedState === words.loadFailed ? 'alert' : 'status'} className="text-xs text-muted-foreground">{feedState}</p>}
           {messages.map((message) => (
             <MessageItem
               key={message.id}
               message={message}
-              label={roleLabel(message, targets, s)}
-              attribution={message.role === 'orchestrator' || message.role === 'agent' ? attributionText(message.attribution, harnesses, s) : null}
+              label={roleLabel(message, targets, words)}
+              attribution={message.role === 'orchestrator' || message.role === 'agent' ? attributionText(message.attribution, harnesses, words) : null}
               fileNames={fileNames}
               artifacts={artifacts}
               explainsRole={message.id === firstOrchestratorId}
@@ -621,7 +621,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
 
         <div className="relative mt-3 flex flex-col gap-2">
           {listOpen ? (
-            <ul id={listId} role="listbox" aria-label={s.mentions} data-testid="chat-mention-list" className="absolute inset-x-0 bottom-full z-10 mb-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-pop">
+            <ul id={listId} role="listbox" aria-label={words.mentions} data-testid="chat-mention-list" className="absolute inset-x-0 bottom-full z-10 mb-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-pop">
               {candidates.map((target, index) => (
                 <li
                   key={target.node_id}
@@ -644,7 +644,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
                   <span className="truncate" title={file.name}>{file.name}</span>
                   <button
                     type="button"
-                    aria-label={s.remove(file.name)}
+                    aria-label={words.remove(file.name)}
                     onClick={() => { setFiles((held) => held.filter((_, i) => i !== index)); setNotice(null); composerRef.current?.focus(); }}
                     className={cn('rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground', FOCUS_RING)}
                   >
@@ -664,11 +664,11 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
             rows={3}
             value={draft}
             data-testid="chat-composer"
-            aria-label={s.composer}
+            aria-label={words.composer}
             aria-autocomplete="list"
             aria-controls={listOpen ? listId : undefined}
             aria-activedescendant={listOpen ? `${listId}-${String(active)}` : undefined}
-            placeholder={targets.length > 0 ? s.placeholderMentions : s.placeholder}
+            placeholder={targets.length > 0 ? words.placeholderMentions : words.placeholder}
             onChange={(event) => { editDraft(event.target.value, event.target.selectionStart); }}
             onSelect={(event) => { setCaret(event.currentTarget.selectionStart); }}
             onKeyDown={onComposerKey}
@@ -679,22 +679,22 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
           </AttachmentPasteZone>
           <div className="flex items-center gap-2">
             <input ref={fileInputRef} type="file" multiple hidden data-testid="chat-file-input" onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-            <Button variant="ghost" size="icon-sm" ariaLabel={s.attach} title={s.attach} disabled={sending} onClick={() => { fileInputRef.current?.click(); }} className="mr-auto">
+            <Button variant="ghost" size="icon-sm" ariaLabel={words.attach} title={words.attach} disabled={sending} onClick={() => { fileInputRef.current?.click(); }} className="mr-auto">
               <Paperclip />
             </Button>
             {showFiles ? (
               <span data-testid="chat-file-count" className={cn('shrink-0 text-[11px] tabular-nums', files.length > (limits?.max_attachments ?? 0) ? 'text-status-error' : 'text-muted-foreground')}>
-                {s.files(files.length, limits?.max_attachments ?? 0)}
+                {words.files(files.length, limits?.max_attachments ?? 0)}
               </span>
             ) : null}
             {showChars ? (
               <span data-testid="chat-char-count" className={cn('shrink-0 text-[11px] tabular-nums', chars > (limits?.max_chars ?? 0) ? 'text-status-error' : 'text-muted-foreground')}>
-                {s.chars(chars, limits?.max_chars ?? 0)}
+                {words.chars(chars, limits?.max_chars ?? 0)}
               </span>
             ) : null}
             <OfflineGuard control="chat-send">{() => (
               <Button variant="secondary" size="sm" testId="chat-send" disabled={!canSend} onClick={() => { void send(); }}>
-                {s.send}
+                {words.send}
               </Button>
             )}</OfflineGuard>
           </div>
