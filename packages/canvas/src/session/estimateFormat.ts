@@ -1,6 +1,7 @@
 import type {
   AppetiteChoice, CardActual, CardEstimate, EstimateProvenance, EstimateRange, FlowAppetitePolicy, SessionEstimate, UsdMissing, UsdRange,
 } from '@prometheon/contracts';
+import { getLocale, translate } from '@prometheon/ui';
 import { formatTokensCompact, formatUsd } from './sessionFormatters';
 
 /** "min to max", or one value when both ends read the same. */
@@ -86,7 +87,8 @@ export function usdMissingLabel(missing: UsdMissing): string {
 export const TOKENS_MISSING_LABEL = 'No tokens: usage missing';
 
 /** Shown beside a session total that leaves out cards with no estimate at all. */
-export const PARTIAL_LABEL = 'partial';
+/** "partial", in the language in force. */
+export const partialLabel = (): string => translate(getLocale(), 'estimate.partial');
 
 export function isPartial(estimate: SessionEstimate): boolean {
   return (estimate.unestimated_card_ids ?? []).length > 0;
@@ -189,9 +191,9 @@ export function heldSize(choice: AppetiteChoice | null | undefined): AppetiteSiz
 
 export function appetiteLabel(size: AppetiteSize): string {
   switch (size) {
-    case 'small': return 'Small';
-    case 'medium': return 'Medium';
-    case 'large': return 'Large';
+    case 'small': return translate(getLocale(), 'estimate.size.small');
+    case 'medium': return translate(getLocale(), 'estimate.size.medium');
+    case 'large': return translate(getLocale(), 'estimate.size.large');
     default: return size satisfies never;
   }
 }

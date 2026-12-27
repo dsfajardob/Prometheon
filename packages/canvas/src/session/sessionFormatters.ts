@@ -224,6 +224,17 @@ export function formatTurnStatusLabel(status: TurnStatus): string {
   }
 }
 
+const SESSION_STATUS_KEYS: Readonly<Record<SessionStatus, MessageKey>> = {
+  BetweenRounds: 'workspacePages.sessionStatus.BetweenRounds', BlockedNeedsYou: 'workspacePages.sessionStatus.BlockedNeedsYou', Cancelled: 'status.cancelled',
+  Completed: 'workspacePages.sessionStatus.Completed', Failed: 'status.failed', NeedsYou: 'workspacePages.sessionStatus.NeedsYou', Paused: 'workspacePages.sessionStatus.Paused',
+  Pausing: 'workspacePages.sessionStatus.Pausing', Running: 'status.running', Stopped: 'workspacePages.sessionStatus.Stopped', StoppedAtLimit: 'workspacePages.sessionStatus.StoppedAtLimit',
+};
+
+/** A session's status in words, in the language in force. */
+export function formatSessionStatusLabel(status: SessionStatus): string {
+  return tr(SESSION_STATUS_KEYS[status]);
+}
+
 export function formatSessionStatusDotClass(status: SessionStatus): string {
   switch (status) {
     case 'Completed':
@@ -382,35 +393,13 @@ export function formatBoardColumnLabel(column: BoardColumn): string {
   }
 }
 
+const ASSET_KIND_KEYS: Readonly<Record<AssetKind, MessageKey>> = {
+  Text: 'assets.kind.text', Code: 'assets.kind.code', Image: 'assets.kind.image', Video: 'assets.kind.video', Model3d: 'assets.kind.model3d', Log: 'assets.kind.log',
+  Binary: 'assets.kind.binary', Audio: 'assets.kind.audio', Font: 'assets.kind.font', Scene: 'assets.kind.scene', Data: 'assets.kind.data',
+};
+
 export function formatAssetKindLabel(kind: AssetKind): string {
-  switch (kind) {
-    case 'Text':
-      return 'Text';
-    case 'Code':
-      return 'Code';
-    case 'Image':
-      return 'Image';
-    case 'Video':
-      return 'Video';
-    case 'Model3d':
-      return '3D Model';
-    case 'Log':
-      return 'Log';
-    case 'Binary':
-      return 'Binary';
-    case 'Audio':
-      return 'Sound';
-    case 'Font':
-      return 'Font';
-    case 'Scene':
-      return 'Scene';
-    case 'Data':
-      return 'Data';
-    default: {
-      const unreachable: never = kind;
-      return unreachable;
-    }
-  }
+  return tr(ASSET_KIND_KEYS[kind]);
 }
 
 /** What the app read from a kept file: "1024 × 512", "0:12", "12 files"; null when nothing is known. */
@@ -419,7 +408,7 @@ export function formatAssetMeasures(measures: AssetMeasures | null | undefined):
   const { width_px: width, height_px: height, duration_ms: ms, file_count: files } = measures ?? {};
   if (typeof width === 'number' && typeof height === 'number') parts.push(`${String(width)} × ${String(height)}`);
   if (typeof ms === 'number' && ms > 0) parts.push(formatLiveElapsed(Math.max(1_000, ms)));
-  if (typeof files === 'number') parts.push(files === 1 ? '1 file' : `${String(files)} files`);
+  if (typeof files === 'number') parts.push(tr(files === 1 ? 'assets.files.one' : 'assets.files.other', { n: files }));
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
@@ -427,15 +416,15 @@ export function formatAssetMeasures(measures: AssetMeasures | null | undefined):
 export function formatAssetWay(way: AssetWay): string {
   switch (way) {
     case 'template':
-      return 'Template';
+      return tr('newSession.template');
     case 'picture':
-      return "Its CLI's picture maker";
+      return tr('assets.way.picture');
     case 'by_hand':
-      return 'By hand';
+      return tr('assets.way.byHand');
     case 'code':
-      return 'Code';
+      return tr('assets.kind.code');
     case 'tool':
-      return 'A tool from the Library';
+      return tr('assets.way.tool');
     default:
       return way satisfies never;
   }
@@ -464,9 +453,9 @@ export function formatAssetSource(source: AssetSource): { readonly way: string; 
 export function formatAssetInProject(state: AssetInProject): string | null {
   switch (state) {
     case 'changed':
-      return 'Changed in the folder since';
+      return tr('assets.changedSince');
     case 'not_there':
-      return 'Not in the folder now';
+      return tr('assets.notInFolder');
     case 'same':
     case 'not_checked':
       return null;

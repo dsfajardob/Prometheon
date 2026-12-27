@@ -66,13 +66,12 @@ const VIEWS: readonly (readonly [SessionViewTab, readonly string[], readonly str
   ['summary', ['Lo que se pidió'], ['What was asked', 'Copy as Markdown'], [BRIEF]],
   ['turn', ['Agentes', 'Conversación', 'Actividad'], ['Agents', 'Conversation', 'Activity', 'Edit turn', 'Send'], [TURN, AGENT, OUTPUT]],
   ['board', ['Añadir tarjeta', 'En curso', 'Hecho'], ['Add card', 'In progress', 'Done', 'Human review'], [CARD, 'Backlog']],
-  // TODO(LANGUAGE-07): Plan, Graph, Usage, Assets, Timeline and Replay are being translated; only what stays as written is checked.
-  ['plan', [], [], []],
-  ['graph', [], [], [AGENT]],
-  ['usage', [], [], [AGENT]],
-  ['assets', [], [], []],
-  ['timeline', [], [], [AGENT]],
-  ['replay', [], [], [TURN]],
+  ['plan', ['Agrupar por carpeta'], ['Group by folder', 'Implement selected'], []],
+  ['graph', ['Enfocar', 'Todos los turnos', 'Pausas'], ['Focus', 'All turns', 'Follow', 'Tidy'], [AGENT]],
+  ['usage', ['Totales', 'Tiempo real', 'Tarjetas hechas'], ['Totals', 'Wall time', 'Cards done', 'Open in the dashboard'], [AGENT]],
+  ['assets', ['Por flujo', 'Todos los tipos'], ['By flow', 'Every kind'], []],
+  ['timeline', ['Como tabla', 'Respuesta a una pregunta'], ['As a table', 'Answer to a question', 'Agent'], [AGENT]],
+  ['replay', ['Reproducir', 'Revisar ejecuciones', 'Tarjetas completadas'], ['Play', 'Review runs', 'Completed cards'], [TURN]],
 ];
 
 const shown = (text: string): number => screen.queryAllByText(text).length;

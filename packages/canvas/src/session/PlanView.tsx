@@ -8,7 +8,7 @@ import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
 import { PlanCardDrawer } from './PlanCardDrawer';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 import { CardEstimateLine, cardNumbers, useSessionEstimateRead } from './EstimateRanges';
-import { PARTIAL_LABEL, appetiteLabel, appetiteMinutes, formatAppetiteMinutes, heldSize, isPartial, selectedTotal } from './estimateFormat';
+import { partialLabel, appetiteLabel, appetiteMinutes, formatAppetiteMinutes, heldSize, isPartial, selectedTotal } from './estimateFormat';
 
 interface Bucket { readonly key: string; readonly groupId: string | null; readonly name: string; readonly cards: SessionCard[] }
 interface Ticks { readonly gateId: string | null; readonly ids: ReadonlySet<CardId>; readonly touched: boolean; readonly seededFrom: string | null }
@@ -373,7 +373,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
         <div data-testid="plan-select-gate" className="flex items-center gap-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
           <p className="min-w-0 flex-1 text-foreground">{selectGate.prompt} <span className="tabular-nums text-muted-foreground">{`${t('board.chosen', { count: chosen.length })}${later.size > 0 ? ` · ${t('plan.putOffCount', { n: later.size })}` : ''}`}</span>
             {total !== null ? (
-              <span data-testid="plan-selected-total" className="tabular-nums text-muted-foreground">{` · ${total.text}${total.partial && notEstimated === 0 ? ` · ${PARTIAL_LABEL}` : ''}`}</span>
+              <span data-testid="plan-selected-total" className="tabular-nums text-muted-foreground">{` · ${total.text}${total.partial && notEstimated === 0 ? ` · ${partialLabel()}` : ''}`}</span>
             ) : null}
             <span data-testid="plan-appetite" className={cn('tabular-nums', aboveAppetite ? 'text-status-warning' : 'text-muted-foreground')}>{` · ${appetiteLine}`}</span>
           </p>
