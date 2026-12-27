@@ -5,7 +5,7 @@ import type {
   AgentId, InspectableBlobRef, InvocationDetailResponse, InvocationPromptPartsResponse, PromptPartOrigin, PromptPartRecord,
   PromptSection,
 } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn, getLocale } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { INLINE_TRUNCATION_THRESHOLD_BYTES, buildAssetUrl, formatBytes, resolveBlobDownloadUrl } from './AssetAndDiffPanel';
 import { LiveActivitySection } from './LiveActivitySection';
@@ -246,7 +246,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
       <div className="space-y-2" data-testid={`invocation-prompt-${section}`}>
         <h4 className="text-xs font-medium text-muted-foreground">{heading}</h4>
         {items.length === 0 ? <p className="text-xs text-muted-foreground">None recorded.</p> : items.map((part, idx) => {
-          const [originLabel, originTone] = [promptOriginLabel(part.origin), ORIGIN_TONE[part.origin]], sourceLabel = formatPartSource(part.origin, part.source, names);
+          const [originLabel, originTone] = [promptOriginLabel(part.origin, getLocale()), ORIGIN_TONE[part.origin]], sourceLabel = formatPartSource(part.origin, part.source, names);
           const partId = `invocation-prompt-${section}-${String(idx)}`;
           const partBlob = makeHashBlob(part.blob_hash, part.size_bytes ?? INLINE_TRUNCATION_THRESHOLD_BYTES, part.truncated === true || (part.size_bytes ?? 0) > INLINE_TRUNCATION_THRESHOLD_BYTES);
           return (
