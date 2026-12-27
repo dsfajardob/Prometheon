@@ -898,7 +898,7 @@ function NewSessionModalBody(
   const inputFields = extractInputFields(preflight?.inputs ?? [], choices.named_inputs).filter((f) => f.mediaKind !== 'Workspace');
   const hasSpecStep = flowSteps.some((s) => s.skippable_when === 'input_is_spec');
   const hasCardsStep = flowSteps.some((s) => s.skippable_when === 'user_authored_cards' || s.output_kind === 'Cards');
-  const launchSummary = launchReq !== null ? formatLaunchSummary(launchReq, preflight?.report ?? null, new Map(flowSteps.map((s) => [s.id, s.title])), selectedFlow?.ui_meta?.repeat ?? null) : [];
+  const launchSummary = launchReq !== null ? formatLaunchSummary(launchReq, preflight?.report ?? null, new Map(flowSteps.map((s) => [s.id, s.title])), selectedFlow?.ui_meta?.repeat ?? null, locale) : [];
   const impactEffects: DisabledNodeEffect[] = offNodes.map((node) => {
     const found = preflight?.report.checks.find((c) => c.node_id === node.id && c.id.startsWith('node_turned_off'));
     return {

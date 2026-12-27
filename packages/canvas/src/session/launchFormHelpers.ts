@@ -10,6 +10,8 @@ import type {
   SessionPreflightReport,
   StepId,
 } from '@prometheon/contracts';
+import { formatNumber, translate } from '@prometheon/ui';
+import type { Locale, MessageKey } from '@prometheon/ui';
 
 /** One entry input of the flow, as a field of the launch form. */
 export interface LaunchInputField {
@@ -37,8 +39,11 @@ export function extractInputFields(
   });
 }
 
-function plural(count: number, word: string): string {
-  return `${count.toLocaleString('en-US')} ${word}${count === 1 ? '' : 's'}`;
+/** The launch summary's sentence for `count`: `<key>.one` or `<key>.other`, with `{n}` and any other values. */
+type CountedKey = 'checksFailed' | 'warnings' | 'skips' | 'leavesOut' | 'files' | 'roundsAtMost' | 'rounds' | 'untilStopped';
+function counted(locale: Locale, key: CountedKey, count: number, params: Readonly<Record<string, string>> = {}): string {
+  const full: MessageKey = `launchSummary.${key}.${count === 1 ? 'one' : 'other'}`;
+  return translate(locale, full, { ...params, n: formatNumber(count, locale) });
 }
 
 /** A unit of the wait between two rounds, and its seconds. */
@@ -92,62 +97,66 @@ export function isRepeatField(field: string): boolean {
 }
 
 /** What the session does about rounds: the start's or the flow's repeat, else the round cap. */
-function roundsLine(repeat: FlowRepeat | null, maxRounds: number | null | undefined): string {
-  if (repeat === null) return maxRounds != null ? `Runs ${plural(maxRounds, 'round')} at most.` : "Keeps the flow's round limit.";
+function roundsLine(locale: Locale, repeat: FlowRepeat | null, maxRounds: number | null | undefined): string {
+  if (repeat === null) return maxRounds != null ? counted(locale, 'roundsAtMost', maxRounds) : translate(locale, 'launchSummary.flowRoundLimit');
   const delay = repeat.delay_secs ?? 0;
   const unit = waitUnitOf(delay);
-  const apart = delay > 0 ? `, ${(delay / WAIT_UNIT_SECS[unit]).toLocaleString('en-US')} ${WAIT_UNIT_SHORT[unit]} apart` : '';
+  const apart = delay > 0 ? translate(locale, 'launchSummary.apart', { n: formatNumber(delay / WAIT_UNIT_SECS[unit], locale), unit: WAIT_UNIT_SHORT[unit] }) : '';
   switch (repeat.mode.kind) {
     case 'once':
-      return 'Runs once.';
+      return translate(locale, 'launchSummary.once');
     case 'rounds':
-      return `Runs ${plural(repeat.mode.count, 'round')}${apart}.`;
+      return counted(locale, 'rounds', repeat.mode.count, { apart });
     case 'until_stopped':
-      return `Runs ${plural(repeat.mode.max_rounds, 'round')} at most${apart}.`;
+      return counted(locale, 'untilStopped', repeat.mode.max_rounds, { apart });
     default:
       return repeat.mode satisfies never;
   }
 }
 
-/** Plain sentences that say what a launch will do, in the order a person reads them. */
+/**
+ * Plain sentences that say what a launch will do, in the order a person reads them, in `locale`.
+ * They are what the person agrees to by starting, so each language says exactly the same.
+ */
 export function formatLaunchSummary(
   req: CreateSessionRequest,
   report: SessionPreflightReport | null,
   stepTitles: ReadonlyMap<StepId, string>,
   flowRepeat: FlowRepeat | null = null,
+  locale: Locale = 'en',
 ): readonly string[] {
   const lines: string[] = [];
   const failed = report?.checks.filter((c) => c.status === 'Fail').length ?? 0;
   const warned = report?.checks.filter((c) => c.status === 'Warn').length ?? 0;
   if (failed > 0) {
-    lines.push(`${plural(failed, 'check')} failed, so the session cannot start yet.`);
+    lines.push(counted(locale, 'checksFailed', failed));
   } else if (warned > 0) {
-    lines.push(`${plural(warned, 'warning')} to read; the session can still start.`);
+    lines.push(counted(locale, 'warnings', warned));
   }
   const skipped = report?.skipped_step_ids ?? [];
   if (skipped.length > 0) {
     const titles = skipped.map((id) => stepTitles.get(id) ?? id).join(', ');
-    lines.push(`Skips ${plural(skipped.length, 'step')}: ${titles}.`);
+    lines.push(counted(locale, 'skips', skipped.length, { titles }));
   }
   if (req.input_is_spec === true) {
-    lines.push('Starts from your brief as a finished spec.');
+    lines.push(translate(locale, 'launchSummary.fromSpec'));
   }
   if (req.cards_by === 'user') {
-    lines.push('You write the cards.');
+    lines.push(translate(locale, 'launchSummary.cardsByUser'));
   } else if (req.cards_by === 'agents') {
-    lines.push('Agents write the cards.');
+    lines.push(translate(locale, 'launchSummary.cardsByAgents'));
   }
   // A repeat that is refused is said at its field; the summary never repeats its number.
   const repeat = resolveRepeat(flowRepeat, req.repeat);
-  if (repeat === null || repeatProblems(repeat, false).length === 0) lines.push(roundsLine(repeat, req.max_rounds));
-  lines.push(req.yolo_enabled ? 'Goes on without waiting for your approvals.' : 'Waits for you at each approval.');
+  if (repeat === null || repeatProblems(repeat, false).length === 0) lines.push(roundsLine(locale, repeat, req.max_rounds));
+  lines.push(translate(locale, req.yolo_enabled ? 'launchSummary.yolo' : 'launchSummary.waitsForYou'));
   const disabled = req.disabled_node_ids?.length ?? 0;
   if (disabled > 0) {
-    lines.push(`Leaves out ${plural(disabled, 'node')} for this session.`);
+    lines.push(counted(locale, 'leavesOut', disabled));
   }
   const files = req.attachments?.length ?? 0;
   if (files > 0) {
-    lines.push(`Hands the agents ${plural(files, 'file')}.`);
+    lines.push(counted(locale, 'files', files));
   }
   return lines;
 }

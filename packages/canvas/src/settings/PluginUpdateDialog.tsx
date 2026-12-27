@@ -22,7 +22,7 @@ export interface PluginUpdateBodyProps {
 export function PluginUpdateBody(props: PluginUpdateBodyProps): ReactElement {
   const { entry, preview, client, busy, act, onDone } = props;
   const id = entry.manifest.plugin_id;
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const { widens, added, removed } = preview.diff;
   // A removed entry whose label is not added again lost its permission flag (that alone widens).
   const unprotected = (removed.permission_settings ?? []).filter((r) => !(added.permission_settings ?? []).some((a) => a.label === r.label)).map((r) => r.label);
@@ -33,7 +33,7 @@ export function PluginUpdateBody(props: PluginUpdateBodyProps): ReactElement {
     if (await act(async () => (await client.applyUpdate(id, req)).copy_failures ?? [])) onDone();
   };
   if (preview.compatibility.status === 'incompatible') {
-    return <>{versions}<p className="text-xs text-muted-foreground" data-testid="plugin-update-incompatible">{incompatibleSentence(preview.compatibility.reason)}</p></>;
+    return <>{versions}<p className="text-xs text-muted-foreground" data-testid="plugin-update-incompatible">{incompatibleSentence(preview.compatibility.reason, locale)}</p></>;
   }
   return (
     <>
