@@ -265,23 +265,42 @@ export function tokensShown(tokens: number, counted: number, notReported: number
   return figureInEnglish(tokensShownParts(tokens, counted, notReported), (n) => n.toLocaleString());
 }
 
-export function moneyShown(totals: UsageTotals | null | undefined): MoneyShown {
-  const figures = moneyFigures(totals?.money, totals?.invocations ?? 0);
+/** What `moneyShown` says, as codes and counts: the figures, then runs of unknown billing and runs that used a library tool. */
+export interface MoneyShownParts {
+  readonly figures: MoneyFigureParts;
+  readonly unknownBilling: number;
+  readonly libraryRuns: number;
+  /** The day of the catalog prices used, `null` when none was. */
+  readonly pricedAsOf: string | null;
+}
+
+export function moneyShownParts(totals: UsageTotals | null | undefined): MoneyShownParts {
+  const figures = moneyFigureParts(totals?.money, totals?.invocations ?? 0);
   if (totals == null || !figures.priced) {
-    return { billed: NOT_PRICED, apiEquivalent: NOT_PRICED, notes: [], pricedAsOf: null };
+    return { figures: { ...figures, notes: [] }, unknownBilling: 0, libraryRuns: 0, pricedAsOf: null };
   }
-  const unknown = totals.unknown_billing ?? 0;
-  const library = totals.library_tool_runs ?? 0;
+  return {
+    figures,
+    unknownBilling: totals.unknown_billing ?? 0,
+    libraryRuns: totals.library_tool_runs ?? 0,
+    pricedAsOf: totals.priced_as_of ?? null,
+  };
+}
+
+/** `moneyShownParts` in English. */
+export function moneyShown(totals: UsageTotals | null | undefined): MoneyShown {
+  const parts = moneyShownParts(totals);
+  const figures = moneyFigures(totals?.money, totals?.invocations ?? 0);
   const notes = [
-    ...figures.notes,
-    unknown > 0 ? `${runs(unknown)}: billing not confirmed` : null,
-    library > 0 ? `${runs(library)} used a tool from your library` : null,
+    ...(parts.figures.priced ? figures.notes : []),
+    parts.unknownBilling > 0 ? `${runs(parts.unknownBilling)}: billing not confirmed` : null,
+    parts.libraryRuns > 0 ? `${runs(parts.libraryRuns)} used a tool from your library` : null,
   ].filter((n): n is string => n !== null);
   return {
     billed: figures.billed,
     apiEquivalent: figures.apiEquivalent,
     notes,
-    pricedAsOf: totals.priced_as_of == null ? null : `priced as of ${totals.priced_as_of}`,
+    pricedAsOf: parts.pricedAsOf == null ? null : `priced as of ${parts.pricedAsOf}`,
   };
 }
 
