@@ -24,7 +24,7 @@ describe('flow validation in Spanish (LANGUAGE-VALID1)', () => {
     };
     const duplicate = { DuplicateNodeId: { node_id: 'writer' } };
     const cases: readonly (readonly [string, string])[] = [
-      [said('missing_start_node'), 'Al flow le falta un nodo Inicio.'],
+      [said('missing_start_node'), 'Al flujo le falta un nodo Inicio.'],
       [said('agent_not_chosen'), 'Elige un agente para "Writer".'],
       [said('unknown_turn'), 'Writer apunta al paso "ghost", que no existe.'],
       [validationErrorText({ AgentNotChosen: { node_id: 'writer' } }, graph), 'Elige un agente para Writer'],
@@ -46,7 +46,7 @@ describe('the remaining validation words in Spanish (LANGUAGE-VALID3)', () => {
       [stepNameRefusalText('a/b', []) ?? '', "El nombre de un paso solo usa letras, dígitos, espacios, _ y -, no '/'"],
       [stepNameRefusalText('Build', ['build']) ?? '', "Hay dos pasos con el nombre 'Build'"],
       [field === undefined ? '' : validationWordsText({ kind: 'data_field', finding: field, owner: 'code', label: 'Calc' }), "Nodo de código 'Calc': El nombre de campo 'Bad' debe empezar por una minúscula"],
-      [mixed === undefined ? '' : validationWordsText({ kind: 'mixed_step', finding: mixed }), "El paso 'Prep' está marcado como antes o después, pero este flow no tiene ningún paso que trabaje tarjeta a tarjeta."],
+      [mixed === undefined ? '' : validationWordsText({ kind: 'mixed_step', finding: mixed }), "El paso 'Prep' está marcado como antes o después, pero este flujo no tiene ningún paso que trabaje tarjeta a tarjeta."],
     ];
     for (const [text, expected] of cases) expect(text).toContain(expected);
   });

@@ -3,6 +3,7 @@ import type { LabRubric, LabScoreCaution, PromptVariant, VariantScore } from '@p
 import { SectionHeading, formatNumber, translate, useI18n } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 import { labDollars } from './labMoney';
+import { labLabelShown } from './labLabels';
 
 export interface ScoreSummaryProps {
   /** `score_experiment`'s rows: one per arm, each kind of evidence its own column (D-089). */
@@ -42,8 +43,12 @@ export function ScoreSummary(props: ScoreSummaryProps): ReactElement {
   const fixed = (v: number, digits: number): string => formatNumber(v, locale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
   const usd = (v: number | null | undefined): string | null => (v == null ? null : labDollars(v, locale, 4));
   const noCost = (s: VariantScore): string => t(s.cases === 0 ? 'promptLab.why.noRuns' : 'promptLab.why.noCost');
-  const label = (s: VariantScore): string => (s.arm.kind === 'baseline' ? t('promptLab.currentVersion')
-    : variants.find((v) => s.arm.kind === 'variant' && v.variant_id === s.arm.variant_id)?.label ?? t('promptLab.removedVariant'));
+  const variantLabel = (s: VariantScore): string | undefined => variants.find((v) => s.arm.kind === 'variant' && v.variant_id === s.arm.variant_id)?.label;
+  const label = (s: VariantScore): string => {
+    if (s.arm.kind === 'baseline') return t('promptLab.currentVersion');
+    const saved = variantLabel(s);
+    return saved === undefined ? t('promptLab.removedVariant') : labLabelShown(saved, locale);
+  };
   const head = [t('promptLab.col.version'), t('promptLab.col.cases'), t('promptLab.col.checks'), t('promptLab.col.rubricMean'), ...criteria.map((c) => c.label || c.criterion_id),
     t('promptLab.col.judge'), t('promptLab.col.marks'), t('promptLab.col.duration'), t('promptLab.col.tokens'), t('promptLab.col.cost'), t('promptLab.col.costPerPass')];
   return (

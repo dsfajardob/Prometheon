@@ -190,7 +190,7 @@ describe('Settings > Data and storage: Recently deleted and cleanup (1440x900)',
       const gone = await screen.findByTestId('settings-recently-deleted-records-gone');
       await waitFor(() => { expect(gone.textContent).toContain('2 sesiones'); });
       expect(gone.textContent).toContain('Lo que se elimina de /Users/dev/app/.prometheon');
-      expect(dialog.textContent).toContain('¿Eliminar del todo los registros de Alpha?');
+      expect(dialog.textContent).toContain('¿Eliminar para siempre los registros de Alpha?');
       expect(dialog.textContent).toContain('Esto no se puede deshacer.');
       expect(screen.getByTestId('settings-recently-deleted-records-confirm').textContent).toBe('Eliminar registros');
     } finally {

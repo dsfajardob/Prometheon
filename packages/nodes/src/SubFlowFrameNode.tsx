@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import type { ComponentType, MouseEvent, ReactElement, ReactNode } from 'react';
 import type { FlowNode, NodeCardProps, NodeId, OutputKind, PortSpec } from '@prometheon/contracts';
-import { Badge, getLocale, translate } from '@prometheon/ui';
+import { Badge, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
@@ -185,6 +185,8 @@ function FrameBox(props: { readonly frameId: string; readonly box: SubFlowFrameB
 
 /** Stateless: the canvas that draws it hands it every value and every action. */
 export function SubFlowFrameNode(props: SubFlowFrameNodeProps): ReactElement {
+  // Subscribes to the language, so a switch redraws the frame even under the memoized view (LANGUAGE-FIX).
+  useI18n();
   const { frameId, nodeId, title, open, zoomTier, focused, selected = false, live } = props;
   const portNodeId = nodeId ?? frameId;
   // From far an open frame says only its name, large enough to read, over its steps drawn as bars.
@@ -277,6 +279,7 @@ export type SubFlowInnerFlowNode = Node<SubFlowInnerNodeData, 'prometheon-subflo
 export const SubFlowInnerFlowNodeView: ComponentType<NodeProps<SubFlowInnerFlowNode>> = memo(function SubFlowInnerFlowNodeView(
   props: NodeProps<SubFlowInnerFlowNode>,
 ): ReactElement {
+  useI18n();
   const { node, Card, onOpenFlow } = props.data;
   return (
     <div data-testid={`subflow-inner-${node.id}`} title={tr('nodes.subflow.openFlow')} onClick={stopped(undefined)} onDoubleClick={stopped(onOpenFlow)}>

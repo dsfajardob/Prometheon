@@ -4,6 +4,7 @@ import type { AgentId, LabArm, LabCell, LabExperimentView, LabLimitKind, LabMark
 import { Badge, Button, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, UseI18nResult } from '@prometheon/ui';
 import { labDollars } from './labMoney';
+import { labLabelShown } from './labLabels';
 
 export const sameArm = (a: LabArm, b: LabArm): boolean =>
   a.kind === b.kind && (a.kind === 'baseline' || (b.kind === 'variant' && a.variant_id === b.variant_id));
@@ -81,10 +82,10 @@ function Cell(props: { readonly cell: LabCell | undefined; readonly mark: LabMar
 export function ExperimentMatrix(props: ExperimentMatrixProps): ReactElement {
   const { view, agentName, onAdopt, ...rest } = props;
   const { experiment: exp, cells, marks, verdicts } = view;
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const arms: { readonly arm: LabArm; readonly label: string }[] = [
     { arm: { kind: 'baseline' }, label: t('promptLab.currentVersion') },
-    ...exp.variants.map((v) => ({ arm: { kind: 'variant', variant_id: v.variant_id } satisfies LabArm, label: v.label })),
+    ...exp.variants.map((v) => ({ arm: { kind: 'variant', variant_id: v.variant_id } satisfies LabArm, label: labLabelShown(v.label, locale) })),
   ];
   const armLabel = (arm: LabArm): string => arms.find((a) => sameArm(a.arm, arm))?.label ?? t('promptLab.removedVariant');
   if (exp.cases.length === 0) return <p className="text-sm text-muted-foreground">{t('promptLab.matrixEmpty')}</p>;
@@ -110,7 +111,7 @@ export function ExperimentMatrix(props: ExperimentMatrixProps): ReactElement {
           return (
             <Fragment key={c.case_id}>
               <tr className="border-t border-border align-top">
-                <td className="py-2 pr-2">{c.label}</td>
+                <td className="py-2 pr-2">{labLabelShown(c.label, locale)}</td>
                 {arms.map((a) => {
                   const ref: LabRunRef = { experiment_id: exp.experiment_id, case_id: c.case_id, arm: a.arm };
                   return (

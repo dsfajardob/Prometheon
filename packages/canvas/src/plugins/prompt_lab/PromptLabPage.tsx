@@ -9,6 +9,7 @@ import {
 } from '@prometheon/ui';
 import type { Locale, MessageKey } from '@prometheon/ui';
 import { labDollars } from './labMoney';
+import { labLabelShown } from './labLabels';
 import { ExperimentMatrix, sameRef } from './ExperimentMatrix';
 import { RubricEditor } from './RubricEditor';
 import { ScoreSummary } from './ScoreSummary';
@@ -254,7 +255,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
       }
       reread();
     });
-    toast.success(say('promptLab.nowCurrent', { label: variant.label }), before == null ? {} : {
+    toast.success(say('promptLab.nowCurrent', { label: labLabelShown(variant.label, getLocale()) }), before == null ? {} : {
       action: { label: say('promptLab.undo'), onClick: (): void => { undo(before); } },
     });
   });
@@ -300,7 +301,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
           <section className="space-y-3">
             <SectionHeading title={t('promptLab.variants')} count={exp.variants.length} />
             <NativeSelect id="lab-variant" label={t('promptLab.variant')} value={draft.variant_id} disabled={busy} testId="lab-variant"
-              options={[{ value: NEW, label: t('promptLab.newVariant') }, ...exp.variants.map((v) => ({ value: v.variant_id, label: v.label }))]}
+              options={[{ value: NEW, label: t('promptLab.newVariant') }, ...exp.variants.map((v) => ({ value: v.variant_id, label: labLabelShown(v.label, locale) }))]}
               onChange={(v): void => { setDraft(exp.variants.find((x) => x.variant_id === v) ?? { variant_id: NEW, label: '', text: current?.current ?? '' }); }} />
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
@@ -319,7 +320,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
             </pre>
             <div className="flex gap-2">
               <Button variant="secondary" disabled={busy || draft.text.trim() === ''} testId="lab-save-variant" onClick={(): void => {
-                const v = { ...draft, variant_id: draft.variant_id || newId('var'), label: draft.label.trim() || t('promptLab.variantN', { n: formatNumber(exp.variants.length + 1, locale) }) };
+                const v = { ...draft, variant_id: draft.variant_id || newId('var'), label: draft.label.trim() || `Variant ${String(exp.variants.length + 1)}` };
                 edit((eid) => client.putVariant(eid, v));
                 setDraft(v);
               }}>{t('promptLab.saveVariant')}</Button>
@@ -339,7 +340,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
             <SectionHeading title={t('promptLab.cases')} count={exp.cases.length} />
             {exp.cases.map((c) => (
               <div key={c.case_id} className="flex items-center gap-2 text-sm">
-                <span className="font-medium">{c.label}</span>
+                <span className="font-medium">{labLabelShown(c.label, locale)}</span>
                 <span className="truncate text-muted-foreground">{c.input.kind === 'written' ? c.input.text : t('promptLab.recordedRunId', { id: c.input.invocation_id })}</span>
                 <Button size="xs" variant="ghost" disabled={busy} className="ml-auto" onClick={(): void => { edit((eid) => client.deleteCase(eid, c.case_id)); }}>{t('plansPrices.remove')}</Button>
               </div>
@@ -356,7 +357,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
               <Button variant="secondary" disabled={busy || caseForm.value.trim() === ''} testId="lab-add-case" onClick={(): void => {
                 const value = caseForm.value.trim();
                 const input: LabCase['input'] = caseForm.kind === 'written' ? { kind: 'written', text: value } : { kind: 'recorded_invocation', invocation_id: value };
-                edit((eid) => client.putCase(eid, { case_id: newId('case'), label: caseForm.label.trim() || t('promptLab.caseN', { n: formatNumber(exp.cases.length + 1, locale) }), input }));
+                edit((eid) => client.putCase(eid, { case_id: newId('case'), label: caseForm.label.trim() || `Case ${String(exp.cases.length + 1)}`, input }));
                 setCaseForm({ ...caseForm, label: '', value: '' });
               }}>{t('promptLab.addCase')}</Button>
             </div>
