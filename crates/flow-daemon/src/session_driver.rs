@@ -3569,8 +3569,9 @@ impl Driver {
     /// cancel cuts a run, its attempt recorded as stopped by the return (never retried, holding
     /// nothing), then the card moves with its `CardMoved` and the engine lets go of it for this
     /// round ([`EngineEvent::CardReturned`]). A card chosen by this round's selection gate that
-    /// has not started leaves the round with no column change and no `CardMoved`. Its branch,
-    /// worktree and commits stay. Refused, with nothing changed, as the rule refuses.
+    /// has not started leaves the round with a `CardMoved` from the Backlog to the Backlog
+    /// (reason `Returned`) and no column change. Its branch, worktree and commits stay.
+    /// Refused, with nothing changed, as the rule refuses.
     async fn return_card(
         &mut self,
         card_id: &CardId,
