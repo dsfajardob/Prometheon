@@ -949,3 +949,21 @@ Each is a taste or scope call. Everything else in this spec is a recommendation 
 - **What the core ships.** One built-in theme, written as a pack and compiled by the same compiler. A high-contrast theme and one expressive theme live outside as reference repos.
 - **How it meets the redesign.** Contract first. The redesign is then written as the new default theme and converts the screens once. `DESIGN.md` becomes the contract plus the default theme.
 - **Size.** 41 tasks in three milestones: token themes (23), skins (9), every screen (9). The compiler, the graph, the stylesheet layering and the shell are the hard ones; the screen sweep is the long one.
+
+## User answers (2026-12-27), not yet folded into the sections above
+
+The user answered the six open questions on 2026-12-27. Where they differ from this spec, they win.
+1. **Conversion:** build ALL THREE milestones now (M1, M2 and M3). Don't wait for the redesign; it later becomes a new default theme on a fully converted app.
+2. **Contrast floor:** refuse the theme.
+3. **Trust surfaces:** two levels, as recommended.
+4. **Raw CSS:** YES, behind a developer switch, against the recommendation.
+   - It is off by default, with a strong warning, and the install notice says the theme carries raw CSS.
+   - Remote loads stay blocked by CSP.
+   - Level-1 trust surfaces must stay unspoofable.
+   - Safe mode always boots without raw CSS.
+   - The contrast check still runs on the token layer.
+   - The residual risk must be documented.
+5. **Structure in the first cut:** ALSO a second navigation model (for example top tabs) and a second node-card design that themes can choose.
+6. **Examples:** high-contrast plus one bold theme. The tweak editor comes later.
+
+A new session takes over Line C (themes first). The split contracts drafted so far are on branch `task/LINEC-CONTRACTS` (a88289f9, not reviewed, full gate not finished).
