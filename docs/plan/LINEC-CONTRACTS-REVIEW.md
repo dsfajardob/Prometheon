@@ -135,3 +135,68 @@ No list named C1 to C10 is in the commit messages, the docs or `STATUS.md`. Thes
 - **A proposal on an app-level agent** accepted from one project changes it for every project. The card should say so.
 - **Themes.** The run-count confirmation card belongs in the locked surfaces of the themes spec (§4.3 lists grant prompts and proposals only).
 - **Archives.** PLUGINS.md §6.8 says a single-file plugin archive is not read yet; the spec's philosophy says "folder or archive". Fine for now; note it in the spec.
+
+## Fix check (fa8d6943)
+
+Checked: `task/LINEC-CONTRACTS` at `fa8d6943`, the delta `git diff f34e2585 fa8d6943` (27 files, +1802 −560; commits `c9d1b861`, `abfca17f`, `fa8d6943`). Date: 2026-12-27.
+
+How: read only, as before. Every changed file was read. Nothing was built: the author's full `--rust` gate is reported as exit 0 and was not run again here. One probe in a scratch clone: the merge into `dev` at `b1a7669b` is clean (`git merge-tree`, exit 0). Since the branch last merged `dev`, `dev` changed only plan documents and `scripts/orchestration/capture.sh`, so the gate result stands for the merge commit. Line numbers are those of `fa8d6943`.
+
+### Verdict: PASS
+
+The six findings are fixed, the renames are done, the three rulings are applied as stated, and the task list C1 to C11 is in `docs/plan/LINE-C-SPLIT.md`. None of the author's own choices is unsafe.
+
+One gap is left in the area of finding 3. It does not hold the landing: it is one optional field and nothing reads these types yet. Close it in the contracts step before C4 is dispatched.
+
+### To close before C4: a follow-up run can read records the confirmation never counted
+
+- **Where:** `crates/flow-contracts/src/plugin_host.rs:449-450` says `runs_reading_records` counts "runs, reserved ones included, whose input names a record". A reservation (`:356`) has no input and no word about records, so the host cannot count them. `docs/PLUGINS.md:426` promises that "the confirmation says how many runs of a batch read records".
+- **Failure:** a plugin that holds `records.read` asks for 2 runs on plain text and reserves 10 judge runs. The card says that no run reads records, and the user confirms. Each `runs.add` then names a `session_record`. It matches its reservation (agent, model, tools, flow node) and passes the grant check. Ten runs read the project's sessions under a confirmation that counted none. The grant still gates it, so this is a wrong figure on the card, not a way around a grant.
+- **Fix:** `PluginRunReservation.reads_records: bool` (serde default, left out when false). A follow-up run whose input names a record matches only a reservation that says so. The count takes it in, and so does part 3 of the preflight hash (`docs/plan/LINE-C-SPLIT.md:101`).
+- **The same, smaller:** `PluginRunSpec::plugins`. A follow-up run can turn on another plugin of the project that its reservation never stated. Refuse `plugins` on a follow-up run, or state it in the reservation.
+
+### The six findings
+
+| # | Result | What was checked |
+|---|---|---|
+| 1 | Fixed | `LocalePreferences.language: Option<LanguageTag>` (`preferences.rs:66`). `UiLanguage` is in no file and not in the bindings. Every write of the settings goes through `parse_settings_object`, which refuses a tag that fails `is_safe_language_tag` and names `locale.language` (`flow-daemon/src/settings.rs:324-334`, test at `:1061`). The app shows English for a tag it has no catalog for and writes nothing back (`packages/ui/src/i18n/index.tsx:27`). |
+| 2 | Fixed | `PluginGrantScope { App, Project { project_id } }` (`plugin_host.rs:156`). The documented body round-trips and a body that names a folder does not parse (`:1138-1145`). Answers sit on `InstalledPluginRecord::grants` and `::project_grants` (`plugins.rs:574-580`); `ProjectSettingsFile::plugin_grants` is gone. A project id is made by the app and kept in its own list (`flow-daemon/src/projects_routes.rs:483`), so a copied folder is a new project with no answer. §7.2 says where the answers live, that uninstall ends them, and what an update does. |
+| 3 | Fixed, with the gap above | A follow-up run must state the same agent, model, tools and flow node as a reservation with runs left; else `not_reserved`, and no run of the call is added (`plugin_host.rs:346-373`, `:1062-1066`). `follow_ups_left` lists what is left of each reservation (`:584`). §7.4, §7.7, §7.8 and the walk-through of §7.10 agree. The matching function is C4's, with its test named in the row. |
+| 4 | Fixed | Undo is refused with `target_changed` unless the setting still holds `applied`. It is said on the status (`:825-830`), the route (`:933-937`), the refusal (`:1092-1094`) and in §7.6, §7.8 and §7.9. C4's row has the test: accept, edit by hand, refused undo, edit intact. |
+| 5 | Fixed | `is_safe_pack_file_name` refuses `install.json` and every `prometheon-*` name in any letter case, and a Windows device name before the first dot (`flow-engine/src/extension_pack.rs:76-119`, tests at `:242-283`). `is_safe_language_tag` refuses the bare `con`, `prn`, `aux` and `nul` and keeps `nul-ID` (`language_pack.rs:46-65`, tests at `:476-483`). |
+| 6 | Fixed | `language_pack_install_files` writes both files again from their parsed forms (`language_pack.rs:396-408`). The contract and `docs/LANGUAGES.md` §4 say an install never copies the source. Every manifest value is a closed shape or is scanned, and every key is scanned and named by its place (`:119-169`, `:285-286`). The test at `:747-786` hides a key-shaped value in an unknown manifest field and in the first of two equal keys, and finds neither in the bytes written. |
+
+### Renames, rulings and the task list
+
+- **Renames:** done as the table "Renames for themes" lists them. The shared types are in `crates/flow-contracts/src/extensions.rs`, the shared checks in `crates/flow-engine/src/extension_pack.rs`. No old name is left in `crates`, `packages`, `docs`, `definitions` or `scripts`, nor in `bindings.ts`. The new optional fields keep the discipline (`project_grants?`, `reads_records?`, `app_wide?`, `follow_ups_left?`, `tools?`).
+- **`records.read`:** a third grant (`plugin_host.rs:111`). `required_grants` asks for it whenever a run's input names a record, for `runs.request` and for `runs.add` (`:1005-1028`, test at `:1210`). The notice shows it (`reads_records`, and in `requested_grants`) and its hash covers it (`flow-engine/src/plugin_notice.rs:64-90`). The guide no longer promises that a plugin never sees a record.
+- **Grants on the installed record:** as finding 2.
+- **Agent switches, shape only:** `PluginAgentSwitchDef`, `PluginAgentSwitchValues`, `contributes.agent_switches`, `PROMETHEON_AGENT_SWITCHES_JSON`, at most 8 (`plugins.rs:115-163`), and §6.13 marked as not built. The host delivers booleans only. `writes` is the plugin's own word: a plugin that lies about it changes only what its own tools do.
+- **C1 to C11:** there (`docs/plan/LINE-C-SPLIT.md:60-119`), each with its files, what it waits for and its acceptance, then the parts of the preflight hash and the order. Workspace step 67 is free on `dev` today (`STATUS.md:21`); take the next free step at landing. All seven items of "What the implementation tasks need first" are placed: the rows, the storage ruling (host tables, kept at uninstall), the English catalog in C1, first paint in C2, the view parser in C6, the preflight hash in C4, and the merge of `dev` with a fresh gate.
+
+### The author's own choices
+
+None is unsafe.
+
+| Choice | Take |
+|---|---|
+| The reservation match includes `tools` and `flow_node` | Safe, and stricter than asked. The gap above is what it still leaves out. |
+| `pattern`: 200 characters at most, off the screen's thread, cut after 50 ms | Safe. The screen cannot be held, a cut counts as no match, and the guide says the pattern is no guard. Two things for C6. Nothing refuses look-around and back-references yet, and the app's engine accepts both: check it in the view parser, or drop the rule. Start the 50 ms when the worker starts the test, not when the value is posted, or a busy machine blocks an honest form. |
+| Unknown manifest fields are read past | Safe, because of finding 6: what is hashed, scanned and written is the parsed form, so a field the core does not know never reaches the disk. Two equal known fields in a manifest are still refused by the reader. |
+| The version stays in the notice hash | Safe, and stricter. §6.3 now says every update shows the notice again. |
+| A core between releases reads as its release (`0.3.0-rc.1` as `0.3.0`) | Safe. A core version that still cannot be read counts as compatible; it is the core's own constant, not input. |
+| `preflight_changed` carries the current hash | Safe: the plugin can read that hash from its batch anyway. C7 must show the fresh figures and ask again, and never send the confirm again by itself. |
+| Notice texts held to 200 plain characters; no stated author installs | Safe. |
+| A single-file pack of 3 MiB at most; `prometheon-` kept for every pack kind | Safe. |
+| `host_listener`, `PluginHostEvent`, `host_event`, the tag `answer` | Names only. The old names were never on `dev`. |
+| What a ticket allows for each call; 128 random bits; never logged | Safe. §7.1 now says what a ticket is not. |
+| The host's records are kept at uninstall; `app_wide` on a proposal | Safe. |
+
+### Smaller notes for the tasks
+
+- **C1:** check the `{tag}` of the three tag routes, and the tag read from the saved settings, with `is_safe_language_tag` before it names a folder. A settings file edited by hand now reads any string, where the closed enum used to fail.
+- **C3:** check `contributes.agent_switches` where the manifest is validated: the id's shape, unique ids, at most 8, and the label and description held like the notice texts. Its row lets a manifest name them and does not say they are checked.
+- **C3:** drop a project's answers when the project is removed, not only when it is deleted. A removed project keeps its id and comes back as itself when its folder is added again (`flow-daemon/src/projects_routes.rs:473-477`).
+- **C4:** §7.2 says that with `runs.start` alone a run reads "only the texts the plugin wrote itself". A run with `tools: agent` whose agent has a shell can read any file the user can. That is the frame of §7.1; one clause in §7.2 would say it.
+- **C2, C8:** draw `homepage` as text, or as a link only when it is `https`.
+- **No row** covers the three outside repos of step 3, or the themed-views check of acceptance 7. The order names the repos; the check belongs to the themes line.
