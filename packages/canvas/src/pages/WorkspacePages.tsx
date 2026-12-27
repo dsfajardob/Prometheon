@@ -91,7 +91,7 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import { SearchPage } from '../search/SearchPage';
-import type { BadgeTone, Locale, MessageKey } from '@prometheon/ui';
+import type { BadgeTone, MessageKey } from '@prometheon/ui';
 import {
   Activity,
   ArrowRight,
