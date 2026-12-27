@@ -3,14 +3,11 @@
 //! `open` opens files, folders and addresses. All three come with macOS; each is looked up on
 //! `PATH` and, when missing, reported with what the user can do by hand. Nothing is installed.
 
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{path::PathBuf, process::Command};
 
 use flow_contracts::{
     ContractResult, KeepAwakeGuard, OpenOutcome, OpenRequest, PlatformCapabilities,
-    PlatformCapability, PlatformServices, ProcessTree,
+    PlatformCapability, PlatformServices,
 };
 
 use super::{ToolPath, ToolUse};
@@ -20,22 +17,19 @@ const TOOLS: &[ToolUse] = &[
         name: "caffeinate",
         serves: &[PlatformCapability::KeepAwake],
         fallback: false,
-        guidance: "caffeinate, which comes with macOS, was not found. To keep the Mac awake by \
-            hand, turn on \"Prevent automatic sleeping\" in System Settings > Battery (or Energy).",
+        guidance: "caffeinate (part of macOS) is missing: keep the Mac awake in System Settings.",
     },
     ToolUse {
         name: "osascript",
         serves: &[PlatformCapability::Notifications],
         fallback: true,
-        guidance: "Notifications show in the browser only: osascript, which comes with macOS, \
-            was not found.",
+        guidance: "Notifications show in the browser only: osascript (part of macOS) is missing.",
     },
     ToolUse {
         name: "open",
         serves: &[PlatformCapability::OpenPath, PlatformCapability::OpenUrl],
         fallback: false,
-        guidance: "open, which comes with macOS, was not found. Prometheon shows the path or \
-            address so you can open it by hand.",
+        guidance: "open (part of macOS) is missing: Prometheon shows what to open by hand.",
     },
 ];
 
@@ -68,47 +62,20 @@ fn notify_command(osascript: PathBuf, title: &str, body: &str) -> Command {
 }
 
 impl PlatformServices for MacosPlatform {
-    fn isolate(&self, command: &mut Command) {
-        super::isolate_command(command);
-    }
-
-    fn adopt(&self, child_pid: u32) -> ContractResult<Box<dyn ProcessTree>> {
-        super::adopt_tree(child_pid)
-    }
+    shared_platform_methods!();
 
     fn notify(&self, title: &str, body: &str) -> ContractResult<()> {
-        let osascript = super::require_tool(&self.tools, TOOLS, "osascript")?;
+        let osascript = self.tools.require(TOOLS, "osascript")?;
         super::run_host_tool(notify_command(osascript, title, body), true)
     }
 
-    fn open_path(&self, path: &Path) -> ContractResult<()> {
-        let path = path.to_path_buf();
-        super::opened(self.open(&OpenRequest::Path { path }))
-    }
-
-    fn open_url(&self, url: &str) -> ContractResult<()> {
-        super::opened(self.open(&OpenRequest::Url { url: url.into() }))
-    }
-
     fn keep_awake(&self) -> ContractResult<Box<dyn KeepAwakeGuard>> {
-        let caffeinate = super::require_tool(&self.tools, TOOLS, "caffeinate")?;
+        let caffeinate = self.tools.require(TOOLS, "caffeinate")?;
         super::hold_awake(keep_awake_command(caffeinate, std::process::id()))
     }
 
     fn capabilities(&self) -> PlatformCapabilities {
         super::host_capabilities(Vec::new(), TOOLS, &self.tools)
-    }
-
-    fn os_data_dir(&self) -> Option<PathBuf> {
-        super::paths::os_data_dir()
-    }
-
-    fn is_writable_dir(&self, dir: &Path) -> ContractResult<bool> {
-        Ok(super::paths::is_writable_dir(dir)?)
-    }
-
-    fn is_executable(&self, path: &Path) -> ContractResult<bool> {
-        Ok(super::paths::is_executable(path)?)
     }
 
     fn open(&self, request: &OpenRequest) -> OpenOutcome {

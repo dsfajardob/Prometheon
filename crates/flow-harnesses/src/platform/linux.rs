@@ -4,14 +4,11 @@
 //! addresses. Each is optional: looked up on `PATH` and, when missing, reported with how to
 //! get it or what to do by hand. Nothing is installed.
 
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{path::PathBuf, process::Command};
 
 use flow_contracts::{
     ContractResult, KeepAwakeGuard, OpenOutcome, OpenRequest, PlatformCapabilities,
-    PlatformCapability, PlatformServices, ProcessTree,
+    PlatformCapability, PlatformServices,
 };
 
 use super::{ToolPath, ToolUse};
@@ -21,9 +18,8 @@ const TOOLS: &[ToolUse] = &[
         name: "systemd-inhibit",
         serves: &[PlatformCapability::KeepAwake],
         fallback: false,
-        guidance: "systemd-inhibit was not found; it comes with systemd. Install systemd with \
-            your package manager, or turn off automatic sleep in your desktop's power settings \
-            while sessions run.",
+        guidance: "systemd-inhibit (part of systemd) is missing: install systemd, or turn off \
+            automatic sleep in your desktop's power settings.",
     },
     ToolUse {
         name: "notify-send",
@@ -36,8 +32,8 @@ const TOOLS: &[ToolUse] = &[
         name: "xdg-open",
         serves: &[PlatformCapability::OpenPath, PlatformCapability::OpenUrl],
         fallback: false,
-        guidance: "xdg-open was not found; install xdg-utils with your package manager. Until \
-            then Prometheon shows the path or address so you can open it by hand.",
+        guidance: "xdg-open is missing: install xdg-utils with your package manager. Until \
+            then Prometheon shows what to open by hand.",
     },
 ];
 
@@ -64,47 +60,20 @@ fn notify_command(notify_send: PathBuf, title: &str, body: &str) -> Command {
 }
 
 impl PlatformServices for LinuxPlatform {
-    fn isolate(&self, command: &mut Command) {
-        super::isolate_command(command);
-    }
-
-    fn adopt(&self, child_pid: u32) -> ContractResult<Box<dyn ProcessTree>> {
-        super::adopt_tree(child_pid)
-    }
+    shared_platform_methods!();
 
     fn notify(&self, title: &str, body: &str) -> ContractResult<()> {
-        let notify_send = super::require_tool(&self.tools, TOOLS, "notify-send")?;
+        let notify_send = self.tools.require(TOOLS, "notify-send")?;
         super::run_host_tool(notify_command(notify_send, title, body), true)
     }
 
-    fn open_path(&self, path: &Path) -> ContractResult<()> {
-        let path = path.to_path_buf();
-        super::opened(self.open(&OpenRequest::Path { path }))
-    }
-
-    fn open_url(&self, url: &str) -> ContractResult<()> {
-        super::opened(self.open(&OpenRequest::Url { url: url.into() }))
-    }
-
     fn keep_awake(&self) -> ContractResult<Box<dyn KeepAwakeGuard>> {
-        let inhibit = super::require_tool(&self.tools, TOOLS, "systemd-inhibit")?;
+        let inhibit = self.tools.require(TOOLS, "systemd-inhibit")?;
         super::hold_awake(keep_awake_command(inhibit, std::process::id()))
     }
 
     fn capabilities(&self) -> PlatformCapabilities {
         super::host_capabilities(Vec::new(), TOOLS, &self.tools)
-    }
-
-    fn os_data_dir(&self) -> Option<PathBuf> {
-        super::paths::os_data_dir()
-    }
-
-    fn is_writable_dir(&self, dir: &Path) -> ContractResult<bool> {
-        Ok(super::paths::is_writable_dir(dir)?)
-    }
-
-    fn is_executable(&self, path: &Path) -> ContractResult<bool> {
-        Ok(super::paths::is_executable(path)?)
     }
 
     fn open(&self, request: &OpenRequest) -> OpenOutcome {

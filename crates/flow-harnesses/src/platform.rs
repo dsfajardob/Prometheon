@@ -1,7 +1,4 @@
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeSet, path::PathBuf};
 
 use flow_contracts::{
     CapabilityAvailability, ContractError, ContractResult, HostTool, KeepAwakeGuard, OpenOutcome,
@@ -9,6 +6,35 @@ use flow_contracts::{
     PlatformServices, ProcessTree,
 };
 use tokio::process::Command;
+
+/// The methods every backend shares, written into its `impl PlatformServices`: the process
+/// tree, opening through its own `open`, and the probes of [`paths`].
+macro_rules! shared_platform_methods {
+    () => {
+        fn isolate(&self, command: &mut std::process::Command) {
+            $crate::platform::isolate_command(command);
+        }
+        fn adopt(&self, pid: u32) -> ContractResult<Box<dyn flow_contracts::ProcessTree>> {
+            $crate::platform::adopt_tree(pid)
+        }
+        fn open_path(&self, path: &std::path::Path) -> ContractResult<()> {
+            let path = path.to_path_buf();
+            $crate::platform::opened(self.open(&OpenRequest::Path { path }))
+        }
+        fn open_url(&self, url: &str) -> ContractResult<()> {
+            $crate::platform::opened(self.open(&OpenRequest::Url { url: url.into() }))
+        }
+        fn os_data_dir(&self) -> Option<std::path::PathBuf> {
+            $crate::platform::paths::os_data_dir()
+        }
+        fn is_writable_dir(&self, dir: &std::path::Path) -> ContractResult<bool> {
+            Ok($crate::platform::paths::is_writable_dir(dir)?)
+        }
+        fn is_executable(&self, path: &std::path::Path) -> ContractResult<bool> {
+            Ok($crate::platform::paths::is_executable(path)?)
+        }
+    };
+}
 
 #[cfg(any(all(unix, not(target_os = "macos")), all(test, unix)))]
 mod linux;
@@ -1396,8 +1422,6 @@ pub async fn read_process_command_line(
     }
 }
 
-// ── PlatformServices: one backend per OS, chosen once ───────────────────────────────────
-
 #[cfg(target_os = "macos")]
 type NativePlatform = macos::MacosPlatform;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -1411,8 +1435,7 @@ pub fn native_platform_services() -> std::sync::Arc<dyn PlatformServices> {
     std::sync::Arc::new(NativePlatform::default())
 }
 
-/// [`PlatformServices::keep_awake`] of [`native_platform_services`]: the computer may sleep
-/// again once the guard is dropped.
+/// [`PlatformServices::keep_awake`] of [`native_platform_services`].
 ///
 /// # Errors
 /// The OS has no keep-awake service here, or it could not be started.
@@ -1448,8 +1471,7 @@ fn other(message: impl std::fmt::Display) -> ContractError {
 /// How long an opener or a notifier may take before it is left to finish on its own.
 const HOST_TOOL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Runs a host tool with closed input and output. One still running after [`HOST_TOOL_WAIT`]
-/// counts as started and is reaped in the background; `check_exit` reads its exit status.
+/// Runs a host tool with closed input and output; one still running after the wait is reaped later.
 fn run_host_tool(mut command: std::process::Command, check_exit: bool) -> ContractResult<()> {
     use std::process::Stdio;
     command.stdin(Stdio::null()).stdout(Stdio::null());
@@ -1458,9 +1480,8 @@ fn run_host_tool(mut command: std::process::Command, check_exit: bool) -> Contra
     while std::time::Instant::now() < deadline {
         match child.try_wait()? {
             Some(status) if check_exit && !status.success() => {
-                let tool = Path::new(command.get_program()).file_name();
-                let tool = tool.unwrap_or_default().to_string_lossy();
-                return Err(other(format!("{tool} ended with {status}")));
+                let tool = command.get_program();
+                return Err(other(format!("{tool:?} ended with {status}")));
             }
             Some(_) => return Ok(()),
             None => std::thread::sleep(std::time::Duration::from_millis(20)),
@@ -1483,8 +1504,7 @@ fn open_target(request: &OpenRequest) -> Result<std::ffi::OsString, String> {
     }
 }
 
-/// [`PlatformServices::open`] through `opener`. Without one the user is told what to open by
-/// hand: the path or the address itself.
+/// [`PlatformServices::open`] through `opener`; without one the user is shown the target itself.
 fn open_with(opener: Option<PathBuf>, request: &OpenRequest, check_exit: bool) -> OpenOutcome {
     let target = match open_target(request) {
         Ok(target) => target,
@@ -1509,10 +1529,8 @@ fn open_with(opener: Option<PathBuf>, request: &OpenRequest, check_exit: bool) -
 fn opened(outcome: OpenOutcome) -> ContractResult<()> {
     match outcome {
         OpenOutcome::Opened => Ok(()),
-        OpenOutcome::Failed { reason: message }
-        | OpenOutcome::Unsupported {
-            manual_guidance: message,
-        } => Err(ContractError::Other(message)),
+        OpenOutcome::Failed { reason } => Err(other(reason)),
+        OpenOutcome::Unsupported { manual_guidance } => Err(other(manual_guidance)),
     }
 }
 
@@ -1525,10 +1543,17 @@ impl ToolPath {
         let path = self.0.clone().or_else(|| std::env::var_os("PATH"));
         paths::find_on_path(name, path.as_deref())
     }
+
+    /// The tool `name` of `tools`, or the user's guidance as the error when it is missing.
+    #[cfg(unix)]
+    fn require(&self, tools: &[ToolUse], name: &str) -> ContractResult<PathBuf> {
+        let tool = tools.iter().find(|tool| tool.name == name);
+        self.find(name)
+            .ok_or_else(|| other(tool.map_or(name, |tool| tool.guidance)))
+    }
 }
 
-/// An optional host tool a backend uses, and what the user is told when it is missing: a
-/// lesser way (`fallback`) or nothing, with what they can do by hand. Never installed.
+/// An optional host tool (never installed) and the guidance shown when it is missing.
 #[cfg_attr(windows, allow(dead_code))] // The Windows backend uses no host tool.
 struct ToolUse {
     name: &'static str,
@@ -1537,38 +1562,25 @@ struct ToolUse {
     guidance: &'static str,
 }
 
-fn report(
-    capability: PlatformCapability,
-    availability: CapabilityAvailability,
-) -> PlatformCapabilityReport {
-    PlatformCapabilityReport {
-        capability,
-        availability,
-    }
-}
-
-/// What a backend provides: the process tree always, the data folder when the OS names one,
-/// `fixed` as given, and each of `tools` as found on `path`.
+/// What a backend provides: the process tree, the data folder, `fixed`, and `tools` as found.
 fn host_capabilities(
-    fixed: Vec<PlatformCapabilityReport>,
+    fixed: Vec<(PlatformCapability, CapabilityAvailability)>,
     tools: &[ToolUse],
     path: &ToolPath,
 ) -> PlatformCapabilities {
     use CapabilityAvailability::{Fallback, Supported, Unsupported};
-    let data_dir = if paths::os_data_dir().is_some() {
-        Supported
-    } else {
-        let manual_guidance = "The OS names no data folder here: start Prometheon with \
-            --data-dir <folder> or set FLOW_DATA_DIR.";
-        Unsupported {
-            manual_guidance: manual_guidance.into(),
-        }
+    let data_dir = match paths::os_data_dir() {
+        Some(_) => Supported,
+        None => Unsupported {
+            manual_guidance: "Start Prometheon with --data-dir <folder> or set FLOW_DATA_DIR."
+                .into(),
+        },
     };
-    let mut capabilities = vec![
-        report(PlatformCapability::ProcessTree, Supported),
-        report(PlatformCapability::DataDir, data_dir),
+    let mut served = vec![
+        (PlatformCapability::ProcessTree, Supported),
+        (PlatformCapability::DataDir, data_dir),
     ];
-    capabilities.extend(fixed);
+    served.extend(fixed);
     let mut host_tools = Vec::new();
     for tool in tools {
         let found = path.find(tool.name).is_some();
@@ -1582,7 +1594,7 @@ fn host_capabilities(
             },
         };
         for &capability in tool.serves {
-            capabilities.push(report(capability, availability.clone()));
+            served.push((capability, availability.clone()));
             let name = tool.name.into();
             host_tools.push(HostTool {
                 name,
@@ -1591,20 +1603,17 @@ fn host_capabilities(
             });
         }
     }
+    let capabilities = served.into_iter();
     PlatformCapabilities {
         os: flow_contracts::OsKind::current(),
-        capabilities,
+        capabilities: capabilities
+            .map(|(capability, availability)| PlatformCapabilityReport {
+                capability,
+                availability,
+            })
+            .collect(),
         host_tools,
     }
-}
-
-/// A host tool's absolute path, or the user's guidance as the error when it is missing.
-#[cfg(unix)]
-fn require_tool(path: &ToolPath, tools: &[ToolUse], name: &str) -> ContractResult<PathBuf> {
-    path.find(name).ok_or_else(|| {
-        let guidance = tools.iter().find(|tool| tool.name == name);
-        other(guidance.map_or(name, |tool| tool.guidance))
-    })
 }
 
 /// Keeps the computer awake while it lives (`caffeinate` on macOS, `systemd-inhibit` on Linux),

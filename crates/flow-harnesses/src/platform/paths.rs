@@ -64,19 +64,15 @@ pub fn is_writable_dir(dir: &Path) -> std::io::Result<bool> {
         ".prometheon-write-probe-{}-{n}",
         std::process::id()
     ));
-    match std::fs::OpenOptions::new()
+    let created = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&probe)
-    {
-        Ok(file) => {
-            drop(file);
-            std::fs::remove_file(&probe)?;
-            Ok(true)
-        }
+        .open(&probe);
+    match created.map(drop) {
+        Ok(()) => std::fs::remove_file(&probe).map(|()| true),
         Err(err)
-            if err.kind() == ErrorKind::PermissionDenied
-                || err.kind() == ErrorKind::ReadOnlyFilesystem =>
+            if [ErrorKind::PermissionDenied, ErrorKind::ReadOnlyFilesystem]
+                .contains(&err.kind()) =>
         {
             Ok(false)
         }
