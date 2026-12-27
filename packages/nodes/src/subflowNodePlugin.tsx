@@ -95,8 +95,8 @@ function SubFlowNodeCard(props: NodeCardProps): ReactElement {
 
 export const subflowNodePlugin: NodePlugin = {
   kind: 'SubFlow',
-  displayName: 'Flow',
-  description: 'Runs another flow as one step and returns what it returned.',
+  get displayName(): string { return translate(getLocale(), 'glossary.flow.label'); },
+  get description(): string { return translate(getLocale(), 'nodes.palette.subflow'); },
   accentClass: SUBFLOW_ACCENT_CLASS,
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = { SubFlow: { flow_id: '', output_kind: 'Any' } };

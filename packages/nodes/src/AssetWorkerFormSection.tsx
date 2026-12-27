@@ -6,13 +6,13 @@ import {
   ASSET_TRIES_DEFAULT,
   ASSET_TRIES_MAX,
   ASSET_WAYS,
-  assetFolderProblem,
   assetWayBlockers,
   effectiveAssetPaths,
 } from '@prometheon/contracts';
 import type { AssetWay, AssetWorkerConfig, FolderAssetRules, HarnessCapabilities, LibraryItemId } from '@prometheon/contracts';
 import { Button, FieldErrorText, FolderPickerModal, NativeSelect, useI18n } from '@prometheon/ui';
 import type { FolderPickerModalProps } from '@prometheon/ui';
+import { assetFolderProblemText, assetWayBlockerText } from './assetRuleText';
 import { joinClassNames } from './classNames';
 import { OutputPathField } from './OutputPathField';
 
@@ -73,7 +73,7 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
     setPickerOpen(false);
     if (folderHost === undefined) return;
     const folder = relativeToProject(folderHost.projectRoot, picked);
-    const problem = assetFolderProblem(folder);
+    const problem = assetFolderProblemText(folder);
     setWatchRefusal(problem);
     if (problem === null) onChange({ ...block, watch_folder: folder });
   }
@@ -125,7 +125,8 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
         <div className="flex flex-col gap-1.5 pt-1.5">
           {ASSET_WAYS.map((way) => {
             const checked = block.ways.includes(way);
-            const reason = blockers.find((item) => item.way === way)?.reason;
+            const blocker = blockers.find((item) => item.way === way);
+            const reason = blocker === undefined ? undefined : assetWayBlockerText(way, blocker.reason);
             // A blocked way that is still chosen stays on so it can be taken off.
             const off = reason !== undefined && !checked;
             return (

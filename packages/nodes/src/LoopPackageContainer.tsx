@@ -27,6 +27,7 @@ import type { UiQuotaKind } from '@prometheon/ui';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
 import { ArrowLeftRight, Plus } from 'lucide-react';
 import { joinClassNames } from './classNames';
+import { loopEndConditionText } from './loopEndConditionText';
 import {
   extractQuotaUiProps,
   formatBreakReason,
@@ -240,31 +241,31 @@ export function LoopPackageContainer(
   const loopMemberIds = node.ui_meta?.loop_member_ids ?? [];
   const loopMemberCount = loopMemberIds.length;
   const flowMemberCount = sanitizeStepCount(subflowMemberCount);
-  const passWord = flowMemberCount > 0 ? 'pass' : 'round';
+  const passWord = t(flowMemberCount > 0 ? 'nodes.loop.pass' : 'nodes.loop.round');
 
   const activeBreakGuards: string[] = [];
   if (policy !== null && endCondition !== null) {
     activeBreakGuards.push(
-      `${String(policy.max_iterations)} ${flowMemberCount > 0 ? 'passes' : 'rounds'}`,
+      t(flowMemberCount > 0 ? 'nodes.loop.passes' : 'nodes.loop.rounds', { count: policy.max_iterations }),
     );
     if (
       policy.max_duration_ms !== null &&
       policy.max_duration_ms !== undefined
     ) {
-      activeBreakGuards.push('timeout');
+      activeBreakGuards.push(t('nodes.loop.guard.timeout'));
     }
     if (
       (policy.max_loop_tokens !== null &&
         policy.max_loop_tokens !== undefined) ||
       (policy.max_run_tokens !== null && policy.max_run_tokens !== undefined)
     ) {
-      activeBreakGuards.push('token cap');
+      activeBreakGuards.push(t('nodes.loop.guard.tokens'));
     }
     if (endCondition.count > 0) {
-      activeBreakGuards.push(endCondition.text);
+      activeBreakGuards.push(loopEndConditionText(endCondition));
     }
     if (policy.break_on_quota_warning) {
-      activeBreakGuards.push('quota');
+      activeBreakGuards.push(t('nodes.loop.guard.quota'));
     }
   }
 
@@ -526,7 +527,7 @@ export function LoopPackageContainer(
                 </span>
               ) : endCondition !== null && endCondition.hasExitWhen ? (
                 <span data-testid={`loop-predicate-preview-${node.id}`}>
-                  {endCondition.text}
+                  {loopEndConditionText(endCondition)}
                 </span>
               ) : null}
             </>
