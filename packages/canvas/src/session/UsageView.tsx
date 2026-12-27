@@ -1,10 +1,14 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { BoardColumn, InvocationRecord, Session, SessionUsageReport, SubAgentShare, UsageTotals } from '@prometheon/contracts';
+import type {
+  BoardColumn, InvocationRecord, PromptSourceBreakdownResponse, Session, SessionUsageReport, SubAgentShare, UsageTotals,
+} from '@prometheon/contracts';
 import {
+  type PromptPartsClient,
   type UsageApiClient,
   buildRunPriceLookup,
   computeSessionUsage,
+  createPromptPartsClient,
   createUsageApiClient,
   NOT_REPORTED,
   formatReported,
@@ -13,6 +17,7 @@ import {
   useAgentRosterStore,
   useSessionStore,
 } from '@prometheon/domain';
+import { PROMPT_COUNT_SCOPE, PromptSourceShares, estimatedRows } from '@prometheon/inspectors';
 import { Badge, Button, SectionHeading, StatTile } from '@prometheon/ui';
 import {
   formatDurationCompact,
@@ -32,6 +37,8 @@ export interface UsageViewProps {
   readonly session: Session;
   /** Reads the session's usage report; by default the daemon's, once a session client exists. */
   readonly usageClient?: UsageApiClient | undefined;
+  /** Reads the tokens each prompt source put into the session's runs; by default the daemon's. */
+  readonly promptPartsClient?: Pick<PromptPartsClient, 'summary'> | undefined;
 }
 
 /** How often at most the usage report is read again while the session changes. */
@@ -64,6 +71,46 @@ function useUsageReport(client: UsageApiClient | null, sessionId: string, change
     return (): void => { live = false; };
   }, [client, sessionId, refreshKey]);
   return read?.report.session_id === sessionId ? read.report : null;
+}
+
+/** The session's prompt tokens by source, read again with the usage report; from its project's store when known. */
+function usePromptSources(
+  client: Pick<PromptPartsClient, 'summary'> | null, sessionId: string, projectId: string | null | undefined, changedAt: number,
+): PromptSourceBreakdownResponse | null {
+  const refreshKey = useThrottledKey(changedAt, USAGE_REREAD_MS);
+  const [read, setRead] = useState<{ readonly refreshKey: number; readonly breakdown: PromptSourceBreakdownResponse } | null>(null);
+  useEffect(() => {
+    if (client === null) return undefined;
+    let live = true;
+    client.summary({ session_id: sessionId, project_id: projectId ?? undefined })
+      .then((breakdown) => { if (live) setRead({ refreshKey, breakdown }); }, () => undefined);
+    return (): void => { live = false; };
+  }, [client, sessionId, projectId, refreshKey]);
+  return read?.breakdown.session_id === sessionId ? read.breakdown : null;
+}
+
+/** How the total line says the tokens were come by: estimated rows are marked only when some were counted. */
+const ESTIMATED_NOTE: Readonly<Record<'all' | 'some' | 'none', string>> = { all: ' · estimated', some: ' · some estimated', none: '' };
+
+/** A compact share of the prompt tokens by source; an honest line when none were recorded. */
+function PromptSourcesSection(props: { readonly breakdown: PromptSourceBreakdownResponse }): ReactElement {
+  const { breakdown } = props;
+  return (
+    <section className="space-y-1" data-testid="usage-prompt-sources">
+      <SectionHeading title="Prompt sources" />
+      {breakdown.invocations === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="usage-prompt-sources-empty">No prompt parts are recorded for this session yet.</p>
+      ) : (
+        <>
+          <p className="text-xs tabular-nums text-muted-foreground" data-testid="usage-prompt-sources-total">
+            {`${formatTokensInteger(breakdown.total_tokens)} prompt tokens over ${String(breakdown.invocations)} ${breakdown.invocations === 1 ? 'run' : 'runs'}${ESTIMATED_NOTE[estimatedRows(breakdown.shares)]}`}
+          </p>
+          <p className="text-xs text-muted-foreground" data-testid="usage-prompt-sources-scope">{PROMPT_COUNT_SCOPE}</p>
+          <PromptSourceShares shares={breakdown.shares} testId="usage-prompt-sources-shares" />
+        </>
+      )}
+    </section>
+  );
 }
 
 const COLUMN_LABELS: Record<BoardColumn, string> = {
@@ -209,6 +256,11 @@ export function UsageView(props: UsageViewProps): ReactElement {
     [props.usageClient, storeClient],
   );
   const report = useUsageReport(usageClient, session.id, session.updated_at_utc_ms);
+  const promptClient = useMemo(
+    () => props.promptPartsClient ?? (storeClient == null ? null : createPromptPartsClient(resolveApiBaseUrl())),
+    [props.promptPartsClient, storeClient],
+  );
+  const promptSources = usePromptSources(promptClient, session.id, session.project_id, session.updated_at_utc_ms);
   // The sub-agents its runs started: the daemon's share once read, else the count the ends recorded.
   const subAgentCount = invocations.reduce((n, inv) => n + (inv.sub_agent_count ?? 0), 0);
   const insideHint = (inside.length === 0 ? '' : ` · ${String(inside.length)} inside`)
@@ -370,6 +422,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
           <TotalsTable
             title="Agents" testId="usage-by-agent" rows={report.by_agent} label={agentName} money
           />
+          {promptSources !== null ? <PromptSourcesSection breakdown={promptSources} /> : null}
           <TotalsTable title="CLIs" testId="usage-by-cli" rows={report.by_harness} label={harnessName} />
           <TotalsTable title="Turns" testId="usage-by-turn" rows={report.by_turn} label={turnName} />
           <TotalsTable title="Rounds" testId="usage-by-round" rows={report.by_round} label={roundName} />

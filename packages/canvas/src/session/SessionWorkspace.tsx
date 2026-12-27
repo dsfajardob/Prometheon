@@ -48,6 +48,7 @@ import {
   buildSubRunTree,
   createInsideApiClient,
   createPictureRequestApiClient,
+  createPromptPartsClient,
   createQuestionApiClient,
   parseInvocationRecord,
   selectFirstPendingQuestion,
@@ -483,6 +484,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const closeChat = useCallback((): void => { setChatOpen(false); }, []);
   const [chatDrafts] = useState<ChatDrafts>(() => new Map());
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
+  const promptPartsClient = useMemo(() => createPromptPartsClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   // Picture requests: read again whenever the session changes, and taken from the daemon's frames.
   const pictureClient = useMemo<PictureRequestApiClient | null>(
     () => pictureClientProp ?? (effectiveClient !== null ? createPictureRequestApiClient(resolvedApiBaseUrl) : null),
@@ -1267,6 +1269,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   key={inspectedInvocationId} invocationId={inspectedInvocationId}
                   loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
                   apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live} asked={inspectedAsked}
+                  loadPromptParts={promptPartsClient.invocationParts}
                   inside={effectiveClient?.getSubRun === undefined ? undefined : { read: insideRead, live: liveInside, watch: watchInside, loadSubRun: effectiveClient.getSubRun, buildTree: buildSubRunTree, readCommand: readProcessCommand }}
                   onClose={(): void => { setInspectedInvocation(null); }}
                 />

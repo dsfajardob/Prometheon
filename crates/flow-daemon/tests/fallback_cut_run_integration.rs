@@ -510,6 +510,7 @@ async fn a_held_cli_gives_a_flow_node_the_quota_break() -> TestResult {
         grants: ToolGrantSet::default(),
         mcp_servers: Vec::new(),
         sub_agents: None,
+        template: None,
     };
     let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);
     let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);

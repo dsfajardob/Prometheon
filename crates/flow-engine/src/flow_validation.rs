@@ -1298,6 +1298,7 @@ mod tests {
                 price_per_mtok: None,
                 supports_vision: None,
                 local: None,
+                tokenizer: None,
             }],
             default_model: Some(model.to_owned()),
             install_hint: None,
@@ -2295,6 +2296,7 @@ mod tests {
             price_per_mtok: None,
             supports_vision: v,
             local: None,
+            tokenizer: None,
         };
         env.harnesses.insert(
             HarnessId::from("LocalCli"),

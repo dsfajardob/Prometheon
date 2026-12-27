@@ -124,6 +124,7 @@ pub mod process_command_routes;
 pub mod processes_db;
 pub mod projects_db;
 pub mod projects_routes;
+pub mod prompt_parts_db;
 pub mod questions_db;
 pub mod questions_routes;
 pub mod recovery;

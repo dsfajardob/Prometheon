@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { InvocationRecord, SessionUsageReport, UsageTotals } from '@prometheon/contracts';
+import type { InvocationRecord, PromptSourceBreakdownResponse, SessionUsageReport, UsageTotals } from '@prometheon/contracts';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { InvocationKpis, invocationTokens } from './TurnView';
 import { UsageView } from './UsageView';
@@ -47,6 +47,38 @@ describe('Session usage from the SQL report (USAGE-04)', () => {
     ];
     for (const [id, text] of texts) expect(screen.getByTestId(id).textContent).toContain(text);
     expect(screen.getByTestId('usage-consults').textContent).toContain('not reported');
+  });
+
+  it('shows the session\'s prompt tokens by source, and a plain line when none were recorded', async () => {
+    const asked: (string | undefined)[] = [];
+    const breakdown = (invocations: number): PromptSourceBreakdownResponse => ({
+      session_id: 'ses_1', invocations, total_tokens: invocations === 0 ? 0 : 2400,
+      shares: invocations === 0 ? [] : [
+        { category: 'plugin_skill', item: 'brain', tokens: 600, parts: 2, percent: 25, estimated: true },
+        { category: 'flow', tokens: 1800, parts: 2, percent: 75, estimated: true },
+      ],
+    });
+    for (const invocations of [2, 0]) {
+      render(
+        <UsageView
+          session={session} usageClient={{ sessionUsage: () => Promise.resolve(report) }}
+          promptPartsClient={{ summary: (q) => { asked.push(q.session_id); return Promise.resolve(breakdown(invocations)); } }}
+        />,
+      );
+      const section = await screen.findByTestId('usage-prompt-sources');
+      if (invocations === 0) {
+        expect(within(section).getByTestId('usage-prompt-sources-empty').textContent).toBe('No prompt parts are recorded for this session yet.');
+      } else {
+        // Every share estimated: said once on the total line, quietly, with what the count covers.
+        expect(within(section).getByTestId('usage-prompt-sources-total').textContent).toBe('2,400 prompt tokens over 2 runs · estimated');
+        expect(within(section).getByTestId('usage-prompt-sources-scope').textContent).toContain('not what the CLI adds');
+        expect(within(section).getByTestId('usage-prompt-sources-shares-0').textContent).toContain('Plugin skill');
+        expect(within(section).getByTestId('usage-prompt-sources-shares-0-tokens').textContent).toBe('600 tokens · 25%');
+        expect(within(section).queryByTestId('usage-prompt-sources-shares-0-method')).toBeNull();
+      }
+      cleanup();
+    }
+    expect(asked).toEqual(['ses_1', 'ses_1']);
   });
 
   it('a report of no runs reads as nothing run yet, never as not reported', async () => {

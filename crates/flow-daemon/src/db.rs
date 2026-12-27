@@ -126,6 +126,7 @@ const MIGRATION_EPC013_USAGE_RECORDS: &str = include_str!("../migrations/epc013_
 const MIGRATION_EPC013_PRICING: &str = include_str!("../migrations/epc013_pricing.sql");
 const MIGRATION_EPC013_PLAN_WINDOWS: &str = include_str!("../migrations/epc013_plan_windows.sql");
 const MIGRATION_EPC013_USAGE_KEPT: &str = include_str!("../migrations/epc013_usage_kept.sql");
+const MIGRATION_EPC021_PROMPT_PARTS: &str = include_str!("../migrations/epc021_prompt_parts.sql");
 const MIGRATION_EPC018_RETENTION: &str = include_str!("../migrations/epc018_retention.sql");
 /// A run's cost is frozen once set (FTR-PRICING): its own statement, as a trigger body holds `;`.
 const USAGE_COST_FROZEN_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS usage_records_cost_frozen
@@ -1549,8 +1550,11 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // totals of deleted sessions (EPC-013 FTR-CONSUMPTION, step 63). Nothing is
     // summed ahead: every figure is summed on request.
     apply_additive_migration(pool, MIGRATION_EPC013_USAGE_KEPT).await?;
+    // The tokens each source put into an invocation's prompts, one row per part (EPC-021
+    // FTR-SEEN, step 64, after CONSUMPTION's 63). It reads no table of another step.
+    apply_additive_migration(pool, MIGRATION_EPC021_PROMPT_PARTS).await?;
     // The archive and soft-delete marks of sessions and the project (EPC-018 FTR-RETENTION,
-    // step 65; 64 is Line B's).
+    // step 65, after SEEN's 64).
     apply_additive_migration(pool, MIGRATION_EPC018_RETENTION).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -4318,6 +4322,62 @@ mod tests {
         .fetch_one(pool)
         .await?;
         assert_eq!(sums, 0);
+        run_workspace_migrations(pool).await?;
+        assert_eq!(store_shape(pool).await?, want);
+        assert_eq!(rows_of_dev(pool).await?, rows);
+        Ok(())
+    }
+
+    /// SEEN's step 64 on a store at 63 with rows of its own (SEEN review 11): the store takes
+    /// `prompt_parts` and its indexes, keeps every row (also the usage kept of a deleted
+    /// session), ends in the shape of a new store, and a second pass changes nothing.
+    #[tokio::test]
+    async fn a_store_at_63_takes_the_prompt_parts_step_and_keeps_its_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert!(
+            MIGRATION_EPC021_PROMPT_PARTS
+                .lines()
+                .filter(|l| l.trim_start().starts_with("--"))
+                .all(|l| !l.contains(';'))
+        );
+        let (fresh_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let fresh = WorkspaceDb::connect(&WorkspacePaths::of(fresh_tmp.path()).store_db).await?;
+        let want = store_shape(fresh.pool()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "DROP TABLE prompt_parts;
+             INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, input_tokens,
+                 started_at_utc_ms) VALUES ('inv_1', 'run_1', 'n', 'agt_x', 12, 1);
+             PRAGMA user_version = 63",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_kept")
+            .fetch_one(ws_db.pool())
+            .await?;
+        let rows = rows_of_dev(ws_db.pool()).await?;
+        assert!(
+            rows.iter().any(|r| r.starts_with("usage inv_1")),
+            "{rows:?}"
+        );
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        let pool = upgraded.pool();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (65, 65));
+        assert_eq!(store_shape(pool).await?, want);
+        assert_eq!(rows_of_dev(pool).await?, rows);
+        let after: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM usage_kept), (SELECT COUNT(*) FROM prompt_parts)",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(after, (kept, 0));
         run_workspace_migrations(pool).await?;
         assert_eq!(store_shape(pool).await?, want);
         assert_eq!(rows_of_dev(pool).await?, rows);
