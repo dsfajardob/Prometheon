@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InvocationInsideResponse, SubRunDetailResponse, SubRunLive, SubRunRecord, SubRunTokens } from '@prometheon/contracts';
 import { parseEphemeralPayload } from './eventStreamClient';
 import {
-  applyInsideChange, buildSubRunTree, insideNotices, moreProcessesLabel, processKindLabel, processLeftRunningLabel, runTokensWithSubAgents,
-  startedSubAgentsLabel, subAgentTokensPart, subRunModeLabel, subRunStartedBy, subRunStatusWords, subRunTitle, subRunTokensTotal,
+  applyInsideChange, buildSubRunTree, insideNotices, runTokensWithSubAgents, subAgentTokensPart, subRunDoing, subRunName, subRunStarter,
+  subRunStatus, subRunTokensTotal,
 } from './insideRun';
 import type { InvocationInsideRead, RunProcessRead, SubAgentUsageRead, SubRunRead, SubRunTreeNode } from './insideRun';
 import { createSpec003ApiClient, parseInvocationInsideResponse, parseSubRunDetailResponse } from './spec003ApiClient';
@@ -49,7 +49,7 @@ describe('the inside of a run: client and parsers', () => {
     const bare = { invocation_id: 'inv_old', recorded: false, cli_reports_sub_agents: false, started_while_off: false, processes_more: 0 };
     const parsedBare = parseInvocationInsideResponse(bare);
     expect(parsedBare).toEqual(bare);
-    expect(insideNotices(parsedBare)).toEqual(['Not recorded for this run']);
+    expect(insideNotices(parsedBare)).toEqual([{ code: 'not_recorded' }]);
     const minimal = subRun('sr_9', null);
     const parsedMinimal = parseSubRunDetailResponse({ sub_run: minimal }).sub_run;
     expect(parsedMinimal).toEqual(minimal);
@@ -78,8 +78,8 @@ describe('the inside of a run: client and parsers', () => {
     expect([parsed.sub_runs?.[0]?.state, parsed.sub_runs?.[0]?.mode, parsed.usage?.accounting]).toEqual([null, null, null]);
     expect([parsed.processes?.[0]?.kind, parsed.processes?.[0]?.ended_by]).toEqual([null, null]);
     const first = parsed.sub_runs?.[0];
-    expect(first === undefined ? null : subRunStatusWords(first, null)).toEqual({ state: null, doing: null });
-    expect(subAgentTokensPart(parsed.usage)).toEqual({ label: 'sub-agents not reported', tokens: null });
+    expect(first === undefined ? null : subRunStatus(first, null)).toEqual({ state: null, doing: null });
+    expect(subAgentTokensPart(parsed.usage)).toEqual({ accounting: 'not_reported', tokens: null });
   });
 
   it('reads the working list of inside_changed, and a payload without it', () => {
@@ -122,36 +122,28 @@ describe('the inside of a run: tree, words and tokens', () => {
     expect([lived[0]?.live, lived[0]?.children[0]?.live, lived[1]?.live]).toEqual([null, working[0], null]);
   });
 
-  it('says where a sub-agent stands in the words of the screen, never in engine words', () => {
+  it('says where a sub-agent stands, who started it and what it is called as codes and values the screen words', () => {
     const live = (state: SubRunLive['state']): SubRunLive => ({ sub_run_id: 'a', state });
     const words = [
-      subRunStatusWords(subRun('a', null), live({ kind: 'thinking' })),
-      subRunStatusWords(subRun('a', null), live({ kind: 'tool_call', tool_name: 'Bash' })),
-      subRunStatusWords(subRun('a', null, { state: 'starting' }), live({ kind: 'starting' })),
-      subRunStatusWords(subRun('a', null, { state: 'done' }), live({ kind: 'thinking' })),
-      subRunStatusWords(subRun('a', null, { state: 'stopped_with_run' }), null),
-      subRunStatusWords(subRun('a', null, { state: 'end_not_reported' }), null),
+      subRunStatus(subRun('a', null), live({ kind: 'thinking' })),
+      subRunStatus(subRun('a', null), live({ kind: 'tool_call', tool_name: 'Bash' })),
+      subRunStatus(subRun('a', null, { state: 'starting' }), live({ kind: 'starting' })),
+      subRunStatus(subRun('a', null, { state: 'done' }), live({ kind: 'thinking' })),
+      subRunStatus(subRun('a', null, { state: 'stopped_with_run' }), null),
+      subRunStatus(subRun('a', null, { state: 'end_not_reported' }), null),
     ];
     expect(words).toEqual([
-      { state: 'Working', doing: 'thinking' }, { state: 'Working', doing: 'calling Bash' }, { state: 'Starting', doing: null },
-      { state: 'Done', doing: null }, { state: 'Stopped with its run', doing: null }, { state: 'End not reported', doing: null },
+      { state: 'working', doing: { kind: 'thinking' } }, { state: 'working', doing: { kind: 'calling', tool: 'Bash' } }, { state: 'starting', doing: null },
+      { state: 'done', doing: null }, { state: 'stopped_with_run', doing: null }, { state: 'end_not_reported', doing: null },
     ]);
-    const list = [subRun('a', null, { name: 'reader' }), subRun('b', 'a', { kind: 'checker' }), subRun('c', 'gone')];
-    const process: RunProcessRead = { pid: 1, kind: 'package_manager', command: 'npm', first_seen_utc_ms: 1, last_seen_utc_ms: 2, left_running: true };
-    const labels = [
-      subRunModeLabel('sync'), subRunModeLabel('background'), subRunModeLabel(null), processKindLabel('cli'), processKindLabel(process.kind),
-      processLeftRunningLabel(process), moreProcessesLabel(12), moreProcessesLabel(0), startedSubAgentsLabel(3), startedSubAgentsLabel(1),
-      startedSubAgentsLabel(0), ...list.map(subRunTitle), ...list.map((r) => subRunStartedBy(list, r, 'Agent')),
+    expect([
       ...insideNotices({ ...FULL_INSIDE, sub_runs: [], usage: null, cli_reports_sub_agents: false, started_while_off: false }),
       ...insideNotices({ ...FULL_INSIDE, cli_reports_sub_agents: false }),
-    ];
-    expect(labels).toEqual([
-      'Waited for', 'Ran beside', null, 'the CLI itself', 'package manager', 'Left running', '12 more not listed', null, 'started 3 sub-agents',
-      'started 1 sub-agent', null, 'reader', 'checker', 'Sub-agent', 'Started by Agent', 'Started by reader', null,
-      'This CLI does not report its sub-agents', 'Sub-agents are turned off for this agent, and it started 2',
-    ]);
-    const all = [...words.flatMap((w) => [w.state, w.doing]), ...labels].filter((w): w is string => w !== null);
-    expect(all.filter((w) => /sub-run|invocation|accounting|depth|\bpid\b/i.test(w))).toEqual([]);
+    ]).toEqual([{ code: 'cli_silent' }, { code: 'started_while_off', count: 2 }]);
+    const list = [subRun('a', null, { name: 'reader' }), subRun('b', 'a', { kind: 'checker' }), subRun('c', 'gone')];
+    expect(list.map(subRunName)).toEqual(['reader', 'checker', null]);
+    expect(list.map((r) => subRunStarter(list, r))).toEqual([{ kind: 'agent' }, { kind: 'sub_agent', subRun: list[0] }, null]);
+    expect([subRunDoing({ kind: 'thinking' }), subRunDoing({ kind: 'writing' })]).toEqual([{ kind: 'thinking' }, null]);
   });
 
   it('gives the sub-agents their part beside the run figure by the run accounting, and never adds it to any total', () => {
@@ -164,12 +156,12 @@ describe('the inside of a run: tree, words and tokens', () => {
     const usage = (accounting: SubAgentUsageRead['accounting'], tokens: SubRunTokens | null): SubAgentUsageRead =>
       ({ sub_agents: 2, reported: tokens === null ? 0 : 2, accounting, tokens });
     const parts: ReadonlyArray<readonly [SubAgentUsageRead | null | undefined, ReturnType<typeof subAgentTokensPart>]> = [
-      [usage('included_in_parent', { input_tokens: 30, output_tokens: 10 }), { label: 'of which sub-agents', tokens: 40 }],
-      [usage('included_in_parent', null), { label: 'of which sub-agents', tokens: null }],
-      [usage('added_separately', { input_tokens: 30, output_tokens: 10 }), { label: 'with its sub-agents', tokens: 40 }],
-      [usage('added_separately', null), { label: 'with its sub-agents', tokens: null }],
-      [usage('not_reported', { input_tokens: 30, output_tokens: 10 }), { label: 'sub-agents not reported', tokens: null }],
-      [usage(null, { total_tokens: 40 }), { label: 'sub-agents not reported', tokens: null }],
+      [usage('included_in_parent', { input_tokens: 30, output_tokens: 10 }), { accounting: 'included_in_parent', tokens: 40 }],
+      [usage('included_in_parent', null), { accounting: 'included_in_parent', tokens: null }],
+      [usage('added_separately', { input_tokens: 30, output_tokens: 10 }), { accounting: 'added_separately', tokens: 40 }],
+      [usage('added_separately', null), { accounting: 'added_separately', tokens: null }],
+      [usage('not_reported', { input_tokens: 30, output_tokens: 10 }), { accounting: 'not_reported', tokens: null }],
+      [usage(null, { total_tokens: 40 }), { accounting: 'not_reported', tokens: null }],
       [{ sub_agents: 0, reported: 0, accounting: 'included_in_parent' }, null], [null, null], [undefined, null],
     ];
     for (const [given, part] of parts) expect(subAgentTokensPart(given)).toEqual(part);
