@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginSurfaceProps } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, Panel } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, Panel, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import { RotateCcw } from 'lucide-react';
 import {
   EMPTY_BRAIN_ENTRIES, extractActionError, formatBrainTimestamp, formatBrainValue, formatBrainWriter,
@@ -15,6 +15,7 @@ export function TurnBrainWrites(props: PluginSurfaceProps): ReactElement | null 
   const [error, setError] = useState<string | null>(null);
   const [busySeq, setBusySeq] = useState<number | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const { locale } = useI18n();
 
   const sessionId = scope.kind === 'session' ? scope.sessionId : null;
   const turnId = scope.kind === 'session' ? scope.turnId : undefined;
@@ -33,7 +34,7 @@ export function TurnBrainWrites(props: PluginSurfaceProps): ReactElement | null 
       })
       .catch((err: unknown) => {
         if (!active) return;
-        setError(err instanceof Error ? err.message : 'Failed to load Brain writes.');
+        setError(err instanceof Error ? err.message : translate(getLocale(), 'brain.loadWritesFailed'));
       });
     return (): void => { active = false; };
   }, [loadJson, sessionId, refreshTick, reloadNonce]);
@@ -58,7 +59,7 @@ export function TurnBrainWrites(props: PluginSurfaceProps): ReactElement | null 
       if (errMsg !== null) { setError(errMsg); return; }
       setReloadNonce((n) => n + 1);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to undo Brain write.');
+      setError(err instanceof Error ? err.message : translate(getLocale(), 'brain.undoFailed'));
     } finally {
       setBusySeq(null);
     }
@@ -71,8 +72,8 @@ export function TurnBrainWrites(props: PluginSurfaceProps): ReactElement | null 
   return (
     <Panel testId="turn-brain-writes" className="flex flex-col gap-2.5 p-3">
       <div className="flex items-center justify-between gap-2">
-        <h4 className="text-xs font-semibold tracking-tight text-card-foreground">Brain writes</h4>
-        <Badge tone="neutral" className="tabular-nums" testId="turn-brain-writes-count">{turnWrites.length}</Badge>
+        <h4 className="text-xs font-semibold tracking-tight text-card-foreground">{translate(locale, 'brain.writes')}</h4>
+        <Badge tone="neutral" className="tabular-nums" testId="turn-brain-writes-count">{formatNumber(turnWrites.length, locale)}</Badge>
       </div>
       {error !== null ? <ErrorBanner messages={[error]} /> : null}
       {turnWrites.length > 0 ? (
@@ -85,7 +86,7 @@ export function TurnBrainWrites(props: PluginSurfaceProps): ReactElement | null 
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-mono font-medium text-card-foreground">{entry.name}</span>
                     <span className="font-mono text-[11px] text-muted-foreground tabular-nums">#{entry.seq}</span>
-                    {entry.undone ? <Badge tone="warning" testId={`turn-brain-write-undone-${String(entry.seq)}`}>Undone</Badge> : null}
+                    {entry.undone ? <Badge tone="warning" testId={`turn-brain-write-undone-${String(entry.seq)}`}>{translate(locale, 'brain.undone')}</Badge> : null}
                   </div>
                   <p className="mt-1 truncate font-mono text-[11px] text-foreground">{formatBrainValue(entry.value)}</p>
                   <p className="mt-1 text-[11px] text-muted-foreground tabular-nums">
@@ -95,7 +96,7 @@ export function TurnBrainWrites(props: PluginSurfaceProps): ReactElement | null 
                 {canUndo ? (
                   <Button variant="outline" size="xs" disabled={busySeq !== null} testId={`turn-brain-write-undo-${String(entry.seq)}`} onClick={(): void => { void handleUndo(entry.name, entry.seq); }}>
                     <RotateCcw aria-hidden="true" />
-                    Undo
+                    {translate(locale, 'brain.undo')}
                   </Button>
                 ) : null}
               </li>
