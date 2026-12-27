@@ -305,7 +305,7 @@ pub struct UndeliveredBranch {
     pub folder: PathBuf,
     /// The branch name, e.g. `prometheon/run-1a2b3c4d`.
     pub branch: String,
-    /// Commits on the branch that no branch of the user's has.
+    /// Commits on the branch that the delivery target it was checked against does not reach.
     pub undelivered_commits: u32,
 }
 
@@ -322,6 +322,32 @@ pub struct DeleteImpactPreview {
     /// Branches with undelivered work. Each is removed unless the user opts in to keep it.
     pub undelivered_branches: Vec<UndeliveredBranch>,
     /// Until when the delete can be undone from Recently Deleted.
+    #[specta(type = specta_typescript::Number)]
+    pub restorable_until_utc_ms: i64,
+}
+
+/// What Recently Deleted holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RetentionItemKind {
+    Project,
+    Session,
+    Flow,
+    Agent,
+}
+
+/// One thing in Recently Deleted (`GET /api/retention/recently-deleted`), restorable until
+/// `restorable_until_utc_ms`; after that it is purged for good.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RetentionDeletedItem {
+    pub kind: RetentionItemKind,
+    pub id: String,
+    pub name: String,
+    /// The project a deleted session belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    #[specta(type = specta_typescript::Number)]
+    pub deleted_at_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
     pub restorable_until_utc_ms: i64,
 }

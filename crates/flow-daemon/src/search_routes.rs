@@ -100,12 +100,20 @@ fn mark_words(text: &str, words: &[String]) -> (String, Vec<SnippetMatch>) {
     (clipped, marks)
 }
 
-/// One thing matched in memory: its kind, title, body, place, target and time.
-type Candidate = (SearchEntityKind, String, String, String, SearchTarget, i64);
+/// One thing matched in memory: its kind, title, body, place, target, time and archive mark.
+type Candidate = (
+    SearchEntityKind,
+    String,
+    String,
+    String,
+    SearchTarget,
+    i64,
+    Option<i64>,
+);
 
 fn memory_hit(
     words: &[String],
-    (kind, title, body, location, target, at): Candidate,
+    (kind, title, body, location, target, at, archived_at_utc_ms): Candidate,
 ) -> Option<Ranked> {
     let rank = memory_rank(words, &title, &body)?;
     let (snippet, matches) = mark_words(
@@ -127,6 +135,7 @@ fn memory_hit(
             location_label,
             target,
             updated_at_utc_ms: at,
+            archived_at_utc_ms,
         },
     })
 }
@@ -149,6 +158,7 @@ async fn candidates(state: &AppState, q: &SearchQuery) -> Result<Vec<Candidate>,
                 "Flows".to_owned(),
                 target,
                 at,
+                f.archived_at_utc_ms,
             ));
         }
     }
@@ -165,6 +175,7 @@ async fn candidates(state: &AppState, q: &SearchQuery) -> Result<Vec<Candidate>,
                 "Agents".to_owned(),
                 target,
                 a.updated_at_utc_ms,
+                a.archived_at_utc_ms,
             ));
         }
     }
@@ -176,6 +187,7 @@ async fn candidates(state: &AppState, q: &SearchQuery) -> Result<Vec<Candidate>,
                     ..SearchTarget::default()
                 };
                 let root = e.root_path.display().to_string();
+                let archived = crate::retention::project_archived_at(state, &e.root_path).await;
                 out.push((
                     SearchEntityKind::Project,
                     e.name,
@@ -183,6 +195,7 @@ async fn candidates(state: &AppState, q: &SearchQuery) -> Result<Vec<Candidate>,
                     "Projects".to_owned(),
                     target,
                     e.updated_at_utc_ms,
+                    archived,
                 ));
             }
         }
@@ -253,6 +266,7 @@ async fn get_search(
             to_utc_ms: q.to_utc_ms,
             limit: wanted,
         };
+        let marks = store.db().session_marks().await?;
         for (kind, title, location, target_json, at, marked, rank) in
             search_db::search(pool, &filters).await?
         {
@@ -261,6 +275,12 @@ async fn get_search(
             };
             let mut target: SearchTarget = serde_json::from_str(&target_json).unwrap_or_default();
             target.project_id = Some(entry.id.clone());
+            // A deleted session is found by nothing; an archived one is found with its mark.
+            let sid = target.session_id.as_ref().map(|s| s.as_str());
+            let (archived_at_utc_ms, deleted) = sid.and_then(|s| marks.get(s)).copied().unzip();
+            if deleted.flatten().is_some() {
+                continue;
+            }
             let (snippet, matches) = search_db::read_snippet(&marked);
             let location_label = if location.is_empty() {
                 entry.name.clone()
@@ -275,6 +295,7 @@ async fn get_search(
                 location_label,
                 target,
                 updated_at_utc_ms: at,
+                archived_at_utc_ms: archived_at_utc_ms.flatten(),
             };
             ranked.push(Ranked { rank, hit });
         }

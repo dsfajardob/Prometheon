@@ -642,6 +642,7 @@ pub fn collect_types() -> Types {
         .register::<crate::RestoreReplacementCounts>()
         .register::<crate::RestorePreview>()
         .register::<crate::DeleteImpactPreview>()
+        .register::<crate::RetentionDeletedItem>()
         .register::<crate::DailyBackupSchedule>()
         .register::<crate::StorageUsageResponse>()
         .register::<crate::CreateBackupRequest>()

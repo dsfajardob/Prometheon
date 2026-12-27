@@ -9045,6 +9045,23 @@ export type RestoreReplacementCounts = {
 };
 
 /**
+ *  One thing in Recently Deleted (`GET /api/retention/recently-deleted`), restorable until
+ *  `restorable_until_utc_ms`; after that it is purged for good.
+ */
+export type RetentionDeletedItem = {
+	kind: RetentionItemKind,
+	id: string,
+	name: string,
+	/**  The project a deleted session belongs to. */
+	project_id?: ProjectId | null,
+	deleted_at_utc_ms: number,
+	restorable_until_utc_ms: number,
+};
+
+/**  What Recently Deleted holds. */
+export type RetentionItemKind = "project" | "session" | "flow" | "agent";
+
+/**
  *  The body of a request to return a card to the Backlog (`SessionCommand::ReturnCard`), with
  *  an optional comment from the person who returned it.
  */
@@ -9546,6 +9563,11 @@ export type SearchHit = {
 	target: SearchTarget,
 	/**  When the thing last changed, in Unix milliseconds. */
 	updated_at_utc_ms: number,
+	/**
+	 *  When the thing was archived; missing when it is not. Lists hide archived things, a
+	 *  search finds them with this mark.
+	 */
+	archived_at_utc_ms?: number | null,
 };
 
 /**  How fresh the search index is. */
@@ -12423,7 +12445,7 @@ export type UndeliveredBranch = {
 	folder: string,
 	/**  The branch name, e.g. `prometheon/run-1a2b3c4d`. */
 	branch: string,
-	/**  Commits on the branch that no branch of the user's has. */
+	/**  Commits on the branch that the delivery target it was checked against does not reach. */
 	undelivered_commits: number,
 };
 

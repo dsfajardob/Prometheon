@@ -36,8 +36,8 @@ const DELETED_META_FILE: &str = "deleted.json";
 const HISTORY_SUBDIR: &str = "history";
 const AVATAR_EXTS: [&str; 3] = ["png", "jpg", "webp"];
 
-/// Retention window for trashed global definitions (30 days in milliseconds).
-pub const TRASH_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// Retention window for trashed global definitions: Recently Deleted's 7 days (FTR-RETENTION).
+pub const TRASH_RETENTION_MS: i64 = flow_engine::retention_rules::SOFT_DELETE_RETENTION_MS;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct DeletedMeta {
@@ -288,7 +288,7 @@ async fn list_deleted_items_handler(
     Json(list_deleted_items(&state.data_dir))
 }
 
-async fn purge_deleted_item_handler(
+pub(crate) async fn purge_deleted_item_handler(
     State(state): State<AppState>,
     AxumPath((kind_raw, id)): AxumPath<(String, String)>,
 ) -> Result<StatusCode, Spec002ApiError> {
@@ -311,7 +311,7 @@ async fn purge_deleted_item_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn restore_deleted_item_handler(
+pub(crate) async fn restore_deleted_item_handler(
     State(state): State<AppState>,
     AxumPath((kind_raw, id)): AxumPath<(String, String)>,
 ) -> Result<Response, Spec002ApiError> {
