@@ -81,7 +81,7 @@ export type {
   PluginTraceEntry,
 } from './CustomMetricsSection';
 export {
-  PROMPT_COUNT_SCOPE, PROMPT_ORIGIN_CATEGORY, PROMPT_SOURCE_LABEL, PromptPartsBreakdown, PromptSourceShares, estimatedRows,
+  PROMPT_COUNT_SCOPE, PROMPT_ORIGIN_CATEGORY, PROMPT_SOURCE_LABEL, PromptPartsBreakdown, PromptSourceShares, PromptSourcesSummary, estimatedRows,
   promptOriginLabel,
 } from './PromptSourcesPanel';
 export { TrialRunPanel } from './TrialRunPanel';

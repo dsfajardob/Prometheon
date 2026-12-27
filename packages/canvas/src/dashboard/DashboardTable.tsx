@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DashboardCut, DashboardLevel, DashboardRow } from '@prometheon/contracts';
-import { moneyFigures, tokensShown } from '@prometheon/domain';
 import { Badge, Button, NativeSelect, ToggleGroup, ToggleGroupItem, formatDate, formatNumber, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey } from '@prometheon/ui';
+import { moneyFiguresIn, tokensShownIn } from './consumptionWords';
 
 /**
  * The columns, each sortable by the daemon under its key; "tokens" (input plus output) is the default. A count no run
@@ -12,10 +12,10 @@ import type { Locale, MessageKey } from '@prometheon/ui';
 const COLUMNS: readonly { readonly key: string; readonly label: MessageKey; readonly cell: (r: DashboardRow, locale: Locale) => string }[] = [
   { key: 'runs', label: 'dashboard.col.runs', cell: (r, locale) => formatNumber(r.runs, locale) },
   { key: 'sessions', label: 'dashboard.col.sessions', cell: (r, locale) => formatNumber(r.sessions, locale) },
-  { key: 'tokens', label: 'dashboard.col.tokens', cell: (r) => tokensShown(r.input_tokens + r.output_tokens, r.runs, r.tokens_not_reported) },
-  { key: 'cached_tokens', label: 'dashboard.col.cached', cell: (r) => tokensShown(r.cached_tokens, r.runs, Math.max(r.cached_not_reported ?? 0, r.tokens_not_reported ?? 0)) },
-  { key: 'billed_usd', label: 'dashboard.col.billed', cell: (r) => moneyFigures(r.money, r.runs).billed },
-  { key: 'api_equivalent_usd', label: 'dashboard.col.apiEquivalent', cell: (r) => moneyFigures(r.money, r.runs).apiEquivalent },
+  { key: 'tokens', label: 'dashboard.col.tokens', cell: (r, locale) => tokensShownIn(r.input_tokens + r.output_tokens, r.runs, r.tokens_not_reported, locale) },
+  { key: 'cached_tokens', label: 'dashboard.col.cached', cell: (r, locale) => tokensShownIn(r.cached_tokens, r.runs, Math.max(r.cached_not_reported ?? 0, r.tokens_not_reported ?? 0), locale) },
+  { key: 'billed_usd', label: 'dashboard.col.billed', cell: (r, locale) => moneyFiguresIn(r.money, r.runs, locale).billed },
+  { key: 'api_equivalent_usd', label: 'dashboard.col.apiEquivalent', cell: (r, locale) => moneyFiguresIn(r.money, r.runs, locale).apiEquivalent },
   {
     key: 'last_run_at_utc_ms', label: 'dashboard.col.lastRun',
     cell: (r, locale) => (r.last_run_at_utc_ms == null ? '—' : formatDate(r.last_run_at_utc_ms, locale)),

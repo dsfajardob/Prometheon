@@ -17,7 +17,7 @@ import {
   useAgentRosterStore,
   useSessionStore,
 } from '@prometheon/domain';
-import { PROMPT_COUNT_SCOPE, PromptSourceShares, estimatedRows } from '@prometheon/inspectors';
+import { PromptSourcesSummary } from '@prometheon/inspectors';
 import { Badge, Button, SectionHeading, StatTile, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import {
@@ -88,30 +88,6 @@ function usePromptSources(
     return (): void => { live = false; };
   }, [client, sessionId, projectId, refreshKey]);
   return read?.breakdown.session_id === sessionId ? read.breakdown : null;
-}
-
-/** How the total line says the tokens were come by: estimated rows are marked only when some were counted. */
-const ESTIMATED_NOTE: Readonly<Record<'all' | 'some' | 'none', string>> = { all: ' · estimated', some: ' · some estimated', none: '' };
-
-/** A compact share of the prompt tokens by source; an honest line when none were recorded. */
-function PromptSourcesSection(props: { readonly breakdown: PromptSourceBreakdownResponse }): ReactElement {
-  const { breakdown } = props;
-  return (
-    <section className="space-y-1" data-testid="usage-prompt-sources">
-      <SectionHeading title="Prompt sources" />
-      {breakdown.invocations === 0 ? (
-        <p className="text-xs text-muted-foreground" data-testid="usage-prompt-sources-empty">No prompt parts are recorded for this session yet.</p>
-      ) : (
-        <>
-          <p className="text-xs tabular-nums text-muted-foreground" data-testid="usage-prompt-sources-total">
-            {`${formatTokensInteger(breakdown.total_tokens)} prompt tokens over ${String(breakdown.invocations)} ${breakdown.invocations === 1 ? 'run' : 'runs'}${ESTIMATED_NOTE[estimatedRows(breakdown.shares)]}`}
-          </p>
-          <p className="text-xs text-muted-foreground" data-testid="usage-prompt-sources-scope">{PROMPT_COUNT_SCOPE}</p>
-          <PromptSourceShares shares={breakdown.shares} testId="usage-prompt-sources-shares" />
-        </>
-      )}
-    </section>
-  );
 }
 
 const COLUMN_LABELS: Record<BoardColumn, MessageKey> = {
@@ -425,7 +401,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
           <TotalsTable
             title={tr('shell.page.agents')} testId="usage-by-agent" rows={report.by_agent} label={agentName} money
           />
-          {promptSources !== null ? <PromptSourcesSection breakdown={promptSources} /> : null}
+          {promptSources !== null ? <PromptSourcesSummary breakdown={promptSources} /> : null}
           <TotalsTable title={tr('usage.clis')} testId="usage-by-cli" rows={report.by_harness} label={harnessName} />
           <TotalsTable title={tr('workspacePages.col.turns')} testId="usage-by-turn" rows={report.by_turn} label={turnName} />
           <TotalsTable title={tr('usage.rounds')} testId="usage-by-round" rows={report.by_round} label={roundName} />
