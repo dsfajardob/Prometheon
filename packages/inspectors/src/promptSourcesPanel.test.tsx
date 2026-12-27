@@ -15,21 +15,23 @@ afterEach(() => {
   cleanup();
 });
 
+// The words of each origin are its source's, the same as in "Prompt by source" (SEEN review 9).
 const ORIGIN_CASES: readonly { readonly origin: PromptPartOrigin; readonly label: string }[] = [
-  { origin: 'AgentSystem', label: 'Agent system' },
-  { origin: 'ProjectInstruction', label: 'Project instruction' },
-  { origin: 'ProjectFolders', label: 'Project folders' },
-  { origin: 'SkillsAndRules', label: 'Skills & rules' },
-  { origin: 'LibrarySkills', label: 'Library skills' },
-  { origin: 'PinnedContext', label: 'Pinned context' },
+  { origin: 'AgentSystem', label: 'Agent' },
+  { origin: 'ProjectInstruction', label: 'Project' },
+  { origin: 'ProjectFolders', label: 'Project' },
+  { origin: 'SkillsAndRules', label: 'Library skill' },
+  { origin: 'LibrarySkills', label: 'Library skill' },
+  { origin: 'PinnedContext', label: 'Pinned file' },
   { origin: 'PluginContext', label: 'Plugin context' },
   { origin: 'PluginSkill', label: 'Plugin skill' },
-  { origin: 'MainTemplate', label: 'Main template' },
-  { origin: 'HandoffBrief', label: 'Handoff brief' },
-  { origin: 'CardContext', label: 'Card context' },
-  { origin: 'PeerQuestion', label: 'Peer question' },
-  { origin: 'RuntimeFooter', label: 'Runtime footer' },
-  { origin: 'ArtDirection', label: 'Art direction' },
+  { origin: 'MainTemplate', label: 'Flow step' },
+  { origin: 'HandoffBrief', label: 'Handoff' },
+  { origin: 'CardContext', label: 'Card' },
+  { origin: 'PeerQuestion', label: 'Handoff' },
+  { origin: 'RuntimeFooter', label: 'Runtime context' },
+  { origin: 'ArtDirection', label: 'Project' },
+  { origin: 'HandedInput', label: 'Handoff' },
 ];
 
 function makeAgentNode(): FlowNode {
@@ -86,7 +88,7 @@ describe('PromptSourcesPanel', () => {
     const styleGroup = screen.getByTestId('prompt-sources-system-1');
     expect(styleGroup.textContent).toContain('Short sentences.');
     expect(styleGroup.textContent).toContain('No jargon.');
-    expect(screen.getByTestId('prompt-sources-main-0-origin').textContent).toBe('Main template');
+    expect(screen.getByTestId('prompt-sources-main-0-origin').textContent).toBe('Flow step');
     expect(screen.queryByTestId('prompt-sources-main-0-source')).toBeNull();
     expect(screen.getByTestId('prompt-sources-main-1-source').textContent).toBe('Planner');
   });

@@ -20,8 +20,8 @@ export interface PromptPartsSummaryQuery {
 export interface PromptPartsClient {
   /** `GET /api/invocations/{id}/prompt-parts`. */
   readonly invocationParts: (invocationId: string) => Promise<InvocationPromptPartsResponse>;
-  /** `GET /api/runs/{id}/prompt-parts?node_id=`: the node's latest invocation in the run. */
-  readonly runParts: (runId: string, nodeId?: string) => Promise<InvocationPromptPartsResponse>;
+  /** `GET /api/runs/{id}/prompt-parts?node_id=`: each counted invocation of the run (of one node), in the order they ran. */
+  readonly runParts: (runId: string, nodeId?: string) => Promise<readonly InvocationPromptPartsResponse[]>;
   /** `GET /api/prompt-parts/summary`. */
   readonly summary: (query: PromptPartsSummaryQuery) => Promise<PromptSourceBreakdownResponse>;
 }
@@ -67,16 +67,21 @@ function parsePart(value: unknown, field: string): RecordedPromptPart {
 const shares = (value: unknown, field: string): PromptSourceShare[] =>
   expectArray(value, field).map((s, i) => parseShare(s, `${field}[${String(i)}]`));
 
-export function parseInvocationPromptParts(raw: unknown): InvocationPromptPartsResponse {
-  const rec = expectRecord(raw, 'prompt_parts');
+export function parseInvocationPromptParts(raw: unknown, field = 'prompt_parts'): InvocationPromptPartsResponse {
+  const rec = expectRecord(raw, field);
   return {
-    invocation_id: expectString(rec['invocation_id'], 'prompt_parts.invocation_id'),
-    recorded: expectBoolean(rec['recorded'], 'prompt_parts.recorded'),
-    parts: expectArray(rec['parts'], 'prompt_parts.parts').map((p, i) => parsePart(p, `prompt_parts.parts[${String(i)}]`)),
-    shares: shares(rec['shares'], 'prompt_parts.shares'),
-    total_tokens: expectNumber(rec['total_tokens'], 'prompt_parts.total_tokens'),
-    tokenizer: expectNullableString(rec['tokenizer'], 'prompt_parts.tokenizer'),
+    invocation_id: expectString(rec['invocation_id'], `${field}.invocation_id`),
+    recorded: expectBoolean(rec['recorded'], `${field}.recorded`),
+    parts: expectArray(rec['parts'], `${field}.parts`).map((p, i) => parsePart(p, `${field}.parts[${String(i)}]`)),
+    shares: shares(rec['shares'], `${field}.shares`),
+    total_tokens: expectNumber(rec['total_tokens'], `${field}.total_tokens`),
+    tokenizer: expectNullableString(rec['tokenizer'], `${field}.tokenizer`),
   };
+}
+
+/** The run route's answer: one invocation's parts per counted invocation, in the order they ran. */
+export function parseRunPromptParts(raw: unknown): InvocationPromptPartsResponse[] {
+  return expectArray(raw, 'run_prompt_parts').map((one, i) => parseInvocationPromptParts(one, `run_prompt_parts[${String(i)}]`));
 }
 
 export function parsePromptSourceBreakdown(raw: unknown): PromptSourceBreakdownResponse {
@@ -93,10 +98,10 @@ export function createPromptPartsClient(baseUrl: string): PromptPartsClient {
   const root = `${normalizeBaseUrl(baseUrl)}/api`;
   const get = <T>(path: string, parse: (raw: unknown) => T): Promise<T> => fetchJson(`${root}${path}`, { method: 'GET' }, parse);
   return {
-    invocationParts: (id) => get(`/invocations/${encodeURIComponent(id)}/prompt-parts`, parseInvocationPromptParts),
+    invocationParts: (id) => get(`/invocations/${encodeURIComponent(id)}/prompt-parts`, (raw) => parseInvocationPromptParts(raw)),
     runParts: (runId, nodeId) => get(
       `/runs/${encodeURIComponent(runId)}/prompt-parts${nodeId === undefined ? '' : `?node_id=${encodeURIComponent(nodeId)}`}`,
-      parseInvocationPromptParts,
+      parseRunPromptParts,
     ),
     summary: (query) => {
       const params = new URLSearchParams();

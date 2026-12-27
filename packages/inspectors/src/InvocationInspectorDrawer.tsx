@@ -11,7 +11,7 @@ import { INLINE_TRUNCATION_THRESHOLD_BYTES, buildAssetUrl, formatBytes, resolveB
 import { LiveActivitySection } from './LiveActivitySection';
 import type { LiveActivityView } from './LiveActivitySection';
 import { InsideTabPanel } from './InsideTabPanel';
-import { PromptPartsBreakdown, usePromptParts } from './PromptSourcesPanel';
+import { PromptPartsBreakdown, promptOriginLabel, usePromptParts } from './PromptSourcesPanel';
 import type { InsideTabSource } from './InsideTabPanel';
 
 export type InspectorTab = 'run' | 'inside';
@@ -36,15 +36,12 @@ export interface InvocationInspectorDrawerProps {
   readonly onClose: () => void;
 }
 
-const ORIGIN_STYLE: Readonly<Record<PromptPartOrigin, readonly [string, BadgeTone]>> = {
-  AgentSystem: ['Agent system', 'info'], ProjectInstruction: ['Project instruction', 'success'],
-  ProjectFolders: ['Project folders', 'neutral'], SkillsAndRules: ['Skills & rules', 'accent'],
-  LibrarySkills: ['Library skills', 'accent'], PinnedContext: ['Pinned context', 'neutral'],
-  PluginContext: ['Plugin context', 'accent'], PluginSkill: ['Plugin skill', 'accent'],
-  MainTemplate: ['Main template', 'info'],
-  HandoffBrief: ['Handoff brief', 'success'], CardContext: ['Card context', 'neutral'],
-  PeerQuestion: ['Peer question', 'accent'], RuntimeFooter: ['Runtime footer', 'neutral'],
-  ArtDirection: ['Art direction', 'info'],
+/** Each origin's tone; its words are its source's, as in "Prompt by source" (`promptOriginLabel`). */
+const ORIGIN_TONE: Readonly<Record<PromptPartOrigin, BadgeTone>> = {
+  AgentSystem: 'info', ProjectInstruction: 'success', ProjectFolders: 'neutral', SkillsAndRules: 'accent',
+  LibrarySkills: 'accent', PinnedContext: 'neutral', PluginContext: 'accent', PluginSkill: 'accent', MainTemplate: 'info',
+  HandoffBrief: 'success', CardContext: 'neutral', PeerQuestion: 'accent', RuntimeFooter: 'neutral', ArtDirection: 'info',
+  HandedInput: 'success',
 };
 
 type EnvAudit = NonNullable<InvocationDetailResponse['env_audit']>;
@@ -249,7 +246,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
       <div className="space-y-2" data-testid={`invocation-prompt-${section}`}>
         <h4 className="text-xs font-medium text-muted-foreground">{heading}</h4>
         {items.length === 0 ? <p className="text-xs text-muted-foreground">None recorded.</p> : items.map((part, idx) => {
-          const [originLabel, originTone] = ORIGIN_STYLE[part.origin], sourceLabel = formatPartSource(part.origin, part.source, names);
+          const [originLabel, originTone] = [promptOriginLabel(part.origin), ORIGIN_TONE[part.origin]], sourceLabel = formatPartSource(part.origin, part.source, names);
           const partId = `invocation-prompt-${section}-${String(idx)}`;
           const partBlob = makeHashBlob(part.blob_hash, part.size_bytes ?? INLINE_TRUNCATION_THRESHOLD_BYTES, part.truncated === true || (part.size_bytes ?? 0) > INLINE_TRUNCATION_THRESHOLD_BYTES);
           return (

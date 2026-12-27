@@ -325,7 +325,8 @@ pub fn compose_origin_labeled_prompts(
             | PromptPartOrigin::CardContext
             | PromptPartOrigin::PeerQuestion
             | PromptPartOrigin::RuntimeFooter
-            | PromptPartOrigin::ArtDirection => {}
+            | PromptPartOrigin::ArtDirection
+            | PromptPartOrigin::HandedInput => {}
         }
     }
 

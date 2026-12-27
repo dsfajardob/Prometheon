@@ -264,6 +264,7 @@ pub use project_rules::{
 };
 pub use prompt_accounting::{
     aggregate_prompt_source_shares, categorize_prompt_part, measure_prompt_bundle,
+    merge_prompt_source_shares, split_main_template,
 };
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,

@@ -2339,6 +2339,7 @@ impl RunManager {
             mcp,
             one_at_a_time,
             knowledge_off,
+            prepends,
         ) = if is_trial {
             Default::default()
         } else {
@@ -2384,7 +2385,6 @@ impl RunManager {
             // The plugins this run uses stay held (no uninstall under it) until it ends.
             plugin_holds,
         );
-        refresh_main_parts(&flow, &mut planned);
         if let Some(dir) = data_dir {
             apply_local_model_server(
                 &mut flow,
@@ -2727,6 +2727,9 @@ impl RunManager {
                 read_only_dirs.push(dir);
             }
         }
+        // The record's main template is the one each node renders, without the library text in
+        // front of it, which its system parts already hold.
+        refresh_main_parts(&flow, &prepends, &mut planned);
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
                 .with_session(session)
@@ -3821,6 +3824,9 @@ type InjectionOutput = (
     BTreeMap<NodeId, Vec<LibraryItemId>>,
     // The nodes whose layers turn `knowledge_enabled` off: no pinned context files (FTR-FILES).
     BTreeSet<NodeId>,
+    // The library text put in front of each node's prompt template, for a CLI whose class takes
+    // no system prompt (`HarnessCapabilities::system_prompt`): recorded once, as system parts.
+    BTreeMap<NodeId, String>,
 );
 
 /// The project's changes to its agents (`agent_overrides` of `.prometheon/settings.json`),
@@ -4394,6 +4400,7 @@ async fn apply_workspace_library_injection(
             BTreeMap::new(),
             one_at_a_time,
             knowledge_off,
+            BTreeMap::new(),
         );
     }
 
@@ -4449,6 +4456,7 @@ async fn apply_workspace_library_injection(
 
     let (mut composed_prompts_out, mut consult_prompts_out) = (BTreeMap::new(), BTreeMap::new());
     let (mut plugin_servers, mut node_servers) = (BTreeMap::new(), BTreeMap::new());
+    let mut prepends = BTreeMap::new();
     // The OS baseline variable NAMES a plugin server inherits (never values).
     let baseline: Vec<String> = flow_harnesses::os_baseline_env_names()
         .map(str::to_owned)
@@ -4720,10 +4728,11 @@ async fn apply_workspace_library_injection(
         *scratch_files = (!msf.is_empty()).then_some(msf);
         if !asm.task_prompt_prepend.is_empty() {
             *prompt_template = if prompt_template.trim().is_empty() {
-                asm.task_prompt_prepend
+                asm.task_prompt_prepend.clone()
             } else {
                 format!("{}\n\n{prompt_template}", asm.task_prompt_prepend)
             };
+            prepends.insert(node.id.clone(), asm.task_prompt_prepend);
         }
     }
     (
@@ -4735,6 +4744,7 @@ async fn apply_workspace_library_injection(
         node_servers,
         one_at_a_time,
         knowledge_off,
+        prepends,
     )
 }
 
@@ -4865,7 +4875,7 @@ mod tests {
     /// A plugin's skill is labelled with its plugin, while a library skill of the same name keeps
     /// its label, and the composed prompt's bytes are the same as before the labels.
     #[test]
-    fn plugin_skill_labels_name_their_plugin_and_leave_the_prompt_bytes_unchanged() {
+    fn plugin_skill_labels_name_their_own_plugin_and_leave_the_prompt_bytes_unchanged() {
         let skill = LibraryInjectionItem {
             item: flow_contracts::LibraryScannedItem {
                 id: flow_contracts::LibraryItemId::new("notes"),
@@ -4913,9 +4923,11 @@ mod tests {
         };
         let attached = [skill];
         let mut asm = assemble_library_injection(&perms, &attached, &caps, &ws, &run_id, &ctx);
-        asm.plugin_skills
-            .push(("Brain notes".to_owned(), " Plugin text ".to_owned()));
-        (asm.plugin_skill_owners).push(("Brain notes".to_owned(), PluginId::new("brain")));
+        // Two plugins name a skill alike: each is labelled with its own plugin.
+        for (plugin, text) in [("brain", " Plugin text "), ("other", "Other text")] {
+            (asm.plugin_skills).push(("Brain notes".to_owned(), text.to_owned()));
+            (asm.plugin_skill_owners).push(Some(PluginId::new(plugin)));
+        }
         let skills = node_skills_and_rules(&attached, &asm.plugin_skills);
         let before = compose_agent_and_skills_without_project("Be brief.", "a", &skills, &[])
             .unwrap_or_else(|| panic!("composed"));
@@ -4939,6 +4951,7 @@ mod tests {
                 (PromptPartOrigin::AgentSystem, Some("a")),
                 (PromptPartOrigin::SkillsAndRules, Some("Brain notes")),
                 (PromptPartOrigin::PluginSkill, Some("brain/Brain notes")),
+                (PromptPartOrigin::PluginSkill, Some("other/Brain notes")),
             ]
         );
     }
@@ -5005,7 +5018,7 @@ mod tests {
         let endpoint = ToolEndpoint {
             base_url: String::new(),
         };
-        let (work, consult, notes, _, _, _, _, _) = apply_workspace_library_injection(
+        let (work, consult, notes, _, _, _, _, _, _) = apply_workspace_library_injection(
             &mut flow,
             &WorkspacePaths::of(&ws),
             Some(&data),

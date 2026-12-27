@@ -24,7 +24,8 @@ use flow_contracts::{
     session_runtime::{InspectableBlobRef, InvocationKind},
 };
 use flow_engine::{
-    ARTIFACT_DB_MAX_BYTES, aggregate_prompt_source_shares, snapshot_from_agent_config,
+    ARTIFACT_DB_MAX_BYTES, aggregate_prompt_source_shares, merge_prompt_source_shares,
+    snapshot_from_agent_config,
 };
 
 use crate::prompt_parts_db::{PromptPartsFilter, StoredPromptParts};
@@ -137,8 +138,14 @@ struct PromptPartsSummaryQuery {
     days: Option<u32>,
 }
 
+/// The days a summary narrowed to no session and no agent covers by default, and at most.
+const SUMMARY_DEFAULT_DAYS: u32 = 30;
+const SUMMARY_MAX_DAYS: u32 = 366;
+
 /// `GET /api/prompt-parts/summary`: the prompts of every counted run by source, demo runs
-/// left out, narrowed by agent, session, project (its store) and the last `days` days.
+/// left out, narrowed by agent, session, project (its store) and the last `days` days. Each
+/// store sums its rows itself. Without a session or an agent the summary is bounded: the last
+/// 30 days unless `days` says otherwise, never more than 366.
 async fn get_prompt_parts_summary(
     State(state): State<AppState>,
     Query(q): Query<PromptPartsSummaryQuery>,
@@ -146,14 +153,17 @@ async fn get_prompt_parts_summary(
     let some = |v: Option<String>| v.filter(|s| !s.is_empty());
     let (project, session_id) = (some(q.project_id), some(q.session_id));
     let now = state.triggers.clock().now_utc_ms();
-    let filter = PromptPartsFilter {
-        agent_id: some(q.agent_id),
-        session_id: session_id.clone(),
-        since_utc_ms: q
-            .days
-            .map(|d| now.saturating_sub(i64::from(d) * 86_400_000)),
+    let agent_id = some(q.agent_id);
+    let days = match (&agent_id, &session_id) {
+        (None, None) => Some(q.days.unwrap_or(SUMMARY_DEFAULT_DAYS).min(SUMMARY_MAX_DAYS)),
+        (Some(_), _) | (None, Some(_)) => q.days,
     };
-    let (mut parts, mut invocations) = (Vec::new(), 0_u32);
+    let filter = PromptPartsFilter {
+        agent_id,
+        session_id: session_id.clone(),
+        since_utc_ms: days.map(|d| now.saturating_sub(i64::from(d) * 86_400_000)),
+    };
+    let (mut sums, mut invocations) = (Vec::new(), 0_u32);
     let workspaces =
         (state.db.list_workspaces().await).map_err(|err| DaemonError::Database(err.to_string()))?;
     for entry in workspaces {
@@ -165,10 +175,10 @@ async fn get_prompt_parts_summary(
             continue;
         };
         let (found, runs) = store.db().prompt_parts_summed(&filter).await?;
-        parts.extend(found);
+        sums.extend(found);
         invocations = invocations.saturating_add(runs);
     }
-    let shares = aggregate_prompt_source_shares(&parts);
+    let shares = merge_prompt_source_shares(sums);
     Ok(Json(PromptSourceBreakdownResponse {
         session_id: session_id.map(SessionId::new),
         invocations,
