@@ -1,0 +1,9 @@
+{
+  "source": "tests/fixtures/subagents/claude-resumed.stdout.jsonl",
+  "exit_code": 0,
+  "quota": "healthy",
+  "events": [
+    "session_started|conversation",
+    "text|result|final"
+  ]
+}

@@ -1,0 +1,1 @@
+Synthetic: the quota envelope and plain-text notice of docs/architecture.md (parse_telemetry_line); no recording has a quota warning.

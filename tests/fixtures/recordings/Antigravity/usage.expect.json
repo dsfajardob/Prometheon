@@ -1,0 +1,10 @@
+{
+  "source": "tests/fixtures/subagents/agy-first.stdout.jsonl (result.usage: input 20513, output 4089, total 24602)",
+  "exit_code": 0,
+  "quota": "healthy",
+  "events": [
+    "usage"
+  ],
+  "input_tokens": 20513,
+  "output_tokens": 4089
+}

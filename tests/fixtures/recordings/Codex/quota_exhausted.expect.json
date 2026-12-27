@@ -1,0 +1,7 @@
+{
+  "exit_code": 1,
+  "quota": "exhausted",
+  "events": [
+    "quota|limit_hit|unknown|unknown_event"
+  ]
+}

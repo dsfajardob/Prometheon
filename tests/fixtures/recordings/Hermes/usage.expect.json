@@ -1,0 +1,9 @@
+{
+  "exit_code": 0,
+  "quota": "healthy",
+  "events": [
+    "text"
+  ],
+  "input_tokens": 120,
+  "output_tokens": 45
+}

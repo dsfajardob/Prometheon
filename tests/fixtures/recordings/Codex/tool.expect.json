@@ -1,0 +1,9 @@
+{
+  "source": "tests/fixtures/subagents/codex-first.stdout.jsonl lines 1, 2, 9, 14",
+  "exit_code": 0,
+  "quota": "healthy",
+  "events": [
+    "tool_call",
+    "tool_result"
+  ]
+}

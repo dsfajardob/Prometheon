@@ -80,6 +80,7 @@ function parseArgs(argv) {
     forkSession: boolean;
     startedFile: string | null;
     resultText: string | null;
+    replay: string | null;
   }} */
   const opts = {
     provider: process.env.FAKE_CLI_PROVIDER || inferProviderFromArgv1() || 'claude',
@@ -113,6 +114,7 @@ function parseArgs(argv) {
     forkSession: false,
     startedFile: process.env.FAKE_CLI_STARTED_FILE ?? null,
     resultText: process.env.FAKE_CLI_RESULT_TEXT ?? null,
+    replay: null,
     // MCP `tools/call` params (`[{"name", "arguments"}]`) sent, one after the other, to the
     // run's tool URL with its ticket before the CLI answers, as a CLI's tool bridge sends them.
     toolCalls: JSON.parse(process.env.FAKE_CLI_TOOL_CALLS ?? '[]'),
@@ -331,6 +333,10 @@ function parseArgs(argv) {
         opts.streamFixture = takeValue();
         break;
       }
+      case '--replay': {
+        opts.replay = takeValue();
+        break;
+      }
       case '--stream-script': {
         opts.streamScript = takeValue();
         break;
@@ -535,6 +541,17 @@ async function main() {
       process.stderr.write(`${versionLine}\n`);
     } else {
       process.stdout.write(`${versionLine}\n`);
+    }
+    process.exitCode = opts.exitCode ?? 0;
+    return;
+  }
+
+  // `--replay <case>` prints a recorded case of tests/fixtures/recordings/ as the CLI printed it:
+  // `<case>.stdout` on stdout, then `<case>.stderr` (when there is one) on stderr. Nothing else.
+  if (opts.replay) {
+    await writeStdout(fs.readFileSync(`${opts.replay}.stdout`, 'utf8'));
+    if (fs.existsSync(`${opts.replay}.stderr`)) {
+      await writeStream(process.stderr, fs.readFileSync(`${opts.replay}.stderr`, 'utf8'));
     }
     process.exitCode = opts.exitCode ?? 0;
     return;
