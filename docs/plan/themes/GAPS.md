@@ -10,3 +10,7 @@
 | TOKENS-01 | Token names, two easings, Tailwind default shadows not themable, control heights vs density, picked values | Sent to CONTRACT-01 (in flight): adopt TOKENS-01 names; shadow tokens; control heights follow density |
 | TOKENS-01 | capture.sh daemon read ~/.gitconfig: captures showed the user's git name/email | Fixed on dev: stand-in GIT_CONFIG_GLOBAL in capture.sh. Old captures in scratchpad stay local, never shared |
 | WAVE1-A fix check | arc slack 0.001 is absolute; ENGINE-02 should hold viewBox sizes to a sane range and count segments against the file cap | Carry into ENGINE-02 brief |
+| CONTRACT-01 | Radial gradient needs `size:[w,h]` (1–200%) and `at` −50..150 to express today's `--ambient` | ENGINE-02 extends `theme_values` gradient parsing accordingly |
+| CONTRACT-01 | 10 protected surfaces have `files: []` until built; AlertDialog listed in ShadcnOverlays.tsx (moves with PARTS-08); emergency stop moved by NAV-01 to `shell/nav/NavFooterActions.tsx` | Each building task adds its file to `protected`; orchestrator updates the PARTS-08 and NAV-01 paths after merge |
+| CONTRACT-01 | 50 contract variables have no CSS yet (elevation-2xs..md, blur, saturate-glass, font weight/variation/tracking/min-px, term-scheme, avatar-foreground) | TOKENS-03 / BASE-01 define them |
+| CONTRACT-01 | Gaps: heading sizes between body and display; ink/fill per part for ENGINE-06; no avatar contrast pair; focus ring and line-height not themable; icon names need a source after ICONS-01 | Contract v1.1 edit by orchestrator before ENGINE-06 / ICONS-01 |
