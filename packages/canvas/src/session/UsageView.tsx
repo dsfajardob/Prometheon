@@ -230,7 +230,7 @@ function subAgentHint(share: SubAgentShare | null | undefined, counted: number, 
 
 export function UsageView(props: UsageViewProps): ReactElement {
   const { session } = props;
-  const { t } = useI18n();
+  const { t: tr } = useI18n();
 
   const harnesses = useAgentRosterStore((state) => state.harnesses);
   const agents = useAgentRosterStore((state) => state.agents);
@@ -266,8 +266,8 @@ export function UsageView(props: UsageViewProps): ReactElement {
   const promptSources = usePromptSources(promptClient, session.id, session.project_id, session.updated_at_utc_ms);
   // The sub-agents its runs started: the daemon's share once read, else the count the ends recorded.
   const subAgentCount = invocations.reduce((n, inv) => n + (inv.sub_agent_count ?? 0), 0);
-  const insideHint = (inside.length === 0 ? '' : ` · ${t('home.inside.count', { count: inside.length })}`)
-    + subAgentHint(report?.sub_agents, subAgentCount, t);
+  const insideHint = (inside.length === 0 ? '' : ` · ${tr('home.inside.count', { count: inside.length })}`)
+    + subAgentHint(report?.sub_agents, subAgentCount, tr);
   // A record is kept when a run ends: while one runs, an empty report is not "nothing ran".
   const running = session.turns.some((t) => t.status === 'Running' || t.agents.some((a) => a.status === 'Running'));
   // The header: the daemon's SQL totals once read (a count not reported stays so), else the session's own.
@@ -281,15 +281,15 @@ export function UsageView(props: UsageViewProps): ReactElement {
   const totalTokens = addInside(ownTotal, sum.input + sum.output);
   const compact = (n: number | null): string => formatReported(n, formatTokensCompact);
   const agentName = (id: string | null | undefined): string =>
-    id == null ? t('ui.agentCard.none') : (session.turns.flatMap((t) => t.agents).find((a) => a.agent_id === id)?.agent_name ?? agents.find((a) => a.id === id)?.name ?? id);
+    id == null ? tr('ui.agentCard.none') : (session.turns.flatMap((t) => t.agents).find((a) => a.agent_id === id)?.agent_name ?? agents.find((a) => a.id === id)?.name ?? id);
   const harnessName = (id: string | null | undefined): string =>
-    id == null ? t('ui.agentCard.none') : (harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? id);
+    id == null ? tr('ui.agentCard.none') : (harnesses.find((h) => h.descriptor.harness_id === id)?.descriptor.display_name ?? id);
   const turnName = (id: string | null | undefined): string =>
-    id == null ? t('usage.notInTurn') : (session.turns.find((t) => t.id === id)?.title ?? id);
-  const roundName = (key: string | null | undefined): string => (key == null ? t('usage.noRound') : t('session.round', { round: key.slice(key.lastIndexOf(':') + 1) }));
+    id == null ? tr('usage.notInTurn') : (session.turns.find((t) => t.id === id)?.title ?? id);
+  const roundName = (key: string | null | undefined): string => (key == null ? tr('usage.noRound') : tr('session.round', { round: key.slice(key.lastIndexOf(':') + 1) }));
   const cardName = (id: string | null | undefined): string => {
     const card = session.cards.find((c) => c.id === id);
-    return card === undefined ? (id ?? t('usage.noCard')) : `${card.code} ${card.title}`;
+    return card === undefined ? (id ?? tr('usage.noCard')) : `${card.code} ${card.title}`;
   };
   const money = moneyShown(report?.totals);
   const incompleteNames = [...new Set([...usage.incompleteAgentNames, ...(report?.incomplete_agents ?? []).map(agentName)])];
@@ -301,7 +301,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
     >
       <section className="space-y-3">
         <SectionHeading
-          title={t('usage.totals')}
+          title={tr('usage.totals')}
           actions={
             <Button
               variant="ghost"
@@ -311,43 +311,43 @@ export function UsageView(props: UsageViewProps): ReactElement {
                 openDashboard(session.project_id == null ? { level: 'all' } : { level: 'session', project_id: session.project_id, session_id: session.id });
               }}
             >
-              {t('usage.openDashboard')}
+              {tr('usage.openDashboard')}
             </Button>
           }
         />
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <StatTile
-            label={t('workspacePages.col.tokens')}
+            label={tr('workspacePages.col.tokens')}
             value={compact(totalTokens)}
-            hint={`${t('usage.tokensHint', { input: compact(addInside(inputTokens, sum.input)), output: compact(addInside(outputTokens, sum.output)), cached: compact(cachedTokens) })}${insideHint}`}
+            hint={`${tr('usage.tokensHint', { input: compact(addInside(inputTokens, sum.input)), output: compact(addInside(outputTokens, sum.output)), cached: compact(cachedTokens) })}${insideHint}`}
             valueTestId="usage-total-tokens"
           />
           <StatTile
-            label={t('usage.wallTime')}
+            label={tr('usage.wallTime')}
             value={formatDurationCompact(usage.wallTimeMs + sum.ms)}
-            {...(inside.length > 0 ? { hint: t('home.inside.count', { count: formatDurationCompact(sum.ms) }) } : {})}
+            {...(inside.length > 0 ? { hint: tr('home.inside.count', { count: formatDurationCompact(sum.ms) }) } : {})}
             valueTestId="usage-total-time"
           />
           <StatTile
-            label={t('home.cardsDone')}
-            value={t('usage.of', { n: usage.cardsDone, total: usage.cardsTotal })}
-            {...(inside.length > 0 ? { hint: t('usage.moreInside', { n: sum.cards }) } : {})}
+            label={tr('home.cardsDone')}
+            value={tr('usage.of', { n: usage.cardsDone, total: usage.cardsTotal })}
+            {...(inside.length > 0 ? { hint: tr('usage.moreInside', { n: sum.cards }) } : {})}
             valueTestId="usage-total-cards"
           />
           <StatTile
-            label={t('usage.passedAtOnce')}
-            value={t('usage.of', { n: usage.passedQaAtOnce, total: usage.cardsDone })}
-            hint={t('usage.retryHint', { retry: usage.passedOnRetry, failed: usage.notPassed })}
+            label={tr('usage.passedAtOnce')}
+            value={tr('usage.of', { n: usage.passedQaAtOnce, total: usage.cardsDone })}
+            hint={tr('usage.retryHint', { retry: usage.passedOnRetry, failed: usage.notPassed })}
           />
           <StatTile
-            label={t('usage.sentBack')}
+            label={tr('usage.sentBack')}
             value={String(usage.cardsSentBack)}
           />
-          <StatTile label={t('usage.billed')} value={money.billed} hint={t('usage.billedHint')} valueTestId="usage-billed" />
+          <StatTile label={tr('usage.billed')} value={money.billed} hint={tr('usage.billedHint')} valueTestId="usage-billed" />
           <StatTile
-            label={t('usage.apiEquivalent')}
+            label={tr('usage.apiEquivalent')}
             value={money.apiEquivalent}
-            hint={t('usage.apiEquivalentHint')}
+            hint={tr('usage.apiEquivalentHint')}
             valueTestId="usage-api-equivalent"
           />
         </div>
@@ -365,7 +365,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
           className="space-y-1 pt-1 text-xs"
         >
           <p className="font-medium text-status-warning">
-            {t('usage.incomplete')}
+            {tr('usage.incomplete')}
           </p>
           <p className="text-muted-foreground">
             {incompleteNames.join(', ')}
@@ -375,15 +375,15 @@ export function UsageView(props: UsageViewProps): ReactElement {
 
       {inside.length > 0 ? (
         <section className="space-y-1" data-testid="usage-sessions-inside">
-          <SectionHeading title={t('usage.sessionsInside')} count={inside.length} />
+          <SectionHeading title={tr('usage.sessionsInside')} count={inside.length} />
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="text-[11px] text-muted-foreground">
-                <th className="px-3 py-2.5 font-medium">{t('glossary.session.label')}</th>
-                <th className="px-2.5 py-2.5 font-medium">{t('workspacePages.col.status')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{t('workspacePages.col.tokens')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{t('home.strip.time')}</th>
-                <th className="px-3 py-2.5 text-right font-medium">{t('workspacePages.col.cards')}</th>
+                <th className="px-3 py-2.5 font-medium">{tr('glossary.session.label')}</th>
+                <th className="px-2.5 py-2.5 font-medium">{tr('workspacePages.col.status')}</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">{tr('workspacePages.col.tokens')}</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">{tr('home.strip.time')}</th>
+                <th className="px-3 py-2.5 text-right font-medium">{tr('workspacePages.col.cards')}</th>
               </tr>
             </thead>
             <tbody className="tabular-nums text-foreground">
@@ -419,59 +419,59 @@ export function UsageView(props: UsageViewProps): ReactElement {
         <>
           {report.by_agent.length === 0 ? (
             <p className="text-[13px] text-muted-foreground">
-              {t(running ? 'usage.agentsRunning' : 'usage.nothingRan')}
+              {tr(running ? 'usage.agentsRunning' : 'usage.nothingRan')}
             </p>
           ) : null}
           <TotalsTable
-            title={t('shell.page.agents')} testId="usage-by-agent" rows={report.by_agent} label={agentName} money
+            title={tr('shell.page.agents')} testId="usage-by-agent" rows={report.by_agent} label={agentName} money
           />
           {promptSources !== null ? <PromptSourcesSection breakdown={promptSources} /> : null}
-          <TotalsTable title={t('usage.clis')} testId="usage-by-cli" rows={report.by_harness} label={harnessName} />
-          <TotalsTable title={t('workspacePages.col.turns')} testId="usage-by-turn" rows={report.by_turn} label={turnName} />
-          <TotalsTable title={t('usage.rounds')} testId="usage-by-round" rows={report.by_round} label={roundName} />
-          <TotalsTable title={t('usage.topCards')} testId="usage-top-cards" rows={report.top_cards} label={cardName} />
+          <TotalsTable title={tr('usage.clis')} testId="usage-by-cli" rows={report.by_harness} label={harnessName} />
+          <TotalsTable title={tr('workspacePages.col.turns')} testId="usage-by-turn" rows={report.by_turn} label={turnName} />
+          <TotalsTable title={tr('usage.rounds')} testId="usage-by-round" rows={report.by_round} label={roundName} />
+          <TotalsTable title={tr('usage.topCards')} testId="usage-top-cards" rows={report.top_cards} label={cardName} />
           <SmallTable
-            title={t('usage.consults')} testId="usage-consults" headings={[t('usage.col.askedBy'), t('usage.col.asked'), t('usage.col.times'), t('inspector.kind.Input'), t('inspector.output')]}
+            title={tr('usage.consults')} testId="usage-consults" headings={[tr('usage.col.askedBy'), tr('usage.col.asked'), tr('usage.col.times'), tr('inspector.kind.Input'), tr('inspector.output')]}
             rows={report.consults.map((c) => [`${c.asker_agent_id}-${c.target_agent_id}`, [
               agentName(c.asker_agent_id), agentName(c.target_agent_id), String(c.consults),
               tokensCell(c.tokens.input_tokens), tokensCell(c.tokens.output_tokens),
             ]] as const)}
           />
           <SmallTable
-            title={t('usage.columns')} testId="usage-columns" headings={[t('usage.col.column'), t('home.strip.time'), t('workspacePages.col.cards')]}
-            rows={report.column_durations.map((c) => [c.column, [t(COLUMN_LABELS[c.column]), formatDurationCompact(c.duration_ms), String(c.cards)]] as const)}
+            title={tr('usage.columns')} testId="usage-columns" headings={[tr('usage.col.column'), tr('home.strip.time'), tr('workspacePages.col.cards')]}
+            rows={report.column_durations.map((c) => [c.column, [tr(COLUMN_LABELS[c.column]), formatDurationCompact(c.duration_ms), String(c.cards)]] as const)}
           />
           <SmallTable
-            title={t('session.waitingForYou')} testId="usage-gate-waits" headings={[t('usage.col.decision'), t('usage.col.waited'), t('workspacePages.col.status')]}
+            title={tr('session.waitingForYou')} testId="usage-gate-waits" headings={[tr('usage.col.decision'), tr('usage.col.waited'), tr('workspacePages.col.status')]}
             rows={report.gate_waits.map((g) => [g.gate_id, [
-              g.card_id == null ? turnName(g.turn_id) : cardName(g.card_id), formatDurationCompact(g.waited_ms), t(g.open ? 'board.light.waiting' : 'usage.decided'),
+              g.card_id == null ? turnName(g.turn_id) : cardName(g.card_id), formatDurationCompact(g.waited_ms), tr(g.open ? 'board.light.waiting' : 'usage.decided'),
             ]] as const)}
           />
         </>
       ) : (
       <section className="space-y-1">
-        <SectionHeading title={t('shell.page.agents')} count={usage.agents.length} />
+        <SectionHeading title={tr('shell.page.agents')} count={usage.agents.length} />
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="text-[11px] text-muted-foreground">
-                <th className="px-3 py-2.5 font-medium">{t('inspector.kind.Agent')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{t('usage.col.work')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{t('usage.col.answers')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{t('inspector.kind.Input')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{t('inspector.output')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{t('usage.col.cached')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{t('home.strip.time')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{t('usage.col.average')}</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{t('workspacePages.col.turns')}</th>
+                <th className="px-3 py-2.5 font-medium">{tr('inspector.kind.Agent')}</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">{tr('usage.col.work')}</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">{tr('usage.col.answers')}</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">{tr('inspector.kind.Input')}</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">{tr('inspector.output')}</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">{tr('usage.col.cached')}</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">{tr('home.strip.time')}</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">{tr('usage.col.average')}</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">{tr('workspacePages.col.turns')}</th>
                 <th className="px-2.5 py-2.5 text-right font-medium">
-                  {t('usage.col.validOutputs')}
+                  {tr('usage.col.validOutputs')}
                 </th>
-                <th className="px-2.5 py-2.5 text-right font-medium">{t('usage.col.errors')}</th>
+                <th className="px-2.5 py-2.5 text-right font-medium">{tr('usage.col.errors')}</th>
                 <th className="px-2.5 py-2.5 text-right font-medium">
-                  {t('usage.col.limitHits')}
+                  {tr('usage.col.limitHits')}
                 </th>
-                <th className="px-3 py-2.5 text-right font-medium">{t('workspacePages.col.apiEq')}</th>
+                <th className="px-3 py-2.5 text-right font-medium">{tr('workspacePages.col.apiEq')}</th>
               </tr>
             </thead>
             <tbody className="text-xs tabular-nums text-foreground">
@@ -481,7 +481,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
                     colSpan={13}
                     className="border-t border-border px-3 py-4 text-[13px] text-muted-foreground"
                   >
-                    {t('usage.nothingRan')}
+                    {tr('usage.nothingRan')}
                   </td>
                 </tr>
               ) : (
@@ -496,7 +496,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
                       </span>
                       {row.incomplete ? (
                         <span className="ml-2 text-[11px] text-status-warning">
-                          {t('usage.incompleteBadge')}
+                          {tr('usage.incompleteBadge')}
                         </span>
                       ) : null}
                     </td>
@@ -537,7 +537,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
                     </td>
                     <td className="px-3 py-2.5 text-right text-foreground">
                       {row.apiEquivalentUsd === null
-                        ? t('workspacePages.noPrice')
+                        ? tr('workspacePages.noPrice')
                         : formatUsd(row.apiEquivalentUsd)}
                     </td>
                   </tr>

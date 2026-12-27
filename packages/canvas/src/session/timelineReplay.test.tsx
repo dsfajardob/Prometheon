@@ -184,12 +184,12 @@ describe('Timeline and Replay (1440x900)', () => {
     setLocale('es');
     try {
       const views: readonly (readonly [ReactElement, readonly string[]])[] = [
-        [<PlanView {...viewProps} />, ['Cadena más larga', 'Agrupar por carpeta']],
-        [<SessionGraphView session={session} selectedTurnId={null} onSelectTurn={noop} onOpenTurnTab={noop} onOpenAddTurn={noop} />, ['Enfocar', 'Todos los turnos', 'Pausas']],
-        [<UsageView session={session} usageClient={{ sessionUsage: () => Promise.reject(new Error('offline')) }} />, ['Totales', 'Tiempo real', 'Todavía no se ha ejecutado nada en esta sesión.']],
-        [<AssetsView {...viewProps} />, ['Por flujo', 'Todos los tipos']],
-        [<TimelineView {...viewProps} />, ['Respuesta a una pregunta', 'Como tabla', 'Agente']],
-        [<ReplayView {...viewProps} />, ['Reproducir', 'Revisar ejecuciones', 'Tarjetas completadas']],
+        [<PlanView key="plan" {...viewProps} />, ['Cadena más larga', 'Agrupar por carpeta']],
+        [<SessionGraphView key="graph" session={session} selectedTurnId={null} onSelectTurn={noop} onOpenTurnTab={noop} onOpenAddTurn={noop} />, ['Enfocar', 'Todos los turnos', 'Pausas']],
+        [<UsageView key="usage" session={session} usageClient={{ sessionUsage: () => Promise.reject(new Error('offline')) }} />, ['Totales', 'Tiempo real', 'Todavía no se ha ejecutado nada en esta sesión.']],
+        [<AssetsView key="assets" {...viewProps} />, ['Por flujo', 'Todos los tipos']],
+        [<TimelineView key="timeline" {...viewProps} />, ['Respuesta a una pregunta', 'Como tabla', 'Agente']],
+        [<ReplayView key="replay" {...viewProps} />, ['Reproducir', 'Revisar ejecuciones', 'Tarjetas completadas']],
       ];
       for (const [view, words] of views) {
         const { container, unmount } = render(view);

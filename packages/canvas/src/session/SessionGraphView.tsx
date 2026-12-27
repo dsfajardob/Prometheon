@@ -120,7 +120,7 @@ const NO_TREE_ASSETS: readonly AssetCatalogRecord[] = [];
 const EMPTY_FRAME_COUNTS: ReadonlyMap<string, number> = new Map();
 const MAX_HANDOVER_PROMPT_LOOKUPS = 8;
 /** A message in the language in force; for text built outside a component. */
-const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+const trNow = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 interface PauseRow {
   readonly key: string;
@@ -145,7 +145,7 @@ const PAUSE_ROW_CLASS = 'flex cursor-pointer items-center gap-2 rounded-sm px-1.
 /** A checklist of where the session pauses, before launch of a step or mid-run. */
 function PauseChecklist(props: { readonly session: Session }): ReactElement {
   const { session } = props;
-  const { t } = useI18n();
+  const { t: tr } = useI18n();
   const targets = session.breakpoints ?? [];
   const stepMode = session.step_mode === true;
   const { nodes, cards } = pauseRows(session);
@@ -168,18 +168,18 @@ function PauseChecklist(props: { readonly session: Session }): ReactElement {
   );
   return (
     <Popover>
-      <PopoverTrigger testId="graph-pauses" ariaLabel={t('graph.pauses.choose')} variant="ghost">
+      <PopoverTrigger testId="graph-pauses" ariaLabel={tr('graph.pauses.choose')} variant="ghost">
         <PauseCircle className="size-3" />
-        <span className="tabular-nums">{targets.length > 0 || stepMode ? t('graph.pauses.count', { n: stepMode ? t('graph.pauses.everyStepShort') : targets.length }) : t('graph.pauses')}</span>
+        <span className="tabular-nums">{targets.length > 0 || stepMode ? tr('graph.pauses.count', { n: stepMode ? tr('graph.pauses.everyStepShort') : targets.length }) : tr('graph.pauses')}</span>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-64 space-y-2 p-2.5">
-        <p className="px-1.5 text-[11px] text-muted-foreground">{t('graph.pauses.hint')}</p>
+        <p className="px-1.5 text-[11px] text-muted-foreground">{tr('graph.pauses.hint')}</p>
         <label className={PAUSE_ROW_CLASS}>
           <input type="checkbox" data-testid="graph-pause-every-step" checked={stepMode} onChange={() => { set(targets, !stepMode); }} className="size-3.5 accent-primary" />
-          <span>{t('graph.pauses.everyStep')}</span>
+          <span>{tr('graph.pauses.everyStep')}</span>
         </label>
-        {section(t('graph.pauses.step'), nodes)}
-        {section(t('graph.pauses.card'), cards)}
+        {section(tr('graph.pauses.step'), nodes)}
+        {section(tr('graph.pauses.card'), cards)}
       </PopoverContent>
     </Popover>
   );
@@ -1223,7 +1223,7 @@ function renderActiveCards(working: ActiveAgentCards, key: string): ReactElement
   return (
     <div data-testid={`graph-agent-cards-${key}`} className="mt-1 flex flex-wrap items-center gap-1 text-[9px] text-muted-foreground">
       <span data-testid={`graph-agent-card-count-${key}`}>
-        <span className="tabular-nums">{tr(working.cards.length === 1 ? 'graph.cards.one' : 'plan.chainCards', { n: working.cards.length })}</span>
+        <span className="tabular-nums">{trNow(working.cards.length === 1 ? 'graph.cards.one' : 'plan.chainCards', { n: working.cards.length })}</span>
       </span>
       {working.cards.slice(0, MAX_CARD_CHIPS).map((card) => (
         <span
@@ -1235,7 +1235,7 @@ function renderActiveCards(working: ActiveAgentCards, key: string): ReactElement
           {card.code}{card.max_iterations > 1 ? ` ${String(card.iteration)}/${String(card.max_iterations)}` : ''}
           {card.sent_back_count > 0 ? (
             <span data-testid={`graph-card-sent-back-${card.code}`} className="inline-flex items-center text-status-warning">
-              <CornerUpLeft aria-label={tr('board.sendBack.done')} className="h-2.5 w-2.5" />
+              <CornerUpLeft aria-label={trNow('board.sendBack.done')} className="h-2.5 w-2.5" />
               {String(card.sent_back_count)}
             </span>
           ) : null}
@@ -1830,7 +1830,7 @@ export function buildSessionGraphTopology(params: {
       sourceHandle: 'loop-out',
       target: `graph-turn-${firstLoop.id}`,
       targetHandle: 'loop-in',
-      label: tr('graph.nextRound'),
+      label: trNow('graph.nextRound'),
       labelStyle: { fill: 'var(--muted-foreground)', fontSize: 10 },
       labelBgStyle: { fill: 'var(--popover)', fillOpacity: 0.92 },
       style: {
@@ -2307,7 +2307,7 @@ function NestedHandoverDrawer(props: {
   const loop = record.parent_session_id !== session.id ? undefined : (session.launch_snapshot?.flow.loops ?? []).find((l) => l.member_node_ids.includes(record.parent_node_id));
   const write = (): void => {
     setWriting(true);
-    void handovers.client.writeHandoverText(childId).then((s) => { handovers.put(s); }, (e: unknown) => { toast.error(e instanceof Error ? e.message : tr('graph.noteNotWritten')); }).finally(() => { setWriting(false); });
+    void handovers.client.writeHandoverText(childId).then((s) => { handovers.put(s); }, (e: unknown) => { toast.error(e instanceof Error ? e.message : trNow('graph.noteNotWritten')); }).finally(() => { setWriting(false); });
   };
   const apiBaseUrl = resolveApiBaseUrl();
   const assetContentUrl = catalogClient !== null ? (id: AssetCatalogId): string => catalogClient.assetContentUrl(session.id, id) : undefined;
@@ -2330,16 +2330,16 @@ function NestedSessionOverview(props: { readonly pipeline: SessionPipelineRespon
   if (p === undefined) return null;
   const row = p.session;
   const facts: readonly (readonly [string, string])[] = [
-    ...(p.card_code == null ? [] : [[tr('glossary.card.label'), p.card_code] as const]),
-    [tr('session.waitingForYou'), String(row.waiting_count)], [tr('workspacePages.col.cards'), String(row.cards_count)],
-    [tr('workspacePages.col.tokens'), formatTokensCompact(row.tokens.input_tokens + row.tokens.output_tokens)], [tr('graph.active'), formatDurationCompact(row.active_ms)],
+    ...(p.card_code == null ? [] : [[trNow('glossary.card.label'), p.card_code] as const]),
+    [trNow('session.waitingForYou'), String(row.waiting_count)], [trNow('workspacePages.col.cards'), String(row.cards_count)],
+    [trNow('workspacePages.col.tokens'), formatTokensCompact(row.tokens.input_tokens + row.tokens.output_tokens)], [trNow('graph.active'), formatDurationCompact(row.active_ms)],
   ];
   return (
     <DrawerShell title={row.title} subtitle={p.summary} onClose={props.onClose} testId="nested-session-overview">
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
         {facts.map(([term, value]) => [<dt key={`t-${term}`} className="text-muted-foreground">{term}</dt>, <dd key={`d-${term}`} className="tabular-nums text-foreground">{value}</dd>])}
       </dl>
-      {p.handover != null ? <Button variant="secondary" size="sm" className="mt-3" testId="nested-session-handover" onClick={() => { if (p.handover != null) props.onOpen({ kind: 'handover', handover: p.handover }); }}>{tr('graph.seeHandedBack')}</Button> : null}
+      {p.handover != null ? <Button variant="secondary" size="sm" className="mt-3" testId="nested-session-handover" onClick={() => { if (p.handover != null) props.onOpen({ kind: 'handover', handover: p.handover }); }}>{trNow('graph.seeHandedBack')}</Button> : null}
     </DrawerShell>
   );
 }
@@ -2398,7 +2398,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     invocations: invocationsProp,
     onInspectInvocation: onInspectInvocationProp,
   } = props;
-  const { t } = useI18n();
+  const { t: tr } = useI18n();
 
   const invocationCtx = useContext(SessionInvocationContext);
   const effectiveOnInspectInvocation = onInspectInvocationProp ?? invocationCtx?.onInspectInvocation;
@@ -2671,7 +2671,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       {/* One compact bar: focus filter + Graph/List */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="text-xs text-muted-foreground">{t('graph.focus')}</span>
+          <span className="text-xs text-muted-foreground">{tr('graph.focus')}</span>
           <div
             role="group"
             aria-label="Focus the graph on a turn or round"
@@ -2694,7 +2694,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                   : SEGMENT_INACTIVE_CLASS
               }
             >
-              {t('flowGraph.timeline.allTurns')}
+              {tr('flowGraph.timeline.allTurns')}
             </button>
 
             {session.turns.map((turn, index) => {
@@ -2708,7 +2708,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                   type="button"
                   data-testid={`graph-filter-turn-${turn.id}`}
                   aria-pressed={active}
-                  aria-label={t('flowGraph.timeline.focusRound', { round: turn.title })}
+                  aria-label={tr('flowGraph.timeline.focusRound', { round: turn.title })}
                   title={turn.title}
                   onClick={() => {
                     setFilterMode({ turnId: turn.id });
@@ -2747,7 +2747,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                   }}
                   className={`${active ? SEGMENT_ACTIVE_CLASS : SEGMENT_INACTIVE_CLASS} tabular-nums`}
                 >
-                  {t('session.round', { round })}
+                  {tr('session.round', { round })}
                 </button>
               );
             })}
@@ -2773,7 +2773,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
             }
           >
             <Network className="size-3" />
-            {t('session.view.graph')}
+            {tr('session.view.graph')}
           </button>
           <button
             type="button"
@@ -2786,7 +2786,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
             }
           >
             <ListIcon className="size-3" />
-            {t('ui.dataFieldType.list')}
+            {tr('ui.dataFieldType.list')}
           </button>
         </div>
         </div>
@@ -2822,13 +2822,13 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="text-[11px] text-muted-foreground">
-                <th className="px-3 py-2 font-medium">{t('glossary.turn.label')}</th>
-                <th className="px-3 py-2 font-medium">{t('glossary.round.label')}</th>
-                <th className="px-3 py-2 font-medium">{t('workspacePages.col.status')}</th>
-                <th className="px-3 py-2 font-medium">{t('graph.outputExpectation')}</th>
-                <th className="px-3 py-2 font-medium">{t('shell.page.agents')}</th>
-                <th className="px-3 py-2 text-right font-medium">{t('turn.meta.duration')}</th>
-                <th className="px-3 py-2 text-right font-medium">{t('workspacePages.col.tokens')}</th>
+                <th className="px-3 py-2 font-medium">{tr('glossary.turn.label')}</th>
+                <th className="px-3 py-2 font-medium">{tr('glossary.round.label')}</th>
+                <th className="px-3 py-2 font-medium">{tr('workspacePages.col.status')}</th>
+                <th className="px-3 py-2 font-medium">{tr('graph.outputExpectation')}</th>
+                <th className="px-3 py-2 font-medium">{tr('shell.page.agents')}</th>
+                <th className="px-3 py-2 text-right font-medium">{tr('turn.meta.duration')}</th>
+                <th className="px-3 py-2 text-right font-medium">{tr('workspacePages.col.tokens')}</th>
               </tr>
             </thead>
             <tbody>
@@ -2840,7 +2840,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                     key={turn.id}
                     data-testid={`session-graph-list-row-${turn.id}`}
                     tabIndex={0}
-                    aria-label={t('graph.inspectTurn', { name: turn.title })}
+                    aria-label={tr('graph.inspectTurn', { name: turn.title })}
                     onClick={() => {
                       handleInspectTurn(turn.id);
                     }}
@@ -2867,7 +2867,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                       {turn.agents.length > 0
                         ? turn.agents.map((a) => a.agent_name).join(', ')
                         : turn.human_gate
-                          ? t('newSession.humanGate')
+                          ? tr('newSession.humanGate')
                           : '—'}
                     </td>
                     <td className="px-3 py-2.5 text-right tabular-nums text-foreground">
@@ -2905,14 +2905,14 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 </span>
                 {inspectedTurn.round > 0 ? (
                   <span className="text-[11px] tabular-nums text-muted-foreground">
-                    {t('session.round', { round: inspectedTurn.round })}
+                    {tr('session.round', { round: inspectedTurn.round })}
                   </span>
                 ) : null}
               </div>
               <div className="text-[11px] tabular-nums text-muted-foreground">
                 {formatTurnOutputExpectation(inspectedTurn.output_spec)}{' '}
-                &middot; {t(inspectedTurn.outputs.length === 1 ? 'graph.outputs.one' : 'graph.outputs.other', { n: inspectedTurn.outputs.length })} &middot;{' '}
-                {t(inspectedTurn.agents.length === 1 ? 'plans.count.agent.one' : 'plans.count.agent.other', { n: inspectedTurn.agents.length })}
+                &middot; {tr(inspectedTurn.outputs.length === 1 ? 'graph.outputs.one' : 'graph.outputs.other', { n: inspectedTurn.outputs.length })} &middot;{' '}
+                {tr(inspectedTurn.agents.length === 1 ? 'plans.count.agent.one' : 'plans.count.agent.other', { n: inspectedTurn.agents.length })}
               </div>
             </div>
 
@@ -2924,17 +2924,17 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                   onOpenTurnTab(inspectedTurn.id);
                 }}
               >
-                {t('graph.openInTurn')}
+                {tr('graph.openInTurn')}
               </Button>
               <ActionMenu
-                ariaLabel={t('board.moreActions', { code: inspectedTurn.title })}
+                ariaLabel={tr('board.moreActions', { code: inspectedTurn.title })}
                 testId="graph-inspector-menu"
               >
                 <DropdownMenuItem
                   testId="graph-inspector-add-follow-up"
                   onSelect={onOpenAddTurn}
                 >
-                  {t('graph.addFollowUp')}
+                  {tr('graph.addFollowUp')}
                 </DropdownMenuItem>
               </ActionMenu>
             </div>
@@ -2991,7 +2991,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                         data-testid="session-graph-same-agent-badge"
                         className="rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-status-warning"
                       >
-                        {t('graph.sameAgent', { n: selectedAgentTurnCount })}
+                        {tr('graph.sameAgent', { n: selectedAgentTurnCount })}
                       </span>
                     ) : null}
                   </div>
@@ -3018,18 +3018,18 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                       shownCount(resolvedSelectedAgent.tokens.input_tokens, resolvedSelectedAgent.reported_tokens?.input_tokens),
                       formatTokensInteger,
                     )}{' '}
-                    {t('inspector.facts.in')} /{' '}
+                    {tr('inspector.facts.in')} /{' '}
                     {formatReported(
                       shownCount(resolvedSelectedAgent.tokens.output_tokens, resolvedSelectedAgent.reported_tokens?.output_tokens),
                       formatTokensInteger,
                     )}{' '}
-                    {t('inspector.facts.out')}
+                    {tr('inspector.facts.out')}
                   </span>
                   {selectedAgentInfo !== undefined && (selectedAgentInfo.asked > 0 || selectedAgentInfo.answered > 0) ? (
-                    <span data-testid="graph-detail-consult-counts" className="tabular-nums text-muted-foreground">{`${t('graph.asked', { n: selectedAgentInfo.asked })} · ${t('graph.answered', { n: selectedAgentInfo.answered })}`}</span>
+                    <span data-testid="graph-detail-consult-counts" className="tabular-nums text-muted-foreground">{`${tr('graph.asked', { n: selectedAgentInfo.asked })} · ${tr('graph.answered', { n: selectedAgentInfo.answered })}`}</span>
                   ) : null}
                   {selectedAgentInfo?.invocationId !== undefined && effectiveOnInspectInvocation !== undefined ? (
-                    <Button variant="secondary" size="xs" testId="graph-detail-inspect-invocation" onClick={(): void => { if (selectedAgentInfo.invocationId !== undefined) effectiveOnInspectInvocation(selectedAgentInfo.invocationId); }}>{t('inspector.inspectInvocation')}</Button>
+                    <Button variant="secondary" size="xs" testId="graph-detail-inspect-invocation" onClick={(): void => { if (selectedAgentInfo.invocationId !== undefined) effectiveOnInspectInvocation(selectedAgentInfo.invocationId); }}>{tr('inspector.inspectInvocation')}</Button>
                   ) : null}
                 </div>
 
@@ -3045,7 +3045,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     <span className="inline-flex items-center gap-1 text-[11px] font-medium text-status-accent">
                       <MessageCircle className="size-3" />
-                      {`${t('graph.canTalk')}:`}
+                      {`${tr('graph.canTalk')}:`}
                     </span>
                     {resolvedSelectedAgent.consult_targets.map((target) => {
                       const match = findTurnForConsultTarget(
@@ -3083,7 +3083,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
 
               <div className="min-w-0 space-y-1.5 border-t border-border pt-3 md:border-t-0 md:border-l md:pt-0 md:pl-4">
                 <div className="text-xs font-medium text-muted-foreground">
-                  {t('graph.recordedOutputs')}
+                  {tr('graph.recordedOutputs')}
                 </div>
                 {inspectedTurn.outputs.length > 0 ? (
                   <ul className="space-y-2">
@@ -3105,7 +3105,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                   </ul>
                 ) : (
                   <p className="text-[11px] text-muted-foreground">
-                    {t('graph.noOutputs')}
+                    {tr('graph.noOutputs')}
                   </p>
                 )}
               </div>
@@ -3113,7 +3113,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
           ) : inspectedTurn.outputs.length > 0 ? (
             <div className="space-y-1.5 rounded-md bg-muted/50 p-3">
               <div className="text-xs font-medium text-muted-foreground">
-                {t('graph.recordedOutputs')}
+                {tr('graph.recordedOutputs')}
               </div>
               <ul className="space-y-2">
                 {inspectedTurn.outputs.map((output) => (
