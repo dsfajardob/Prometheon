@@ -21,8 +21,8 @@ use axum::{
     routing::{get, patch, post},
 };
 use flow_contracts::{
-    CreateBackupRequest, CreateBackupResponse, DailyBackupSchedule, FieldValidationError,
-    ProjectId, RestoreBackupRequest, RestoreBackupResponse, RestorePreview,
+    BlobSweepReport, CreateBackupRequest, CreateBackupResponse, DailyBackupSchedule,
+    FieldValidationError, ProjectId, RestoreBackupRequest, RestoreBackupResponse, RestorePreview,
     StorageSettingsResponse, StorageUsageBreakdown, StorageUsageCategory as Cat,
     StorageUsageCategoryEntry, StorageUsageResponse, UpdateStorageSettingsRequest, WorkspacePaths,
     now_utc_ms,
@@ -42,7 +42,7 @@ use crate::{
     },
     error::{DaemonError, Spec002ApiError},
     lock::acquire_dir_lock,
-    retention_gc::{BlobSweepReport, sweep_known_workspaces},
+    retention_gc::sweep_known_workspaces,
     routes::AppState,
     settings::{read_daily_backup_schedule, update_daily_backup_schedule},
     workspace_stores::{is_blank_or_relative_path, validate_workspace_dir},

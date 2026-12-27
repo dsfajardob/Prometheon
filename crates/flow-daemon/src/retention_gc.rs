@@ -22,11 +22,10 @@
 
 use std::{collections::BTreeSet, time::UNIX_EPOCH};
 
-use flow_contracts::{AssetStore as _, Blake3Hash};
+use flow_contracts::{AssetStore as _, Blake3Hash, BlobSweepReport};
 use flow_engine::retention_rules::{BlobFacts, select_gc_eligible_blobs};
 use flow_git_cas::FsAssetStore;
 use futures_util::TryStreamExt as _;
-use serde::Serialize;
 use sqlx::{Row as _, SqliteConnection};
 
 use crate::{
@@ -34,20 +33,6 @@ use crate::{
     routes::AppState,
     workspace_stores::{WorkspaceLookup, WorkspaceStore},
 };
-
-/// What a sweep removed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct BlobSweepReport {
-    pub blobs_removed: u64,
-    pub bytes_removed: u64,
-}
-
-impl BlobSweepReport {
-    fn add(&mut self, other: Self) {
-        self.blobs_removed = self.blobs_removed.saturating_add(other.blobs_removed);
-        self.bytes_removed = self.bytes_removed.saturating_add(other.bytes_removed);
-    }
-}
 
 /// Adds to `out` every hash `text` names: each run of exactly 64 hex digits, lower-cased. This
 /// finds a whole hash column, a hash inside JSON and a `cas:<64 hex>` picture line alike; a text

@@ -1,9 +1,12 @@
 import type {
-  AgentProfile, DeleteImpactCounts, DeleteImpactPreview, FlowSummary, ProjectId, RetentionItemKind, UndeliveredBranch,
+  AgentProfile, BlobSweepReport, DeleteImpactCounts, DeleteImpactPreview, FlowSummary, ProjectId, RetentionDeletedItem,
+  RetentionItemKind, UndeliveredBranch,
 } from '@prometheon/contracts';
 import { parseFlowSummary } from './apiClient';
 import { parseAgentProfile } from './spec002ApiClient';
 import { expectArray, expectNumber, expectRecord, expectString, fetchJson, fetchVoid, normalizeBaseUrl } from './wireHelpers';
+
+const KINDS: readonly RetentionItemKind[] = ['project', 'session', 'flow', 'agent'];
 
 /**
  * Archive and the delete preview (FTR-RETENTION). Renames and deletes go through each thing's
@@ -18,6 +21,34 @@ export interface RetentionApiClient {
   readonly listArchivedAgents: (projectId?: ProjectId) => Promise<AgentProfile[]>;
   /** The archived flows the everyday list leaves out. */
   readonly listArchivedFlows: () => Promise<FlowSummary[]>;
+  /** `GET /api/retention/recently-deleted`: what waits in the bin, the newest first. */
+  readonly listRecentlyDeleted: () => Promise<RetentionDeletedItem[]>;
+  /** `POST /api/retention/restore/{kind}/{id}`: puts a deleted thing back as it was. */
+  readonly restore: (kind: RetentionItemKind, id: string) => Promise<void>;
+  /** `DELETE /api/retention/purge/{kind}/{id}`: deletes it for good now. */
+  readonly purge: (kind: RetentionItemKind, id: string) => Promise<void>;
+  /** `POST /api/storage/gc`: removes the stored files no record names any more. */
+  readonly cleanUpBlobs: () => Promise<BlobSweepReport>;
+}
+
+export function parseRetentionDeletedItem(raw: unknown, field: string): RetentionDeletedItem {
+  const r = expectRecord(raw, field);
+  const kind = KINDS.find((k) => k === r['kind']);
+  if (kind === undefined) throw new Error(`Invalid RetentionItemKind for ${field}.kind`);
+  const projectId = r['project_id'];
+  return {
+    kind,
+    id: expectString(r['id'], `${field}.id`),
+    name: expectString(r['name'], `${field}.name`),
+    ...(typeof projectId === 'string' ? { project_id: projectId } : {}),
+    deleted_at_utc_ms: expectNumber(r['deleted_at_utc_ms'], `${field}.deleted_at_utc_ms`),
+    restorable_until_utc_ms: expectNumber(r['restorable_until_utc_ms'], `${field}.restorable_until_utc_ms`),
+  };
+}
+
+export function parseBlobSweepReport(raw: unknown): BlobSweepReport {
+  const r = expectRecord(raw, 'BlobSweepReport');
+  return { blobs_removed: expectNumber(r['blobs_removed'], 'blobs_removed'), bytes_removed: expectNumber(r['bytes_removed'], 'bytes_removed') };
 }
 
 function parseCounts(value: unknown): DeleteImpactCounts {
@@ -60,5 +91,10 @@ export function createRetentionApiClient(baseUrl: string): RetentionApiClient {
         expectArray(raw, 'FlowSummary[]').map((f, i) => parseFlowSummary(f, `FlowSummary[${String(i)}]`)));
       return all.filter((f) => f.archived_at_utc_ms != null);
     },
+    listRecentlyDeleted: () => fetchJson(`${base}/api/retention/recently-deleted`, { method: 'GET' }, (raw) =>
+      expectArray(raw, 'RetentionDeletedItem[]').map((d, i) => parseRetentionDeletedItem(d, `RetentionDeletedItem[${String(i)}]`))),
+    restore: (kind, id) => fetchVoid(at('restore', kind, id), { method: 'POST' }),
+    purge: (kind, id) => fetchVoid(at('purge', kind, id), { method: 'DELETE' }),
+    cleanUpBlobs: () => fetchJson(`${base}/api/storage/gc`, { method: 'POST' }, parseBlobSweepReport),
   };
 }

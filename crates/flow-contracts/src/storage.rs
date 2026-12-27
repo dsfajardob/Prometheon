@@ -352,6 +352,23 @@ pub struct RetentionDeletedItem {
     pub restorable_until_utc_ms: i64,
 }
 
+/// What a blob sweep removed (`POST /api/storage/gc`): the blobs no record names any more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct BlobSweepReport {
+    #[specta(type = specta_typescript::Number)]
+    pub blobs_removed: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub bytes_removed: u64,
+}
+
+impl BlobSweepReport {
+    /// Adds `other`'s counts to these.
+    pub fn add(&mut self, other: Self) {
+        self.blobs_removed = self.blobs_removed.saturating_add(other.blobs_removed);
+        self.bytes_removed = self.bytes_removed.saturating_add(other.bytes_removed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde::{Serialize, de::DeserializeOwned};
