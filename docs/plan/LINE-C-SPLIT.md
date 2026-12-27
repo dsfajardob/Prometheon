@@ -49,5 +49,10 @@ Decided by the user on 2026-12-27. This is the first step of Line C. It starts o
    - `plugins/knowledge` (its server and tests, plus declared views);
    - `plugins/prompt-lab` (the lab logic in its own server over the run API, rubrics, declared views).
 4. **Move:** with nothing running, move the core repo into `prometheon/` and run `git worktree repair`. Sessions then start in the new folder.
+   Every folder gets the guide files agents read (user, 2026-12-27), so an agent works correctly whether it starts in the root or in any folder:
+   - the root `Documents/Prometheon/` gets `AGENTS.md` (the layout; which repo owns what; commit in the repo you changed; the core never reads sibling folders except `scripts/dev/sync-extensions.mjs`; where the interface docs live), `CLAUDE.md` (`@AGENTS.md`) and `README.md`;
+   - each container (`plugins/`, `languages/`, `themes/`) gets a short `AGENTS.md`, `CLAUDE.md` and `README.md` (what belongs here, how to add one, the contract to follow);
+   - each extension repo gets `AGENTS.md` (purpose, its own tests, the interface it implements with a pointer to `../../prometheon/docs/PLUGINS.md`, `LANGUAGES.md` or the themes contract, the zero-credential rule, and never editing the core from here), `CLAUDE.md` (`@AGENTS.md`) and `README.md`;
+   - the core's own `AGENTS.md` §5 names its siblings.
 
 Every outside repo stays local: nothing is pushed anywhere until the user says so.
