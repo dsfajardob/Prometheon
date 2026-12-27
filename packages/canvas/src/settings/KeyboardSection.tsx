@@ -2,8 +2,8 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { SettingsSectionProps } from '@prometheon/contracts';
 import { KEYBOARD_SHORTCUTS, getLocalStorage, readSingleKeyShortcuts, writeSingleKeyShortcuts } from '@prometheon/domain';
-import { SettingRow } from '@prometheon/ui';
-import { ShortcutKeys, modifierKeyLabel } from '../search/KeyboardShortcutsModal';
+import { SettingRow, useI18n } from '@prometheon/ui';
+import { ShortcutKeys, modifierKeyLabel, shortcutLabel } from '../search/KeyboardShortcutsModal';
 
 /**
  * Keyboard: the app's shortcuts as the registry lists them (not rebindable) and one switch for
@@ -13,10 +13,11 @@ export default function KeyboardSection(props: SettingsSectionProps): ReactEleme
   const { focusedEntryId } = props;
   const [singleKeys, setSingleKeys] = useState(() => readSingleKeyShortcuts(getLocalStorage()));
   const mod = modifierKeyLabel();
+  const { t } = useI18n();
   return (
     <div className="flex max-w-2xl flex-col" data-testid="settings-section-keyboard">
       <SettingRow
-        label="Single-key shortcuts" description="Keys pressed alone, such as ?, [, G H, F, / and J. Off, only shortcuts with ⌘ or Ctrl answer."
+        label={t('settings.entry.single-keys')} description={t('settings.keyboard.singleHint')}
         source={singleKeys ? 'app_default' : 'user'} testId="settings-single-keys" focused={focusedEntryId === 'single-keys'}
         onReset={singleKeys ? undefined : (): void => { writeSingleKeyShortcuts(getLocalStorage(), true); setSingleKeys(true); }}
       >
@@ -28,11 +29,11 @@ export default function KeyboardSection(props: SettingsSectionProps): ReactEleme
           />
         )}
       </SettingRow>
-      <SettingRow label="Shortcuts" description="Every shortcut of the app; they cannot be changed." source="app_default" testId="settings-shortcut-list" focused={focusedEntryId === 'shortcut-list'}>
+      <SettingRow label={t('settings.entry.shortcut-list')} description={t('settings.keyboard.listHint')} source="app_default" testId="settings-shortcut-list" focused={focusedEntryId === 'shortcut-list'}>
         <dl className="flex min-w-64 flex-col gap-1">
           {KEYBOARD_SHORTCUTS.map((s) => (
             <div key={s.id} className="flex items-baseline justify-between gap-3 text-xs">
-              <dt className="text-foreground">{s.description}</dt>
+              <dt className="text-foreground">{shortcutLabel(s, t)}</dt>
               <dd><ShortcutKeys keys={s.keys} mod={mod} /></dd>
             </div>
           ))}

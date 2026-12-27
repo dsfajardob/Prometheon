@@ -27,7 +27,7 @@ import type {
   ContextFilesApiClient,
   Spec003ApiClient,
 } from '@prometheon/domain';
-import { ActionMenu, Button, DropdownMenuItem } from '@prometheon/ui';
+import { ActionMenu, Button, DropdownMenuItem, useI18n } from '@prometheon/ui';
 import {
   ArrowLeft,
   Bot,
@@ -129,65 +129,50 @@ export interface ProjectWorkspaceViewProps {
   readonly artDirectionClient?: ArtDirectionApiClient | undefined;
 }
 
-interface WorkspaceTabMeta {
-  readonly label: string;
-  readonly icon: ReactElement;
-}
-
-function getWorkspaceTabMeta(tab: ProjectWorkspaceTab): WorkspaceTabMeta {
+function getWorkspaceTabIcon(tab: ProjectWorkspaceTab): { readonly icon: ReactElement } {
   switch (tab) {
     case 'sessions':
       return {
-        label: 'Sessions',
         icon: (
           <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         ),
       };
     case 'dashboard':
       return {
-        label: 'Dashboard',
         icon: <LayoutDashboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'triggers':
       return {
-        label: 'Triggers',
         icon: <Timer className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'flows':
       return {
-        label: 'Flows',
         icon: <Workflow className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'agents':
       return {
-        label: 'Agents',
         icon: <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'specs':
       return {
-        label: 'Specs',
         icon: <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'instruction':
       return {
-        label: 'Instruction',
         icon: <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'art-direction':
       return {
-        label: 'Art direction',
         icon: <Palette className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     case 'folders':
       return {
-        label: 'Folders',
         icon: (
           <FolderGit2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         ),
       };
     case 'settings':
       return {
-        label: 'Settings',
         icon: <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
       };
     default:
@@ -259,6 +244,7 @@ export function ProjectWorkspaceView(
   const [uncontrolledTab, setUncontrolledTab] =
     useState<ProjectWorkspaceTab>('flows');
   const [removing, setRemoving] = useState<boolean>(false);
+  const { t } = useI18n();
 
   const activeTab: ProjectWorkspaceTab = controlledTab ?? uncontrolledTab;
 
@@ -454,7 +440,7 @@ export function ProjectWorkspaceView(
               className="-ml-2.5"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Back to Home</span>
+              <span>{t('project.backHome')}</span>
             </Button>
 
             <h1
@@ -489,13 +475,13 @@ export function ProjectWorkspaceView(
               ) : (
                 <>
                   <HardDrive className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>Non-Git</span>
+                  <span>{t('shell.sidebar.nonGit')}</span>
                 </>
               )}
             </span>
 
             {onRemoveProject !== undefined ? (
-              <ActionMenu ariaLabel={`More actions for ${project.name}`} testId="workspace-project-menu" className="ml-auto">
+              <ActionMenu ariaLabel={t('project.moreActions', { name: project.name })} testId="workspace-project-menu" className="ml-auto">
                 <DropdownMenuItem
                   destructive
                   disabled={removing}
@@ -505,8 +491,8 @@ export function ProjectWorkspaceView(
                     void onRemoveProject().finally(() => { setRemoving(false); });
                   }}
                 >
-                  <span>{removing ? 'Removing…' : 'Remove'}</span>
-                  <span className="text-[11px] text-muted-foreground">Files stay on disk</span>
+                  <span>{t(removing ? 'project.removing' : 'project.remove')}</span>
+                  <span className="text-[11px] text-muted-foreground">{t('project.filesStay')}</span>
                 </DropdownMenuItem>
               </ActionMenu>
             ) : null}
@@ -515,12 +501,12 @@ export function ProjectWorkspaceView(
           {/* Focused Workspace Tabs */}
           <nav
             role="tablist"
-            aria-label="Project workspace sections"
+            aria-label={t('project.sections')}
             data-testid="project-workspace-tablist"
             className="-ml-3 flex flex-wrap items-center gap-1"
           >
             {PROJECT_WORKSPACE_TABS.map((tab) => {
-              const meta = getWorkspaceTabMeta(tab);
+              const meta = getWorkspaceTabIcon(tab);
               const isSelected = activeTab === tab;
               return (
                 <button
@@ -541,7 +527,7 @@ export function ProjectWorkspaceView(
                   }
                 >
                   {meta.icon}
-                  <span>{meta.label}</span>
+                  <span>{t(`project.tab.${tab}`)}</span>
                 </button>
               );
             })}

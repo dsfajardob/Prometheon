@@ -41,8 +41,6 @@ import {
   createSettingsApiClient,
   computeLast30DaysOverview,
   computeSessionUsage,
-  describeSessionStand,
-  formatBreakReason,
   localChatModels,
   selectActiveProjectRecord,
   useAgentRosterStore,
@@ -56,6 +54,7 @@ import {
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
 import { RecentMoneyTile, useRecentUsageTotals } from '../session/RecentMoneyTile';
+import { formatBreakReasonText, formatSessionStand } from '../session/sessionFormatters';
 import type {
   AppPage,
   AttentionResolutionDecision,
@@ -949,7 +948,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                           </td>
                           <td className="py-2 text-muted-foreground">
                             {snapshot.breakReason !== null
-                              ? formatBreakReason(snapshot.breakReason)
+                              ? formatBreakReasonText(snapshot.breakReason)
                               : '—'}
                           </td>
                         </tr>
@@ -1019,7 +1018,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                           <SessionsInsideCount inside={sessionsInside.get(session.id)} open={openTrees.has(session.id)} onToggle={(): void => { toggleTree(session.id); }} testId={`watch-session-inside-${session.id}`} />
                         </p>
                         <p className="truncate text-xs text-muted-foreground">
-                          {describeSessionStand(session)}
+                          {formatSessionStand(session)}
                         </p>
                       </div>
                       <Button
