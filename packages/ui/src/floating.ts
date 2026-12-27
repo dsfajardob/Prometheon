@@ -54,11 +54,8 @@ export function useFloating<F extends HTMLElement>(
   const applied = useRef({ top: 0, left: 0 });
   const [at, setAt] = useState<{ readonly top: number; readonly left: number } | null>(null);
   useLayoutEffect(() => {
-    if (!open) {
-      applied.current = { top: 0, left: 0 };
-      setAt(null);
-      return undefined;
-    }
+    // Closed, it keeps its last place: reopened, it is measured from there.
+    if (!open) return undefined;
     const place = (): void => {
       const anchor = anchorRef.current?.getBoundingClientRect();
       const floating = floatingRef.current?.getBoundingClientRect();
