@@ -1,5 +1,16 @@
 # Prometheon
 
+**Install with a coding agent.** Paste this prompt into Claude Code, Codex or any other coding agent:
+
+```text
+Install Prometheon on this computer by following INSTALL-WITH-AN-AGENT.md in the Prometheon
+repository. Install it for my user only from a release archive (scripts/install.sh or
+scripts/install.ps1), run `prometheon doctor --json` and explain anything that is not ok, then
+start it with `prometheon start`. Ask me first before any sign-in, any download over 200 MB, and
+any sudo or administrator command. Never store or print API keys, tokens or passwords. Don't run
+paid CLIs to test it, and never pass --remove-data.
+```
+
 **Prometheon** is a cross-platform (**macOS**, **Windows**, **Linux**) desktop and web orchestrator for CLI-based LLM harnesses (`claude`, `codex`, `agy`, `pi`, `hermes`, `opencode`) and coded agents.
 
 Everything in Prometheon is modeled around folder-backed **Project Workspaces**, reusable **Agent Profiles**, and state-guarded **Flows**—directed graphs supporting both parallel fan-out and **bounded cycles**. Nodes exchange strictly typed values (`Text`, `Json`, `Asset`, `Workspace`, `Skip`), run parallel branches inside isolated host-native `git worktree` checkouts, and persist outputs as content-addressed **Assets** or deliverables materialized into a project's `root_path`. Every cycle enters through an explicit `LoopBack` edge guarded by a `LoopPolicy` that breaks deterministically on **ExecutionContext** signals: data predicates, CLI quota warnings/exhaustion, iteration caps (`NonZeroU32`), wall-clock timeouts, or loop/run token budgets.
