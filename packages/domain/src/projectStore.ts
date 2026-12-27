@@ -140,6 +140,7 @@ export interface ProjectStoreState extends ProjectStoreData {
   readonly deleteProject: (
     client: Spec002ApiClient,
     id: ProjectId,
+    deleteBranches?: readonly string[],
   ) => Promise<boolean>;
   readonly loadProjectWorkspace: (
     client: Spec002ApiClient,
@@ -297,7 +298,8 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
         fieldErrors: {},
       });
       try {
-        const projects = await client.listProjects();
+        // Archived projects too: views find them by id; each list hides them itself.
+        const projects = await client.listProjects({ includeArchived: true });
         set((state) => {
           const activeStillExists =
             state.activeProjectId !== null &&
@@ -458,13 +460,14 @@ export const useProjectStore: UseBoundStore<StoreApi<ProjectStoreState>> =
     async deleteProject(
       client: Spec002ApiClient,
       id: ProjectId,
+      deleteBranches?: readonly string[],
     ): Promise<boolean> {
       set({
         errorMessage: null,
         fieldErrors: {},
       });
       try {
-        await client.deleteProject(id);
+        await (deleteBranches !== undefined && deleteBranches.length > 0 ? client.deleteProject(id, deleteBranches) : client.deleteProject(id));
         set((state) => {
           const nextProjects = state.projects.filter((item) => item.id !== id);
           if (state.activeProjectId === id) {

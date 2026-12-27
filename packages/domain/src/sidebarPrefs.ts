@@ -5,14 +5,20 @@ export const SIDEBAR_PREFS_STORAGE_KEY: string = 'prometheon.sidebar.v1';
 export const SIDEBAR_WIDTH_MIN_PX = 200;
 export const SIDEBAR_WIDTH_MAX_PX = 360;
 
+/** The lists past the sidebar with their own Show archived. */
+export type ArchivedList = 'sessions' | 'flows' | 'agents';
+const ARCHIVED_LISTS: readonly ArchivedList[] = ['sessions', 'flows', 'agents'];
+
 export interface SidebarPrefs {
   readonly collapsed: boolean;
   readonly sidebarWidthPx: number;
   readonly pinnedProjectIds: readonly ProjectId[];
   readonly pinnedFlowIds: readonly FlowId[];
   readonly expandedProjectIds: readonly ProjectId[];
-  /** Only stored for now: nothing is archived yet. */
+  /** The sidebar's own Show archived, for its projects and flows. */
   readonly showArchived: boolean;
+  /** The other lists whose Show archived is on. */
+  readonly archivedShownIn: readonly ArchivedList[];
 }
 
 export const DEFAULT_SIDEBAR_PREFS: SidebarPrefs = {
@@ -22,6 +28,7 @@ export const DEFAULT_SIDEBAR_PREFS: SidebarPrefs = {
   pinnedFlowIds: [],
   expandedProjectIds: [],
   showArchived: false,
+  archivedShownIn: [],
 };
 
 /** A width the sidebar can take: rounded and held within 200-360 px. */
@@ -59,6 +66,7 @@ export function parseSidebarPrefs(raw: string | null): SidebarPrefs {
     pinnedFlowIds: idList(record['pinnedFlowIds'], d.pinnedFlowIds),
     expandedProjectIds: idList(record['expandedProjectIds'], d.expandedProjectIds),
     showArchived: typeof record['showArchived'] === 'boolean' ? record['showArchived'] : d.showArchived,
+    archivedShownIn: ARCHIVED_LISTS.filter((list) => idList(record['archivedShownIn'], []).includes(list)),
   };
 }
 

@@ -1,12 +1,15 @@
 import type {
-  AgentProfile, BlobSweepReport, DeleteImpactCounts, DeleteImpactPreview, FlowSummary, ProjectId, RetentionDeletedItem,
-  RetentionItemKind, UndeliveredBranch,
+  BlobSweepReport, DeleteImpactCounts, DeleteImpactPreview, RetentionDeletedItem, RetentionItemKind, UndeliveredBranch,
 } from '@prometheon/contracts';
-import { parseFlowSummary } from './apiClient';
-import { parseAgentProfile } from './spec002ApiClient';
-import { expectArray, expectNumber, expectRecord, expectString, fetchJson, fetchVoid, normalizeBaseUrl } from './wireHelpers';
+import { deleteWithBranches, expectArray, expectNumber, expectRecord, expectString, fetchJson, fetchVoid, normalizeBaseUrl } from './wireHelpers';
 
 const KINDS: readonly RetentionItemKind[] = ['project', 'session', 'flow', 'agent'];
+
+/** A Recently Deleted entry, with the ticked branches its purge also takes away. */
+export type RecentlyDeletedEntry = RetentionDeletedItem & { readonly delete_branches?: readonly string[] | undefined };
+
+/** The delete preview, with the flows that still run this flow: the daemon refuses the delete while any does. */
+export type DeletePreview = DeleteImpactPreview & { readonly used_by_flows?: readonly string[] | undefined };
 
 /**
  * Archive and the delete preview (FTR-RETENTION). Renames and deletes go through each thing's
@@ -14,29 +17,30 @@ const KINDS: readonly RetentionItemKind[] = ['project', 'session', 'flow', 'agen
  */
 export interface RetentionApiClient {
   /** `POST /api/retention/delete-preview/{kind}/{id}`: what a delete removes and keeps; changes nothing. */
-  readonly previewDelete: (kind: RetentionItemKind, id: string) => Promise<DeleteImpactPreview>;
+  readonly previewDelete: (kind: RetentionItemKind, id: string) => Promise<DeletePreview>;
   /** `POST /api/retention/archive/{kind}/{id}`: archives (`true`) or brings back. */
   readonly setArchived: (kind: RetentionItemKind, id: string, archived: boolean) => Promise<void>;
-  /** The archived agents the everyday list leaves out. */
-  readonly listArchivedAgents: (projectId?: ProjectId) => Promise<AgentProfile[]>;
-  /** The archived flows the everyday list leaves out. */
-  readonly listArchivedFlows: () => Promise<FlowSummary[]>;
   /** `GET /api/retention/recently-deleted`: what waits in the bin, the newest first. */
-  readonly listRecentlyDeleted: () => Promise<RetentionDeletedItem[]>;
+  readonly listRecentlyDeleted: () => Promise<RecentlyDeletedEntry[]>;
   /** `POST /api/retention/restore/{kind}/{id}`: puts a deleted thing back as it was. */
   readonly restore: (kind: RetentionItemKind, id: string) => Promise<void>;
-  /** `DELETE /api/retention/purge/{kind}/{id}`: deletes it for good now. */
-  readonly purge: (kind: RetentionItemKind, id: string) => Promise<void>;
+  /** `DELETE /api/retention/purge/{kind}/{id}`: deletes it for good now, with the branches named. */
+  readonly purge: (kind: RetentionItemKind, id: string, deleteBranches?: readonly string[]) => Promise<void>;
   /** `POST /api/storage/gc`: removes the stored files no record names any more. */
   readonly cleanUpBlobs: () => Promise<BlobSweepReport>;
 }
 
-export function parseRetentionDeletedItem(raw: unknown, field: string): RetentionDeletedItem {
+const optionalNames = (value: unknown, field: string): readonly string[] | undefined =>
+  Array.isArray(value) ? value.map((v, i) => expectString(v, `${field}[${String(i)}]`)) : undefined;
+
+export function parseRetentionDeletedItem(raw: unknown, field: string): RecentlyDeletedEntry {
   const r = expectRecord(raw, field);
   const kind = KINDS.find((k) => k === r['kind']);
   if (kind === undefined) throw new Error(`Invalid RetentionItemKind for ${field}.kind`);
   const projectId = r['project_id'];
+  const branches = optionalNames(r['delete_branches'], `${field}.delete_branches`);
   return {
+    ...(branches !== undefined ? { delete_branches: branches } : {}),
     kind,
     id: expectString(r['id'], `${field}.id`),
     name: expectString(r['name'], `${field}.name`),
@@ -62,9 +66,11 @@ function parseBranch(value: unknown, field: string): UndeliveredBranch {
   return { folder: expectString(r['folder'], `${field}.folder`), branch: expectString(r['branch'], `${field}.branch`), undelivered_commits: expectNumber(r['undelivered_commits'], `${field}.undelivered_commits`) };
 }
 
-export function parseDeleteImpactPreview(raw: unknown): DeleteImpactPreview {
+export function parseDeleteImpactPreview(raw: unknown): DeletePreview {
   const r = expectRecord(raw, 'DeleteImpactPreview');
+  const usedBy = optionalNames(r['used_by_flows'], 'used_by_flows');
   return {
+    ...(usedBy !== undefined ? { used_by_flows: usedBy } : {}),
     removed: parseCounts(r['removed']),
     kept_folders: expectArray(r['kept_folders'], 'kept_folders').map((f, i) => expectString(f, `kept_folders[${String(i)}]`)),
     kept_delivered_commits: expectNumber(r['kept_delivered_commits'], 'kept_delivered_commits'),
@@ -80,21 +86,10 @@ export function createRetentionApiClient(baseUrl: string): RetentionApiClient {
     previewDelete: (kind, id) => fetchJson(at('delete-preview', kind, id), { method: 'POST' }, parseDeleteImpactPreview),
     setArchived: (kind, id, archived) =>
       fetchVoid(at('archive', kind, id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived }) }),
-    listArchivedAgents: async (projectId) => {
-      const scope = projectId !== undefined ? `&project_id=${encodeURIComponent(projectId)}` : '';
-      const all = await fetchJson(`${base}/api/agents?include_archived=true${scope}`, { method: 'GET' }, (raw) =>
-        expectArray(raw, 'AgentProfile[]').map((a, i) => parseAgentProfile(a, `AgentProfile[${String(i)}]`)));
-      return all.filter((a) => a.archived_at_utc_ms != null || a.ui_meta?.archived === true);
-    },
-    listArchivedFlows: async () => {
-      const all = await fetchJson(`${base}/api/flows?include_archived=true`, { method: 'GET' }, (raw) =>
-        expectArray(raw, 'FlowSummary[]').map((f, i) => parseFlowSummary(f, `FlowSummary[${String(i)}]`)));
-      return all.filter((f) => f.archived_at_utc_ms != null);
-    },
     listRecentlyDeleted: () => fetchJson(`${base}/api/retention/recently-deleted`, { method: 'GET' }, (raw) =>
       expectArray(raw, 'RetentionDeletedItem[]').map((d, i) => parseRetentionDeletedItem(d, `RetentionDeletedItem[${String(i)}]`))),
     restore: (kind, id) => fetchVoid(at('restore', kind, id), { method: 'POST' }),
-    purge: (kind, id) => fetchVoid(at('purge', kind, id), { method: 'DELETE' }),
+    purge: (kind, id, deleteBranches) => fetchVoid(at('purge', kind, id), deleteWithBranches(deleteBranches)),
     cleanUpBlobs: () => fetchJson(`${base}/api/storage/gc`, { method: 'POST' }, parseBlobSweepReport),
   };
 }

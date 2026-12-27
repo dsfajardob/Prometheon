@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { DeleteImpactCounts, DeleteImpactPreview, RetentionItemKind, UndeliveredBranch } from '@prometheon/contracts';
-import type { RetentionApiClient } from '@prometheon/domain';
+import type { DeleteImpactCounts, RetentionItemKind, UndeliveredBranch } from '@prometheon/contracts';
+import type { DeletePreview, RetentionApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button,
 } from '@prometheon/ui';
@@ -10,8 +10,14 @@ export interface DeleteTarget {
   readonly kind: RetentionItemKind;
   readonly id: string;
   readonly name: string;
-  /** Deleted for good, with no Recently Deleted (a project agent). */
+  /** Deleted for good, with no Recently Deleted (a project agent, a flow never saved). */
   readonly permanent?: boolean | undefined;
+  /** A project's folder, where its sessions and files stay. */
+  readonly folder?: string | undefined;
+  /** The open flow has edits not saved yet: the delete loses them. */
+  readonly unsavedEdits?: boolean | undefined;
+  /** A session that has not ended: the delete stops it. */
+  readonly stops?: boolean | undefined;
 }
 
 export interface DeleteImpactDialogProps {
@@ -32,7 +38,20 @@ const plural = (n: number, one: string, many: string): string => `${String(n)} $
 const branchKey = (b: UndeliveredBranch): string => `${b.folder}\n${b.branch}`;
 const HEADING = 'text-xs font-medium text-muted-foreground';
 
-type Loaded = { readonly key: string; readonly preview: DeleteImpactPreview | null; readonly error: string | null };
+/** What the delete does, in a sentence or two. A project only leaves the app: its records stay in its folder. */
+function describe(target: DeleteTarget): string {
+  if (target.kind === 'project') {
+    return `Prometheon forgets this project. Its sessions and files stay in ${target.folder ?? 'its folder'}/.prometheon and come back if you add the folder again. Recently Deleted keeps it for 7 days.`;
+  }
+  if (target.permanent === true) {
+    return target.kind === 'flow'
+      ? 'This flow was never saved, so it is deleted for good. It does not go to Recently Deleted.'
+      : 'This project agent is deleted for good. It does not go to Recently Deleted and cannot be restored.';
+  }
+  return 'It waits 7 days in Recently Deleted, where you can restore it. After that it is gone for good.';
+}
+
+type Loaded = { readonly key: string; readonly preview: DeletePreview | null; readonly error: string | null };
 
 /**
  * What a delete takes from the app and what stays the person's, before they confirm. Every
@@ -49,7 +68,7 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
   useEffect(() => {
     if (target === null || client === null) return undefined;
     let cancelled = false;
-    const done = (preview: DeleteImpactPreview | null, error: string | null): void => {
+    const done = (preview: DeletePreview | null, error: string | null): void => {
       if (!cancelled) setLoaded({ key, preview, error });
     };
     client.previewDelete(target.kind, target.id).then(
@@ -62,7 +81,9 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
   const current = loaded !== null && loaded.key === key ? loaded : null;
   const preview = current?.preview ?? null;
   const branches = preview?.undelivered_branches ?? [];
-  const removed = preview === null ? [] : COUNT_WORDS.filter(([k]) => preview.removed[k] > 0).map(([k, one, many]) => plural(preview.removed[k], one, many));
+  // A project's records stay in its folder: only its place in the app goes.
+  const removed = preview === null || target?.kind === 'project' ? [] : COUNT_WORDS.filter(([k]) => preview.removed[k] > 0).map(([k, one, many]) => plural(preview.removed[k], one, many));
+  const usedBy = preview?.used_by_flows ?? [];
 
   const close = (): void => {
     if (busy) return;
@@ -85,12 +106,12 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
         <AlertDialogContent testId="delete-impact-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle>{`Delete ${target.name}?`}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {target.permanent === true
-                ? 'This project agent is deleted for good. It does not go to Recently Deleted and cannot be restored.'
-                : 'It waits 7 days in Recently Deleted, where you can restore it. After that it is gone for good.'}
-            </AlertDialogDescription>
+            <AlertDialogDescription>{describe(target)}</AlertDialogDescription>
           </AlertDialogHeader>
+          {target.unsavedEdits === true && target.permanent !== true ? (
+            <p data-testid="delete-impact-unsaved" className="text-xs text-status-warning">Your unsaved edits are lost. Only the saved copy can be restored.</p>
+          ) : null}
+          {target.stops === true ? <p data-testid="delete-impact-stops" className="text-xs text-status-warning">This session has not ended. Deleting it stops it.</p> : null}
           {client !== null && current === null ? <p className="text-xs text-muted-foreground">Checking what this removes…</p> : null}
           {current?.error != null ? <p role="alert" className="text-xs text-status-error">{`What this removes could not be read: ${current.error}`}</p> : null}
           {preview !== null ? (
@@ -98,7 +119,7 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
               <section data-testid="delete-impact-removed" className="space-y-1">
                 <h3 className={HEADING}>Goes from the app</h3>
                 <ul className="space-y-0.5 tabular-nums text-foreground">
-                  {removed.length > 0 ? removed.map((line) => <li key={line}>{line}</li>) : <li>{target.name}</li>}
+                  {removed.length > 0 ? removed.map((line) => <li key={line}>{line}</li>) : <li>{target.kind === 'project' ? `${target.name}, from the list of projects` : target.name}</li>}
                 </ul>
               </section>
               {preview.kept_folders.length > 0 || preview.kept_delivered_commits > 0 ? (
@@ -141,12 +162,19 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
               ) : null}
             </div>
           ) : null}
+          {usedBy.length > 0 ? (
+            <p role="alert" data-testid="delete-impact-used-by" className="text-xs text-status-error">
+              {`${usedBy.join(', ')} ${usedBy.length === 1 ? 'runs' : 'run'} this flow. The delete is refused until ${usedBy.length === 1 ? 'that flow no longer runs' : 'those flows no longer run'} it.`}
+            </p>
+          ) : null}
           {failure !== null ? <p role="alert" className="text-xs text-status-error">{failure}</p> : null}
           <AlertDialogFooter>
             <Button variant="secondary" size="sm" testId="delete-impact-cancel" disabled={busy} onClick={close}>Cancel</Button>
-            <Button variant="destructive" size="sm" testId="delete-impact-confirm" disabled={busy} onClick={confirm}>
-              {busy ? 'Deleting…' : 'Delete'}
-            </Button>
+            {usedBy.length > 0 ? null : (
+              <Button variant="destructive" size="sm" testId="delete-impact-confirm" disabled={busy} onClick={confirm}>
+                {busy ? 'Deleting…' : 'Delete'}
+              </Button>
+            )}
           </AlertDialogFooter>
         </AlertDialogContent>
       ) : null}

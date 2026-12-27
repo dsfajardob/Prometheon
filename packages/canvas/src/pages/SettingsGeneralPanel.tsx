@@ -187,8 +187,8 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
     if (settingsClient === undefined || kept === undefined || text === null || text === keptText) return;
     // An empty field goes back to the default; 0 or a fraction is refused here, as the daemon refuses it.
     const rounds = readCap(text);
-    if (rounds === undefined) {
-      setError('Rounds kept in full is a whole number of 1 or more.');
+    if (rounds === undefined || (rounds !== null && rounds < 2)) {
+      setError('Rounds kept in full is a whole number of 2 or more.');
       return;
     }
     setError(null);
@@ -246,7 +246,7 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
           <span className="w-32">Rounds kept in full</span>
           <Input
             type="number"
-            min={1}
+            min={2}
             step={1}
             value={keptDraft ?? keptText}
             placeholder={String(DEFAULT_KEPT_ROUNDS)}

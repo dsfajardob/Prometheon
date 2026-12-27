@@ -35,7 +35,9 @@ describe('Settings > General: Rounds kept in full', () => {
     await waitFor(() => { expect(field.value).toBe('200'); });
 
     enter('0');
-    expect(screen.getByRole('alert').textContent).toBe('Rounds kept in full is a whole number of 1 or more.');
+    expect(screen.getByRole('alert').textContent).toBe('Rounds kept in full is a whole number of 2 or more.');
+    enter('1');
+    expect(screen.getByRole('alert').textContent).toBe('Rounds kept in full is a whole number of 2 or more.');
     expect(settingsClient.patchSettings).toHaveBeenCalledTimes(2);
     expect(field.value).toBe('200');
   });

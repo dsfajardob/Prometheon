@@ -22,6 +22,7 @@ import {
   turnRoundFlowEngine,
   useAppSettingsStore,
   useFlowGraphStore,
+  useNavigationStore,
 } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
@@ -275,23 +276,13 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
   const archiveFlow = harnessClient?.archiveFlow;
   const importFlowTreeBundle = harnessClient?.importFlowTreeBundle;
 
-  const [showArchived, setShowArchived] = useState<boolean>(false);
-  const [archivedFlows, setArchivedFlows] = useState<readonly FlowSummary[]>([]);
+  const showArchived = useNavigationStore((s) => s.archivedShownIn.includes('flows'));
   const [renamingId, setRenamingId] = useState<FlowId | null>(null);
   const [deleteItem, setDeleteItem] = useState<CreatedFlowCardItem | null>(null);
   const baseUrl = apiBaseUrl ?? resolveApiBaseUrl();
   const retention = useMemo<RetentionApiClient>(() => retentionClient ?? createRetentionApiClient(baseUrl), [retentionClient, baseUrl]);
-  // The daemon lists archived flows only when asked: they are read while they are shown.
-  useEffect(() => {
-    if (!showArchived) return undefined;
-    let cancelled = false;
-    retention.listArchivedFlows().then((list) => { if (!cancelled) setArchivedFlows(list); }, () => undefined);
-    return (): void => { cancelled = true; };
-  }, [showArchived, retention]);
-  const listedFlows = useMemo<readonly FlowSummary[]>(
-    () => (showArchived ? [...savedFlows, ...archivedFlows.filter((a) => !savedFlows.some((s) => s.id === a.id))] : savedFlows),
-    [showArchived, savedFlows, archivedFlows],
-  );
+  // The saved flows, archived ones included; the cards hide those unless Show archived is on.
+  const listedFlows = savedFlows;
   const inDaemon = (id: FlowId): boolean => listedFlows.some((summary) => summary.id === id);
 
   const renameFlow = async (id: FlowId, name: string): Promise<string | null> => {
@@ -518,7 +509,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
             actions={
               <>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
-                  <input type="checkbox" className="size-3.5 accent-primary" data-testid="flows-show-archived" checked={showArchived} onChange={(e): void => { setShowArchived(e.currentTarget.checked); }} />
+                  <input type="checkbox" className="size-3.5 accent-primary" data-testid="flows-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('flows'); }} />
                   Show archived
                 </label>
                 <Button
@@ -760,7 +751,12 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
       ) : null}
 
       <DeleteImpactDialog
-        target={deleteItem === null ? null : { kind: 'flow', id: deleteItem.id, name: deleteItem.name }}
+        target={deleteItem === null ? null : {
+          kind: 'flow', id: deleteItem.id, name: deleteItem.name,
+          // Never saved: the daemon has no copy, so nothing waits in Recently Deleted.
+          permanent: !inDaemon(deleteItem.id),
+          unsavedEdits: deleteItem.id === activeFlowId && activeFlowIsDirty,
+        }}
         client={deleteItem !== null && inDaemon(deleteItem.id) ? retention : null}
         onCancel={(): void => { setDeleteItem(null); }}
         onConfirm={async (): Promise<void> => { if (deleteItem !== null) await onDeleteFlow(deleteItem.id); setDeleteItem(null); }}
