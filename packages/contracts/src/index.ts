@@ -15,6 +15,7 @@ export * from './repeatRules';
 export * from './assetPathRules';
 export * from './artDirectionRules';
 export * from './mediaReviewRules';
+export * from './nodeReplacementMessages';
 export * from './mixedFlowRules';
 export * from './secretMark';
 export * from './subflowRules';

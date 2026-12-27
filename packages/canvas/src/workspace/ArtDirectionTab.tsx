@@ -15,7 +15,7 @@ import {
 } from '@prometheon/domain';
 import type { ArtDirectionApiClient } from '@prometheon/domain';
 import {
-  Badge, Button, ErrorBanner, FieldErrorText, Input, PageContainer, Panel, SectionHeading, Textarea,
+  Badge, Button, ErrorBanner, FieldErrorText, Input, PageContainer, Panel, SectionHeading, Textarea, formatNumber, getLocale,
 } from '@prometheon/ui';
 import { ArrowDown, ArrowUp, CheckCircle2, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
@@ -59,10 +59,10 @@ const COPY = {
   moveUp: 'Move up',
   moveDown: 'Move down',
   remove: 'Remove',
-  styleCounter: (used: number, max: number): string => `${used.toLocaleString('en-US')} / ${max.toLocaleString('en-US')}`,
+  styleCounter: (used: number, max: number): string => `${formatNumber(used, getLocale())} / ${formatNumber(max, getLocale())}`,
   countOf: (count: number, max: number): string => `${String(count)} / ${String(max)}`,
   assetsMadeBefore: (count: number): string =>
-    `${count.toLocaleString('en-US')} ${count === 1 ? 'asset was' : 'assets were'} made before the last change.`,
+    `${formatNumber(count, getLocale())} ${count === 1 ? 'asset was' : 'assets were'} made before the last change.`,
   swatchHexAria: (n: number): string => `Palette colour ${String(n)} hex`,
   swatchNameAria: (n: number): string => `Palette colour ${String(n)} name`,
   swatchUpAria: (n: number): string => `Move colour ${String(n)} up`,
