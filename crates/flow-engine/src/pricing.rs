@@ -93,6 +93,10 @@ pub fn compute_run_cost(
     let Some(price) = price else {
         return snapshot(None, CostSource::NoPrice, None);
     };
+    // Known limits of a catalog price (shown beside the prices): cache writes are in `input`
+    // and priced at the input rate, and all of it is priced at the model it was started with,
+    // also work the CLI gave to another model. A CLI that bills them otherwise reports its own
+    // cost, which is taken first above.
     let cached = tokens.cached_tokens.unwrap_or(0) as f64;
     let usd = (input as f64 * price.input
         + cached * price.cached_input.unwrap_or(price.input)

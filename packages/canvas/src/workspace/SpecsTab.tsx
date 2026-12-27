@@ -8,9 +8,9 @@ import type {
 import { useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
 import {
-  AttachmentPasteZone, Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, PageContainer, Panel, PictureThumbnails, PromptTextarea, SectionHeading, Tabs, TabsList, TabsTrigger, withAttachmentLinks,
+  AttachmentPasteZone, Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, PageContainer, Panel, PictureThumbnails, PromptTextarea, SectionHeading, Tabs, TabsList, TabsTrigger, getLocale, translate, useI18n, withAttachmentLinks,
 } from '@prometheon/ui';
-import type { NativeSelectOption, PastedAttachment } from '@prometheon/ui';
+import type { MessageKey, MessageParams, NativeSelectOption, PastedAttachment } from '@prometheon/ui';
 import { projectPictureHost } from '../pictureHost';
 import { AlertTriangle, CheckCircle2, Copy, FileText, History, Play, Save, Upload, X } from 'lucide-react';
 import { SpecDiffPanel } from './SpecDiffPanel';
@@ -23,6 +23,8 @@ import {
   mergeFieldErrors,
   parseSpecStatus,
 } from './shared';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface SpecsTabProps {
   readonly project: Project;
@@ -81,12 +83,9 @@ async function readBrowserFileText(file: File): Promise<string> {
   });
 }
 
-const SPEC_STATUS_OPTIONS: readonly NativeSelectOption[] = [
-  { value: 'Draft', label: 'Draft' },
-  { value: 'InProgress', label: 'InProgress' },
-  { value: 'Done', label: 'Done' },
-  { value: 'Archived', label: 'Archived' },
-];
+const SPEC_STATUSES: readonly ProjectSpecStatus[] = ['Draft', 'InProgress', 'Done', 'Archived'];
+/** A spec status in words; the value stays the wire one. */
+const specStatusWord = (status: ProjectSpecStatus): string => tr(`specsTab.status.${status}`);
 
 function getDefaultSelectedVersion(detail: ProjectSpecDetail | null): number {
   if (detail === null) {
@@ -136,6 +135,8 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
     onUpdateSpec,
     onCopyToProject, onImportSpec, onLoadSpecDiff, onLoadSpecProgress, specProgressById: propProgressById, specDiff: propDiff, onStartSessionFromSpec, onOpenSession, apiClient, onClearErrors,
   } = props;
+  useI18n();
+  const SPEC_STATUS_OPTIONS: readonly NativeSelectOption[] = SPEC_STATUSES.map((s) => ({ value: s, label: specStatusWord(s) }));
   const storeProgressById = useProjectStore((s) => s.specProgressById);
   const storeLoadingProgressId = useProjectStore((s) => s.loadingSpecProgressId);
   const storeDiff = useProjectStore((s) => s.specDiff);
@@ -262,7 +263,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
     return sortedVersions.map((ver) => {
       const latestTag =
         ver.version === activeSpecDetail.spec.current_version
-          ? ' (latest)'
+          ? tr('specsTab.latestTag')
           : '';
       return {
         value: String(ver.version),
@@ -333,8 +334,8 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
   async function submitCreateSpec(): Promise<void> {
     const trimmedTitle = newTitle.trim();
     if (trimmedTitle.length === 0) {
-      setLocalFieldErrors({ title: 'Spec title is required.' });
-      setLocalErrorMessage('Please enter a title for the new specification.');
+      setLocalFieldErrors({ title: tr('specsTab.titleRequired') });
+      setLocalErrorMessage(tr('specsTab.titleForNew'));
       return;
     }
 
@@ -406,8 +407,8 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
     }
     const trimmedTitle = draftTitle.trim();
     if (trimmedTitle.length === 0) {
-      setLocalFieldErrors({ title: 'Spec title is required.' });
-      setLocalErrorMessage('Spec title cannot be empty.');
+      setLocalFieldErrors({ title: tr('specsTab.titleRequired') });
+      setLocalErrorMessage(tr('specsTab.titleEmpty'));
       return;
     }
 
@@ -473,7 +474,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
     event.currentTarget.value = '';
     if (files.length === 0) return;
     const bad = files.find((f) => !IMPORT_EXT_RE.test(f.name));
-    if (bad !== undefined) { setLocalErrorMessage(`Unsupported file "${bad.name}". Only .md, .markdown, and .txt files can be imported.`); return; }
+    if (bad !== undefined) { setLocalErrorMessage(tr('specsTab.unsupported', { name: bad.name })); return; }
     setLocalErrorMessage(null);
     try {
       const documents: SpecDocument[] = await Promise.all(files.map(async (f) => ({ path: f.name, content: await readBrowserFileText(f) })));
@@ -572,22 +573,22 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
       <PageContainer width="wide" className="gap-6">
         <div className="flex min-w-0 flex-col gap-1">
           <SectionHeading
-            title="Specs"
+            title={tr('specsTab.title')}
             count={visibleSpecs.length}
             actions={
               <div className="flex items-center gap-2">
                 <input ref={importInputRef} type="file" accept=".md,.markdown,.txt" multiple className="hidden" data-testid="spec-import-input" onChange={(e): void => { void handleImportFiles(e); }} />
                 <Button variant="secondary" size="sm" onClick={(): void => { importInputRef.current?.click(); }} testId="spec-import-button">
-                  <Upload className="h-3.5 w-3.5" aria-hidden="true" /><span>Import</span>
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" /><span>{tr('specsTab.import')}</span>
                 </Button>
                 <Button variant={isCreatingNew || activeSpecDetail !== null ? 'secondary' : 'primary'} size="sm" onClick={handleOpenNewSpecForm} testId="new-spec-button">
-                  <span>+ New spec</span>
+                  <span>{tr('specsTab.new')}</span>
                 </Button>
               </div>
             }
           />
           <p className="truncate text-xs text-muted-foreground">
-            {'Versioned Markdown specs. Copy to project writes the chosen version to '}
+            {tr('specsTab.intro')}{' '}
             <span title={targetCopyPath} className="font-mono text-[11px]">
               {targetCopyPath}
             </span>
@@ -595,7 +596,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
         </div>
 
         <ErrorBanner
-          title="Specification Error"
+          title={tr('specsTab.error')}
           messages={errorBannerMessages}
           onDismiss={handleDismissError}
           testId="specs-error-banner"
@@ -623,24 +624,23 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       }}
                       className="h-3.5 w-3.5 accent-primary"
                     />
-                    <span>Show archived</span>
+                    <span>{tr('specsTab.showArchived')}</span>
                   </label>
                   <span className="text-[11px] text-muted-foreground">
-                    {includeArchived ? 'All statuses' : 'Active only'}
+                    {includeArchived ? tr('specsTab.allStatuses') : tr('specsTab.activeOnly')}
                   </span>
                 </div>
 
                 {loading ? (
                   <p className="py-3 text-xs text-muted-foreground">
-                    Loading specifications...
+                    {tr('specsTab.loading')}
                   </p>
                 ) : visibleSpecs.length === 0 ? (
                   <p
                     data-testid="specs-list-empty"
                     className="px-1 py-2 text-[13px] text-muted-foreground"
                   >
-                    No specs yet. Create a v1 spec to version requirements and
-                    copy it into the repository when needed.
+                    {tr('specsTab.empty')}
                   </p>
                 ) : (
                   <ul className="space-y-0.5" data-testid="specs-list">
@@ -682,12 +682,12 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                                 tone={statusMeta.tone}
                                 testId={`spec-status-pill-${item.id}`}
                               >
-                                {statusMeta.label}
+                                {specStatusWord(item.status)}
                               </Badge>
                               <div className="flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
                                 {progressById[item.id] !== undefined ? (
                                   <span data-testid={`spec-list-progress-${item.id}`}>
-                                    {`${String(progressById[item.id]?.linked_sessions.length ?? 0)} ses · ${String(progressById[item.id]?.done_cards ?? 0)}/${String(progressById[item.id]?.total_cards ?? 0)}`}
+                                    {tr('specsTab.listProgress', { sessions: progressById[item.id]?.linked_sessions.length ?? 0, done: progressById[item.id]?.done_cards ?? 0, total: progressById[item.id]?.total_cards ?? 0 })}
                                   </span>
                                 ) : null}
                                 <span>
@@ -707,7 +707,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
 
           <div className="lg:col-span-8">
             {isCreatingNew ? (
-              <Panel title="New spec (v1)" testId="new-spec-panel">
+              <Panel title={tr('specsTab.newPanel')} testId="new-spec-panel">
                 <form
                   onSubmit={handleCreateSubmit}
                   noValidate
@@ -719,7 +719,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       htmlFor="new-spec-title"
                       className="flex items-center gap-1 text-xs font-medium text-foreground"
                     >
-                      <span>Title</span>
+                      <span>{tr('specsTab.titleLabel')}</span>
                       <span aria-hidden="true" className="text-status-error">
                         *
                       </span>
@@ -737,7 +737,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                         setNewTitle(event.currentTarget.value);
                         setLocalFieldErrors({});
                       }}
-                      placeholder="e.g., SPEC-003 Multi-Turn Team Execution"
+                      placeholder={tr('specsTab.titlePlaceholder')}
                       aria-invalid={titleError !== undefined}
                       {...(titleError !== undefined
                         ? { 'aria-describedby': 'new-spec-title-error' }
@@ -754,14 +754,14 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                   <AttachmentPasteZone upload={pictureUpload} attachments={newPictures} onAttachmentsChange={setNewPictures} disabled={submittingCreate} testId="new-spec-pictures">
                   <PromptTextarea
                     id="new-spec-body"
-                    label="Markdown body"
+                    label={tr('specsTab.bodyLabel')}
                     value={newBody}
                     onChange={setNewBody}
                     rows={12}
                     disabled={submittingCreate}
                     showMetrics
                     error={bodyError}
-                    placeholder="# Product Specification&#10;&#10;## Goals&#10;- Describe deliverables and acceptance criteria"
+                    placeholder={tr('specsTab.bodyPlaceholder')}
                     testId="new-spec-body"
                   />
                   </AttachmentPasteZone>
@@ -774,7 +774,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       onClick={handleCancelNewSpec}
                       testId="new-spec-cancel"
                     >
-                      Cancel
+                      {tr('ui.common.cancel')}
                     </Button>
                     <Button
                       type="submit"
@@ -786,8 +786,8 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       <Save className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
                         {submittingCreate
-                          ? 'Creating v1...'
-                          : 'Create spec (v1)'}
+                          ? tr('specsTab.creating')
+                          : tr('specsTab.create')}
                       </span>
                     </Button>
                   </div>
@@ -801,16 +801,16 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
                     <div className="flex flex-wrap items-center gap-2" data-testid="spec-detail-metrics">
-                      <Badge tone={getSpecStatusMeta(activeSpecDetail.spec.status).tone} testId="spec-detail-status-badge">{getSpecStatusMeta(activeSpecDetail.spec.status).label}</Badge>
+                      <Badge tone={getSpecStatusMeta(activeSpecDetail.spec.status).tone} testId="spec-detail-status-badge">{specStatusWord(activeSpecDetail.spec.status)}</Badge>
                       <span data-testid="spec-detail-version-badge" className="text-xs font-medium tabular-nums text-foreground">{`v${String(activeSpecDetail.spec.current_version)}`}</span>
                       <span className="text-muted-foreground" aria-hidden="true">·</span>
-                      <span data-testid="spec-detail-sessions-count" className="text-xs tabular-nums text-muted-foreground">{`${String(activeProgress?.linked_sessions.length ?? 0)} sessions`}</span>
+                      <span data-testid="spec-detail-sessions-count" className="text-xs tabular-nums text-muted-foreground">{tr('specsTab.sessions', { n: activeProgress?.linked_sessions.length ?? 0 })}</span>
                       <span className="text-muted-foreground" aria-hidden="true">·</span>
-                      <span data-testid="spec-detail-cards-count" className="text-xs tabular-nums text-muted-foreground">{`${String(activeProgress?.done_cards ?? 0)}/${String(activeProgress?.total_cards ?? 0)} cards`}</span>
+                      <span data-testid="spec-detail-cards-count" className="text-xs tabular-nums text-muted-foreground">{tr('specsTab.cards', { done: activeProgress?.done_cards ?? 0, total: activeProgress?.total_cards ?? 0 })}</span>
                     </div>
                     <Button type="button" variant="primary" size="sm" disabled={isArchivedSpec || startingSession} onClick={(): void => { void handleStartSessionFromSpec(); }} testId="spec-start-session-button">
                       <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{startingSession ? 'Starting...' : 'Start session from this spec'}</span>
+                      <span>{startingSession ? tr('specsTab.starting') : tr('specsTab.startSession')}</span>
                     </Button>
                   </div>
 
@@ -821,9 +821,9 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     }
                   }}>
                     <TabsList>
-                      <TabsTrigger value="editor" testId="spec-view-tab-editor">Documents</TabsTrigger>
-                      <TabsTrigger value="diff" testId="spec-view-tab-diff">Diff</TabsTrigger>
-                      <TabsTrigger value="progress" testId="spec-view-tab-progress">Progress</TabsTrigger>
+                      <TabsTrigger value="editor" testId="spec-view-tab-editor">{tr('specsTab.tabDocuments')}</TabsTrigger>
+                      <TabsTrigger value="diff" testId="spec-view-tab-diff">{tr('specsTab.tabDiff')}</TabsTrigger>
+                      <TabsTrigger value="progress" testId="spec-view-tab-progress">{tr('specsTab.tabProgress')}</TabsTrigger>
                     </TabsList>
                   </Tabs>
 
@@ -837,7 +837,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                         className="mt-0.5 h-4 w-4 shrink-0 text-status-warning"
                         aria-hidden="true"
                       />
-                      <span>Archived specs cannot be launched in a Flow run</span>
+                      <span>{tr('specsTab.archivedBanner')}</span>
                     </div>
                   ) : null}
 
@@ -854,20 +854,20 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                         />
                         <div className="space-y-0.5">
                           <p className="font-semibold tabular-nums text-status-success">
-                            {`Copied v${String(copyResult.version)} to project`}
+                            {tr('specsTab.copied', { version: copyResult.version })}
                           </p>
                           <p className="font-mono text-[11px] text-foreground break-all">
                             {copyResult.written_path}
                           </p>
                           <p className="text-[11px] tabular-nums text-muted-foreground">
-                            {`${String(copyResult.bytes_written)} bytes written`}
+                            {tr('specsTab.bytesWritten', { n: copyResult.bytes_written })}
                           </p>
                         </div>
                       </div>
                       <Button
                         variant="ghost"
                         size="sm"
-                        ariaLabel="Dismiss copy confirmation"
+                        ariaLabel={tr('specsTab.dismissCopy')}
                         onClick={(): void => {
                           setCopyBanner(null);
                         }}
@@ -890,7 +890,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                           htmlFor="spec-editor-title"
                           className="flex items-center gap-1 text-xs font-medium text-foreground"
                         >
-                          <span>Title</span>
+                          <span>{tr('specsTab.titleLabel')}</span>
                           <span
                             aria-hidden="true"
                             className="text-status-error"
@@ -931,7 +931,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       <div className="md:col-span-3">
                         <NativeSelect
                           id="spec-status-select"
-                          label="Status"
+                          label={tr('specsTab.status')}
                           value={draftStatus}
                           onChange={handleStatusChange}
                           options={SPEC_STATUS_OPTIONS}
@@ -943,7 +943,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       <div className="md:col-span-3">
                         <NativeSelect
                           id="spec-version-select"
-                          label="Version history"
+                          label={tr('specsTab.history')}
                           value={String(selectedVersion)}
                           onChange={handleVersionChange}
                           options={versionSelectOptions}
@@ -964,7 +964,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                             aria-hidden="true"
                           />
                           <span>
-                            {`Inspecting v${String(selectedVersionRecord.version)} · Author: ${selectedVersionRecord.author_label} · ${formatUtcTimestamp(selectedVersionRecord.created_at_utc_ms)}`}
+                            {tr('specsTab.inspecting', { version: selectedVersionRecord.version, author: selectedVersionRecord.author_label, time: formatUtcTimestamp(selectedVersionRecord.created_at_utc_ms) })}
                           </span>
                         </span>
                         {isViewingHistoricalVersion ? (
@@ -973,10 +973,10 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                             testId="spec-historical-version-badge"
                             className="tabular-nums"
                           >
-                            {`Historical snapshot (latest is v${String(activeSpecDetail.spec.current_version)})`}
+                            {tr('specsTab.historical', { version: activeSpecDetail.spec.current_version })}
                           </Badge>
                         ) : (
-                          <span className="text-muted-foreground">Latest version</span>
+                          <span className="text-muted-foreground">{tr('specsTab.latest')}</span>
                         )}
                       </div>
                     ) : null}
@@ -990,13 +990,13 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
                       <div className="md:col-span-9">
                         <AttachmentPasteZone listKey={activeDocKey} upload={pictureUpload} attachments={docPictures[activeDocKey] ?? []} onAttachmentsChange={(next) => { setDocPictures((all) => ({ ...all, [activeDocKey]: next })); }} disabled={submittingUpdate} testId="spec-editor-pictures">
-                        <PromptTextarea id="spec-editor-body" label={`Markdown (${activeDoc.path})`} value={draftBody} onChange={(nextValue: string): void => { patchEditorOverride({ documents: draftDocs.map((d) => d.path === activeDoc.path ? { ...d, content: nextValue } : d) }); }} rows={14} disabled={submittingUpdate} showMetrics error={bodyError} hint={`Saving appends v${String(activeSpecDetail.spec.current_version + 1)} without overwriting prior versions.`} testId="spec-editor-body" />
+                        <PromptTextarea id="spec-editor-body" label={tr('specsTab.markdownOf', { path: activeDoc.path })} value={draftBody} onChange={(nextValue: string): void => { patchEditorOverride({ documents: draftDocs.map((d) => d.path === activeDoc.path ? { ...d, content: nextValue } : d) }); }} rows={14} disabled={submittingUpdate} showMetrics error={bodyError} hint={tr('specsTab.saveHint', { version: activeSpecDetail.spec.current_version + 1 })} testId="spec-editor-body" />
                         <PictureThumbnails text={draftBody} pictureUrl={pictureHost?.url ?? null} testId="spec-editor-picture-lines" />
                         </AttachmentPasteZone>
                       </div>
                       <aside data-testid="spec-heading-outline" className="rounded-md border border-border bg-muted/30 p-2.5 md:col-span-3">
-                        <div className="mb-2 text-[11px] font-semibold text-muted-foreground">Outline</div>
-                        {headings.length === 0 ? <p className="text-[11px] text-muted-foreground">No headings (# / ## / ###)</p> : (
+                        <div className="mb-2 text-[11px] font-semibold text-muted-foreground">{tr('specsTab.outline')}</div>
+                        {headings.length === 0 ? <p className="text-[11px] text-muted-foreground">{tr('specsTab.noHeadings')}</p> : (
                           <ul className="space-y-1">
                             {headings.map((h, idx) => (
                               <li key={`${String(h.offset)}-${h.text}`}><button type="button" data-testid={`spec-outline-item-${String(idx)}`} aria-current={activeHeadingOffset === h.offset ? 'location' : undefined} onClick={(): void => { handleJumpToHeading(h.offset); }} className={`w-full cursor-pointer truncate rounded px-1.5 py-1 text-left text-[11px] transition-colors hover:bg-accent ${h.level === 2 ? 'pl-3' : h.level === 3 ? 'pl-5' : 'font-medium'} ${activeHeadingOffset === h.offset ? 'bg-primary/14 text-primary' : 'text-foreground'}`}>{h.text}</button></li>
@@ -1019,13 +1019,13 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       >
                         <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>
-                          {copying ? 'Copying...' : 'Copy to project'}
+                          {copying ? tr('specsTab.copying') : tr('specsTab.copyToProject')}
                         </span>
                       </Button>
 
                       <div className="flex items-center gap-2">
                         <span className="text-[11px] tabular-nums text-muted-foreground">
-                          {`Next: v${String(activeSpecDetail.spec.current_version + 1)}`}
+                          {tr('specsTab.next', { version: activeSpecDetail.spec.current_version + 1 })}
                         </span>
                         <Button
                           type="submit"
@@ -1037,8 +1037,8 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                           <Save className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>
                             {submittingUpdate
-                              ? 'Saving...'
-                              : 'Save new version'}
+                              ? tr('specsTab.saving')
+                              : tr('specsTab.saveVersion')}
                           </span>
                         </Button>
                       </div>
@@ -1052,9 +1052,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                 data-testid="spec-editor-empty"
                 className="py-2 text-[13px] leading-relaxed text-muted-foreground"
               >
-                Select a spec to see its versions, edit the Markdown, or copy{' '}
-                <span className="font-mono text-[11px]">docs/product-spec.md</span>{' '}
-                into this project folder.
+                {tr('specsTab.select', { path: 'docs/product-spec.md' })}
               </p>
             )}
           </div>

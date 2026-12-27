@@ -5,9 +5,12 @@ import { CONTEXT_FILE_ACCEPT, CONTEXT_FILE_MAX_BYTES, useProjectStore } from '@p
 import type { ContextFilesApiClient, Spec002ApiClient } from '@prometheon/domain';
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge,
-  Button, DropdownMenuItem, ErrorBanner, Panel, TermHint,
+  Button, DropdownMenuItem, ErrorBanner, Panel, TermHint, getLocale, translate, useI18n,
 } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Paperclip, Pin } from 'lucide-react';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface ContextFilesSectionProps {
   readonly project: Project;
@@ -34,6 +37,7 @@ const PROMPT_PINNED_KB = '96 KB (24 KB on Windows)';
 /** Context files in the Instruction tab: attach, pin (up to 200 KB of text kept, the first
  * {@link PROMPT_PINNED_KB} of it in each worker's prompt), remove. */
 export function ContextFilesSection({ project, client: files, spec002Client: projects }: ContextFilesSectionProps): ReactElement {
+  useI18n();
   const listing = useProjectStore((s) => s.contextFiles);
   const error = useProjectStore((s) => s.contextFilesError);
   const busy = useProjectStore((s) => s.contextFilesBusy);
@@ -59,7 +63,7 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
       }
       setAttaching({ at: index + 1, of: picked.length });
       const saved = await store().uploadContextFile(files, project.id, file, file.name);
-      if (saved === null) failed.push(`${file.name}: ${store().contextFilesError ?? 'not attached'}`);
+      if (saved === null) failed.push(`${file.name}: ${store().contextFilesError ?? tr('contextFiles.notAttached')}`);
       store().clearContextFilesError();
     }
     setAttaching(null);
@@ -72,15 +76,15 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
   const shownErrors = error === null ? localErrors : [...localErrors, error];
 
   return (
-    <Panel title="Context files" testId="context-files-section">
+    <Panel title={tr('contextFiles.title')} testId="context-files-section">
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-muted-foreground">
-            {`Pinned files open each worker's prompt, up to ${PROMPT_PINNED_KB} of their text. Agents open the rest, and the other files, by name.`}
+            {tr('contextFiles.intro', { size: PROMPT_PINNED_KB })}
           </p>
           <div className="flex items-center gap-3">
             <span data-testid="context-files-pinned-size" className="text-xs tabular-nums text-muted-foreground">
-              {`Pinned ${String(pinnedKb)} KB / ${String(capKb)} KB`}
+              {tr('contextFiles.pinnedSize', { used: pinnedKb, cap: capKb })}
             </span>
             <input
               ref={picker} type="file" multiple accept={CONTEXT_FILE_ACCEPT} className="hidden"
@@ -89,14 +93,14 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
             <Button type="button" variant="secondary" size="sm" disabled={busy || attaching !== null} testId="context-files-attach" onClick={(): void => { picker.current?.click(); }}>
               <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
               <span aria-live="polite">
-                {attaching === null ? 'Attach file' : attaching.of === 1 ? 'Attaching…' : `Attaching ${String(attaching.at)} of ${String(attaching.of)}…`}
+                {attaching === null ? tr('contextFiles.attach') : attaching.of === 1 ? tr('contextFiles.attaching') : tr('contextFiles.attachingOf', { at: attaching.at, of: attaching.of })}
               </span>
             </Button>
           </div>
         </div>
 
         <ErrorBanner
-          title="Context files"
+          title={tr('contextFiles.title')}
           messages={shownErrors}
           onDismiss={(): void => { setLocalErrors([]); store().clearContextFilesError(); }}
           testId="context-files-error"
@@ -106,12 +110,12 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
           <table data-testid="context-files-table" className="w-full text-left text-xs">
             <thead className="text-muted-foreground">
               <tr className="border-b border-border">
-                <th className="py-1.5 font-medium">Name</th>
-                <th className="py-1.5 font-medium">Type</th>
-                <th className="py-1.5 text-right font-medium">Size</th>
-                <th className="py-1.5 font-medium">Text</th>
-                <th className="py-1.5 font-medium"><TermHint term="pin">Pinned</TermHint></th>
-                <th className="py-1.5"><span className="sr-only">Actions</span></th>
+                <th className="py-1.5 font-medium">{tr('contextFiles.name')}</th>
+                <th className="py-1.5 font-medium">{tr('contextFiles.type')}</th>
+                <th className="py-1.5 text-right font-medium">{tr('planCard.size')}</th>
+                <th className="py-1.5 font-medium">{tr('contextFiles.text')}</th>
+                <th className="py-1.5 font-medium"><TermHint term="pin">{tr('contextFiles.pinned')}</TermHint></th>
+                <th className="py-1.5"><span className="sr-only">{tr('contextFiles.actions')}</span></th>
               </tr>
             </thead>
             <tbody>
@@ -124,23 +128,23 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
                     {f.extraction_error != null ? (
                       <Badge tone="warning" testId={`context-file-${f.id}-status`}>{f.extraction_error}</Badge>
                     ) : (
-                      <span data-testid={`context-file-${f.id}-status`} className="tabular-nums text-muted-foreground">{`Read · ${formatContextBytes(f.text_bytes)}`}</span>
+                      <span data-testid={`context-file-${f.id}-status`} className="tabular-nums text-muted-foreground">{tr('contextFiles.read', { size: formatContextBytes(f.text_bytes) })}</span>
                     )}
                   </td>
                   <td className="py-1.5">
                     <label className="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground">
                       <input
                         type="checkbox" role="switch" aria-checked={f.pinned} checked={f.pinned} disabled={busy || f.text_bytes === 0}
-                        aria-label={`Pin ${f.filename}`} data-testid={`context-file-${f.id}-pin`} className="size-4 shrink-0 cursor-pointer accent-primary"
+                        aria-label={tr('contextFiles.pin', { name: f.filename })} data-testid={`context-file-${f.id}-pin`} className="size-4 shrink-0 cursor-pointer accent-primary"
                         onChange={(e): void => { void store().updateContextFile(files, project.id, f.id, { pinned: e.currentTarget.checked }); }}
                       />
                       {f.pinned ? <Pin className="h-3 w-3 text-foreground" aria-hidden="true" /> : null}
                     </label>
                   </td>
                   <td className="py-1.5 text-right">
-                    <ActionMenu ariaLabel={`More actions for ${f.filename}`} testId={`context-file-${f.id}-menu`} align="end">
+                    <ActionMenu ariaLabel={tr('contextFiles.more', { name: f.filename })} testId={`context-file-${f.id}-menu`} align="end">
                       <DropdownMenuItem destructive testId={`context-file-${f.id}-remove`} onSelect={(): void => { setRemoving(f); }}>
-                        Remove
+                        {tr('project.remove')}
                       </DropdownMenuItem>
                     </ActionMenu>
                   </td>
@@ -150,14 +154,14 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
           </table>
         ) : (
           <p data-testid="context-files-empty" className="text-xs text-muted-foreground">
-            {current === null ? 'Loading context files…' : 'No context files yet. Markdown, text, PDF, code, CSV and JSON up to 20 MB.'}
+            {current === null ? tr('contextFiles.loading') : tr('contextFiles.none')}
           </p>
         )}
 
         <label className="flex items-center justify-between gap-3 border-t border-border pt-3 text-xs">
           <span className="space-y-0.5">
-            <span className="block font-medium text-foreground">Project specs as context</span>
-            <span className="block text-muted-foreground">Agents can open this project&apos;s specifications that are not archived.</span>
+            <span className="block font-medium text-foreground">{tr('contextFiles.specs')}</span>
+            <span className="block text-muted-foreground">{tr('contextFiles.specsHint')}</span>
           </span>
           <input
             type="checkbox" role="switch" data-testid="context-files-specs-switch" className="size-4 shrink-0 cursor-pointer accent-primary"
@@ -171,16 +175,16 @@ export function ContextFilesSection({ project, client: files, spec002Client: pro
       <AlertDialog open={removing !== null} onOpenChange={(open): void => { if (!open) setRemoving(null); }}>
         <AlertDialogContent testId="context-file-remove-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove this context file?</AlertDialogTitle>
-            <AlertDialogDescription>{`"${removing?.filename ?? ''}" is deleted from the project folder and agents no longer see it.`}</AlertDialogDescription>
+            <AlertDialogTitle>{tr('contextFiles.removeTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{tr('contextFiles.removeBody', { name: removing?.filename ?? '' })}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="ghost" size="sm" onClick={(): void => { setRemoving(null); }}>Cancel</Button>
+            <Button variant="ghost" size="sm" onClick={(): void => { setRemoving(null); }}>{tr('ui.common.cancel')}</Button>
             <Button
               variant="destructive" size="sm" testId="context-file-remove-confirm"
               onClick={(): void => { const f = removing; setRemoving(null); if (f !== null) void store().removeContextFile(files, project.id, f.id); }}
             >
-              Remove
+              {tr('project.remove')}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

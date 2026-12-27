@@ -63,7 +63,8 @@ pub use dashboard::{
 };
 pub use plans::{
     PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
-    PlanWindowSample, PlanWindowState, PlansOverviewResponse, ProviderLimitEvent,
+    PlanWindowSample, PlanWindowState, PlansChangedFrame, PlansOverviewResponse,
+    ProviderLimitEvent,
 };
 pub use pricing::{
     BillingClass, BillingMode, CostCeilingSettings, CostSource, DEFAULT_ARTIFACT_LIMIT_BYTES,

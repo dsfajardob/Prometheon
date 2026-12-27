@@ -4,7 +4,8 @@ import { DEFAULT_KEPT_ROUNDS } from '@prometheon/contracts';
 import type { AfterRestartPolicy, ConcurrencySettings, HarnessOverview } from '@prometheon/contracts';
 import { Spec002ApiError } from '@prometheon/domain';
 import type { Spec003ApiClient, WorkerApiClient } from '@prometheon/domain';
-import { Input, ToggleGroup, ToggleGroupItem, useI18n } from '@prometheon/ui';
+import { Input, ToggleGroup, ToggleGroupItem, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 
 export interface SettingsGeneralPanelProps {
   readonly client: Pick<
@@ -38,6 +39,7 @@ function capText(n: number | undefined): string {
 /** How many agents run at once: over everything, per CLI harness and on a local model. Saved when a field is left. */
 function ConcurrencyCaps(props: { readonly client: CapsClient; readonly harnesses: readonly HarnessOverview[] }): ReactElement | null {
   const { client, harnesses } = props;
+  const { t } = useI18n();
   const [caps, setCapsState] = useState<ConcurrencySettings | null>(null);
   // The newest caps once edited, edits not yet answered included, so a quick second edit builds on the first.
   const latest = useRef<ConcurrencySettings | null>(null);
@@ -53,7 +55,7 @@ function ConcurrencyCaps(props: { readonly client: CapsClient; readonly harnesse
     let cancelled = false;
     client.getConcurrencySettings?.()
       .then((s): void => { if (!cancelled) setCapsState(s); })
-      .catch((): void => { if (!cancelled) setError('The limits could not be read.'); });
+      .catch((): void => { if (!cancelled) setError(translate(getLocale(), 'settingsGeneral.limitsReadFailed')); });
     return (): void => { cancelled = true; };
   }, [client]);
 
@@ -74,7 +76,7 @@ function ConcurrencyCaps(props: { readonly client: CapsClient; readonly harnesse
     const cap = readCap(text);
     // An empty overall or local field goes back to its default; an empty CLI row leaves only the overall limit.
     if (cap === undefined) {
-      setError('A limit is a whole number of 1 or more.');
+      setError(translate(getLocale(), 'settingsGeneral.capInvalid'));
       return;
     }
     let patch: ConcurrencySettings;
@@ -92,7 +94,7 @@ function ConcurrencyCaps(props: { readonly client: CapsClient; readonly harnesse
       // Only the answer to the newest save is taken: an older one lacks the later edits.
       .then((s): void => { if (ticket === saves.current) setCaps(s); })
       .catch((err: unknown): void => {
-        setError(`The limit could not be saved${err instanceof Spec002ApiError ? `: ${err.detail}` : '.'}`);
+        setError(err instanceof Spec002ApiError ? translate(getLocale(), 'settingsGeneral.capSaveFailedDetail', { detail: err.detail }) : translate(getLocale(), 'pause.cost.saveFailed'));
         void client.getConcurrencySettings?.().then(setCaps).catch((): void => {});
       });
   };
@@ -119,18 +121,18 @@ function ConcurrencyCaps(props: { readonly client: CapsClient; readonly harnesse
 
   return (
     <div className="flex flex-col gap-2" data-testid="settings-concurrency">
-      <p className="text-xs leading-relaxed text-muted-foreground">How many agents run at once. The others wait in line for a place.</p>
-      {row('global', 'All agents')}
-      {harnesses.map((h) => row(`harness:${h.descriptor.harness_id}`, h.descriptor.display_name, 'No own limit'))}
-      {row('local', 'Local model')}
+      <p className="text-xs leading-relaxed text-muted-foreground">{t('settingsGeneral.capsLead')}</p>
+      {row('global', t('settingsGeneral.capAll'))}
+      {harnesses.map((h) => row(`harness:${h.descriptor.harness_id}`, h.descriptor.display_name, t('settingsGeneral.capNone')))}
+      {row('local', t('settingsGeneral.capLocal'))}
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
     </div>
   );
 }
 
-const CHOICES: readonly { readonly value: AfterRestartPolicy; readonly label: string }[] = [
-  { value: 'wait_paused', label: 'Wait paused' },
-  { value: 'auto_resume', label: 'Resume on its own' },
+const CHOICES: readonly { readonly value: AfterRestartPolicy; readonly label: MessageKey }[] = [
+  { value: 'wait_paused', label: 'settingsGeneral.waitPaused' },
+  { value: 'auto_resume', label: 'settingsGeneral.autoResume' },
 ];
 
 /**
@@ -151,7 +153,7 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
     let cancelled = false;
     client.getGeneralSettings?.()
       .then((s): void => { if (!cancelled) setPolicy(s.after_restart_policy); })
-      .catch((): void => { if (!cancelled) setError('The settings could not be read.'); })
+      .catch((): void => { if (!cancelled) setError(translate(getLocale(), 'settingsGeneral.readFailed')); })
       .finally((): void => { if (!cancelled) setLoaded(true); });
     return (): void => { cancelled = true; };
   }, [client]);
@@ -166,7 +168,7 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
     let cancelled = false;
     settingsClient?.getSettings()
       .then((s): void => { if (!cancelled) { setAwake(s.keep_awake_while_running === true); setAwakeReady(true); setKept(s.kept_rounds ?? null); } })
-      .catch((): void => { if (!cancelled) setError('The settings could not be read.'); });
+      .catch((): void => { if (!cancelled) setError(translate(getLocale(), 'settingsGeneral.readFailed')); });
     return (): void => { cancelled = true; };
   }, [settingsClient]);
 
@@ -177,7 +179,7 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
     setError(null);
     settingsClient.patchSettings({ keep_awake_while_running: on })
       .then((s): void => { setAwake(s.keep_awake_while_running === true); })
-      .catch((): void => { setAwake(!on); setError('The choice could not be saved.'); })
+      .catch((): void => { setAwake(!on); setError(translate(getLocale(), 'summary.saveFailed')); })
       .finally((): void => { setAwakeReady(true); });
   };
 
@@ -196,7 +198,7 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
     setKept(rounds);
     settingsClient.patchSettings({ kept_rounds: rounds })
       .then((s): void => { setKept(s.kept_rounds ?? null); })
-      .catch((): void => { setKept(kept); setError('The number could not be saved.'); });
+      .catch((): void => { setKept(kept); setError(translate(getLocale(), 'settingsGeneral.numberSaveFailed')); });
   };
 
   const choose = (next: string): void => {
@@ -210,7 +212,7 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
       .then((s): void => { setPolicy(s.after_restart_policy); })
       .catch((err: unknown): void => {
         setPolicy(before);
-        setError(`The choice could not be saved${err instanceof Spec002ApiError ? `: ${err.detail}` : '.'}`);
+        setError(err instanceof Spec002ApiError ? translate(getLocale(), 'settingsGeneral.choiceSaveFailedDetail', { detail: err.detail }) : translate(getLocale(), 'summary.saveFailed'));
       })
       .finally((): void => { setSaving(false); });
   };
@@ -218,14 +220,14 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
-        <h2 id="settings-section-general-heading" className="text-sm font-semibold tracking-tight text-foreground">General</h2>
-        <p className="text-xs leading-relaxed text-muted-foreground">What sessions a restart interrupted do once Prometheon is back.</p>
+        <h2 id="settings-section-general-heading" className="text-sm font-semibold tracking-tight text-foreground">{t('settingsGeneral.title')}</h2>
+        <p className="text-xs leading-relaxed text-muted-foreground">{t('settingsGeneral.lead')}</p>
       </div>
       <div className="flex items-center gap-2 text-xs text-foreground">
-        <span className="w-32">After a restart</span>
-        <ToggleGroup value={policy} onValueChange={choose} ariaLabel="After a restart" testId="settings-after-restart">
+        <span className="w-32">{t('settingsGeneral.afterRestart')}</span>
+        <ToggleGroup value={policy} onValueChange={choose} ariaLabel={t('settingsGeneral.afterRestart')} testId="settings-after-restart">
           {CHOICES.map((c) => (
-            <ToggleGroupItem key={c.value} value={c.value} disabled={!loaded || saving} testId={`settings-after-restart-${c.value}`}>{c.label}</ToggleGroupItem>
+            <ToggleGroupItem key={c.value} value={c.value} disabled={!loaded || saving} testId={`settings-after-restart-${c.value}`}>{t(c.label)}</ToggleGroupItem>
           ))}
         </ToggleGroup>
       </div>
@@ -239,12 +241,12 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
           disabled={!awakeReady}
           onChange={(e): void => { toggleAwake(e.currentTarget.checked); }}
         />
-        <span>Keep this machine awake while a session runs</span>
-        <span className="text-muted-foreground">Triggers start sessions while you are away.</span>
+        <span>{t('settingsGeneral.keepAwake')}</span>
+        <span className="text-muted-foreground">{t('settingsGeneral.keepAwakeHint')}</span>
       </label>
       {settingsClient !== undefined ? (
         <label className="flex items-center gap-2 text-xs text-foreground">
-          <span className="w-32">Rounds kept in full</span>
+          <span className="w-32">{t('settingsGeneral.keptRounds')}</span>
           <Input
             type="number"
             min={2}
@@ -252,14 +254,14 @@ export function SettingsGeneralPanel(props: SettingsGeneralPanelProps): ReactEle
             value={keptDraft ?? keptText}
             placeholder={String(DEFAULT_KEPT_ROUNDS)}
             disabled={kept === undefined}
-            ariaLabel="Rounds kept in full"
+            ariaLabel={t('settingsGeneral.keptRounds')}
             testId="settings-kept-rounds"
             className="w-20 tabular-nums"
             onChange={(e): void => { setKeptDraft(e.target.value); }}
             onBlur={saveKept}
             onKeyDown={(e): void => { if (e.key === 'Enter') saveKept(); }}
           />
-          <span className="text-muted-foreground">Older rounds of a session keep one line.</span>
+          <span className="text-muted-foreground">{t('settingsGeneral.keptRoundsHint')}</span>
         </label>
       ) : null}
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
