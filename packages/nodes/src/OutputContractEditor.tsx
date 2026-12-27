@@ -4,12 +4,12 @@ import {
   ALL_OUTPUT_KINDS,
   isSafeRelativePath,
   parseDelimitedList,
-  validateDataFields,
 } from '@prometheon/contracts';
 import type { DataFieldDef, OutputKind } from '@prometheon/contracts';
 import { DataFieldsEditor, FieldErrorText, NativeSelect, TermHint, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import { joinClassNames } from './classNames';
+import { dataFieldErrors } from './dataFieldWords';
 import { INPUT_BASE_CLASS } from './agentForm/shared';
 
 function parseOutputKind(raw: string): OutputKind {
@@ -61,7 +61,7 @@ export function OutputContractEditor(props: OutputContractEditorProps): ReactEle
   const checkCommandErr = getFieldError('output_contract.check_command');
   const acceptedMimesErr = getFieldError('output_contract.accepted_mimes');
   const subdirErr = getFieldError('output_contract.output_subdir') ?? getLiveOutputSubdirError(assetOutputSubdir);
-  const liveDataErrors = outputKind === 'Data' && dataFields.length > 0 ? validateDataFields(dataFields) : {};
+  const liveDataErrors = outputKind === 'Data' && dataFields.length > 0 ? dataFieldErrors(dataFields) : {};
 
   function resolveDataFieldError(field: string): string | undefined {
     const external = getFieldError(field);

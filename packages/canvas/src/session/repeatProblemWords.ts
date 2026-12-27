@@ -47,7 +47,8 @@ export function formatContextRefProblem(problem: ContextRefProblem, text: string
   }
 }
 
-function findingText(f: BreakRuleFinding): string {
+/** One break rule finding in words. */
+export function breakRuleFindingText(f: BreakRuleFinding): string {
   const rule = { n: f.rule };
   switch (f.code) {
     case 'break_rule_empty': return tr('breakRule.empty', rule);
@@ -68,6 +69,6 @@ export function breakRuleDiagnostics(
   contracts: ReadonlyMap<NodeId, OutputContract>,
 ): (ValidationDiagnostic & { readonly rule: number })[] {
   return breakRuleFindings(rules, contracts).map((f) => ({
-    rule: f.rule, code: f.code, severity: f.code === 'break_rule_unchecked_name' ? 'warning' : 'error', message: findingText(f),
+    rule: f.rule, code: f.code, severity: f.code === 'break_rule_unchecked_name' ? 'warning' : 'error', message: breakRuleFindingText(f),
   }));
 }

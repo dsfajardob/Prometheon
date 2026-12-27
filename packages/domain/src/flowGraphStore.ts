@@ -70,11 +70,11 @@ import { evaluateNodeReplacements } from './nodeReplacement';
 import { createBlankTurnAwareFlow } from './flowTemplatesLibrary';
 import {
   formatValidationError,
-  validateFlowDiagnostics,
+  validateFlowFindings,
   validateFlowGraph,
   validateProposedEdge,
 } from './validation';
-import type { SemanticValidationContext } from './validation';
+import type { SemanticValidationContext, ValidateFlowFindings, ValidationFinding } from './validation';
 
 /** A connection error as data: the English `text` the store shows, and the messages that say it in the person's language. */
 export interface ConnectionErrorNote {
@@ -89,6 +89,12 @@ const connectionError = (
   lastConnectionError: text,
   lastConnectionErrorNote: { text, messages },
 });
+
+/** Graph errors as the connection error: the English sentences, and each error as data for the screen. */
+const validationConnectionError = (errors: readonly ValidationError[]): ReturnType<typeof connectionError> => connectionError(
+  errors.map((err) => formatValidationError(err)).join(' '),
+  errors.map((err) => ({ code: 'validation', text: formatValidationError(err), error: err })),
+);
 
 export interface ConnectEdgeParams {
   readonly sourceNode: NodeId;
@@ -304,6 +310,8 @@ export interface FlowGraphStoreState {
   readonly validationErrors: readonly ValidationError[];
   readonly validationDiagnostics: readonly ValidationDiagnostic[];
   readonly validationWarnings: readonly ValidationDiagnostic[];
+  /** The latest local check as findings: what each diagnostic says as data, for the screen's language. */
+  readonly validationFindings?: readonly ValidationFinding[];
   readonly isValidatingDraft: boolean;
   readonly validationContext: SemanticValidationContext | null;
   readonly lastConnectionError: string | null;
@@ -825,7 +833,12 @@ function stripNodeFromLoopMembers(node: FlowNode, memberId: NodeId): FlowNode {
 }
 
 const initialFlow: FlowGraph = createBlankTurnAwareFlow();
-const initialDiagnostics: ValidateFlowResponse = validateFlowDiagnostics(initialFlow);
+/** The store's validation fields from one local check. */
+function diagnosticsPatch(found: ValidateFlowFindings): Pick<FlowGraphStoreState, 'validationDiagnostics' | 'validationWarnings' | 'validationFindings'> {
+  const warnings = found.warnings.map((f) => f.diagnostic);
+  return { validationDiagnostics: [...found.errors.map((f) => f.diagnostic), ...warnings], validationWarnings: warnings, validationFindings: [...found.errors, ...found.warnings] };
+}
+const initialDiagnostics = diagnosticsPatch(validateFlowFindings(initialFlow));
 
 function updateFlowRevisionMap(current: Readonly<Record<FlowId, number>>, flowId: FlowId, rev: number | null | undefined): Readonly<Record<FlowId, number>> {
   if (rev === undefined) return current;
@@ -854,8 +867,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           flowUiMeta: 'flowUiMeta' in nextPatch ? (nextPatch.flowUiMeta ?? null) : state.flowUiMeta,
           nodes: nextPatch.nodes ?? state.nodes, edges: nextPatch.edges ?? state.edges,
         });
-        const res = validateFlowDiagnostics(merged, state.validationContext ?? undefined);
-        return { ...nextPatch, validationDiagnostics: [...res.errors, ...res.warnings], validationWarnings: res.warnings };
+        return { ...nextPatch, ...diagnosticsPatch(validateFlowFindings(merged, state.validationContext ?? undefined)) };
       });
     };
     return {
@@ -867,8 +879,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     edges: [...initialFlow.edges],
     selectedNodeId: null,
     validationErrors: validateFlowGraph(initialFlow),
-    validationDiagnostics: [...initialDiagnostics.errors, ...initialDiagnostics.warnings],
-    validationWarnings: initialDiagnostics.warnings,
+    ...initialDiagnostics,
     isValidatingDraft: false,
     validationContext: null,
     lastConnectionError: null,
@@ -2726,8 +2737,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       };
       const errors = validateProposedEdge(currentGraph, proposedEdge);
       if (errors.length > 0) {
-        const message = errors.map((err) => formatValidationError(err)).join(' ');
-        set({ lastConnectionError: message });
+        set(validationConnectionError(errors));
         return { ok: false, errors };
       }
 
@@ -2767,8 +2777,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       };
       const errors = validateProposedEdge(currentGraph, proposedEdge);
       if (errors.length > 0) {
-        const message = errors.map((err) => formatValidationError(err)).join(' ');
-        set({ lastConnectionError: message });
+        set(validationConnectionError(errors));
         return { ok: false, errors };
       }
 
@@ -2853,8 +2862,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       );
 
       if (newEdgeErrors.length > 0) {
-        const message = newEdgeErrors.map((err) => formatValidationError(err)).join(' ');
-        set({ lastConnectionError: message });
+        set(validationConnectionError(newEdgeErrors));
         return { ok: false, errors: newEdgeErrors };
       }
 
@@ -2927,7 +2935,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             node_id: loopControllerId,
           },
         };
-        set({ lastConnectionError: formatValidationError(missingError) });
+        set(validationConnectionError([missingError]));
         return { ok: false, errors: [missingError] };
       }
 
@@ -2935,7 +2943,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         const duplicateError: ValidationError = {
           DuplicateNodeId: { node_id: newNode.id },
         };
-        set({ lastConnectionError: formatValidationError(duplicateError) });
+        set(validationConnectionError([duplicateError]));
         return { ok: false, errors: [duplicateError] };
       }
 
@@ -3116,8 +3124,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         isValidationErrorForStep(error, placedNode.id, createdEdgeIds),
       );
       if (stepErrors.length > 0) {
-        const message = stepErrors.map((err) => formatValidationError(err)).join(' ');
-        set({ lastConnectionError: message });
+        set(validationConnectionError(stepErrors));
         return { ok: false, errors: stepErrors };
       }
 
@@ -3191,8 +3198,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           !beforeErrorKeys.has(JSON.stringify(error)),
       );
       if (introducedErrors.length > 0) {
-        const message = introducedErrors.map((err) => formatValidationError(err)).join(' ');
-        set({ lastConnectionError: message });
+        set(validationConnectionError(introducedErrors));
         return { ok: false, errors: introducedErrors };
       }
 
@@ -3259,8 +3265,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
 
     setValidationContext(context: SemanticValidationContext | null): void {
       draftValidationSeq += 1;
-      const res = validateFlowDiagnostics(buildFlowGraph(get()), context ?? undefined);
-      rawSet({ validationContext: context, validationDiagnostics: [...res.errors, ...res.warnings], validationWarnings: res.warnings });
+      rawSet({ validationContext: context, ...diagnosticsPatch(validateFlowFindings(buildFlowGraph(get()), context ?? undefined)) });
     },
 
     setValidationResponse(response: ValidateFlowResponse): void {

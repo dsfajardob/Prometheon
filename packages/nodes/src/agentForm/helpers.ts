@@ -6,7 +6,6 @@ import {
   defaultAssetFolder,
   validateAgentFields,
   validateAssetWorker,
-  validateDataFields,
   validateEnvNames,
 } from '@prometheon/contracts';
 import type {
@@ -36,6 +35,7 @@ import {
   getSupportedEffortsForModel,
   pickDefaultHarnessModel,
 } from '../agentHelpers';
+import { dataFieldErrors } from '../dataFieldWords';
 import type { AgentFormValues, AgentScopeChoice } from './shared';
 
 export const AGENT_PROMPT_VARIABLES: readonly string[] = [
@@ -462,7 +462,7 @@ export function validateFormValues(
     ...assetWorkerProblems(values, harnesses),
     ...validateEnvNames(values.envNames),
     ...(values.outputKind === 'Data' && (values.dataFields.length > 0 || values.jsonSchema === null)
-      ? validateDataFields(values.dataFields)
+      ? dataFieldErrors(values.dataFields)
       : {}),
   };
 }

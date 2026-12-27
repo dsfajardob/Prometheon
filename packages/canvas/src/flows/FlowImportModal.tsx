@@ -12,7 +12,6 @@ import {
   FlowApiError,
   Spec002ApiError,
   deriveQuarantineReportFromFlowConfig,
-  formatValidationError,
   hasQuarantineItems,
   parseAndValidateFlowConfigJson,
   parseAndValidateFlowTreeBundleJson,
@@ -22,6 +21,7 @@ import type { HarnessConfigApiClient, ImportFlowResult } from '@prometheon/domai
 import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, formatNumber, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { ArrowUpRight, ShieldAlert, Upload, X } from 'lucide-react';
+import { validationErrorText } from './validationWords';
 
 export interface FlowImportModalProps {
   readonly isOpen: boolean;
@@ -243,7 +243,7 @@ function extractImportErrorMessages(err: unknown, t: (key: MessageKey) => string
   if (err instanceof FlowApiError) {
     if (err.validationErrors.length > 0) {
       const formatted = err.validationErrors.map((validationErr) =>
-        formatValidationError(validationErr),
+        validationErrorText(validationErr),
       );
       return err.message.trim().length > 0
         ? [err.message, ...formatted]

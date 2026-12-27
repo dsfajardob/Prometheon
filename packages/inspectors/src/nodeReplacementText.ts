@@ -1,4 +1,4 @@
-import type { FlowInputMediaKind, LoopEndConditionSummary, NodeKindTag, NodeReplacementMessage } from '@prometheon/contracts';
+import type { FlowInputMediaKind, LoopEndConditionSummary, NodeKindTag, NodeReplacementMessage, ValidationError } from '@prometheon/contracts';
 import { getLocale, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
@@ -19,8 +19,11 @@ export function loopEndText(summary: LoopEndConditionSummary): string {
   return parts.length > 0 ? parts.join(', ') : tr('nodes.loopEnd.none');
 }
 
+/** Says a graph error; the canvas passes its own (inspectors cannot import the canvas). */
+export type ValidationErrorWords = (error: ValidationError) => string;
+
 /** One replacement message in the person's language; node names and port ids stay as they are. */
-export function replacementMessageText(message: NodeReplacementMessage): string {
+export function replacementMessageText(message: NodeReplacementMessage, validationText?: ValidationErrorWords): string {
   switch (message.code) {
     case 'self_loop': return tr('nodeReplace.msg.selfLoop', { edge: message.edge });
     case 'upstream_missing': return tr('nodeReplace.msg.upstreamMissing', { edge: message.edge });
@@ -35,7 +38,7 @@ export function replacementMessageText(message: NodeReplacementMessage): string 
     case 'loop_data': return tr('nodeReplace.msg.loopData', { label: message.label, output: message.output, edge: message.edge, loop: message.loop });
     case 'loop_answer': return tr('nodeReplace.msg.loopAnswer', { loop: message.loop, label: message.label });
     case 'auto_decision': return tr('nodeReplace.msg.autoDecision', { label: message.label, output: message.output, gate: message.gate });
-    case 'validation': return message.text;
+    case 'validation': return message.error !== undefined && validationText !== undefined ? validationText(message.error) : message.text;
     case 'lost_prompt': return tr('nodeReplace.msg.lostPrompt');
     case 'lost_globs': return tr('nodeReplace.msg.lostGlobs', { globs: message.globs });
     case 'lost_gate_role': return tr('nodeReplace.msg.lostGateRole', { role: message.role });

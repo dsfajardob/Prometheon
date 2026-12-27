@@ -46,7 +46,6 @@ import {
   createSpec003ApiClient,
   createVersionsApiClient,
   extractConcurrencyConflict,
-  formatValidationError,
   instantiateFlowFromTemplate,
   selectActiveProjectRecord,
   selectAttentionCount,
@@ -89,6 +88,7 @@ import {
 import type { GlossaryTermId, Locale } from '@prometheon/ui';
 import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
 import { connectionErrorText } from './connectionErrorText';
+import { validationErrorText } from './flows/validationWords';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
@@ -149,7 +149,7 @@ function formatApiErrorMessages(
   if (err instanceof FlowApiError) {
     if (err.validationErrors.length > 0) {
       const formatted = err.validationErrors.map((validationErr) =>
-        formatValidationError(validationErr, graph),
+        validationErrorText(validationErr, graph),
       );
       if (err.message.trim().length > 0) {
         return [err.message, ...formatted];
@@ -1120,7 +1120,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         const snapshotGraph = graphState.toFlowGraph();
         setApiErrors(
           graphState.validationErrors.map((err) =>
-            formatValidationError(err, snapshotGraph),
+            validationErrorText(err, snapshotGraph),
           ),
         );
         return;
@@ -1251,7 +1251,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       messages.push(shownConnectionError);
     }
     for (const validationError of validationErrors) {
-      messages.push(formatValidationError(validationError, activeFlowGraph));
+      messages.push(validationErrorText(validationError, activeFlowGraph));
     }
     for (const apiError of apiErrors) {
       messages.push(apiError);
