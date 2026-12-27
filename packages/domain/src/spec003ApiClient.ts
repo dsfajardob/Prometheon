@@ -2204,7 +2204,8 @@ function parseGateConflict(value: unknown): GateConflict | null {
   const reason = value['reason'];
   const version = value['current_version'];
   const error = value['error'];
-  if ((reason !== 'stale' && reason !== 'closed' && reason !== 'wrong_kind' && reason !== 'open_comments') || typeof version !== 'number' || typeof error !== 'string') {
+  const known = reason === 'stale' || reason === 'closed' || reason === 'wrong_kind' || reason === 'open_comments' || reason === 'gate_round_stale';
+  if (!known || typeof version !== 'number' || typeof error !== 'string') {
     return null;
   }
   return { error, reason, current_version: version };

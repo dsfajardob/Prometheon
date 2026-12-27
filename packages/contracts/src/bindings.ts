@@ -4611,7 +4611,9 @@ export type GateConflictReason =
 /**  A turn change that would pass the turn's open gate (decide the gate first). */
 "gate_open" | 
 /**  The card still has open inline review comments; confirm approval to continue anyway. */
-"open_comments";
+"open_comments" | 
+/**  The decision names a round the session is no longer in (`gate_round_stale`). */
+"gate_round_stale";
 
 export type GateDecision = { decision: "approve" } | { decision: "send_back"; note: string } | 
 /**  The ids of the chosen items, for `GateKind::SelectItems`. */
@@ -4639,6 +4641,11 @@ export type GateDecisionRequest = {
 	expected_version: number,
 	decision: GateDecision,
 	confirm_open_comments?: boolean | null,
+	/**
+	 *  The session's round the person saw the gate in; another round answers 409
+	 *  `gate_round_stale`. Absent: not checked.
+	 */
+	round?: number | null,
 };
 
 export type GateId = string;
@@ -9374,6 +9381,8 @@ export type SelectCandidateResponse = {
 export type SelectCardsRequest = {
 	expected_version: number,
 	card_ids: CardId[],
+	/**  As [`GateDecisionRequest::round`]. */
+	round?: number | null,
 };
 
 export type Session = {

@@ -279,6 +279,7 @@ async fn resolve_gate(d: &RunningDaemon, s: &Session, gate: &OpenGate) -> TestRe
         let req = SelectCardsRequest {
             expected_version: gate.version,
             card_ids,
+            round: None,
         };
         api(
             d,
@@ -292,6 +293,7 @@ async fn resolve_gate(d: &RunningDaemon, s: &Session, gate: &OpenGate) -> TestRe
             expected_version: gate.version,
             decision: GateDecision::Approve,
             confirm_open_comments: None,
+            round: None,
         };
         api(
             d,
