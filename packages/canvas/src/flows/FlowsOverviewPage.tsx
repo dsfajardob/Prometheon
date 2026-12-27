@@ -519,7 +519,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
               <>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                   <input type="checkbox" className="size-3.5 accent-primary" data-testid="flows-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('flows'); }} />
-                  Show archived
+                  {t('shell.sidebar.showArchived')}
                 </label>
                 <Button
                   variant="ghost"
@@ -579,7 +579,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 space-y-0.5">
                         {renamingId === item.id ? (
-                          <RenameField value={item.name} label="Flow name" testId={`rename-created-flow-input-${item.id}`} onSave={(name) => renameFlow(item.id, name)} onDone={(): void => { setRenamingId(null); }} />
+                          <RenameField value={item.name} label={t('flows.nameLabel')} testId={`rename-created-flow-input-${item.id}`} onSave={(name) => renameFlow(item.id, name)} onDone={(): void => { setRenamingId(null); }} />
                         ) : (
                           <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
                             {item.name}
@@ -597,7 +597,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                       >
                         {inDaemon(item.id) ? (
                           <DropdownMenuItem testId={`rename-created-flow-${item.id}`} onSelect={(): void => { setRenamingId(item.id); }}>
-                            <span>Rename</span>
+                            <span>{t('retention.rename')}</span>
                           </DropdownMenuItem>
                         ) : null}
                         <DropdownMenuItem

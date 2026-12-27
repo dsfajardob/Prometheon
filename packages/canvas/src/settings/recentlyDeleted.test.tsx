@@ -47,7 +47,7 @@ describe('Settings > Data and storage: Recently deleted and cleanup (1440x900)',
   it('counts the days left: several, within a day, today', () => {
     const now = 1_000 * DAY;
     for (const [until, text] of [[now + 3 * DAY, 'in 3 days'], [now + 2 * DAY - 1, 'in 2 days'], [now + 1, 'within a day'], [now - 1, 'today']] as const) {
-      expect(goesForGoodIn(until, now)).toBe(text);
+      expect(goesForGoodIn(until, now, 'en')).toBe(text);
     }
   });
 
