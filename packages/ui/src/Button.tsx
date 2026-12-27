@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactElement, ReactNode } from 'react';
+import type { KeyboardEvent, MouseEvent, ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
 
 export type ButtonVariant =
@@ -19,6 +19,8 @@ export interface ButtonProps {
   readonly disabled?: boolean | undefined;
   readonly type?: 'button' | 'submit' | 'reset' | undefined;
   readonly onClick?: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
+  /** E.g. to keep Enter from pressing a destructive button. */
+  readonly onKeyDown?: ((event: KeyboardEvent<HTMLButtonElement>) => void) | undefined;
   readonly ariaLabel?: string | undefined;
   readonly ariaPressed?: boolean | undefined;
   readonly ariaBusy?: boolean | undefined;
@@ -75,6 +77,7 @@ export function Button(props: ButtonProps): ReactElement {
     disabled = false,
     type = 'button',
     onClick,
+    onKeyDown,
     ariaLabel,
     ariaPressed,
     ariaBusy,
@@ -91,6 +94,7 @@ export function Button(props: ButtonProps): ReactElement {
       disabled={disabled}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       {...(onClick !== undefined ? { onClick } : {})}
+      {...(onKeyDown !== undefined ? { onKeyDown } : {})}
       {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
       {...(ariaPressed !== undefined ? { 'aria-pressed': ariaPressed } : {})}
       {...(ariaBusy !== undefined ? { 'aria-busy': ariaBusy } : {})}

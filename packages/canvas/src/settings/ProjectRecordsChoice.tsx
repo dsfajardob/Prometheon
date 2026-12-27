@@ -31,12 +31,14 @@ export function RecordsChoice({ item, checked, onChange }: RecordsChoiceProps): 
 export interface RecordsGoneListProps {
   readonly item: RecentlyDeletedEntry;
   readonly client: RetentionApiClient;
+  /** Called once the counts of what goes are shown. */
+  readonly onListed: () => void;
 }
 
 type Read = { readonly id: string; readonly preview: DeletePreview | null; readonly error: string | null };
 
 /** What deleting a project's records takes away, from the delete preview's counts. */
-export function RecordsGoneList({ item, client }: RecordsGoneListProps): ReactElement {
+export function RecordsGoneList({ item, client, onListed }: RecordsGoneListProps): ReactElement {
   const [read, setRead] = useState<Read | null>(null);
 
   useEffect((): (() => void) => {
@@ -50,6 +52,9 @@ export function RecordsGoneList({ item, client }: RecordsGoneListProps): ReactEl
 
   const current = read?.id === item.id ? read : null;
   const lines = current?.preview ? countLines(current.preview.removed) : [];
+  const shown = current?.preview != null;
+  // After the render that shows the counts.
+  useEffect((): void => { if (shown) onListed(); }, [shown, onListed]);
   return (
     <section data-testid="settings-recently-deleted-records-gone" className="space-y-1 text-[13px]">
       <h3 className="text-xs font-medium text-muted-foreground">{`Deleted from ${recordsFolder(item)}`}</h3>

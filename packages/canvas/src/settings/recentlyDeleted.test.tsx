@@ -141,18 +141,31 @@ describe('Settings > Data and storage: Recently deleted and cleanup (1440x900)',
     await waitFor(() => { expect(screen.queryByTestId('settings-recently-deleted-project-prj_a')).toBeNull(); });
     expect(deletes()).toEqual([['http://daemon.test/api/retention/purge/project/prj_a', { method: 'DELETE' }]]);
 
-    // Ticked: the next step lists what goes, and only its confirm sends the flag.
+    // Ticked: the next step lists what goes, and only its own confirm sends the flag.
     fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-prj_b'));
     fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-records'));
+    expect(screen.getByTestId('settings-recently-deleted-purge-dialog').textContent).not.toContain('stay in .prometheon');
     fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-confirm'));
+    // A double click's second click lands before the list is shown: the confirm is not yet enabled.
+    const confirm = screen.getByTestId('settings-recently-deleted-records-confirm');
+    fireEvent.click(confirm, { detail: 2 });
+    fireEvent.click(confirm);
+    expect(deletes()).toHaveLength(1);
+    // The focus is on Cancel, and Enter never presses the destructive button.
+    expect(document.activeElement).toBe(screen.getByTestId('settings-recently-deleted-records-cancel'));
     const gone = await screen.findByTestId('settings-recently-deleted-records-gone');
     await waitFor(() => { expect(gone.textContent).toContain('2 sessions'); });
+    await waitFor(() => { expect(confirm).toHaveProperty('disabled', false); });
     expect(gone.textContent).toContain('3 runs');
     expect(gone.textContent).toContain('Work left in run folders inside .prometheon is lost.');
     expect(screen.getByTestId('settings-recently-deleted-purge-dialog').textContent).toContain('cannot be undone');
+    expect(fireEvent.keyDown(confirm, { key: 'Enter' })).toBe(false);
+    fireEvent.click(confirm, { detail: 2 });
     expect(deletes()).toHaveLength(1);
-    fireEvent.click(screen.getByTestId('settings-recently-deleted-purge-confirm'));
+    fireEvent.click(confirm, { detail: 1 });
+    fireEvent.click(confirm, { detail: 1 });
     await waitFor(() => { expect(screen.queryByTestId('settings-recently-deleted-project-prj_b')).toBeNull(); });
+    expect(deletes()).toHaveLength(2);
     expect(deletes()[1]).toEqual(['http://daemon.test/api/retention/purge/project/prj_b', {
       method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delete_records: true }),
     }]);

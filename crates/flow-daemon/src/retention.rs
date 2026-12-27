@@ -415,12 +415,19 @@ async fn purge(
     target: Target,
     body: axum::body::Bytes,
 ) -> Result<Response, Spec002ApiError> {
+    let invalid =
+        |why: String| Spec002ApiError::unprocessable(format!("Invalid body: {why}"), Vec::new());
     let records = if body.trim_ascii().is_empty() {
         false
     } else {
-        let request: Option<PurgeRequest> = serde_json::from_slice(&body).map_err(|err| {
-            Spec002ApiError::unprocessable(format!("Invalid body: {err}"), Vec::new())
-        })?;
+        // Only an object (or `null`): serde would read a struct from an array too.
+        let value: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|err| invalid(err.to_string()))?;
+        if !(value.is_object() || value.is_null()) {
+            return Err(invalid("it must be a JSON object".to_owned()));
+        }
+        let request: Option<PurgeRequest> =
+            serde_json::from_value(value).map_err(|err| invalid(err.to_string()))?;
         request.and_then(|r| r.delete_records).unwrap_or(false)
     };
     if records && target.0.0 != Kind::Project {
@@ -464,11 +471,21 @@ async fn recover(
             } else {
                 None
             };
-            delete_removed_project_branches(&state, &entry).await?;
-            state.workspaces.evict(&entry.root_path).await;
             if let Some(records) = records {
+                // The chosen branches are read from the store before it goes, and deleted
+                // after Git has forgotten the worktrees that were inside the records.
+                let branches = chosen_project_branches(&state, &entry).await?;
+                state.workspaces.evict(&entry.root_path).await;
                 crate::project_records::delete(&state, &entry, records).await?;
+                if let Some((found, chosen)) = branches {
+                    delete_chosen(&state, found, &chosen).await;
+                    state.db.set_removed_delete_branches(&entry.id, &[]).await?;
+                }
+            } else {
+                delete_removed_project_branches(&state, &entry).await?;
+                state.workspaces.evict(&entry.root_path).await;
             }
+            // Only once the records are gone: a failed delete keeps the project for a retry.
             state.db.forget_removed_workspace(&entry.id).await?
         }
         Kind::Session => {
@@ -506,17 +523,29 @@ pub(crate) async fn delete_removed_project_branches(
     state: &AppState,
     entry: &WorkspaceListEntry,
 ) -> Result<(), Spec002ApiError> {
-    let chosen = state.db.removed_delete_branches(&entry.id).await?;
-    if chosen.is_empty() {
-        return Ok(());
-    }
-    if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
-        let sessions = store.db().list_sessions(None).await?;
-        let found = app_branches(state, &store, Some(&entry.id), &sessions, true);
-        delete_chosen(state, found.await?, &chosen).await;
+    if let Some((found, chosen)) = chosen_project_branches(state, entry).await? {
+        delete_chosen(state, found, &chosen).await;
         state.db.set_removed_delete_branches(&entry.id, &[]).await?;
     }
     Ok(())
+}
+
+/// The branches found for the removed project `entry` and those chosen at its removal; `None`
+/// when none was chosen or its store cannot be opened.
+async fn chosen_project_branches(
+    state: &AppState,
+    entry: &WorkspaceListEntry,
+) -> Result<Option<(Vec<UndeliveredBranch>, Vec<ChosenBranch>)>, Spec002ApiError> {
+    let chosen = state.db.removed_delete_branches(&entry.id).await?;
+    if chosen.is_empty() {
+        return Ok(None);
+    }
+    let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? else {
+        return Ok(None);
+    };
+    let sessions = store.db().list_sessions(None).await?;
+    let found = app_branches(state, &store, Some(&entry.id), &sessions, true).await?;
+    Ok(Some((found, chosen)))
 }
 
 /// Purges the deleted session `sid` ([`purge_session`]) with the branches chosen at its delete.

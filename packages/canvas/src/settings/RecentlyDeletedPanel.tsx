@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { RetentionDeletedItem, RetentionItemKind } from '@prometheon/contracts';
 import type { RecentlyDeletedEntry, RetentionApiClient } from '@prometheon/domain';
@@ -41,7 +41,12 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
   /** A project's purge deletes its records too only when ticked, then confirmed once more. */
   const [records, setRecords] = useState<boolean>(false);
   const [recordsStep, setRecordsStep] = useState<boolean>(false);
-  const closePurge = (): void => { setPurging(null); setRecords(false); setRecordsStep(false); };
+  /** The list of what goes has rendered: only then can the records step be confirmed. */
+  const [listed, setListed] = useState<boolean>(false);
+  /** The purge is sent at most once per open dialog. */
+  const sent = useRef<boolean>(false);
+  const openPurge = (item: RecentlyDeletedEntry): void => { sent.current = false; setPurging(item); };
+  const closePurge = (): void => { setPurging(null); setRecords(false); setRecordsStep(false); setListed(false); };
 
   useEffect((): (() => void) => {
     let live = true;
@@ -53,6 +58,10 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
 
   const act = async (item: RecentlyDeletedEntry, purge: boolean, deleteRecords = false): Promise<void> => {
     if (client === null) return;
+    if (purge) {
+      if (sent.current) return;
+      sent.current = true;
+    }
     setBusy(key(item));
     setError(null);
     try {
@@ -85,7 +94,7 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
               <span className="min-w-0 flex-1 truncate text-foreground" title={item.name}>{item.name}</span>
               <span className="text-xs text-muted-foreground tabular-nums">{item.kind === 'project' ? 'Forgotten' : 'Goes for good'} {goesForGoodIn(item.restorable_until_utc_ms, readAt)}</span>
               <Button variant="secondary" size="xs" disabled={busy !== null} testId={`settings-recently-deleted-restore-${item.id}`} onClick={(): void => { void act(item, false); }}>Restore</Button>
-              <Button variant="ghost" size="xs" disabled={busy !== null} testId={`settings-recently-deleted-purge-${item.id}`} onClick={(): void => { setPurging(item); }}>Delete now</Button>
+              <Button variant="ghost" size="xs" disabled={busy !== null} testId={`settings-recently-deleted-purge-${item.id}`} onClick={(): void => { openPurge(item); }}>Delete now</Button>
             </li>
           ))}
         </ul>
@@ -99,31 +108,47 @@ export function RecentlyDeletedPanel(props: RecentlyDeletedPanelProps): ReactEle
             <AlertDialogDescription>
               {recordsStep
                 ? 'Prometheon forgets this project and deletes its records. This cannot be undone.'
-                : purging?.kind === 'project'
+                : purging?.kind === 'project' && records
+                  ? 'Prometheon forgets this project. Next you see what deleting its records removes, and confirm again.'
+                  : purging?.kind === 'project'
                   ? 'Prometheon forgets this project. Its sessions and files stay in .prometheon inside its folder and come back if you add the folder again.'
                   : 'It cannot be restored afterwards. Your own folders and files are not touched.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {purging?.kind === 'project' && !recordsStep ? <RecordsChoice item={purging} checked={records} onChange={setRecords} /> : null}
-          {recordsStep && purging !== null && client !== null ? <RecordsGoneList item={purging} client={client} /> : null}
+          {recordsStep && purging !== null && client !== null ? <RecordsGoneList item={purging} client={client} onListed={(): void => { setListed(true); }} /> : null}
           {(purging?.delete_branches?.length ?? 0) > 0 ? (
             <p data-testid="settings-recently-deleted-purge-branches" className="text-xs text-muted-foreground">
               {`Also deletes ${(purging?.delete_branches ?? []).map(branchInFolder).join(', ')}, as ticked when it was deleted.`}
             </p>
           ) : null}
-          <AlertDialogFooter>
-            <Button variant="secondary" size="sm" autoFocus disabled={busy !== null} testId="settings-recently-deleted-purge-cancel" onClick={(): void => { if (recordsStep) setRecordsStep(false); else closePurge(); }}>{recordsStep ? 'Back' : 'Cancel'}</Button>
-            <Button
-              variant="danger" size="sm" disabled={busy !== null} testId="settings-recently-deleted-purge-confirm"
-              onClick={(): void => {
-                if (purging === null) return;
-                if (records && !recordsStep) setRecordsStep(true);
-                else void act(purging, true, records);
-              }}
-            >
-              {recordsStep ? 'Delete records' : purging?.kind === 'project' ? (records ? 'Continue' : 'Forget') : 'Delete for good'}
-            </Button>
-          </AlertDialogFooter>
+          {recordsStep ? (
+            // Its own controls, not step one's: a second click or Enter on "Continue" lands on Cancel.
+            <AlertDialogFooter key="records">
+              <Button key="records-cancel" variant="secondary" size="sm" autoFocus disabled={busy !== null} testId="settings-recently-deleted-records-cancel" onClick={closePurge}>Cancel</Button>
+              <Button
+                key="records-confirm" variant="danger" size="sm" disabled={busy !== null || !listed} testId="settings-recently-deleted-records-confirm"
+                onKeyDown={(e): void => { if (e.key === 'Enter') e.preventDefault(); }}
+                onClick={(e): void => { if (e.detail <= 1 && purging !== null) void act(purging, true, true); }}
+              >
+                Delete records
+              </Button>
+            </AlertDialogFooter>
+          ) : (
+            <AlertDialogFooter key="purge">
+              <Button variant="secondary" size="sm" autoFocus disabled={busy !== null} testId="settings-recently-deleted-purge-cancel" onClick={closePurge}>Cancel</Button>
+              <Button
+                variant="danger" size="sm" disabled={busy !== null} testId="settings-recently-deleted-purge-confirm"
+                onClick={(): void => {
+                  if (purging === null) return;
+                  if (records) setRecordsStep(true);
+                  else void act(purging, true);
+                }}
+              >
+                {purging?.kind === 'project' ? (records ? 'Continue' : 'Forget') : 'Delete for good'}
+              </Button>
+            </AlertDialogFooter>
+          )}
         </AlertDialogContent>
       </AlertDialog>
     </div>
