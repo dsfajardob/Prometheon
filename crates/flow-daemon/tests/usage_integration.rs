@@ -369,5 +369,56 @@ async fn twenty_thousand_usage_records_sum_exactly_in_under_a_second() -> TestRe
         .collect();
     assert_eq!(cells, [("agt_4", "agt_0", u32::try_from(consults)?)]);
     assert!(report.column_durations.is_empty() && report.gate_waits.is_empty());
+    // A consult whose asker still runs (no record of its own yet) names it on its own record;
+    // the records above, written before that column, are read through the asker's record.
+    sqlx::query(
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, session_id,
+            parent_invocation_id, consult_target, asker_agent_id, started_at_utc_ms)
+         VALUES ('inv_live', 'run_live', 'node_x', 'agt_0', ?1, 'inv_running', 'node_x', 'agt_3', 1)",
+    )
+    .bind(&sid)
+    .execute(store.db().pool())
+    .await?;
+    let report: SessionUsageReport = timed(&d, &format!("/api/sessions/{sid}/usage")).await?;
+    let cells: Vec<_> = (report.consults.iter())
+        .map(|c| (c.asker_agent_id.as_str(), c.consults))
+        .collect();
+    assert_eq!(cells, [("agt_3", 1), ("agt_4", u32::try_from(consults)?)]);
+    Ok(())
+}
+
+/// A store whose read fails is left out and counted; the other projects still answer.
+#[tokio::test]
+async fn a_store_that_cannot_be_read_is_counted_and_the_others_answer() -> TestResult {
+    let (data, good, bad) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+    for (name, root) in [("Good", good.path()), ("Bad", bad.path())] {
+        let project = json!({"name": name, "description": "", "root_path": root});
+        let (status, body) = send(&d, Method::POST, "/api/projects", project).await?;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let store = d.state().workspaces.open(good.path()).await?;
+    sqlx::query(
+        "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, input_tokens,
+            output_tokens, started_at_utc_ms) VALUES ('inv_1', 'run_1', 'n', 'agt_a', 70, 30, 1)",
+    )
+    .execute(store.db().pool())
+    .await?;
+    let broken = d.state().workspaces.open(bad.path()).await?;
+    sqlx::query("DROP TABLE usage_records")
+        .execute(broken.db().pool())
+        .await?;
+    for uri in ["/api/usage", "/api/usage?group_by=agent"] {
+        let (status, body) = send(&d, Method::GET, uri, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        let usage: UsageResponse = serde_json::from_value(body)?;
+        assert_eq!(usage.stores_left_out, Some(1), "{uri}");
+        assert_eq!(usage.totals.invocations, 1, "{uri}");
+    }
     Ok(())
 }

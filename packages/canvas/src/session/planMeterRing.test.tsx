@@ -64,6 +64,11 @@ describe('plan meter on flow nodes and in the start dialog (1440x900, METER-05)'
     ring([], 'Codex', ['Codex']);
     expect(screen.getByTestId('ring').getAttribute('data-tone')).toBe('red');
     expect(screen.getByTestId('ring').textContent).toBe('');
+    cleanup();
+    // A hit holds a window whose last reading has reset since: still full and red.
+    ring([{ ...win('ClaudeCode', 12, 'exhausted'), reset_since: true }], 'ClaudeCode');
+    expect(screen.getByTestId('ring').getAttribute('data-tone')).toBe('red');
+    expect(screen.getByTestId('ring').textContent).toBe('100%');
   });
 
   it("the inspector shows the node's CLI windows beside its other limits", () => {
