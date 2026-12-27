@@ -1,10 +1,14 @@
 import { useId, useState } from 'react';
 import type { ReactElement } from 'react';
-import { REPEAT_DEFAULT_MAX_ROUNDS, repeatProblemText, repeatProblems } from '@prometheon/contracts';
+import { REPEAT_DEFAULT_MAX_ROUNDS, repeatProblems } from '@prometheon/contracts';
 import type { CreateSessionRequest, FieldValidationError, FlowGraph, FlowRepeat, RepeatMode, RepeatProblem } from '@prometheon/contracts';
-import { FieldErrorText, Input, Select, SelectItem, ToggleGroup, ToggleGroupItem } from '@prometheon/ui';
+import { FieldErrorText, Input, Select, SelectItem, ToggleGroup, ToggleGroupItem, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { WAIT_UNIT_SECS, isRepeatField, launchRepeat, roundCount, waitUnitOf, withLaunchRepeat } from './launchFormHelpers';
 import type { WaitUnit } from './launchFormHelpers';
+import { formatRepeatProblem } from './repeatProblemWords';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface RepeatLaunchSectionProps {
   /** The flow being started: its own `repeat`, and whether a step runs once per card. */
@@ -35,6 +39,7 @@ function wholeOf(text: string, min: number): number | null {
  */
 export function RepeatLaunchSection(props: RepeatLaunchSectionProps): ReactElement {
   const { flow, choices, onChange, errors } = props;
+  useI18n();
   const waitId = useId();
   const [roundsText, setRoundsText] = useState<string | null>(null);
   const [waitText, setWaitText] = useState<string | null>(null);
@@ -45,13 +50,13 @@ export function RepeatLaunchSection(props: RepeatLaunchSectionProps): ReactEleme
     return (
       <div>
         <label className="flex items-center gap-2">
-          <span className={LABEL_CLASS}>Stop after rounds</span>
+          <span className={LABEL_CLASS}>{tr('repeatLaunch.stopAfter')}</span>
           <Input
             type="number"
             min={1}
             testId="new-session-max-rounds"
             value={choices.max_rounds ?? ''}
-            placeholder="Flow limit"
+            placeholder={tr('repeatLaunch.flowLimit')}
             onChange={(e) => {
               const n = wholeOf(e.target.value, 1);
               onChange((c) => ({ ...c, max_rounds: n }));
@@ -91,7 +96,7 @@ export function RepeatLaunchSection(props: RepeatLaunchSectionProps): ReactEleme
   const problems = repeatProblems(shown, false);
   const problem = (code: RepeatProblem['code']): string | null => {
     const found = problems.find((p) => p.code === code);
-    return found !== undefined ? repeatProblemText(found) : null;
+    return found !== undefined ? formatRepeatProblem(found) : null;
   };
   const roundsError = problem('repeat_rounds_too_many') ?? said((f) => ROUNDS_FIELDS.has(f));
   const waitError = problem('repeat_delay_too_long') ?? said((f) => f === WAIT_FIELD);
@@ -100,18 +105,18 @@ export function RepeatLaunchSection(props: RepeatLaunchSectionProps): ReactEleme
   return (
     <div data-testid="new-session-repeat" className="space-y-2">
       <div className="flex items-center gap-2">
-        <span className={LABEL_CLASS}>Repeat</span>
-        <ToggleGroup size="xs" ariaLabel="How often the steps run" testId="new-session-repeat-mode" value={shown.mode.kind} onValueChange={setMode}>
-          <ToggleGroupItem value="once">Once</ToggleGroupItem>
-          <ToggleGroupItem value="rounds">Rounds</ToggleGroupItem>
-          <ToggleGroupItem value="until_stopped">Until stopped</ToggleGroupItem>
+        <span className={LABEL_CLASS}>{tr('repeatLaunch.repeat')}</span>
+        <ToggleGroup size="xs" ariaLabel={tr('repeatLaunch.howOften')} testId="new-session-repeat-mode" value={shown.mode.kind} onValueChange={setMode}>
+          <ToggleGroupItem value="once">{tr('repeatLaunch.once')}</ToggleGroupItem>
+          <ToggleGroupItem value="rounds">{tr('repeatLaunch.rounds')}</ToggleGroupItem>
+          <ToggleGroupItem value="until_stopped">{tr('repeatLaunch.untilStopped')}</ToggleGroupItem>
         </ToggleGroup>
       </div>
       {shown.mode.kind !== 'once' ? (
         <>
           <div>
             <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              <span className={LABEL_CLASS}>{shown.mode.kind === 'rounds' ? 'Rounds' : 'At most'}</span>
+              <span className={LABEL_CLASS}>{shown.mode.kind === 'rounds' ? tr('repeatLaunch.rounds') : tr('repeatLaunch.atMost')}</span>
               <Input
                 type="number"
                 min={1}
@@ -126,13 +131,13 @@ export function RepeatLaunchSection(props: RepeatLaunchSectionProps): ReactEleme
                 onBlur={() => { setRoundsText(null); }}
                 className="w-24 tabular-nums"
               />
-              {shown.mode.kind === 'until_stopped' ? 'rounds' : null}
+              {shown.mode.kind === 'until_stopped' ? tr('repeatLaunch.roundsUnit') : null}
             </label>
             <FieldErrorText message={roundsError} testId="new-session-repeat-rounds-error" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <label htmlFor={waitId} className={LABEL_CLASS}>Wait between</label>
+              <label htmlFor={waitId} className={LABEL_CLASS}>{tr('repeatLaunch.waitBetween')}</label>
               <Input
                 id={waitId}
                 type="number"
@@ -140,7 +145,7 @@ export function RepeatLaunchSection(props: RepeatLaunchSectionProps): ReactEleme
                 testId="new-session-repeat-wait"
                 ariaInvalid={waitError !== null}
                 value={waitText ?? (delay > 0 ? String(delay / WAIT_UNIT_SECS[unit]) : '')}
-                placeholder="No wait"
+                placeholder={tr('repeatLaunch.noWait')}
                 onChange={(e) => {
                   setWaitText(e.target.value);
                   const n = e.target.value.trim() === '' ? 0 : Number(e.target.value);
@@ -150,7 +155,7 @@ export function RepeatLaunchSection(props: RepeatLaunchSectionProps): ReactEleme
                 className="w-24 tabular-nums"
               />
               <Select
-                ariaLabel="Unit of the wait"
+                ariaLabel={tr('repeatLaunch.waitUnit')}
                 value={unit}
                 className="w-28"
                 onValueChange={(value) => {
@@ -160,7 +165,7 @@ export function RepeatLaunchSection(props: RepeatLaunchSectionProps): ReactEleme
                   setWait(delay / WAIT_UNIT_SECS[unit], next);
                 }}
               >
-                {UNITS.map((u) => <SelectItem key={u} value={u}>{u}</SelectItem>)}
+                {UNITS.map((u) => <SelectItem key={u} value={u}>{tr(`repeatLaunch.unit.${u}`)}</SelectItem>)}
               </Select>
             </div>
             <FieldErrorText message={waitError} testId="new-session-repeat-wait-error" />
