@@ -3375,6 +3375,11 @@ export type DeleteImpactPreview = {
 	undelivered_branches: UndeliveredBranch[],
 	/**  Until when the delete can be undone from Recently Deleted. */
 	restorable_until_utc_ms: number,
+	/**
+	 *  A flow only: the names of the flows that run it. While any does, the daemon refuses the
+	 *  delete.
+	 */
+	used_by_flows?: string[] | null,
 };
 
 /**
@@ -9156,6 +9161,8 @@ export type RetentionDeletedItem = {
 	project_id?: ProjectId | null,
 	deleted_at_utc_ms: number,
 	restorable_until_utc_ms: number,
+	/**  The branches chosen at the delete that its purge deletes too. */
+	delete_branches?: string[] | null,
 };
 
 /**  What Recently Deleted holds. */
@@ -11236,6 +11243,16 @@ export type SlotReadiness = {
 export type SnippetMatch = {
 	start: number,
 	end: number,
+};
+
+/**
+ *  Optional body of `DELETE /api/sessions/{id}` and `DELETE /api/projects/{id}` (a soft delete):
+ *  the undelivered branches the purge deletes with it. Each must be a `branch` of the delete
+ *  preview's `undelivered_branches`; another name is refused (422). Kept with the deleted item
+ *  and deleted only when it is purged; a restore forgets them.
+ */
+export type SoftDeleteRequest = {
+	delete_branches?: string[] | null,
 };
 
 export type SpecCardColumnCounts = {

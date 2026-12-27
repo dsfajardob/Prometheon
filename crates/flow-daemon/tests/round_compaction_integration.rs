@@ -365,7 +365,13 @@ async fn old_rounds_keep_one_line_and_the_kept_rounds_stay_whole() -> TestResult
         json!({"kept_rounds": 1}),
     )
     .await?;
-    assert_eq!(status, StatusCode::OK);
+    // At least 2 rounds are kept through the API; a settings file written before that rule may
+    // still say 1.
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let file = data.join("settings.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
+    saved["kept_rounds"] = json!(1);
+    std::fs::write(&file, saved.to_string())?;
     for uri in [
         format!("/api/sessions/{sid}"),
         format!("/api/sessions/{sid}/rounds"),

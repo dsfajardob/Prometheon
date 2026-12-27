@@ -1326,6 +1326,11 @@ async fn run_daemon_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
             "SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'removed_at_utc_ms'",
             "ALTER TABLE workspaces ADD COLUMN removed_at_utc_ms INTEGER",
         ),
+        // Step 3 (EPC-018 FIX-018-D): the branches chosen at the removal, for its purge.
+        (
+            "SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'removed_delete_branches_json'",
+            "ALTER TABLE workspaces ADD COLUMN removed_delete_branches_json TEXT",
+        ),
     ] {
         let present: Option<i64> = sqlx::query_scalar(probe_sql).fetch_optional(pool).await?;
         if present.is_none() {

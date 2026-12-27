@@ -314,6 +314,13 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
             ),
         });
     }
+    if settings.kept_rounds.is_some_and(|n| n.get() < 2) {
+        errors.push(FieldValidationError {
+            field: "kept_rounds".to_owned(),
+            code: "out_of_range".to_owned(),
+            message: "Keep at least 2 rounds.".to_owned(),
+        });
+    }
     if !errors.is_empty() {
         let detail = if errors.len() == 1 {
             errors[0].message.clone()
@@ -968,7 +975,7 @@ mod tests {
             confirmations: Some(flow_contracts::ConfirmationPreferences::default()),
             builder_billing_opt_in: Some(vec!["ANTHROPIC_API_KEY".to_owned()]),
             process_watch: Some(ProcessWatchSettings::default()),
-            kept_rounds: Some(NonZeroU32::MIN),
+            kept_rounds: NonZeroU32::new(2),
             // Not a setting: only `POST /api/disclaimer/accept` writes it.
             disclaimer_acceptance: None,
             plan_prices: Some(Vec::new()),
@@ -1106,11 +1113,14 @@ mod tests {
             serde_json::to_value(&parsed)?,
             serde_json::json!({"kept_rounds": 50})
         );
-        let Err(refused) = parse_settings_object(&serde_json::json!({"kept_rounds": 0})) else {
-            return Err("a count of 0 must be refused".into());
-        };
-        let fields: Vec<&str> = refused.0.fields.iter().map(|f| f.field.as_str()).collect();
-        assert_eq!((refused.0.status, fields), (422, vec!["kept_rounds"]));
+        for count in [0, 1] {
+            let Err(refused) = parse_settings_object(&serde_json::json!({"kept_rounds": count}))
+            else {
+                return Err(format!("a count of {count} must be refused").into());
+            };
+            let fields: Vec<&str> = refused.0.fields.iter().map(|f| f.field.as_str()).collect();
+            assert_eq!((refused.0.status, fields), (422, vec!["kept_rounds"]));
+        }
         Ok(())
     }
 

@@ -324,6 +324,20 @@ pub struct DeleteImpactPreview {
     /// Until when the delete can be undone from Recently Deleted.
     #[specta(type = specta_typescript::Number)]
     pub restorable_until_utc_ms: i64,
+    /// A flow only: the names of the flows that run it. While any does, the daemon refuses the
+    /// delete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_by_flows: Option<Vec<String>>,
+}
+
+/// Optional body of `DELETE /api/sessions/{id}` and `DELETE /api/projects/{id}` (a soft delete):
+/// the undelivered branches the purge deletes with it. Each must be a `branch` of the delete
+/// preview's `undelivered_branches`; another name is refused (422). Kept with the deleted item
+/// and deleted only when it is purged; a restore forgets them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SoftDeleteRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_branches: Option<Vec<String>>,
 }
 
 /// What Recently Deleted holds.
@@ -350,6 +364,9 @@ pub struct RetentionDeletedItem {
     pub deleted_at_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
     pub restorable_until_utc_ms: i64,
+    /// The branches chosen at the delete that its purge deletes too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_branches: Option<Vec<String>>,
 }
 
 /// What a blob sweep removed (`POST /api/storage/gc`): the blobs no record names any more.

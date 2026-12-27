@@ -6,7 +6,7 @@
 )]
 
 //! RETENTION-05: the blob sweep keeps what a record names and what is inside its 5-minute
-//! grace, a blob reused or named just before its delete stays, and the boundaries of round
+//! grace (a day for a blob only the `assets` catalog names), a blob reused or named just before its delete stays, and the boundaries of round
 //! compaction, KPI pruning and the failed-round backoff.
 
 mod support;
@@ -37,6 +37,7 @@ use tower::ServiceExt;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const MIN: u64 = 60_000;
+const DAY: u64 = 24 * 60 * MIN;
 
 /// Stores `bytes` in `store`'s CAS and dates its file `age_ms` back.
 async fn blob(
@@ -108,7 +109,9 @@ async fn post_storage_gc_removes_only_unreferenced_blobs_past_the_grace() -> Tes
         .await?;
     assert!(made.status().is_success(), "{}", made.status());
     let store = d.state().workspaces.open(&ws).await?;
-    let old = blob(&store, "old and unnamed", 10 * MIN).await?;
+    let old = blob(&store, "old and unnamed", 2 * DAY).await?;
+    // Only the catalog names an upload whose text is saved later: it gets a day.
+    let uploaded = blob(&store, "uploaded, text not saved yet", 10 * MIN).await?;
     let young = blob(&store, "four minutes old", 4 * MIN).await?;
     let avatar = blob(&store, "an agent's picture", 10 * MIN).await?;
     let pasted = blob(&store, "a pasted picture", 10 * MIN).await?;
@@ -129,7 +132,7 @@ async fn post_storage_gc_removes_only_unreferenced_blobs_past_the_grace() -> Tes
     let size = "old and unnamed".len();
     assert_eq!(answer, json!({ "blobs_removed": 1, "bytes_removed": size }));
     assert!(!present(&store, &old));
-    for kept in [&young, &avatar, &pasted] {
+    for kept in [&young, &avatar, &pasted, &uploaded] {
         assert!(present(&store, kept), "{kept}");
     }
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM assets WHERE hash = ?1")
@@ -146,9 +149,9 @@ async fn a_blob_reused_or_named_after_it_was_chosen_stays() -> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let ws: &Path = tmp.path();
     let store = WorkspaceStores::new().open(ws).await?;
-    let reused = blob(&store, "stored again", 10 * MIN).await?;
-    let named = blob(&store, "named in a comment", 10 * MIN).await?;
-    let unnamed = blob(&store, "nobody's", 10 * MIN).await?;
+    let reused = blob(&store, "stored again", 2 * DAY).await?;
+    let named = blob(&store, "named in a comment", 2 * DAY).await?;
+    let unnamed = blob(&store, "nobody's", 2 * DAY).await?;
     let chosen: BTreeSet<Blake3Hash> = plan_sweep(&store, now_utc_ms())
         .await?
         .into_iter()

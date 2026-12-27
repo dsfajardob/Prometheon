@@ -243,11 +243,10 @@ async fn sessions_page(
         let named = Some((&entry.id, entry.name.as_str()));
         let read = store
             .db()
-            .list_sessions_page(named, after.clone(), limit + 1, top_only)
+            .list_sessions_page(named, after.clone(), limit + 1, top_only, include_archived)
             .await?;
         sessions.extend(read.into_iter().map(crate::card_git::present_card_git));
     }
-    sessions.retain(|s| include_archived || s.archived_at_utc_ms.is_none());
     sessions.sort_by(|a, b| {
         b.updated_at_utc_ms
             .cmp(&a.updated_at_utc_ms)
@@ -2777,9 +2776,12 @@ async fn update_session_yolo(
     ))
 }
 
+/// A soft delete; the body may choose undelivered branches of the delete preview for the purge
+/// (`SoftDeleteRequest`), kept with the deleted session.
 async fn delete_session(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    body: axum::body::Bytes,
 ) -> Result<StatusCode, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
@@ -2789,6 +2791,12 @@ async fn delete_session(
         let title = top.map_or_else(|| link.top_session_id.to_string(), |top| top.title);
         let why = format!("A session inside is deleted with its top session '{title}', not alone.");
         return Err(Spec002ApiError::conflict(why, Vec::new()));
+    }
+    let chosen = crate::retention::parse_chosen(&body)?;
+    if !chosen.is_empty() {
+        let tree = db.session_tree(&session_id, None).await?;
+        let pid = session.project_id.as_ref();
+        crate::retention::check_chosen(&state, &store, pid, &tree, false, &chosen).await?;
     }
     // The whole tree stops first, the top, then a level at a time, each session cut under its
     // control lock before the sessions inside it are read: one that has ended starts none, so
@@ -2814,6 +2822,7 @@ async fn delete_session(
     for one in &tree {
         remove_session_card_worktrees(&store, &state.run_manager, one).await;
     }
+    db.set_purge_branches(&session_id, &chosen).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

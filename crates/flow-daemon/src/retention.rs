@@ -10,25 +10,32 @@
 //! A deleted project is the removed mark of the known-workspaces list (its purge forgets it,
 //! adding its folder again clears it); a deleted session its store's mark (step 65); a deleted
 //! flow or agent the definition trash. Only a session's purge keeps its usage as day totals. A
-//! purge never touches the person's folders, and deletes the app's undelivered branches only on
-//! opt-in. The delete preview runs Git, so it is a POST; it changes nothing.
+//! purge never touches the person's folders; of the app's undelivered branches it deletes only
+//! those chosen at the delete (`SoftDeleteRequest`), each one of the preview's, kept with the
+//! deleted item. The delete preview runs Git, so it is a POST; it changes nothing.
 
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, Query, State},
+    extract::{Path as AxumPath, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
 use flow_contracts::{
     APP_BRANCH_PREFIX, AgentId, ArchiveFlowRequest, DeleteImpactCounts, DeleteImpactPreview,
-    DeliveryDriver as _, ProjectId, RetentionDeletedItem, RetentionItemKind as Kind, Session,
-    SessionId, UndeliveredBranch, VersionedEntityKind, session_branch_name, session_short_hash,
+    DeliveryDriver as _, FieldValidationError, ProjectId, RetentionDeletedItem,
+    RetentionItemKind as Kind, Session, SessionId, SoftDeleteRequest, UndeliveredBranch,
+    VersionedEntityKind, session_branch_name, session_short_hash,
 };
-use flow_engine::retention_rules::{SOFT_DELETE_RETENTION_MS, is_soft_delete_expired};
-use serde::Deserialize;
+use flow_engine::{
+    retention_rules::{SOFT_DELETE_RETENTION_MS, is_soft_delete_expired},
+    session_engine::lifecycle::is_ended,
+};
 
 use crate::{
     definition_history::lock_definition_writes,
@@ -51,13 +58,6 @@ pub fn retention_router() -> Router<AppState> {
 
 type Target = AxumPath<(Kind, String)>;
 
-#[derive(Debug, Deserialize)]
-struct PurgeQuery {
-    /// `true`: the app's branches with undelivered work go too.
-    #[serde(default)]
-    delete_branches: bool,
-}
-
 /// 204 when `done`, else 404.
 fn answer(done: bool, kind: Kind, id: &str) -> Result<Response, Spec002ApiError> {
     let gone = || format!("No {kind:?} '{id}' here").to_lowercase();
@@ -76,16 +76,23 @@ async fn recently_deleted(
         project_id,
         deleted_at_utc_ms: at,
         restorable_until_utc_ms: at.saturating_add(SOFT_DELETE_RETENTION_MS),
+        delete_branches: None,
     };
+    let chosen = |names: Vec<String>| (!names.is_empty()).then_some(names);
     let mut items = Vec::new();
     for (entry, at) in state.db.list_removed_workspace_marks().await? {
-        items.push(item(Kind::Project, entry.id.as_str(), entry.name, None, at));
+        let names = state.db.removed_delete_branches(&entry.id).await?;
+        let mut one = item(Kind::Project, entry.id.as_str(), entry.name, None, at);
+        one.delete_branches = chosen(names);
+        items.push(one);
     }
     for entry in state.db.list_workspaces().await? {
         if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
             for (sid, title, at) in store.db().list_deleted_sessions().await? {
                 let pid = Some(entry.id.clone());
-                items.push(item(Kind::Session, sid.as_str(), title, pid, at));
+                let mut one = item(Kind::Session, sid.as_str(), title, pid, at);
+                one.delete_branches = chosen(store.db().purge_branches(&sid).await?);
+                items.push(one);
             }
         }
     }
@@ -115,13 +122,18 @@ async fn preview(
         kept_delivered_commits: 0,
         undelivered_branches: Vec::new(),
         restorable_until_utc_ms: now.saturating_add(SOFT_DELETE_RETENTION_MS),
+        used_by_flows: None,
     };
     let missing = || format!("No {kind:?} '{id}' here").to_lowercase();
     match kind {
         Kind::Flow => {
-            let flow = state.db.get_flow(&flow_contracts::FlowId::new(&id)).await?;
+            let fid = flow_contracts::FlowId::new(&id);
+            let flow = state.db.get_flow(&fid).await?;
             flow.ok_or_else(|| Spec002ApiError::not_found(missing()))?;
             preview.removed.flows = 1;
+            let users = crate::flow_tree_routes::flow_used_by(&state, &fid).await?;
+            let names: Vec<String> = users.into_iter().map(|f| f.name).collect();
+            preview.used_by_flows = (!names.is_empty()).then_some(names);
         }
         Kind::Agent => {
             let found = find_agent_location(&state, &AgentId::new(&id), false).await?;
@@ -154,7 +166,7 @@ async fn preview(
 }
 
 /// The counts, folders, delivered commits and undelivered branches of `sessions` (with
-/// `whole_project`, of every app branch of the project's folders).
+/// `whole_project`, every session of the project, and its runs too).
 async fn fill(
     state: &AppState,
     store: &WorkspaceStore,
@@ -184,57 +196,123 @@ async fn fill(
             }
         }
     }
-    let found = app_branches(state, store, project_id, sessions, whole_project, false);
+    let found = app_branches(state, store, project_id, sessions, whole_project);
     preview.undelivered_branches = found.await?;
     Ok(())
 }
 
+/// `message` as a 422 on `delete_branches`.
+fn refuse_branches(message: String) -> Spec002ApiError {
+    let field = FieldValidationError {
+        field: "delete_branches".to_owned(),
+        code: "not_a_listed_branch".to_owned(),
+        message: message.clone(),
+    };
+    Spec002ApiError::unprocessable(message, vec![field])
+}
+
+/// The branches a soft delete's `body` (a [`SoftDeleteRequest`], or empty) chose for its purge.
+pub(crate) fn parse_chosen(body: &[u8]) -> Result<Vec<String>, Spec002ApiError> {
+    if body.trim_ascii().is_empty() {
+        return Ok(Vec::new());
+    }
+    let request: SoftDeleteRequest = serde_json::from_slice(body)
+        .map_err(|err| refuse_branches(format!("Invalid body: {err}")))?;
+    Ok(request.delete_branches.unwrap_or_default())
+}
+
+/// Refuses (422) a name of `chosen` that `listed` does not hold.
+pub(crate) fn refuse_unlisted(
+    chosen: &[String],
+    listed: &[UndeliveredBranch],
+) -> Result<(), Spec002ApiError> {
+    match chosen
+        .iter()
+        .find(|name| !listed.iter().any(|b| &&b.branch == name))
+    {
+        Some(other) => Err(refuse_branches(format!(
+            "'{other}' is not one of the branches this delete can remove."
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Checks that each of `chosen` is a branch the delete preview lists for `sessions` (with
+/// `whole_project`, the project's). Reads Git only when names are given.
+pub(crate) async fn check_chosen(
+    state: &AppState,
+    store: &WorkspaceStore,
+    project_id: Option<&ProjectId>,
+    sessions: &[Session],
+    whole_project: bool,
+    chosen: &[String],
+) -> Result<(), Spec002ApiError> {
+    if chosen.is_empty() {
+        return Ok(());
+    }
+    let listed = app_branches(state, store, project_id, sessions, whole_project).await?;
+    refuse_unlisted(chosen, &listed)
+}
+
+/// Deletes those of `found` whose names are `chosen`, folder by folder; a branch Git refuses
+/// (checked out, busy) stays.
+async fn delete_chosen(state: &AppState, found: Vec<UndeliveredBranch>, chosen: &[String]) {
+    let mut by_folder: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    for branch in found.into_iter().filter(|b| chosen.contains(&b.branch)) {
+        by_folder
+            .entry(branch.folder)
+            .or_default()
+            .push(branch.branch);
+    }
+    let driver = state.run_manager.delivery_driver();
+    for (folder, names) in by_folder {
+        if let Err(err) = driver.delete_app_branches(&folder, &names).await {
+            tracing::warn!(error = %err, "chosen branches not deleted");
+        }
+    }
+}
+
 /// The app's branches in the project's Git folders with work their delivery target does not
-/// reach: those of `sessions`, or with `whole_project` every one. With `delete` they are
-/// deleted (a purge's opt-in) and the ones deleted are returned.
+/// reach, of `sessions` only: their session and card branches and the branch names recorded on
+/// them, and with `whole_project` the result branches of the store's runs. Never another
+/// project's branch in the same repository.
 async fn app_branches(
     state: &AppState,
     store: &WorkspaceStore,
     project_id: Option<&ProjectId>,
     sessions: &[Session],
     whole_project: bool,
-    delete: bool,
 ) -> Result<Vec<UndeliveredBranch>, Spec002ApiError> {
     let card = |s: &Session| format!("{APP_BRANCH_PREFIX}card-{}-", session_short_hash(&s.id));
-    let prefixes: Vec<String> = if whole_project {
-        vec![APP_BRANCH_PREFIX.to_owned()]
-    } else {
-        let both = |s: &Session| [session_branch_name(&s.id), card(s)];
-        sessions.iter().flat_map(both).collect()
-    };
-    let driver = state.run_manager.delivery_driver();
-    let mut found = Vec::new();
-    let folders = load_probed_project_folders(store, project_id, 0).await?;
+    let both = |s: &Session| [session_branch_name(&s.id), card(s)];
+    let prefixes: Vec<String> = sessions.iter().flat_map(both).collect();
     let bindings: Vec<_> = (sessions.iter())
         .flat_map(|s| s.folder_bindings.iter().flatten())
         .collect();
+    let mut exact: BTreeSet<String> = (bindings.iter())
+        .filter_map(|b| b.session_branch.clone())
+        .collect();
+    if whole_project {
+        exact.extend(store.db().list_run_result_branches().await?);
+    }
+    let own = |name: &str| exact.contains(name) || prefixes.iter().any(|p| name.starts_with(p));
+    let driver = state.run_manager.delivery_driver();
+    let mut found = Vec::new();
+    let folders = load_probed_project_folders(store, project_id, 0).await?;
     for folder in folders.iter().filter(|f| f.is_git_repo == Some(true)) {
         // The target a session launched with, else the folder's own.
         let bound = bindings.iter().find(|b| b.folder_id == folder.id);
         let bound = bound.and_then(|b| b.target_branch.clone());
-        let own = (folder.default_target_branch.clone()).or_else(|| folder.git_branch.clone());
-        let Some(target) = bound.or(own) else {
+        let fallback = (folder.default_target_branch.clone()).or_else(|| folder.git_branch.clone());
+        let Some(target) = bound.or(fallback) else {
             continue;
         };
-        for prefix in &prefixes {
-            let read = driver.undelivered_branches(&folder.path, &target, prefix);
-            let branches = read.await.unwrap_or_else(|err| {
-                tracing::warn!(error = %err, "undelivered branches not read");
-                Vec::new()
-            });
-            if delete && !branches.is_empty() {
-                let names: Vec<String> = branches.iter().map(|b| b.branch.clone()).collect();
-                if let Err(err) = driver.delete_app_branches(&folder.path, &names).await {
-                    tracing::warn!(error = %err, "undelivered branches not deleted");
-                }
-            }
-            found.extend(branches);
-        }
+        let read = driver.undelivered_branches(&folder.path, &target, APP_BRANCH_PREFIX);
+        let branches = read.await.unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "undelivered branches not read");
+            Vec::new()
+        });
+        found.extend(branches.into_iter().filter(|b| own(&b.branch)));
     }
     Ok(found)
 }
@@ -255,7 +333,15 @@ async fn archive(
         Kind::Project => match state.db.get_workspace(&ProjectId::new(&id)).await? {
             Some(entry) => {
                 let store = open_project_store_for_write(&state, &entry.root_path).await?;
-                store.db().set_project_archived(at).await?
+                if !store.db().set_project_archived(at).await? {
+                    let why = format!(
+                        "Project '{}' cannot be archived yet: it has no saved settings. Edit the \
+                         project once, then archive it.",
+                        entry.name
+                    );
+                    return Err(Spec002ApiError::conflict(why, Vec::new()));
+                }
+                true
             }
             None => false,
         },
@@ -264,6 +350,17 @@ async fn archive(
             let found = find_session_store(&state, &sid, true).await?;
             let (entry, _) = found.into_write_result(format!("Session '{id}' not found"))?;
             let store = open_project_store_for_write(&state, &entry.root_path).await?;
+            if req.archived {
+                let tree = store.db().session_tree(&sid, None).await?;
+                if let Some(live) = tree.iter().find(|s| !is_ended(s.status)) {
+                    let why = format!(
+                        "Session '{}' has not ended yet. Stop it or let it finish, then archive \
+                         it.",
+                        live.title
+                    );
+                    return Err(Spec002ApiError::conflict(why, Vec::new()));
+                }
+            }
             store.db().set_session_mark(&sid, false, at).await?
         }
         Kind::Agent => {
@@ -291,50 +388,49 @@ async fn restore(
     State(state): State<AppState>,
     target: Target,
 ) -> Result<Response, Spec002ApiError> {
-    recover(state, target, None).await
+    recover(state, target, false).await
 }
 
-async fn purge(
-    State(state): State<AppState>,
-    target: Target,
-    Query(query): Query<PurgeQuery>,
-) -> Result<Response, Spec002ApiError> {
-    recover(state, target, Some(query.delete_branches)).await
+async fn purge(State(state): State<AppState>, target: Target) -> Result<Response, Spec002ApiError> {
+    recover(state, target, true).await
 }
 
-/// Puts a deleted thing back as it was (`purge: None`), or purges it for good at once; with
-/// `Some(true)` its undelivered app branches go too. A purged project's entry goes, and with it
-/// its share of the consumption dashboard; its folder and store stay.
+/// Puts a deleted thing back as it was, forgetting the branches chosen at its delete, or with
+/// `purge` purges it for good at once with those branches. A purged project's entry goes, and
+/// with it its share of the consumption dashboard; its folder and store stay.
 async fn recover(
     state: AppState,
     AxumPath((kind, id)): Target,
-    purge: Option<bool>,
+    purge: bool,
 ) -> Result<Response, Spec002ApiError> {
     let done = match kind {
         Kind::Flow | Kind::Agent => {
             let path = AxumPath((format!("{kind:?}").to_lowercase(), id));
-            return match purge {
-                None => definition_trash::restore_deleted_item_handler(State(state), path).await,
-                Some(_) => (definition_trash::purge_deleted_item_handler(State(state), path).await)
-                    .map(IntoResponse::into_response),
+            return if purge {
+                (definition_trash::purge_deleted_item_handler(State(state), path).await)
+                    .map(IntoResponse::into_response)
+            } else {
+                definition_trash::restore_deleted_item_handler(State(state), path).await
             };
         }
-        Kind::Project => match purge {
-            None => (state.db.restore_removed_workspace(&ProjectId::new(&id))).await?,
-            Some(opt_in) => {
-                let removed = state.db.list_removed_workspace_marks().await?;
-                let Some((entry, _)) = removed.into_iter().find(|(e, _)| e.id.as_str() == id)
-                else {
-                    return answer(false, kind, &id);
-                };
-                let lookup = state.workspaces.lookup(&entry.root_path).await?;
-                if let (true, WorkspaceLookup::Open(store)) = (opt_in, lookup) {
-                    app_branches(&state, &store, Some(&entry.id), &[], true, true).await?;
-                }
-                state.workspaces.evict(&entry.root_path).await;
-                state.db.forget_removed_workspace(&entry.id).await?
+        Kind::Project if !purge => {
+            (state.db.restore_removed_workspace(&ProjectId::new(&id))).await?
+        }
+        Kind::Project => {
+            let removed = state.db.list_removed_workspace_marks().await?;
+            let Some((entry, _)) = removed.into_iter().find(|(e, _)| e.id.as_str() == id) else {
+                return answer(false, kind, &id);
+            };
+            let chosen = state.db.removed_delete_branches(&entry.id).await?;
+            let lookup = state.workspaces.lookup(&entry.root_path).await?;
+            if let (false, WorkspaceLookup::Open(store)) = (chosen.is_empty(), lookup) {
+                let sessions = store.db().list_sessions(None).await?;
+                let found = app_branches(&state, &store, Some(&entry.id), &sessions, true);
+                delete_chosen(&state, found.await?, &chosen).await;
             }
-        },
+            state.workspaces.evict(&entry.root_path).await;
+            state.db.forget_removed_workspace(&entry.id).await?
+        }
         Kind::Session => {
             let sid = SessionId::new(&id);
             let mut found = None;
@@ -352,18 +448,32 @@ async fn recover(
             let Some(store) = found else {
                 return answer(false, kind, &id);
             };
-            if purge == Some(true) {
-                let tree = store.db().session_tree_with_deleted(&sid).await?;
-                let pid = tree.first().and_then(|s| s.project_id.clone());
-                app_branches(&state, &store, pid.as_ref(), &tree, false, true).await?;
-            }
-            match purge {
-                None => store.db().set_session_mark(&sid, true, None).await?,
-                Some(_) => purge_session(&state, &store, &sid).await?,
+            if purge {
+                purge_with_branches(&state, &store, &sid).await?
+            } else {
+                let back = store.db().set_session_mark(&sid, true, None).await?;
+                store.db().set_purge_branches(&sid, &[]).await?;
+                back
             }
         }
     };
     answer(done, kind, &id)
+}
+
+/// Purges the deleted session `sid` ([`purge_session`]) with the branches chosen at its delete.
+async fn purge_with_branches(
+    state: &AppState,
+    store: &WorkspaceStore,
+    sid: &SessionId,
+) -> Result<bool, Spec002ApiError> {
+    let chosen = store.db().purge_branches(sid).await?;
+    if !chosen.is_empty() {
+        let tree = store.db().session_tree_with_deleted(sid).await?;
+        let pid = tree.first().and_then(|s| s.project_id.clone());
+        let found = app_branches(state, store, pid.as_ref(), &tree, false).await?;
+        delete_chosen(state, found, &chosen).await;
+    }
+    purge_session(state, store, sid).await
 }
 
 /// When the project of the workspace at `root` was archived, read without a lock.
@@ -376,9 +486,9 @@ pub(crate) async fn project_archived_at(state: &AppState, root: &Path) -> Option
 }
 
 /// Purges what waited more than 7 days in Recently Deleted at `now`: deleted sessions (their
-/// usage kept as day totals) and trashed flows and agents. A removed project only leaves the
-/// list: its entry stays for the consumption dashboard until the person purges it. Branches and
-/// folders stay. Run by the daemon at start and daily, never by a GET; idempotent. Returns how
+/// usage kept as day totals, the branches chosen at their delete deleted) and trashed flows and
+/// agents. A removed project only leaves the list: its entry stays for the consumption dashboard
+/// until the person purges it. Folders stay. Run by the daemon at start and daily, never by a GET; idempotent. Returns how
 /// many it purged.
 pub async fn purge_expired(state: &AppState, now: i64) -> usize {
     let mut purged = 0_usize;
@@ -399,7 +509,7 @@ pub async fn purge_expired(state: &AppState, now: i64) -> usize {
             continue;
         };
         for sid in expired {
-            match Box::pin(purge_session(state, &store, sid)).await {
+            match Box::pin(purge_with_branches(state, &store, sid)).await {
                 Ok(done) => purged += usize::from(done),
                 Err(err) => tracing::warn!(session = %sid, error = %err.0.detail, "not purged"),
             }
