@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "description": "Opt-in reference benchmark (scripts/benchmark-reference.mjs). Runs target_flow on real CLIs only with --authorized. Passes when the run takes at most 1.5x appetite_minutes and costs under a third of baseline_cost_usd. Set baseline_cost_usd from a measured reference run and put that run's screenshots in baseline_screenshot_dir. Holds no credentials: the CLIs use the person's own sign-in.",
+  "target_flow": "tpl_software_factory",
+  "appetite_minutes": 60,
+  "baseline_cost_usd": 6,
+  "baseline_screenshot_dir": "tests/benchmarks/baseline-screenshots"
+}
