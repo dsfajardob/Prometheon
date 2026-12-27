@@ -90,7 +90,7 @@ import type {
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, toast, translate, useI18n } from '@prometheon/ui';
+import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, getLocale, toast, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { projectPictureHost } from '../pictureHost';
 import {
@@ -511,7 +511,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   };
   const deleteSession = async (branches: readonly UndeliveredBranch[]): Promise<void> => {
     const store = useSessionStore.getState();
-    if (!(await store.deleteSession(session.id, spec003Client, branches.map(({ folder, branch }) => ({ folder, branch }))))) throw new Error(useSessionStore.getState().errorMessage ?? 'The session was not deleted.');
+    if (!(await store.deleteSession(session.id, spec003Client, branches.map(({ folder, branch }) => ({ folder, branch }))))) throw new Error(useSessionStore.getState().errorMessage ?? translate(getLocale(), 'session.deleteFailed'));
     setDeleting(false);
     onBackToHome();
   };
@@ -632,7 +632,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     // The daemon's refusal (a taken or unsafe name) stays under the field, as on the other renames.
     void useSessionStore.getState().updateSession(session.id, { title: trimmed }).then((updated) => {
       if (updated !== null) { setEditingTitle(false); setTitleError(null); return; }
-      setTitleError(useSessionStore.getState().errorMessage ?? 'The name was not saved.');
+      setTitleError(useSessionStore.getState().errorMessage ?? t('session.renameFailed'));
     });
   };
 
@@ -832,7 +832,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 type="text"
                 data-testid="session-title-input"
                 value={titleDraft}
-                aria-label="Session name"
+                aria-label={t('session.nameLabel')}
                 aria-invalid={titleError !== null}
                 onChange={(e) => {
                   setTitleDraft(e.target.value);

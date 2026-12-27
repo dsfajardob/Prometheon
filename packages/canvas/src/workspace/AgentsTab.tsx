@@ -95,6 +95,7 @@ import {
   PageHeader,
   SectionHeading,
   agentAvatarSrc,
+  useI18n,
 } from '@prometheon/ui';
 import { AgentPluginsSection } from '../plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './ProjectAgentsOverridesView';
@@ -452,6 +453,7 @@ function triggerJsonFileDownload(fileName: string, jsonContent: string): void {
 }
 
 export function AgentsTab(props: AgentsTabProps): ReactElement {
+  const { t } = useI18n();
   const {
     projectId,
     agents,
@@ -1378,7 +1380,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       if (updated !== undefined && updated !== null) { applySavedAgentUpdate(updated, prevRev, false); return null; }
       return collectStoreAgentErrors()[0] ?? null;
     } catch (err: unknown) {
-      return extractFormErrors(err)['name'] ?? collectRosterErrorMessages(err)[0] ?? 'The name was not saved.';
+      return extractFormErrors(err)['name'] ?? collectRosterErrorMessages(err)[0] ?? t('agents.renameFailed');
     }
   }
 
@@ -1998,7 +2000,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             useNavigationStore.getState().toggleArchivedShown('agents');
           }}
         >
-          <span>Show archived</span>
+          <span>{t('shell.sidebar.showArchived')}</span>
           {showArchived ? (
             <Check className="text-primary" aria-hidden="true" />
           ) : null}
@@ -2330,7 +2332,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                               : [];
                           if (renamingAgentId === agent.id) {
                             return (
-                              <RenameField key={agent.id} value={agent.name} label="Agent name" testId={`agent-rename-input-${agent.id}`} onSave={(name) => renameAgent(agent, name)} onDone={(): void => { setRenamingAgentId(null); }} />
+                              <RenameField key={agent.id} value={agent.name} label={t('agents.nameLabel')} testId={`agent-rename-input-${agent.id}`} onSave={(name) => renameAgent(agent, name)} onDone={(): void => { setRenamingAgentId(null); }} />
                             );
                           }
                           return (
