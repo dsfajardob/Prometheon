@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { PluginToolResult, Value } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, getLocale, translate, useI18n } from '@prometheon/ui';
 import { RotateCcw } from 'lucide-react';
 
 export interface BrainActor {
@@ -135,12 +135,13 @@ export function formatBrainValue(value: Value): string {
 export function extractActionError(result: PluginToolResult): string | null {
   if (result.outcome === 'ok' && !result.is_error) return null;
   if (result.outcome === 'failed') return result.message;
-  if (result.outcome === 'timed_out') return 'The Brain action timed out.';
-  if (result.outcome === 'cancelled') return 'The Brain action was cancelled.';
-  if (result.outcome === 'output_too_large') return 'The Brain action output exceeded the size limit.';
+  const locale = getLocale();
+  if (result.outcome === 'timed_out') return translate(locale, 'brain.action.timedOut');
+  if (result.outcome === 'cancelled') return translate(locale, 'brain.action.cancelled');
+  if (result.outcome === 'output_too_large') return translate(locale, 'brain.action.tooLarge');
   if (typeof result.content === 'string' && result.content.length > 0) return result.content;
   const rec = asRec(result.content ?? undefined);
-  return (rec !== null ? asStr(rec['message']) : undefined) ?? 'The Brain action failed.';
+  return (rec !== null ? asStr(rec['message']) : undefined) ?? translate(locale, 'brain.action.failed');
 }
 
 export interface BrainHistoryDrawerProps {
@@ -156,28 +157,29 @@ export function BrainHistoryDrawer(props: BrainHistoryDrawerProps): ReactElement
   const relevant = entries
     .filter((e) => (e.op === 'write' ? e.name === name : clearAffectsName(e.scope, name)))
     .sort((a, b) => b.seq - a.seq);
+  const { t } = useI18n();
 
   return (
     <div className="fixed inset-y-0 right-0 z-40 flex max-w-full" data-testid="brain-history-drawer-overlay">
-      <DrawerShell title="Brain history" subtitle={name} onClose={onClose} testId="brain-history-drawer" defaultWidth={440}>
+      <DrawerShell title={t('brain.history')} subtitle={name} onClose={onClose} testId="brain-history-drawer" defaultWidth={440}>
         {relevant.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No history entries recorded for this state name.</p>
+          <p className="text-xs text-muted-foreground">{t('brain.noHistory')}</p>
         ) : (
           <ol className="flex flex-col gap-3" data-testid="brain-history-list">
             {relevant.map((entry) => {
               if (entry.op === 'clear') {
-                const scopeLabel = entry.scope.name !== undefined ? `name: ${entry.scope.name}` : `prefix: ${entry.scope.prefix ?? ''}`;
+                const scopeLabel = entry.scope.name !== undefined ? t('brain.scopeName', { name: entry.scope.name }) : t('brain.scopePrefix', { prefix: entry.scope.prefix ?? '' });
                 return (
                   <li key={`clear-${String(entry.seq)}`} data-testid={`brain-history-entry-${String(entry.seq)}`} className="rounded-lg border border-border bg-muted/40 p-3 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
-                        <Badge tone="warning">Cleared</Badge>
+                        <Badge tone="warning">{t('brain.cleared')}</Badge>
                         <span className="font-mono text-muted-foreground tabular-nums">#{entry.seq}</span>
                       </div>
                       <span className="text-[11px] text-muted-foreground tabular-nums">{formatBrainTimestamp(entry.written_at_utc_ms)}</span>
                     </div>
-                    <p className="mt-2 font-mono text-[11px] text-foreground">Scope: {scopeLabel}</p>
-                    <p className="mt-1 text-[11px] text-muted-foreground">Actor: {formatBrainWriter(entry.actor)}</p>
+                    <p className="mt-2 font-mono text-[11px] text-foreground">{t('brain.scope', { scope: scopeLabel })}</p>
+                    <p className="mt-1 text-[11px] text-muted-foreground">{t('brain.actor', { actor: formatBrainWriter(entry.actor) })}</p>
                   </li>
                 );
               }
@@ -188,11 +190,11 @@ export function BrainHistoryDrawer(props: BrainHistoryDrawerProps): ReactElement
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-mono font-medium text-card-foreground tabular-nums">#{entry.seq}</span>
                       {entry.undone ? (
-                        <Badge tone="warning" testId={`brain-history-undone-${String(entry.seq)}`}>Undone</Badge>
+                        <Badge tone="warning" testId={`brain-history-undone-${String(entry.seq)}`}>{t('brain.undone')}</Badge>
                       ) : canUndo ? (
-                        <Badge tone="success">Active</Badge>
+                        <Badge tone="success">{t('brain.active')}</Badge>
                       ) : (
-                        <Badge tone="neutral">Superseded</Badge>
+                        <Badge tone="neutral">{t('brain.superseded')}</Badge>
                       )}
                     </div>
                     <div className="flex items-center gap-2">
@@ -200,7 +202,7 @@ export function BrainHistoryDrawer(props: BrainHistoryDrawerProps): ReactElement
                       {canUndo ? (
                         <Button variant="outline" size="xs" disabled={busySeq !== null} testId={`brain-history-undo-${String(entry.seq)}`} onClick={(): void => { onUndo(entry.name, entry.seq); }}>
                           <RotateCcw aria-hidden="true" />
-                          Undo
+                          {t('brain.undo')}
                         </Button>
                       ) : null}
                     </div>
@@ -209,10 +211,10 @@ export function BrainHistoryDrawer(props: BrainHistoryDrawerProps): ReactElement
                     {formatBrainValue(entry.value)}
                   </pre>
                   <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
-                    <div className="flex min-w-0 items-center gap-1"><dt className="text-muted-foreground">Agent:</dt><dd className="truncate font-mono text-foreground">{entry.actor.agent_id ?? entry.actor.kind}</dd></div>
-                    <div className="flex min-w-0 items-center gap-1"><dt className="text-muted-foreground">Node:</dt><dd className="truncate font-mono text-foreground">{entry.actor.node_id ?? '—'}</dd></div>
-                    <div className="flex min-w-0 items-center gap-1"><dt className="text-muted-foreground">Session:</dt><dd className="truncate font-mono text-foreground">{entry.actor.session_id ?? '—'}</dd></div>
-                    <div className="flex min-w-0 items-center gap-1"><dt className="text-muted-foreground">Turn:</dt><dd className="truncate font-mono text-foreground">{entry.actor.turn_id ?? '—'}</dd></div>
+                    <div className="flex min-w-0 items-center gap-1"><dt className="text-muted-foreground">{t('brain.agent')}</dt><dd className="truncate font-mono text-foreground">{entry.actor.agent_id ?? entry.actor.kind}</dd></div>
+                    <div className="flex min-w-0 items-center gap-1"><dt className="text-muted-foreground">{t('brain.node')}</dt><dd className="truncate font-mono text-foreground">{entry.actor.node_id ?? '—'}</dd></div>
+                    <div className="flex min-w-0 items-center gap-1"><dt className="text-muted-foreground">{t('brain.session')}</dt><dd className="truncate font-mono text-foreground">{entry.actor.session_id ?? '—'}</dd></div>
+                    <div className="flex min-w-0 items-center gap-1"><dt className="text-muted-foreground">{t('brain.turn')}</dt><dd className="truncate font-mono text-foreground">{entry.actor.turn_id ?? '—'}</dd></div>
                   </dl>
                 </li>
               );

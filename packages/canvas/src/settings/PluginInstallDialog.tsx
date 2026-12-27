@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { BrowseDirectoryResponse, PluginCopyFailure, PluginPreview, PluginSourceRequest } from '@prometheon/contracts';
-import { pluginErrorSentence } from '@prometheon/domain';
+import { pluginErrorSentence } from './pluginErrorWords';
 import type { PluginsApiClient } from '@prometheon/domain';
 import { Button, DialogFooter, FolderPickerModal, Input, useI18n } from '@prometheon/ui';
 import { PluginTrustReview, incompatibleSentence } from './PluginTrustReview';
