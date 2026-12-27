@@ -41,6 +41,7 @@ import {
   formatLogChunkForXterm,
   formatLogsForClipboard,
 } from './drawer';
+import { terminalTakesKey } from './XtermLogViewer';
 
 afterEach(() => {
   cleanup();
@@ -641,6 +642,24 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
     expect(
       screen.getByTestId('inspector-tab-assets').getAttribute('aria-selected'),
     ).toBe('true');
+  });
+
+  it('keeps the log terminal read-only: Tab, Shift+Tab and Esc pass it by (browser check 3)', async () => {
+    expect(['Tab', 'Escape'].map((key) => terminalTakesKey({ key }))).toEqual([false, false]);
+    expect(terminalTakesKey({ key: 'c' })).toBe(true);
+    const onParentKey = vi.fn();
+    render(
+      <div onKeyDown={(event) => { onParentKey(event.key, event.defaultPrevented); }}>
+        <XtermLogViewer nodeId="node_coder" logs={[]} testId="read-only-xterm" />
+      </div>,
+    );
+    const input = await waitFor(() => {
+      const found = screen.getByTestId('read-only-xterm').querySelector('textarea');
+      if (found === null) throw new Error('no terminal input yet');
+      return found;
+    });
+    for (const [key, keyCode] of [['Tab', 9], ['Escape', 27]] as const) fireEvent.keyDown(input, { key, keyCode, shiftKey: key === 'Tab' });
+    expect(onParentKey.mock.calls).toEqual([['Tab', false], ['Escape', false]]);
   });
 
   it('supports dual-theme XtermLogViewer palettes, clipboard copy, and smart bottom-pinned auto-scroll', async () => {
