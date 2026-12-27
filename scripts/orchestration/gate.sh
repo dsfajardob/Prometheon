@@ -352,6 +352,9 @@ fi
 #    oxlint runs with --deny-warnings: under an agent it prints one line per finding and no
 #    'Found N warnings' line, so the count test below alone let warnings through.
 if [ "$run_ts" -eq 1 ]; then
+  # Vitest's module cache keeps each module's resolved imports. In a worktree whose package links
+  # were made or fixed after a run, it would keep loading @prometheon/* from the main checkout.
+  if [ "$PWD" != "$ROOT" ]; then rm -rf "$PWD/node_modules/.vitest-cache" "$PWD/node_modules/.vite"; fi
   "$BIN/tsc" --build --checkers "$ts_checkers" > "$tmp.tsc" 2>&1 && echo "== tsc ok" || { fail=1; echo "== tsc FAILED"; tail -40 "$tmp.tsc"; }
   "$BIN/oxlint" --type-aware --deny-warnings --threads="$GATE_JOBS" > "$tmp.ox" 2>&1 && { grep -qE "Found [1-9][0-9]* (warning|error)" "$tmp.ox" && { fail=1; echo "== oxlint warnings/errors:"; tail -25 "$tmp.ox"; } || echo "== oxlint ok"; } || { fail=1; echo "== oxlint FAILED"; tail -40 "$tmp.ox"; }
   if [ "$mode" = "fast" ] && [ "$broad_vitest" -eq 0 ] && [ -n "$merge_base" ]; then
