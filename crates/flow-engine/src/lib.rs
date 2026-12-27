@@ -39,6 +39,7 @@ pub mod custom_program;
 pub mod custom_turns;
 pub mod dashboard_pins;
 pub mod default_cli;
+pub mod diagnostics_rules;
 pub mod disabled_effects;
 pub mod disclaimer_rules;
 pub mod documents_sync;

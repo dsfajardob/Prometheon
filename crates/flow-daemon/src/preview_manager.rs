@@ -4,6 +4,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::{collections::BTreeMap, ffi::OsStr, net::TcpListener, process::Stdio, time::Duration};
 
+use flow_contracts::PlatformServices;
+
 use crate::{
     env_policy::{EnvFor, workspace_process_env},
     error::{DaemonError, Spec002ApiError},
@@ -92,30 +94,22 @@ fn check_arg(t: &OsStr) -> ContractResult<()> {
     }
     Err(ContractError::InvalidInput("unsafe OS open arg".into()))
 }
-fn spawn_open(t: &OsStr) -> ContractResult<()> {
-    check_arg(t)?;
-    let (bin, pre): (&str, &[&str]) = match std::env::consts::OS {
-        "macos" => ("open", &[]),
-        "linux" => ("xdg-open", &[]),
-        "windows" => ("rundll32", &["url.dll,FileProtocolHandler"]),
-        _ => return Err(ContractError::Other("OS opener unsupported".into())),
-    };
-    let (mut c, null) = (std::process::Command::new(bin), Stdio::null);
-    c.args(pre).arg(t);
-    c.stdin(null()).stdout(null()).stderr(null());
-    c.spawn().map_err(|e| ContractError::Other(e.to_string()))?;
-    Ok(())
+/// Opens through the computer's [`PlatformServices`], the one OS opener of the daemon.
+pub struct HostPreviewOpener(Arc<dyn PlatformServices>);
+impl HostPreviewOpener {
+    #[must_use]
+    pub fn new(platform: Arc<dyn PlatformServices>) -> Self {
+        Self(platform)
+    }
 }
-
-#[derive(Debug, Default)]
-pub struct HostPreviewOpener;
 impl PreviewOpener for HostPreviewOpener {
     fn open_url(&self, url: &str) -> ContractResult<()> {
         check_url(url)?;
-        spawn_open(OsStr::new(url))
+        self.0.open_url(url)
     }
     fn open_path(&self, path: &Path) -> ContractResult<()> {
-        spawn_open(path.as_os_str())
+        check_arg(path.as_os_str())?;
+        self.0.open_path(path)
     }
 }
 

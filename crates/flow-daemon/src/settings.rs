@@ -568,6 +568,7 @@ async fn write_settings(
         .concurrency
         .set_settings(settings.concurrency_or_default());
     update_live_process_watch_settings(&state.data_dir, settings.process_watch_or_default());
+    state.platform().apply_settings(&settings);
     Ok(Json(settings))
 }
 

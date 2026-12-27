@@ -21,16 +21,16 @@ use flow_contracts::{
     EventStore, FLOW_INPUT_SOURCE, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph,
     FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
     GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
-    MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputCheckResult,
-    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord,
-    PictureRequest, PictureRequestState, PortId, QuotaStatus, RoundTeamSummary, RunDetailsResponse,
-    RunEvent, RunId, RunKeyScope, RunResultBranch, RunStatus, Session, SessionAssetRecord,
-    SessionBranch, SessionCard, SessionCheckpoint, SessionCommand, SessionEvent, SessionId,
-    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepId,
-    StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest,
-    TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId, TurnOutputRecord,
-    TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name, documents_of_record_paths,
-    generate_prefixed_ulid, now_utc_ms, session_branch_name,
+    MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, NotificationKind, OutputCheckContext,
+    OutputCheckResult, OutputContract, OutputEvidence, OutputFinding, OutputKind,
+    OutputValidationRecord, PictureRequest, PictureRequestState, PortId, QuotaStatus,
+    RoundTeamSummary, RunDetailsResponse, RunEvent, RunId, RunKeyScope, RunResultBranch, RunStatus,
+    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
+    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
+    SpecCheckAttempt, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
+    TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
+    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
+    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -116,6 +116,7 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     gates_routes::{ALL_CARDS_DONE_SEND_BACK, Taken, decide_or_take_winner},
     limit_holds::active_holds,
+    platform_routes::{PlatformHub, keeps_awake},
     recovery,
     round_compaction::{compact_old_rounds, trim_turn_items},
     round_outputs::load_checked_round_samples,
@@ -139,9 +140,18 @@ use crate::{
 
 type RunResult = Result<RunDetailsResponse, String>;
 
+/// What a driver pass works with besides its store: the runs, the breakpoints held, the asks of
+/// routes and the platform.
+type DriveWith<'a> = (
+    &'a Arc<RunManager>,
+    &'a Arc<HeldBreakpoints>,
+    &'a Arc<AskQueue>,
+    &'a Arc<PlatformHub>,
+);
+
 /// The sessions whose driver task is alive. The flag asks a live driver to go over its
 /// session once more before it stops, so a wake-up is never lost.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct SessionDrivers {
     active: Arc<Mutex<HashMap<SessionId, bool>>>,
     controls: Arc<Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>>,
@@ -154,6 +164,18 @@ pub struct SessionDrivers {
     /// The wait of each session between two rounds: when its next round is due, and the task
     /// that wakes its driver then ([`Self::wake_at`]).
     waits: Arc<Mutex<HashMap<SessionId, (i64, tokio::task::AbortHandle)>>>,
+    /// The platform services: the keep-awake guard running sessions share, notifications.
+    platform: Arc<PlatformHub>,
+    /// The parked sessions the user was told about: once a plan limit, not at every wake.
+    limit_told: Arc<Mutex<BTreeSet<SessionId>>>,
+}
+
+/// Over the fake platform ([`PlatformHub::default`]), for tests only.
+#[cfg(any(test, feature = "test-support"))]
+impl Default for SessionDrivers {
+    fn default() -> Self {
+        Self::with_platform(Arc::default())
+    }
 }
 
 /// What a session's driver answers a route that asked it for delivery work.
@@ -246,6 +268,26 @@ impl AskQueue {
 type Parked = (Arc<WorkspaceStore>, Arc<RunManager>);
 
 impl SessionDrivers {
+    /// The drivers of a daemon over `platform`.
+    #[must_use]
+    pub fn with_platform(platform: Arc<PlatformHub>) -> Self {
+        Self {
+            active: Arc::default(),
+            controls: Arc::default(),
+            parked: Arc::default(),
+            held: Arc::default(),
+            asks: Arc::default(),
+            waits: Arc::default(),
+            platform,
+            limit_told: Arc::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn platform(&self) -> &Arc<PlatformHub> {
+        &self.platform
+    }
+
     /// Starts the driver of `sid` unless one is alive (idempotent). Returns once a new driver
     /// has done everything it can do without waiting for a run.
     pub async fn ensure(&self, store: Arc<WorkspaceStore>, runs: Arc<RunManager>, sid: SessionId) {
@@ -283,7 +325,7 @@ impl SessionDrivers {
                     let held = &drivers.held;
                     match Box::pin(drive(
                         &store,
-                        (&runs, held, asks),
+                        (&runs, held, asks, &drivers.platform),
                         &sid,
                         &control,
                         &mut ready,
@@ -294,10 +336,12 @@ impl SessionDrivers {
                             if let Some(at) = due {
                                 drivers.wake_at(&sid, (&store, &runs), at);
                             }
+                            drivers.tell_limit(&sid, held);
                             held && !drivers.park(&sid, (&store, &runs), cleared)
                         }
                         Err(err) => {
                             tracing::warn!(session = %sid, error = %err, "session driver stopped");
+                            drivers.platform.hold_for(&sid, false);
                             asks.refuse(&err.to_string());
                             false
                         }
@@ -441,6 +485,22 @@ impl SessionDrivers {
 
     fn lock_parked(&self) -> std::sync::MutexGuard<'_, (HashMap<SessionId, Parked>, u64)> {
         self.parked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Tells the user once that a plan limit holds the session (`held`), again only after a
+    /// pass it was not held in.
+    fn tell_limit(&self, sid: &SessionId, held: bool) {
+        let mut told = self
+            .limit_told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !held {
+            told.remove(sid);
+        } else if told.insert(sid.clone()) {
+            let text = "A plan limit holds this session; it goes on once the limit clears";
+            self.platform
+                .tell(NotificationKind::QuotaExhausted, text.to_owned());
+        }
     }
 
     /// Parks a session held by a plan limit until a hold clears; `false` (not parked) when one
@@ -587,6 +647,8 @@ impl Drop for Slot {
             // Under the driver lock: a route that asks meanwhile starts a new driver after.
             let mut active = self.drivers.lock();
             active.remove(&sid);
+            // No pass will settle its share of the keep-awake guard.
+            self.drivers.platform.hold_for(&sid, false);
             self.asks.refuse(DRIVER_STOPPED);
             self.drivers.forget_queue(&sid, &self.asks);
         }
@@ -681,6 +743,37 @@ struct Driver {
     /// This pass ended the session as its flow decided (or failed): the sessions inside it
     /// stop with it once the pass is over ([`Driver::stop_inside`]).
     ends_tree: bool,
+    platform: Arc<PlatformHub>,
+    /// The session's status as [`Self::sync`] last read it.
+    status: Option<SessionStatus>,
+    /// What the user was told about while this pass waited ([`Self::tell_waiting`]).
+    told: Told,
+}
+
+/// The gates and the units waiting for answers the user was told about.
+#[derive(Default)]
+struct Told {
+    gates: BTreeSet<GateId>,
+    asked: BTreeSet<UnitSlot>,
+}
+
+impl Told {
+    /// What waits for the user in `state`: undecided gates (not in `gone`) with their prompt,
+    /// and the units waiting for answers.
+    fn waiting(
+        state: &SessionState,
+        gone: &BTreeSet<GateId>,
+    ) -> (Vec<(GateId, String)>, BTreeSet<UnitSlot>) {
+        let gates = (state.gates.iter())
+            .filter(|g| g.decision.is_none() && !gone.contains(&g.gate.gate_id))
+            .map(|g| (g.gate.gate_id.clone(), g.gate.prompt.clone()))
+            .collect();
+        let asked = (state.units.iter())
+            .filter(|(_, unit)| unit.phase == UnitPhase::Asked)
+            .map(|(slot, _)| slot.clone())
+            .collect();
+        (gates, asked)
+    }
 }
 
 /// What the start of a per-card unit asks of its card: the move ([`start_move`]) with its
@@ -777,14 +870,21 @@ const PREREQUISITE_CUT: &str = "Stopped: a prerequisite of the card can no longe
 /// whether YOLO stopped on a plan limit, and when the next round is due if the session waits.
 async fn drive(
     store: &Arc<WorkspaceStore>,
-    (runs, held, asks): (&Arc<RunManager>, &Arc<HeldBreakpoints>, &Arc<AskQueue>),
+    (runs, held, asks, platform): DriveWith<'_>,
     sid: &SessionId,
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
 ) -> Result<(bool, Option<i64>), DaemonError> {
-    let Some(mut d) = Box::pin(Driver::rebuild(store, (runs, held, asks), sid, control)).await?
+    let Some(mut d) = Box::pin(Driver::rebuild(
+        store,
+        (runs, held, asks, platform),
+        sid,
+        control,
+    ))
+    .await?
     else {
         asks.refuse("this session has no flow to drive");
+        platform.hold_for(sid, false);
         return Ok((false, None));
     };
     let passed = Box::pin(d.pass(ready)).await;
@@ -799,6 +899,12 @@ async fn drive(
     } else if passed.is_err() {
         Box::pin(d.pause_inside()).await;
     }
+    // Once the pass is over the share follows what is still in flight and the status: a
+    // session parked on a plan limit or waiting between rounds keeps it while no pass runs.
+    let status = store.db().get_session(sid, None).await;
+    let going = status.ok().flatten().is_some_and(|s| keeps_awake(s.status));
+    let in_flight = !d.running.is_empty() || !d.checking.is_empty();
+    platform.hold_for(sid, in_flight || going);
     passed.map(|()| (d.limit_held, d.wake_at))
 }
 
@@ -813,6 +919,11 @@ impl Driver {
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
             let halt = self.sync().await?;
+            // Awake while work is in flight or the session is still going: a pause gives its
+            // share back once its runs end, and an ended session takes none.
+            let in_flight = !self.running.is_empty() || !self.checking.is_empty();
+            let going = self.status.is_some_and(keeps_awake);
+            self.platform.hold_for(&self.sid, in_flight || going);
             self.sync_auto_answers(halt).await?;
             if halt != Some(Halt::Ended) {
                 Box::pin(self.apply_pending_send_backs()).await?;
@@ -868,6 +979,7 @@ impl Driver {
                 self.rounds = subscribed.map(|s| s.broadcast_rx);
                 Box::pin(self.replay_rounds(None)).await?;
             }
+            self.tell_waiting(waits_auto || auto_on);
             ready.take().map(|tx| tx.send(()));
             let joined = tokio::select! {
                 joined = self.running.join_next(), if !waits_check && !waits_auto => joined,
@@ -1930,7 +2042,7 @@ impl Driver {
     /// counts as failed; a `pending` one is a retry asked for.
     async fn rebuild(
         store: &Arc<WorkspaceStore>,
-        (runs, held, asks): (&Arc<RunManager>, &Arc<HeldBreakpoints>, &Arc<AskQueue>),
+        (runs, held, asks, platform): DriveWith<'_>,
         sid: &SessionId,
         control: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<Option<Self>, DaemonError> {
@@ -2373,6 +2485,15 @@ impl Driver {
             // still reaches the sessions inside; a cancel or a finish spreads from its route.
             ends_tree: logged.ended.is_some_and(|s| s != SessionStatus::Cancelled)
                 && session.finished_by_user_at_utc_ms.is_none(),
+            platform: Arc::clone(platform),
+            status: Some(session.status),
+            told: Told::default(),
+        };
+        // What waited when the pass began was told about by the pass that saw it come.
+        let (gates, asked) = Told::waiting(&driver.state, &driver.gone);
+        driver.told = Told {
+            gates: gates.into_iter().map(|(id, _)| id).collect(),
+            asked,
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -3451,6 +3572,14 @@ impl Driver {
         } = command
         {
             self.resume_after_questions(turn_id, card_id).await?;
+            Ok(Answer::TimingApplied)
+        } else if let SessionCommand::Notify { kind, text } = command {
+            let kind = if kind == flow_contracts::AttentionKind::QuotaExhausted {
+                NotificationKind::QuotaExhausted
+            } else {
+                NotificationKind::NeedsYou
+            };
+            self.platform.tell(kind, text);
             Ok(Answer::TimingApplied)
         } else {
             Err(DaemonError::BadRequest(format!(
@@ -7963,8 +8092,10 @@ impl Driver {
     /// `None` when it goes on.
     async fn sync(&mut self) -> Result<Option<Halt>, DaemonError> {
         let Some(session) = self.store.db().get_session(&self.sid, None).await? else {
+            self.status = None;
             return Ok(None);
         };
+        self.status = Some(session.status);
         self.state
             .gates
             .retain(|g| g.decision.is_some() || card_gate_closed_by(&session, &g.gate).is_none());
@@ -8585,7 +8716,35 @@ impl Driver {
     }
 
     async fn event(&self, event: SessionEvent, run: Option<RunId>) -> Result<(), DaemonError> {
-        commit_session_event(&self.store, &self.runs, &self.sid, run, event).await
+        let ended = matches!(event, SessionEvent::SessionFinished { .. });
+        commit_session_event(&self.store, &self.runs, &self.sid, run, event).await?;
+        if ended {
+            let title = self.session().await.map(|s| s.title).unwrap_or_default();
+            let text = format!("'{title}' ended");
+            self.platform.tell(NotificationKind::SessionEnded, text);
+        }
+        Ok(())
+    }
+
+    /// Tells the user, once each, about the gates that wait for their decision and the units
+    /// that wait for their answers, now that the pass waits (YOLO decided what it may before).
+    /// `quiet`: the coordinator answers questions meanwhile, so none is told about yet.
+    fn tell_waiting(&mut self, quiet: bool) {
+        let (gates, asked) = Told::waiting(&self.state, &self.gone);
+        for (gate_id, prompt) in gates {
+            if self.told.gates.insert(gate_id) {
+                self.platform.tell(NotificationKind::NeedsYou, prompt);
+            }
+        }
+        self.told.asked.retain(|slot| asked.contains(slot));
+        for slot in asked.into_iter().filter(|_| !quiet) {
+            let title = (self.state.turn(&slot.0)).map(|t| t.step.title.clone());
+            if self.told.asked.insert(slot) {
+                let title = title.unwrap_or_default();
+                let text = format!("An agent asked you something in '{title}'");
+                self.platform.tell(NotificationKind::NeedsYou, text);
+            }
+        }
     }
 
     async fn scoped(

@@ -25,16 +25,16 @@ const config: UserConfig = defineConfig({
     },
   },
   server: {
-    port: 5173,
+    port: 5421,
     proxy: {
       '/api': {
-        target: process.env.FLOW_DAEMON_ORIGIN ?? 'http://127.0.0.1:3000',
+        target: process.env.FLOW_DAEMON_ORIGIN ?? 'http://127.0.0.1:8421',
         changeOrigin: true,
         ws: true,
       },
       // The event stream: without it nothing live shows through the dev server.
       '/ws': {
-        target: process.env.FLOW_DAEMON_ORIGIN ?? 'http://127.0.0.1:3000',
+        target: process.env.FLOW_DAEMON_ORIGIN ?? 'http://127.0.0.1:8421',
         changeOrigin: true,
         ws: true,
       },

@@ -1,9 +1,10 @@
 import { beforeEach } from 'vitest';
 
 // Tests never reach a real server. happy-dom's origin is http://localhost:3000, which is the
-// user's own running instance (and 5173 their dev UI): any unmocked request there fails like a
-// refused connection. Installed once at load, so a test file's own fetch stub still wins.
-const USER_INSTANCE_PORTS: ReadonlySet<string> = new Set(['3000', '5173']);
+// user's own running instance (and 5173 their dev UI), as are the defaults 8421 and 5421: any
+// unmocked request there fails like a refused connection. Installed once at load, so a test
+// file's own fetch stub still wins.
+const USER_INSTANCE_PORTS: ReadonlySet<string> = new Set(['3000', '5173', '8421', '5421']);
 const realFetch: typeof fetch = globalThis.fetch.bind(globalThis);
 globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const raw = input instanceof Request ? input.url : String(input);

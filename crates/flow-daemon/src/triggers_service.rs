@@ -1,8 +1,8 @@
 //! The trigger shell: once a second it starts the sessions of the schedules that came due and
 //! of the files that stayed unchanged for [`FILE_WATCH_STABLE_SECONDS`], logs the starts a sleep
-//! or a stopped daemon missed, starts a queued firing once the earlier session ended, and keeps
-//! the computer awake while a session runs when the app settings ask for it. The rules are
-//! pure (`flow_engine::triggers`); triggers and their runs are workspace records.
+//! or a stopped daemon missed, and starts a queued firing once the earlier session ended (the
+//! session drivers keep the computer awake, `platform_routes`). The rules are pure
+//! (`flow_engine::triggers`); triggers and their runs are workspace records.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -14,11 +14,10 @@ use std::{
 use async_trait::async_trait;
 use axum::Json;
 use flow_contracts::{
-    AppSettings, ContractError, ContractResult, CreateSessionRequest, EmergencyStopCounts,
-    FILE_WATCH_STABLE_SECONDS, KeepAwakeGuard, ProjectId, SessionId, SessionPreflightReport,
-    SessionStatus, TriggerAttribution, TriggerConfig, TriggerId, TriggerKind, TriggerRunOutcome,
-    TriggerRunRecord, TriggerSchedule, now_utc_ms, session_runtime::PauseReason,
-    traits::EmergencyStopHook,
+    ContractError, ContractResult, CreateSessionRequest, EmergencyStopCounts,
+    FILE_WATCH_STABLE_SECONDS, ProjectId, SessionId, SessionPreflightReport, TriggerAttribution,
+    TriggerConfig, TriggerId, TriggerKind, TriggerRunOutcome, TriggerRunRecord, TriggerSchedule,
+    now_utc_ms, session_runtime::PauseReason, traits::EmergencyStopHook,
 };
 use flow_engine::{
     TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, ZoneOffsets,
@@ -36,7 +35,6 @@ use crate::{
     recovery,
     routes::AppState,
     sessions_routes::{create_session_as, preflight_session, stop_session_now_as},
-    settings::settings_file_path,
     workspace_stores::WorkspaceStore,
 };
 
@@ -53,8 +51,6 @@ const MISSED_GRACE_MS: i64 = 120_000;
 const STABLE_MS: i64 = FILE_WATCH_STABLE_SECONDS as i64 * 1000;
 /// How long a file its ceiling or its checks held back waits before it is tried again.
 const HELD_RETRY_MS: i64 = 60_000;
-/// Ticks between two looks at whether the computer should be kept awake.
-const AWAKE_EVERY_TICKS: u32 = 15;
 /// The ticks between two purges of Recently Deleted: a day.
 const PURGE_EVERY_TICKS: u32 = 86_400;
 /// A workspace whose read found no enabled trigger is not read again for this long. A trigger
@@ -335,7 +331,6 @@ pub struct TriggerService {
     preexisting_files: Mutex<HashMap<(TriggerId, PathBuf), (u64, i64)>>,
     /// One firing at a time, so a check and its record cannot interleave with another's.
     firing: tokio::sync::Mutex<()>,
-    awake: Mutex<Option<Box<dyn KeepAwakeGuard>>>,
     /// The workspaces whose store a tick opened for writing and has not let go of yet.
     opened: Mutex<HashSet<PathBuf>>,
     /// Per project with no enabled trigger: until when the tick skips its read ([`QUIET_MS`]),
@@ -356,7 +351,6 @@ impl TriggerService {
             files: Mutex::default(),
             preexisting_files: Mutex::default(),
             firing: tokio::sync::Mutex::default(),
-            awake: Mutex::default(),
             opened: Mutex::default(),
             quiet: Mutex::default(),
         }
@@ -1131,31 +1125,6 @@ async fn tick_one(
     }
 }
 
-/// Holds the computer awake while a session runs, when the app settings ask for it.
-async fn keep_awake(state: &AppState) {
-    let raw = tokio::fs::read_to_string(settings_file_path(&state.data_dir)).await;
-    let wanted = (raw.ok())
-        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
-        .and_then(|s| s.keep_awake_while_running)
-        == Some(true);
-    let mut running = false;
-    if wanted {
-        for store in state.workspaces.open_stores_snapshot().await {
-            let sessions = store.db().list_sessions(None).await.unwrap_or_default();
-            running |= sessions.iter().any(|s| s.status == SessionStatus::Running);
-        }
-    }
-    let mut awake = locked(&state.triggers.awake);
-    if !running {
-        *awake = None;
-    } else if awake.is_none() {
-        match flow_harnesses::platform::keep_awake() {
-            Ok(guard) => *awake = Some(guard),
-            Err(err) => tracing::warn!(error = %err, "the computer cannot be kept awake"),
-        }
-    }
-}
-
 /// Ticks every second until `stop`; the caller awaits the handle on shutdown.
 pub fn spawn(state: AppState, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -1178,11 +1147,7 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> tokio::task::JoinHandl
                 ))
                 .await;
             }
-            if n % AWAKE_EVERY_TICKS == 0 {
-                keep_awake(&state).await;
-            }
         }
-        *locked(&state.triggers.awake) = None;
     })
 }
 

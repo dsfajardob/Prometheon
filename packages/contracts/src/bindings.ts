@@ -1735,6 +1735,13 @@ export type CandidateSwap = {
 	applied_at_ms?: number | null,
 };
 
+/**  How far this computer provides one service. */
+export type CapabilityAvailability = { status: "supported" } | 
+/**  Works, in a lesser way the user should know about (`note` says which). */
+{ status: "fallback"; note: string } | 
+/**  Not available here; `manual_guidance` says what the user can do by hand instead. */
+{ status: "unsupported"; manual_guidance: string };
+
 /**  What a card's runs took so far, from this workspace's recorded spans of active work. */
 export type CardActual = {
 	/**
@@ -3504,6 +3511,60 @@ export type DeliveryWaitInfo =
 { wait: "review"; turn_id: TurnId };
 
 export type DensityPreference = "comfortable" | "compact";
+
+/**
+ *  One desktop notification. The caller has already checked it against the user's
+ *  [`crate::NotificationPreferences`] for its `kind`.
+ */
+export type DesktopNotification = {
+	kind: NotificationKind,
+	title: string,
+	body: string,
+};
+
+/**  Which prerequisite one diagnostics item checks. */
+export type DiagnosticCheckId = 
+/**  Git is installed and is 2.38 or newer. */
+"git" | 
+/**  One CLI harness is installed and signed in. */
+"harness" | 
+/**  A local port Prometheon listens on is free or already its own. */
+"port" | 
+/**  The app's data folder can be written. */
+"data_dir" | 
+/**  The local server answers its health check. */
+"server";
+
+/**  One checked prerequisite. */
+export type DiagnosticCheckItem = {
+	id: DiagnosticCheckId,
+	/**
+	 *  What the item is about when a check repeats: a harness id, a port number
+	 *  or the data folder's path.
+	 */
+	subject?: string | null,
+	severity: DiagnosticSeverity,
+	/**  One plain sentence: what was found. */
+	summary: string,
+	/**  What the user can do about it; absent when the item is `ok`. */
+	remediation?: string | null,
+};
+
+/**  How bad one finding is. Ordered: the report's overall status is the worst item. */
+export type DiagnosticSeverity = "ok" | 
+/**  Prometheon runs, but something is missing or degraded. */
+"warning" | 
+/**  Prometheon cannot work until this is fixed. */
+"error";
+
+/**  The whole diagnostics answer. */
+export type DiagnosticsReport = {
+	/**  The worst severity among `checks`. */
+	overall: DiagnosticSeverity,
+	checks: DiagnosticCheckItem[],
+	/**  Every distinct remediation, errors before warnings. */
+	remediation_steps: string[],
+};
 
 export type DiffFileStat = {
 	path: string,
@@ -5558,6 +5619,17 @@ export type HomeStripResponse = {
 	days: HomeStripDay[],
 };
 
+/**
+ *  An optional command-line tool of the OS that a service uses when it is installed (such as a
+ *  keep-awake or notification command). Its name only: never a path with user data or an
+ *  argument.
+ */
+export type HostTool = {
+	name: string,
+	capability: PlatformCapability,
+	found: boolean,
+};
+
 /**  `system` follows the operating system's or the browser's locale. */
 export type HourCycle = "system" | "h24" | "h12";
 
@@ -6089,6 +6161,15 @@ export type JudgeVerdict = {
 	judge_run_id: RunId,
 	scores?: LabArmScores[],
 	summary: string,
+};
+
+/**  The keep-awake preference with what the computer does about it now. */
+export type KeepAwakeStatus = {
+	/**  [`crate::AppSettings::keep_awake_while_running`], off when missing. */
+	while_running: boolean,
+	/**  A guard is held at this moment. */
+	held: boolean,
+	availability: CapabilityAvailability,
 };
 
 /**  A rate over runs: said only from five runs (or sessions) up. */
@@ -7098,6 +7179,20 @@ export type OpenGate = {
 	sends_back?: boolean | null,
 };
 
+/**  What came of an [`OpenRequest`]. */
+export type OpenOutcome = { outcome: "opened" } | 
+/**  The OS was asked and refused; `reason` is safe to show. */
+{ outcome: "failed"; reason: string } | 
+/**  This computer cannot open it; `manual_guidance` says how to open it by hand. */
+{ outcome: "unsupported"; manual_guidance: string };
+
+/**  Something to open with the user's own apps. */
+export type OpenRequest = 
+/**  A file or folder, with the user's default app. */
+{ target: "path"; path: string } | 
+/**  An address, in the user's browser. */
+{ target: "url"; url: string };
+
 /**  Pure classification of one open [`TrackedProcessRecord`] during a startup or periodic sweep. */
 export type OrphanSweepDecision = 
 /**  Process is actively owned by a live run or still launching in the current daemon. */
@@ -7117,6 +7212,9 @@ export type OrphanSweepDecision =
  *  group (`pgid` on Unix) or process tree (`pid`) and close the registry row.
  */
 { decision: "terminate_orphan"; pid: number; pgid?: number | null; reason: string };
+
+/**  The operating system the daemon runs on. */
+export type OsKind = "macos" | "windows" | "linux" | "other";
 
 /**
  *  OS-reported identity of one process at a point in time, captured right after launch and
@@ -7521,6 +7619,30 @@ export type PlansOverviewResponse = {
 	stores_left_out?: number,
 	/**  How many limit hits the 60 days hold; `limit_events` lists only the newest of them. */
 	limit_events_total?: number | null,
+};
+
+/**  What this computer provides, for the Settings screen. */
+export type PlatformCapabilities = {
+	os: OsKind,
+	/**
+	 *  One entry per service the backend reports on. A service missing from the list is not
+	 *  claimed either way.
+	 */
+	capabilities: PlatformCapabilityReport[],
+	host_tools?: HostTool[],
+};
+
+/**  One service the app asks of the OS. */
+export type PlatformCapability = 
+/**  Ending a started CLI together with everything it started. */
+"process_tree" | 
+/**  The OS's own folder for app data. */
+"data_dir" | "keep_awake" | "notifications" | "open_path" | "open_url";
+
+/**  The availability of one service. */
+export type PlatformCapabilityReport = {
+	capability: PlatformCapability,
+	availability: CapabilityAvailability,
 };
 
 /**  A tool the user runs from a surface by an explicit click. */
@@ -12665,6 +12787,11 @@ export type UpdateFlowBindingRequest = {
 export type UpdateFlowRequest = {
 	origin?: VersionOrigin | null,
 } & FlowGraph;
+
+/**  Turns the keep-awake preference on or off. */
+export type UpdateKeepAwakeRequest = {
+	while_running: boolean,
+};
 
 export type UpdateLibrarySourceRequest = {
 	apply: boolean,
