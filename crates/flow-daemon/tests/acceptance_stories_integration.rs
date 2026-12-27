@@ -668,8 +668,9 @@ async fn deliveries(d: &RunningDaemon, s: &Session) -> TestResult<Vec<DeliveryRe
 
 /// Local Git delivery on request: under `Manual` a session's committed work waits on an app
 /// branch under `prometheon/` and the person's repository is untouched; asking for the delivery
-/// moves their branch, and only it, onto the work, with one record. A plain run then publishes
-/// `prometheon/run-<8 hex>`, listed in its `result_branches`, and changes nothing of theirs.
+/// moves their branch, and only it, onto the work, with one record. Before that, a plain run
+/// publishes its own commit of the work as `prometheon/run-<8 hex>`, listed in its
+/// `result_branches`, and changes nothing of theirs.
 #[tokio::test]
 async fn story_local_git_delivery() -> TestResult {
     let mut b = Bench::new("git_delivery", true)?;
@@ -704,37 +705,6 @@ async fn story_local_git_delivery() -> TestResult {
             "nothing moves until the delivery is asked for"
         );
         assert!(deliveries(&d, &s).await?.is_empty());
-
-        let uri = format!("/api/sessions/{}/deliver", s.id);
-        let (st, body) = api(&d, Method::POST, &uri, json!({})).await?;
-        assert_eq!(st, StatusCode::OK, "{body}");
-        let results = body["results"].as_array().ok_or("no results")?;
-        let outcomes: Vec<&Value> = results.iter().map(|r| &r["outcome"]["outcome"]).collect();
-        assert_eq!(outcomes, [&expect["outcome"]], "{body}");
-        let answer: DeliverResponse = serde_json::from_value(body)?;
-        let delivered = match answer.results.first().map(|r| &r.outcome) {
-            Some(DeliveryOutcome::Delivered {
-                previous_head,
-                delivered_head,
-            }) => {
-                assert_eq!(previous_head, &user_head, "the delivery can be taken back");
-                delivered_head.clone()
-            }
-            other => return Err(format!("not delivered: {other:?}").into()),
-        };
-        assert_delivered(&b.ws, &expect, &delivered)?;
-        let records = deliveries(&d, &s).await?;
-        assert_eq!(Some(records.len() as u64), expect["deliveries"].as_u64());
-        let heads: Vec<(&str, &str, &str)> = (records.iter())
-            .map(|r| {
-                let (t, p, h) = (&r.target_branch, &r.previous_head, &r.delivered_head);
-                (t.as_str(), p.as_str(), h.as_str())
-            })
-            .collect();
-        let user_branch = field("user_branch");
-        let want = (user_branch.as_str(), user_head.as_str(), delivered.as_str());
-        assert_eq!(heads, [want]);
-        let after_delivery = person_view(&b.ws, &prefix)?;
 
         let project = b.project.as_ref().ok_or("no project")?;
         let uri = format!(
@@ -774,13 +744,46 @@ async fn story_local_git_delivery() -> TestResult {
         );
         let shown = git_out(&b.ws, &["show", &format!("{}:{file}", published.branch)])?;
         assert_eq!(shown, content);
-
+        let brought = git_out(
+            &b.ws,
+            &["diff", "--name-only", &user_head, &published.commit],
+        )?;
+        assert_eq!(brought, file, "the run's own commit brings the file");
         assert_eq!(
             person_view(&b.ws, &prefix)?,
-            after_delivery,
+            before,
             "a plain run leaves the person's repository as it was"
         );
-        assert_eq!(git_out(&b.ws, &["remote"])?, "");
+
+        let uri = format!("/api/sessions/{}/deliver", s.id);
+        let (st, body) = api(&d, Method::POST, &uri, json!({})).await?;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let results = body["results"].as_array().ok_or("no results")?;
+        let outcomes: Vec<&Value> = results.iter().map(|r| &r["outcome"]["outcome"]).collect();
+        assert_eq!(outcomes, [&expect["outcome"]], "{body}");
+        let answer: DeliverResponse = serde_json::from_value(body)?;
+        let delivered = match answer.results.first().map(|r| &r.outcome) {
+            Some(DeliveryOutcome::Delivered {
+                previous_head,
+                delivered_head,
+            }) => {
+                assert_eq!(previous_head, &user_head, "the delivery can be taken back");
+                delivered_head.clone()
+            }
+            other => return Err(format!("not delivered: {other:?}").into()),
+        };
+        assert_delivered(&b.ws, &expect, &delivered)?;
+        let records = deliveries(&d, &s).await?;
+        assert_eq!(Some(records.len() as u64), expect["deliveries"].as_u64());
+        let heads: Vec<(&str, &str, &str)> = (records.iter())
+            .map(|r| {
+                let (t, p, h) = (&r.target_branch, &r.previous_head, &r.delivered_head);
+                (t.as_str(), p.as_str(), h.as_str())
+            })
+            .collect();
+        let user_branch = field("user_branch");
+        let want = (user_branch.as_str(), user_head.as_str(), delivered.as_str());
+        assert_eq!(heads, [want]);
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;
