@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { Project, ProjectId, SearchEntityKind, SearchHit, SearchIndexStatus, SearchQuery } from '@prometheon/contracts';
 import type { SearchApiClient } from '@prometheon/domain';
 import {
-  Alert, AlertDescription, Button, Input, NativeSelect, PageContainer, PageHeader, SectionHeading, VirtualList, formatNumber, formatRelative, useI18n,
+  Alert, AlertDescription, Button, Input, NativeSelect, PageContainer, PageHeader, SectionHeading, VirtualList, formatNumber, formatRelative, translate, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { useMinuteNow } from '../home/NeedsYouSection';
@@ -73,9 +73,9 @@ export function SearchPage(props: SearchPageProps): ReactElement {
         index: answer.index,
       }));
     } catch (err) {
-      if (mine === asked.current) setError(err instanceof Error ? err.message : t('search.failed'));
+      if (mine === asked.current) setError(err instanceof Error ? err.message : translate(locale, 'search.failed'));
     }
-  }, [client, query, key, t]);
+  }, [client, query, key, locale]);
 
   useEffect(() => {
     if (q.trim().length === 0) return undefined;
