@@ -1,0 +1,205 @@
+import type { ReactElement } from 'react';
+import type { IdentityOverview, Project, ProjectId, Session } from '@prometheon/contracts';
+import { ActionMenu, Button, DropdownMenuItem, SectionHeading, useI18n } from '@prometheon/ui';
+import { Folder, FolderOpen, GitBranch, HardDrive } from 'lucide-react';
+import { formatSessionStand } from '../session/sessionFormatters';
+import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
+import { getPrimaryFolder } from '../workspace/shared';
+import { ProjectIdentityNote } from './CommitIdentityChip';
+import { findLatestSessionForProject } from './homeFormat';
+
+export interface ProjectRowProps {
+  readonly project: Project;
+  /** Its top session changed last, told under its folder; its description when it has none. */
+  readonly latestSession: Session | null;
+  readonly active: boolean;
+  readonly deleting: boolean;
+  readonly identity: IdentityOverview | undefined;
+  readonly onOpenProject: (projectId: ProjectId) => void | Promise<void>;
+  readonly onDeleteProject: (projectId: ProjectId) => void | Promise<void>;
+}
+
+/** One project: its name opens it, then its branch, its folder, its latest session and its menu. */
+export function ProjectRow(props: ProjectRowProps): ReactElement {
+  const { project, latestSession, active: isActive, deleting: isDeleting, identity, onOpenProject, onDeleteProject } = props;
+  const { t } = useI18n();
+  const primaryFolder = getPrimaryFolder(project);
+  const gitBranch = primaryFolder?.git_branch ?? null;
+  const hasGitBranch =
+    gitBranch !== null && gitBranch.trim().length > 0;
+  const isUnavailable = project.available === false;
+
+  return (
+    <article
+      data-testid={`project-card-${project.id}`}
+      data-available={isUnavailable ? 'false' : 'true'}
+      className={
+        isActive
+          ? 'relative flex flex-col gap-0.5 rounded-md bg-accent/60 px-2 py-1.5'
+          : 'relative flex flex-col gap-0.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent/60'
+      }
+    >
+      <div className="flex items-center gap-2">
+        <Folder
+          className="size-4 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-card-foreground">
+          <button
+            type="button"
+            data-testid={`open-project-${project.id}`}
+            aria-label={t('home.projects.openNamed', { name: project.name })}
+            title={t('home.projects.openTitle', { name: project.name })}
+            onClick={(): void => {
+              void onOpenProject(project.id);
+            }}
+            className="cursor-pointer text-left after:absolute after:inset-0 after:rounded-md after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring/50"
+          >
+            {project.name}
+          </button>
+        </h3>
+        <span
+          data-testid={`project-git-badge-${project.id}`}
+          className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+        >
+          {hasGitBranch ? (
+            <>
+              <GitBranch className="size-3" aria-hidden="true" />
+              <span className="font-mono">{gitBranch}</span>
+            </>
+          ) : (
+            <>
+              <HardDrive className="size-3" aria-hidden="true" />
+              <span>{t('shell.sidebar.nonGit')}</span>
+            </>
+          )}
+        </span>
+        <ActionMenu
+          ariaLabel={t('home.projects.more', { name: project.name })}
+          testId={`project-menu-${project.id}`}
+          className="relative z-10 -my-1 -mr-1.5"
+        >
+          <DropdownMenuItem
+            destructive
+            disabled={isDeleting}
+            testId={`remove-project-${project.id}`}
+            onSelect={(): void => {
+              void onDeleteProject(project.id);
+            }}
+          >
+            <span>{t(isDeleting ? 'home.projects.removing' : 'home.projects.remove')}</span>
+            <span className="text-[11px] text-muted-foreground">
+              {t('home.projects.filesStay')}
+            </span>
+          </DropdownMenuItem>
+        </ActionMenu>
+      </div>
+
+      <p
+        data-testid={`project-root-badge-${project.id}`}
+        title={project.root_path}
+        className="truncate font-mono text-[11px] text-muted-foreground"
+      >
+        {project.root_path}
+      </p>
+
+      {isUnavailable ? (
+        <FolderUnavailableNote
+          testId={`project-unavailable-${project.id}`}
+          className="block truncate"
+        />
+      ) : (
+        <p className="truncate text-xs text-muted-foreground">
+          {latestSession !== null
+            ? `${latestSession.title} · ${formatSessionStand(latestSession)}`
+            : project.description.trim().length > 0
+              ? project.description
+              : t('shell.sidebar.noSessions')}
+        </p>
+      )}
+      <ProjectIdentityNote projectId={project.id} overview={identity} />
+    </article>
+  );
+}
+
+export interface ProjectsSectionProps {
+  /** The live projects, most recent first (`useHomeOverview().projects`). */
+  readonly projects: readonly Project[];
+  /** Every session, to tell each project's latest. */
+  readonly sessions: readonly Session[];
+  readonly activeProjectId: ProjectId | null;
+  readonly loading: boolean;
+  /** Each project's commit identity, by project id (`useHomeOverview().identity.byProject`). */
+  readonly identityByProject: Readonly<Record<string, IdentityOverview>>;
+  /** Whether the new project form shows; "Open project" is pressed while it does. */
+  readonly formOpen: boolean;
+  readonly onToggleForm: () => void;
+  /** The project being removed, whose menu item waits. */
+  readonly deletingProjectId: ProjectId | null;
+  readonly onOpenProject: (projectId: ProjectId) => void | Promise<void>;
+  readonly onDeleteProject: (projectId: ProjectId) => void | Promise<void>;
+}
+
+/** "Projects": "Open project", then the projects, or a quiet line while there are none. */
+export function ProjectsSection(props: ProjectsSectionProps): ReactElement {
+  const { projects, sessions, activeProjectId, loading, identityByProject, formOpen, onToggleForm, deletingProjectId, onOpenProject, onDeleteProject } = props;
+  const { t } = useI18n();
+  return (
+    <section
+      data-testid="home-section-projects"
+      aria-label={t('shell.sidebar.projects')}
+      className="space-y-2"
+    >
+      <SectionHeading
+        title={t('shell.sidebar.projects')}
+        count={projects.length > 0 ? projects.length : undefined}
+        countTestId="project-count-badge"
+        actions={
+          <Button
+            variant="ghost"
+            size="sm"
+            ariaPressed={formOpen}
+            onClick={(): void => {
+              onToggleForm();
+            }}
+            testId="home-open-project-button"
+          >
+            <FolderOpen aria-hidden="true" />
+            <span>{t('home.projects.open')}</span>
+          </Button>
+        }
+      />
+
+      {loading ? (
+        <p
+          data-testid="projects-loading"
+          className="text-[13px] text-muted-foreground"
+        >
+          {t('home.projects.loading')}
+        </p>
+      ) : projects.length === 0 ? (
+        <p
+          data-testid="projects-empty-state"
+          className="text-[13px] text-muted-foreground"
+        >
+          {t('home.projects.empty')}
+        </p>
+      ) : (
+        <div data-testid="projects-list">
+          {projects.map((project) => (
+            <ProjectRow
+              key={project.id}
+              project={project}
+              latestSession={findLatestSessionForProject(project, sessions)}
+              active={activeProjectId === project.id}
+              deleting={deletingProjectId === project.id}
+              identity={identityByProject[project.id]}
+              onOpenProject={onOpenProject}
+              onDeleteProject={onDeleteProject}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
