@@ -4,8 +4,8 @@ import type { ReactElement } from 'react';
 export const MAIN_CONTENT_ID = 'main-content';
 
 /**
- * The first control of the app: hidden until it has the keyboard focus, then a small chip at the
- * top left; Enter moves the focus to `#main-content`, past the sidebar.
+ * The first control of the app: hidden until it has the keyboard focus, then a solid row over the
+ * sidebar's header; Enter moves the focus to `#main-content`, past the sidebar.
  */
 export function SkipToContentLink(): ReactElement {
   return (
@@ -18,7 +18,9 @@ export function SkipToContentLink(): ReactElement {
         if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
         main.focus();
       }}
-      className="sr-only rounded-md border border-border bg-popover px-3 py-1.5 text-xs font-medium text-popover-foreground shadow-pop focus-visible:not-sr-only focus-visible:fixed focus-visible:left-3 focus-visible:top-3 focus-visible:z-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      // Focused, it is a solid row as wide as the sidebar's header, so it reads alone and nothing
+      // shows through or beside it (`not-sr-only` drops padding: hence the `!`).
+      className="sr-only rounded-md border border-border bg-popover text-xs font-medium text-popover-foreground shadow-pop focus-visible:not-sr-only focus-visible:fixed focus-visible:left-2 focus-visible:top-2 focus-visible:z-50 focus-visible:flex focus-visible:h-8 focus-visible:min-w-56 focus-visible:items-center focus-visible:px-3! focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
     >
       Skip to content
     </a>
