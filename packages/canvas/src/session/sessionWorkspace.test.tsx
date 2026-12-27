@@ -18,7 +18,7 @@ import type { ArtifactsApiClient, EventWebSocketLike, GitDeliveryApiClient } fro
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
-import { DrawerShell } from '@prometheon/ui';
+import { DrawerShell, setLocale } from '@prometheon/ui';
 import { createDefaultPluginRegistry } from '../registry';
 import { ProjectSessionsTab } from '../workspace/ProjectSessionsTab';
 import { FoldersTab } from '../workspace/FoldersTab';
@@ -31,7 +31,7 @@ import { SessionGraphView } from './SessionGraphView';
 import { UsageView } from './UsageView';
 import { TimelineView } from './TimelineView';
 import { SummaryView } from './SummaryView';
-import { formatDateTimeStamp, formatLastAction, formatLiveElapsed } from './sessionFormatters';
+import { formatBoardColumnLabel, formatDateTimeStamp, formatLastAction, formatLiveElapsed, formatTokensInteger, formatTurnStatusLabel, formatUsd } from './sessionFormatters';
 
 function makeStarterProject(): Project {
   return {
@@ -273,6 +273,31 @@ describe('SessionWorkspace & 9 Views', () => {
 
     fireEvent.click(screen.getByTestId('session-back-home'));
     expect(onBackToHome).toHaveBeenCalledTimes(1);
+  });
+
+  it('speaks Spanish in the header, tabs, views and formatters, and keeps the brief as written', async () => {
+    setLocale('es');
+    try {
+      render(<Harness initialSessionId="ses_01JCALC_ROUND3" />);
+      const brief = useSessionStore.getState().sessions.find((s) => s.id === 'ses_01JCALC_ROUND3')?.brief ?? '';
+      expect(await screen.findByText('Lo que se pidió')).toBeTruthy();
+      expect(screen.getAllByText(brief).length).toBeGreaterThan(0);
+      const text = (id: string): string => screen.getByTestId(id).textContent ?? '';
+      const cases: readonly (readonly [string, RegExp])[] = [
+        [text('session-back-home'), /^Inicio$/u],
+        [text('session-tab-summary'), /^Resumen$/u],
+        [text('session-tab-board'), /^Tablero$/u],
+        [text('session-add-turn-button'), /^Añadir turno$/u],
+        [formatTurnStatusLabel('WaitingForYou'), /^Te espera$/u],
+        [formatBoardColumnLabel('InProgress'), /^En curso$/u],
+        [formatDateTimeStamp(new Date(2026, 0, 5, 21, 7).getTime()), /^5 ene 2026, 21:07$/u],
+        [formatTokensInteger(1_234_567), /^1\.234\.567$/u],
+        [formatUsd(12.5), /^12,50\sUS\$$/u],
+      ];
+      for (const [written, expected] of cases) expect(written).toMatch(expected);
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('supports header rename and YOLO toggle', async () => {
