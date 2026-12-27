@@ -40,16 +40,16 @@ use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct FakeCodex(PathBuf);
+struct FakeCli(&'static str, PathBuf);
 
 #[async_trait]
-impl CliProviderDetector for FakeCodex {
+impl CliProviderDetector for FakeCli {
     async fn detect(&self) -> Vec<HarnessDetection> {
         vec![HarnessDetection {
-            harness_id: HarnessId::new("Codex"),
+            harness_id: HarnessId::new(self.0),
             installed: true,
             version: Some("1.0.0-fake".to_owned()),
-            resolved_path: Some(self.0.clone()),
+            resolved_path: Some(self.1.clone()),
             login: LoginState::SignedIn,
             checked_versions: None,
             checked_version_notice: None,
@@ -89,6 +89,11 @@ struct Bench {
 }
 
 async fn bench(ws: &Path) -> TestResult<Bench> {
+    bench_over(ws, "Codex", "codex").await
+}
+
+/// [`bench`] over the fake CLI `fake_as` (its `--provider`) standing in for the harness `harness`.
+async fn bench_over(ws: &Path, harness: &'static str, fake_as: &str) -> TestResult<Bench> {
     let (data, logs) = (TempDir::new()?, TempDir::new()?);
     let fake = std::fs::canonicalize(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs"),
@@ -96,13 +101,13 @@ async fn bench(ws: &Path) -> TestResult<Bench> {
     let (fake, dir) = (fake.display(), logs.path().display());
     let shim = format!(
         "#!/bin/sh\n\
-         case \" $* \" in *\" --version \"*|*\" -V \"*) exec node '{fake}' --provider codex \"$@\" ;; esac\n\
+         case \" $* \" in *\" --version \"*|*\" -V \"*) exec node '{fake}' --provider {fake_as} \"$@\" ;; esac\n\
          input=$(cat)\n\
          pf=$(mktemp '{dir}/p.XXXXXX')\n\
          printf '%s\\n%s' \"$*\" \"$input\" > \"$pf\"\n\
          ls '{ws}'/.prometheon/runs/*/media/* 2>/dev/null >> '{dir}/seen' || true\n\
          export FAKE_CLI_NO_DELIVERABLE=1\n\
-         printf '%s' \"$input\" | exec node '{fake}' --provider codex \"$@\"\n",
+         printf '%s' \"$input\" | exec node '{fake}' --provider {fake_as} \"$@\"\n",
         ws = ws.display(),
     );
     let cli = logs.path().join("codex");
@@ -114,14 +119,15 @@ async fn bench(ws: &Path) -> TestResult<Bench> {
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(support::accepted(config), Arc::new(FakeCodex(cli))).await?;
-    let catalog = json!({"schema_version": 1, "harnesses": {"Codex": {"harness_id": "Codex", "cli_models": [],
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(FakeCli(harness, cli)))
+        .await?;
+    let catalog = json!({"schema_version": 1, "harnesses": {harness: {"harness_id": harness, "cli_models": [],
         "user_overrides": [{"id": "gpt-vision", "label": "Vision", "efforts": [], "supports_vision": true}],
         "removed_model_ids": []}}});
     ok(&d, Method::PUT, "/api/catalog", &catalog).await?;
     let agent: AgentProfile = serde_json::from_value(json!({
         "id": "agt_eye", "project_id": null, "name": "Eye", "role": "worker", "avatar_cas_hash": null,
-        "runtime": {"runtime_kind": "cli_harness", "provider": "Codex", "model": "gpt-vision", "effort": null,
+        "runtime": {"runtime_kind": "cli_harness", "provider": harness, "model": "gpt-vision", "effort": null,
             "system_prompt": "", "main_prompt": "Look: {{brief}}", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
         "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
         "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
@@ -286,4 +292,50 @@ async fn pictures_reach_a_vision_agent_as_named_copies_in_the_runs_media_folder(
     }
     bench.d.shutdown().await;
     Ok(())
+}
+
+/// Fix check, defect 1: a pasted picture never fails a node. Claude cannot keep a folder whose
+/// path holds "(" read-only, so the picture line stays `cas:`, the log says why and the CLI runs.
+#[tokio::test]
+async fn a_picture_a_cli_cannot_keep_read_only_stays_a_cas_line_and_the_step_runs() -> TestResult {
+    let root = TempDir::new()?;
+    let ws = root.path().join("app (v2)");
+    std::fs::create_dir(&ws)?;
+    let bench = bench_over(&ws, "ClaudeCode", "claude").await?;
+    let project = bench.project_id.as_str().ok_or("project id")?;
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRpasted".to_vec();
+    let upload = format!("/api/assets?project_id={project}");
+    let pasted = send(&bench.d, Method::POST, &upload, Body::from(png)).await?["hash"]
+        .as_str()
+        .ok_or("no hash")?
+        .to_owned();
+    let line = format!("![mock.png](cas:{pasted})");
+    let session = bench
+        .run(json!({"brief": format!("Match {line} now")}))
+        .await?;
+    assert_eq!(session.status, SessionStatus::Completed, "{session:?}");
+    for prompt in bench.prompts()? {
+        assert!(prompt.contains(&line), "{prompt}");
+    }
+    let said = "Pictures not handed over: Claude Code cannot keep";
+    assert!(file_under_holds(&ws.join(".prometheon"), said.as_bytes())?);
+    bench.d.shutdown().await;
+    Ok(())
+}
+
+/// Whether a file under `dir` holds `needle`.
+fn file_under_holds(dir: &Path, needle: &[u8]) -> TestResult<bool> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let found = if path.is_dir() {
+            file_under_holds(&path, needle)?
+        } else {
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            bytes.windows(needle.len()).any(|w| w == needle)
+        };
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
