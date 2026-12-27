@@ -201,3 +201,6 @@ Everything below goes to the fix round on `fix/018-review` (from feature/EPC-018
 - Earlier items: Show archived on the projects and sessions lists (with Fix 1); the session rename shows the daemon's refusal; kept_rounds minimum 2 in the UI and the daemon.
 - Follow-ups taken now: F1 (one day of grace for blobs only the catalog names), F3 (`>=` in sweep_expired_trash), F4 (the dialog says an unfinished session stops), F5 (404 for an archive without a workspace_project row becomes a plain refusal; a failed removal shows its message), F6 (the flow preview names the flows that run it, and the dialog says the delete will be refused).
 - Left for Line C: F2 (one lock shared by the sweep and the store's writes; scan outside BEGIN IMMEDIATE; a delete_blob error not rolling back earlier deletes).
+
+## Full gate (2026-12-27, 864737f9)
+All green: tsc, oxlint, design tokens, definitions, rustfmt, specta, workspace clippy, workspace cargo test, and vitest 2599/2599 (rerun after clearing a stale vitest cache). The fix round gets a fast gate per half, then a fix check.
