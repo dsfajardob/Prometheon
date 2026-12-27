@@ -1,24 +1,25 @@
 # STATUS
 
-Updated 2026-12-26. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
+Updated 2026-12-27. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
 `docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` first. Board of both lines: `docs/plan/PROGRESS.md`.
 History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this file under 6 KB.
 
-## RESUME HERE (active Line A session, 2026-12-26, Opus builds, Fable reviews)
-- **On dev:** epics 006 (H9 delivered), 015, PRICING (step 57), METER (`ec116921`, step 62). Closing audit of 006, 008,
-  010, 011, 012, 015: `docs/plan/EPIC-AUDITS-006-015.md`; decisions: `docs/plan/AUDIT-DECISIONS.md`.
-- **Epic 016 (SHELL, HOME, ACCESS, HELP):** all 14 rows merged; Fable review BLOCK (3), ruling in `docs/plan/EPC-016-REVIEW.md`;
-  fix round merged on `fix/016-review` (`3690b391`), full gate running in `.worktrees/FIX-016`; then browser check and a
-  Fable fix check. It carries RETENTION-01..03, so **018 reaches dev before 016**.
-- **Epic 018 RETENTION:** 01-03 on feature/EPC-018-RETENTION; 04-07 start when CONSUMPTION is on dev.
-- **Line B:** CONSUMPTION fix round done (`b4ea7227..2d12bab9`), Fable fix check running; SEEN 01-03 + 02B on
-  feature/EPC-021-SEEN (re-merges fixed CONSUMPTION before its review); LANGUAGE starts from `fix/016-review` after its gate.
-- **fix/audit-risky** (`.worktrees/AUDIT-RISKY`): the audit's 8 risky follow-ups, building.
-- **Schema steps in landing order:** 63 CONSUMPTION, 64 SEEN, 65 RETENTION-04, 66 USAGE follow-up 14 (Line B); step N
-  merges to dev only after N-1. **Shared CPU cap:** load > 12 starts nothing; Line B 3 builders, Line A 2; CARGO_BUILD_JOBS=4;
-  one full gate on the machine at a time; LANGUAGE phase 1 from `fix/016-review`, phase 2 after RETENTION-06/07.
-- **Priority (user, 2026-12-26): finish Line A and Line B first.** The audit's build tasks and ~25 small gaps are
-  **Line C**, started only after A and B are done.
+## RESUME HERE (active Line A session, 2026-12-27, Opus builds, Fable reviews)
+- **All Line A plan rows are done.** The 16 rows left are Line B's (LANGUAGE 7, INSTALL 3 incl. 01-03 fix round, QUALITY 2, + ticks).
+- **On dev:** epics 006, 015, PRICING, METER, CONSUMPTION, SEEN, the audit's risky follow-ups, and **018 + 016** (`6b8f408d`;
+  reviews `docs/plan/EPC-016-REVIEW.md`, `docs/plan/EPC-018-REVIEW.md`).
+- **Epic 022 BREAKER:** review + fix check fixed (`docs/plan/EPC-022-REVIEW.md`); full gate on the dev merge running in
+  `.worktrees/GATE022` (branch gate/land022). Green → merge gate/land022 into dev.
+- **Epic 020 PLATFORM:** review PASS, fixes merged, full gate green (`docs/plan/EPC-020-REVIEW.md`). It carries INSTALL-01/02,
+  whose review blocked (`docs/plan/lane-b/reviews/INSTALL-01-03.md`): wait for Line B's INSTALL fix tip, merge it into
+  feature/EPC-020-PLATFORM, re-run the cross-OS check, then land 020 on dev.
+- **Schema on dev:** workspace step 65, app step 3 (DAEMON_SCHEMA_VERSION 3). Next: 66 USAGE follow-up (Line B), app step 4.
+- **Gate (2026-12-27):** quick gates test only what the diff touches, retry a failed target once, clear the vitest cache in
+  worktrees; the whole suite runs in the full gate (`docs/plan/RULES.md`, testing strategy). Make every worktree with
+  `wt-new.sh` (for a plain `git worktree add`, run `wt-new.sh <slug> x x` after).
+- **Open user decision:** a purged project's records in `<folder>/.prometheon/`: kept (default, dialog says so) or deleted.
+- **Then:** Line B's feature reviews (LANGUAGE, INSTALL 04-05, QUALITY) and dev merges; close-out audits 013, 016, 018-022;
+  full gate on dev + the AGENTS.md section 8 five-part check for the user; **Line C** (`docs/plan/AUDIT-DECISIONS.md`).
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
