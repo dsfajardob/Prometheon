@@ -8,8 +8,9 @@ use std::{
 };
 
 use flow_contracts::{
-    Blake3Hash, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowValue, NodeExecutionSnapshot, NodeId,
-    NodeKind, NodeRunStatus, PortId, QuotaStatus, RunKey, RunKeyScope, TokenUsage, ports,
+    Blake3Hash, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowValue, HarnessCommandLine,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, PortId, QuotaStatus, RunKey,
+    RunKeyScope, ScratchFile, TokenUsage, ports,
 };
 use serde_json::{Value, json};
 
@@ -287,6 +288,45 @@ pub fn prepare_handoff_payload(port: &PortId, text: &str) -> HandoffPayload {
     }
     let (file_name, text) = (format!("{}.md", input_name(port)), text.to_owned());
     HandoffPayload::File { file_name, text }
+}
+
+/// The file in the run's scratch folder that holds a prompt too long for a command line.
+pub const LONG_PROMPT_FILE: &str = "task-prompt.md";
+
+/// A prompt a CLI takes as its operand after `--` (with nothing on stdin, so its checked help
+/// confirms no stdin input) that is longer than [`HANDOFF_INLINE_MAX_CHARS`] characters is
+/// written whole to [`LONG_PROMPT_FILE`] in the run's scratch folder `scratch_dir`, and the
+/// operand becomes one short line naming that file. Pure: the runner writes the scratch files
+/// before the CLI starts.
+pub fn hand_long_prompt_as_file(cmd: &mut HarnessCommandLine, scratch_dir: &Path) {
+    let operand = cmd
+        .args
+        .len()
+        .checked_sub(2)
+        .filter(|_| cmd.stdin.is_none());
+    if operand
+        .and_then(|i| cmd.args.get(i))
+        .is_none_or(|a| a != "--")
+    {
+        return;
+    }
+    let Some(prompt) = cmd.args.last_mut() else {
+        return;
+    };
+    let chars = prompt.chars().count();
+    if chars <= HANDOFF_INLINE_MAX_CHARS {
+        return;
+    }
+    let path = scratch_dir.join(LONG_PROMPT_FILE);
+    let note = format!(
+        "Your task is long ({chars} characters); do what it says. Read it from the file {}",
+        path.display()
+    );
+    let contents = std::mem::replace(prompt, note);
+    cmd.scratch_files.push(ScratchFile {
+        relative_path: LONG_PROMPT_FILE.to_owned(),
+        contents,
+    });
 }
 
 /// A long text handed to an agent as a file: its port, the file and the whole text it holds.

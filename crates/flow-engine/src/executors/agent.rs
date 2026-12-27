@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use super::{LeaseTrackingWorktreeDriver, RunFolder, acquire_folders, checkpoint_folders};
 use crate::{
     project_rules::{node_prompt_variables, render_agent_main_prompt, render_node_prompt},
-    replay_keys::{hand_long_texts_as_files, input_folder, inputs_dir},
+    replay_keys::{hand_long_prompt_as_file, hand_long_texts_as_files, input_folder, inputs_dir},
 };
 
 /// [`NodeExecutor`] for CLI harness-backed `Agent` (`NodeKind::Harness`) nodes.
@@ -421,6 +421,7 @@ impl NodeExecutor for AgentExecutor {
             stdin.as_deref(),
             static_vars.as_ref(),
         );
+        hand_long_prompt_as_file(&mut command_line, &scratch_dir);
         // A session unit's node hands its process its run key, by the daemon, never by a name.
         if let Some(key) = &req.run_key {
             command_line.set_run_key(key);
@@ -821,7 +822,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        coordinator::NoopEventSink, replay_keys::HANDOFF_INLINE_MAX_CHARS,
+        coordinator::NoopEventSink,
+        replay_keys::{HANDOFF_INLINE_MAX_CHARS, LONG_PROMPT_FILE},
         session_engine::breakpoints::BreakpointPlan,
     };
 
@@ -1028,6 +1030,55 @@ mod tests {
         assert_eq!(prompt("{{prompt}}"), listed);
         let named = format!("{note} in {}", dir.display());
         assert_eq!(prompt("{{prompt}} in {{inputs_dir}}"), named);
+    }
+
+    /// A CLI that takes its prompt as the operand after `--` (Codex, OpenCode) is never handed
+    /// a prompt past the handoff limit on its command line: the whole prompt goes to a file in
+    /// the run's scratch folder and the operand names it. A short prompt stays.
+    #[tokio::test]
+    async fn a_long_prompt_on_the_command_line_is_handed_as_a_file_in_the_run_scratch_folder()
+    -> TestResult {
+        let tmp = tempfile::tempdir()?;
+        let workspace = WorkspacePaths::of(tmp.path());
+        let mut node = agent("argv", "{{a}}\n{{b}}");
+        if let NodeKind::Harness {
+            args_template,
+            stdin,
+            ..
+        } = &mut node.kind
+        {
+            *args_template = ["run", "--", "{{prompt}}"].map(str::to_owned).to_vec();
+            *stdin = None;
+        }
+        // Each part fits the brief; the whole prompt does not.
+        let half = "x".repeat(HANDOFF_INLINE_MAX_CHARS / 2 + 1);
+        let text = |s: &str| FlowValue::Text(s.to_owned());
+        let inputs = BTreeMap::from([
+            (PortId::from("a"), text(&half)),
+            (PortId::from("b"), text(&half)),
+        ]);
+        let (_, seen, _) = hold_then_run(&workspace, node.clone(), &inputs).await?;
+        let prompt = format!("{half}\n{half}");
+        let file = seen.scratch_dir.join(LONG_PROMPT_FILE);
+        let note = format!(
+            "Your task is long ({} characters); do what it says. Read it from the file {}",
+            prompt.chars().count(),
+            file.display()
+        );
+        assert_eq!(seen.command_line.args, ["run", "--", note.as_str()]);
+        let staged: Vec<_> = (seen.command_line.scratch_files.iter())
+            .map(|f| (f.relative_path.as_str(), f.contents.as_str()))
+            .collect();
+        assert_eq!(staged, [(LONG_PROMPT_FILE, prompt.as_str())]);
+        let short = BTreeMap::from([
+            (PortId::from("a"), text("Fix")),
+            (PortId::from("b"), text("it")),
+        ]);
+        node.id = NodeId::from("argv-short");
+        let (_, seen, _) = hold_then_run(&workspace, node, &short).await?;
+        assert_eq!(seen.command_line.args, ["run", "--", "Fix\nit"]);
+        assert!(seen.command_line.scratch_files.is_empty());
+        Ok(())
     }
 
     #[tokio::test]
