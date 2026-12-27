@@ -126,6 +126,23 @@ describe('typed outputs, documents and failure summaries at 1440x900', () => {
     expect(screen.getByTestId('mermaid-raw').querySelector('pre')?.textContent).toBe('pie\n"a": 1');
   });
 
+  it('reads decision nodes and edge labels, keeps a ; inside a label, and gives each diagram its own arrow (browser check 6)', () => {
+    expect(parseMermaidFlowchart('graph TD\nA[Start] --> B{Jump?}; B -->|yes; now| C[Go]')).toEqual({
+      ok: true,
+      chart: {
+        direction: 'TD',
+        nodes: [{ id: 'A', label: 'Start' }, { id: 'B', label: 'Jump?', decision: true }, { id: 'C', label: 'Go' }],
+        edges: [{ from: 'A', to: 'B', label: null }, { from: 'B', to: 'C', label: 'yes; now' }],
+      },
+    });
+    render(<MarkdownDocumentViewer markdown={'```mermaid\ngraph TD\nA --> B{Ok?}\n```\n\n```mermaid\ngraph LR\nC --> D\n```'} />);
+    const diagrams = screen.getAllByTestId('mermaid-diagram');
+    const ids = diagrams.map((svg) => svg.querySelector('marker')?.id);
+    expect(new Set(ids).size).toBe(2);
+    expect(diagrams[0]?.querySelector('line')?.getAttribute('marker-end')).toBe(`url(#${ids[0] ?? ''})`);
+    expect(screen.getByTestId('mermaid-node-B').querySelector('polygon')).not.toBeNull();
+  });
+
   it('says in one sentence what failed, what the app did and what to do', () => {
     const base: RunFailureFacts = { status: 'Failed', error: null, breakReason: null, quotaStatus: 'Healthy' };
     const now = 1_000_000;
