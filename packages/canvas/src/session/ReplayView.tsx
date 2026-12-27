@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { InvocationRecord, NodeRunStatus, ReplayFrame, SessionViewProps, SubRunState } from '@prometheon/contracts';
 import {
-  REPLAY_SPEEDS, advanceReplayClock, computeReplaySnapshot, isActiveSubRunState, replayRange, replayStateAt, subRunTitle,
+  REPLAY_SPEEDS, advanceReplayClock, computeReplaySnapshot, isActiveSubRunState, replayRange, replayStateAt,
   useSessionStore,
 } from '@prometheon/domain';
 import type { ReplayAgentState, ReplayTurnState, SubRunRead } from '@prometheon/domain';
@@ -19,7 +19,7 @@ import {
 import { Button, SectionHeading, useI18n } from '@prometheon/ui';
 import { ReplayFlowFrames } from './NestedFlowSteps';
 import { useLiveNestedPipeline } from './useLiveNestedPipeline';
-import { formatBoardColumnLabel, formatClockTime, formatSubRunState } from './sessionFormatters';
+import { formatBoardColumnLabel, formatClockTime, formatSubRunState, formatSubRunTitle } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 
 /** How often the replay clock moves while it plays. */
@@ -375,7 +375,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                             className={`flex items-center gap-2 text-secondary-foreground ${subRun.depth > 1 ? 'pl-3' : ''}`}
                           >
                             <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${subAgentLightClass(subRun.state, ended)}`} />
-                            <span className="truncate">{subRunTitle(subRun)}</span>
+                            <span className="truncate">{formatSubRunTitle(subRun)}</span>
                             <span className="shrink-0 text-muted-foreground">{ended ? formatSubRunState(subRun.state) : tr('board.light.working')}</span>
                           </li>
                         ))}

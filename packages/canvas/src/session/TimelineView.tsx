@@ -14,7 +14,7 @@ import type {
   TimelineSpanKind,
 } from '@prometheon/contracts';
 import {
-  buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunStatus, subRunTitle, useQuestionStore, useRunTelemetryStore, useSessionStore,
+  buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunStatus, useQuestionStore, useRunTelemetryStore, useSessionStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
 import { ChevronDown, Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
@@ -27,6 +27,7 @@ import {
   formatInsideNotice,
   formatSubRunMode,
   formatSubRunStatus,
+  formatSubRunTitle,
 } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { FlowStepLanes } from './NestedFlowSteps';
@@ -325,7 +326,7 @@ function SubAgentLane(props: { readonly row: SubLaneRow; readonly minMs: number;
   const leftPct = Math.max(0, Math.min(98, pct(subRun.started_at_utc_ms)));
   const widthPct = Math.max(1.5, Math.min(100 - leftPct, pct(ended ?? runEndMs) - pct(subRun.started_at_utc_ms)));
   const endPct = leftPct + widthPct;
-  const title = subRunTitle(subRun);
+  const title = formatSubRunTitle(subRun);
   const mode = subRun.mode === 'background' ? formatSubRunMode(subRun.mode) : null;
   const meta = [
     words.state,
