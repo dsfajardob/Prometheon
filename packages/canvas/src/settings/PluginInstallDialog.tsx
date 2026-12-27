@@ -20,7 +20,7 @@ export interface PluginInstallBodyProps {
 export function PluginInstallBody(props: PluginInstallBodyProps): ReactElement {
   const { client, busy, act, onDone, onError, onBrowseDirectory } = props;
   const [looking, setLooking] = useState<boolean>(false);
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [picking, setPicking] = useState<boolean>(false);
   const [location, setLocation] = useState<string>('');
   const [preview, setPreview] = useState<{ readonly source: PluginSourceRequest; readonly result: PluginPreview } | null>(null);
@@ -73,7 +73,7 @@ export function PluginInstallBody(props: PluginInstallBodyProps): ReactElement {
         <div className="space-y-2" data-testid="plugin-install-preview">
           <p className="text-sm text-foreground">{preview.result.manifest.name} <span className="text-xs text-muted-foreground tabular-nums">{preview.result.manifest.version}</span></p>
           {compat?.status === 'incompatible'
-            ? <p className="text-xs text-muted-foreground" data-testid="plugin-install-incompatible">{incompatibleSentence(compat.reason)}</p>
+            ? <p className="text-xs text-muted-foreground" data-testid="plugin-install-incompatible">{incompatibleSentence(compat.reason, locale)}</p>
             : <PluginTrustReview review={preview.result.trust_review} />}
         </div>
       ) : null}

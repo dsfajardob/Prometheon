@@ -190,6 +190,7 @@ const TURN_WORDS: Readonly<Record<TurnStatus, string>> = {
  * changes. Only states are read, never a clock or a stream line, so nothing is said each second.
  */
 export function ShellAnnouncements(): null {
+  const { locale } = useI18n();
   const runId = useRunTelemetryStore((state) => state.activeRunId);
   const runStatus = useRunTelemetryStore((state) => state.runStatus);
   useAnnounceTransition(`${runId ?? ''}:${runStatus ?? ''}`, runStatus === null ? '' : `The run ${RUN_WORDS[runStatus]}.`);
@@ -201,7 +202,7 @@ export function ShellAnnouncements(): null {
   useAnnounceTransition(turn === null ? '' : `${turn.id}:${turn.status}`, turn === null ? '' : `Turn “${turn.title}” ${TURN_WORDS[turn.status]}.`, sessionId ?? '');
   const offline = useConnectionStore((state) => state.reach === 'offline');
   // "Back online" is said by its toast, which is read out: said once, never twice.
-  useAnnounceTransition(offline ? 'offline' : 'reachable', offline ? 'Offline: live views are paused.' : '');
+  useAnnounceTransition(offline ? 'offline' : 'reachable', offline ? translate(locale, 'connection.offline') : '');
   return null;
 }
 
