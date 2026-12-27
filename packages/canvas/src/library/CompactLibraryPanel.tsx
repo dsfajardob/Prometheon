@@ -16,6 +16,7 @@ import {
   Button,
   Input,
   cn,
+  useI18n,
 } from '@prometheon/ui';
 import { GripVertical, Layers, Search, Sparkles } from 'lucide-react';
 
@@ -83,6 +84,7 @@ export function CompactLibraryPanel(
     useState<LibraryScannedItem | null>(null);
   const [isApplyingAll, setIsApplyingAll] = useState<boolean>(false);
 
+  const { t } = useI18n();
   const enabledItems = useMemo<readonly LibraryScannedItem[]>(
     () => items.filter((item) => item.enabled),
     [items],
@@ -115,14 +117,14 @@ export function CompactLibraryPanel(
         data-testid="agents-library-callout"
         className={cn('text-[13px] text-muted-foreground', className)}
       >
-        Nothing from the Library is installed yet.{' '}
+        {t('agentsPage.libraryEmpty')}{' '}
         <button
           type="button"
           data-testid="agents-open-library-link"
           onClick={onOpenLibrary}
           className="cursor-pointer text-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:text-primary"
         >
-          Open the Library
+          {t('agentsPage.openLibrary')}
         </button>
       </p>
     );
@@ -217,7 +219,7 @@ export function CompactLibraryPanel(
           onClick={onOpenLibrary}
           className="cursor-pointer text-[11px] text-muted-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:text-primary"
         >
-          Open the Library
+          {t('agentsPage.openLibrary')}
         </button>
       </div>
 

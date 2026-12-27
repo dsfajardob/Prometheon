@@ -97,6 +97,7 @@ import {
   agentAvatarSrc,
   useI18n,
 } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { AgentPluginsSection } from '../plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './ProjectAgentsOverridesView';
 import {
@@ -190,11 +191,11 @@ interface ProviderStripEntry {
 
 const SCOPE_FILTER_OPTIONS: readonly {
   readonly id: AgentScopeFilter;
-  readonly label: string;
+  readonly label: MessageKey;
 }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'global', label: 'Global library' },
-  { id: 'project', label: 'Project only' },
+  { id: 'all', label: 'agentsPage.all' },
+  { id: 'global', label: 'agentsPage.scope.global' },
+  { id: 'project', label: 'agentsPage.scope.project' },
 ];
 
 const CATEGORY_DISPLAY_ORDER: readonly AgentCategory[] = [
@@ -1925,15 +1926,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const viewToggle: ReactElement = (
     <div
       role="group"
-      aria-label="Agent view mode"
+      aria-label={t('agentsPage.viewMode')}
       className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
     >
       <button
         type="button"
         data-testid="agents-view-list"
         aria-pressed={viewMode === 'list'}
-        aria-label="List view"
-        title="List view"
+        aria-label={t('agentsPage.listView')}
+        title={t('agentsPage.listView')}
         onClick={(): void => {
           setViewMode('list');
         }}
@@ -1944,14 +1945,14 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         }
       >
         <List className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>List</span>
+        <span>{t('agentsPage.list')}</span>
       </button>
       <button
         type="button"
         data-testid="agents-view-cards"
         aria-pressed={viewMode === 'cards'}
-        aria-label="Card view"
-        title="Card view"
+        aria-label={t('agentsPage.cardView')}
+        title={t('agentsPage.cardView')}
         onClick={(): void => {
           setViewMode('cards');
         }}
@@ -1962,7 +1963,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         }
       >
         <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>Cards</span>
+        <span>{t('agentsPage.cards')}</span>
       </button>
     </div>
   );
@@ -1971,7 +1972,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     <>
       {viewToggle}
       <ActionMenu
-        ariaLabel="More agent actions"
+        ariaLabel={t('agentsPage.moreActions')}
         testId="agents-more-actions"
         contentTestId="agents-more-actions-menu"
       >
@@ -1979,7 +1980,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           testId="agents-import-json-button"
           onSelect={handleOpenImportModal}
         >
-          <span>Import agent JSON</span>
+          <span>{t('agentsPage.importJson')}</span>
           <Upload aria-hidden="true" />
         </DropdownMenuItem>
         <DropdownMenuItem
@@ -1990,7 +1991,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             setIsRecentlyDeletedOpen(true);
           }}
         >
-          <span>Recently deleted</span>
+          <span>{t('agentsPage.recentlyDeleted')}</span>
           <Trash2 aria-hidden="true" />
         </DropdownMenuItem>
         <DropdownMenuSeparator />
@@ -2017,7 +2018,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         }}
       >
         <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>Import Python agent (.py)</span>
+        <span>{t('agentsPage.importPython')}</span>
       </Button>
       <Button
         variant="secondary"
@@ -2028,7 +2029,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         }}
       >
         <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>New agent by chat</span>
+        <span>{t('agentsPage.newByChat')}</span>
       </Button>
       <Button
         variant="primary"
@@ -2038,18 +2039,18 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         }}
         testId="new-agent-button"
       >
-        <span>+ New agent</span>
+        <span>{t('agentsPage.newAgent')}</span>
       </Button>
     </>
   );
 
-  const countLabel = `${String(visibleAgents.length)} agent${visibleAgents.length === 1 ? '' : 's'}`;
+  const countLabel = t(visibleAgents.length === 1 ? 'agentsPage.count.one' : 'agentsPage.count.other', { n: visibleAgents.length });
 
   const headerMeta: ReactElement = (
     <span className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
       {!isProjectContext ? (
         <>
-          <span className="truncate">Global agent library</span>
+          <span className="truncate">{t('agentsPage.globalLibrary')}</span>
           <span aria-hidden="true">·</span>
         </>
       ) : null}
@@ -2059,7 +2060,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       {showArchived ? (
         <>
           <span aria-hidden="true">·</span>
-          <span className="shrink-0">archived shown</span>
+          <span className="shrink-0">{t('agentsPage.archivedShown')}</span>
         </>
       ) : null}
     </span>
@@ -2085,7 +2086,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   {/* Scope filter (project context only) */}
                   <div
                     role="tablist"
-                    aria-label="Filter agents by scope"
+                    aria-label={t('agentsPage.filterScope')}
                     data-testid="agent-scope-filter-tabs"
                     className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
                   >
@@ -2108,7 +2109,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                               : 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'
                           }
                         >
-                          <span>{option.label}</span>
+                          <span>{t(option.label)}</span>
                           <span className="tabular-nums text-muted-foreground">
                             {String(count)}
                           </span>
@@ -2123,7 +2124,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 </div>
               </div>
             ) : (
-              <PageHeader title="Agents" meta={headerMeta} actions={headerActions} />
+              <PageHeader title={t('shell.page.agents')} meta={headerMeta} actions={headerActions} />
             )}
 
             {/* Detected host CLIs: one quiet status line */}
@@ -2134,7 +2135,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               <span className="inline-flex items-center gap-1.5 tabular-nums">
                 <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
-                  {`Host CLIs ${String(installedCount)}/${String(providerStrip.length)}`}
+                  {t('agentsPage.hostClis', { installed: installedCount, total: providerStrip.length })}
                 </span>
               </span>
               {providerStrip.map((entry) => {
@@ -2145,7 +2146,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     <span {...(onOpenHarness !== undefined ? { className: 'underline-offset-4 group-hover:underline' } : {})}>{entry.displayName}</span>
                     {versionText !== null ? (
                       <span className="font-mono text-xs text-muted-foreground">{versionText}</span>
-                    ) : !entry.installed ? <span>Not installed</span> : null}
+                    ) : !entry.installed ? <span>{t('agentsPage.notInstalled')}</span> : null}
                   </>
                 );
                 const base = `inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-xs ${entry.installed ? 'text-foreground' : 'text-muted-foreground'}`;
@@ -2154,8 +2155,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     key={entry.id}
                     type="button"
                     data-testid={`provider-pill-${entry.id}`}
-                    aria-label={entry.installed ? `Open ${entry.displayName} harness${versionText !== null ? ` (${versionText})` : ''}` : `Open ${entry.displayName} harness (not installed)`}
-                    title={`Open ${entry.displayName}`}
+                    aria-label={entry.installed ? (versionText !== null ? t('agentsPage.openHarnessVersion', { name: entry.displayName, version: versionText }) : t('agentsPage.openHarness', { name: entry.displayName })) : t('agentsPage.openHarnessMissing', { name: entry.displayName })}
+                    title={t('agentsPage.open', { name: entry.displayName })}
                     onClick={(): void => { onOpenHarness(entry.id); }}
                     className={`group cursor-pointer transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${base}`}
                   >{inner}</button>
@@ -2163,7 +2164,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   <span
                     key={entry.id}
                     data-testid={`provider-pill-${entry.id}`}
-                    title={entry.installed ? `${entry.displayName} is installed${entry.version !== null ? ` (${entry.version})` : ''}` : `${entry.displayName} is not installed`}
+                    title={entry.installed ? (entry.version !== null ? t('agentsPage.installedVersion', { name: entry.displayName, version: entry.version }) : t('agentsPage.installed', { name: entry.displayName })) : t('agentsPage.notInstalledName', { name: entry.displayName })}
                     className={base}
                   >{inner}</span>
                 );
@@ -2175,8 +2176,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 onClick={(): void => {
                   void runRefreshProviders();
                 }}
-                ariaLabel={isRefreshing ? 'Refreshing CLIs' : 'Refresh CLIs'}
-                title="Re-detect installed host CLIs"
+                ariaLabel={t(isRefreshing ? 'agentsPage.refreshing' : 'agentsPage.refresh')}
+                title={t('agentsPage.refreshHint')}
                 testId="refresh-clis-button"
               >
                 <RefreshCw
@@ -2192,7 +2193,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             {/* Category filter chips */}
             <div
               role="group"
-              aria-label="Filter agents by category"
+              aria-label={t('agentsPage.filterCategory')}
               className="flex flex-wrap items-center gap-1"
             >
               <button
@@ -2204,7 +2205,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 }}
                 className={chipClass(categoryFilter === 'All')}
               >
-                <span>All</span>
+                <span>{t('agentsPage.all')}</span>
                 <span className="tabular-nums text-muted-foreground">
                   {String(scopedAndArchiveFilteredAgents.length)}
                 </span>
@@ -2224,7 +2225,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     }}
                     className={chipClass(isSelected)}
                   >
-                    <span>{cat === 'None' ? 'Uncategorized' : meta.label}</span>
+                    <span>{cat === 'None' ? t('agentsPage.uncategorized') : meta.label}</span>
                     <span className="tabular-nums text-muted-foreground">
                       {String(categoryCounts[cat])}
                     </span>
@@ -2235,7 +2236,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           </div>
 
           <ErrorBanner
-            title="Agent Roster Error"
+            title={t('agentsPage.rosterError')}
             messages={rosterBannerMessages}
             onDismiss={handleDismissRosterError}
             testId="agents-error-banner"
@@ -2255,7 +2256,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 data-testid="agents-loading"
                 className="py-6 text-[13px] text-muted-foreground"
               >
-                Loading agent profiles...
+                {t('agentsPage.loading')}
               </p>
             ) : visibleAgents.length === 0 ? (
               <div
@@ -2263,8 +2264,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 className="flex flex-wrap items-center gap-3 py-6"
               >
                 <p className="text-[13px] text-muted-foreground">
-                  No agents in this view yet. Create one backed by an installed
-                  host CLI to fill Base Flow role slots.
+                  {t('agentsPage.empty')}
                 </p>
                 <Button
                   variant="secondary"
@@ -2274,7 +2274,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   }}
                   testId="empty-new-agent-button"
                 >
-                  <span>+ New agent</span>
+                  <span>{t('agentsPage.newAgent')}</span>
                 </Button>
                 {onLoadStarterAgents !== undefined ? (
                   <Button
@@ -2286,7 +2286,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     testId="load-starter-agents-button"
                   >
                     <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Load starter CLI &amp; role agents</span>
+                    <span>{t('agentsPage.loadStarter')}</span>
                   </Button>
                 ) : null}
               </div>
@@ -2303,7 +2303,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                       <SectionHeading
                         title={
                           group.category === 'None'
-                            ? 'Uncategorized'
+                            ? t('agentsPage.uncategorized')
                             : meta.label
                         }
                         count={group.agents.length}
