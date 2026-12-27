@@ -949,7 +949,7 @@ export const es: Catalog = {
   'board.allRounds': 'Todas las rondas',
   'board.allTags': 'Todas las etiquetas',
   'board.approve': 'Aprobar',
-  'board.column.backlog': 'Pendientes',
+  'board.column.backlog': 'Backlog',
   'board.column.blocked': 'Bloqueada',
   'board.column.humanReview': 'Revisión humana',
   'board.column.inProgress': 'En curso',
