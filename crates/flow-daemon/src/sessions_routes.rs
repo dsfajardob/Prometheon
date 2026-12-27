@@ -6590,7 +6590,8 @@ async fn apply_spec_revision_version(
 /// written once, then the session part ([`revise_session_once`]) is tried on the session as read
 /// and, after a write by a card or a turn change, on the session read again. When the session
 /// part does not land (another revision moved the session's specification version meanwhile,
-/// 409 `spec_revised_meanwhile`; the target turn is gone, 422; the tries run out), the stored
+/// 409 `spec_revised_meanwhile`; a run started since the driver was asked, 409
+/// `session_running`; the target turn is gone, 422; the tries run out), the stored
 /// specification version is left behind with no session pointing to it, as it always was when
 /// the session write failed.
 async fn revise_session_spec(
@@ -6600,7 +6601,6 @@ async fn revise_session_spec(
 ) -> Result<Json<ReviseSessionSpecResponse>, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
-    refuse_while_working(&state, &store, &session).await?;
     let linked_spec_id = session.spec_id.clone().ok_or_else(|| {
         unprocessable_field(
             "spec_id",
@@ -6645,6 +6645,8 @@ async fn revise_session_spec(
         ));
     }
 
+    // Asked before the new version is written: a refusal leaves no version behind.
+    refuse_while_working(&state, &store, &session).await?;
     let now = now_utc_ms();
     let (next_spec_version, rewritten) =
         apply_spec_revision_version(&store, &session, &detail, &req, now).await?;
@@ -6656,9 +6658,13 @@ async fn revise_session_spec(
     // Only the session part is tried again: the new specification version is written once.
     let read_spec_version = session.spec_version;
     let mut tries = SessionTries::new(&store, session);
+    let mut retry = false;
     let (saved, plan, comment_turn_id) = loop {
         let session = tries.next().await?;
-        refuse_while_working(&state, &store, &session).await?;
+        // Only a write met since the driver was asked (a run may have started) asks it again.
+        if std::mem::replace(&mut retry, true) {
+            refuse_while_working(&state, &store, &session).await?;
+        }
         // Another revision that landed meanwhile is never set back to this one's version.
         if session.spec_version != read_spec_version {
             let now_at = session
