@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
-import type { HarnessId, SessionViewTab } from '@prometheon/contracts';
+import type { FlowId, HarnessId, ProjectId, Session, SessionStatus, SessionViewTab } from '@prometheon/contracts';
+import { clampSidebarWidth, readSidebarPrefs, sortPinnedFirst, toggleId, writeSidebarPrefs } from './sidebarPrefs';
+import type { SidebarPrefs } from './sidebarPrefs';
 
 export type AppPage =
   | 'home'
@@ -12,6 +14,8 @@ export type AppPage =
   | 'flows'
   | 'builder'
   | 'settings'
+  /** The words the app uses, explained; term hints link here. */
+  | 'glossary'
   /** Two sessions of one flow side by side; opened from Home's and Dashboard's menus. */
   | 'compare'
   /** Each CLI's plan windows and limits; opened from the sidebar's meter strip. */
@@ -37,7 +41,17 @@ export interface NavigationStoreState {
   readonly activeTurnId: string | null;
   /** The Settings section open last; kept when Settings is opened again without one. */
   readonly settingsSectionId: string | null;
+  /** The Glossary term to show and focus; kept in the store only, never in the address. */
+  readonly glossaryTermId: string | null;
+  /** The sidebar as drawn: the person's choice, or folded to its rail while the window is narrow. */
   readonly sidebarCollapsed: boolean;
+  /** The person's own choice, the one saved; a narrow window never writes it. */
+  readonly sidebarCollapsedPreference: boolean;
+  readonly sidebarWidthPx: number;
+  readonly pinnedProjectIds: readonly ProjectId[];
+  readonly pinnedFlowIds: readonly FlowId[];
+  readonly expandedProjectIds: readonly ProjectId[];
+  readonly showArchived: boolean;
   readonly beforeLeaveGuard: ((proceed: () => void) => boolean) | null;
   readonly setActivePage: (page: AppPage) => void;
   readonly setBeforeLeaveGuard: (
@@ -51,8 +65,18 @@ export interface NavigationStoreState {
   readonly closeHarness: () => void;
   /** Opens Settings at one section, so another screen can link to a setting. */
   readonly openSettings: (sectionId: string) => void;
+  /** Opens the Glossary page, at one term or (null) at its top. */
+  readonly openGlossary: (termId: string | null) => void;
   readonly toggleSidebar: () => void;
   readonly setSidebarCollapsed: (collapsed: boolean) => void;
+  /** The window crossed the narrow width: fold to the rail (narrow) or back to the saved choice. Saves nothing. */
+  readonly fitSidebarToWindow: (narrow: boolean) => void;
+  /** `persist: false` while dragging: the width is saved once, when the drag ends. */
+  readonly setSidebarWidth: (px: number, persist?: boolean) => void;
+  readonly togglePinnedProject: (projectId: ProjectId) => void;
+  readonly togglePinnedFlow: (flowId: FlowId) => void;
+  readonly toggleExpandedProject: (projectId: ProjectId) => void;
+  readonly setShowArchived: (showArchived: boolean) => void;
   readonly resetNavigation: () => void;
 }
 
@@ -72,6 +96,51 @@ export function getLocalStorage(): Storage | null {
   } catch {
     return null;
   }
+}
+
+/** What the sidebar lists of a project or a flow. */
+export interface SidebarListItem {
+  readonly id: string;
+  readonly name: string;
+  readonly archived_at_utc_ms?: number | null;
+  readonly deleted_at_utc_ms?: number | null;
+}
+
+export interface SidebarListOptions<T> {
+  readonly query: string;
+  readonly showArchived: boolean;
+  readonly pinnedIds: readonly string[];
+  /** More text the search looks in besides the name. */
+  readonly searchText?: (item: T) => string;
+}
+
+/** One sidebar list: never a deleted item, an archived one only when asked, those the search matches, pinned first. */
+export function sidebarListItems<T extends SidebarListItem>(items: readonly T[], options: SidebarListOptions<T>): readonly T[] {
+  const query = options.query.trim().toLowerCase();
+  const shown = items.filter((item) =>
+    item.deleted_at_utc_ms == null &&
+    (options.showArchived || item.archived_at_utc_ms == null) &&
+    (query.length === 0 || `${item.name} ${options.searchText?.(item) ?? ''}`.toLowerCase().includes(query)));
+  return sortPinnedFirst(shown, options.pinnedIds, (item) => item.id);
+}
+
+/** Some listed item is archived: only then does the sidebar offer Show archived. */
+export function anySidebarItemArchived(items: readonly SidebarListItem[]): boolean {
+  return items.some((item) => item.deleted_at_utc_ms == null && item.archived_at_utc_ms != null);
+}
+
+const GOING_ON: readonly SessionStatus[] = ['Running', 'Pausing', 'BetweenRounds', 'NeedsYou', 'BlockedNeedsYou'];
+
+/** The top sessions an expanded project row shows: those still going on first, then the newest. */
+export function projectRowSessions(
+  sessions: readonly Session[],
+  projectId: ProjectId,
+  limit: number,
+): { readonly shown: readonly Session[]; readonly total: number } {
+  const own = sessions
+    .filter((s) => s.project_id === projectId && s.child_of == null && s.deleted_at_utc_ms == null && s.archived_at_utc_ms == null)
+    .sort((a, b) => Number(GOING_ON.includes(b.status)) - Number(GOING_ON.includes(a.status)) || b.updated_at_utc_ms - a.updated_at_utc_ms);
+  return { shown: own.slice(0, limit), total: own.length };
 }
 
 const TURN_QUERY = 'turn';
@@ -95,6 +164,32 @@ function writeTurnQuery(turnId: string | null): void {
   }
 }
 
+function sidebarFields(prefs: SidebarPrefs): Pick<
+  NavigationStoreState,
+  'sidebarCollapsed' | 'sidebarCollapsedPreference' | 'sidebarWidthPx' | 'pinnedProjectIds' | 'pinnedFlowIds' | 'expandedProjectIds' | 'showArchived'
+> {
+  return {
+    sidebarCollapsed: prefs.collapsed,
+    sidebarCollapsedPreference: prefs.collapsed,
+    sidebarWidthPx: prefs.sidebarWidthPx,
+    pinnedProjectIds: prefs.pinnedProjectIds,
+    pinnedFlowIds: prefs.pinnedFlowIds,
+    expandedProjectIds: prefs.expandedProjectIds,
+    showArchived: prefs.showArchived,
+  };
+}
+
+function saveSidebar(state: NavigationStoreState): void {
+  writeSidebarPrefs(getLocalStorage(), {
+    collapsed: state.sidebarCollapsedPreference,
+    sidebarWidthPx: state.sidebarWidthPx,
+    pinnedProjectIds: state.pinnedProjectIds,
+    pinnedFlowIds: state.pinnedFlowIds,
+    expandedProjectIds: state.expandedProjectIds,
+    showArchived: state.showArchived,
+  });
+}
+
 export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
   create<NavigationStoreState>((set, get) => ({
     activePage: 'home',
@@ -103,7 +198,8 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     activeHarnessId: null,
     activeTurnId: readTurnQuery(),
     settingsSectionId: null,
-    sidebarCollapsed: false,
+    glossaryTermId: null,
+    ...sidebarFields(readSidebarPrefs(getLocalStorage())),
     beforeLeaveGuard: null,
 
     setBeforeLeaveGuard(guard: ((proceed: () => void) => boolean) | null): void {
@@ -121,6 +217,10 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
       }
       if (page === 'agents') {
         set({ activePage: 'agents', activeHarnessId: null });
+        return;
+      }
+      if (page === 'glossary') {
+        set({ activePage: 'glossary', glossaryTermId: null });
         return;
       }
       set({ activePage: page });
@@ -179,12 +279,50 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
       set({ activePage: 'settings', settingsSectionId: sectionId });
     },
 
+    openGlossary(termId: string | null): void {
+      const { beforeLeaveGuard, activePage } = get();
+      if (beforeLeaveGuard !== null && activePage !== 'glossary' && !beforeLeaveGuard(() => { set({ beforeLeaveGuard: null }); get().openGlossary(termId); })) {
+        return;
+      }
+      set({ activePage: 'glossary', glossaryTermId: termId });
+    },
+
     toggleSidebar(): void {
-      set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed }));
+      get().setSidebarCollapsed(!get().sidebarCollapsed);
     },
 
     setSidebarCollapsed(collapsed: boolean): void {
-      set({ sidebarCollapsed: collapsed });
+      set({ sidebarCollapsed: collapsed, sidebarCollapsedPreference: collapsed });
+      saveSidebar(get());
+    },
+
+    fitSidebarToWindow(narrow: boolean): void {
+      set((state) => ({ sidebarCollapsed: narrow || state.sidebarCollapsedPreference }));
+    },
+
+    setSidebarWidth(px: number, persist = true): void {
+      set({ sidebarWidthPx: clampSidebarWidth(px) });
+      if (persist) saveSidebar(get());
+    },
+
+    togglePinnedProject(projectId: ProjectId): void {
+      set((state) => ({ pinnedProjectIds: toggleId(state.pinnedProjectIds, projectId) }));
+      saveSidebar(get());
+    },
+
+    togglePinnedFlow(flowId: FlowId): void {
+      set((state) => ({ pinnedFlowIds: toggleId(state.pinnedFlowIds, flowId) }));
+      saveSidebar(get());
+    },
+
+    toggleExpandedProject(projectId: ProjectId): void {
+      set((state) => ({ expandedProjectIds: toggleId(state.expandedProjectIds, projectId) }));
+      saveSidebar(get());
+    },
+
+    setShowArchived(showArchived: boolean): void {
+      set({ showArchived });
+      saveSidebar(get());
     },
 
     resetNavigation(): void {
@@ -195,7 +333,9 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
         activeHarnessId: null,
         activeTurnId: null,
         settingsSectionId: null,
-        sidebarCollapsed: false,
+        glossaryTermId: null,
+        // The sidebar's preferences are the browser's: a reset reads them back, it never clears them.
+        ...sidebarFields(readSidebarPrefs(getLocalStorage())),
         beforeLeaveGuard: null,
       });
       writeTurnQuery(null);

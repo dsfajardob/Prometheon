@@ -55,10 +55,12 @@ import {
   selectInvocationInside,
   selectLiveInside,
   selectLiveUnreachable,
+  selectOfflineReason,
   selectPendingTotal,
   selectSessionQuestions,
   sessionYoloSwitches,
   useAttentionStore,
+  useConnectionStore,
   useDisclaimerStore,
   useFlowGraphStore,
   useNavigationStore,
@@ -69,6 +71,7 @@ import {
   useSessionStore,
   withYoloFlips,
   createPlansApiClient,
+  createAssetCatalogApiClient,
 } from '@prometheon/domain';
 import type {
   ChatApiClient,
@@ -84,7 +87,8 @@ import type {
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton, toast } from '@prometheon/ui';
+import { ActionMenu, AttachmentHostContext, Button, DropdownMenuItem, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, toast } from '@prometheon/ui';
+import { projectPictureHost } from '../pictureHost';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -104,6 +108,7 @@ import {
 import { createDefaultPluginRegistry } from '../registry';
 import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
+import { OfflineGuard } from '../ConnectionStatusStrip';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseBanner';
 import { SessionRoundsBar } from './SessionRoundsBar';
@@ -485,6 +490,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [chatDrafts] = useState<ChatDrafts>(() => new Map());
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
   const promptPartsClient = useMemo(() => createPromptPartsClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
+  // Pictures pasted in the chat, an answer or a review comment go to the session's project.
+  const pictureHost = useMemo(() => projectPictureHost(session.project_id, createAssetCatalogApiClient(resolvedApiBaseUrl)), [session.project_id, resolvedApiBaseUrl]);
   // Picture requests: read again whenever the session changes, and taken from the daemon's frames.
   const pictureClient = useMemo<PictureRequestApiClient | null>(
     () => pictureClientProp ?? (effectiveClient !== null ? createPictureRequestApiClient(resolvedApiBaseUrl) : null),
@@ -551,6 +558,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   useEffect(() => useRunTelemetryStore.getState().watchLiveSession(session.id), [session.id]);
   // Whether the session's socket lost the daemon: a flag that flips rarely, never once per frame.
   const unreachable = useRunTelemetryStore(selectLiveUnreachable(session.id));
+  // While the whole app is offline its strip says so: the header does not say it again.
+  const appOffline = useConnectionStore(selectOfflineReason) !== null;
   const insideRead = useRunTelemetryStore(selectInvocationInside(inspectedInvocationId ?? ''));
   const liveInside = useRunTelemetryStore(selectLiveInside(inspectedInvocationId ?? ''));
   const watchInside = useCallback((id: string): (() => void) => useRunTelemetryStore.getState().watchInvocationInside(session.id, id), [session.id]);
@@ -758,6 +767,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
 
   return (
+    <AttachmentHostContext value={pictureHost}>
     <div
       data-testid="session-workspace"
       className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto text-foreground"
@@ -890,7 +900,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           </span>
 
           {/* Last, in the free room only (no basis of its own): when it comes or goes nothing else in the header moves. */}
-          {unreachable ? (
+          {unreachable && !appOffline ? (
             <span role="status" data-testid="session-not-connected" title="Not connected to the app. Trying again…" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
               Not connected to the app. Trying again…
             </span>
@@ -947,7 +957,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
                 <div className="flex flex-col gap-1">
                   <span id="session-delivery-timing-label" className="text-xs font-medium text-muted-foreground">
-                    When to deliver
+                    When to <TermHint term="delivery">deliver</TermHint>
                   </span>
                   <DeliveryTimingSelect
                     testId="session-delivery-timing"
@@ -1055,18 +1065,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           </Button>
 
           {canPause ? (
-            <Button
-              variant="primary"
-              size="sm"
-              testId="session-pause-resume-toggle"
-              disabled={controlBusy}
-              onClick={() => {
-                runControl('pause');
-              }}
-            >
-              <Pause />
-              Pause
-            </Button>
+            <OfflineGuard control="pause">{(offline) => (
+              <Button variant="primary" size="sm" testId="session-pause-resume-toggle" disabled={controlBusy || offline} onClick={() => { runControl('pause'); }}>
+                <Pause />
+                Pause
+              </Button>
+            )}</OfflineGuard>
           ) : null}
 
         </div>
@@ -1186,16 +1190,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       {/* Active View Panel; from 1280px the chat sits beside it, below it overlays the right edge. */}
       <div className="flex min-h-0 flex-1">
       <AnswerContext value={answerContext}>
-      <main className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
+      <div data-testid="session-view-region" className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-w-0 flex-1 overflow-y-auto'}>
         {activeView === undefined || diffExpanded ? null : (
           <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}><CardDetailContext value={openCardDetail}>
-            <Suspense fallback={<SessionViewFallback />}>
-              <SessionViewSlot
-                key={activeView.id}
-                Component={getLazySessionView(activeView)}
-                viewProps={viewProps}
-              />
-            </Suspense>
+            <ErrorBoundary key={activeView.id} onHome={onBackToHome} testId="session-tab-error-boundary">
+              <Suspense fallback={<SessionViewFallback />}>
+                <SessionViewSlot Component={getLazySessionView(activeView)} viewProps={viewProps} />
+              </Suspense>
+            </ErrorBoundary>
           </CardDetailContext></EstimateClientContext></SessionInvocationContext>
         )}
         {diffCard === undefined ? null : (
@@ -1204,7 +1206,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         {pluginScope === null || diffExpanded ? null : (
           <ScopedPluginSlot slot="session_view_section" scope={pluginScope} projectId={session.project_id ?? null} entries={pluginScopes.entries} className="mx-auto max-w-4xl px-6 pb-12" />
         )}
-      </main>
+      </div>
       </AnswerContext>
       {chatOpen && chatClient !== undefined ? (
         // Its header centres "Chat" on the thread switcher (the shared drawer aligns to the top). It
@@ -1279,5 +1281,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         </div>
       ) : null}
     </div>
+    </AttachmentHostContext>
   );
 }

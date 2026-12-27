@@ -59,6 +59,7 @@ import {
 import { TrialRunPanel } from '@prometheon/inspectors';
 import { BuilderModalSheet } from '../builder';
 import { resolveApiBaseUrl } from '../origin';
+import { projectPictureHost } from '../pictureHost';
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { createDefaultPluginRegistry } from '../registry';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
@@ -72,6 +73,7 @@ import {
 import type { AgentNamedItem } from '@prometheon/nodes';
 import {
   ActionMenu,
+  AttachmentHostContext,
   Badge,
   Button,
   Dialog,
@@ -88,6 +90,7 @@ import {
   PageContainer,
   PageHeader,
   SectionHeading,
+  agentAvatarSrc,
 } from '@prometheon/ui';
 import { AgentPluginsSection } from '../plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './ProjectAgentsOverridesView';
@@ -814,6 +817,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   }, [harnessClient]);
 
   const isProjectContext = projectId !== null && projectId.trim().length > 0;
+  // A project agent's picture goes to the project's CAS (avatar_cas_hash).
+  const pictureHost = useMemo(() => (isProjectContext ? projectPictureHost(projectId) : null), [isProjectContext, projectId]);
   // A new agent starts from the default CLI in force: the project's when created in a project, else the user's.
   const userDefaultCli = useAppSettingsStore((s) => s.effective?.default_cli.effective ?? null);
   const projectDefaultCli = useAppSettingsStore((s) => (isProjectContext ? s.projectEffective[projectId]?.default_cli.effective : undefined));
@@ -1763,6 +1768,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             </div>
           </div>
 
+          <AttachmentHostContext value={pictureHost}>
           <CustomAgentActionsProvider
             value={{
               onLoadCustomCode: (agentId) =>
@@ -1857,6 +1863,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             }
             />
           </CustomAgentActionsProvider>
+          </AttachmentHostContext>
         </div>
         {versionsDrawerElement}
         {trialDrawerElement}
@@ -2282,11 +2289,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                               agent={agent}
                               harnesses={resolvedHarnesses}
                               performanceCard={cardsByAgentId[agent.id] ?? null}
-                              avatarUrl={
-                                agent.ui_meta?.avatar_file
-                                  ? resolveAvatarUrl(agent.id, agent.updated_at_utc_ms)
-                                  : undefined
-                              }
+                              avatarUrl={agentAvatarSrc(agent, { picture: pictureHost?.url ?? null, file: resolveAvatarUrl })}
                               viewMode={viewMode}
                               showCategory={false}
                               scopeLabel={

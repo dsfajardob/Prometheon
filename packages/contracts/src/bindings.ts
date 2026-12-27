@@ -3037,6 +3037,10 @@ export type CutRunRecord = {
 export type DaemonHealth = {
 	status: string,
 	startup_warnings?: StartupWarning[],
+	/**  The daemon's version: a page served by an older daemon offers to reload. */
+	version?: string | null,
+	/**  The daemon's clock when it answered, for relative times in the browser. */
+	server_time_utc_ms?: number | null,
 };
 
 /**

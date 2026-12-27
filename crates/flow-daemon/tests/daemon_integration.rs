@@ -776,7 +776,12 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
         "wildcard CORS header must not be emitted: {health_head}"
     );
     let health_json: serde_json::Value = serde_json::from_slice(&health_body)?;
-    assert_eq!(health_json, serde_json::json!({"status": "ok"}));
+    assert_eq!(health_json["status"], "ok");
+    assert_eq!(health_json["version"], env!("CARGO_PKG_VERSION"));
+    assert!(
+        health_json.get("startup_warnings").is_none(),
+        "{health_json}"
+    );
 
     // Verify SQLite WAL mode and all 5 SPEC-001 tables
     let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")

@@ -132,6 +132,15 @@ describe('execution disclaimer (1440x900)', () => {
     await waitFor(() => { expect(screen.queryByTestId('execution-disclaimer-dialog')).toBeNull(); });
   });
 
+  it('opened from Help once accepted, the dialog shows the text to read again, without the box (HELP-02)', async () => {
+    vi.stubGlobal('fetch', (): Promise<Response> => Promise.resolve(new Response(JSON.stringify(view({ status: 'accepted' })))));
+    render(<ExecutionDisclaimerDialog />);
+    act(() => { useDisclaimerStore.getState().openPrompt(); });
+    expect((await screen.findByTestId('execution-disclaimer-accepted')).textContent).toBe('You accepted this text.');
+    expect(screen.getByTestId('execution-disclaimer-panel').textContent).toContain('They can run commands');
+    expect(screen.queryByTestId('execution-disclaimer-confirm')).toBeNull();
+  });
+
   it('opening the dialog after the version was raised never shows the old acceptance', async () => {
     useDisclaimerStore.setState({ view: view({ status: 'accepted' }, 1) });
     vi.stubGlobal('fetch', (): Promise<Response> => Promise.resolve(new Response(JSON.stringify(view({ status: 'outdated_version', accepted_version: 1, current_version: 2 }, 2)))));

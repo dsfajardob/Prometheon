@@ -79,6 +79,7 @@ import {
   Badge,
   Button,
   DropdownMenuItem,
+  ErrorBoundary,
   NodeStatusBadge,
   PageContainer,
   PageHeader,
@@ -95,6 +96,7 @@ import {
 import { BuilderPage } from '../builder';
 import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
+import { GlossaryPage } from '../help';
 import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
 import { LibraryPage } from '../library/LibraryPage';
 import { SettingsPage } from '../settings/SettingsPage';
@@ -102,6 +104,7 @@ import { PlansPage } from '../plans/PlansPage';
 import { SessionComparePage } from './SessionComparePage';
 import { WatchWallPage } from './WatchWallPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
+import type { FlowsStartWith } from '../flows/FlowsOverviewPage';
 import { describeSessionRounds } from '../workspace/ProjectSessionsTab';
 import { DashboardPage as ConsumptionDashboardPage } from '../dashboard/DashboardPage';
 import { DashboardClientContext } from '../dashboard/dashboardLinks';
@@ -124,6 +127,8 @@ export interface WorkspacePagesProps {
   readonly catalogClient?: CatalogApiClient | null | undefined;
   readonly registry: PluginRegistry;
   readonly onOpenFlows: () => void;
+  /** Opens Flows with its New flow or Import JSON dialog, as Home's actions ask. */
+  readonly onOpenFlowsWith?: ((startWith: FlowsStartWith) => void) | undefined;
   readonly onOpenWatch: () => void;
   readonly onSelectFlow: (flowId: FlowId) => void;
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
@@ -169,6 +174,9 @@ function HomePage(props: {
   readonly identityClient?: GitDeliveryApiClient | undefined;
   readonly estimateClient?: EstimateApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly savedFlows: readonly FlowSummary[];
+  readonly onSelectFlow: (flowId: FlowId) => void;
+  readonly onOpenFlowsWith?: ((startWith: FlowsStartWith) => void) | undefined;
   readonly onOpenWatch: () => void;
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
   readonly onRunSingleAgentFlow: (
@@ -409,6 +417,9 @@ function HomePage(props: {
           onBackToProjects={(): void => {
             onSelectWorkspaceProject(null);
           }}
+          onRemoveProject={async (): Promise<void> => {
+            if (await handleDeleteProject(activeBackendProject.id)) onSelectWorkspaceProject(null);
+          }}
           projectFlows={projectFlows}
           agents={agents}
           harnesses={harnesses}
@@ -475,6 +486,7 @@ function HomePage(props: {
       <HomeOverviewPage
         onOpenCompare={(): void => { useNavigationStore.getState().setActivePage('compare'); }}
         dashboardClient={spec002Client}
+        agentsClient={spec002Client}
         activityClient={spec003Client}
         sessions={sessions}
         agents={agents}
@@ -495,6 +507,9 @@ function HomePage(props: {
         onCreateDirectory={onCreateDirectory}
         identityClient={identityClient}
         definitionUpdatesClient={harnessClient}
+        flows={props.savedFlows}
+        onOpenFlow={props.onSelectFlow}
+        onOpenFlows={props.onOpenFlowsWith}
       />
     </div>
   );
@@ -626,7 +641,12 @@ function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | u
   const catalogClient = useMemo(() => createAssetCatalogApiClient(apiBaseUrl), [apiBaseUrl]);
   const client = props.spec003Client;
   if (client === undefined) {
-    return <p data-testid="page-compare" className="p-6 text-xs text-muted-foreground">Comparing needs the daemon.</p>;
+    return (
+      <div data-testid="page-compare" className="flex flex-col gap-4 p-6">
+        <PageHeader title="Compare sessions" />
+        <p className="text-xs text-muted-foreground">Comparing needs the daemon.</p>
+      </div>
+    );
   }
   return (
     <SessionComparePage
@@ -643,7 +663,7 @@ function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | u
 function DashboardRoute(props: { readonly onOpenFlows: () => void }): ReactElement {
   const client = useContext(DashboardClientContext);
   return (
-    <main data-testid="page-dashboard" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+    <div data-testid="page-dashboard" className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
       <ConsumptionDashboardPage
         client={client}
         onWatch={(): void => { useNavigationStore.getState().setActivePage('watch'); }}
@@ -657,7 +677,7 @@ function DashboardRoute(props: { readonly onOpenFlows: () => void }): ReactEleme
       >
         <DashboardSessions onOpenFlows={props.onOpenFlows} />
       </ConsumptionDashboardPage>
-    </main>
+    </div>
   );
 }
 
@@ -799,7 +819,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
   const isLive = activeRunId !== null;
 
   return (
-    <main
+    <div
       data-testid="page-watch"
       className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
@@ -996,7 +1016,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
           </div>
         )}
       </PageContainer>
-    </main>
+    </div>
   );
 }
 
@@ -1129,12 +1149,18 @@ function AgentsPage(props: {
 export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
   const { workerClient } = props;
   const probe = useLocalModelsStore((s) => s.probe);
+  // The page and what is open on it: another session, project or harness lets a crash go.
+  const openItem = useNavigationStore((s) => `${s.activeSessionId ?? ''}:${s.activeHarnessId ?? ''}`);
+  const openProject = useProjectStore((s) => s.activeProjectId ?? '');
   useEffect((): void => {
     if (workerClient !== undefined && useLocalModelsStore.getState().probe === null) void useLocalModelsStore.getState().check(workerClient);
   }, [workerClient]);
   return (
     <LocalChatModelsProvider models={localChatModels(probe)}>
-      <WorkspacePageSwitch {...props} />
+      {/* Each page in its own boundary: a crash leaves the sidebar and the strips working. */}
+      <ErrorBoundary key={props.activePage} resetKey={`${openItem}:${openProject}`} page onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="page-error-boundary">
+        <WorkspacePageSwitch {...props} />
+      </ErrorBoundary>
     </LocalChatModelsProvider>
   );
 }
@@ -1179,6 +1205,9 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           identityClient={identityClient}
           estimateClient={estimateClient}
           harnessClient={harnessClient}
+          savedFlows={props.savedFlows}
+          onSelectFlow={props.onSelectFlow}
+          onOpenFlowsWith={props.onOpenFlowsWith}
           onOpenWatch={onOpenWatch}
           onSelectWorkspaceProject={onSelectWorkspaceProject}
           onRunSingleAgentFlow={onRunSingleAgentFlow}
@@ -1262,6 +1291,8 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
       );
     case 'compare':
       return <ComparePageRoute spec003Client={spec003Client} />;
+    case 'glossary':
+      return <GlossaryPage />;
     case 'plans':
       return <PlansPage client={workerClient === undefined ? null : planMeterClient} workerClient={workerClient} />;
     default:

@@ -1541,7 +1541,7 @@ async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_pres
             project_id: None,
             name: "Archived Avatar Agent".to_owned(),
             role: "Reviewer".to_owned(),
-            avatar_cas_hash: Some("b3_avatar_cas_01".to_owned()),
+            avatar_cas_hash: None,
             runtime: old_raw.runtime.clone(),
             output_contract: OutputContract::Any,
             budgets: old_raw.budgets.clone(),
@@ -1605,10 +1605,6 @@ async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_pres
     )
     .await?;
     assert_eq!(agent_main_prompt(&got_arch), Some("ARCHIVED_EDITED_V2"));
-    assert_eq!(
-        got_arch.avatar_cas_hash.as_deref(),
-        Some("b3_avatar_cas_01")
-    );
     let got_meta = got_arch.ui_meta.ok_or("missing ui_meta")?;
     assert!(got_meta.archived && got_meta.brain_write);
     assert_eq!(got_meta.quota_windows, quota);

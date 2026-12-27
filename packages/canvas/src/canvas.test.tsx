@@ -13,7 +13,6 @@ import type {
   BrowseDirectoryResponse,
   CancelRunResponse,
   CheckDirectoryResponse,
-  CreateProjectRequest,
   FlowGraph,
   FlowSummary,
   Project,
@@ -745,126 +744,34 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(toggleBtn.getAttribute('aria-label')).toBe('Collapse sidebar');
   });
 
-  it('8) Projects Browser adds a local Git project (zero credentials) via useProjectStore, selects it, applies its repo path to Workspace InputNode, and removes it', async () => {
+  it('8) the sidebar lists the daemon projects once (no second Projects list or add form) and a row opens its project', async () => {
     const mockApi = createMockApiClient();
-    const storedProjects: Project[] = [];
+    const project: Project = {
+      id: 'prj_1', name: 'Alpha Service', description: '', root_path: '/workspace/alpha-service', asset_output_subdir: 'outputs',
+      linked_folders: [], core_instruction: '', created_at_utc_ms: 1_700_000_000_000, updated_at_utc_ms: 1_700_000_000_000,
+    };
     const mockSpec002Client: Spec002ApiClient = {
       ...createSpec002ApiClient('http://127.0.0.1:4310'),
-      listProjects: vi.fn(() => Promise.resolve([...storedProjects])),
+      listProjects: vi.fn(() => Promise.resolve([project])),
       listAgents: vi.fn(() => Promise.resolve([])),
-      createProject: vi.fn((req: CreateProjectRequest) => {
-        const created: Project = {
-          id: `prj_${String(storedProjects.length + 1)}`,
-          name: req.name,
-          description: req.description,
-          root_path: req.root_path,
-          asset_output_subdir: req.asset_output_subdir ?? 'outputs',
-          linked_folders: [],
-          core_instruction: '',
-          created_at_utc_ms: 1_700_000_000_000,
-          updated_at_utc_ms: 1_700_000_000_000,
-        };
-        storedProjects.push(created);
-        return Promise.resolve(created);
-      }),
-      getProject: vi.fn((id: string) => {
-        const found = storedProjects.find((p) => p.id === id);
-        if (found === undefined) {
-          return Promise.reject(new Error(`Missing project ${id}`));
-        }
-        return Promise.resolve(found);
-      }),
+      getProject: vi.fn(() => Promise.resolve(project)),
       listProjectSpecs: vi.fn(() => Promise.resolve([])),
       listProjectFlows: vi.fn(() => Promise.resolve([])),
       listProjectRagStrategies: vi.fn(() => Promise.resolve([])),
-      deleteProject: vi.fn((id: string) => {
-        const idx = storedProjects.findIndex((p) => p.id === id);
-        if (idx >= 0) {
-          storedProjects.splice(idx, 1);
-        }
-        return Promise.resolve();
-      }),
     };
+    render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={mockApi.client} spec002Client={mockSpec002Client} />);
+    const row = await screen.findByTestId(`workspace-switcher-item-${project.id}`);
+    const sidebar = screen.getByTestId('app-sidebar');
+    expect(within(sidebar).getAllByText('Alpha Service')).toHaveLength(1);
+    expect(screen.queryByTestId('projects-browser')).toBeNull();
+    expect(screen.queryByTestId('projects-add-toggle')).toBeNull();
+    expect(screen.queryByTestId('project-add-form')).toBeNull();
 
-    const { container } = render(
-      <FlowWorkbench
-        apiBaseUrl="http://127.0.0.1:4310"
-        apiClient={mockApi.client}
-        spec002Client={mockSpec002Client}
-      />,
-    );
+    fireEvent.click(row);
     await waitFor(() => {
-      expect(mockApi.listFlowsMock).toHaveBeenCalledTimes(1);
+      expect(useProjectStore.getState().activeProjectId).toBe(project.id);
+      expect(screen.getByTestId(`workspace-switcher-item-${project.id}`).getAttribute('data-active')).toBe('true');
     });
-
-    expect(screen.getByTestId('projects-browser')).toBeTruthy();
-
-    // Open inline Add Project form
-    fireEvent.click(screen.getByTestId('projects-add-toggle'));
-    expect(screen.getByTestId('project-add-form')).toBeTruthy();
-    expect(container.querySelector('input[type="password"]')).toBeNull();
-
-    // Fill out Project Name + Local Git Repo Path and submit
-    fireEvent.change(screen.getByTestId('project-name-input'), {
-      target: { value: 'Alpha Service' },
-    });
-    fireEvent.change(screen.getByTestId('project-path-input'), {
-      target: { value: '/workspace/alpha-service' },
-    });
-    fireEvent.click(screen.getByTestId('project-add-submit'));
-
-    // Form closes and new project is added and selected via useProjectStore
-    await waitFor(() => {
-      expect(screen.queryByTestId('project-add-form')).toBeNull();
-    });
-    const addedProject = useProjectStore
-      .getState()
-      .projects.find((project) => project.name === 'Alpha Service');
-    expect(addedProject).toBeDefined();
-    if (addedProject === undefined) {
-      return;
-    }
-
-    const projectRow = screen.getByTestId(`project-item-${addedProject.id}`);
-    expect(projectRow.getAttribute('data-active')).toBe('true');
-    expect(projectRow.textContent).toContain('/workspace/alpha-service');
-
-    // Navigate away to Home, re-select the project in Projects Browser, then click "Apply Repo" to update active Workspace InputNode and return to Flows
-    fireEvent.click(screen.getByTestId('nav-item-home'));
-    expect(screen.getByTestId('page-home')).toBeTruthy();
-
-    fireEvent.click(within(projectRow).getByRole('button', { name: /Alpha Service/i }));
-    await waitFor(() => {
-      expect(screen.getByTestId(`project-apply-repo-${addedProject.id}`)).toBeTruthy();
-    });
-    fireEvent.click(screen.getByTestId(`project-apply-repo-${addedProject.id}`));
-
-    expect(screen.getByTestId('flow-canvas')).toBeTruthy();
-    const workspaceInput = useFlowGraphStore
-      .getState()
-      .nodes.find((node) => node.id === 'input-workspace');
-    expect(workspaceInput).toBeDefined();
-    if (
-      workspaceInput !== undefined &&
-      'Input' in workspaceInput.kind &&
-      workspaceInput.kind.Input.value !== 'Skip' &&
-      'Workspace' in workspaceInput.kind.Input.value
-    ) {
-      expect(workspaceInput.kind.Input.value.Workspace.repo_root).toBe(
-        '/workspace/alpha-service',
-      );
-    }
-
-    // Remove the custom project cleanly via useProjectStore
-    fireEvent.click(screen.getByTestId(`project-remove-${addedProject.id}`));
-    await waitFor(() => {
-      expect(screen.queryByTestId(`project-item-${addedProject.id}`)).toBeNull();
-    });
-    expect(
-      useProjectStore
-        .getState()
-        .projects.some((project) => project.id === addedProject.id),
-    ).toBe(false);
   });
 
   it('9) Bounded Loop renders LoopPackageContainer grid, packages Iterative Harness inside while keeping Exit Summary outside, and + Add Step packages a 2nd step validly', async () => {

@@ -19,6 +19,10 @@ export { Badge } from './Badge';
 export type { BadgeProps, BadgeTone, BadgeVariant } from './Badge';
 
 export { Button } from './Button';
+export { AgentAvatarUrlsContext, agentAvatarSrc, useAgentAvatarUrls } from './agentAvatar';
+export type { AgentAvatarSource, AgentAvatarUrls } from './agentAvatar';
+export { PictureThumbnails, TextWithPictures, casPictureHash, splitPictureLines } from './CasPictureText';
+export type { PictureTextPart, TextWithPicturesProps } from './CasPictureText';
 export { VirtualList, groupByMonth } from './VirtualList';
 export type { VirtualListProps } from './VirtualList';
 export type { ButtonProps, ButtonSize, ButtonVariant } from './Button';
@@ -26,6 +30,7 @@ export type { ButtonProps, ButtonSize, ButtonVariant } from './Button';
 export {
   FIELD_CLASS,
   cn,
+  isDialogOpen,
   isEditableElementFocused,
   joinClassNames,
 } from './classNames';
@@ -44,8 +49,15 @@ export type {
 export { DrawerShell } from './DrawerShell';
 export type { DrawerShellProps } from './DrawerShell';
 
+export { LiveAnnouncer, announce, useAnnounceTransition } from './LiveAnnouncer';
+export { SkipToContentLink, MAIN_CONTENT_ID } from './SkipToContentLink';
+export { trapTab, useFocusReturn } from './focusTrap';
+
 export { ErrorBanner } from './ErrorBanner';
 export type { ErrorBannerProps } from './ErrorBanner';
+
+export { ErrorBoundary, ErrorState } from './ErrorBoundary';
+export type { ErrorBoundaryProps, ErrorStateProps } from './ErrorBoundary';
 
 export { FieldErrorText } from './FieldErrorText';
 export type { FieldErrorTextProps } from './FieldErrorText';
@@ -85,6 +97,9 @@ export type { PanelProps } from './Panel';
 
 export { PortPill } from './PortPill';
 export type { PortPillProps, UiPortDataType } from './PortPill';
+
+export { RelativeTime, formatRelativeTime } from './RelativeTime';
+export type { RelativeTimeProps } from './RelativeTime';
 
 export { PromptTextarea } from './PromptTextarea';
 export type { PromptTextareaProps } from './PromptTextarea';
@@ -233,11 +248,14 @@ export {
   NodeStatusBadge,
   QuotaStatusBadge,
   RunStatusBadge,
+  StatusIndicator,
 } from './StatusBadge';
 export type {
   NodeStatusBadgeProps,
   QuotaStatusBadgeProps,
   RunStatusBadgeProps,
+  StatusIndicatorProps,
+  StatusShape,
   UiNodeStatus,
   UiQuotaKind,
   UiRunStatus,
@@ -245,6 +263,15 @@ export type {
 
 export { SettingRow } from './SettingRow';
 export type { SettingRowControlProps, SettingRowProps } from './SettingRow';
+
+export { GlossaryNavigationProvider, TermHint } from './TermHint';
+export type {
+  GlossaryNavigate,
+  GlossaryNavigationProviderProps,
+  TermHintProps,
+} from './TermHint';
+export { GLOSSARY_TERMS } from './glossary';
+export type { GlossaryTerm, GlossaryTermId } from './glossary';
 
 export { TokenChip } from './TokenChip';
 export type { TokenChipProps } from './TokenChip';
@@ -274,3 +301,6 @@ export { useInvocationRecord } from './useInvocationRecord';
 
 export { PluginSettingsForm } from './PluginSettingsForm';
 export type { PluginSettingsFormProps } from './PluginSettingsForm';
+
+export { AttachmentHostContext, AttachmentPasteZone, PICTURE_TYPES, useAttachmentHost, withAttachmentLinks } from './AttachmentPasteZone';
+export type { AttachmentHost, AttachmentPasteZoneProps, AttachmentUpload, PastedAttachment } from './AttachmentPasteZone';

@@ -5,11 +5,11 @@ import type {
   NewReviewComment, ReviewComment, ReviewCommentId, ReviewCommentPatch, SelectCandidateRequest, SelectCandidateResponse,
   Session, SessionCard,
 } from '@prometheon/contracts';
-import { cardKindLabel, createAssetCatalogApiClient, createMediaReviewApiClient, diffRefusal, relatedCards, useSessionStore } from '@prometheon/domain';
+import { cardKindLabel, createAssetCatalogApiClient, createMediaReviewApiClient, diffRefusal, relatedCards, singleKeyShortcutsEnabled, useSessionStore } from '@prometheon/domain';
 import type { AssetCatalogApiClient, MediaReviewApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
 import type { CardDiffViewerProps, DiffSide } from '@prometheon/inspectors';
-import { Badge, Button, DrawerShell, FIELD_CLASS, isEditableElementFocused } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, FIELD_CLASS, isDialogOpen, isEditableElementFocused } from '@prometheon/ui';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 
@@ -159,7 +159,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     if (!expanded) return undefined;
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.defaultPrevented || isEditableElementFocused(event.target)) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+      if (isDialogOpen()) return;
       event.preventDefault();
       expandCardDiff(false);
     };
@@ -353,6 +353,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
                 onUpdateComment={client?.updateCardComment === undefined ? undefined : updateComment}
                 onDeleteComment={client?.deleteCardComment === undefined ? undefined : deleteComment}
                 media={mediaSupport}
+                singleKeysEnabled={singleKeyShortcutsEnabled}
               />
             </Suspense>
           </div>

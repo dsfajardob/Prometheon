@@ -28,7 +28,7 @@ import type {
   ContextFilesApiClient,
   Spec003ApiClient,
 } from '@prometheon/domain';
-import { Button } from '@prometheon/ui';
+import { ActionMenu, Button, DropdownMenuItem } from '@prometheon/ui';
 import {
   ArrowLeft,
   Bot,
@@ -68,6 +68,8 @@ export interface ProjectWorkspaceViewProps {
   readonly activeTab?: ProjectWorkspaceTab | undefined;
   readonly onSelectTab?: ((tab: ProjectWorkspaceTab) => void) | undefined;
   readonly onBackToProjects: () => void;
+  /** Removes the project from the app (its files stay on disk), as Home's project menu does. */
+  readonly onRemoveProject?: (() => Promise<void>) | undefined;
   readonly projectFlows: readonly ProjectFlowView[];
   readonly agents: readonly AgentProfile[];
   readonly harnesses: readonly HarnessOverview[];
@@ -202,6 +204,7 @@ export function ProjectWorkspaceView(
     activeTab: controlledTab,
     onSelectTab,
     onBackToProjects,
+    onRemoveProject,
     projectFlows,
     agents,
     harnesses,
@@ -256,6 +259,7 @@ export function ProjectWorkspaceView(
 
   const [uncontrolledTab, setUncontrolledTab] =
     useState<ProjectWorkspaceTab>('flows');
+  const [removing, setRemoving] = useState<boolean>(false);
 
   const activeTab: ProjectWorkspaceTab = controlledTab ?? uncontrolledTab;
 
@@ -495,6 +499,23 @@ export function ProjectWorkspaceView(
                 </>
               )}
             </span>
+
+            {onRemoveProject !== undefined ? (
+              <ActionMenu ariaLabel={`More actions for ${project.name}`} testId="workspace-project-menu" className="ml-auto">
+                <DropdownMenuItem
+                  destructive
+                  disabled={removing}
+                  testId="workspace-remove-project"
+                  onSelect={(): void => {
+                    setRemoving(true);
+                    void onRemoveProject().finally(() => { setRemoving(false); });
+                  }}
+                >
+                  <span>{removing ? 'Removing…' : 'Remove'}</span>
+                  <span className="text-[11px] text-muted-foreground">Files stay on disk</span>
+                </DropdownMenuItem>
+              </ActionMenu>
+            ) : null}
           </div>
 
           {/* Focused Workspace Tabs */}

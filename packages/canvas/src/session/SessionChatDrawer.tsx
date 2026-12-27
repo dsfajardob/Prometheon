@@ -1,14 +1,16 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ClipboardEvent, KeyboardEvent, ReactElement } from 'react';
 import type { AgentAttribution, ChatId, ChatLimits, ChatMentionTarget, ChatMessage, ChatMessageId, ChatRole, HarnessOverview, SessionId } from '@prometheon/contracts';
 import {
-  findSecretPatternMatches, getModelsForProvider, selectChatMessages, selectChatSession, selectChatThread, selectIsAwaitingReply,
-  useAgentRosterStore, useChatStore, useNavigationStore, useSessionStore,
+  findSecretPatternMatches, getModelsForProvider, selectChatMessages, selectChatSession, selectChatThread, selectIsAwaitingReply, singleKeyShortcutsEnabled,
+  useAgentRosterStore, useChatStore, useConnectionStore, useNavigationStore, useSessionStore,
 } from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, EventStreamClient } from '@prometheon/domain';
-import { Button, DrawerShell, FIELD_CLASS, Select, SelectItem, cn, isEditableElementFocused } from '@prometheon/ui';
+import { AttachmentPasteZone, Button, DrawerShell, FIELD_CLASS, PICTURE_TYPES, Select, SelectItem, TermHint, cn, isDialogOpen, isEditableElementFocused, useAttachmentHost } from '@prometheon/ui';
+import type { AttachmentUpload, PastedAttachment } from '@prometheon/ui';
 import { MessageSquare, Paperclip, Plus, X } from 'lucide-react';
 import { readAttachment } from './NewSessionModal';
+import { OfflineGuard } from '../ConnectionStatusStrip';
 
 /** Every string the chat shows, in one place for the translation that comes later. */
 const STRINGS = {
@@ -149,22 +151,34 @@ interface MessageItemProps {
   readonly label: string;
   /** Who wrote it, as one line; null on a person's message, a note, or one stored without it. */
   readonly attribution: string | null;
-  /** The names of the thread's files known so far, by artifact id. */
-  readonly fileNames: Readonly<Record<string, string>>;
+  /** The thread's files known so far, by artifact id: their names and whether each is a picture. */
+  readonly fileNames: Readonly<Record<string, ChatFile>>;
   readonly artifacts: ArtifactsApiClient | null;
+  /** The first orchestrator message of the feed explains the word; its repeats stay plain. */
+  readonly explainsRole?: boolean | undefined;
+}
+
+interface ChatFile {
+  readonly name: string;
+  /** A PNG, JPEG, GIF or WebP: drawn as a thumbnail, not only named. */
+  readonly picture: boolean;
 }
 
 /** One message; drawn again only when one of its props changes, not on each keystroke. */
 const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactElement {
-  const { message, label, attribution, fileNames, artifacts } = props;
+  const { message, label, attribution, fileNames, artifacts, explainsRole = false } = props;
   const time = new Date(message.created_at_utc_ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const fileList = message.attachment_ids.length === 0 ? null : (
     <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]">
       {message.attachment_ids.map((id) => {
-        const name = fileNames[id] ?? STRINGS.file;
+        const name = fileNames[id]?.name ?? STRINGS.file;
         return (
           <li key={id} className="min-w-0 max-w-full">
-            {artifacts === null ? <span className="block truncate" title={name}>{name}</span> : (
+            {artifacts === null ? <span className="block truncate" title={name}>{name}</span> : fileNames[id]?.picture === true ? (
+              <a href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" title={name} className={cn('block rounded-md', FOCUS_RING)}>
+                <img src={artifacts.contentUrl(id)} alt={name} loading="lazy" data-testid={`chat-picture-${id}`} className="max-h-32 max-w-full rounded-md border border-border" />
+              </a>
+            ) : (
               <a href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" title={name} className={cn('block truncate rounded-sm text-primary underline-offset-2 hover:underline', FOCUS_RING)}>{name}</a>
             )}
           </li>
@@ -183,7 +197,11 @@ const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactEle
   return (
     <article data-testid={`chat-message-${message.id}`} data-role={message.role} className={cn('rounded-lg px-3 py-2', ROLE_SURFACE[message.role])}>
       <header className="mb-0.5 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
-        <span className={cn('truncate font-medium', message.role === 'agent' ? 'text-status-accent' : 'text-foreground')}>{label}</span>
+        {explainsRole ? (
+          <span className="font-medium text-foreground"><TermHint term="orchestrator" /></span>
+        ) : (
+          <span className={cn('truncate font-medium', message.role === 'agent' ? 'text-status-accent' : 'text-foreground')}>{label}</span>
+        )}
         <time className="shrink-0 tabular-nums" dateTime={new Date(message.created_at_utc_ms).toISOString()}>{time}</time>
       </header>
       {message.content.length > 0 ? <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">{message.content}</p> : null}
@@ -214,7 +232,7 @@ export function SessionChatToggle(props: { readonly open: boolean; readonly onTo
       if (isEditableElementFocused(event.target)) return;
       const source = event.target instanceof Element ? event.target : document.activeElement;
       if (source?.closest(`[data-diff-new-line], ${CHAT_AREA}`) != null) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+      if (isDialogOpen() || !singleKeyShortcutsEnabled()) return;
       event.preventDefault();
       onToggle();
     };
@@ -264,17 +282,27 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const chatId = chosenId ?? listing?.chats.find((c) => c.is_default)?.id ?? listing?.chats[0]?.id ?? null;
   const thread = useChatStore(selectChatThread(chatId ?? ''));
   const messages = useChatStore(selectChatMessages(chatId ?? ''));
+  const firstOrchestratorId = messages.find((m) => m.role === 'orchestrator')?.id;
   const [opened] = useState(() => drafts?.get(sessionId));
   const [draft, setDraft] = useState(opened?.text ?? '');
   const [caret, setCaret] = useState(draft.length);
   const [files, setFiles] = useState<readonly File[]>(opened?.files ?? []);
+  // A pasted picture goes to the project's CAS first; its bytes then go with the message as a file.
+  const pictureHost = useAttachmentHost();
+  const [pictures, setPictures] = useState<readonly PastedAttachment[]>([]);
+  const [pictureFiles, setPictureFiles] = useState<Readonly<Record<string, File>>>({});
+  const uploadPicture = useMemo<AttachmentUpload | null>(() => pictureHost === null ? null : async (file) => {
+    const stored = await pictureHost.upload(file);
+    setPictureFiles((known) => ({ ...known, [stored.hash]: file }));
+    return stored;
+  }, [pictureHost]);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [lastSent, setLastSent] = useState<SentMessage | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   // A reopened draft that ends in an `@` word keeps its list closed until the person types.
   const [dismissedAt, setDismissedAt] = useState<string | null>(`${draft}\0${String(draft.length)}`);
-  const [fileNames, setFileNames] = useState<Readonly<Record<string, string>>>({});
+  const [fileNames, setFileNames] = useState<Readonly<Record<string, ChatFile>>>({});
   const awaiting = useChatStore(lastSent === null ? (): boolean => false : selectIsAwaitingReply(lastSent.chatId, lastSent.id));
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -367,7 +395,8 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     if (artifacts === null || chatId === null || unnamed === '') return undefined;
     let live = true;
     artifacts.listArtifacts({ chat_id: chatId }).then((list) => {
-      if (live) setFileNames((prev) => ({ ...prev, ...Object.fromEntries(list.map((a) => [a.id, a.name])) }));
+      const known = list.map((a): [string, ChatFile] => [a.id, { name: a.name, picture: PICTURE_TYPES.includes(a.mime) || a.mime === 'image/gif' }]);
+      if (live) setFileNames((prev) => ({ ...prev, ...Object.fromEntries(known) }));
     }, () => undefined);
     return (): void => { live = false; };
   }, [artifacts, chatId, unnamed]);
@@ -410,17 +439,21 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     setNotice(null);
   };
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
-    const pasted = Array.from(event.clipboardData.items)
+    const all = Array.from(event.clipboardData.items)
       .filter((item) => item.kind === 'file')
       .map((item) => item.getAsFile())
       .filter((file): file is File => file !== null);
+    // With a project, pictures are left to the paste zone around the composer, which uploads them.
+    const pasted = uploadPicture === null ? all : all.filter((file) => !PICTURE_TYPES.includes(file.type));
     if (pasted.length === 0) return;
-    event.preventDefault();
+    if (pasted.length === all.length) event.preventDefault();
     addFiles(pasted);
   };
 
   const content = draft.trim();
-  const canSend = chatId !== null && listing !== null && !sending && (content.length > 0 || files.length > 0);
+  const offline = useConnectionStore((state) => state.reach === 'offline');
+  const sentFiles = [...files, ...pictures.flatMap((picture) => pictureFiles[picture.hash] ?? [])];
+  const canSend = !offline && chatId !== null && listing !== null && !sending && (content.length > 0 || sentFiles.length > 0);
   // A send that ends gives the focus back to the composer when it fell to the page (a Send button
   // the mouse pressed is disabled meanwhile) or stayed in the chat; never from a field elsewhere.
   const takeFocusBack = (): void => {
@@ -429,7 +462,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   };
   const send = async (): Promise<void> => {
     if (!canSend) return;
-    const problem = limitProblem(content, files, listing.limits);
+    const problem = limitProblem(content, sentFiles, listing.limits);
     if (problem !== null) {
       setNotice(problem);
       takeFocusBack();
@@ -438,7 +471,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     // Until it answers, what it took is no draft; if it fails, it goes back to whichever drawer is open.
     let settle: (back: ChatDraft | null) => void = () => undefined;
     inFlight.current = new Promise((resolve) => { settle = resolve; });
-    let back: ChatDraft | null = { text: draft, files };
+    let back: ChatDraft | null = { text: draft, files: sentFiles };
     // The daemon's own sentence when it refused the message (a 4xx: a secret it found, say); any
     // other failure (the browser's "Failed to fetch") reads as one sentence.
     let refusal: string | null = null;
@@ -452,7 +485,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     } };
     setSending(true);
     try {
-      const attachments = await Promise.all(files.map(readAttachment));
+      const attachments = await Promise.all(sentFiles.map(readAttachment));
       const answer = await useChatStore.getState().sendMessage(watched, chatId, { content, ...(attachments.length > 0 ? { attachments } : {}) });
       if (answer === null) {
         setNotice(refusal ?? STRINGS.sendFailed);
@@ -462,6 +495,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
       followRef.current = true;
       editDraft('', 0);
       setFiles([]);
+      setPictures([]);
       const unknown = answer.route.kind === 'unknown_mention';
       setLastSent({ chatId, id: answer.message.id, unanswered: !answer.dispatched && !unknown });
       // The note listing whom one can ask is stored with the message: fetch it if the stream is late.
@@ -560,6 +594,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
               attribution={message.role === 'orchestrator' || message.role === 'agent' ? attributionText(message.attribution, harnesses) : null}
               fileNames={fileNames}
               artifacts={artifacts}
+              explainsRole={message.id === firstOrchestratorId}
             />
           ))}
           {/* A notice is laid over this line's place: the line steps aside for it, so the two never overlap. */}
@@ -605,6 +640,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
           {notice === null ? null : (
             <p role="alert" data-testid="chat-composer-notice" title={notice} className="absolute inset-x-0 bottom-full mb-1 line-clamp-3 break-words bg-background text-[11px] text-status-warning">{notice}</p>
           )}
+          <AttachmentPasteZone upload={uploadPicture} attachments={pictures} onAttachmentsChange={setPictures} disabled={sending} testId="chat-pictures">
           <textarea
             ref={composerRef}
             rows={3}
@@ -622,6 +658,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
             readOnly={sending}
             className={cn(FIELD_CLASS, 'h-auto w-full resize-none py-2 leading-relaxed')}
           />
+          </AttachmentPasteZone>
           <div className="flex items-center gap-2">
             <input ref={fileInputRef} type="file" multiple hidden data-testid="chat-file-input" onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
             <Button variant="ghost" size="icon-sm" ariaLabel={STRINGS.attach} title={STRINGS.attach} disabled={sending} onClick={() => { fileInputRef.current?.click(); }} className="mr-auto">
@@ -637,9 +674,11 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
                 {STRINGS.chars(chars, limits?.max_chars ?? 0)}
               </span>
             ) : null}
-            <Button variant="secondary" size="sm" testId="chat-send" disabled={!canSend} onClick={() => { void send(); }}>
-              {STRINGS.send}
-            </Button>
+            <OfflineGuard control="chat-send">{() => (
+              <Button variant="secondary" size="sm" testId="chat-send" disabled={!canSend} onClick={() => { void send(); }}>
+                {STRINGS.send}
+              </Button>
+            )}</OfflineGuard>
           </div>
         </div>
       </div>
