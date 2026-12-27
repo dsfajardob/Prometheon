@@ -659,6 +659,7 @@ pub fn collect_types() -> Types {
         .register::<crate::UserProfile>()
         .register::<crate::HourCycle>()
         .register::<crate::DateStyle>()
+        .register::<crate::UiLanguage>()
         .register::<crate::LocalePreferences>()
         .register::<crate::StartPage>()
         .register::<crate::DefaultCli>()

@@ -32,6 +32,15 @@
         } catch (_err) {
           // No copy yet: the settings load sets both.
         }
+        try {
+          var lang = localStorage.getItem('prometheon.locale.v1');
+          if (lang !== 'en' && lang !== 'es') {
+            lang = /^es/i.test(navigator.language || '') ? 'es' : 'en';
+          }
+          document.documentElement.lang = lang;
+        } catch (_err) {
+          document.documentElement.lang = /^es/i.test(navigator.language || '') ? 'es' : 'en';
+        }
       })();
     </script>
   </head>
