@@ -18,6 +18,7 @@ import type {
   AfterCadence,
   AgentId,
   AgentProfile,
+  NodeReplacementMessage,
   EdgeInteraction,
   EdgeKind,
   FlowDefaultPinDef,
@@ -74,6 +75,20 @@ import {
   validateProposedEdge,
 } from './validation';
 import type { SemanticValidationContext } from './validation';
+
+/** A connection error as data: the English `text` the store shows, and the messages that say it in the person's language. */
+export interface ConnectionErrorNote {
+  readonly text: string;
+  readonly messages: readonly NodeReplacementMessage[];
+}
+
+const connectionError = (
+  text: string,
+  messages: readonly NodeReplacementMessage[],
+): { readonly lastConnectionError: string; readonly lastConnectionErrorNote: ConnectionErrorNote } => ({
+  lastConnectionError: text,
+  lastConnectionErrorNote: { text, messages },
+});
 
 export interface ConnectEdgeParams {
   readonly sourceNode: NodeId;
@@ -292,6 +307,8 @@ export interface FlowGraphStoreState {
   readonly isValidatingDraft: boolean;
   readonly validationContext: SemanticValidationContext | null;
   readonly lastConnectionError: string | null;
+  /** `lastConnectionError` as data, while it is that same text (`text`); the screen says it in the person's language. */
+  readonly lastConnectionErrorNote?: ConnectionErrorNote | null;
   readonly isDirty: boolean;
   readonly loadedRevision: number | null;
   readonly revisionsByFlowId: Readonly<Record<FlowId, number>>;
@@ -2682,7 +2699,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
 
       if (chosenSourcePort === null || chosenTargetPort === null) {
         set({
-          lastConnectionError: `No compatible data ports between "${sourceNode.label}" and "${targetNode.label}".`,
+          ...connectionError(`No compatible data ports between "${sourceNode.label}" and "${targetNode.label}".`, [
+            { code: 'no_compatible_ports', source: sourceNode.label, target: targetNode.label },
+          ]),
         });
         return { ok: false, errors: [] };
       }
@@ -3126,19 +3145,14 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         'Start' in targetNode.kind ||
         'End' in targetNode.kind
       ) {
-        const message =
-          targetNode === undefined
-            ? `Node "${replacementNode.id}" was not found.`
-            : 'Start and End are flow boundary anchors and cannot be replaced.';
-        set({ lastConnectionError: message });
+        set(targetNode === undefined
+          ? connectionError(`Node "${replacementNode.id}" was not found.`, [{ code: 'node_missing', node: replacementNode.id }])
+          : connectionError('Start and End are flow boundary anchors and cannot be replaced.', [{ code: 'boundary' }]));
         return { ok: false, errors: [] };
       }
 
       if ('Start' in replacementNode.kind || 'End' in replacementNode.kind) {
-        set({
-          lastConnectionError:
-            'Cannot replace a node with a Start or End boundary anchor.',
-        });
+        set(connectionError('Cannot replace a node with a Start or End boundary anchor.', [{ code: 'replace_with_boundary' }]));
         return { ok: false, errors: [] };
       }
 
@@ -3211,11 +3225,10 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       });
 
       if (!evaluation.isReplaceable) {
-        set({
-          lastConnectionError:
-            evaluation.nonReplaceableReason ??
-            `Node "${targetNodeId}" cannot be replaced.`,
-        });
+        set(connectionError(
+          evaluation.nonReplaceableReason ?? `Node "${targetNodeId}" cannot be replaced.`,
+          [evaluation.nonReplaceableMessage ?? { code: 'cannot_replace', node: targetNodeId }],
+        ));
         return { ok: false, errors: [] };
       }
 
@@ -3229,16 +3242,12 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           candidate.candidateId === `agent:${candidateId}`,
       );
       if (matched === undefined) {
-        set({
-          lastConnectionError: `Replacement candidate "${candidateId}" was not found.`,
-        });
+        set(connectionError(`Replacement candidate "${candidateId}" was not found.`, [{ code: 'candidate_missing', candidate: candidateId }]));
         return { ok: false, errors: [] };
       }
 
       if (!matched.compatible) {
-        set({
-          lastConnectionError: matched.incompatibilityReasons.join(' '),
-        });
+        set(connectionError(matched.incompatibilityReasons.join(' '), matched.incompatibilityMessages ?? []));
         return { ok: false, errors: [] };
       }
 

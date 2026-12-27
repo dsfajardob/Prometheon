@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import { isPassiveRasterImageMime } from '@prometheon/contracts';
 import type { AssetCatalogId, AssetCatalogRecord, FlowNode, NodeRuntimeState } from '@prometheon/contracts';
+import { useI18n } from '@prometheon/ui';
 import { buildAssetUrl, extractAssetHandles, formatBytes } from './AssetAndDiffPanel';
 
 export interface NodeAssetThumbnailsProps {
@@ -57,12 +58,13 @@ function collectThumbs(props: NodeAssetThumbnailsProps): readonly Thumb[] {
 /** Compact passive-image thumbnail strip for `NodeInspectorDrawer` with prompts/descriptions. */
 export function NodeAssetThumbnails(props: NodeAssetThumbnailsProps): ReactElement | null {
   const items = collectThumbs(props);
+  const { t } = useI18n();
   if (items.length === 0) return null;
   const rowCls = 'flex w-full items-start gap-2 rounded-md border border-border bg-muted/40 p-1.5';
   return (
-    <section data-testid="node-asset-thumbnails" aria-label="Node media thumbnails" className="space-y-1.5 rounded-md border border-border bg-card p-2.5">
+    <section data-testid="node-asset-thumbnails" aria-label={t('assetThumbs.aria')} className="space-y-1.5 rounded-md border border-border bg-card p-2.5">
       <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <span className="font-medium text-card-foreground">Media outputs</span>
+        <span className="font-medium text-card-foreground">{t('assetThumbs.title')}</span>
         <span className="tabular-nums">{String(items.length)}</span>
       </div>
       <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">

@@ -88,6 +88,7 @@ import {
 } from '@prometheon/ui';
 import type { GlossaryTermId, Locale } from '@prometheon/ui';
 import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
+import { connectionErrorText } from './connectionErrorText';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
 import { RecoveryBannerStrip } from './RecoveryBannerStrip';
 import { StartupWarningStrip } from './workspace/ProjectEnvironmentPanel';
@@ -314,6 +315,10 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const lastConnectionError = useFlowGraphStore(
     (state) => state.lastConnectionError,
   );
+  const lastConnectionErrorNote = useFlowGraphStore(
+    (state) => state.lastConnectionErrorNote,
+  );
+  const { locale: bannerLocale } = useI18n();
   const clearConnectionError = useFlowGraphStore(
     (state) => state.clearConnectionError,
   );
@@ -1238,10 +1243,12 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     return [...byId.values()];
   }, [activeFlowGraph, createdFlows, flowTemplates]);
 
+  // Said again on every render, so a language change shows at once (`bannerLocale` re-renders this screen).
+  const shownConnectionError = lastConnectionError === null ? null : connectionErrorText(lastConnectionError, lastConnectionErrorNote);
   const bannerMessages = useMemo<readonly string[]>(() => {
     const messages: string[] = [];
-    if (lastConnectionError !== null && lastConnectionError.length > 0) {
-      messages.push(lastConnectionError);
+    if (shownConnectionError !== null && shownConnectionError.length > 0) {
+      messages.push(shownConnectionError);
     }
     for (const validationError of validationErrors) {
       messages.push(formatValidationError(validationError, activeFlowGraph));
@@ -1250,14 +1257,16 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       messages.push(apiError);
     }
     return messages;
-  }, [lastConnectionError, validationErrors, apiErrors, activeFlowGraph]);
+  }, [shownConnectionError, validationErrors, apiErrors, activeFlowGraph]);
 
-  const bannerTitle =
+  const bannerTitle = translate(
+    bannerLocale,
     lastConnectionError !== null
-      ? 'Connection Rejected'
+      ? 'flowWorkbench.banner.connection'
       : apiErrors.length > 0
-        ? 'API / Validation Error'
-        : 'Graph Validation Error';
+        ? 'flowWorkbench.banner.api'
+        : 'flowWorkbench.banner.graph',
+  );
 
   const canDismissBanner = lastConnectionError !== null || apiErrors.length > 0;
 

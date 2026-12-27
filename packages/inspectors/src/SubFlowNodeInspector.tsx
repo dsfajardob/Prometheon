@@ -135,7 +135,7 @@ export function SubFlowNodeInspector(props: InspectorPanelProps): ReactElement {
 
         <fieldset disabled={readOnly} data-testid="subflow-inspector-settings" className="m-0 space-y-5 border-0 p-0 disabled:opacity-60">
           <NativeSelect
-            id={`subflow-output-${node.id}`} label="Returns" value={sub.output_kind} options={OUTPUT_KINDS.map((k) => ({ value: k, label: k }))}
+            id={`subflow-output-${node.id}`} label={t('subflowInspector.returns')} value={sub.output_kind} options={OUTPUT_KINDS.map((k) => ({ value: k, label: k }))}
             onChange={(v): void => { const kind = OUTPUT_KINDS.find((k) => k === v); if (kind !== undefined) update({ output_kind: kind }); }}
             testId="subflow-inspector-output-kind"
           />

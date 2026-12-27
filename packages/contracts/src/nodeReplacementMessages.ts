@@ -30,4 +30,9 @@ export type NodeReplacementMessage =
   | { readonly code: 'not_found'; readonly node: string }
   | { readonly code: 'boundary' }
   | { readonly code: 'input_label'; readonly mode: FlowInputMediaKind }
-  | { readonly code: 'loop_subtitle' };
+  | { readonly code: 'loop_subtitle' }
+  | { readonly code: 'no_compatible_ports'; readonly source: string; readonly target: string }
+  | { readonly code: 'node_missing'; readonly node: string }
+  | { readonly code: 'replace_with_boundary' }
+  | { readonly code: 'cannot_replace'; readonly node: string }
+  | { readonly code: 'candidate_missing'; readonly candidate: string };
