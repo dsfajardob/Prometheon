@@ -206,7 +206,8 @@ const fn exceeds_cutoff(watermark: u64, since_seq: u64) -> bool {
 }
 
 /// Pure predicate selecting session-level status, turn, gate, limit and invocation start/end
-/// events for `/ws/global` (the start and end carry ids only, no text).
+/// events for `/ws/global`. The start carries ids only; the end adds `output_summary` (at most
+/// 240 characters, secrets masked).
 #[must_use]
 pub fn is_global_stream_event(stored: &StoredEvent) -> bool {
     has_session_kind(stored, GLOBAL_SESSION_KINDS)
