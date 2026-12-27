@@ -3188,6 +3188,8 @@ export type DashboardRow = {
 	cached_tokens: number,
 	/**  Runs (of `runs`) whose CLI reported no tokens: the token sums leave them out. */
 	tokens_not_reported?: number | null,
+	/**  Runs (of `runs`) whose CLI reported no cached count: `cached_tokens` leaves them out. */
+	cached_not_reported?: number | null,
 	money: MoneyBreakdown,
 	last_run_at_utc_ms?: number | null,
 	/**  A removed project, a deleted session or kept totals. */

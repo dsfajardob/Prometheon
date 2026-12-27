@@ -12,7 +12,7 @@ const COLUMNS: readonly { readonly key: string; readonly label: string; readonly
   { key: 'runs', label: 'Runs', cell: (r) => r.runs.toLocaleString() },
   { key: 'sessions', label: 'Sessions', cell: (r) => r.sessions.toLocaleString() },
   { key: 'tokens', label: 'Tokens', cell: (r) => tokensShown(r.input_tokens + r.output_tokens, r.runs, r.tokens_not_reported) },
-  { key: 'cached_tokens', label: 'Cached', cell: (r) => tokensShown(r.cached_tokens, r.runs, r.tokens_not_reported) },
+  { key: 'cached_tokens', label: 'Cached', cell: (r) => tokensShown(r.cached_tokens, r.runs, Math.max(r.cached_not_reported ?? 0, r.tokens_not_reported ?? 0)) },
   { key: 'billed_usd', label: 'Billed', cell: (r) => moneyFigures(r.money, r.runs).billed },
   { key: 'api_equivalent_usd', label: 'API-equivalent', cell: (r) => moneyFigures(r.money, r.runs).apiEquivalent },
   {

@@ -381,13 +381,14 @@ pub fn dashboard_csv(rows: &[DashboardRow]) -> String {
         let m = &r.money;
         // No run of the row gave a count, or a figure: an empty cell, never 0.
         let not_reported = r.tokens_not_reported.unwrap_or(0);
-        let count = |n: u64| {
-            if r.runs > 0 && not_reported >= r.runs {
+        let count = |n: u64, silent: u32| {
+            if r.runs > 0 && silent >= r.runs {
                 String::new()
             } else {
                 n.to_string()
             }
         };
+        let cached_silent = r.cached_not_reported.unwrap_or(0).max(not_reported);
         let none_priced = r.runs > 0
             && m.unpriced_runs >= r.runs
             && m.billed_usd <= 0.0
@@ -398,9 +399,9 @@ pub fn dashboard_csv(rows: &[DashboardRow]) -> String {
             csv_field(&r.label),
             r.runs.to_string(),
             r.sessions.to_string(),
-            count(r.input_tokens),
-            count(r.output_tokens),
-            count(r.cached_tokens),
+            count(r.input_tokens, not_reported),
+            count(r.output_tokens, not_reported),
+            count(r.cached_tokens, cached_silent),
             not_reported.to_string(),
             csv_money(
                 m.billed_usd,
@@ -590,6 +591,7 @@ mod tests {
             output_tokens: 2,
             cached_tokens: 0,
             tokens_not_reported: Some(0),
+            cached_not_reported: Some(0),
             money: MoneyBreakdown {
                 billed_usd: 0.0,
                 plan_api_equivalent_usd: 1.5,
@@ -608,6 +610,7 @@ mod tests {
             input_tokens: 0,
             output_tokens: 0,
             tokens_not_reported: Some(2),
+            cached_not_reported: Some(2),
             money: MoneyBreakdown {
                 unpriced_runs: 2,
                 plan_unpriced_runs: 2,
@@ -616,8 +619,21 @@ mod tests {
             last_run_at_utc_ms: None,
             ..row.clone()
         };
-        let csv = dashboard_csv(&[row, silent]);
-        let lines: Vec<&str> = csv.split("\r\n").skip(1).take(2).collect();
+        // Input and output reported, no cached count: only the cached cell is empty.
+        let no_cache = DashboardRow {
+            key: "ses_3".into(),
+            label: "No cache".into(),
+            cached_not_reported: Some(3),
+            ..row.clone()
+        };
+        let csv = dashboard_csv(&[row, silent, no_cache]);
+        let lines: Vec<&str> = csv.split("\r\n").skip(1).take(3).collect();
+        assert!(
+            lines
+                .get(2)
+                .is_some_and(|l| l.starts_with("session,ses_3,No cache,3,1,10,2,,0,")),
+            "{lines:?}"
+        );
         assert_eq!(
             lines.first().copied(),
             Some(

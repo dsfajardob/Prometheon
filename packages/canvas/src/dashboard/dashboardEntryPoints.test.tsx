@@ -118,6 +118,12 @@ describe('Dashboard entry points (1440x900)', () => {
     expect(screen.getByTestId('folder-usage-fld_web').textContent).toContain('tokens not reported · not priced billed · not priced API-equivalent');
   });
 
+  it('a period where nothing ran reads $0.00, not "not priced"', () => {
+    render(<RecentMoneyTiles summary={{ ...recent, runs: 0, sessions: 0, tokens: 0, money: { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 0 } }} />);
+    expect(screen.getByTestId('recent-billed').textContent).toBe('$0.00');
+    expect(screen.getByTestId('recent-api-equivalent').textContent).toBe('$0.00');
+  });
+
   it("a session's usage opens the dashboard at that session and counts its runs' sub-agents", async () => {
     const run = (id: string, subAgents: number | undefined): InvocationRecord => ({
       id, run_id: 'run_1', node_id: 'dev', agent_id: 'dev', iteration: 1, is_demo: false, succeeded: true, started_at_utc_ms: 1,

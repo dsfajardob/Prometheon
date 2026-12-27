@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS usage_kept (
     -- Runs that reported no tokens, and the money as on the records (NULL costs left out and
     -- counted in the unpriced counts, never a 0).
     tokens_not_reported_runs INTEGER NOT NULL DEFAULT 0,
+    -- Runs that reported no cached count (a sum of the others, never a 0 for them).
+    cached_not_reported_runs INTEGER NOT NULL DEFAULT 0,
     billed_usd REAL NOT NULL DEFAULT 0,
     plan_api_equivalent_usd REAL NOT NULL DEFAULT 0,
     billed_priced_runs INTEGER NOT NULL DEFAULT 0,

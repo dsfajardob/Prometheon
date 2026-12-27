@@ -170,12 +170,16 @@ export interface MoneyFigures {
   readonly billed: string;
   readonly apiEquivalent: string;
   readonly notes: readonly string[];
-  /** `false` when no run of them has a figure: both read "not priced". */
+  /** `false` when runs ran and none of them has a figure: both read "not priced". */
   readonly priced: boolean;
 }
 
-/** Money as every screen shows it: "not priced" when no run has a figure, never $0; "at least" when some runs have none. */
+/**
+ * Money as every screen shows it: $0.00 when nothing ran, "not priced" when runs ran and none has a figure (never $0),
+ * "at least" when some runs have none.
+ */
 export function moneyFigures(money: MoneyBreakdown | null | undefined, counted: number): MoneyFigures {
+  if (money != null && counted === 0) return { billed: formatDollars(0), apiEquivalent: formatDollars(0), notes: [], priced: true };
   const noFigure = money != null && money.unpriced_runs >= counted && money.billed_usd <= 0 && money.plan_api_equivalent_usd <= 0;
   if (money == null || counted === 0 || noFigure) {
     return { billed: NOT_PRICED, apiEquivalent: NOT_PRICED, notes: [], priced: false };

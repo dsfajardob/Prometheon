@@ -40,6 +40,8 @@ pub struct Group {
     pub output_tokens: u64,
     pub cached_tokens: u64,
     pub tokens_not_reported: u32,
+    /// Runs whose CLI reported no cached count (those with no count at all included).
+    pub cached_not_reported: u32,
     pub runs_checked: u32,
     pub runs_valid: u32,
     pub money: MoneyBreakdown,
@@ -137,6 +139,7 @@ pub async fn record_groups(
             COUNT(*) AS runs, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
             SUM(cached_tokens) AS cached_tokens,
             SUM(input_tokens IS NULL AND output_tokens IS NULL AND cached_tokens IS NULL) AS not_reported,
+            SUM(cached_tokens IS NULL) AS cached_not_reported,
             SUM(valid_output IS NOT NULL) AS checked, SUM(valid_output = 1) AS valid,
             MAX(started_at_utc_ms) AS last_at, {MONEY_SUMS}
          FROM usage_records
@@ -157,6 +160,7 @@ pub async fn record_groups(
                 output_tokens: tokens(row, "output_tokens")?.unwrap_or(0),
                 cached_tokens: tokens(row, "cached_tokens")?.unwrap_or(0),
                 tokens_not_reported: count(row, "not_reported")?,
+                cached_not_reported: count(row, "cached_not_reported")?,
                 runs_checked: count(row, "checked")?,
                 runs_valid: count(row, "valid")?,
                 money: money_of(row)?,
@@ -182,7 +186,8 @@ pub async fn kept_groups(pool: &SqlitePool, q: &StoreQuery<'_>) -> Result<Vec<Gr
     let sql = format!(
         "SELECT {key} AS k, entity_id, local_day, SUM(runs) AS runs, SUM(input_tokens) AS input_tokens,
             SUM(output_tokens) AS output_tokens, SUM(cached_tokens) AS cached_tokens,
-            SUM(tokens_not_reported_runs) AS not_reported, SUM(billed_usd) AS billed_usd,
+            SUM(tokens_not_reported_runs) AS not_reported,
+            SUM(cached_not_reported_runs) AS cached_not_reported, SUM(billed_usd) AS billed_usd,
             SUM(plan_api_equivalent_usd) AS api_equivalent_usd,
             SUM(billed_unpriced_runs + plan_unpriced_runs) AS unpriced_runs,
             SUM(billed_priced_runs) AS billed_priced_runs,
@@ -207,6 +212,7 @@ pub async fn kept_groups(pool: &SqlitePool, q: &StoreQuery<'_>) -> Result<Vec<Gr
                 output_tokens: tokens(row, "output_tokens")?.unwrap_or(0),
                 cached_tokens: tokens(row, "cached_tokens")?.unwrap_or(0),
                 tokens_not_reported: count(row, "not_reported")?,
+                cached_not_reported: count(row, "cached_not_reported")?,
                 money: money_of(row)?,
                 ..Group::default()
             })
@@ -300,8 +306,8 @@ pub async fn pinned_measures(
 }
 
 /// The store's runs going now (queued or running), left out of every figure until they finish,
-/// as far as the runs table can scope them: a session's runs are those with an invocation of
-/// it, a flow filter is the run's flow. At Folder level, or with a filter the runs cannot
+/// as far as the runs table can scope them: a session's runs are those of its invocations or
+/// run events, a flow filter is the run's flow. At Folder level, or with a filter the runs cannot
 /// answer (CLI, model, agent, trigger), none are counted.
 pub async fn active_runs(
     pool: &SqlitePool,
@@ -317,8 +323,15 @@ pub async fn active_runs(
     }
     let mut sql = "SELECT id FROM runs WHERE status IN ('Queued', 'Running')".to_owned();
     let mut binds = Vec::new();
+    // A run's session as `find_session_for_run` reads it: an ended invocation's, else its run
+    // events' (they carry it from the first one, while the first agent still runs).
     if let (DashboardLevel::Session, Some(session)) = (p.level, &p.session_id) {
-        sql.push_str(" AND id IN (SELECT run_id FROM invocations WHERE session_id = ?)");
+        sql.push_str(
+            " AND COALESCE(
+                (SELECT session_id FROM invocations WHERE run_id = runs.id AND session_id IS NOT NULL LIMIT 1),
+                (SELECT session_id FROM events WHERE run_id = runs.id AND session_id IS NOT NULL LIMIT 1)
+            ) = ?",
+        );
         binds.push(session.0.clone());
     }
     if let Some(flow) = &p.flow_id {
@@ -406,7 +419,7 @@ pub async fn session_runs(
         "SELECT invocation_id AS k, node_id || ' · ' || COALESCE(model, harness_id, 'CLI not reported') AS label,
             session_id, 0 AS bar, 1 AS runs, input_tokens, output_tokens, cached_tokens,
             (input_tokens IS NULL AND output_tokens IS NULL AND cached_tokens IS NULL) AS not_reported,
-            started_at_utc_ms AS last_at, {MONEY_SUMS}
+            (cached_tokens IS NULL) AS cached_not_reported, started_at_utc_ms AS last_at, {MONEY_SUMS}
          FROM usage_records
          WHERE is_demo = 0 AND started_at_utc_ms >= {} AND started_at_utc_ms < {}{where_more}
          GROUP BY invocation_id ORDER BY started_at_utc_ms DESC LIMIT {}",
@@ -428,6 +441,7 @@ pub async fn session_runs(
             output_tokens: tokens(row, "output_tokens")?.unwrap_or(0),
             cached_tokens: tokens(row, "cached_tokens")?.unwrap_or(0),
             tokens_not_reported: count(row, "not_reported")?,
+            cached_not_reported: count(row, "cached_not_reported")?,
             money: money_of(row)?,
             last_run_at_utc_ms: row.try_get("last_at")?,
             ..Group::default()

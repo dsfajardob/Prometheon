@@ -162,8 +162,9 @@ describe('DashboardPage (1440x900)', () => {
     const unpriced = { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 11, billed_priced_runs: 0, billed_unpriced_runs: 0, plan_priced_runs: 0, plan_unpriced_runs: 11 };
     const silent: DashboardRow = { ...row('prj_quiet', 'Quiet', 'project', 'project', 11), input_tokens: 0, output_tokens: 0, cached_tokens: 0, tokens_not_reported: 11, money: unpriced };
     const partial: DashboardRow = { ...row('prj_part', 'Part', 'project', 'project', 4), tokens_not_reported: 1 };
+    const noCache: DashboardRow = { ...row('prj_nocache', 'No cache', 'project', 'project', 5), cached_tokens: 0, cached_not_reported: 5 };
     const client = fakeClient((p) => ({
-      ...answer(p), rows: [silent, partial],
+      ...answer(p), rows: [silent, partial, noCache],
       tokens: { current: 0, previous: null, change_percent: null }, billed_usd: { current: 0, previous: 0, change_percent: null },
       money: unpriced, runs: 11, tokens_not_reported: 11,
     }));
@@ -174,6 +175,8 @@ describe('DashboardPage (1440x900)', () => {
     };
     expect(await cells('Quiet')).toEqual(['Quiet', '11', '1', 'not reported', 'not reported', 'not priced', 'not priced', '—']);
     expect((await cells('Part')).slice(3, 5)).toEqual(['at least 120', 'at least 5']);
+    // Input and output reported, no cached count: Cached reads not reported, never 0.
+    expect((await cells('No cache')).slice(3, 5)).toEqual(['120', 'not reported']);
     expect(screen.getByTestId('big-tokens').textContent).toContain('not reported');
     expect(screen.getByTestId('big-billed_usd').textContent).toContain('not priced');
     expect(screen.getByTestId('big-billed_usd').textContent).toContain('Same as the period before');

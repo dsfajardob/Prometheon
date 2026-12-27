@@ -695,7 +695,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                                   void runDeleteProject(project.id);
                                 }}
                               >
-                                <span>Remove metadata</span>
+                                <span>Remove from Prometheon</span>
                                 <Trash2 aria-hidden="true" />
                               </DropdownMenuItem>
                             </ActionMenu>

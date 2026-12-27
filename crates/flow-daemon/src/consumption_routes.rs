@@ -58,6 +58,7 @@ fn add(into: &mut Group, g: &Group) {
     into.output_tokens += g.output_tokens;
     into.cached_tokens += g.cached_tokens;
     into.tokens_not_reported += g.tokens_not_reported;
+    into.cached_not_reported += g.cached_not_reported;
     into.runs_checked += g.runs_checked;
     into.runs_valid += g.runs_valid;
     let (m, n) = (&mut into.money, &g.money);
@@ -265,6 +266,7 @@ fn to_row(key: String, s: RowSum) -> DashboardRow {
         output_tokens: s.g.output_tokens,
         cached_tokens: s.g.cached_tokens,
         tokens_not_reported: Some(s.g.tokens_not_reported),
+        cached_not_reported: Some(s.g.cached_not_reported),
         money: s.g.money,
         last_run_at_utc_ms: s.g.last_run_at_utc_ms,
         removed: s.removed,
@@ -663,8 +665,8 @@ async fn get_dashboard(
     Ok(Json(response))
 }
 
-/// The same rows as `GET /api/dashboard`, filtered and sorted alike (every row), as RFC 4180
-/// CSV.
+/// The same rows as `GET /api/dashboard`, filtered and sorted alike, as RFC 4180 CSV: every
+/// row of the level (the Session level: its newest 500 runs, as its table).
 async fn get_dashboard_csv(
     State(state): State<AppState>,
     Query(p): Query<DashboardQueryParams>,

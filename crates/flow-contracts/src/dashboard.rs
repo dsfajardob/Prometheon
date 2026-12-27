@@ -224,6 +224,9 @@ pub struct DashboardRow {
     /// Runs (of `runs`) whose CLI reported no tokens: the token sums leave them out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens_not_reported: Option<u32>,
+    /// Runs (of `runs`) whose CLI reported no cached count: `cached_tokens` leaves them out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_not_reported: Option<u32>,
     pub money: MoneyBreakdown,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]

@@ -71,6 +71,7 @@ function parseRow(value: unknown, field: string): DashboardRow {
     kind: oneOf(rec['kind'], ROW_KINDS, `${field}.kind`), opens,
     runs: n('runs'), sessions: n('sessions'), input_tokens: n('input_tokens'), output_tokens: n('output_tokens'),
     cached_tokens: n('cached_tokens'), tokens_not_reported: expectNullableNumber(rec['tokens_not_reported'], `${field}.tokens_not_reported`),
+    cached_not_reported: expectNullableNumber(rec['cached_not_reported'], `${field}.cached_not_reported`),
     money: parseMoney(rec['money'], `${field}.money`) ?? NO_MONEY,
     last_run_at_utc_ms: expectNullableNumber(rec['last_run_at_utc_ms'], `${field}.last_run_at_utc_ms`),
     removed: rec['removed'] === undefined ? false : expectBoolean(rec['removed'], `${field}.removed`),

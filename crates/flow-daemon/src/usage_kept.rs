@@ -21,10 +21,11 @@ pub(crate) async fn keep_tree_usage(
     let sql = format!(
         "INSERT INTO usage_kept (local_day, entity_kind, entity_id,
             folder_id, trigger_id, harness_id, model, agent_id, flow_id, runs, input_tokens,
-            output_tokens, cached_tokens, tokens_not_reported_runs, billed_usd,
+            output_tokens, cached_tokens, tokens_not_reported_runs, cached_not_reported_runs, billed_usd,
             plan_api_equivalent_usd, billed_priced_runs, billed_unpriced_runs, plan_priced_runs,
             plan_unpriced_runs)
          SELECT day, 'session', ?1, folder, trig, cli, model, agent, flow, runs, input, output, cached, not_reported,
+            cached_not_reported,
             billed_usd, api_equivalent_usd, billed_priced_runs, billed_unpriced_runs,
             plan_priced_runs, plan_unpriced_runs
          FROM (SELECT date((started_at_utc_ms + ?2) / 1000, 'unixepoch') AS day,
@@ -34,7 +35,7 @@ pub(crate) async fn keep_tree_usage(
                 COALESCE(SUM(input_tokens), 0) AS input, COALESCE(SUM(output_tokens), 0) AS output,
                 COALESCE(SUM(cached_tokens), 0) AS cached,
                 SUM(input_tokens IS NULL AND output_tokens IS NULL AND cached_tokens IS NULL)
-                    AS not_reported, {MONEY_SUMS}
+                    AS not_reported, SUM(cached_tokens IS NULL) AS cached_not_reported, {MONEY_SUMS}
             FROM usage_records WHERE is_demo = 0 AND {TREE}
             GROUP BY day, folder, trig, cli, model, agent, flow)"
     );
