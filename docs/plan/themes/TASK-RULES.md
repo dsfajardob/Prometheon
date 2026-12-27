@@ -10,3 +10,4 @@
 - The UI must be PERFECT: follow DESIGN.md's token discipline, keep layouts stable and accessible, and attach before/after captures for `[visual]` tasks.
 - When you find a contract gap, don't invent around it. Report it to the orchestrator in your final report.
 - Final report, short: the commit tip, what was done, the gate exit, anything left or blocked, and any contract gap.
+- Privacy: some proposal pictures (`screens/03-harness-*.jpg` of kiln, bitfire, ink_2) show a local folder path of this machine. Never copy proposal pictures into a theme pack, a fixture or any repo; packs carry only their own assets.
