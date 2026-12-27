@@ -14,7 +14,8 @@ Decided by the user on 2026-12-27. This is the first step of Line C. It starts o
   - Prometheon can't answer for what it does.
 
   The notice names the plugin's author and the grants it requests. The user must confirm it, and the user can turn the plugin off or uninstall it from the same place. A language pack is data only, so it gets a lighter notice: translated by its author, not reviewed by Prometheon. Diagnostics lists the installed plugins and packs, so a problem report shows when outside code is involved.
-- **The three-folder layout is our development setup only.** The user's real install and user testing never run from these repos. The core never looks for plugins or packs in sibling folders: it finds them only through its normal install path. A developer who wants to wire the folders together does that on their own.
+- **The folder layout is our development setup, and our dev build always shows the extensions.** The layout is `prometheon/`, `plugins/`, `languages/` and `themes/`. The user's real install and user testing never run from these repos. The core product never looks for extensions in sibling folders; it finds them only through its install path. **For our development flow, Knowledge, Prompt Lab, Spanish and our themes are standard** (user, 2026-12-27): a dev-only script in the core repo (`scripts/dev/sync-extensions.mjs`, run by the dev start command) installs every sibling extension into the dev instance's data folder through the same public install API (preview, then confirm; the developer is the one confirming), and reinstalls one whenever its folder changed. So every core change is seen together with the plugins, languages and themes. Their code and tests stay in their own repos: the core gate never runs them.
+- **Plugins work with every theme.** We will ship 5 themes (the user specifies them). Every plugin screen must look right and stay usable under all 5, including the second navigation model and the second node card. Plugin screens are declared views that the core draws, so they inherit the theme. The core proves it with a check that renders each plugin view kind, and each slot (page, project section, session view section, inspector panel, agent section), under each of the 5 themes at 1440x900. A plugin repo can run the same check on its own views.
 
 ## Decisions
 
@@ -32,8 +33,9 @@ Decided by the user on 2026-12-27. This is the first step of Line C. It starts o
 3. Spanish works once installed: install the pack, pick Español in Settings, and the app reads in Spanish. Uninstall it, and the app falls back to English.
 4. Knowledge and Prompt Lab work once installed and turned on: their screens are drawn from declared views, and Prompt Lab runs experiments through the run API after the user grants it. With no plugin installed, the app shows only the Plugins section of Settings.
 5. Installing a plugin shows the third-party notice (author, "runs programs on this computer", the requested grants, "not checked by Prometheon"). Nothing is installed until the user confirms. A language pack shows the lighter notice. Diagnostics lists what is installed.
-6. The core finds plugins and packs only through its install path. Nothing reads `../plugins` or `../languages`.
-7. The interfaces are documented in the core repo: `docs/PLUGINS.md` (manifest, declared views, run API, grants) and `docs/LANGUAGES.md` (pack format, keys, how to test a pack).
+6. The core product finds extensions only through its install path; only the dev script `scripts/dev/sync-extensions.mjs` reads `../plugins`, `../languages` and `../themes`, and it installs them through the public API. The dev start command shows every sibling extension.
+7. Every plugin view kind and slot renders correctly under each of the 5 shipped themes (the core's themed-views check is green).
+8. The interfaces are documented in the core repo: `docs/PLUGINS.md` (manifest, declared views, run API, grants) and `docs/LANGUAGES.md` (pack format, keys, how to test a pack).
 
 ## Order
 
