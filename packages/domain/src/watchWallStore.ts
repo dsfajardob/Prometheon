@@ -207,7 +207,9 @@ export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> 
         stopAll();
         const mine = generation;
         request = reads(reader, stream, mine);
-        let connectedOnce = false;
+        // The first `connected` is skipped only when the socket was up or still opening when the
+        // wall mounted: a wall mounted while it was down reads again once it is up.
+        let connectedOnce = false, wasDown = false;
         stopGlobal = stream.subscribeGlobal({
           onEvent: (frame) => {
             if (frame.eventType === 'invocation_finished' && frame.invocation_id !== null) {
@@ -220,8 +222,8 @@ export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> 
           },
           // The wall is read once at the start; a reconnect reads it again (what it missed).
           onStateChange: (state) => {
-            if (state !== 'connected') return;
-            if (connectedOnce) request();
+            if (state !== 'connected') { if (state !== 'connecting') wasDown = true; return; }
+            if (connectedOnce || wasDown) request();
             connectedOnce = true;
           },
         });

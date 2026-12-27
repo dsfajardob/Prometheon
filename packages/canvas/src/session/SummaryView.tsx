@@ -298,7 +298,7 @@ export function ScreenshotGallery(props: { readonly images: readonly SummaryImag
         <figure data-testid={`${testIdPrefix}-open`} className="relative rounded-md border border-border bg-card p-2">
           <img src={contentUrl(shown.artifact_id)} alt={shown.name} className="max-h-[60vh] w-full object-contain" />
           <figcaption className="pt-1 text-[11px] text-muted-foreground">{shown.name}</figcaption>
-          <Button variant="ghost" size="sm" testId={`${testIdPrefix}-close`} aria-label="Close the screenshot" className="absolute top-1 right-1" onClick={() => { setOpen(null); }}><X /></Button>
+          <Button variant="ghost" size="sm" testId={`${testIdPrefix}-close`} ariaLabel="Close the screenshot" className="absolute top-1 right-1" onClick={() => { setOpen(null); }}><X /></Button>
         </figure>
       ) : null}
     </div>
