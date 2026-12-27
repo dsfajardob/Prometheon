@@ -84,7 +84,7 @@ pub enum Forbidden {
     AngleBracket,
     /// A path or an address where an asset id belongs.
     Address,
-    /// A control character or a character outside ASCII.
+    /// A control character other than tab and line breaks, or a character outside ASCII.
     Character,
 }
 
@@ -341,7 +341,8 @@ impl<'a> Lexer<'a> {
 }
 
 /// The checks every text value meets before its grammar runs. It refuses, by name, what could
-/// leave a CSS value or fetch something: over-long text, control and non-ASCII characters,
+/// leave a CSS value or fetch something: over-long text, control characters other than tab and
+/// line breaks (which the path grammar allows and no value ever writes back), non-ASCII,
 /// quotes, `;`, `!`, `<`, `>`, `@`, backslashes, comments, braces outside one whole token
 /// reference, and a call of any function that `functions` does not name.
 fn screen(text: &str, max: usize, functions: &[&str], refs: bool) -> Result<(), ValueError> {
@@ -374,7 +375,7 @@ fn screen(text: &str, max: usize, functions: &[&str], refs: bool) -> Result<(), 
             {
                 Forbidden::Function
             }
-            0x20..=0x7e => continue,
+            0x20..=0x7e | b'\t' | b'\n' | b'\r' => continue,
             _ => Forbidden::Character,
         };
         return Err(ValueError::Forbidden(refused));
@@ -457,7 +458,7 @@ fn call(text: &str) -> Option<(&str, &str)> {
 }
 
 /// The text of a JSON string, for the types that are written as text.
-pub fn json_text(value: &Value, kind: ValueKind) -> Result<&str, ValueError> {
+fn json_text(value: &Value, kind: ValueKind) -> Result<&str, ValueError> {
     value.as_str().ok_or(ValueError::Invalid(kind))
 }
 
@@ -767,7 +768,7 @@ impl Color {
             None => (inner, None),
         };
         let parts: Vec<&str> = main
-            .split([',', ' ', '\t', '\n'])
+            .split([',', ' ', '\t', '\n', '\r'])
             .filter(|p| !p.is_empty())
             .collect();
         if !(3..=4).contains(&parts.len()) {
@@ -1346,7 +1347,7 @@ impl ViewBox {
     }
 
     /// Whether a point is inside; the refusal names the bounds of the axis it left.
-    fn holds(&self, x: Decimal, y: Decimal) -> Result<(), ValueError> {
+    fn holds(&self, [x, y]: [Decimal; 2]) -> Result<(), ValueError> {
         let within = |v: Decimal, min: Decimal, size: Decimal| {
             let max = Decimal(min.0 + size.0);
             if (min..=max).contains(&v) {
@@ -1431,15 +1432,19 @@ impl PathSegment {
 pub struct PathData(Vec<PathSegment>);
 
 impl PathData {
-    /// Reads `M L H V C S Q T A Z` in both cases, with implicit repeats, up to 8 KiB. Every end
-    /// point and control point must fall inside `view`; arc radii are at most the box's larger
-    /// side and the rotation is from -360 to 360.
+    /// Reads `M L H V C S Q T A Z` in both cases, with implicit repeats, up to 8 KiB as read and
+    /// as written back. What is drawn stays inside `view`: every end point and control point,
+    /// the mirrored control point of `S` and `T`, and the extremes of every arc (so each curve,
+    /// inside the hull of its control points, is inside too). Arc radii are at most the box's
+    /// larger side and the rotation is from -360 to 360.
     pub fn parse(text: &str, view: ViewBox) -> Result<Self, ValueError> {
         const INVALID: ValueError = ValueError::Invalid(ValueKind::PathData);
         screen(text, MAX_PATH_BYTES, &[], false)?;
         let mut lexer = Lexer::new(text, ValueKind::PathData);
         let (mut segments, mut last) = (Vec::<PathSegment>::new(), None);
         let (mut pen, mut start) = ([Decimal::ZERO; 2], [Decimal::ZERO; 2]);
+        // The last control point of a cubic and of a quadratic, which `S` and `T` mirror.
+        let (mut cubic, mut quad) = (None, None);
         loop {
             lexer.skip_separators();
             let Some(c) = lexer.peek() else { break };
@@ -1474,37 +1479,58 @@ impl PathData {
                 } else {
                     [x, y]
                 };
-                view.holds(p[0], p[1]).map(|()| p)
+                view.holds(p).map(|()| p)
+            };
+            let mirror = |c: Option<[Decimal; 2]>| {
+                let m = c.map_or(pen, |[x, y]| {
+                    [Decimal(2 * pen[0].0 - x.0), Decimal(2 * pen[1].0 - y.0)]
+                });
+                view.holds(m).map(|()| m)
             };
             let [a0, a1, a2, a3, a4, a5, a6] = args;
-            pen = match command {
-                PathCommand::Close => start,
-                PathCommand::Horizontal => [
-                    point(a0, if relative { Decimal::ZERO } else { pen[1] })?[0],
-                    pen[1],
-                ],
-                PathCommand::Vertical => [
-                    pen[0],
-                    point(if relative { Decimal::ZERO } else { pen[0] }, a0)?[1],
-                ],
-                PathCommand::Move | PathCommand::Line | PathCommand::SmoothQuad => point(a0, a1)?,
-                PathCommand::SmoothCubic | PathCommand::Quad => {
-                    point(a0, a1)?;
-                    point(a2, a3)?
+            let (next, control) = match command {
+                PathCommand::Close => (start, None),
+                PathCommand::Horizontal => {
+                    let x = point(a0, if relative { Decimal::ZERO } else { pen[1] })?[0];
+                    ([x, pen[1]], None)
+                }
+                PathCommand::Vertical => {
+                    let y = point(if relative { Decimal::ZERO } else { pen[0] }, a0)?[1];
+                    ([pen[0], y], None)
+                }
+                PathCommand::Move | PathCommand::Line => (point(a0, a1)?, None),
+                PathCommand::SmoothQuad => {
+                    let control = mirror(quad)?;
+                    (point(a0, a1)?, Some(control))
+                }
+                PathCommand::Quad => {
+                    let control = point(a0, a1)?;
+                    (point(a2, a3)?, Some(control))
+                }
+                PathCommand::SmoothCubic => {
+                    mirror(cubic)?;
+                    let control = point(a0, a1)?;
+                    (point(a2, a3)?, Some(control))
                 }
                 PathCommand::Cubic => {
                     point(a0, a1)?;
-                    point(a2, a3)?;
-                    point(a4, a5)?
+                    let control = point(a2, a3)?;
+                    (point(a4, a5)?, Some(control))
                 }
                 PathCommand::Arc => {
                     let side = view.width.max(view.height).to_f64();
                     Bounds::new(0.0, side).check(a0)?;
                     Bounds::new(0.0, side).check(a1)?;
                     Bounds::new(-360.0, 360.0).check(a2)?;
-                    point(a5, a6)?
+                    let end = point(a5, a6)?;
+                    arc_inside(&view, pen, end, [a0, a1, a2, a3, a4])?;
+                    (end, None)
                 }
             };
+            let smooth = |family: [PathCommand; 2]| control.filter(|_| family.contains(&command));
+            cubic = smooth([PathCommand::Cubic, PathCommand::SmoothCubic]);
+            quad = smooth([PathCommand::Quad, PathCommand::SmoothQuad]);
+            pen = next;
             if command == PathCommand::Move {
                 start = pen;
             }
@@ -1516,16 +1542,96 @@ impl PathData {
             last = Some((command, relative));
         }
         if segments.is_empty() {
-            Err(INVALID)
-        } else {
-            Ok(Self(segments))
+            return Err(INVALID);
         }
+        // The written form repeats letters and spells `.5` as `0.5`, so it can be longer than
+        // the input: a path is accepted only when what the host writes reads back.
+        let path = Self(segments);
+        if path.to_string().len() > MAX_PATH_BYTES {
+            return Err(ValueError::TooLong {
+                max: MAX_PATH_BYTES,
+            });
+        }
+        Ok(path)
     }
 
     #[must_use]
     pub fn segments(&self) -> &[PathSegment] {
         &self.0
     }
+}
+
+/// Whether an arc stays inside `view`. The arc is turned into its centre form (SVG 1.1,
+/// implementation notes F.6.5 and F.6.6) and each point where it is furthest left, right, up or
+/// down is checked when it lies within the sweep; the end points were checked exactly.
+fn arc_inside(
+    view: &ViewBox,
+    from: [Decimal; 2],
+    to: [Decimal; 2],
+    arc: [Decimal; 5],
+) -> Result<(), ValueError> {
+    /// Float slack for an arc that touches the edge of its box.
+    const SLACK: f64 = 0.001;
+    let [x1, y1, x2, y2] = [from[0], from[1], to[0], to[1]].map(Decimal::to_f64);
+    let [mut rx, mut ry, rotation, large, sweep] = arc.map(Decimal::to_f64);
+    if rx == 0.0 || ry == 0.0 || from == to {
+        return Ok(()); // drawn as a line, or not drawn
+    }
+    let (sin, cos) = rotation.to_radians().sin_cos();
+    let (dx, dy) = ((x1 - x2) / 2.0, (y1 - y2) / 2.0);
+    let (px, py) = (cos * dx + sin * dy, cos * dy - sin * dx);
+    let stretch = (px * px) / (rx * rx) + (py * py) / (ry * ry);
+    if stretch > 1.0 {
+        (rx, ry) = (rx * stretch.sqrt(), ry * stretch.sqrt());
+    }
+    let (rx2, ry2) = (rx * rx, ry * ry);
+    let root = ((rx2 * ry2 - rx2 * py * py - ry2 * px * px) / (rx2 * py * py + ry2 * px * px))
+        .max(0.0)
+        .sqrt();
+    let root = if (large == 0.0) == (sweep == 0.0) {
+        -root
+    } else {
+        root
+    };
+    let (qx, qy) = (root * rx * py / ry, -root * ry * px / rx);
+    let (cx, cy) = (
+        cos * qx - sin * qy + (x1 + x2) / 2.0,
+        sin * qx + cos * qy + (y1 + y2) / 2.0,
+    );
+    let start = ((py - qy) / ry).atan2((px - qx) / rx);
+    let end = ((-py - qy) / ry).atan2((-px - qx) / rx);
+    let tau = std::f64::consts::TAU;
+    let mut delta = (end - start).rem_euclid(tau);
+    if sweep == 0.0 && delta > 0.0 {
+        delta -= tau;
+    }
+    let max =
+        [view.min_x.0 + view.width.0, view.min_y.0 + view.height.0].map(|t| Decimal(t).to_f64());
+    let min = [view.min_x, view.min_y].map(Decimal::to_f64);
+    let turns_x = (-ry * sin).atan2(rx * cos);
+    let turns_y = (ry * cos).atan2(rx * sin);
+    for t in [turns_x, turns_x + tau / 2.0, turns_y, turns_y + tau / 2.0] {
+        let along = if delta >= 0.0 {
+            (t - start).rem_euclid(tau)
+        } else {
+            (start - t).rem_euclid(tau)
+        };
+        if along > delta.abs() {
+            continue;
+        }
+        let (st, ct) = t.sin_cos();
+        let point = [
+            cx + rx * cos * ct - ry * sin * st,
+            cy + rx * sin * ct + ry * cos * st,
+        ];
+        for axis in 0..2 {
+            let (v, lo, hi) = (point[axis], min[axis], max[axis]);
+            if v < lo - SLACK || v > hi + SLACK {
+                return Err(ValueError::OutOfBounds { min: lo, max: hi });
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Display for PathData {
@@ -1597,32 +1703,63 @@ mod tests {
         (value.to_f64() - expected).abs() < 0.000_2
     }
 
-    /// Every text parser, as the hostile table runs them; the JSON types take the text where a
-    /// color or a number goes.
+    /// Every entry point, as the hostile table runs them: the text parsers, and each JSON
+    /// `from_json` with the text where a string, a color or a number goes. `true` marks a number.
     type Parser = fn(&str) -> Result<(), ValueError>;
-    const PARSERS: [(&str, Parser); 13] = [
-        ("number", |t| parse_number(t, WIDE).map(drop)),
-        ("length", |t| {
+    const PARSERS: [(&str, bool, Parser); 22] = [
+        ("number", true, |t| parse_number(t, WIDE).map(drop)),
+        ("number json", true, |t| {
+            number_from_json(&json!(t), WIDE).map(drop)
+        }),
+        ("length", true, |t| {
             Length::parse(t, LengthUnit::Px, WIDE).map(drop)
         }),
-        ("time", |t| Time::parse(t, WIDE).map(drop)),
-        ("color", |t| Color::parse(t).map(drop)),
-        ("token", |t| TokenRef::parse(t).map(drop)),
-        ("easing", |t| Easing::parse(t).map(drop)),
-        ("font", |t| FontFamily::parse(t).map(drop)),
-        ("weight", |t| FontWeight::parse(t).map(drop)),
-        ("axes", |t| {
+        ("length json", true, |t| {
+            Length::from_json(&json!(t), LengthUnit::Px, WIDE).map(drop)
+        }),
+        ("time", true, |t| Time::parse(t, WIDE).map(drop)),
+        ("time json", true, |t| {
+            Time::from_json(&json!(t), WIDE).map(drop)
+        }),
+        ("weight", true, |t| FontWeight::parse(t).map(drop)),
+        ("weight json", true, |t| {
+            FontWeight::from_json(&json!(t)).map(drop)
+        }),
+        ("axes", true, |t| {
             FontAxes::from_json(&json!({ "wght": t })).map(drop)
         }),
-        ("shadow", |t| {
+        ("shadow x", true, |t| {
+            ShadowList::from_json(&json!([{ "x": t, "color": "#000" }])).map(drop)
+        }),
+        ("shadow blur", true, |t| {
+            ShadowList::from_json(&json!([{ "blur": t, "color": "#000" }])).map(drop)
+        }),
+        ("gradient angle", true, |t| {
+            let stops = json!([{ "color": "#fff" }, { "color": "#000" }]);
+            Gradient::from_json(&json!({ "kind": "linear", "angle": t, "stops": stops })).map(drop)
+        }),
+        ("gradient at", true, |t| {
+            let stops = json!([{ "color": "#fff" }, { "color": "#000" }]);
+            Gradient::from_json(&json!({ "kind": "radial", "at": [t, 50], "stops": stops }))
+                .map(drop)
+        }),
+        ("stop at", true, |t| {
+            let stops = json!([{ "color": "#fff", "at": t }, { "color": "#000" }]);
+            Gradient::from_json(&json!({ "kind": "conic", "stops": stops })).map(drop)
+        }),
+        ("color", false, |t| Color::parse(t).map(drop)),
+        ("shadow color", false, |t| {
             ShadowList::from_json(&json!([{ "color": t }])).map(drop)
         }),
-        ("gradient", |t| {
+        ("stop color", false, |t| {
             let stops = json!([{ "color": "#fff" }, { "color": t }]);
             Gradient::from_json(&json!({ "kind": "linear", "stops": stops })).map(drop)
         }),
-        ("path", |t| PathData::parse(t, icon_box()?).map(drop)),
-        ("asset", |t| AssetId::parse(t).map(drop)),
+        ("token", false, |t| TokenRef::parse(t).map(drop)),
+        ("easing", false, |t| Easing::parse(t).map(drop)),
+        ("font", false, |t| FontFamily::parse(t).map(drop)),
+        ("path", false, |t| PathData::parse(t, icon_box()?).map(drop)),
+        ("asset", false, |t| AssetId::parse(t).map(drop)),
     ];
 
     #[test]
@@ -1696,7 +1833,7 @@ mod tests {
             "m2 2 l3 4 h5 v-2 c1 1 2 2 3 3 s1 1 2 2 q1 1 2 2 t3 3 a5 5 0 0 1 2 2 z",
             "M.5.5-0 3",
             "M2,2H22V22H2Z",
-            "M2 12a10 10 0 1012 0",
+            "M7 12a5 5 0 1010 0",
         ];
         for text in paths {
             let path = PathData::parse(text, icon_box()?)?;
@@ -1931,7 +2068,7 @@ mod tests {
             FontAxes::from_json(&json!({ "GRAD": 1 })),
             Err(Invalid(ValueKind::FontAxes))
         );
-        for bad in ["Mona  Sans", " Mona", "Mona_Sans", ""] {
+        for bad in ["Mona  Sans", " Mona", "Mona_Sans", "Mona\nSans", ""] {
             assert_eq!(
                 FontFamily::parse(bad),
                 Err(Invalid(ValueKind::FontFamily)),
@@ -2007,6 +2144,52 @@ mod tests {
     }
 
     #[test]
+    fn a_path_is_held_to_its_box_as_drawn_and_to_its_cap_as_written() -> R {
+        let path = |t: &str| PathData::parse(t, icon_box()?);
+        let too_long = Err(ValueError::TooLong {
+            max: MAX_PATH_BYTES,
+        });
+        let near_cap = format!("M12 12{}", " l1 1 l-1 -1".repeat(660));
+        let written = path(&near_cap)?.to_string();
+        assert!(near_cap.len() > 7_900 && written.len() <= MAX_PATH_BYTES);
+        assert_eq!(path(&written), path(&near_cap));
+        // Minified data is written longer (letters repeated, `.5` as `0.5`): refused when read.
+        let minified = format!("M12 12{}", "l.5.5-.5-.5".repeat(470));
+        assert!(minified.len() < MAX_PATH_BYTES);
+        assert_eq!(path(&minified), too_long);
+        assert_eq!(path(&format!("M0 0{}", "Z".repeat(8_188))), too_long);
+        assert_eq!(path("M2 2\nL22 22\r\n\tZ"), path("M2 2 L22 22 Z"));
+        let outside = Err(ValueError::OutOfBounds {
+            min: 0.0,
+            max: 24.0,
+        });
+        let drawn_outside = [
+            "M12 12Q0 0 23 23T12 12",
+            "M2 2C2 2 20 2 23 12S2 22 2 22",
+            "M0 12A24 24 0 1 0 0.01 12",
+            "M2 24A10 10 0 0 0 22 24",
+            "M20 2a10 10 0 0 1 0 20",
+            "M12 2A10 2 0 0 1 12 22",
+        ];
+        for bad in drawn_outside {
+            assert_eq!(path(bad), outside, "{bad}");
+        }
+        let drawn_inside = [
+            "M2 24A10 10 0 0 1 22 24",
+            "M0 12A12 12 0 0 1 24 12",
+            "M20 2a10 10 0 0 0 0 20",
+            "M2 12a1 1 0 0 1 20 0",
+            "M2 2C2 2 4 20 12 12S23 2 22 22",
+            "M2 2Q12 2 12 12T22 22",
+            "M12 2A10 2 90 0 1 12 22",
+        ];
+        for good in drawn_inside {
+            assert!(path(good).is_ok(), "{good}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn hostile_text_is_refused_with_a_typed_error_that_never_echoes_it() -> R {
         use Forbidden as F;
         let structural = [
@@ -2029,7 +2212,7 @@ mod tests {
             ("caf\u{e9}", F::Character),
         ];
         let huge = "a".repeat(1 << 20);
-        for (name, parse) in PARSERS {
+        for (name, numeric, parse) in PARSERS {
             for (input, expected) in structural {
                 let refused = parse(input);
                 assert_eq!(
@@ -2042,23 +2225,27 @@ mod tests {
                 matches!(parse(&huge), Err(ValueError::TooLong { .. })),
                 "{name}"
             );
-            // A font family may be named "Infinity" or "1e3"; every other value refuses them.
+            // A font family may be named "Infinity" or "1e3"; every other value refuses them,
+            // and a number names why.
             for input in ["NaN", "-inf", "Infinity", "1e3", "2E-4", "1.5e+2"] {
                 let refused = parse(input);
                 assert!(refused.is_err() || name == "font", "{name}: {input}");
+                if numeric {
+                    let why = if input.contains(['e', 'E']) {
+                        ValueError::Exponent
+                    } else {
+                        ValueError::NotFinite
+                    };
+                    assert_eq!(refused, Err(why), "{name}: {input}");
+                }
             }
-        }
-        for (name, parse) in [PARSERS[0], PARSERS[1], PARSERS[2], PARSERS[7], PARSERS[8]] {
-            assert_eq!(parse("NaN"), Err(ValueError::NotFinite), "{name}");
-            assert_eq!(parse("-inf"), Err(ValueError::NotFinite), "{name}");
-            assert_eq!(parse("1e3"), Err(ValueError::Exponent), "{name}");
         }
         assert_eq!(
             PathData::parse("M1e3 0", icon_box()?),
             Err(ValueError::Exponent)
         );
         assert_eq!(parse_number("99999999", WIDE), Err(MAGNITUDE));
-        for (name, parse) in PARSERS {
+        for (name, _, parse) in PARSERS {
             for input in structural
                 .iter()
                 .map(|(i, _)| *i)
