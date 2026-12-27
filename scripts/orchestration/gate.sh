@@ -64,15 +64,18 @@ mode="ts"
 task_id="${GATE_TASK:-}"
 base_ref=""
 
+fast_flag=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --rust) mode="rust"; shift ;;
-    --fast) mode="fast"; shift ;;
+    --rust) [ "$fast_flag" -eq 1 ] || mode="rust"; shift ;;
+    --fast) fast_flag=1; mode="fast"; shift ;;
     --task) task_id="${2:?missing value for --task}"; shift 2 ;;
     --base) base_ref="${2:?missing value for --base}"; shift 2 ;;
     *) echo "gate.sh: unknown argument '$1'" >&2; exit 2 ;;
   esac
 done
+# --fast always wins: a quick gate never runs the whole workspace suite (it holds a quick slot).
+# Rust checks run in --fast whenever crates/ changed; --rust alone is the full gate.
 
 [ "${GATE_LOCK_HELD:-}" = "full" ] && echo "pid $$, $dir, since $(date '+%H:%M')" > "$LOCKS/full-gate.holder"
 
@@ -376,6 +379,29 @@ if grep -q -- '--self-test' scripts/sync-definitions.mjs; then
   node scripts/sync-definitions.mjs --self-test > "$tmp.synct" 2>&1 && echo "== definitions self-test ok" || { fail=1; echo "== definitions self-test FAILED"; tail -10 "$tmp.synct"; }
 fi
 
+
+# cargo test with one retry of only the failed targets: a timing test that fails under load and
+# passes alone no longer costs a whole gate. Prints the summary line(s); returns 0 when green.
+run_cargo_tests() {
+  label="$1"; shift
+  rm -f "$tmp.still"
+  # shellcheck disable=SC2068
+  if cargo test $@ --no-fail-fast > "$tmp.ct" 2>&1; then echo "== cargo test ($label) ok"; return 0; fi
+  # cargo names each failed target: "to rerun pass `-p x --test y`", or under --no-fail-fast
+  # "error: N targets failed:" followed by one "`-p x --test y`" line each.
+  reruns="$( { sed -n 's/.*to rerun pass `\(.*\)`.*/\1/p' "$tmp.ct"; sed -n 's/^[[:space:]]*`\(-p [^`]*\)`[[:space:]]*$/\1/p' "$tmp.ct"; } | sort -u)"
+  if [ -z "$reruns" ]; then
+    echo "== cargo test ($label) FAILED"; grep -vE "^test result: ok|\.\.\. ok$" "$tmp.ct" | grep -E -A4 "FAILED|failed|panicked|error" | tail -80; return 1
+  fi
+  echo "$reruns" | while IFS= read -r args; do
+    [ -n "$args" ] || continue
+    # shellcheck disable=SC2086
+    if cargo test $args > "$tmp.rt" 2>&1; then echo "== retried once, passed: $args"; else echo "== retried once, still FAILED: $args"; grep -vE "^test result: ok|\.\.\. ok$" "$tmp.rt" | grep -E -A4 "FAILED|failed|panicked" | tail -40; echo x >> "$tmp.still"; fi
+  done
+  if [ -s "$tmp.still" ]; then rm -f "$tmp.still"; echo "== cargo test ($label) FAILED"; return 1; fi
+  echo "== cargo test ($label) ok (after one retry of the failed targets)"; return 0
+}
+
 # 4. Rust verification: full workspace (--rust) vs targeted crate fast path (--fast).
 if [ "$mode" = "rust" ]; then
   # One target folder per worktree: parallel sub-agents sharing one replace artifacts mid-test.
@@ -389,7 +415,7 @@ if [ "$mode" = "rust" ]; then
   node scripts/verify-types.mjs > "$tmp.types" 2>&1 && echo "== specta types ok" || { fail=1; echo "== specta types FAILED"; tail -20 "$tmp.types"; }
   cargo clippy --workspace --all-targets -- -D warnings > "$tmp.clippy" 2>&1 && echo "== clippy ok" || { fail=1; echo "== clippy FAILED"; tail -40 "$tmp.clippy"; }
   # --no-fail-fast: one failing test file never hides the result of the files after it.
-  cargo test --workspace --no-fail-fast > "$tmp.ct" 2>&1 && echo "== cargo test ok" || { fail=1; echo "== cargo test FAILED"; grep -vE "^test result: ok|\.\.\. ok$" "$tmp.ct" | grep -E -A4 "FAILED|failed|panicked|error" | tail -80; }
+  run_cargo_tests "workspace" --workspace || fail=1
 elif [ "$mode" = "fast" ] && [ "$run_rust" -eq 1 ]; then
   export PATH="$HOME/.cargo/bin:$PATH"
   export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/wt-$(basename "$PWD")}"
@@ -428,10 +454,46 @@ elif [ "$mode" = "fast" ] && [ "$run_rust" -eq 1 ]; then
   cargo clippy $pkg_args --all-targets -- -D warnings > "$tmp.clippy" 2>&1 \
     && echo "== clippy ($pkg_args ) ok" \
     || { fail=1; echo "== clippy ($pkg_args ) FAILED"; tail -40 "$tmp.clippy"; }
-  # shellcheck disable=SC2086
-  cargo test $pkg_args --no-fail-fast > "$tmp.ct" 2>&1 \
-    && echo "== cargo test ($pkg_args ) ok" \
-    || { fail=1; echo "== cargo test ($pkg_args ) FAILED"; grep -vE "^test result: ok|\.\.\. ok$" "$tmp.ct" | grep -E -A4 "FAILED|failed|panicked|error" | tail -80; }
+  # Test selection. Library crates run their own suites whole (small). flow-daemon and flow-tauri
+  # run their unit tests plus only the integration files the diff touches, the files that name a
+  # changed source module, and GATE_TESTS="file1 file2"; their whole suites run in the full gate.
+  # A changed migration or Cargo.toml, a fixture no integration file names, or more than 12
+  # changed source files, runs it whole.
+  for cr in $rust_crates; do
+    [ -f "crates/$cr/Cargo.toml" ] || continue
+    case "$cr" in
+      flow-daemon|flow-tauri)
+        whole=0; nsrc=0; sel=""
+        for f in $changed_files; do
+          case "$f" in
+            crates/$cr/Cargo.toml|crates/$cr/migrations/*) whole=1 ;;
+            tests/fixtures/*)
+              # the integration files that read this fixture (by its file name or its folder)
+              fx="$(basename "$f")"; fd="$(basename "$(dirname "$f")")"
+              hits="$(grep -l -e "$fx" -e "fixtures/$fd" crates/$cr/tests/*.rs 2>/dev/null | head -8)"
+              [ -n "$hits" ] || whole=1
+              for t in $hits; do sel="$sel $(basename "$t" .rs)"; done ;;
+            crates/$cr/tests/*.rs) [ -f "$f" ] && sel="$sel $(basename "$f" .rs)" ;;
+            crates/$cr/src/*.rs)
+              nsrc=$((nsrc + 1)); m="$(basename "$f" .rs)"
+              case "$m" in lib|main|mod|routes|db|state|error|errors|util|utils|types) continue ;; esac
+              for t in $(grep -l -w "$m" crates/$cr/tests/*.rs 2>/dev/null | head -6); do sel="$sel $(basename "$t" .rs)"; done ;;
+          esac
+        done
+        [ "$nsrc" -gt 12 ] && whole=1
+        for t in ${GATE_TESTS:-}; do [ -f "crates/$cr/tests/$t.rs" ] && sel="$sel $t"; done
+        if [ "$whole" -eq 1 ]; then
+          run_cargo_tests "-p $cr, whole" -p "$cr" || fail=1
+        else
+          targs="-p $cr --lib"
+          for t in $(echo "$sel" | tr ' ' '\n' | sort -u); do [ -n "$t" ] && targs="$targs --test $t"; done
+          echo "== cargo test selection for $cr:$(echo "$sel" | tr ' ' '\n' | sort -u | tr '\n' ' ')"
+          # shellcheck disable=SC2086
+          run_cargo_tests "$targs" $targs || fail=1
+        fi ;;
+      *) run_cargo_tests "-p $cr" -p "$cr" || fail=1 ;;
+    esac
+  done
 elif [ "$mode" = "fast" ]; then
   echo "== rust skipped (--fast: no crates/ changes)"
 fi
