@@ -49,7 +49,8 @@ use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
     TurnRoundFlowEngine, ValidationContext, build_turns_from_flow, compute_launch_defaults,
     derive_session_title, effective_disabled_nodes, flow_outputs_code,
-    map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
+    map_spec_documents_for_session, normalize_spec_doc_path, off_by_flow_design, passive_mime,
+    plan_spec_revision,
     session_engine::{
         availability::evaluate_start_node_availability,
         card_loop::loop_limit,
@@ -1262,6 +1263,7 @@ async fn check_flow_launch(
     let mut graph = TurnRoundFlowEngine
         .compile_config_to_graph(&flow)
         .map_err(|err| unprocessable_field("flow_id", "flow_invalid", err.to_string()))?;
+    let file_graph = graph.clone();
     let mut errors = Vec::new();
     // A start's repeat holds text (rules and their reasons) that the records keep.
     if let Err(mut err) = ensure_no_secret(&req.repeat) {
@@ -1322,11 +1324,9 @@ async fn check_flow_launch(
     let settings_file = WorkspacePaths::of(root).settings_file;
     let node_ids: BTreeSet<NodeId> = graph.nodes.iter().map(|n| n.id.clone()).collect();
     let elsewhere = read_disabled_nodes_for_flow(&settings_file, flow_id).await;
-    let disabled = effective_disabled_nodes(
-        &mut graph,
-        req,
-        project_disabled.iter().cloned().chain(elsewhere),
-    );
+    let elsewhere: Vec<NodeId> = project_disabled.iter().cloned().chain(elsewhere).collect();
+    let off_by_design = off_by_flow_design(&file_graph, req, elsewhere.iter().cloned());
+    let disabled = effective_disabled_nodes(&mut graph, req, elsewhere);
     let harnesses: BTreeMap<HarnessId, HarnessDescriptor> = state
         .harness_registry
         .descriptors()
@@ -1388,6 +1388,7 @@ async fn check_flow_launch(
         local_server: &local_server,
         now_utc_ms: now_utc_ms(),
         repeat: resolved_repeat(flow.repeat.as_ref(), req.repeat.as_ref()),
+        off_by_design: &off_by_design,
     };
     let given = req.given_values.clone().unwrap_or_default();
     let report = evaluate_start_preflight(&facts, auto_off, &given);

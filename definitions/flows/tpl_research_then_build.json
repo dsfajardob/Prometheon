@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "definition_version": 1,
+  "definition_version": 3,
   "flow_id": "tpl_research_then_build",
   "sort_index": 11,
   "name": "Research, then build",
@@ -72,7 +72,7 @@
       "id": "turn_3_impl",
       "order_index": 4,
       "title": "4 Implementation",
-      "description": "Each card goes to its owner, and QA checks it, for up to three rounds until QA approves",
+      "description": "Each card goes to its owner, and QA checks it, for up to three rounds until QA approves. The Breaker, when you turn it on, tests each card before QA within the same round limits, so each round then runs three agents",
       "output_name": "implementation",
       "output_kind": "Code",
       "step_mode": "per_card_loop",
@@ -259,12 +259,28 @@
       }
     },
     {
+      "node_id": "agent-breaker",
+      "label": "Breaker",
+      "agent_id": "agt_starter_breaker",
+      "output_kind": "Code",
+      "turn_id": "turn_3_impl",
+      "round_id": null,
+      "parent_loop_id": "dev-loop",
+      "gate_role": null,
+      "output_globs": [],
+      "position": {
+        "x": 1892,
+        "y": 260
+      },
+      "enabled": false
+    },
+    {
       "node_id": "agent-qa",
       "label": "QA",
       "agent_id": "agt_starter_qa",
       "output_kind": "Verdict",
       "overrides": {
-        "main_prompt": "Check this work for {{project.name}} against its acceptance criteria and the specification. Start with the bare word approved or rejected on its own line, then give your evidence:\n\n{{brief}}\n\nThe developer's report:\n{{prompt}}"
+        "main_prompt": "Check this work for {{project.name}} against its acceptance criteria and the specification. Start with the bare word approved or rejected on its own line, then give your evidence:\n\n{{brief}}\n\nWhen an adversarial tester's report follows the developer's report, its tests are committed in the folder: run them too. A failing adversarial test that shows an acceptance criterion does not hold is a finding against that criterion. A test that is itself wrong, because it asks for something no criterion asks, is named in your answer and not held against the work. An adversarial test that was weakened or deleted to pass counts as failing.\n\nThe developer's report:\n{{prompt}}\n\n{{feedback}}"
       },
       "turn_id": "turn_3_impl",
       "round_id": null,
@@ -275,7 +291,7 @@
       ],
       "position": {
         "x": 1892,
-        "y": 340
+        "y": 400
       }
     },
     {
@@ -362,6 +378,7 @@
       "member_node_ids": [
         "agent-backend-dev",
         "agent-frontend-dev",
+        "agent-breaker",
         "agent-qa"
       ],
       "policy": {
@@ -583,17 +600,26 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-sf-backend-qa",
+      "id": "edge-sf-backend-breaker",
       "from_node": "agent-backend-dev",
       "from_port": "workspace",
-      "to_node": "agent-qa",
+      "to_node": "agent-breaker",
       "to_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-sf-frontend-qa",
+      "id": "edge-sf-frontend-breaker",
       "from_node": "agent-frontend-dev",
+      "from_port": "workspace",
+      "to_node": "agent-breaker",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-breaker-qa",
+      "from_node": "agent-breaker",
       "from_port": "workspace",
       "to_node": "agent-qa",
       "to_port": "workspace",
@@ -615,6 +641,15 @@
       "from_port": "text",
       "to_node": "agent-qa",
       "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-breaker-report-qa",
+      "from_node": "agent-breaker",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "feedback",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     },

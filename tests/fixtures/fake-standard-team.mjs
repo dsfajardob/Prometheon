@@ -32,6 +32,12 @@
 //   approves at once by default, asks for a fix once when the prompt holds INTEGRATION_ASK_FIX,
 //   rejects every round when it holds INTEGRATION_REJECT_ALWAYS, and emits a JSON verdict with
 //   `follow_ups` when the prompt holds `INTEGRATION_FOLLOW_UP: <title> | <brief>[ | <folder_id>]`.
+// - The Breaker (the adversarial tester, off in the template) commits a failing test,
+//   BREAKER_TEST, that names the criterion it attacks, the first time in a run for a card whose
+//   acceptance criteria hold BREAKER_ONCE (a marker in the run's folder, as QA's), and answers
+//   with its report: `FAILED <BREAKER_TEST>: <BREAKER_FINDING>`, else that every test passed.
+//   QA rejects with the finding when its prompt carries that FAILED line and the test is in its
+//   folder.
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -56,6 +62,10 @@ const INTEGRATION_SECRET_FINDING = 'Integration QA leaks a secret finding.';
 const INTEGRATION_FINDING = 'The note list and the store disagree on the note id.';
 const INTEGRATION_FOLLOW_UP = 'INTEGRATION_FOLLOW_UP:';
 const INTEGRATION_TEXT_FOLLOW_UPS = 'Integration QA answers in text with follow-ups.';
+const BREAKER_ONCE = 'The Breaker finds a failing test once.';
+const BREAKER_FINDING = 'BREAKER-FAIL: saving an empty note is accepted.';
+const BREAKER_TEST = 'tests/adversarial/empty-note.test.mjs';
+const BREAKER_FAILED = `FAILED ${BREAKER_TEST}`;
 
 const card = (code, title, tag, size, depends, later, quote = '') => ({
   code,
@@ -175,10 +185,10 @@ function commitWork(prompt) {
  * new round's checkout does not replace); it is left there when not. Outside a run's folder QA
  * never sends back.
  */
-function sentBackBefore() {
+function sentBackBefore(name = 'fake-qa-sent-back') {
   const runFolder = path.dirname(process.cwd());
   if (path.basename(path.dirname(runFolder)) !== 'runs') return true;
-  const marker = path.join(runFolder, 'fake-qa-sent-back');
+  const marker = path.join(runFolder, name);
   if (fs.existsSync(marker)) return true;
   fs.writeFileSync(marker, QA_FINDING, 'utf8');
   return false;
@@ -285,6 +295,15 @@ async function play(prompt) {
     }
     return lines.join('\n');
   }
+  if (prompt.includes('You are the adversarial tester')) {
+    const failed = prompt.includes(BREAKER_ONCE) && !sentBackBefore('fake-breaker-failed');
+    if (failed) {
+      write(BREAKER_TEST, '// Attacks the criterion: a note is saved only with text.\nthrow new Error("an empty note was saved");\n');
+      commitWork(prompt);
+    }
+    const found = failed ? `${BREAKER_FAILED}: ${BREAKER_FINDING}` : 'Every adversarial test passed.';
+    return `The adversarial tester's report\n${found}`;
+  }
   if (prompt.includes('You are the QA reviewer')) {
     if (prompt.includes('Present verified card diffs')) {
       return 'approved\nReady for human review.';
@@ -319,6 +338,9 @@ async function play(prompt) {
       return reject
         ? `rejected\n${finding}`
         : 'approved\nEvery integrated check holds.\n\nFollow-ups\n- None.';
+    }
+    if (prompt.includes(BREAKER_FAILED) && read(BREAKER_TEST) !== '') {
+      return `rejected\n${BREAKER_FINDING}`;
     }
     if (prompt.includes(REJECT_ALWAYS) || (prompt.includes(REJECT_ONCE) && !sentBackBefore())) {
       return `rejected\n${QA_FINDING}`;
