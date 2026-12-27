@@ -3441,7 +3441,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - SEEN: [ ]SEEN-01 [ ]SEEN-02 [ ]SEEN-03
 
 **EPC-022**
-- BREAKER: [ ]BREAKER-01 [ ]BREAKER-02 [ ]BREAKER-03
+- BREAKER: [x]BREAKER-01 [ ]BREAKER-02 [ ]BREAKER-03
 
 ### 7.3 Quota log
 
