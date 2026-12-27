@@ -17,7 +17,7 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     CliHarnessBackend, CliProviderDetector, HarnessCommandOutput, HarnessDescriptor,
-    HarnessDetection, HarnessRegistry, LoginState,
+    HarnessDetection, HarnessRegistry, LoginState, PlatformServices,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -26,7 +26,7 @@ use tokio::{
 };
 
 use crate::{
-    platform::{ProcessTreeGuard, configure_process_group},
+    platform::{ProcessTreeGuard, native_platform_services},
     registry::DefaultHarnessRegistry,
 };
 
@@ -50,6 +50,8 @@ pub struct HostCliProviderDetector {
     registry: Arc<dyn HarnessRegistry>,
     search_paths: Option<Vec<PathBuf>>,
     probe_timeout: Duration,
+    /// Decides which files run and isolates each probe's process tree.
+    platform: Arc<dyn PlatformServices>,
 }
 
 impl fmt::Debug for HostCliProviderDetector {
@@ -104,7 +106,15 @@ impl HostCliProviderDetector {
             registry,
             search_paths,
             probe_timeout,
+            platform: native_platform_services(),
         }
+    }
+
+    /// Probes through `platform` instead of this computer's own backend.
+    #[must_use]
+    pub fn with_platform(mut self, platform: Arc<dyn PlatformServices>) -> Self {
+        self.platform = platform;
+        self
     }
 
     fn effective_search_paths(&self) -> Vec<PathBuf> {
@@ -126,9 +136,13 @@ impl HostCliProviderDetector {
         for (index, desc) in descriptors.iter().cloned().enumerate() {
             let dirs_for_task = dirs.clone();
             let backend = self.registry.get(&desc.harness_id);
+            let platform = Arc::clone(&self.platform);
             join_set.spawn(async move {
-                let detected =
-                    probe_single_harness(&desc, backend, &dirs_for_task, probe_timeout).await;
+                let probe = Probe {
+                    platform: &*platform,
+                    timeout: probe_timeout,
+                };
+                let detected = probe_single_harness(&desc, backend, &dirs_for_task, probe).await;
                 (index, detected)
             });
         }
@@ -181,18 +195,26 @@ fn missing_detection(desc: &HarnessDescriptor) -> HarnessDetection {
     }
 }
 
+/// How one CLI is probed: through which platform, and for how long.
+#[derive(Clone, Copy)]
+struct Probe<'a> {
+    platform: &'a dyn PlatformServices,
+    timeout: Duration,
+}
+
 async fn probe_single_harness(
     desc: &HarnessDescriptor,
     backend: Option<Arc<dyn CliHarnessBackend>>,
     dirs: &[PathBuf],
-    probe_timeout: Duration,
+    probe: Probe<'_>,
 ) -> HarnessDetection {
-    let Some(resolved_path) = resolve_binary_in_paths(&desc.binary_name, dirs).await else {
+    let Some(resolved_path) = resolve_binary_in_paths(probe.platform, &desc.binary_name, dirs)
+    else {
         return missing_detection(desc);
     };
 
     let version_args = ["--version".to_owned()];
-    let Some(output) = run_probe(&resolved_path, &version_args, probe_timeout).await else {
+    let Some(output) = run_probe(probe, &resolved_path, &version_args).await else {
         return missing_detection(desc);
     };
     if output.exit_code != Some(0) {
@@ -204,7 +226,7 @@ async fn probe_single_harness(
         return missing_detection(desc);
     }
     let login = match backend.as_deref() {
-        Some(backend) => probe_login(backend, &resolved_path).await,
+        Some(backend) => probe_login(probe.platform, backend, &resolved_path).await,
         None => LoginState::Unknown,
     };
     HarnessDetection {
@@ -220,11 +242,19 @@ async fn probe_single_harness(
 
 /// Runs the class's sign-in probe and lets the class read its answer. The output is dropped
 /// right after: no account detail is logged or kept (zero-credential policy).
-async fn probe_login(backend: &dyn CliHarnessBackend, resolved_path: &Path) -> LoginState {
+async fn probe_login(
+    platform: &dyn PlatformServices,
+    backend: &dyn CliHarnessBackend,
+    resolved_path: &Path,
+) -> LoginState {
     let Some(command) = backend.login_probe() else {
         return LoginState::Unknown;
     };
-    match run_probe(resolved_path, &command.args, LOGIN_PROBE_TIMEOUT).await {
+    let probe = Probe {
+        platform,
+        timeout: LOGIN_PROBE_TIMEOUT,
+    };
+    match run_probe(probe, resolved_path, &command.args).await {
         Some(output) => backend.parse_login_probe(&output),
         None => LoginState::Unknown,
     }
@@ -245,7 +275,11 @@ fn candidate_filenames(binary_name: &str, is_windows: bool) -> Vec<String> {
     }
 }
 
-async fn resolve_binary_in_paths(binary_name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+fn resolve_binary_in_paths(
+    platform: &dyn PlatformServices,
+    binary_name: &str,
+    dirs: &[PathBuf],
+) -> Option<PathBuf> {
     let candidates = candidate_filenames(binary_name, cfg!(windows));
 
     // A relative folder (`.` or `bin` on PATH) would give a path that means something else in
@@ -253,33 +287,13 @@ async fn resolve_binary_in_paths(binary_name: &str, dirs: &[PathBuf]) -> Option<
     for dir in dirs.iter().filter(|dir| dir.is_absolute()) {
         for filename in &candidates {
             let candidate = dir.join(filename);
-            if is_executable_file(&candidate).await {
+            if platform.is_executable(&candidate).unwrap_or(false) {
                 return Some(candidate);
             }
         }
     }
 
     None
-}
-
-async fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = tokio::fs::metadata(path).await else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o111) != 0
-    }
-
-    #[cfg(not(unix))]
-    {
-        true
-    }
 }
 
 async fn read_bounded<R>(reader: Option<R>, max_bytes: usize) -> Vec<u8>
@@ -313,17 +327,18 @@ where
 /// Runs `<resolved_path> <args>` with closed stdin, a strict wall-clock timeout and orphan-free
 /// cleanup. Returns `None` when spawning fails or the probe times out.
 async fn run_probe(
+    probe: Probe<'_>,
     resolved_path: &Path,
     args: &[String],
-    probe_timeout: Duration,
 ) -> Option<HarnessCommandOutput> {
+    let probe_timeout = probe.timeout;
     let mut cmd = Command::new(resolved_path);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    configure_process_group(&mut cmd);
+    probe.platform.isolate(cmd.as_std_mut());
 
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -517,12 +532,13 @@ mod tests {
         let relative = PathBuf::from("../../tests/fixtures");
         let absolute = std::fs::canonicalize(&relative).unwrap_or_default();
         assert!(absolute.join("fake-harness").is_file());
+        let native = native_platform_services();
         assert_eq!(
-            resolve_binary_in_paths("fake-harness", std::slice::from_ref(&relative)).await,
+            resolve_binary_in_paths(&*native, "fake-harness", std::slice::from_ref(&relative)),
             None
         );
         assert_eq!(
-            resolve_binary_in_paths("fake-harness", &[relative, absolute.clone()]).await,
+            resolve_binary_in_paths(&*native, "fake-harness", &[relative, absolute.clone()]),
             Some(absolute.join("fake-harness"))
         );
     }
