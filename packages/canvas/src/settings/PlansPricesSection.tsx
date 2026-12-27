@@ -182,9 +182,20 @@ const rateDraft = (p: ModelPrice | null | undefined): RateDraft => ({
   input: p == null ? '' : String(p.input), output: p == null ? '' : String(p.output), cached: p?.cached_input == null ? '' : String(p.cached_input),
 });
 
+/** Told of each saved model price, so the CLI list the app holds shows it from now on. */
+type ModelPriceSaved = (harnessId: string, modelId: string, price: ModelPrice) => void;
+
+/** The CLI list with `price` set on one model; every other entry is kept as it is. */
+export function withModelPrice(harnesses: readonly HarnessOverview[], harnessId: string, modelId: string, price: ModelPrice): readonly HarnessOverview[] {
+  return harnesses.map((h) => (h.descriptor.harness_id !== harnessId ? h : {
+    ...h,
+    descriptor: { ...h.descriptor, models: h.descriptor.models.map((m) => (m.id === modelId ? { ...m, price_per_mtok: price } : m)) },
+  }));
+}
+
 /** One model's API price per million tokens: as shipped, or the user's own. */
-function ModelPriceRow(props: { readonly harnessId: string; readonly modelId: string; readonly label: string; readonly price: ModelPrice | null | undefined; readonly client: Pick<PlansApiClient, 'saveModelPrice'> }): ReactElement {
-  const { harnessId, modelId, label, client } = props;
+function ModelPriceRow(props: { readonly harnessId: string; readonly modelId: string; readonly label: string; readonly price: ModelPrice | null | undefined; readonly client: Pick<PlansApiClient, 'saveModelPrice'>; readonly onSaved: ModelPriceSaved | undefined }): ReactElement {
+  const { harnessId, modelId, label, client, onSaved } = props;
   const [price, setPrice] = useState<ModelPrice | null | undefined>(props.price);
   const [draft, setDraft] = useState<RateDraft>(() => rateDraft(props.price));
   const [error, setError] = useState<string | null>(null);
@@ -205,6 +216,7 @@ function ModelPriceRow(props: { readonly harnessId: string; readonly modelId: st
       const stored = await client.saveModelPrice(harnessId, modelId, { input, output, cached_input: cached });
       setPrice(stored);
       setDraft(rateDraft(stored));
+      onSaved?.(harnessId, modelId, stored);
     } catch (err: unknown) {
       setError(errorText(err, 'The price could not be saved.'));
     } finally {
@@ -231,19 +243,19 @@ function ModelPriceRow(props: { readonly harnessId: string; readonly modelId: st
           <span className="tabular-nums">{`${price.source === 'user' ? 'yours' : 'provider list'}${price.effective_date == null ? '' : ` · ${price.effective_date}`}`}</span>
         </Badge>
       )}
-      {dirty ? <Button type="button" size="sm" variant="primary" testId={`model-price-${modelId}-save`} disabled={saving} onClick={(): void => { void save(); }}>Save</Button> : null}
+      {dirty ? <Button type="button" size="sm" variant="secondary" testId={`model-price-${modelId}-save`} disabled={saving} onClick={(): void => { void save(); }}>Save</Button> : null}
       {error !== null ? <span role="alert" className="text-status-error">{error}</span> : null}
     </li>
   );
 }
 
 /** Each CLI's model prices per million tokens (input, output, cached input). */
-export function ModelPriceCatalogEditor(props: { readonly harnesses: readonly HarnessOverview[]; readonly client: Pick<PlansApiClient, 'saveModelPrice'> }): ReactElement {
-  const { harnesses, client } = props;
+export function ModelPriceCatalogEditor(props: { readonly harnesses: readonly HarnessOverview[]; readonly client: Pick<PlansApiClient, 'saveModelPrice'>; readonly onSaved?: ModelPriceSaved | undefined }): ReactElement {
+  const { harnesses, client, onSaved } = props;
   const withModels = harnesses.filter((h) => h.descriptor.models.length > 0);
   return (
     <div className="flex flex-col gap-3" data-testid="model-price-editor">
-      <Heading id="model-prices" title="Model prices" text="Dollars per million tokens: input, output and cached input. A price you set is yours and dated today; a model with no price reads not priced." />
+      <Heading id="model-prices" title="Model prices" text="Dollars per million tokens: input, output and cached input. A price you set is yours and dated today; a model with no price reads not priced. A run the CLI does not price itself is priced at the model it was started with, cache writes at the input rate." />
       {withModels.map((h) => (
         <div key={h.descriptor.harness_id} className="flex flex-col gap-1.5">
           <p className="text-xs font-medium text-muted-foreground">{h.descriptor.display_name}</p>
@@ -255,7 +267,7 @@ export function ModelPriceCatalogEditor(props: { readonly harnesses: readonly Ha
                   <span className="text-muted-foreground">Runs on this computer: its runs cost nothing.</span>
                 </li>
               ) : (
-                <ModelPriceRow key={m.id} harnessId={h.descriptor.harness_id} modelId={m.id} label={m.label} price={m.price_per_mtok} client={client} />
+                <ModelPriceRow key={m.id} harnessId={h.descriptor.harness_id} modelId={m.id} label={m.label} price={m.price_per_mtok} client={client} onSaved={onSaved} />
               )
             ))}
           </ul>
@@ -319,7 +331,7 @@ export function CostLimitsEditor(props: { readonly workerClient: Pick<WorkerApiC
         <Input type="number" min={1} step={1} value={draft.artifactMb} ariaLabel="Artifact limit in MB" ariaInvalid={error !== null} testId="cost-limit-artifact-mb" className="h-8 w-24 text-xs tabular-nums" onChange={(e): void => { const text = e.target.value; setDraft((p) => ({ ...p, artifactMb: text })); setError(null); }} />
         <span className="text-muted-foreground">MB per file a run keeps</span>
       </label>
-      {dirty ? <div><Button type="button" size="sm" variant="primary" testId="cost-limits-save" disabled={saving} onClick={(): void => { void save(); }}>Save</Button></div> : null}
+      {dirty ? <div><Button type="button" size="sm" variant="secondary" testId="cost-limits-save" disabled={saving} onClick={(): void => { void save(); }}>Save</Button></div> : null}
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
     </div>
   );
@@ -350,7 +362,10 @@ export default function PlansPricesSection(props: SettingsSectionProps): ReactEl
         <PlanWorthView key={revision} client={client} harnesses={resolvedHarnesses} nowUtcMs={nowUtcMs} />
       </section>
       <section data-testid="settings-section-model-prices" aria-labelledby="settings-section-model-prices-heading">
-        <ModelPriceCatalogEditor harnesses={resolvedHarnesses} client={client} />
+        <ModelPriceCatalogEditor
+          harnesses={resolvedHarnesses} client={client}
+          onSaved={(h, m, price): void => { useAgentRosterStore.setState((s) => ({ harnesses: withModelPrice(s.harnesses, h, m, price) })); }}
+        />
       </section>
       {workerClient != null ? (
         <section data-testid="settings-section-cost-limits" aria-labelledby="settings-section-cost-limits-heading">

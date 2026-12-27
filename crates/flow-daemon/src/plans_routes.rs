@@ -256,6 +256,9 @@ async fn put_model_price(
     Json(price): Json<ModelPrice>,
 ) -> ApiResult<Json<ModelPrice>> {
     let harness = HarnessId::new(id);
+    // One lock over the file's read, change and write and the registry's copy: two saves of one
+    // CLI never lose one, and the file and the registry always end with the same price.
+    let _writing = crate::definition_history::lock_definition_writes().await;
     let written = crate::definitions::write_model_price(&state.data_dir, &harness, &model, price);
     let saved = written.await.map_err(|m| refused("price_per_mtok", m))?;
     // The harness list, the estimates and the editor read the saved price from now on.

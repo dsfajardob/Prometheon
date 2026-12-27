@@ -14,7 +14,7 @@
 //! - A history estimate never borrows default tokens: when a run reported no usage, its tokens
 //!   and cost are missing and the runs are named.
 //! - API-equivalent USD exists only when the model has a `price_per_mtok` in its harness file
-//!   (the shipped files carry none); otherwise `usd_missing` says why. History is priced at
+//!   (the shipped list price, or the user's own); otherwise `usd_missing` says why. History is priced at
 //!   each sample's measured split (input, cache reads at the cached input price, output). The
 //!   harness's `cache_read_ratio` prices default ranges only; those do not split input from
 //!   output, so their cost range covers any split.
