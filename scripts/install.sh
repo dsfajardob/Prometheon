@@ -54,37 +54,20 @@ APP_DIR="$PREFIX/lib/prometheon"
 BIN_DIR="$PREFIX/bin"
 SHIM="$BIN_DIR/prometheon"
 
-confirm() {
-  [ "$YES" -eq 1 ] && return 0
-  [ -t 0 ] || die "nothing was removed: no terminal can confirm, so pass --yes."
-  printf 'Type yes to continue: '
-  answer=""
-  read -r answer || true
-  [ "$answer" = "yes" ] || die "cancelled; nothing was removed."
-}
-
+# Uninstalling is the binary's own `uninstall`, so both ways follow one set of rules: it refuses
+# while Prometheon runs, lists what goes and asks unless --yes, removes only the files the
+# installer put here (the binary, ui/ with its manifest, the launcher naming it), and with
+# --remove-data only what Prometheon wrote in a data folder that carries its marker.
 uninstall() {
   if [ ! -e "$SHIM" ] && [ ! -e "$APP_DIR" ]; then
     printf 'Prometheon is not installed under %s; nothing to remove.\n' "$PREFIX"
     return 0
   fi
-  printf 'This removes:\n  %s\n  %s\n' "$SHIM" "$APP_DIR"
-  if [ "$REMOVE_DATA" -eq 1 ]; then
-    printf '  and your Prometheon data folder. Workspaces keep their .prometheon folders.\n'
-  else
-    printf 'Your data is kept (add --remove-data to delete it). Workspaces keep their .prometheon folders.\n'
-  fi
-  confirm
-  if [ "$REMOVE_DATA" -eq 1 ]; then
-    [ -x "$APP_DIR/flow-daemon" ] || die "cannot find $APP_DIR/flow-daemon to remove your data; nothing was removed."
-    step "Removing your data folder (prometheon uninstall --remove-data)"
-    "$APP_DIR/flow-daemon" uninstall --remove-data --yes </dev/null || die "your data folder was not removed; nothing else was removed."
-  fi
-  step "Removing $SHIM"
-  rm -f "$SHIM"
-  step "Removing $APP_DIR"
-  rm -rf "$APP_DIR"
-  printf 'Prometheon is uninstalled.\n'
+  [ -x "$APP_DIR/flow-daemon" ] || die "cannot find $APP_DIR/flow-daemon; remove $SHIM and $APP_DIR by hand."
+  set -- uninstall
+  [ "$REMOVE_DATA" -eq 1 ] && set -- "$@" --remove-data
+  [ "$YES" -eq 1 ] && set -- "$@" --yes
+  "$APP_DIR/flow-daemon" "$@" || exit 1
 }
 
 install() {
@@ -110,6 +93,7 @@ install() {
   step "Copying the web UI to $APP_DIR/ui"
   rm -rf "$APP_DIR/ui.new"
   cp -R "$SRC/ui" "$APP_DIR/ui.new"
+  printf 'Installed by Prometheon: prometheon uninstall removes this folder.\n' >"$APP_DIR/ui.new/.prometheon-ui"
   rm -rf "$APP_DIR/ui"
   mv "$APP_DIR/ui.new" "$APP_DIR/ui"
   if [ "$(uname -s)" = "Darwin" ]; then

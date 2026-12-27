@@ -1,19 +1,18 @@
-//! The `prometheon` launcher's commands besides serving: `doctor`, `where`, `stop`, `backup`,
-//! `update` and `uninstall`. A command that talks to a daemon reaches only the one running over
+//! The `prometheon` launcher's commands besides serving: `doctor`, `where`, `stop` and `backup`
+//! (`update` and `uninstall` are in [`crate::install`]). A command that talks to a daemon reaches only the one running over
 //! its own data folder, at the address that daemon recorded in the folder's lock owner file.
 
 use std::{
-    io::{BufRead, IsTerminal, Write},
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
-    process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
 use flow_contracts::{
     CliProviderDetector, CreateBackupRequest, DiagnosticSeverity, DiagnosticsReport,
 };
-use flow_engine::diagnostics_rules::{PortProbe, PortState};
+use flow_engine::diagnostics_rules::{PortProbe, PortState, ServerState};
 use flow_harnesses::{HostCliProviderDetector, is_process_alive};
 use serde::Deserialize;
 use tokio::{
@@ -23,7 +22,7 @@ use tokio::{
 
 use crate::{
     diagnostics, emergency_stop,
-    lock::LOCK_OWNER_FILE_NAME,
+    lock::{LOCK_OWNER_FILE_NAME, data_dir_in_use},
     preview_manager::{HostPreviewOpener, PreviewOpener},
 };
 
@@ -35,9 +34,13 @@ pub const NO_OPEN_ENV: &str = "FLOW_DISABLE_OS_OPEN";
 pub const UI_DIR_NAME: &str = "ui";
 /// How long one call to the local daemon may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// A backup is made inside its request, so it may take longer.
+const BACKUP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
+/// The binary's folder, links resolved: a launcher reached through a link finds its `ui/`.
 fn install_dir() -> Option<PathBuf> {
     std::env::current_exe()
+        .and_then(std::fs::canonicalize)
         .ok()?
         .parent()
         .map(Path::to_path_buf)
@@ -96,8 +99,20 @@ fn live_daemon(data_dir: &Path) -> Option<SocketAddr> {
     (addr.ip().is_loopback() && is_process_alive(owner.pid)).then_some(addr)
 }
 
+/// How a call to the daemon ended without an answer.
+enum Silence {
+    Unreachable,
+    TimedOut,
+}
+
 /// One HTTP/1.1 call to the daemon at `addr`, sent from its own origin: the status and body.
-async fn call(addr: SocketAddr, method: &str, path: &str, body: &str) -> Option<(u16, String)> {
+async fn call(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+    limit: Duration,
+) -> Result<(u16, String), Silence> {
     let exchange = async {
         let mut stream = tokio::net::TcpStream::connect(addr).await?;
         let request = format!(
@@ -110,10 +125,17 @@ async fn call(addr: SocketAddr, method: &str, path: &str, body: &str) -> Option<
         stream.read_to_string(&mut answer).await?;
         Ok::<_, std::io::Error>(answer)
     };
-    let answer = timeout(CALL_TIMEOUT, exchange).await.ok()?.ok()?;
-    let (head, body) = answer.split_once("\r\n\r\n")?;
-    let status = head.split_whitespace().nth(1)?.parse().ok()?;
-    Some((status, body.to_owned()))
+    let answer = timeout(limit, exchange)
+        .await
+        .map_err(|_| Silence::TimedOut)?
+        .map_err(|_| Silence::Unreachable)?;
+    let (head, body) = answer.split_once("\r\n\r\n").ok_or(Silence::Unreachable)?;
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or(Silence::Unreachable)?;
+    Ok((status, body.to_owned()))
 }
 
 /// Calls the daemon over `data_dir`; any answer but 2xx is an error in plain words.
@@ -122,6 +144,7 @@ async fn call_daemon(
     method: &str,
     path: &str,
     body: &str,
+    limit: Duration,
 ) -> Result<String, String> {
     let silent = || {
         format!(
@@ -130,38 +153,80 @@ async fn call_daemon(
         )
     };
     let addr = live_daemon(data_dir).ok_or_else(silent)?;
-    match call(addr, method, path, body).await {
-        Some((200..=299, body)) => Ok(body),
-        Some((status, body)) => Err(format!("The daemon refused ({status}): {body}")),
-        None => Err(silent()),
+    match call(addr, method, path, body, limit).await {
+        Ok((200..=299, body)) => Ok(body),
+        Ok((status, body)) => {
+            let reason = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v["error"].as_str().map(str::to_owned))
+                .unwrap_or(body);
+            Err(format!("The daemon refused ({status}): {reason}"))
+        }
+        Err(Silence::TimedOut) => Err(format!(
+            "The daemon over '{}' did not answer within {} seconds; it may still be working on it.",
+            data_dir.display(),
+            limit.as_secs()
+        )),
+        Err(Silence::Unreachable) => Err(silent()),
     }
 }
 
-/// `doctor`: Git, the installed CLIs and their sign-in, `port`, the data folder and the live
-/// daemon, probed now. Answers the text to print and whether nothing is an error.
-pub async fn doctor(data_dir: &Path, port: u16, json: bool) -> (String, bool) {
+/// Whether another program holds `port` on `ip` or on the other loopback family.
+fn port_taken(ip: IpAddr, port: u16) -> bool {
+    let other = if ip.is_ipv4() {
+        IpAddr::V6(Ipv6Addr::LOCALHOST)
+    } else {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    };
+    std::net::TcpListener::bind((ip, port)).is_err()
+        || std::net::TcpListener::bind((other, port))
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::AddrInUse)
+}
+
+/// `doctor`: Git, the installed CLIs and their sign-in, the port, the data folder and the daemon
+/// over it, probed now. A daemon that is not running and a data folder not made yet are fine.
+/// With a live daemon its own port is reported; else `host:port` is judged. Answers the text to
+/// print and whether nothing is an error.
+pub async fn doctor(data_dir: &Path, host: &str, port: u16, json: bool) -> (String, bool) {
     let git = diagnostics::probe_git().await;
     let registry = crate::definitions::build_harness_registry(Some(data_dir));
-    let harnesses = HostCliProviderDetector::from_registry(registry)
+    let harnesses = HostCliProviderDetector::from_registry(Arc::clone(&registry))
         .detect()
         .await;
-    let live = live_daemon(data_dir);
-    let server_healthy = match live {
-        Some(addr) => matches!(call(addr, "GET", "/api/health", "").await, Some((200, _))),
-        None => false,
+    let running = data_dir_in_use(data_dir);
+    let live = live_daemon(data_dir).filter(|_| running);
+    let server = match live {
+        _ if !running => ServerState::NotRunning,
+        Some(addr) => match call(addr, "GET", "/api/health", "", CALL_TIMEOUT).await {
+            Ok((200, _)) => ServerState::Answers,
+            Ok(_) | Err(_) => ServerState::Silent,
+        },
+        None => ServerState::Silent,
     };
-    let state = if live.is_some_and(|addr| addr.port() == port) {
-        PortState::Ours
-    } else if std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
-        PortState::Free
-    } else {
-        PortState::Taken
+    let ip = crate::security::loopback_bind_ip(host).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let probe = match live {
+        Some(addr) => Some(PortProbe {
+            port: addr.port(),
+            state: PortState::Ours,
+        }),
+        None => (port != 0).then(|| PortProbe {
+            port,
+            state: if port_taken(ip, port) {
+                PortState::Taken
+            } else {
+                PortState::Free
+            },
+        }),
     };
-    let ports: Vec<PortProbe> = (port != 0)
-        .then_some(PortProbe { port, state })
-        .into_iter()
-        .collect();
-    let report = diagnostics::report(git.as_deref(), &harnesses, &ports, data_dir, server_healthy);
+    let ports: Vec<PortProbe> = probe.into_iter().collect();
+    let report = diagnostics::report(
+        git.as_deref(),
+        &harnesses,
+        registry.as_ref(),
+        &ports,
+        data_dir,
+        Some(server),
+    );
     let healthy = report.overall != DiagnosticSeverity::Error;
     let text = if json {
         serde_json::to_string_pretty(&report).unwrap_or_default()
@@ -196,7 +261,7 @@ pub async fn stop(data_dir: &Path, agents: bool) -> Result<String, String> {
     if agents {
         return emergency_stop::request_stop(data_dir).await;
     }
-    call_daemon(data_dir, "POST", "/api/daemon/stop", "{}").await?;
+    call_daemon(data_dir, "POST", "/api/daemon/stop", "{}", CALL_TIMEOUT).await?;
     Ok(format!(
         "The Prometheon daemon over '{}' is stopping.",
         data_dir.display()
@@ -220,118 +285,12 @@ pub async fn backup(
         destination: out.map(absolute).transpose()?,
     };
     let body = serde_json::to_string(&request).map_err(|err| err.to_string())?;
-    call_daemon(data_dir, "POST", "/api/storage/backup", &body).await
-}
-
-fn io(context: &str) -> impl Fn(std::io::Error) -> String + '_ {
-    move |err| format!("{context}: {err}")
-}
-
-/// `update`: replaces this binary (and `ui/` when the archive holds one) from a release archive
-/// on this computer. It never downloads anything; the old binary is kept as `<name>.old`.
-///
-/// # Errors
-/// The archive is not a local file, cannot be unpacked, or holds no binary of this name.
-pub fn update(archive: &Path) -> Result<String, String> {
-    if !archive.is_file() {
-        return Err(format!(
-            "'{}' is not a file on this computer: `update` takes a downloaded release archive and never downloads one.",
-            archive.display()
-        ));
-    }
-    let exe = std::env::current_exe().map_err(io("Cannot find this binary"))?;
-    let (Some(dir), Some(name)) = (exe.parent(), exe.file_name()) else {
-        return Err("Cannot find this binary's folder.".to_owned());
-    };
-    let staging = dir.join(".prometheon-update");
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir(&staging).map_err(io("Cannot unpack next to the binary"))?;
-    let unpacked = std::process::Command::new("tar")
-        .arg("-xf")
-        .arg(archive)
-        .arg("-C")
-        .arg(&staging)
-        .stdin(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    let new_exe = staging.join(name);
-    if !unpacked || !new_exe.is_file() {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!(
-            "'{}' is not a Prometheon release archive holding `{}`; nothing was changed.",
-            archive.display(),
-            name.to_string_lossy()
-        ));
-    }
-    let old = exe.with_extension("old");
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(&exe, &old).map_err(io("Cannot set the old binary aside"))?;
-    std::fs::rename(&new_exe, &exe).map_err(io("Cannot put the new binary in place"))?;
-    if staging.join(UI_DIR_NAME).is_dir() {
-        let _ = std::fs::remove_dir_all(dir.join(UI_DIR_NAME));
-        std::fs::rename(staging.join(UI_DIR_NAME), dir.join(UI_DIR_NAME))
-            .map_err(io("Cannot put the new UI in place"))?;
-    }
-    let _ = std::fs::remove_dir_all(&staging);
-    Ok(format!(
-        "Updated from '{}'. Restart Prometheon to use it; the previous binary is kept as '{}'.",
-        archive.display(),
-        old.display()
-    ))
-}
-
-/// `uninstall`: removes this binary and the `ui/` next to it, and the data folder only with
-/// `remove_data`. It asks first; without a terminal to answer it needs `yes`.
-///
-/// # Errors
-/// Not confirmed, a data folder that is not Prometheon's or is in use, or a removal failed.
-pub fn uninstall(data_dir: &Path, remove_data: bool, yes: bool) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(io("Cannot find this binary"))?;
-    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
-    let mut doomed = vec![exe.clone()];
-    doomed.extend(Some(dir.join(UI_DIR_NAME)).filter(|ui| ui.is_dir()));
-    if remove_data {
-        if !data_dir.join("state.db").is_file() || dir.starts_with(data_dir) {
-            return Err(format!(
-                "'{}' is not a Prometheon data folder; nothing was removed.",
-                data_dir.display()
-            ));
-        }
-        if live_daemon(data_dir).is_some() {
-            return Err("Prometheon is running over this data folder: run `prometheon stop` first; nothing was removed.".to_owned());
-        }
-        doomed.push(data_dir.to_path_buf());
-    }
-    let mut stderr = std::io::stderr();
-    let _ = writeln!(stderr, "This removes:");
-    for path in &doomed {
-        let _ = writeln!(stderr, "  {}", path.display());
-    }
-    if !remove_data {
-        let _ = writeln!(
-            stderr,
-            "Your data in '{}' is kept (add --remove-data to delete it). Workspaces keep their .prometheon folders.",
-            data_dir.display()
-        );
-    }
-    if !yes {
-        if !std::io::stdin().is_terminal() {
-            return Err("Nothing was removed: no terminal can confirm, so pass --yes.".to_owned());
-        }
-        let _ = write!(stderr, "Type yes to continue: ");
-        let mut answer = String::new();
-        let _ = std::io::stdin().lock().read_line(&mut answer);
-        if answer.trim() != "yes" {
-            return Err("Cancelled; nothing was removed.".to_owned());
-        }
-    }
-    for path in doomed.iter().rev() {
-        let removed = if path.is_dir() {
-            std::fs::remove_dir_all(path)
-        } else {
-            std::fs::remove_file(path)
-        };
-        removed.map_err(io(&format!("Cannot remove '{}'", path.display())))?;
-    }
-    Ok("Prometheon is uninstalled.".to_owned())
+    call_daemon(
+        data_dir,
+        "POST",
+        "/api/storage/backup",
+        &body,
+        BACKUP_TIMEOUT,
+    )
+    .await
 }
