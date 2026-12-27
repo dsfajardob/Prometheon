@@ -394,6 +394,25 @@ fn breaker_definition_is_a_fresh_test_only_code_agent_named_by_no_source() -> Te
     assert!(cfg.system_prompt.contains("You write tests only"));
     assert!(cfg.system_prompt.contains("Never edit"));
     assert!(cfg.main_prompt.contains("never edit implementation code"));
+    // Its limit is per card, over every round, and its answer is the report QA is handed.
+    for prompt in [&cfg.system_prompt, &cfg.main_prompt] {
+        assert!(prompt.contains("earlier round"), "{prompt}");
+        assert!(prompt.contains("in all"), "{prompt}");
+    }
+    assert!(
+        cfg.system_prompt
+            .contains("Begin your answer with the line: The adversarial tester's report.")
+    );
+    // The developers may not weaken an adversarial test to pass; a wrong one goes to QA.
+    for dev in ["agt_starter_backend", "agt_starter_frontend"] {
+        let raw = std::fs::read_to_string(root.join(format!("definitions/agents/{dev}.json")))?;
+        let dev: AgentConfigFile = serde_json::from_str(&raw)?;
+        assert!(
+            dev.system_prompt
+                .contains("never weaken, skip or delete one to make it pass")
+        );
+        assert!(dev.system_prompt.contains("for QA to judge"));
+    }
 
     let mut hits = Vec::new();
     for dir in ["crates", "packages"] {

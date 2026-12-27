@@ -258,6 +258,14 @@
     },
     {
       "source_node": "agent-breaker",
+      "source_port": "text",
+      "target_node": "agent-qa",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-breaker",
       "source_port": "workspace",
       "target_node": "agent-qa",
       "target_port": "workspace",

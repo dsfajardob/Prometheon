@@ -7,7 +7,6 @@ import type {
   AgentProfile,
   AttemptEnd,
   CardMoveReason,
-  CreateSessionRequest,
   FlowConfigFile,
   InvocationDetailResponse,
   InvocationRecord,
@@ -39,7 +38,6 @@ import type {
 import { ConversationsClientContext } from './ConversationThreadsPanel';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { SessionWorkspace } from './SessionWorkspace';
-import { setNodeEnabled } from './launchFormHelpers';
 import { TurnView } from './TurnView';
 import {
   makeCard,
@@ -1644,16 +1642,9 @@ describe('the off-by-default Breaker in a session of the standard team (1440x900
     useAgentRosterStore.getState().reset();
   });
 
-  it('is left out of the loop while off, and the launch switch that turns it on puts it among the loop workers', () => {
+  // The launch switch that turns it on is driven in sessionLaunch.test.tsx.
+  it('draws no Breaker in a session that never ran it, and draws one that ran among the loop workers, not the checkers', () => {
     expect(window.innerWidth).toBe(1440);
-    // The launch's standard per-node switch: on records `enabled: true`, off puts it back.
-    const empty: CreateSessionRequest = { title: '', brief: '', yolo_enabled: false, turns: [] };
-    const on = setNodeEnabled(empty, 'agent-breaker', true);
-    expect(on.node_overrides).toEqual([{ node_id: 'agent-breaker', changes: { enabled: true } }]);
-    expect(on.disabled_node_ids).toEqual([]);
-    const off = setNodeEnabled(on, 'agent-breaker', false);
-    expect([off.node_overrides, off.disabled_node_ids]).toEqual([[], ['agent-breaker']]);
-
     useAgentRosterStore.setState({ agents: createStarterAgents(1_765_000_000_000) });
     const base = makeStarterCalcSession();
     const offView = render(<GraphHarness session={base} initialTurnId="trn_calc_3" />);

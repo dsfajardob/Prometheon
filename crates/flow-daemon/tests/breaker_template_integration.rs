@@ -8,10 +8,12 @@
 
 //! The Breaker in the shipped team (BREAKER-03), over the fake CLI
 //! (`tests/fixtures/fake-standard-team.mjs`, behind a wrapper that keeps each prompt) in a temp
-//! Git repository. Off by default, the card goes from its developer straight to QA. Turned on
-//! for one session, it runs between them each round: its failing test sends the card back
-//! through the loop to the developer, and its passing tests let QA approve. A custom flow that
-//! names the Breaker validates, imports and exports, and a key in it is refused.
+//! Git repository. Off by default, the card goes from its developer straight to QA, and the
+//! launch checks of the three templates that carry it do not warn of it. Turned on for one
+//! session, it runs between them each round and its report reaches QA's prompt: its failing
+//! test sends the card back through the loop to the developer, and its passing tests let QA
+//! approve. A custom flow that names the Breaker validates, imports and exports, and a key in it
+//! is refused.
 
 mod support;
 
@@ -42,6 +44,10 @@ const WAIT: Duration = Duration::from_secs(120);
 /// The fake's texts (see its header).
 const BREAKER_ONCE: &str = "The Breaker finds a failing test once.";
 const BREAKER_FINDING: &str = "BREAKER-FAIL: saving an empty note is accepted.";
+const BREAKER_REPORT: &str = "The adversarial tester's report";
+const BREAKER_FAILED: &str = "FAILED tests/adversarial/empty-note.test.mjs";
+/// What only QA's prompt in the card loop holds.
+const DEVELOPER_REPORT: &str = "The developer's report:";
 const BREAKER: &str = "agent-breaker";
 const LOOP_MEMBERS: [&str; 4] = [
     "agent-backend-dev",
@@ -267,9 +273,70 @@ async fn the_default_team_skips_the_breaker_and_hands_from_developer_to_qa() -> 
     ];
     assert_eq!(moves, want);
     assert_eq!(s.cards.first().map(|c| c.iteration), Some(1));
+    let prompts = prompts?;
     let tester = |p: &String| p.contains("You are the adversarial tester");
-    assert!(!prompts?.iter().any(tester), "the Breaker was asked");
+    assert!(!prompts.iter().any(tester), "the Breaker was asked");
+    // QA's prompt names the Breaker's report; with the Breaker off it shows nothing there.
+    let qa: Vec<&String> = prompts
+        .iter()
+        .filter(|p| p.contains(DEVELOPER_REPORT))
+        .collect();
+    assert!(!qa.is_empty(), "QA was not asked");
+    for p in qa {
+        assert!(!p.contains("{{") && !p.contains(BREAKER_REPORT), "{p}");
+    }
     Ok(())
+}
+
+/// The launch checks of each template that carries the Breaker off in its file do not warn of
+/// it: nobody turned it off. A node the project turns off is still warned of.
+#[tokio::test]
+async fn the_launch_checks_warn_only_of_a_node_someone_turned_off() -> TestResult {
+    let b = bench().await?;
+    let outcome = async {
+        let req = json!({"name": "Notes", "description": "", "root_path": b.ws});
+        let (_, project) = send(&b.d, Method::POST, "/api/projects", req).await?;
+        let pid = project["id"].as_str().ok_or("no project id")?.to_owned();
+        let flows = [
+            "tpl_software_factory",
+            "tpl_research_then_build",
+            "tpl_build_then_release_notes",
+        ];
+        // The checks that warn, and every check of a turned off node.
+        let warned = |checks: &Value| -> Vec<String> {
+            (checks.as_array().into_iter().flatten())
+                .filter(|c| {
+                    c["status"] == "Warn"
+                        || c["id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("node_turned_off"))
+                })
+                .filter_map(|c| c["id"].as_str().map(str::to_owned))
+                .collect()
+        };
+        for project_off in [&[][..], &["agent-frontend-dev"][..]] {
+            let settings = json!({"settings": {"disabled_node_ids": project_off}});
+            let uri = format!("/api/projects/{pid}");
+            let (status, body) = send(&b.d, Method::PATCH, &uri, settings).await?;
+            assert!(status.is_success(), "{body}");
+            for flow in flows {
+                let req = json!({"project_id": pid, "flow_id": flow, "title": "Notes",
+                    "brief": "A notes app.", "yolo_enabled": false, "turns": []});
+                let (status, body) =
+                    send(&b.d, Method::POST, "/api/sessions/preflight", req).await?;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let checks = &body["report"]["checks"];
+                let want: Vec<String> = (project_off.iter())
+                    .map(|n| format!("node_turned_off:{n}"))
+                    .collect();
+                assert_eq!(warned(checks), want, "{flow}: {checks}");
+            }
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
 }
 
 /// Turned on for the session (`node_overrides`), the Breaker runs between the developer and QA
@@ -309,6 +376,14 @@ async fn a_session_that_turns_the_breaker_on_runs_it_between_developer_and_qa() 
         reworked,
         "no developer prompt carries the Breaker's finding"
     );
+    // The Breaker's report reached QA's prompt, after the developer's report.
+    let told = (prompts.iter().filter(|p| p.contains(DEVELOPER_REPORT)))
+        .filter_map(|p| Some((p.find(DEVELOPER_REPORT)?, p.find(BREAKER_REPORT)?)))
+        .filter(|(developer, breaker)| developer < breaker)
+        .count();
+    assert_eq!(told, 2, "QA is not told the Breaker's report each round");
+    let failed = |p: &&String| p.contains(DEVELOPER_REPORT) && p.contains(BREAKER_FAILED);
+    assert_eq!(prompts.iter().filter(failed).count(), 1);
     let tester = prompts
         .iter()
         .filter(|p| p.contains("You are the adversarial tester"))

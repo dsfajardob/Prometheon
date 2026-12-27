@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use flow_contracts::{
     DisabledImpactSeverity as Sev, DisabledNodeEffect, EdgeInteraction, EdgeKind, FlowEdge,
-    FlowGraph, FlowNode, FlowTurnDef, NodeId, NodeKind, StepId,
+    FlowGraph, FlowNode, FlowTurnDef, NodeId, NodeKind, PortDataType, PortId, StepId,
 };
 
 use crate::{custom_turns::step_last_nodes, validator::validate_flow};
@@ -327,9 +327,11 @@ pub fn predict_disabled_node_effects(
 }
 
 /// The graph without its disabled nodes (those `graph` disables and those in `extra`). Each
-/// forward handoff into a disabled node is carried on to every target of its forward handoffs,
-/// so the downstream gets what the disabled node would have been handed; its other edges go.
-/// A replacement takes the place of the edge it replaces, so the edges keep the flow's order.
+/// forward handoff into a disabled node is carried on to every target of its forward handoffs
+/// that leaves a port of the type it came in on (`Any` matches every type) and that takes what
+/// it carries, so the downstream gets what the disabled node would have been handed; its other
+/// edges go. A workspace handed to an off node never becomes a text in the next prompt. A
+/// replacement takes the place of the edge it replaces, so the edges keep the flow's order.
 #[must_use]
 pub fn bypass_disabled_nodes(graph: &FlowGraph, extra: &BTreeSet<NodeId>) -> FlowGraph {
     let anchor = |n: &FlowNode| matches!(n.kind, NodeKind::Start {} | NodeKind::End {});
@@ -339,6 +341,27 @@ pub fn bypass_disabled_nodes(graph: &FlowGraph, extra: &BTreeSet<NodeId>) -> Flo
         .collect();
     let handoff = |e: &FlowEdge| {
         e.kind == EdgeKind::Forward && e.interaction != Some(EdgeInteraction::Conversation)
+    };
+    let port_type = |node: &NodeId, port: &PortId, output: bool| {
+        let node = graph.nodes.iter().find(|n| &n.id == node)?;
+        let ports = if output { &node.outputs } else { &node.inputs };
+        ports.iter().find(|p| &p.id == port).map(|p| p.data_type)
+    };
+    let same_kind = |a: Option<PortDataType>, b: Option<PortDataType>| match (a, b) {
+        (Some(a), Some(b)) => a == b || a == PortDataType::Any || b == PortDataType::Any,
+        (None, _) | (_, None) => true,
+    };
+    // `incoming` (into the off node) may stand in for `outgoing` (out of it).
+    let carries = |incoming: &FlowEdge, outgoing: &FlowEdge| {
+        let came_in = port_type(&incoming.target_node, &incoming.target_port, false);
+        let goes_out = port_type(&outgoing.source_node, &outgoing.source_port, true);
+        let sent = port_type(&incoming.source_node, &incoming.source_port, true);
+        let taken = port_type(&outgoing.target_node, &outgoing.target_port, false);
+        same_kind(came_in, goes_out)
+            && match (sent, taken) {
+                (Some(sent), Some(taken)) => sent.is_compatible_with(taken),
+                (None, _) | (_, None) => true,
+            }
     };
     let mut out = graph.clone();
     for id in &disabled {
@@ -352,7 +375,7 @@ pub fn bypass_disabled_nodes(graph: &FlowGraph, extra: &BTreeSet<NodeId>) -> Flo
             .flat_map(|e| {
                 let replaced = (&e.source_node == id && handoff(e)).then_some(e);
                 let replacements = replaced.into_iter().flat_map(|o| {
-                    ins.iter().map(move |i| FlowEdge {
+                    (ins.iter().filter(|i| carries(i, o))).map(move |i| FlowEdge {
                         id: format!("{}~{}", i.id, o.id),
                         source_node: i.source_node.clone(),
                         source_port: i.source_port.clone(),
@@ -658,6 +681,48 @@ mod tests {
             let got: Vec<&str> = run.edges.iter().map(|e| e.id.as_str()).collect();
             assert_eq!(&got, want, "disabled {off:?}");
         }
+    }
+
+    /// An off node hands each value on through the outputs of its kind only: its workspace
+    /// goes on as the workspace, and never into a text or feedback port downstream.
+    #[test]
+    fn a_bypass_hands_each_value_on_through_its_own_kind_of_port() {
+        let (ws_in, ws_out) = (ports::HARNESS_IN_WORKSPACE, ports::HARNESS_OUT_WORKSPACE);
+        let (text, prompt, fb) = (
+            ports::HARNESS_OUT_TEXT,
+            ports::HARNESS_IN_PROMPT,
+            ports::HARNESS_IN_FEEDBACK,
+        );
+        let graph = FlowGraph {
+            id: FlowId::from("flow_kinds"),
+            name: "Kinds".to_owned(),
+            description: String::new(),
+            nodes: ["a", "b", "d"]
+                .iter()
+                .map(|id| agent_node(id, None))
+                .collect(),
+            edges: vec![
+                forward_edge("a_ws", "a", ws_out, "b", ws_in),
+                forward_edge("a_text", "a", text, "b", prompt),
+                forward_edge("b_ws", "b", ws_out, "d", ws_in),
+                forward_edge("b_text", "b", text, "d", fb),
+            ],
+            ui_meta: None,
+        };
+        let run = bypass_disabled_nodes(&graph, &BTreeSet::from([NodeId::from("b")]));
+        let got: Vec<(&str, &str, &str)> = (run.edges.iter())
+            .map(|e| {
+                (
+                    e.id.as_str(),
+                    e.source_port.as_str(),
+                    e.target_port.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [("a_ws~b_ws", ws_out, ws_in), ("a_text~b_text", text, fb)]
+        );
     }
 
     #[test]

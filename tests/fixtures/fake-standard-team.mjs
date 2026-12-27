@@ -32,10 +32,12 @@
 //   approves at once by default, asks for a fix once when the prompt holds INTEGRATION_ASK_FIX,
 //   rejects every round when it holds INTEGRATION_REJECT_ALWAYS, and emits a JSON verdict with
 //   `follow_ups` when the prompt holds `INTEGRATION_FOLLOW_UP: <title> | <brief>[ | <folder_id>]`.
-// - The Breaker (the adversarial tester, off in the template) writes its result to
-//   tests/adversarial/report.txt and commits it: `failed` with BREAKER_FINDING the first time in
-//   a run for a card whose acceptance criteria hold BREAKER_ONCE (a marker in the run's folder,
-//   as QA's), else `passed`. QA rejects with the finding while that report says `failed`.
+// - The Breaker (the adversarial tester, off in the template) commits a failing test,
+//   BREAKER_TEST, that names the criterion it attacks, the first time in a run for a card whose
+//   acceptance criteria hold BREAKER_ONCE (a marker in the run's folder, as QA's), and answers
+//   with its report: `FAILED <BREAKER_TEST>: <BREAKER_FINDING>`, else that every test passed.
+//   QA rejects with the finding when its prompt carries that FAILED line and the test is in its
+//   folder.
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -62,7 +64,8 @@ const INTEGRATION_FOLLOW_UP = 'INTEGRATION_FOLLOW_UP:';
 const INTEGRATION_TEXT_FOLLOW_UPS = 'Integration QA answers in text with follow-ups.';
 const BREAKER_ONCE = 'The Breaker finds a failing test once.';
 const BREAKER_FINDING = 'BREAKER-FAIL: saving an empty note is accepted.';
-const BREAKER_REPORT = 'tests/adversarial/report.txt';
+const BREAKER_TEST = 'tests/adversarial/empty-note.test.mjs';
+const BREAKER_FAILED = `FAILED ${BREAKER_TEST}`;
 
 const card = (code, title, tag, size, depends, later, quote = '') => ({
   code,
@@ -294,10 +297,12 @@ async function play(prompt) {
   }
   if (prompt.includes('You are the adversarial tester')) {
     const failed = prompt.includes(BREAKER_ONCE) && !sentBackBefore('fake-breaker-failed');
-    const report = failed ? `failed\n${BREAKER_FINDING}` : 'passed\nEvery adversarial test passed.';
-    write(BREAKER_REPORT, `${report}\n`);
-    commitWork(prompt);
-    return report;
+    if (failed) {
+      write(BREAKER_TEST, '// Attacks the criterion: a note is saved only with text.\nthrow new Error("an empty note was saved");\n');
+      commitWork(prompt);
+    }
+    const found = failed ? `${BREAKER_FAILED}: ${BREAKER_FINDING}` : 'Every adversarial test passed.';
+    return `The adversarial tester's report\n${found}`;
   }
   if (prompt.includes('You are the QA reviewer')) {
     if (prompt.includes('Present verified card diffs')) {
@@ -334,9 +339,8 @@ async function play(prompt) {
         ? `rejected\n${finding}`
         : 'approved\nEvery integrated check holds.\n\nFollow-ups\n- None.';
     }
-    const broken = read(BREAKER_REPORT).split('\n');
-    if (broken[0] === 'failed') {
-      return `rejected\n${broken[1]}`;
+    if (prompt.includes(BREAKER_FAILED) && read(BREAKER_TEST) !== '') {
+      return `rejected\n${BREAKER_FINDING}`;
     }
     if (prompt.includes(REJECT_ALWAYS) || (prompt.includes(REJECT_ONCE) && !sentBackBefore())) {
       return `rejected\n${QA_FINDING}`;

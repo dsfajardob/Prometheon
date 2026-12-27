@@ -1329,11 +1329,12 @@ async fn an_index_row_from_before_default_yolo_gets_it_at_start() -> TestResult 
 }
 
 /// The shipped team template carries the Breaker off by default, between the developers and QA
-/// in the Card Rounds loop, with brief handoffs. Off, it is a clean bypass: the developers'
-/// work reaches QA exactly as it did before the Breaker was added.
+/// in the Card Rounds loop: their workspace reaches it, and its workspace and its report reach
+/// QA. Off, it is a clean bypass: the developers' work reaches QA exactly as it did before the
+/// Breaker was added, and nothing reaches the port its report was handed on.
 #[test]
 fn the_team_templates_breaker_is_off_by_default_and_a_clean_bypass() -> TestResult {
-    use flow_contracts::{DisabledImpactSeverity, FlowConfigFile, FlowEngineBackend, HandoffMode};
+    use flow_contracts::{DisabledImpactSeverity, FlowConfigFile, FlowEngineBackend};
     use flow_engine::{
         TurnRoundFlowEngine, bypass_disabled_nodes, predict_disabled_node_effects, validate_flow,
     };
@@ -1370,11 +1371,33 @@ fn the_team_templates_breaker_is_off_by_default_and_a_clean_bypass() -> TestResu
             "agent-qa"
         ]
     );
-    for c in (cfg.connections.iter())
+    let links: Vec<(&str, &str, &str, &str)> = (cfg.connections.iter())
         .filter(|c| c.from_node == breaker.node_id || c.to_node == breaker.node_id)
-    {
-        assert_eq!(c.handoff_mode, Some(HandoffMode::Brief), "{}", c.id);
-    }
+        .map(|c| {
+            assert_eq!(c.handoff_mode, None, "{}", c.id);
+            let ends = (c.from_node.as_str(), c.from_port.as_str());
+            (ends.0, ends.1, c.to_node.as_str(), c.to_port.as_str())
+        })
+        .collect();
+    assert_eq!(
+        links,
+        [
+            (
+                "agent-backend-dev",
+                "workspace",
+                "agent-breaker",
+                "workspace"
+            ),
+            (
+                "agent-frontend-dev",
+                "workspace",
+                "agent-breaker",
+                "workspace"
+            ),
+            ("agent-breaker", "workspace", "agent-qa", "workspace"),
+            ("agent-breaker", "text", "agent-qa", "feedback"),
+        ]
+    );
 
     let graph = TurnRoundFlowEngine
         .compile_config_to_graph(&cfg)

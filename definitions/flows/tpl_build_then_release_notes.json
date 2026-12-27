@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "definition_version": 2,
+  "definition_version": 3,
   "flow_id": "tpl_build_then_release_notes",
   "sort_index": 12,
   "name": "Build, then release notes",
@@ -63,7 +63,7 @@
       "id": "turn_3_impl",
       "order_index": 3,
       "title": "3 Implementation",
-      "description": "Each card goes to its owner, and QA checks it, for up to three rounds until QA approves",
+      "description": "Each card goes to its owner, and QA checks it, for up to three rounds until QA approves. The Breaker, when you turn it on, tests each card before QA within the same round limits, so each round then runs three agents",
       "output_name": "implementation",
       "output_kind": "Code",
       "step_mode": "per_card_loop",
@@ -261,7 +261,7 @@
       "agent_id": "agt_starter_qa",
       "output_kind": "Verdict",
       "overrides": {
-        "main_prompt": "Check this work for {{project.name}} against its acceptance criteria and the specification. Start with the bare word approved or rejected on its own line, then give your evidence:\n\n{{brief}}\n\nThe developer's report:\n{{prompt}}"
+        "main_prompt": "Check this work for {{project.name}} against its acceptance criteria and the specification. Start with the bare word approved or rejected on its own line, then give your evidence:\n\n{{brief}}\n\nWhen an adversarial tester's report follows the developer's report, its tests are committed in the folder: run them too. A failing adversarial test that shows an acceptance criterion does not hold is a finding against that criterion. A test that is itself wrong, because it asks for something no criterion asks, is named in your answer and not held against the work. An adversarial test that was weakened or deleted to pass counts as failing.\n\nThe developer's report:\n{{prompt}}\n\n{{feedback}}"
       },
       "turn_id": "turn_3_impl",
       "round_id": null,
@@ -625,8 +625,7 @@
       "to_node": "agent-breaker",
       "to_port": "workspace",
       "kind": "Forward",
-      "interaction": "OutputHandoff",
-      "handoff_mode": "brief"
+      "interaction": "OutputHandoff"
     },
     {
       "id": "edge-sf-frontend-breaker",
@@ -635,8 +634,7 @@
       "to_node": "agent-breaker",
       "to_port": "workspace",
       "kind": "Forward",
-      "interaction": "OutputHandoff",
-      "handoff_mode": "brief"
+      "interaction": "OutputHandoff"
     },
     {
       "id": "edge-sf-breaker-qa",
@@ -645,8 +643,7 @@
       "to_node": "agent-qa",
       "to_port": "workspace",
       "kind": "Forward",
-      "interaction": "OutputHandoff",
-      "handoff_mode": "brief"
+      "interaction": "OutputHandoff"
     },
     {
       "id": "edge-sf-backend-report-qa",
@@ -663,6 +660,15 @@
       "from_port": "text",
       "to_node": "agent-qa",
       "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-breaker-report-qa",
+      "from_node": "agent-breaker",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "feedback",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     },

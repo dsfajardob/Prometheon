@@ -627,8 +627,10 @@ describe('Visual layout invariants & multi-resolution anti-clipping guarantees',
       'agent-backend-dev',
       'agent-frontend-dev',
     ]);
-    expect(between((e) => e.target_node, (e) => e.source_node === 'agent-breaker')).toEqual([
-      'agent-qa',
+    // Its workspace and its report reach QA.
+    expect(between((e) => `${e.target_node}:${e.target_port}`, (e) => e.source_node === 'agent-breaker')).toEqual([
+      'agent-qa:workspace',
+      'agent-qa:feedback',
     ]);
     if (breaker === undefined) return;
     for (const other of sf.nodes) {
