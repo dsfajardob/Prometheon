@@ -2,13 +2,13 @@ import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DefinitionUpdate, FlowGraph, FlowId, FlowTemplateListEntry } from '@prometheon/contracts';
 import { getFlowTemplatePrerequisites, shouldConfirm, sortFlowTemplates, turnRoundFlowEngine, useAppSettingsStore, usePluginsStore } from '@prometheon/domain';
-import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator } from '@prometheon/ui';
+import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, formatNumber, useI18n } from '@prometheon/ui';
+import type { Locale, MessageKey, MessageParams } from '@prometheon/ui';
 import { Copy, Download, FileCode2, Trash2 } from 'lucide-react';
 import { FlowConfirmModal } from './FlowConfirmModal';
 import type { FlowConfirmAction } from './FlowConfirmModal';
 import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
 import { pluginDisplayName, pluginIsListedOff } from './paletteHelpers';
-import { definitionUpdateLabel } from './useDefinitionUpdates';
 
 export interface FlowTemplateGalleryProps {
   /** A template a plugin contributes carries `source_plugin_id`; a user file with the same id does not. */
@@ -35,14 +35,14 @@ type PendingTemplateConfirm =
 const CARD_CLASS =
   'flex flex-col gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground shadow-card transition-[border-color,box-shadow] hover:border-border-strong hover:shadow-raised';
 
-function formatTemplateMeta(graph: FlowGraph): string {
+function formatTemplateMeta(graph: FlowGraph, t: (key: MessageKey, params?: MessageParams) => string, locale: Locale): string {
+  const count = (n: number, noun: 'steps' | 'rounds' | 'nodes'): string => t(`flows.${noun}.${n === 1 ? 'one' : 'other'}`, { count: formatNumber(n, locale) });
   const steps = graph.ui_meta?.turns.length ?? 0;
   const rounds = graph.ui_meta?.rounds?.length ?? 0;
-  const nodes = graph.nodes.length;
   const parts: string[] = [];
-  if (steps > 0) parts.push(`${String(steps)} ${steps === 1 ? 'step' : 'steps'}`);
-  if (rounds > 0) parts.push(`${String(rounds)} ${rounds === 1 ? 'round' : 'rounds'}`);
-  parts.push(`${String(nodes)} ${nodes === 1 ? 'node' : 'nodes'}`);
+  if (steps > 0) parts.push(count(steps, 'steps'));
+  if (rounds > 0) parts.push(count(rounds, 'rounds'));
+  parts.push(count(graph.nodes.length, 'nodes'));
   return parts.join(' · ');
 }
 
@@ -54,7 +54,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
     onExportTemplate,
     onDeleteTemplate,
     pendingTemplateId = null,
-    emptyText = 'No templates available.',
+    emptyText,
     compact = false,
     cardTestIdPrefix = 'flow-template-card',
     useButtonTestIdPrefix,
@@ -62,12 +62,14 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
     updates,
     onInstallUpdate,
   } = props;
+  const { locale, t } = useI18n();
   const [confirmState, setConfirmState] = useState<PendingTemplateConfirm>({ open: false });
+  const updateLabel = (offer: DefinitionUpdate): string => t('flows.gallery.updateLabel', { available: formatNumber(offer.available_version, locale), installed: formatNumber(offer.installed_version, locale) });
   const [isConfirmPending, setIsConfirmPending] = useState<boolean>(false);
   const settings = useAppSettingsStore((s) => s.settings);
   const installedPlugins = usePluginsStore((s) => s.installed);
   const sortedTemplates = useMemo<readonly FlowTemplateListEntry[]>(
-    () => sortFlowTemplates(templates).filter((t) => t.source_plugin_id == null || !pluginIsListedOff(t.source_plugin_id, installedPlugins)),
+    () => sortFlowTemplates(templates).filter((tpl) => tpl.source_plugin_id == null || !pluginIsListedOff(tpl.source_plugin_id, installedPlugins)),
     [templates, installedPlugins],
   );
 
@@ -93,7 +95,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
   };
 
   if (sortedTemplates.length === 0) {
-    return <p className="text-[13px] text-muted-foreground">{emptyText}</p>;
+    return <p className="text-[13px] text-muted-foreground">{emptyText ?? t('flows.gallery.empty')}</p>;
   }
 
   return (
@@ -119,18 +121,18 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
                   <div className="flex min-w-0 items-center gap-2">
                     <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">{tpl.name}</h3>
                     {offer !== undefined ? (
-                      <Badge variant="secondary" className="h-5 shrink-0" title={definitionUpdateLabel(offer)} testId={`flow-template-update-${tpl.id}`}>
-                        <span aria-hidden="true">Update</span><span className="sr-only tabular-nums">{definitionUpdateLabel(offer)}</span>
+                      <Badge variant="secondary" className="h-5 shrink-0" title={updateLabel(offer)} testId={`flow-template-update-${tpl.id}`}>
+                        <span aria-hidden="true">{t('flows.gallery.update')}</span><span className="sr-only tabular-nums">{updateLabel(offer)}</span>
                       </Badge>
                     ) : null}
                   </div>
                   <p title={tpl.description} className="line-clamp-2 min-h-8 text-xs leading-4 text-muted-foreground">{tpl.description}</p>
                 </div>
                 {hasActions ? (
-                  <ActionMenu ariaLabel={`More actions for ${tpl.name}`} testId={`flow-template-menu-${tpl.id}`}>
+                  <ActionMenu ariaLabel={t('flows.moreActions', { name: tpl.name })} testId={`flow-template-menu-${tpl.id}`}>
                     {offer !== undefined ? (
                       <DropdownMenuItem testId={`install-flow-template-update-${tpl.id}`} onSelect={(): void => { setConfirmState({ open: true, action: 'install_update', template: tpl }); }}>
-                        <span className="inline-flex items-center gap-2"><Download aria-hidden="true" /><span>Install updated version</span></span>
+                        <span className="inline-flex items-center gap-2"><Download aria-hidden="true" /><span>{t('flows.gallery.install')}</span></span>
                       </DropdownMenuItem>
                     ) : null}
                     {onDuplicateTemplate !== undefined ? (
@@ -139,19 +141,19 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
                         if (shouldConfirm('duplicate_flow', settings)) setConfirmState({ open: true, action: 'duplicate', template: tpl });
                         else void onDuplicateTemplate(tpl);
                       }}>
-                        <span className="inline-flex items-center gap-2"><Copy aria-hidden="true" /><span>Duplicate</span></span>
+                        <span className="inline-flex items-center gap-2"><Copy aria-hidden="true" /><span>{t('flows.duplicate')}</span></span>
                       </DropdownMenuItem>
                     ) : null}
                     {onExportTemplate !== undefined ? (
                       <DropdownMenuItem testId={`export-flow-template-${tpl.id}`} onSelect={(): void => { onExportTemplate(tpl); }}>
-                        <span className="inline-flex items-center gap-2"><FileCode2 aria-hidden="true" /><span>Export JSON</span></span>
+                        <span className="inline-flex items-center gap-2"><FileCode2 aria-hidden="true" /><span>{t('flows.exportJson')}</span></span>
                       </DropdownMenuItem>
                     ) : null}
                     {deleteTemplate !== undefined ? (
                       <>
                         {onDuplicateTemplate !== undefined || onExportTemplate !== undefined ? <DropdownMenuSeparator /> : null}
                         <DropdownMenuItem destructive testId={`delete-flow-template-${tpl.id}`} onSelect={(): void => { setConfirmState({ open: true, action: 'delete', template: tpl }); }}>
-                          <span className="inline-flex items-center gap-2"><Trash2 aria-hidden="true" /><span>Delete</span></span>
+                          <span className="inline-flex items-center gap-2"><Trash2 aria-hidden="true" /><span>{t('flows.delete')}</span></span>
                         </DropdownMenuItem>
                       </>
                     ) : null}
@@ -166,11 +168,11 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
               ) : null}
               <div className="flex items-center justify-between gap-2">
                 <p title={configPath} className="min-w-0 truncate text-[11px] tabular-nums text-muted-foreground">
-                  {formatTemplateMeta(tpl)}
-                  {fromPlugin !== undefined ? <span data-testid={`flow-template-source-${tpl.id}`}> · From {fromPlugin}</span> : null}
+                  {formatTemplateMeta(tpl, t, locale)}
+                  {fromPlugin !== undefined ? <span data-testid={`flow-template-source-${tpl.id}`}> · {t('flows.gallery.fromPlugin', { name: fromPlugin })}</span> : null}
                 </p>
                 <Button variant="secondary" size="sm" disabled={isBusy} onClick={(): void => { void onUseTemplate(tpl); }} testId={buttonTestId}>
-                  {useButtonTestIdPrefix === undefined ? <span data-testid={`template-use-${tpl.id}`}>{isBusy ? 'Creating…' : 'Use template'}</span> : <span>{isBusy ? 'Creating…' : 'Use template'}</span>}
+                  <span {...(useButtonTestIdPrefix === undefined ? { 'data-testid': `template-use-${tpl.id}` } : {})}>{isBusy ? t('flows.gallery.creating') : t('flows.gallery.use')}</span>
                 </Button>
               </div>
             </article>

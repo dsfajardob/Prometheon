@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { Fragment, useEffect } from 'react';
 import type { ReactElement } from 'react';
-import { Button } from '@prometheon/ui';
+import { Button, useI18n } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { X } from 'lucide-react';
 
 export type FlowConfirmAction = 'duplicate' | 'delete' | 'install_update';
@@ -22,16 +23,15 @@ export interface FlowConfirmModalProps {
 function getConfirmHeading(
   action: FlowConfirmAction,
   targetKind: FlowConfirmTargetKind,
-): string {
+): MessageKey {
+  const kind = targetKind === 'template' ? 'Template' : 'Flow';
   switch (action) {
     case 'duplicate':
-      return targetKind === 'template'
-        ? 'Duplicate template?'
-        : 'Duplicate flow?';
+      return `flows.confirm.duplicate${kind}`;
     case 'delete':
-      return targetKind === 'template' ? 'Delete template?' : 'Delete flow?';
+      return `flows.confirm.delete${kind}`;
     case 'install_update':
-      return 'Install updated version?';
+      return 'flows.confirm.installTitle';
     default:
       return action satisfies never;
   }
@@ -51,6 +51,7 @@ export function FlowConfirmModal(
     onCancel,
     onConfirm,
   } = props;
+  const { t } = useI18n();
 
   useEffect(() => {
     if (!isOpen) {
@@ -75,7 +76,7 @@ export function FlowConfirmModal(
 
   const isDelete = action === 'delete';
   const isInstall = action === 'install_update';
-  const heading = getConfirmHeading(action, targetKind);
+  const heading = t(getConfirmHeading(action, targetKind));
   const configFilePath =
     targetKind === 'template'
       ? `flow-templates/${targetId}.json`
@@ -105,7 +106,7 @@ export function FlowConfirmModal(
 
           <button
             type="button"
-            aria-label="Close confirmation dialog"
+            aria-label={t('flows.confirm.close')}
             onClick={onCancel}
             className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
@@ -114,28 +115,11 @@ export function FlowConfirmModal(
         </div>
 
         <p className="mt-4 text-[13px] leading-relaxed text-muted-foreground">
-          {isInstall ? (
-            <>
-              Install version <span className="tabular-nums">{String(installVersion ?? '')}</span> of {targetName}? It replaces your copy. Your copy is kept and you can bring it back.
-            </>
-          ) : isDelete ? (
-            <>
-              This permanently removes the{' '}
-              {targetKind === 'template' ? 'template' : 'flow'} definition{' '}
-              <span className="font-mono text-xs text-foreground">
-                {configFilePath}
-              </span>
-              . This can&rsquo;t be undone.
-            </>
-          ) : (
-            <>
-              This creates an independent copy of{' '}
-              <span className="font-mono text-xs text-foreground">
-                {configFilePath}
-              </span>{' '}
-              with its steps, rounds, agents and connections.
-            </>
-          )}
+          {isInstall
+            ? t('flows.confirm.installBody', { version: String(installVersion ?? ''), name: targetName })
+            : t(isDelete ? (targetKind === 'template' ? 'flows.confirm.deleteTemplateBody' : 'flows.confirm.deleteFlowBody') : 'flows.confirm.duplicateBody')
+              .split('{path}')
+              .map((part, i) => (i === 0 ? part : <Fragment key={part}><span className="font-mono text-xs text-foreground">{configFilePath}</span>{part}</Fragment>))}
         </p>
 
         <div className="mt-5 flex items-center justify-end gap-2">
@@ -146,7 +130,7 @@ export function FlowConfirmModal(
             disabled={isPending}
             testId="flow-confirm-cancel"
           >
-            <span>Cancel</span>
+            <span>{t('ui.common.cancel')}</span>
           </Button>
           <Button
             variant={isDelete ? 'danger' : 'primary'}
@@ -156,15 +140,11 @@ export function FlowConfirmModal(
             testId="flow-confirm-accept"
           >
             <span>
-              {isInstall
-                ? isPending ? 'Installing...' : 'Install'
+              {t(isInstall
+                ? isPending ? 'flows.confirm.installing' : 'flows.confirm.install'
                 : isPending
-                ? isDelete
-                  ? 'Deleting...'
-                  : 'Duplicating...'
-                : isDelete
-                  ? 'Delete'
-                  : 'Duplicate'}
+                  ? isDelete ? 'flows.confirm.deleting' : 'flows.confirm.duplicating'
+                  : isDelete ? 'flows.delete' : 'flows.duplicate')}
             </span>
           </Button>
         </div>

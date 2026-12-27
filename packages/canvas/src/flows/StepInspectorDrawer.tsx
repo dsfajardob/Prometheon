@@ -38,7 +38,7 @@ import {
   useFlowGraphStore,
 } from '@prometheon/domain';
 import type { FlowGraphStoreState, FlowStepPatch, OverridesApiClient } from '@prometheon/domain';
-import { Badge, Button, DrawerShell, FieldErrorText, Input, TermHint, ToggleGroup, ToggleGroupItem, cn, toast } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, FieldErrorText, Input, TermHint, ToggleGroup, ToggleGroupItem, cn, toast, useI18n } from '@prometheon/ui';
 import {
   ArrowDownRight,
   ArrowRight,
@@ -405,6 +405,7 @@ export function StepInspectorDrawer(
     onAddAgentToStep,
     onDeleteStep,
   } = props;
+  const { t } = useI18n();
 
   const stepIndex = useMemo<number>(() => {
     const idx = orderedSteps.findIndex((entry) => entry.id === step.id);
@@ -958,14 +959,14 @@ export function StepInspectorDrawer(
                     <ToggleGroup
                       size="xs"
                       value={src.handoffMode}
-                      ariaLabel={`How ${src.label} is handed over`}
+                      ariaLabel={t('flowGraph.step.handoverMode', { name: src.label })}
                       testId={`step-inspector-handoff-${src.key}`}
                       onValueChange={(next): void => {
                         useFlowGraphStore.getState().setEdgesHandoffMode(src.edgeIds, next === 'pass_through' ? 'pass_through' : 'brief');
                       }}
                     >
-                      <ToggleGroupItem value="brief" title="The next agent gets a brief of this output" testId={`step-inspector-handoff-${src.key}-brief`}>Brief</ToggleGroupItem>
-                      <ToggleGroupItem value="pass_through" title="The output is passed on unchanged" testId={`step-inspector-handoff-${src.key}-pass_through`}>Pass through</ToggleGroupItem>
+                      <ToggleGroupItem value="brief" title={t('flowGraph.step.briefTitle')} testId={`step-inspector-handoff-${src.key}-brief`}>{t('glossary.brief.label')}</ToggleGroupItem>
+                      <ToggleGroupItem value="pass_through" title={t('flowGraph.step.passThroughTitle')} testId={`step-inspector-handoff-${src.key}-pass_through`}>{t('flowGraph.step.passThrough')}</ToggleGroupItem>
                     </ToggleGroup>
                   </div>
                   <StepTakesControl
@@ -1242,10 +1243,10 @@ export function StepInspectorDrawer(
                 const outKind: OutputKind = agentInfo?.outputKind ?? 'Any';
                 const memberDisabled = isFlowNodeDisabled(member);
                 const turnTasks = member.ui_meta?.turn_tasks ?? [];
-                const activeTask = turnTasks.find((t) => t.turn_id === step.id);
+                const activeTask = turnTasks.find((task) => task.turn_id === step.id);
                 const otherStepTitles = turnTasks
-                  .filter((t) => t.turn_id !== step.id)
-                  .map((t) => orderedSteps.find((s) => s.id === t.turn_id)?.title ?? t.turn_id);
+                  .filter((task) => task.turn_id !== step.id)
+                  .map((task) => orderedSteps.find((s) => s.id === task.turn_id)?.title ?? task.turn_id);
                 const updateMemberTurnTask = (patch: Partial<FlowNodeTurnTask>): void => {
                   const nextTasks: FlowNodeTurnTask[] = activeTask !== undefined
                     ? turnTasks.map((e) => (e.turn_id === step.id ? { ...e, ...patch } : e))
