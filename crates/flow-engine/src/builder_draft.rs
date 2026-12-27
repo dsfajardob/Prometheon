@@ -844,6 +844,7 @@ mod tests {
                     price_per_mtok: None,
                     supports_vision: None,
                     local: None,
+                    tokenizer: None,
                 }],
                 default_model: Some("claude-sonnet-4-6".to_owned()),
                 install_hint: None,

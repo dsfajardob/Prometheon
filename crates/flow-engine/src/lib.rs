@@ -74,6 +74,7 @@ pub mod preview_policy;
 pub mod pricing;
 pub mod project_dashboard;
 pub mod project_rules;
+pub mod prompt_accounting;
 pub mod prompt_composer;
 pub mod prompt_history;
 pub mod prompt_lab;
@@ -208,7 +209,7 @@ pub use lab_scoring::{
 };
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, adds_hidden_char,
-    assemble_library_injection,
+    assemble_library_injection, label_plugin_skill_parts,
 };
 pub use library_scan::*;
 pub use local_models::{
@@ -260,6 +261,10 @@ pub use project_rules::{
     is_effectively_empty_instruction, is_safe_relative_path, list_rag_strategies,
     render_agent_main_prompt, resolve_agent_fallbacks, validate_agent_profile_fields,
     validate_asset_output_subdir, validate_folderless_session, validate_project_settings,
+};
+pub use prompt_accounting::{
+    aggregate_prompt_source_shares, categorize_prompt_part, measure_prompt_bundle,
+    merge_prompt_source_shares, split_main_template,
 };
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,

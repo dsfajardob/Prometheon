@@ -477,6 +477,7 @@ mod tests {
                         price_per_mtok: None,
                         supports_vision: None,
                         local: None,
+                        tokenizer: None,
                     },
                     HarnessModelDef {
                         id: "claude-sonnet-4-6".to_owned(),
@@ -486,6 +487,7 @@ mod tests {
                         price_per_mtok: None,
                         supports_vision: None,
                         local: None,
+                        tokenizer: None,
                     },
                 ],
                 default_model: Some("claude-opus-4-6".to_owned()),
@@ -518,6 +520,7 @@ mod tests {
                     price_per_mtok: None,
                     supports_vision: None,
                     local: None,
+                    tokenizer: None,
                 }],
                 default_model: Some("oc-default".to_owned()),
                 install_hint: None,

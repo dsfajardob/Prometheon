@@ -321,10 +321,12 @@ pub fn compose_origin_labeled_prompts(
             | PromptPartOrigin::LibrarySkills
             | PromptPartOrigin::PinnedContext
             | PromptPartOrigin::PluginContext
+            | PromptPartOrigin::PluginSkill
             | PromptPartOrigin::CardContext
             | PromptPartOrigin::PeerQuestion
             | PromptPartOrigin::RuntimeFooter
-            | PromptPartOrigin::ArtDirection => {}
+            | PromptPartOrigin::ArtDirection
+            | PromptPartOrigin::HandedInput => {}
         }
     }
 
@@ -1746,6 +1748,7 @@ mod tests {
                         price_per_mtok: None,
                         supports_vision: None,
                         local: None,
+                        tokenizer: None,
                     },
                     HarnessModelDef {
                         id: "claude-sonnet-4-6".to_owned(),
@@ -1759,6 +1762,7 @@ mod tests {
                         price_per_mtok: None,
                         supports_vision: None,
                         local: None,
+                        tokenizer: None,
                     },
                     HarnessModelDef {
                         id: "claude-haiku-4-5".to_owned(),
@@ -1768,6 +1772,7 @@ mod tests {
                         price_per_mtok: None,
                         supports_vision: None,
                         local: None,
+                        tokenizer: None,
                     },
                 ],
             ),
@@ -1787,6 +1792,7 @@ mod tests {
                     price_per_mtok: None,
                     supports_vision: None,
                     local: None,
+                    tokenizer: None,
                 }],
             ),
             "Antigravity" => ("Antigravity", "agy", Vec::new()),

@@ -399,7 +399,7 @@ async fn a_populated_store_at_56_upgrades_to_57_with_its_rows_kept() -> TestResu
         .fetch_one(pool)
         .await?;
     // Step 57, then EPC-015's 58 to 61, then METER's 62 and CONSUMPTION's 63.
-    assert_eq!(version, 63, "the store goes on to the latest step");
+    assert_eq!(version, 64, "the store goes on to the latest step");
     type Kept = (
         String,
         Option<i64>,

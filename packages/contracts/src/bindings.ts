@@ -5314,6 +5314,11 @@ export type HarnessModelDef = {
 	supports_vision?: boolean | null,
 	/**  The model runs on this computer: its runs are billed as local and cost nothing. */
 	local?: boolean | null,
+	/**
+	 *  The tokenizer that counts this model's prompts, by the id a registered
+	 *  `PromptTokenizer` gives. None: its prompts' tokens are estimated.
+	 */
+	tokenizer?: string | null,
 };
 
 /**  One harness's descriptor paired with its detected state on this computer. */
@@ -5853,6 +5858,18 @@ export type InvocationProgressEvent = {
 	 *  reports no tool calls.
 	 */
 	tool_calls_total?: number | null,
+};
+
+/**  `GET /api/invocations/{id}/prompt-parts`. */
+export type InvocationPromptPartsResponse = {
+	invocation_id: string,
+	/**  False for a run from before prompt parts were counted. */
+	recorded: boolean,
+	parts: RecordedPromptPart[],
+	shares: PromptSourceShare[],
+	total_tokens: number,
+	/**  The tokenizer that counted, when one did. */
+	tokenizer?: string | null,
 };
 
 export type InvocationRecord = {
@@ -8428,12 +8445,23 @@ export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFo
  *  Text a plugin's context provider returned for this invocation; its part's `source` is
  *  `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
  */
-"PluginContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "PeerQuestion" | "RuntimeFooter" | 
+"PluginContext" | 
+/**
+ *  A plugin's skill text; its part's `source` is `<plugin>/<skill>`. Only its label tells
+ *  it from a library skill: the prompt's bytes are the same.
+ */
+"PluginSkill" | "MainTemplate" | "HandoffBrief" | "CardContext" | "PeerQuestion" | "RuntimeFooter" | 
 /**
  *  The project's art direction told to an asset agent: data about how its files should
  *  look, only ever in the main prompt.
  */
-"ArtDirection";
+"ArtDirection" | 
+/**
+ *  Text handed into a slot of the node's prompt template (an input port's value, or the
+ *  run's brief), as the CLI got it; its part's `source` is the slot's name. The template's
+ *  own words stay [`PromptPartOrigin::MainTemplate`].
+ */
+"HandedInput";
 
 /**  One persisted, origin-labeled prompt part for invocation inspection. */
 export type PromptPartRecord = {
@@ -8446,8 +8474,56 @@ export type PromptPartRecord = {
 	blob_hash?: Blake3Hash | null,
 };
 
+/**  Where a prompt part came from, as the user knows the source. */
+export type PromptPartSourceCategory = 
+/**  The flow step's task for the agent. */
+"flow" | 
+/**  The agent's own system prompt. */
+"agent" | 
+/**  The project's instruction, folders and art direction. */
+"project" | 
+/**  A project file pinned as context. */
+"pinned_file" | 
+/**  A skill or rule from the library. */
+"library_skill" | 
+/**  A plugin's skill text; its item is the plugin. */
+"plugin_skill" | 
+/**  Text a plugin's context provider returned; its item is the plugin. */
+"plugin_context" | 
+/**  What an earlier agent handed over, or a peer asked. */
+"handoff" | 
+/**  The card the agent works on. */
+"card" | 
+/**  What the run adds about itself (the runtime footer). */
+"runtime_context";
+
 /**  Which prompt slot a [`PromptPartRecord`] belongs to. */
 export type PromptSection = "system" | "main";
+
+/**
+ *  Prompts by source over many runs (`GET /api/prompt-parts/summary`): a session's, for the
+ *  compact breakdown on its Usage view, or an agent's or a project's.
+ */
+export type PromptSourceBreakdownResponse = {
+	/**  The session asked for, when one was. */
+	session_id?: SessionId | null,
+	/**  Its runs whose prompt parts were counted. */
+	invocations: number,
+	shares: PromptSourceShare[],
+	total_tokens: number,
+};
+
+/**  One source's part of the prompts' tokens. */
+export type PromptSourceShare = {
+	category: PromptPartSourceCategory,
+	item?: string | null,
+	tokens: number,
+	parts: number,
+	/**  Its share of all the tokens, 0 to 100; 0 when there are none. */
+	percent: number | null,
+	/**  True when any of its parts was estimated. */
+	estimated: boolean,
+};
 
 /**  The prompt an experiment varies. */
 export type PromptTarget = { kind: "agent_system_prompt"; agent_id: AgentId } | { kind: "agent_main_prompt"; agent_id: AgentId } | 
@@ -8755,6 +8831,20 @@ export type RecentlyDeletedItem = {
 export type RecordedDecision = {
 	summary: string,
 	rationale?: string | null,
+};
+
+/**  One part of an invocation's prompts with its tokens, in the order of its prompt part records. */
+export type RecordedPromptPart = {
+	section: PromptSection,
+	origin: PromptPartOrigin,
+	category: PromptPartSourceCategory,
+	/**
+	 *  The originating item: the plugin for the two plugin sources, else the part's own label
+	 *  (skill or file name). None: the source has no items.
+	 */
+	item?: string | null,
+	tokens: number,
+	method: TokenCountMethod,
 };
 
 /**  What the global recovery banner shows after a restart. */
@@ -11969,6 +12059,9 @@ export type TimelineMarkKind = "Delivery" | "Limit" | "Round" |
 export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait" | "InstructionUpdated" | 
 /**  Waiting in line for a place to run; not counted as working time. */
 "QueueWait";
+
+/**  Whether a part's tokens were counted by the model's tokenizer or estimated. */
+export type TokenCountMethod = "counted" | "estimated";
 
 export type TokenUsage = {
 	input_tokens: number,

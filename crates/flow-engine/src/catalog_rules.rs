@@ -235,6 +235,7 @@ fn bare_model(id: &str) -> HarnessModelDef {
         price_per_mtok: None,
         supports_vision: None,
         local: None,
+        tokenizer: None,
     }
 }
 
@@ -485,6 +486,7 @@ mod tests {
             price_per_mtok: None,
             supports_vision: None,
             local: None,
+            tokenizer: None,
         }
     }
 

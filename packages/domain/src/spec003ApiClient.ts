@@ -3640,10 +3640,10 @@ export function createSpec003ApiClient(
 
 const PROMPT_PART_ORIGINS: readonly PromptPartOrigin[] = [
   'AgentSystem', 'ProjectInstruction', 'ProjectFolders', 'SkillsAndRules', 'LibrarySkills',
-  'PinnedContext', 'PluginContext', 'MainTemplate', 'HandoffBrief', 'CardContext', 'PeerQuestion', 'RuntimeFooter',
-  'ArtDirection',
+  'PinnedContext', 'PluginContext', 'PluginSkill', 'MainTemplate', 'HandoffBrief', 'CardContext', 'PeerQuestion', 'RuntimeFooter',
+  'ArtDirection', 'HandedInput',
 ];
-function parsePromptPartOrigin(v: unknown, f: string): PromptPartOrigin {
+export function parsePromptPartOrigin(v: unknown, f: string): PromptPartOrigin {
   const origin = PROMPT_PART_ORIGINS.find((o) => o === v);
   if (origin === undefined) throw new Error(`Invalid PromptPartOrigin for ${f}`);
   return origin;

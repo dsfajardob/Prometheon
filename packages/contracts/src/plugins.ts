@@ -16,6 +16,7 @@ import type {
   HarnessCommandSpec,
   HarnessDescriptor,
   HarnessDetection,
+  InvocationPromptPartsResponse,
   InvocationRecord,
   LinkedFolder,
   LogStream,
@@ -138,6 +139,8 @@ export interface InspectorPanelProps {
     | undefined;
   /** The project's linked folders, for a flow step's folder narrowing. */
   readonly projectFolders?: readonly LinkedFolder[] | undefined;
+  /** Reads an invocation's prompt parts with their tokens by source; null fetches nothing. */
+  readonly loadPromptParts?: ((invocationId: string) => Promise<InvocationPromptPartsResponse>) | null | undefined;
 }
 
 export interface InspectorPlugin {

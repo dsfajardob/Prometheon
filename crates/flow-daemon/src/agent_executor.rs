@@ -145,6 +145,18 @@ pub struct PlannedNode {
     pub mcp_servers: Vec<McpServerSpec>,
     /// What the merged override layers explicitly set for `sub_agents` (`None`: unset).
     pub sub_agents: Option<bool>,
+    /// Its prompt template as the run renders it, with its static values, for the record of
+    /// what each launch sent ([`refresh_main_parts`]); `None` until the run is planned.
+    pub template: Option<PlannedTemplate>,
+}
+
+/// A node's prompt template as the engine renders it (without library text put in front of it)
+/// and its static values: at launch the record splits it into the template's own words and the
+/// text handed into its slots ([`flow_engine::split_main_template`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlannedTemplate {
+    pub template: String,
+    pub vars: BTreeMap<String, String>,
 }
 
 fn parts(origin: PromptPartOrigin, content: &str) -> Vec<ComposedPromptPart> {
@@ -197,6 +209,7 @@ fn plan_one_node(
         grants: ToolGrantSet::default(),
         mcp_servers: Vec::new(),
         sub_agents,
+        template: None,
     })
 }
 
@@ -312,22 +325,111 @@ pub fn set_system_prompts(
     }
 }
 
-/// Resets each planned node's main prompt to its node's prompt template, after library
-/// injection put its text in front of the template for CLIs without a system prompt.
-pub fn refresh_main_parts(flow: &FlowGraph, planned: &mut BTreeMap<NodeId, PlannedNode>) {
+/// Sets each planned node's main template part, in its place, to its node's prompt template
+/// as the run renders it, and keeps that template with its static values for the record of each
+/// launch. The library text injection put in front of the template for a CLI without a system
+/// prompt (`prepends`, by node) is left out: the node's system parts hold it, labelled by its
+/// source, so the record holds each text once. The command line is not changed.
+pub fn refresh_main_parts(
+    flow: &FlowGraph,
+    prepends: &BTreeMap<NodeId, String>,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+) {
     for node in &flow.nodes {
-        if let (
+        let (
             NodeKind::Harness {
-                prompt_template, ..
+                prompt_template,
+                static_vars,
+                ..
             },
             Some(plan),
         ) = (&node.kind, planned.get_mut(&node.id))
-        {
-            let main = &mut plan.prompt.main_parts;
-            main.retain(|p| p.origin != PromptPartOrigin::MainTemplate);
-            main.splice(0..0, parts(PromptPartOrigin::MainTemplate, prompt_template));
-        }
+        else {
+            continue;
+        };
+        let prepend = prepends.get(&node.id).filter(|p| !p.is_empty());
+        let template = prepend
+            .and_then(|p| prompt_template.strip_prefix(p.as_str()))
+            .map_or(prompt_template.as_str(), |rest| {
+                rest.strip_prefix("\n\n").unwrap_or(rest)
+            });
+        replace_main_template(
+            &mut plan.prompt.main_parts,
+            parts(PromptPartOrigin::MainTemplate, template),
+        );
+        plan.template = Some(PlannedTemplate {
+            template: template.to_owned(),
+            vars: static_vars.clone().unwrap_or_default(),
+        });
     }
+}
+
+/// Puts `with` where the main template parts of `main` are, keeping the source the first of
+/// them had; with none, after the pinned and plugin context that open the prompt.
+fn replace_main_template(main: &mut Vec<ComposedPromptPart>, mut with: Vec<ComposedPromptPart>) {
+    let is_template = |p: &ComposedPromptPart| p.origin == PromptPartOrigin::MainTemplate;
+    let at = main.iter().position(is_template).unwrap_or_else(|| {
+        let opens = |p: &ComposedPromptPart| {
+            matches!(
+                p.origin,
+                PromptPartOrigin::PinnedContext | PromptPartOrigin::PluginContext
+            )
+        };
+        main.iter().take_while(|p| opens(p)).count()
+    });
+    let source = (main.get(at).filter(|p| is_template(p))).and_then(|p| p.source.clone());
+    for part in with.iter_mut().filter(|p| is_template(p)) {
+        part.source.clone_from(&source);
+    }
+    main.retain(|p| !is_template(p));
+    let at = at.min(main.len());
+    main.splice(at..at, with);
+}
+
+/// The template slots whose text a part of its own records: the session's context, pinned and
+/// plugin context, the files made before, the peers, the asset tools, the art direction and the
+/// card. A brief is one too when the prompt has its handoff part.
+fn slot_recorded_apart(key: &str, has_brief_part: bool) -> bool {
+    [
+        SESSION_CONTEXT_VAR,
+        PLUGIN_CONTEXT_VAR,
+        ASSETS_BEFORE_VAR,
+        TALK_ROSTER_VAR,
+        ASSET_TOOLS_VAR,
+        ART_DIRECTION_VAR,
+    ]
+    .contains(&key)
+        || key.starts_with("card.")
+        || (has_brief_part && matches!(key, "brief" | "requirement"))
+}
+
+/// Records what this launch's main template sent (SEEN review 8): the template's own words, and
+/// the text handed into its slots (its text inputs, and the run's brief when no handoff part
+/// holds it) as parts of their own, rendered with the values the engine renders it with.
+fn record_sent_template(
+    prompt: &mut ComposedPromptBundle,
+    planned: &PlannedTemplate,
+    req: &HarnessRequest,
+) {
+    let mut vars =
+        flow_engine::project_rules::node_prompt_variables(Some(&planned.vars), &req.inputs);
+    let workdir = req.workdir.to_string_lossy().into_owned();
+    vars.insert("iteration", req.iteration.to_string());
+    vars.insert("workdir", workdir.clone());
+    vars.insert("project.root_path", workdir);
+    vars.insert("node_id", req.node_id.as_str().to_owned());
+    vars.insert("run_id", req.run_id.as_str().to_owned());
+    let has_brief_part =
+        (prompt.main_parts.iter()).any(|p| p.origin == PromptPartOrigin::HandoffBrief);
+    let text_input =
+        |key: &str| matches!(req.inputs.get(&PortId::from(key)), Some(FlowValue::Text(_)));
+    let handed = |key: &str| {
+        !slot_recorded_apart(key, has_brief_part)
+            && (text_input(key) || matches!(key, "brief" | "requirement"))
+    };
+    let apart = |key: &str| slot_recorded_apart(key, has_brief_part);
+    let sent = flow_engine::split_main_template(&planned.template, &vars, handed, apart);
+    replace_main_template(&mut prompt.main_parts, sent);
 }
 
 /// The talk lines each planned node of `flow` may use in its step, to planned peers and to
@@ -1321,6 +1423,9 @@ impl HarnessAdapter for InvocationBridge {
             let _ = log_tx.send(chunk).await;
         }
         let (mut snapshot, mut prompt) = (node.snapshot.clone(), node.prompt.clone());
+        if let Some(planned) = &node.template {
+            record_sent_template(&mut prompt, planned, &req);
+        }
         let card = (self.session.as_ref()).and_then(|s| s.card_names.as_ref());
         let told = (&mut prompt, &mut req.command_line);
         place_output_path(&mut snapshot, told, &req.workdir, card, req.iteration).await?;
