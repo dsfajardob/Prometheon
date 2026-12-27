@@ -129,6 +129,7 @@ pub mod questions_routes;
 pub mod recovery;
 pub mod replay_db;
 pub mod retention;
+pub mod retention_gc;
 pub mod round_compaction;
 pub mod round_outputs;
 pub mod rounds_db;
