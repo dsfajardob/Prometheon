@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react';
+import { formatNumber, useI18n } from './i18n';
 
 export interface TokenChipProps {
   readonly inputTokens: number;
@@ -7,8 +8,6 @@ export interface TokenChipProps {
   readonly testId?: string | undefined;
 }
 
-const TOKEN_FORMATTER = new Intl.NumberFormat('en-US');
-
 function sanitizeCount(value: number): number {
   if (!Number.isFinite(value) || value < 0) {
     return 0;
@@ -16,12 +15,10 @@ function sanitizeCount(value: number): number {
   return Math.round(value);
 }
 
-function formatTokenCount(value: number): string {
-  return TOKEN_FORMATTER.format(sanitizeCount(value));
-}
-
 export function TokenChip(props: TokenChipProps): ReactElement {
   const { inputTokens, outputTokens, compact = false, testId } = props;
+  const { locale, t } = useI18n();
+  const formatTokenCount = (value: number): string => formatNumber(value, locale);
 
   const safeInput = sanitizeCount(inputTokens);
   const safeOutput = sanitizeCount(outputTokens);
@@ -30,7 +27,7 @@ export function TokenChip(props: TokenChipProps): ReactElement {
   const formattedInput = formatTokenCount(safeInput);
   const formattedOutput = formatTokenCount(safeOutput);
   const formattedTotal = formatTokenCount(totalTokens);
-  const breakdownTitle = `Input: ${formattedInput} | Output: ${formattedOutput} | Total: ${formattedTotal}`;
+  const breakdownTitle = t('ui.tokens.breakdown', { input: formattedInput, output: formattedOutput, total: formattedTotal });
 
   return (
     <span
@@ -40,20 +37,20 @@ export function TokenChip(props: TokenChipProps): ReactElement {
     >
       {compact ? (
         <span className="font-semibold text-foreground">
-          {formattedTotal} tok
+          {t('ui.tokens.total', { count: formattedTotal })}
         </span>
       ) : (
         <>
-          <span>{formattedInput} in</span>
+          <span>{t('ui.tokens.in', { count: formattedInput })}</span>
           <span aria-hidden="true" className="opacity-50">
             /
           </span>
-          <span>{formattedOutput} out</span>
+          <span>{t('ui.tokens.out', { count: formattedOutput })}</span>
           <span aria-hidden="true" className="opacity-50">
             ·
           </span>
           <span className="font-semibold text-foreground">
-            {formattedTotal} tok
+            {t('ui.tokens.total', { count: formattedTotal })}
           </span>
         </>
       )}

@@ -1,6 +1,7 @@
 import { Component } from 'react';
 import type { ErrorInfo, ReactElement, ReactNode } from 'react';
 import { Button } from './Button';
+import { getLocale, translate, useI18n } from './i18n';
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from './ShadcnLayout';
 
 export interface ErrorStateProps {
@@ -17,7 +18,8 @@ export interface ErrorStateProps {
 
 /** A failed load: one sentence and Try again, the only primary action. */
 export function ErrorState(props: ErrorStateProps): ReactElement {
-  const { title = 'This did not load.', onRetry, actions, page = false, children, testId } = props;
+  const { t } = useI18n();
+  const { title = t('ui.error.didNotLoad'), onRetry, actions, page = false, children, testId } = props;
   return (
     <Empty testId={testId ?? 'error-state'}>
       <EmptyHeader>
@@ -25,7 +27,7 @@ export function ErrorState(props: ErrorStateProps): ReactElement {
       </EmptyHeader>
       <EmptyContent>
         <Button variant="primary" size="sm" onClick={onRetry}>
-          Try again
+          {t('ui.error.tryAgain')}
         </Button>
         {actions}
       </EmptyContent>
@@ -90,9 +92,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     }
     const details = describeError(this.state.error);
     const { secondary, onHome } = this.props;
+    // A class has no hooks: the crash screen reads the language once, as it is drawn.
+    const locale = getLocale();
     return (
       <ErrorState
-        title={this.props.title ?? 'Something went wrong on this screen.'}
+        title={this.props.title ?? translate(locale, 'ui.error.crashed')}
         page={this.props.page}
         onRetry={this.reset}
         testId={this.props.testId ?? 'error-boundary'}
@@ -105,12 +109,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               (secondary?.onClick ?? onHome)();
             }}
           >
-            {secondary?.label ?? 'Home'}
+            {secondary?.label ?? translate(locale, 'ui.error.home')}
           </Button>
         }
       >
         <details className="w-full max-w-lg text-left text-xs text-muted-foreground">
-          <summary className="cursor-pointer">Details</summary>
+          <summary className="cursor-pointer">{translate(locale, 'ui.error.details')}</summary>
           <pre className="mt-2 max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap text-foreground">
             {details}
           </pre>
@@ -122,7 +126,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               void navigator.clipboard.writeText(details);
             }}
           >
-            Copy details
+            {translate(locale, 'ui.error.copyDetails')}
           </Button>
         </details>
       </ErrorState>

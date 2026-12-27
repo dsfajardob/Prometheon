@@ -37,8 +37,8 @@ export {
 export type { ClassValue } from './classNames';
 
 export {
-  DATA_FIELD_TYPE_LABELS,
   DataFieldsEditor,
+  dataFieldTypeLabel,
   formatDataFieldsMark,
 } from './DataFieldsEditor';
 export type {
@@ -270,7 +270,7 @@ export type {
   GlossaryNavigationProviderProps,
   TermHintProps,
 } from './TermHint';
-export { GLOSSARY_TERMS } from './glossary';
+export { GLOSSARY_TERMS, glossaryTerm, glossaryTerms } from './glossary';
 export type { GlossaryTerm, GlossaryTermId } from './glossary';
 
 export { TokenChip } from './TokenChip';

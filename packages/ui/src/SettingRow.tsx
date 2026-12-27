@@ -3,6 +3,7 @@ import type { ReactElement, ReactNode } from 'react';
 import type { SettingSource } from '@prometheon/contracts';
 import { Button } from './Button';
 import { FieldErrorText } from './FieldErrorText';
+import { useI18n } from './i18n';
 
 /** Spread onto the row's control so it takes the row's label as its name and the row's text as its description. */
 export interface SettingRowControlProps {
@@ -31,6 +32,7 @@ export interface SettingRowProps {
 /** One setting: label and description on the left, its control on the right, no box of its own. */
 export function SettingRow(props: SettingRowProps): ReactElement {
   const { label, description, children, source, inProject = false, onReset, error, focused = false, testId } = props;
+  const { t } = useI18n();
   const rowRef = useRef<HTMLDivElement>(null);
   const baseId = useId();
   const labelId = `${baseId}-label`;
@@ -43,7 +45,7 @@ export function SettingRow(props: SettingRowProps): ReactElement {
     row.focus({ preventScroll: true });
   }, [focused]);
 
-  const sourceText = !inProject || source === 'app_default' ? null : source === 'project' ? 'Set for this project' : 'From your settings';
+  const sourceText = !inProject || source === 'app_default' ? null : t(source === 'project' ? 'ui.setting.fromProject' : 'ui.setting.fromUser');
   const ownLayer = inProject ? 'project' : 'user';
   const canReset = onReset !== undefined && source === ownLayer;
   const hasError = error !== undefined && error !== null && error.trim().length > 0;
@@ -79,8 +81,8 @@ export function SettingRow(props: SettingRowProps): ReactElement {
         <div className="flex items-center gap-2">
           {typeof children === 'function' ? children(control) : children}
           {canReset ? (
-            <Button variant="ghost" size="xs" onClick={onReset} testId={`${testId}-reset`} ariaLabel={`Reset ${label}`}>
-              Reset
+            <Button variant="ghost" size="xs" onClick={onReset} testId={`${testId}-reset`} ariaLabel={t('ui.setting.resetLabel', { label })}>
+              {t('ui.setting.reset')}
             </Button>
           ) : null}
         </div>
