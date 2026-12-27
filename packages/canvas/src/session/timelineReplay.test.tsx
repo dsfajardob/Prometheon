@@ -4,7 +4,13 @@ import type { ReactElement } from 'react';
 import type { ReplayFrame, SessionTimelineResponse, SessionViewProps } from '@prometheon/contracts';
 import { createSpec003ApiClient, replayStateAt, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
+import { setLocale } from '@prometheon/ui';
+import { AssetsView } from './AssetsView';
+import { PlanView } from './PlanView';
 import { ReplayView } from './ReplayView';
+import { SessionGraphView } from './SessionGraphView';
+import { UsageView } from './UsageView';
+import { formatTokensInteger, formatUsd } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { TimelineView } from './TimelineView';
 
@@ -171,5 +177,28 @@ describe('Timeline and Replay (1440x900)', () => {
   it('keeps every node, card and value of the frames up to a moment', () => {
     const at = replayStateAt(FRAMES, T0 + 5_000);
     expect([at.shown, at.nodes.get('node_dev'), at.cards.get('crd_1'), at.values.length, at.roundLines.length]).toEqual([3, 'Running', 'ToTest', 0, 1]);
+  });
+
+  it('speaks Spanish in the Plan, Graph, Usage, Assets, Timeline and Replay views', async () => {
+    installClient();
+    setLocale('es');
+    try {
+      const views: readonly (readonly [ReactElement, readonly string[]])[] = [
+        [<PlanView key="plan" {...viewProps} />, ['Cadena más larga', 'Agrupar por carpeta']],
+        [<SessionGraphView key="graph" session={session} selectedTurnId={null} onSelectTurn={noop} onOpenTurnTab={noop} onOpenAddTurn={noop} />, ['Enfocar', 'Todos los turnos', 'Pausas']],
+        [<UsageView key="usage" session={session} usageClient={{ sessionUsage: () => Promise.reject(new Error('offline')) }} />, ['Totales', 'Tiempo real', 'Todavía no se ha ejecutado nada en esta sesión.']],
+        [<AssetsView key="assets" {...viewProps} />, ['Por flujo', 'Todos los tipos']],
+        [<TimelineView key="timeline" {...viewProps} />, ['Respuesta a una pregunta', 'Como tabla', 'Agente']],
+        [<ReplayView key="replay" {...viewProps} />, ['Reproducir', 'Revisar ejecuciones', 'Tarjetas completadas']],
+      ];
+      for (const [view, words] of views) {
+        const { container, unmount } = render(view);
+        await waitFor(() => { for (const w of words) expect(container.textContent).toContain(w); });
+        unmount();
+      }
+      expect([formatTokensInteger(12_345), formatUsd(1.5)]).toEqual(['12.345', '1,50\u00a0US$']);
+    } finally {
+      setLocale(null);
+    }
   });
 });
