@@ -5,6 +5,7 @@ import { Badge, Button, ErrorBanner, NativeSelect, useI18n } from '@prometheon/u
 import type { BadgeTone, MessageKey, NativeSelectOption } from '@prometheon/ui';
 import { CheckCircle2, Copy, ExternalLink, RefreshCw } from 'lucide-react';
 import { formatUtcTimestamp } from './shared';
+import { formatSessionStatusLabel } from '../session/sessionFormatters';
 
 export interface SpecProgressPanelProps {
   readonly spec: ProjectSpecSummary;
@@ -74,7 +75,7 @@ export function SpecProgressPanel(props: SpecProgressPanelProps): ReactElement {
                   <li key={ses.session_id} data-testid={`spec-linked-session-${ses.session_id}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
                     <div className="flex min-w-0 items-center gap-2">
                       <button type="button" data-testid={`spec-linked-session-open-${ses.session_id}`} onClick={(): void => { onOpenSession(ses.session_id); }} className="inline-flex cursor-pointer items-center gap-1 truncate font-medium text-foreground transition-colors hover:text-primary"><span className="truncate">{ses.title}</span><ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" /></button>
-                      <Badge tone={SESSION_TONE[ses.status]}>{ses.status}</Badge>
+                      <Badge tone={SESSION_TONE[ses.status]}>{formatSessionStatusLabel(ses.status)}</Badge>
                       {ses.spec_version != null ? <span className="tabular-nums text-[11px] text-muted-foreground">{`v${String(ses.spec_version)}`}</span> : null}
                     </div>
                     <div className="flex items-center gap-2.5 text-[11px] tabular-nums text-muted-foreground"><span>{t('specProgress.cards', { done: ses.done_cards, total: ses.total_cards })}</span><span>{formatUtcTimestamp(ses.updated_at_utc_ms)}</span></div>
