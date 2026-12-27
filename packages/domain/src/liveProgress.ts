@@ -146,21 +146,6 @@ function liveTokensShown(
   }
 }
 
-/** The worker's state in the user's words. */
-export function liveStateLabel(state: LiveWorkerState): string {
-  switch (state.kind) {
-    case 'starting': return 'Starting';
-    case 'thinking': return 'Thinking';
-    case 'writing': return 'Writing';
-    case 'tool_call': return `Using ${state.tool_name}`;
-    case 'waiting_answer': return 'Waiting for an answer';
-    case 'waiting_plan': return 'Waiting for the plan';
-    case 'checking_output': return 'Checking the output';
-    case 'stuck': return 'Stuck';
-    default: return state satisfies never;
-  }
-}
-
 /** The list so far extended and updated by a frame's window: one call per `seq`, a later frame wins, oldest first. */
 export function mergeLiveToolCalls(
   kept: readonly LiveToolCall[],

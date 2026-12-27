@@ -6,8 +6,10 @@ import type {
 } from '@prometheon/contracts';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button, Card, CardContent, CardFooter,
-  CardHeader, CardTitle, ErrorBanner, NativeSelect, SectionHeading,
+  CardHeader, CardTitle, ErrorBanner, NativeSelect, SectionHeading, formatNumber, getLocale, translate, useI18n,
 } from '@prometheon/ui';
+import type { Locale, MessageKey } from '@prometheon/ui';
+import { labDollars } from './labMoney';
 import { ProposalDiffCard } from './ProposalDiffCard';
 
 /** The review and proposal routes of the Prompt Lab module, injected with the lab's client. */
@@ -38,7 +40,7 @@ export interface ProposalsPanelProps extends PluginSurfaceProps {
   readonly onSettled?: (() => void) | undefined;
 }
 
-const message = (e: unknown): string => (e instanceof Error ? e.message : 'The request failed.');
+const message = (e: unknown): string => (e instanceof Error ? e.message : translate(getLocale(), 'promptLab.requestFailed'));
 /** The first field of a daemon refusal (`Spec002ApiError.fields`), with its code. */
 function refusal(e: unknown): { readonly code: string; readonly message: string } | null {
   const first: unknown = typeof e === 'object' && e !== null && 'fields' in e && Array.isArray(e.fields) ? e.fields[0] : null;
@@ -46,12 +48,16 @@ function refusal(e: unknown): { readonly code: string; readonly message: string 
     ? { code: first.code, message: first.message } : null;
 }
 const errorText = (e: unknown): string => refusal(e)?.message ?? message(e);
-const runs = (n: number): string => `${String(n)} ${n === 1 ? 'run' : 'runs'}`;
-const ENDED: Readonly<Partial<Record<LabReviewStatus, string>>> = {
-  failed: 'The last review failed', discarded: 'The last review was thrown away because something changed while it ran', cancelled: 'The last review was stopped',
+const runs = (n: number, locale: Locale): string =>
+  translate(locale, n === 1 ? 'promptLab.runs.one' : 'promptLab.runs.other', { n: formatNumber(n, locale) });
+const ENDED: Readonly<Partial<Record<LabReviewStatus, MessageKey>>> = {
+  failed: 'promptLab.ended.failed', discarded: 'promptLab.ended.discarded', cancelled: 'promptLab.ended.cancelled',
 };
-const endedHeading = (r: LabReview | undefined): string | undefined =>
-  r === undefined ? undefined : r.status === 'succeeded' ? (r.detail == null ? undefined : 'Notes from the last review') : ENDED[r.status];
+const endedKey = (r: LabReview | undefined): MessageKey | undefined =>
+  r === undefined ? undefined : r.status === 'succeeded' ? (r.detail == null ? undefined : 'promptLab.ended.notes') : ENDED[r.status];
+/** The end of the last review in a sentence; its detail is the daemon's, as sent. */
+const endedLine = (key: MessageKey, detail: string | null | undefined, locale: Locale): string =>
+  (detail == null ? translate(locale, 'promptLab.ended.line', { what: translate(locale, key) }) : translate(locale, 'promptLab.ended.lineDetail', { what: translate(locale, key), detail }));
 const POLL_MS = 4000;
 
 type Offer = { readonly preflight: LabReviewPreflight; readonly changed: boolean };
@@ -74,7 +80,8 @@ export function ProposalsPanel(props: ProposalsPanelProps): ReactElement | null 
   const [failures, setFailures] = useState(0);
   const [stopping, setStopping] = useState<RunId | null>(null);
   const [refusing, setRefusing] = useState<LabProposalId | null>(null);
-  const reload = (): void => { setTick((t) => t + 1); };
+  const reload = (): void => { setTick((k) => k + 1); };
+  const { locale, t } = useI18n();
 
   const refreshTick = host.refreshTick ?? 0;
   useEffect(() => {
@@ -93,8 +100,8 @@ export function ProposalsPanel(props: ProposalsPanelProps): ReactElement | null 
   useEffect(() => {
     // A running review is read again after each read, failed or not, until it ends; reading starts nothing.
     if (sessionId === null || shown?.reviews.some((r) => r.status === 'running') !== true) return undefined;
-    const t = setTimeout(() => { setTick((n) => n + 1); }, POLL_MS * Math.min(failures + 1, 4));
-    return (): void => { clearTimeout(t); };
+    const timer = setTimeout(() => { setTick((n) => n + 1); }, POLL_MS * Math.min(failures + 1, 4));
+    return (): void => { clearTimeout(timer); };
   }, [sessionId, shown, failures]);
 
   const act = (work: () => Promise<unknown>, refused?: (e: unknown) => void, onDone?: () => void): void => {
@@ -131,7 +138,7 @@ export function ProposalsPanel(props: ProposalsPanelProps): ReactElement | null 
   const coachSet = shown.coach.coach_agent_id != null && shown.coach.coach_agent_id !== '';
   const latest = inbox ? undefined : shown.reviews[0];
   // A succeeded review says only what it left out or what changed while it ran.
-  const ended = endedHeading(latest);
+  const ended = endedKey(latest);
   const runId = running ? latest?.run_id ?? null : null;
   const stop = (id: RunId): void => {
     setStopping(id);
@@ -142,63 +149,63 @@ export function ProposalsPanel(props: ProposalsPanelProps): ReactElement | null 
   const canReview = !inbox && coachSet && offer === null && !running;
   return (
     <section className="space-y-3" data-testid="coach-proposals">
-      <SectionHeading title={inbox ? 'Proposals' : 'Coach proposals'} count={pending > 0 ? pending : undefined} actions={canReview ? (
+      <SectionHeading title={t(inbox ? 'promptLab.proposals' : 'promptLab.coachProposals')} count={pending > 0 ? pending : undefined} actions={canReview ? (
         <>
-          <span className="text-xs tabular-nums text-muted-foreground">{runs(1)}</span>
-          <Button variant="secondary" size="sm" disabled={busy} testId="coach-review" onClick={(): void => { review(null); }}>Review this session</Button>
+          <span className="text-xs tabular-nums text-muted-foreground">{runs(1, locale)}</span>
+          <Button variant="secondary" size="sm" disabled={busy} testId="coach-review" onClick={(): void => { review(null); }}>{t('promptLab.reviewSession')}</Button>
         </>
       ) : undefined} />
       <ErrorBanner messages={error === null ? [] : [error]} onDismiss={(): void => { setError(null); }} testId="coach-proposals-error" />
       {!inbox && !coachSet ? (
-        <p className="text-sm text-muted-foreground" data-testid="coach-unset">Choose a coach agent in this project&apos;s Prompt Lab settings to review a session.</p>
+        <p className="text-sm text-muted-foreground" data-testid="coach-unset">{t('promptLab.coachUnset')}</p>
       ) : null}
       {canReview && shown.coach.trigger === 'offer_after_session' && shown.reviews.length === 0 ? (
-        <p className="text-sm" data-testid="coach-offer">The coach can review this session and propose changes for you to accept or refuse. It starts only when you click.</p>
+        <p className="text-sm" data-testid="coach-offer">{t('promptLab.coachOffer')}</p>
       ) : null}
       {offer === null ? null : (
         <ReviewPreflight offer={offer} busy={busy} onBack={(): void => { setOffer(null); }} onConfirm={(): void => { review(offer.preflight.preflight_hash); }} />
       )}
       {running ? (
         <div className="flex items-center gap-2">
-          <p role="status" className="text-sm text-muted-foreground" data-testid="coach-running">The coach is reviewing this session. Its proposals appear here when it ends.</p>
+          <p role="status" className="text-sm text-muted-foreground" data-testid="coach-running">{t('promptLab.coachRunning')}</p>
           {runId === null ? null : (
-            <Button variant="ghost" size="sm" disabled={stopping === runId} testId="coach-stop" onClick={(): void => { stop(runId); }}>Stop</Button>
+            <Button variant="ghost" size="sm" disabled={stopping === runId} testId="coach-stop" onClick={(): void => { stop(runId); }}>{t('pause.cost.stop')}</Button>
           )}
         </div>
       ) : null}
       {ended === undefined || latest === undefined ? null : (
-        <p className="text-sm text-status-warning" data-testid="coach-ended">{latest.detail == null ? `${ended}.` : `${ended}: ${latest.detail}`}</p>
+        <p className="text-sm text-status-warning" data-testid="coach-ended">{endedLine(ended, latest.detail, locale)}</p>
       )}
       {shown.proposals.map((v) => {
         const id = v.proposal.proposal_id;
         return (
           <ProposalDiffCard key={id} view={v} busy={busy} error={cardError?.id === id ? cardError.text : null}
-            onAccept={(edited): void => { settle(id, () => client.acceptProposal(id, edited === null ? {} : { edited_value: edited }), 'This changed since the proposal was made.', true); }}
+            onAccept={(edited): void => { settle(id, () => client.acceptProposal(id, edited === null ? {} : { edited_value: edited }), t('promptLab.changedSinceProposal'), true); }}
             onRefuse={(): void => { setRefusing(id); }}
-            onUndo={(): void => { settle(id, () => client.undoProposal(id), 'This changed since it was accepted, so it can no longer be undone here.', true); }} />
+            onUndo={(): void => { settle(id, () => client.undoProposal(id), t('promptLab.changedSinceAccepted'), true); }} />
         );
       })}
       {shown.proposals.length === 0 && coachSet && !running ? (
         <p className="text-sm text-muted-foreground" data-testid="coach-none">
-          {latest?.status === 'succeeded' && latest.detail == null ? 'The last review found nothing to change.' : 'No proposals yet.'}
+          {t(latest?.status === 'succeeded' && latest.detail == null ? 'promptLab.nothingToChange' : 'promptLab.noProposals')}
         </p>
       ) : null}
       <AlertDialog open={refusing !== null} onOpenChange={(open): void => { if (!open) setRefusing(null); }}>
         <AlertDialogContent testId="proposal-refuse-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>Refuse this proposal?</AlertDialogTitle>
+            <AlertDialogTitle>{t('promptLab.refuseTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
-              A refused proposal cannot be brought back. To get it again the coach would need a new review, which is another paid run.
+              {t('promptLab.refuseBody')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" autoFocus testId="proposal-refuse-cancel" onClick={(): void => { setRefusing(null); }}>Cancel</Button>
+            <Button variant="secondary" size="sm" autoFocus testId="proposal-refuse-cancel" onClick={(): void => { setRefusing(null); }}>{t('ui.common.cancel')}</Button>
             <Button variant="danger" size="sm" disabled={busy} testId="proposal-refuse-confirm" onClick={(): void => {
               if (refusing === null) return;
               const id = refusing;
               setRefusing(null);
-              settle(id, () => client.refuseProposal(id), 'This changed since the proposal was made.');
-            }}>Refuse</Button>
+              settle(id, () => client.refuseProposal(id), t('promptLab.changedSinceProposal'));
+            }}>{t('promptLab.refuse')}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -214,32 +221,33 @@ function ReviewPreflight(props: {
   readonly onConfirm: () => void;
 }): ReactElement {
   const { offer: { preflight: p, changed }, busy, agentName } = props;
-  const t = p.estimated_tokens;
+  const est = p.estimated_tokens;
+  const { locale, t } = useI18n();
   const who = agentName === undefined ? p.agent_id : agentName(p.agent_id);
-  const given = p.source.kind === 'experiment' ? 'this experiment\u2019s results' : 'this session\u2019s record';
+  const given = t(p.source.kind === 'experiment' ? 'promptLab.given.experiment' : 'promptLab.given.session');
   return (
     <Card testId="review-preflight">
-      <CardHeader><CardTitle>Before the review runs</CardTitle></CardHeader>
+      <CardHeader><CardTitle>{t('promptLab.preflightTitle')}</CardTitle></CardHeader>
       <CardContent className="space-y-1.5 text-sm">
-        {changed ? <p role="status" className="text-status-warning">The figures changed since you looked: these are the new ones.</p> : null}
+        {changed ? <p role="status" className="text-status-warning">{t('promptLab.figuresChanged')}</p> : null}
         <p className="tabular-nums" data-testid="review-preflight-run">
-          {`${runs(p.runs)} of `}{who === p.agent_id ? <span className="font-mono">{who}</span> : <span>{who}</span>}{' on '}<span className="font-mono">{p.harness_id}</span>
-          {` · ${p.model ?? 'its default model'}${p.plan_label == null ? '' : ` · ${p.plan_label}`}`}
+          {t('promptLab.runsOf', { runs: runs(p.runs, locale) })}{' '}{who === p.agent_id ? <span className="font-mono">{who}</span> : <span>{who}</span>}{` ${t('promptLab.on')} `}<span className="font-mono">{p.harness_id}</span>
+          {` · ${p.model ?? t('defaultCli.itsDefaultModel')}${p.plan_label == null ? '' : ` · ${p.plan_label}`}`}
         </p>
-        <p className="tabular-nums">{`Estimated tokens: ${t.input_tokens.toLocaleString()} in, ${t.output_tokens.toLocaleString()} out (an estimate)`}</p>
-        <p className="tabular-nums">{p.estimated_cost_usd == null ? 'Estimated cost: unknown, the model has no catalog price' : `Estimated cost: $${p.estimated_cost_usd.toFixed(4)} (an estimate)`}</p>
+        <p className="tabular-nums">{t('promptLab.estTokens', { input: formatNumber(est.input_tokens, locale), output: formatNumber(est.output_tokens, locale) })}</p>
+        <p className="tabular-nums">{p.estimated_cost_usd == null ? t('promptLab.estCostUnknownModel') : t('promptLab.estCost', { value: labDollars(p.estimated_cost_usd, locale, 4) })}</p>
         {p.file_access == null
-          ? <p className="text-muted-foreground">{`It reads ${given} and changes nothing; each proposal waits for you.`}</p>
+          ? <p className="text-muted-foreground">{t('promptLab.reads', { given })}</p>
           : (
             <>
               <p role="note" className="text-status-warning" data-testid="review-preflight-files">{p.file_access}</p>
-              <p className="text-muted-foreground">{`It is given ${given} and changes nothing; each proposal waits for you.`}</p>
+              <p className="text-muted-foreground">{t('promptLab.isGiven', { given })}</p>
             </>
           )}
       </CardContent>
       <CardFooter className="justify-end gap-2">
-        <Button variant="ghost" onClick={props.onBack}>Back</Button>
-        <Button variant="secondary" disabled={busy} testId="review-confirm" onClick={props.onConfirm}>{`Start ${runs(p.runs)}`}</Button>
+        <Button variant="ghost" onClick={props.onBack}>{t('promptLab.back')}</Button>
+        <Button variant="secondary" disabled={busy} testId="review-confirm" onClick={props.onConfirm}>{t('promptLab.start', { runs: runs(p.runs, locale) })}</Button>
       </CardFooter>
     </Card>
   );
@@ -277,7 +285,8 @@ export function ExperimentReviewSection(props: ExperimentReviewSectionProps): Re
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState<RunId | null>(null);
   const wasRunningRef = useRef<{ readonly of: LabExperimentId; readonly running: boolean } | null>(null);
-  const reload = (): void => { setTick((t) => t + 1); };
+  const reload = (): void => { setTick((k) => k + 1); };
+  const { locale, t } = useI18n();
 
   const selectedId = picked === '' ? ''
     : picked !== null && reviewers.some((r) => r.agentId === picked) ? picked
@@ -307,8 +316,8 @@ export function ExperimentReviewSection(props: ExperimentReviewSectionProps): Re
   const running = shown?.reviews.some((r) => r.status === 'running') === true;
   useEffect(() => {
     if (shown?.reviews.some((r) => r.status === 'running') !== true) return undefined;
-    const t = setTimeout(() => { setTick((n) => n + 1); }, POLL_MS * Math.min(failures + 1, 4));
-    return (): void => { clearTimeout(t); };
+    const timer = setTimeout(() => { setTick((n) => n + 1); }, POLL_MS * Math.min(failures + 1, 4));
+    return (): void => { clearTimeout(timer); };
   }, [shown, failures]);
 
   const review = (agentId: AgentId, hash: string | null): void => {
@@ -342,7 +351,7 @@ export function ExperimentReviewSection(props: ExperimentReviewSectionProps): Re
   };
 
   const latest = shown?.reviews[0];
-  const ended = running ? undefined : endedHeading(latest);
+  const ended = running ? undefined : endedKey(latest);
   const runId = running ? latest?.run_id ?? null : null;
   const stop = (id: RunId): void => {
     setStopping(id);
@@ -352,15 +361,15 @@ export function ExperimentReviewSection(props: ExperimentReviewSectionProps): Re
 
   return (
     <section className="space-y-3" data-testid="experiment-review-section">
-      <SectionHeading title="Experiment review" />
+      <SectionHeading title={t('promptLab.experimentReview')} />
       <ErrorBanner messages={error === null ? [] : [error]} onDismiss={(): void => { setError(null); }} testId="experiment-review-error" />
       {!running && offer === null ? (
         <div className="flex flex-wrap items-end gap-3">
           <NativeSelect
             id="lab-experiment-reviewer"
-            label="Reviewer"
+            label={t('promptLab.reviewer')}
             value={selectedId}
-            placeholder={reviewers.length === 0 ? 'No agent in this project can review' : 'Choose a reviewing agent'}
+            placeholder={t(reviewers.length === 0 ? 'promptLab.noReviewer' : 'promptLab.chooseReviewer')}
             disabled={busy || disabled || reviewers.length === 0}
             testId="experiment-reviewer"
             options={reviewers.map((r) => ({ value: r.agentId, label: r.agentName }))}
@@ -368,13 +377,13 @@ export function ExperimentReviewSection(props: ExperimentReviewSectionProps): Re
           />
           {selectedId === '' ? (
             <Button variant="secondary" size="sm" disabled testId="experiment-review">
-              {reviewers.length === 0 ? 'No agent in this project can review' : 'Choose an agent to review'}
+              {t(reviewers.length === 0 ? 'promptLab.noReviewer' : 'promptLab.chooseToReview')}
             </Button>
           ) : (
             <div className="flex items-center gap-2">
-              <span className="text-xs tabular-nums text-muted-foreground">{runs(1)}</span>
+              <span className="text-xs tabular-nums text-muted-foreground">{runs(1, locale)}</span>
               <Button variant="secondary" size="sm" disabled={busy || disabled} testId="experiment-review" onClick={(): void => { review(selectedId, null); }}>
-                Review this experiment
+                {t('promptLab.reviewExperiment')}
               </Button>
             </div>
           )}
@@ -392,18 +401,18 @@ export function ExperimentReviewSection(props: ExperimentReviewSectionProps): Re
       {running ? (
         <div className="flex items-center gap-2">
           <p role="status" className="text-sm text-muted-foreground" data-testid="experiment-review-running">
-            {`${latest === undefined ? 'The reviewer' : agentLabel(latest.agent_id)} is reviewing this experiment. Proposals appear above when it ends.`}
+            {t('promptLab.experimentRunning', { who: latest === undefined ? t('promptLab.theReviewer') : agentLabel(latest.agent_id) })}
           </p>
           {runId === null ? null : (
-            <Button variant="ghost" size="sm" disabled={stopping === runId} testId="experiment-review-stop" onClick={(): void => { stop(runId); }}>Stop</Button>
+            <Button variant="ghost" size="sm" disabled={stopping === runId} testId="experiment-review-stop" onClick={(): void => { stop(runId); }}>{t('pause.cost.stop')}</Button>
           )}
         </div>
       ) : null}
       {ended === undefined || latest === undefined ? null : (
-        <p className="text-sm text-status-warning" data-testid="experiment-review-ended">{latest.detail == null ? `${ended}.` : `${ended}: ${latest.detail}`}</p>
+        <p className="text-sm text-status-warning" data-testid="experiment-review-ended">{endedLine(ended, latest.detail, locale)}</p>
       )}
       {!running && latest?.status === 'succeeded' && latest.proposals === 0 && latest.detail == null ? (
-        <p className="text-sm text-muted-foreground" data-testid="experiment-review-none">The last review found nothing to change.</p>
+        <p className="text-sm text-muted-foreground" data-testid="experiment-review-none">{t('promptLab.nothingToChange')}</p>
       ) : null}
     </section>
   );

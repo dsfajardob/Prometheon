@@ -96,7 +96,7 @@ describe('Prompt Lab workbench (1440x900)', () => {
 
   it.each([
     ['experiment', 'lab-run', '3 runs: 2 prompt runs and 1 judge runs'],
-    ['judge', 'lab-judge', '1 runs: 0 prompt runs and 1 judge runs'],
+    ['judge', 'lab-judge', '1 run: 0 prompt runs and 1 judge runs'],
   ] as const)('%s: the preflight comes first and only its confirmation starts runs', async (kind, button, runs) => {
     const { client } = fake();
     await openLab(client);
@@ -159,7 +159,7 @@ describe('Prompt Lab workbench (1440x900)', () => {
     emit({ kind: 'cell_changed', cell: { cell: ref(BASE), status: { kind: 'succeeded' }, duration_ms: 900 } });
     expect(text('lab-progress')).toContain('1 of 2 runs done');
     emit({ kind: 'paused', experiment_id: 'exp1', reason: 'quota' });
-    expect(text('lab-progress')).toContain('Paused while the CLI is held (quota)');
+    expect(text('lab-progress')).toContain('Paused while the CLI is held (out of quota)');
     fireEvent.click(screen.getByTestId('lab-cancel'));
     expect(client.cancel).toHaveBeenCalledWith('exp1');
     emit({ kind: 'finished', experiment_id: 'exp1', status: 'Cancelled', stopped: { kind: 'user_stopped' } });
