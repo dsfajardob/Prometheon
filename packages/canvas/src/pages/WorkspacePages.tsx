@@ -36,6 +36,7 @@ import {
   buildRunPriceLookup,
   createAssetCatalogApiClient,
   createContextFilesApiClient,
+  createPlatformApiClient,
   createPlanMeterClient,
   createSearchApiClient,
   createSettingsApiClient,
@@ -213,6 +214,7 @@ function HomePage(props: {
 
   const projects = useProjectStore((state) => state.projects);
   const contextFilesClient = useMemo(() => createContextFilesApiClient(resolveApiBaseUrl()), []);
+  const platformClient = useMemo(() => createPlatformApiClient(resolveApiBaseUrl()), []);
   const activeBackendProjectId = useProjectStore(
     (state) => state.activeProjectId,
   );
@@ -496,6 +498,7 @@ function HomePage(props: {
         onCreateDirectory={onCreateDirectory}
         identityClient={identityClient}
         definitionUpdatesClient={harnessClient}
+        platformClient={platformClient}
       />
     </div>
   );
