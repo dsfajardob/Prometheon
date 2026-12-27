@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginSurfaceProps, PluginSurfaceScope, Value } from '@prometheon/contracts';
-import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Panel } from '@prometheon/ui';
+import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Panel, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
+
+const say = (key: MessageKey): string => translate(getLocale(), key);
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { extractActionError, formatBrainTimestamp } from './BrainHistoryDrawer';
 
@@ -61,7 +64,7 @@ function parsePinned(raw: unknown): KnowledgePinnedContext | null {
     const o = asObj(item), p = asStr(o?.['path']);
     if (o === null || p === undefined) return [];
     const section = asStr(o['section']);
-    return [{ note_id: asStr(o['note_id']) ?? p, path: p, ...(section !== undefined ? { section } : {}), stale: o['stale'] === true, reason: asStr(o['reason']) ?? 'Selected for prompt context.', tokens: asNum(o['tokens']) ?? 0 }];
+    return [{ note_id: asStr(o['note_id']) ?? p, path: p, ...(section !== undefined ? { section } : {}), stale: o['stale'] === true, reason: asStr(o['reason']) ?? say('knowledgePath.selectedForContext'), tokens: asNum(o['tokens']) ?? 0 }];
   });
   return { pack: typeof r['pack'] === 'string' ? r['pack'] : '', budget_tokens: asNum(r['budget_tokens']) ?? 0, tokens_used: asNum(r['tokens_used']) ?? 0, empty: r['empty'] === true && parts.length === 0, parts };
 }
@@ -127,39 +130,41 @@ export function parseKnowledgeTrace(raw: Value | null): KnowledgeTrace | null {
     }
   }
   if (r['status'] === 'unavailable') {
-    const msg = asStr(r['message']) ?? 'The notes folder is missing or unreadable.';
+    const msg = asStr(r['message']) ?? say('knowledgePath.notesMissing');
     if (!fallbacks.some((f) => f.reason === msg)) fallbacks.unshift({ kind: 'notes_unavailable', reason: msg });
   }
   const mode = asStr(r['search_mode']) ?? asStr(r['mode']);
   return { run_id: asStr(r['run_id']) ?? 'default', ...(mode !== undefined ? { mode } : {}), queries, entry_points_offered, steps, links_offered_not_followed, budget, pinned_context, brain_writes, brain_note_writes, fallbacks };
 }
 
-/** Converts a trace fallback entry into a plain-English heading and detail sentence. */
+/** Converts a trace fallback entry into a heading and detail sentence in the chosen language. */
 export function describeFallback(fb: KnowledgeTraceFallback): { readonly title: string; readonly detail: string } {
-  if (fb.kind === 'vector_index_behind') return { title: 'Vector index behind — answered with keyword and graph only', detail: fb.reason || 'The vector index is behind; search fell back to graph and keyword matching.' };
-  if (isUnavailableKind(fb.kind)) return { title: 'Notes folder unavailable', detail: fb.reason || 'The notes folder could not be opened.' };
-  if (isKeywordFallback(fb)) return { title: 'Keyword only — vector search unavailable', detail: fb.reason || 'Fell back to keyword and graph matching.' };
-  if (fb.kind === 'note_budget_exhausted') return { title: 'Note budget reached', detail: fb.reason || 'Stopped opening notes because the note limit was reached.' };
-  if (fb.kind === 'token_budget_exhausted') return { title: 'Token budget reached', detail: fb.reason || 'Stopped opening notes because the token budget was reached.' };
-  if (fb.kind === 'ground_budget_cut') return { title: 'Pinned context trimmed to budget', detail: fb.reason || 'Lower-ranked context parts were omitted to fit the token budget.' };
-  if (fb.kind === 'index_limit') return { title: 'Index limit reached', detail: fb.reason || 'Some files were skipped by index limits.' };
-  return { title: 'Fallback active', detail: fb.reason || fb.kind.replaceAll('_', ' ') };
+  const fall = (kind: 'vectorsBehind' | 'notesUnavailable' | 'keywordOnly' | 'noteBudget' | 'tokenBudget' | 'pinnedTrimmed' | 'indexLimit'): { readonly title: string; readonly detail: string } =>
+    ({ title: say(`knowledgePath.fallback.${kind}.title`), detail: fb.reason || say(`knowledgePath.fallback.${kind}.detail`) });
+  if (fb.kind === 'vector_index_behind') return fall('vectorsBehind');
+  if (isUnavailableKind(fb.kind)) return fall('notesUnavailable');
+  if (isKeywordFallback(fb)) return fall('keywordOnly');
+  if (fb.kind === 'note_budget_exhausted') return fall('noteBudget');
+  if (fb.kind === 'token_budget_exhausted') return fall('tokenBudget');
+  if (fb.kind === 'ground_budget_cut') return fall('pinnedTrimmed');
+  if (fb.kind === 'index_limit') return fall('indexLimit');
+  return { title: say('knowledgePath.fallback.active'), detail: fb.reason || fb.kind.replaceAll('_', ' ') };
 }
 
 /** Summarizes whether a trace recorded knowledge usage, and its notes, mode, and writes count. */
 export function summarizeKnowledgeUsage(trace: KnowledgeTrace | null): KnowledgeUsageSummary {
-  if (trace === null) return { used: false, notesOpened: 0, modeLabel: 'Graph', writesCount: 0 };
+  if (trace === null) return { used: false, notesOpened: 0, modeLabel: say('knowledge.mode.graph'), writesCount: 0 };
   const notesOpened = trace.steps.length > 0 ? trace.steps.length : (trace.budget?.notes_used ?? 0);
   const writesCount = trace.brain_writes.length + trace.brain_note_writes.length;
   const pinnedUsed = trace.pinned_context !== null && (!trace.pinned_context.empty || trace.pinned_context.parts.length > 0);
   const used = notesOpened > 0 || trace.queries.length > 0 || pinnedUsed || writesCount > 0 || trace.fallbacks.length > 0;
-  let modeLabel = 'Graph';
-  if (trace.fallbacks.some((f) => isUnavailableKind(f.kind))) modeLabel = 'Notes unavailable';
-  else if (trace.fallbacks.some((f) => f.kind === 'vector_index_behind')) modeLabel = 'Keyword only (vectors behind)';
-  else if (trace.fallbacks.some(isKeywordFallback) || trace.mode === 'graph_keyword' || trace.mode === 'keyword_only') modeLabel = 'Keyword only';
-  else if (trace.mode === 'hybrid_rrf' || trace.mode === 'graph_and_vectors' || trace.entry_points_offered.some((ep) => ep.how_reached.includes('vector'))) modeLabel = 'Graph + vectors';
-  else if (pinnedUsed && notesOpened === 0 && trace.queries.length === 0) modeLabel = 'Pinned context';
-  return { used, notesOpened, modeLabel, writesCount };
+  let mode: MessageKey = 'knowledge.mode.graph';
+  if (trace.fallbacks.some((f) => isUnavailableKind(f.kind))) mode = 'knowledgePath.mode.notesUnavailable';
+  else if (trace.fallbacks.some((f) => f.kind === 'vector_index_behind')) mode = 'knowledgePath.mode.vectorsBehind';
+  else if (trace.fallbacks.some(isKeywordFallback) || trace.mode === 'graph_keyword' || trace.mode === 'keyword_only') mode = 'knowledgePath.mode.keywordOnly';
+  else if (trace.mode === 'hybrid_rrf' || trace.mode === 'graph_and_vectors' || trace.entry_points_offered.some((ep) => ep.how_reached.includes('vector'))) mode = 'knowledgePath.mode.vectors';
+  else if (pinnedUsed && notesOpened === 0 && trace.queries.length === 0) mode = 'knowledgePath.pinned';
+  return { used, notesOpened, modeLabel: say(mode), writesCount };
 }
 
 function WriteRow(p: {
@@ -167,21 +172,22 @@ function WriteRow(p: {
   readonly atMs?: number | undefined; readonly undone: boolean; readonly busy: boolean; readonly onUndo: () => void;
 }): ReactElement {
   const key = String(p.seq);
+  const { t } = useI18n();
   return (
     <li data-testid={`knowledge-path-${p.kind}-write-${key}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-1.5">
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          <Badge tone={p.kind === 'state' ? 'neutral' : 'info'}>{p.kind === 'state' ? 'State' : 'Note'}</Badge>
+          <Badge tone={p.kind === 'state' ? 'neutral' : 'info'}>{t(p.kind === 'state' ? 'knowledgePath.state' : 'knowledgePath.note')}</Badge>
           <span className="truncate font-mono text-card-foreground">{p.label}</span>
           <span className="font-mono text-[11px] text-muted-foreground tabular-nums">#{key}</span>
-          {p.undone ? <Badge tone="warning" testId={`knowledge-path-${p.kind}-undone-${key}`}>Undone</Badge> : null}
+          {p.undone ? <Badge tone="warning" testId={`knowledge-path-${p.kind}-undone-${key}`}>{t('brain.undone')}</Badge> : null}
         </div>
         {p.note !== undefined ? <p className="mt-0.5 text-[11px] text-muted-foreground">{p.note}</p> : null}
         {p.atMs !== undefined ? <p className="mt-0.5 text-[11px] text-muted-foreground tabular-nums">{formatBrainTimestamp(p.atMs)}</p> : null}
       </div>
       {!p.undone ? (
         <Button variant="outline" size="xs" disabled={p.busy} testId={`knowledge-path-undo-${p.kind}-${key}`} onClick={p.onUndo}>
-          <RotateCcw aria-hidden="true" />Undo
+          <RotateCcw aria-hidden="true" />{t('brain.undo')}
         </Button>
       ) : null}
     </li>
@@ -197,6 +203,8 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [undoneKeys, setUndoneKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const { locale, t } = useI18n();
+  const n = (v: number): string => formatNumber(v, locale);
 
   useEffect(() => {
     tracePathRef.current = tracePath;
@@ -208,7 +216,7 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
     if (loadJson === undefined) return undefined;
     void loadJson(tracePath)
       .then((raw) => { if (active && trigger >= 0) setLoaded({ path: tracePath, trace: parseKnowledgeTrace(raw), error: null }); })
-      .catch((err: unknown) => { if (active) setLoaded({ path: tracePath, trace: null, error: err instanceof Error ? err.message : 'Failed to load Knowledge path.' }); });
+      .catch((err: unknown) => { if (active) setLoaded({ path: tracePath, trace: null, error: err instanceof Error ? err.message : say('knowledgePath.loadFailed') }); });
     return (): void => { active = false; };
   }, [loadJson, tracePath, refreshTick, reloadNonce]);
 
@@ -222,10 +230,10 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
       if (tracePathRef.current !== requestPath) return;
       if (errMsg !== null) { setLoaded((prev) => ({ path: requestPath, trace: prev.path === requestPath ? prev.trace : null, error: errMsg })); return; }
       setUndoneKeys((prev) => new Set([...prev, token]));
-      setReloadNonce((n) => n + 1);
+      setReloadNonce((v) => v + 1);
     } catch (err: unknown) {
       if (tracePathRef.current !== requestPath) return;
-      const message = err instanceof Error ? err.message : 'Failed to undo Brain write.';
+      const message = err instanceof Error ? err.message : say('brain.undoFailed');
       setLoaded((prev) => ({ path: requestPath, trace: prev.path === requestPath ? prev.trace : null, error: message }));
     } finally {
       setBusyKey((prev) => (prev === token ? null : prev));
@@ -236,12 +244,12 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
   const error = loaded.path === tracePath ? loaded.error : null;
   const loading = loadJson !== undefined && loaded.path !== tracePath;
   const usage = summarizeKnowledgeUsage(trace);
-  const displayError = error ?? (loadJson === undefined ? 'Knowledge trace storage is unavailable in this host.' : null);
+  const displayError = error ?? (loadJson === undefined ? t('knowledgePath.unavailable') : null);
 
   return (
     <Panel testId="knowledge-path-panel" className="flex flex-col gap-3 p-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold tracking-tight text-card-foreground">Knowledge path</h3>
+        <h3 className="text-xs font-semibold tracking-tight text-card-foreground">{t('knowledgePath.title')}</h3>
         {trace !== null ? <Badge tone={trace.fallbacks.length > 0 ? 'warning' : 'neutral'} testId="knowledge-path-mode">{usage.modeLabel}</Badge> : null}
       </div>
       {displayError !== null ? <ErrorBanner messages={[displayError]} /> : null}
@@ -259,18 +267,18 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
         </div>
       ) : null}
 
-      {loading && trace === null ? <p className="text-muted-foreground">Loading knowledge path…</p>
-        : trace === null || !usage.used ? <p className="text-muted-foreground" data-testid="knowledge-path-empty">No knowledge retrieval or Brain writes recorded for this run.</p>
+      {loading && trace === null ? <p className="text-muted-foreground">{t('knowledgePath.loading')}</p>
+        : trace === null || !usage.used ? <p className="text-muted-foreground" data-testid="knowledge-path-empty">{t('knowledgePath.empty')}</p>
         : (
           <div className="flex flex-col gap-3">
             {trace.queries.length > 0 ? (
               <section className="flex flex-col gap-1.5" data-testid="knowledge-path-queries">
-                <h4 className="font-semibold text-card-foreground">Queries</h4>
+                <h4 className="font-semibold text-card-foreground">{t('knowledgePath.queries')}</h4>
                 <ol className="flex flex-col gap-1">
                   {trace.queries.map((q, idx) => (
                     <li key={`${q.query}-${String(idx)}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-1.5">
                       <span className="truncate font-mono text-foreground">{q.query}</span>
-                      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{String(q.result_count)} hits</span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{t('knowledgePath.hits', { n: n(q.result_count) })}</span>
                     </li>
                   ))}
                 </ol>
@@ -279,12 +287,12 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
 
             {trace.entry_points_offered.length > 0 ? (
               <section className="flex flex-col gap-1.5 border-t border-border pt-2.5" data-testid="knowledge-path-entry-points">
-                <h4 className="font-semibold text-card-foreground">Entry points offered</h4>
+                <h4 className="font-semibold text-card-foreground">{t('knowledgePath.entryPoints')}</h4>
                 <ul className="flex flex-col gap-1">
                   {trace.entry_points_offered.map((ep, idx) => (
                     <li key={`${ep.id}-${String(idx)}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-1.5">
                       <div className="min-w-0 flex-1"><span className="font-mono text-card-foreground">{ep.location}</span><span className="ml-2 text-[11px] text-muted-foreground">{ep.how_reached}</span></div>
-                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">{ep.score.toFixed(1)}</span>
+                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">{formatNumber(ep.score, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</span>
                     </li>
                   ))}
                 </ul>
@@ -293,7 +301,7 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
 
             {trace.steps.length > 0 ? (
               <section className="flex flex-col gap-1.5 border-t border-border pt-2.5" data-testid="knowledge-path-steps">
-                <h4 className="font-semibold text-card-foreground">Notes opened</h4>
+                <h4 className="font-semibold text-card-foreground">{t('knowledgePath.notesOpened')}</h4>
                 <ol className="flex flex-col gap-1.5">
                   {trace.steps.map((s) => (
                     <li key={`step-${String(s.step)}-${s.note_id}`} data-testid={`knowledge-path-step-${String(s.step)}`} className="rounded-md border border-border bg-card px-2.5 py-2">
@@ -303,12 +311,12 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
                           <span className="font-medium text-card-foreground">{s.title}</span>
                           <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">{s.path}{s.section !== undefined ? `#${s.section}` : ''}</span>
                         </div>
-                        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{String(s.tokens_cost)} tok</span>
+                        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{t('knowledgePath.tok', { n: n(s.tokens_cost) })}</span>
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                         {s.via_note !== null ? (
-                          <><span>from</span><span className="font-mono text-foreground">{s.via_note}</span>{s.is_backlink ? <Badge tone="info">backlink</Badge> : null}{s.via_link !== null ? <span className="font-mono text-foreground">via {s.via_link}</span> : null}</>
-                        ) : s.via_link !== null ? <span className="font-mono text-foreground">via {s.via_link}</span> : <span>Entry point</span>}
+                          <><span>{t('knowledgePath.from')}</span><span className="font-mono text-foreground">{s.via_note}</span>{s.is_backlink ? <Badge tone="info">{t('knowledgePath.backlink')}</Badge> : null}{s.via_link !== null ? <span className="font-mono text-foreground">{t('knowledgePath.via', { link: s.via_link })}</span> : null}</>
+                        ) : s.via_link !== null ? <span className="font-mono text-foreground">{t('knowledgePath.via', { link: s.via_link })}</span> : <span>{t('knowledgePath.entryPoint')}</span>}
                       </div>
                     </li>
                   ))}
@@ -318,7 +326,7 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
 
             {trace.links_offered_not_followed.length > 0 ? (
               <section className="flex flex-col gap-1.5 border-t border-border pt-2.5" data-testid="knowledge-path-unfollowed">
-                <h4 className="font-semibold text-card-foreground">Links offered and not followed</h4>
+                <h4 className="font-semibold text-card-foreground">{t('knowledgePath.unfollowed')}</h4>
                 <ul className="flex flex-col gap-1">
                   {trace.links_offered_not_followed.map((l) => (
                     <li key={`${l.from_note}->${l.to_note}`} className="truncate text-[11px] text-muted-foreground">
@@ -331,16 +339,16 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
 
             {trace.budget !== null ? (
               <section className="flex flex-wrap items-center gap-4 border-t border-border pt-2.5" data-testid="knowledge-path-budget">
-                <span className="text-muted-foreground">Notes: <span className="font-mono font-medium text-card-foreground tabular-nums" data-testid="knowledge-path-budget-notes">{String(trace.budget.notes_used)} / {String(trace.budget.note_limit)}</span></span>
-                <span className="text-muted-foreground">Tokens: <span className="font-mono font-medium text-card-foreground tabular-nums" data-testid="knowledge-path-budget-tokens">{String(trace.budget.tokens_used)} / {String(trace.budget.token_budget)}{trace.budget.tokens_estimated ? ' est.' : ''}</span></span>
+                <span className="text-muted-foreground">{t('knowledgePath.notesBudget')} <span className="font-mono font-medium text-card-foreground tabular-nums" data-testid="knowledge-path-budget-notes">{n(trace.budget.notes_used)} / {n(trace.budget.note_limit)}</span></span>
+                <span className="text-muted-foreground">{t('knowledgePath.tokensBudget')} <span className="font-mono font-medium text-card-foreground tabular-nums" data-testid="knowledge-path-budget-tokens">{n(trace.budget.tokens_used)} / {n(trace.budget.token_budget)}{trace.budget.tokens_estimated ? ` ${t('knowledgePath.est')}` : ''}</span></span>
               </section>
             ) : null}
 
             {trace.pinned_context !== null ? (
               <section className="flex flex-col gap-2 border-t border-border pt-2.5" data-testid="knowledge-path-pinned">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="font-semibold text-card-foreground">Pinned context</h4>
-                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{String(trace.pinned_context.tokens_used)} / {String(trace.pinned_context.budget_tokens)} est. tok</span>
+                  <h4 className="font-semibold text-card-foreground">{t('knowledgePath.pinned')}</h4>
+                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{t('knowledgePath.estTok', { used: n(trace.pinned_context.tokens_used), budget: n(trace.pinned_context.budget_tokens) })}</span>
                 </div>
                 <pre data-testid="knowledge-path-pinned-pack" className="max-h-40 overflow-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-[11px] whitespace-pre-wrap break-words text-foreground">{trace.pinned_context.pack}</pre>
                 {trace.pinned_context.parts.length > 0 ? (
@@ -348,8 +356,8 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
                     {trace.pinned_context.parts.map((part, idx) => (
                       <li key={`${part.note_id}-${String(idx)}`} className="rounded-md border border-border bg-card px-2.5 py-1.5">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5"><span className="truncate font-mono text-card-foreground">{part.path}{part.section !== undefined ? `#${part.section}` : ''}</span>{part.stale ? <Badge tone="warning">stale</Badge> : null}</div>
-                          <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{String(part.tokens)} tok</span>
+                          <div className="flex min-w-0 items-center gap-1.5"><span className="truncate font-mono text-card-foreground">{part.path}{part.section !== undefined ? `#${part.section}` : ''}</span>{part.stale ? <Badge tone="warning">{t('knowledgePath.staleBadge')}</Badge> : null}</div>
+                          <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{t('knowledgePath.tok', { n: n(part.tokens) })}</span>
                         </div>
                         <p className="mt-0.5 text-[11px] text-muted-foreground">{part.reason}</p>
                       </li>
@@ -361,7 +369,7 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
 
             {trace.brain_writes.length > 0 || trace.brain_note_writes.length > 0 ? (
               <section className="flex flex-col gap-2 border-t border-border pt-2.5" data-testid="knowledge-path-brain-writes">
-                <h4 className="font-semibold text-card-foreground">Brain writes</h4>
+                <h4 className="font-semibold text-card-foreground">{t('brain.writes')}</h4>
                 {trace.brain_writes.length > 0 ? (
                   <ul className="flex flex-col gap-1.5" data-testid="knowledge-path-state-writes">
                     {trace.brain_writes.map((w) => (
@@ -372,7 +380,7 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
                 {trace.brain_note_writes.length > 0 ? (
                   <ul className="flex flex-col gap-1.5" data-testid="knowledge-path-note-writes">
                     {trace.brain_note_writes.map((w) => (
-                      <WriteRow key={`note-${String(w.seq)}`} kind="note" seq={w.seq} label={w.path} note={w.redirected_from !== undefined ? `Written beside ${w.redirected_from}` : undefined} atMs={w.at_utc_ms} undone={w.undone || undoneKeys.has(`${tracePath}:note:${String(w.seq)}`)} busy={busyKey !== null && busyKey.startsWith(`${tracePath}:`)} onUndo={(): void => { void handleUndo('note', w.seq, 'brain_undo_note', { path: w.path, seq: w.seq }); }} />
+                      <WriteRow key={`note-${String(w.seq)}`} kind="note" seq={w.seq} label={w.path} note={w.redirected_from !== undefined ? t('knowledgePath.writtenBeside', { path: w.redirected_from }) : undefined} atMs={w.at_utc_ms} undone={w.undone || undoneKeys.has(`${tracePath}:note:${String(w.seq)}`)} busy={busyKey !== null && busyKey.startsWith(`${tracePath}:`)} onUndo={(): void => { void handleUndo('note', w.seq, 'brain_undo_note', { path: w.path, seq: w.seq }); }} />
                     ))}
                   </ul>
                 ) : null}

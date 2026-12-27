@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { FlowRoundDef, FlowTurnDef } from '@prometheon/contracts';
 import { useFlowGraphStore } from '@prometheon/domain';
+import { useI18n } from '@prometheon/ui';
 import { Check, Eye, Repeat, Trash2, X } from 'lucide-react';
 
 export interface FlowRoundsManagerPopoverProps {
@@ -34,6 +35,7 @@ export function FlowRoundsManagerPopover(
     onSelectRound,
     onClose,
   } = props;
+  const { t } = useI18n();
 
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const [titleDrafts, setTitleDrafts] = useState<
@@ -79,7 +81,7 @@ export function FlowRoundsManagerPopover(
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Define Rounds"
+      aria-label={t('flowRounds.define')}
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-start justify-center bg-scrim p-4 pt-16 backdrop-blur-xs"
     >
@@ -94,16 +96,15 @@ export function FlowRoundsManagerPopover(
         <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3.5">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold tracking-tight text-popover-foreground">
-              Rounds
+              {t('flowRepeat.rounds')}
             </h2>
             <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              A round groups steps into a pass that repeats together before the
-              flow moves on.
+              {t('flowRounds.intro')}
             </p>
           </div>
           <button
             type="button"
-            aria-label="Close Define Rounds"
+            aria-label={t('flowRounds.close')}
             onClick={onClose}
             className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
@@ -115,7 +116,7 @@ export function FlowRoundsManagerPopover(
         <div className="flex-1 overflow-y-auto px-5 py-1">
           {sortedRounds.length === 0 ? (
             <p className="py-4 text-[13px] text-muted-foreground">
-              No rounds yet. Add one to group steps into a repeating pass.
+              {t('flowRounds.empty')}
             </p>
           ) : (
             sortedRounds.map((round) => {
@@ -141,7 +142,7 @@ export function FlowRoundsManagerPopover(
                       </span>
                       <input
                         type="text"
-                        aria-label={`Round title for ${round.short_label}`}
+                        aria-label={t('flowRounds.titleFor', { label: round.short_label })}
                         data-testid={`round-editor-title-${round.id}`}
                         value={titleValue}
                         onChange={(event): void => {
@@ -172,7 +173,7 @@ export function FlowRoundsManagerPopover(
                             return next;
                           });
                         }}
-                        placeholder="Round title..."
+                        placeholder={t('flowRounds.titlePlaceholder')}
                         className="h-8 min-w-0 flex-1 rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
                       />
                     </div>
@@ -199,14 +200,14 @@ export function FlowRoundsManagerPopover(
                       >
                         <Eye className="h-3 w-3" aria-hidden="true" />
                         <span>
-                          {isCanvasFocused ? 'Focused' : 'Focus on canvas'}
+                          {t(isCanvasFocused ? 'flowRounds.focused' : 'flowRounds.focus')}
                         </span>
                       </button>
 
                       <button
                         type="button"
                         data-testid={`round-editor-delete-${round.id}`}
-                        aria-label={`Delete round ${round.title}`}
+                        aria-label={t('flowRounds.delete', { title: round.title })}
                         onClick={(): void => {
                           useFlowGraphStore
                             .getState()
@@ -215,7 +216,7 @@ export function FlowRoundsManagerPopover(
                             onSelectRound?.(null);
                           }
                         }}
-                        title={`Delete round ${round.title}`}
+                        title={t('flowRounds.delete', { title: round.title })}
                         className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -226,11 +227,11 @@ export function FlowRoundsManagerPopover(
                   {/* Included Turns toggle pills */}
                   <div>
                     <div className="mb-1.5 text-xs font-medium text-muted-foreground">
-                      Steps in this round
+                      {t('flowRounds.steps')}
                     </div>
                     {sortedTurns.length === 0 ? (
                       <div className="text-[11px] text-muted-foreground">
-                        No turns in this flow yet.
+                        {t('flowRounds.noTurns')}
                       </div>
                     ) : (
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -292,7 +293,7 @@ export function FlowRoundsManagerPopover(
                       className="h-3 w-3 text-muted-foreground"
                       aria-hidden="true"
                     />
-                    <span>Auto-advance when pass succeeds</span>
+                    <span>{t('flowRounds.autoAdvance')}</span>
                   </label>
                 </div>
               );
@@ -310,7 +311,7 @@ export function FlowRoundsManagerPopover(
             }}
             className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md bg-secondary px-3 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            <span>+ Add round</span>
+            <span>{`+ ${t('flowRounds.add')}`}</span>
           </button>
 
           <button
@@ -319,7 +320,7 @@ export function FlowRoundsManagerPopover(
             onClick={onClose}
             className="inline-flex h-8 cursor-pointer items-center rounded-md bg-primary-solid px-3 text-xs font-medium text-primary-solid-foreground shadow-primary transition-[filter] hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            Done
+            {t('flowRounds.done')}
           </button>
         </div>
       </div>

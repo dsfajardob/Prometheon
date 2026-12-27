@@ -1,0 +1,10 @@
+{
+  "source": "tests/fixtures/subagents/pi-first.stdout.jsonl (two assistant messages: input 4 + 2 with cache write 2647 + 414, output 318 + 13; turn_end repeats each message)",
+  "exit_code": 0,
+  "quota": "healthy",
+  "events": [
+    "usage"
+  ],
+  "input_tokens": 3067,
+  "output_tokens": 331
+}

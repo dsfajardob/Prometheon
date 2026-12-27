@@ -194,7 +194,8 @@ pub use preferences::{
     DefaultCliResolution, DefaultCliStatus, DensityPreference, EffectivePreferences, HourCycle,
     LocalePreferences, MotionPreference, NotificationKind, NotificationPreferences,
     ProjectPreferenceOverrides, SettingSource, SettingsExportFile, SettingsImportPreview,
-    SettingsStorageInfo, StartPage, ThemePreference, UserProfile, preference_app_defaults,
+    SettingsStorageInfo, StartPage, ThemePreference, UiLanguage, UserProfile,
+    preference_app_defaults,
 };
 pub use processes::{
     OrphanSweepDecision, OsProcessIdentity, TrackedProcessRecord, TrackedProcessState,

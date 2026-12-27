@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { LabRubric } from '@prometheon/contracts';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-  Button, Input, SectionHeading,
+  Button, Input, SectionHeading, useI18n,
 } from '@prometheon/ui';
 
 export interface RubricEditorProps {
@@ -37,6 +37,7 @@ export function RubricEditor(props: RubricEditorProps): ReactElement {
     criterion_id: c.criterion_id, label: c.label, weight: String(c.weight), must_pass: c.must_pass === true,
   })));
   const [confirmDropOpen, setConfirmDropOpen] = useState(false);
+  const { t } = useI18n();
   const change = (i: number, patch: Partial<Row>): void => { setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r))); };
   const commitSave = (): void => {
     setConfirmDropOpen(false);
@@ -53,39 +54,39 @@ export function RubricEditor(props: RubricEditorProps): ReactElement {
   };
   return (
     <section className="space-y-3" data-testid="lab-rubric">
-      <SectionHeading title="Rubric" count={rows.length} />
-      {rows.length === 0 ? <p className="text-sm text-muted-foreground">No criteria: a judge scores general quality.</p> : null}
+      <SectionHeading title={t('promptLab.rubric')} count={rows.length} />
+      {rows.length === 0 ? <p className="text-sm text-muted-foreground">{t('promptLab.rubricEmpty')}</p> : null}
       {rows.map((r, i) => (
         <div key={r.criterion_id} className="grid grid-cols-[3fr_1fr_auto_auto] items-center gap-2" data-testid="lab-rubric-row">
-          <Input ariaLabel="Criterion" placeholder="What the judge scores, from 1 to 5" value={r.label} disabled={disabled}
+          <Input ariaLabel={t('promptLab.criterion')} placeholder={t('promptLab.criterionPlaceholder')} value={r.label} disabled={disabled}
             onChange={(e): void => { change(i, { label: e.target.value }); }} />
-          <Input type="number" ariaLabel="Weight" min={0} step={0.5} value={r.weight} className="tabular-nums" disabled={disabled}
+          <Input type="number" ariaLabel={t('promptLab.weight')} min={0} step={0.5} value={r.weight} className="tabular-nums" disabled={disabled}
             onChange={(e): void => { change(i, { weight: e.target.value }); }} />
           <label className="flex items-center gap-1.5 text-sm">
-            <input type="checkbox" className="size-4 accent-primary" aria-label="Must pass" checked={r.must_pass} disabled={disabled}
+            <input type="checkbox" className="size-4 accent-primary" aria-label={t('promptLab.mustPass')} checked={r.must_pass} disabled={disabled}
               onChange={(e): void => { change(i, { must_pass: e.currentTarget.checked }); }} />
-            Must pass
+            {t('promptLab.mustPass')}
           </label>
-          <Button size="xs" variant="ghost" disabled={disabled} onClick={(): void => { setRows(rows.filter((_, j) => j !== i)); }}>Remove</Button>
+          <Button size="xs" variant="ghost" disabled={disabled} onClick={(): void => { setRows(rows.filter((_, j) => j !== i)); }}>{t('plansPrices.remove')}</Button>
         </div>
       ))}
-      <p className="text-xs text-muted-foreground">A score under 3 on a must-pass criterion fails the output. Changing a criterion drops the judge&apos;s past verdicts.</p>
+      <p className="text-xs text-muted-foreground">{t('promptLab.rubricHint')}</p>
       <div className="flex gap-2">
         <Button variant="ghost" disabled={disabled} testId="lab-rubric-add"
-          onClick={(): void => { setRows([...rows, { criterion_id: newCriterionId(), label: '', weight: '1', must_pass: false }]); }}>Add criterion</Button>
-        <Button variant="secondary" disabled={disabled || rows.some((r) => r.label.trim() === '')} testId="lab-rubric-save" onClick={save}>Save rubric</Button>
+          onClick={(): void => { setRows([...rows, { criterion_id: newCriterionId(), label: '', weight: '1', must_pass: false }]); }}>{t('promptLab.addCriterion')}</Button>
+        <Button variant="secondary" disabled={disabled || rows.some((r) => r.label.trim() === '')} testId="lab-rubric-save" onClick={save}>{t('promptLab.saveRubric')}</Button>
       </div>
       <AlertDialog open={confirmDropOpen} onOpenChange={setConfirmDropOpen}>
         <AlertDialogContent testId="lab-rubric-drop-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>Save rubric and drop past verdicts?</AlertDialogTitle>
+            <AlertDialogTitle>{t('promptLab.dropTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
-              Changing the rubric&apos;s criteria will drop the judge&apos;s past verdicts for this experiment.
+              {t('promptLab.dropBody')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" autoFocus testId="lab-rubric-drop-cancel" onClick={(): void => { setConfirmDropOpen(false); }}>Cancel</Button>
-            <Button variant="danger" size="sm" testId="lab-rubric-drop-confirm" onClick={commitSave}>Save and drop verdicts</Button>
+            <Button variant="secondary" size="sm" autoFocus testId="lab-rubric-drop-cancel" onClick={(): void => { setConfirmDropOpen(false); }}>{t('ui.common.cancel')}</Button>
+            <Button variant="danger" size="sm" testId="lab-rubric-drop-confirm" onClick={commitSave}>{t('promptLab.dropConfirm')}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

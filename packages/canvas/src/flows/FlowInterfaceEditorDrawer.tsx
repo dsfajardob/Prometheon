@@ -4,8 +4,8 @@ import {
   ALL_DATA_FIELD_TYPES,
   BROKEN_RETURN_REF,
   MISSING_REQUIRED_GIVEN,
+  flowInterfaceFindings,
   nodeContracts,
-  validateFlowInterface,
 } from '@prometheon/contracts';
 import type {
   AgentId,
@@ -26,7 +26,7 @@ import {
   AlertDialogTitle,
   Badge,
   Button,
-  DATA_FIELD_TYPE_LABELS,
+  dataFieldTypeLabel,
   DataFieldsEditor,
   DrawerShell,
   FieldErrorText,
@@ -34,8 +34,12 @@ import {
   SectionHeading,
   Select,
   SelectItem,
+  formatNumber,
+  useI18n,
 } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Trash2 } from 'lucide-react';
+import { formatFlowInterfaceFinding } from './subflowProblemWords';
 
 export interface FlowInterfaceEditorDrawerProps {
   /** The agents the flow's nodes name, to check the name each return reads. */
@@ -59,6 +63,7 @@ export function FlowInterfaceEditorDrawer(props: FlowInterfaceEditorDrawerProps)
   const { agents, usages, onClose } = props;
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const nodes = useFlowGraphStore((state) => state.nodes);
+  const { locale, t } = useI18n();
   const [takes, setTakes] = useState<DataFieldDef[]>(() => [...(flowUiMeta?.interface?.takes ?? [])]);
   const [returns, setReturns] = useState<FlowReturnDef[]>(() => [...(flowUiMeta?.interface?.returns ?? [])]);
   const contracts = useMemo(
@@ -69,20 +74,22 @@ export function FlowInterfaceEditorDrawer(props: FlowInterfaceEditorDrawerProps)
     ),
     [agents, flowUiMeta, nodes],
   );
-  const problems = useMemo(() => validateFlowInterface({ takes, returns }, contracts), [contracts, returns, takes]);
+  const findings = useMemo(() => flowInterfaceFindings({ takes, returns }, contracts), [contracts, returns, takes]);
+  // Worded at each render, so the sentences follow the chosen language.
+  const problems: readonly FlowInterfaceProblem[] = findings.map((f) => ({ code: f.code, message: formatFlowInterfaceFinding(f) }));
   const setReturn = (at: number, patch: Partial<FlowReturnDef>): void => {
     setReturns(returns.map((each, idx) => (idx === at ? { ...each, ...patch } : each)));
   };
 
   return (
-    <DrawerShell title="Takes & returns" subtitle="What a step that runs this flow hands it and gets back." testId="flow-interface-drawer" defaultWidth={460} onClose={onClose}>
+    <DrawerShell title={t('flowGraph.toolbar.takesReturns')} subtitle={t('flowGraph.interface.subtitle')} testId="flow-interface-drawer" defaultWidth={460} onClose={onClose}>
       <div className="flex flex-col gap-6">
         <section className="flex flex-col gap-2">
-          <SectionHeading title="Takes" hint="Its agents read each one as given.<name>." />
+          <SectionHeading title={t('flowGraph.interface.takes')} hint={t('flowGraph.interface.takesHint')} />
           <DataFieldsEditor
             fields={takes}
             submitting={false}
-            emptyHint="This flow takes nothing of its own."
+            emptyHint={t('flowGraph.interface.takesEmpty')}
             getFieldError={(): undefined => undefined}
             onChange={(next): void => { setTakes([...next]); }}
             clearLocalErrors={(): void => undefined}
@@ -92,31 +99,31 @@ export function FlowInterfaceEditorDrawer(props: FlowInterfaceEditorDrawerProps)
 
         <section className="flex flex-col gap-2">
           <SectionHeading
-            title="Returns"
-            hint="Each one reads a name of this flow, such as writer.summary."
+            title={t('flowGraph.interface.returns')}
+            hint={t('flowGraph.interface.returnsHint')}
             actions={
               <Button variant="ghost" size="xs" testId="flow-return-add" onClick={(): void => { setReturns([...returns, { name: '', source: '', field_type: 'text' }]); }}>
-                + Add return
+                {t('flowGraph.interface.addReturn')}
               </Button>
             }
           />
-          {returns.length === 0 ? <p className="text-[11px] leading-4 text-muted-foreground">It returns what its last step returns.</p> : null}
+          {returns.length === 0 ? <p className="text-[11px] leading-4 text-muted-foreground">{t('flowGraph.interface.returnsEmpty')}</p> : null}
           {returns.map((ret, idx) => {
-            const n = String(idx + 1);
+            const n = formatNumber(idx + 1, locale);
             return (
-              <div key={idx} data-testid={`flow-return-row-${n}`} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_7.5rem_auto] items-center gap-1.5">
-                <Input ariaLabel={`Return ${n} name`} testId={`flow-return-name-${n}`} value={ret.name} placeholder="name" className="font-mono"
+              <div key={idx} data-testid={`flow-return-row-${String(idx + 1)}`} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_7.5rem_auto] items-center gap-1.5">
+                <Input ariaLabel={t('flowGraph.interface.returnName', { n })} testId={`flow-return-name-${String(idx + 1)}`} value={ret.name} placeholder={t('flowGraph.interface.namePlaceholder')} className="font-mono"
                   onChange={(event): void => { setReturn(idx, { name: event.target.value }); }} />
-                <Input ariaLabel={`Return ${n} reads`} testId={`flow-return-source-${n}`} value={ret.source} placeholder="writer.summary" className="font-mono"
+                <Input ariaLabel={t('flowGraph.interface.returnReads', { n })} testId={`flow-return-source-${String(idx + 1)}`} value={ret.source} placeholder="writer.summary" className="font-mono"
                   onChange={(event): void => { setReturn(idx, { source: event.target.value }); }} />
-                <Select ariaLabel={`Return ${n} type`} value={ret.field_type} className="w-full"
+                <Select ariaLabel={t('flowGraph.interface.returnType', { n })} value={ret.field_type} className="w-full"
                   onValueChange={(raw): void => {
                     const type = ALL_DATA_FIELD_TYPES.find((each) => each === raw);
                     if (type !== undefined) setReturn(idx, { field_type: type });
                   }}>
-                  {ALL_DATA_FIELD_TYPES.map((type) => <SelectItem key={type} value={type}>{DATA_FIELD_TYPE_LABELS[type]}</SelectItem>)}
+                  {ALL_DATA_FIELD_TYPES.map((type) => <SelectItem key={type} value={type}>{dataFieldTypeLabel(type)}</SelectItem>)}
                 </Select>
-                <Button variant="ghost" size="icon-sm" ariaLabel={`Remove return ${n}`} onClick={(): void => { setReturns(returns.filter((_, at) => at !== idx)); }}>
+                <Button variant="ghost" size="icon-sm" ariaLabel={t('flowGraph.interface.removeReturn', { n })} onClick={(): void => { setReturns(returns.filter((_, at) => at !== idx)); }}>
                   <Trash2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 </Button>
               </div>
@@ -126,11 +133,11 @@ export function FlowInterfaceEditorDrawer(props: FlowInterfaceEditorDrawerProps)
         </section>
 
         <section className="flex flex-col gap-2">
-          <SectionHeading title="Used by" hint="A step pinned to a version keeps it, so no edit here changes it." />
+          <SectionHeading title={t('flowGraph.interface.usedBy')} hint={t('flowGraph.interface.usedByHint')} />
           {usages === null ? (
-            <p className="text-xs text-muted-foreground">The flows that run this one are not read yet.</p>
+            <p className="text-xs text-muted-foreground">{t('flowGraph.interface.usedByLoading')}</p>
           ) : usages.length === 0 ? (
-            <p data-testid="flow-interface-used-by-empty" className="text-xs text-muted-foreground">No other flow runs this one.</p>
+            <p data-testid="flow-interface-used-by-empty" className="text-xs text-muted-foreground">{t('flowGraph.interface.usedByEmpty')}</p>
           ) : (
             <ul data-testid="flow-interface-used-by" className="flex flex-col gap-1.5">
               {usages.map((usage) => (
@@ -139,7 +146,7 @@ export function FlowInterfaceEditorDrawer(props: FlowInterfaceEditorDrawerProps)
                     <span className="font-medium text-foreground">{usage.flow_name}</span>
                     <span className="text-muted-foreground">{` · ${usage.node_label}`}</span>
                   </span>
-                  {usage.pinned_version != null ? <Badge tone="neutral" className="tabular-nums">{`keeps v${String(usage.pinned_version)}`}</Badge> : null}
+                  {usage.pinned_version != null ? <Badge tone="neutral" className="tabular-nums">{t('flowGraph.interface.keepsVersion', { version: formatNumber(usage.pinned_version, locale) })}</Badge> : null}
                 </li>
               ))}
             </ul>
@@ -147,10 +154,10 @@ export function FlowInterfaceEditorDrawer(props: FlowInterfaceEditorDrawerProps)
         </section>
 
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" size="sm" onClick={onClose}>{t('ui.common.cancel')}</Button>
           <Button variant="primary" size="sm" testId="flow-interface-save" disabled={problems.length > 0}
             onClick={(): void => { useFlowGraphStore.getState().setFlowInterface({ takes, returns }); onClose(); }}>
-            Save
+            {t('flowGraph.toolbar.save')}
           </Button>
         </div>
       </div>
@@ -159,11 +166,11 @@ export function FlowInterfaceEditorDrawer(props: FlowInterfaceEditorDrawerProps)
 }
 
 /** One line of what an edit breaks in a flow that runs this one, e.g. "Game studio names art.assets". */
-export function breakageText(breakage: FlowInterfaceBreakage): string {
-  const { flow_name: flow, node_id: step } = breakage.usage;
-  if (breakage.code === BROKEN_RETURN_REF) return `${flow} names ${step}.${breakage.name}`;
-  if (breakage.code === MISSING_REQUIRED_GIVEN) return `${flow} does not hand ${breakage.name} to ${step}`;
-  return `${flow} needs ${breakage.name} from ${step}`;
+export function breakageText(breakage: FlowInterfaceBreakage, t: (key: MessageKey, params?: MessageParams) => string): string {
+  const params = { flow: breakage.usage.flow_name, step: breakage.usage.node_id, name: breakage.name };
+  if (breakage.code === BROKEN_RETURN_REF) return t('flowGraph.interface.breaksReturn', params);
+  if (breakage.code === MISSING_REQUIRED_GIVEN) return t('flowGraph.interface.breaksGiven', params);
+  return t('flowGraph.interface.breaksNeeds', params);
 }
 
 export interface InterfaceBreakageDialogProps {
@@ -176,21 +183,22 @@ export interface InterfaceBreakageDialogProps {
 /** Asks before a save breaks the flows that run this one, naming each. */
 export function InterfaceBreakageDialog(props: InterfaceBreakageDialogProps): ReactElement {
   const { breakages, onCancel, onConfirm } = props;
+  const { t } = useI18n();
   return (
     <AlertDialog open={breakages.length > 0} onOpenChange={(open): void => { if (!open) onCancel(); }}>
       <AlertDialogContent testId="flow-interface-breakage-dialog">
         <AlertDialogHeader>
-          <AlertDialogTitle>Save and break the flows that run this one?</AlertDialogTitle>
-          <AlertDialogDescription>These flows read what this flow no longer takes or returns. Their step fails until they are changed.</AlertDialogDescription>
+          <AlertDialogTitle>{t('flowGraph.interface.breakTitle')}</AlertDialogTitle>
+          <AlertDialogDescription>{t('flowGraph.interface.breakBody')}</AlertDialogDescription>
         </AlertDialogHeader>
         <ul data-testid="flow-interface-breakages" className="flex list-disc flex-col gap-1 pl-5 text-sm text-foreground">
           {breakages.map((breakage) => (
-            <li key={`${breakage.usage.flow_id}/${breakage.usage.node_id}/${breakage.code}/${breakage.name}`}>{breakageText(breakage)}</li>
+            <li key={`${breakage.usage.flow_id}/${breakage.usage.node_id}/${breakage.code}/${breakage.name}`}>{breakageText(breakage, t)}</li>
           ))}
         </ul>
         <AlertDialogFooter>
-          <Button variant="secondary" size="sm" autoFocus testId="flow-interface-breakage-cancel" onClick={onCancel}>Cancel</Button>
-          <Button variant="danger" size="sm" testId="flow-interface-breakage-confirm" onClick={onConfirm}>Save anyway</Button>
+          <Button variant="secondary" size="sm" autoFocus testId="flow-interface-breakage-cancel" onClick={onCancel}>{t('ui.common.cancel')}</Button>
+          <Button variant="danger" size="sm" testId="flow-interface-breakage-confirm" onClick={onConfirm}>{t('flowGraph.interface.saveAnyway')}</Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

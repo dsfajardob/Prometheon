@@ -7,7 +7,7 @@ import { ModelControl } from '@prometheon/nodes';
 import type { ModelControlChange } from '@prometheon/nodes';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-  Button, DrawerShell, ErrorBanner, Input, SectionHeading, cn, toast,
+  Button, DrawerShell, ErrorBanner, Input, SectionHeading, cn, formatNumber, toast, translate, useI18n,
 } from '@prometheon/ui';
 
 // The simple changes of a flow a frame runs, made from the parent's canvas (v5 s9.11): an agent's
@@ -78,15 +78,16 @@ export function InPlaceSubFlowEditDrawer(props: InPlaceSubFlowEditDrawerProps): 
   const [isConfirming, setIsConfirming] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const { locale, t } = useI18n();
 
   useEffect(() => {
     let live = true;
     usagesClient.listFlowUsages(flow.id).then(
       (found) => { if (live) setUsages(found); },
-      () => { if (live) setError('The flows that run this one could not be read, so it cannot be saved from here.'); },
+      () => { if (live) setError(translate(locale, 'flowGraph.inPlace.usagesFailed')); },
     );
     return (): void => { live = false; };
-  }, [flow.id, usagesClient]);
+  }, [flow.id, locale, usagesClient]);
 
   // A step pinned to a version keeps it: only the unpinned uses change with a save.
   const unpinned = (usages ?? []).filter((usage) => usage.pinned_version == null);
@@ -101,10 +102,10 @@ export function InPlaceSubFlowEditDrawer(props: InPlaceSubFlowEditDrawerProps): 
     setError(null);
     try {
       const saved = await flowClient.saveFlow(graph, { ifMatchRevision: flowClient.getFlowRevision?.(graph.id) ?? undefined });
-      toast.success(`Saved a new version of ${flow.name}.`);
+      toast.success(t('flowGraph.inPlace.saved', { name: flow.name }));
       onSaved(saved);
     } catch (err: unknown) {
-      setError(err instanceof Error && err.message.trim().length > 0 ? err.message : 'The flow could not be saved.');
+      setError(err instanceof Error && err.message.trim().length > 0 ? err.message : t('flowGraph.inPlace.saveFailed'));
     } finally {
       setIsSaving(false);
     }
@@ -123,7 +124,7 @@ export function InPlaceSubFlowEditDrawer(props: InPlaceSubFlowEditDrawerProps): 
             <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
               <input type="checkbox" checked={on} disabled={readOnly} data-testid={`inplace-node-on-${node.id}`} className={CHECKBOX_CLASS}
                 onChange={(event): void => { edit(switchNode(graph, node.id, event.currentTarget.checked)); }} />
-              On
+              {t('flowGraph.inPlace.on')}
             </label>
           ) : null}
         </div>
@@ -135,8 +136,8 @@ export function InPlaceSubFlowEditDrawer(props: InPlaceSubFlowEditDrawerProps): 
         ) : null}
         {'LoopController' in node.kind ? (
           <label className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            Rounds at most
-            <Input type="number" min={1} ariaLabel={`Most rounds of ${label}`} testId={`inplace-loop-max-${node.id}`} disabled={readOnly}
+            {t('flowGraph.inPlace.roundsMax')}
+            <Input type="number" min={1} ariaLabel={t('flowGraph.inPlace.roundsMaxOf', { name: label })} testId={`inplace-loop-max-${node.id}`} disabled={readOnly}
               value={node.kind.LoopController.policy.max_iterations} className="w-20 tabular-nums"
               onChange={(event): void => { edit(setLoopMax(graph, node.id, Math.max(1, Number.parseInt(event.target.value, 10) || 1))); }} />
           </label>
@@ -146,32 +147,32 @@ export function InPlaceSubFlowEditDrawer(props: InPlaceSubFlowEditDrawerProps): 
   };
 
   return (
-    <DrawerShell title={flow.name} subtitle="Simple changes, saved as a new version of this flow." testId="inplace-subflow-drawer" defaultWidth={420} onClose={onClose}>
+    <DrawerShell title={flow.name} subtitle={t('flowGraph.inPlace.subtitle')} testId="inplace-subflow-drawer" defaultWidth={420} onClose={onClose}>
       <div className="flex flex-col gap-5">
         {readOnly ? (
           <p data-testid="inplace-pinned" className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
-            {`This step runs version ${String(pinnedVersion)}, so it is shown as it was. Unpin the step to change the flow here.`}
+            {t('flowGraph.inPlace.pinned', { version: formatNumber(pinnedVersion ?? 0, locale) })}
           </p>
         ) : null}
-        {error !== null ? <ErrorBanner title="Not saved" messages={[error]} onDismiss={(): void => { setError(null); }} testId="inplace-error" /> : null}
+        {error !== null ? <ErrorBanner title={t('flowGraph.inPlace.notSaved')} messages={[error]} onDismiss={(): void => { setError(null); }} testId="inplace-error" /> : null}
         {steps.map((step) => (
           <section key={step.id} className="flex flex-col gap-1">
             <SectionHeading title={step.title.trim() || step.id} actions={(
               <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                 <input type="checkbox" checked={stepWaitsForMe(step)} disabled={readOnly} data-testid={`inplace-wait-${step.id}`} className={CHECKBOX_CLASS}
                   onChange={(event): void => { edit(setWaitForMe(graph, step.id, event.currentTarget.checked)); }} />
-                Wait for me
+                {t('flowGraph.inPlace.waitForMe')}
               </label>
             )} />
             <ul className="flex flex-col">{graph.nodes.filter((node) => shownHere(node) && node.ui_meta?.turn_id === step.id).map(renderNode)}</ul>
           </section>
         ))}
         <div className="flex items-center justify-between gap-2">
-          <Button variant="secondary" size="sm" testId="inplace-open-flow" onClick={(): void => { onOpenFlow(flow.id); }}>Open this flow</Button>
+          <Button variant="secondary" size="sm" testId="inplace-open-flow" onClick={(): void => { onOpenFlow(flow.id); }}>{t('flowGraph.inPlace.openFlow')}</Button>
           {readOnly ? null : (
             <Button variant="primary" size="sm" testId="inplace-save" disabled={!changed || usages === null || isSaving}
               onClick={(): void => { if (usedElsewhere) setIsConfirming(true); else void save(); }}>
-              {isSaving ? 'Saving…' : 'Save'}
+              {isSaving ? t('flowGraph.toolbar.saving') : t('flowGraph.toolbar.save')}
             </Button>
           )}
         </div>
@@ -179,12 +180,12 @@ export function InPlaceSubFlowEditDrawer(props: InPlaceSubFlowEditDrawerProps): 
       <AlertDialog open={isConfirming} onOpenChange={(open): void => { if (!open) setIsConfirming(false); }}>
         <AlertDialogContent testId="inplace-save-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>{`Save a new version of ${flow.name}?`}</AlertDialogTitle>
-            <AlertDialogDescription>{`This changes ${flow.name} wherever it is used: ${users.join(', ')}.`}</AlertDialogDescription>
+            <AlertDialogTitle>{t('flowGraph.inPlace.confirmTitle', { name: flow.name })}</AlertDialogTitle>
+            <AlertDialogDescription>{t('flowGraph.inPlace.confirmBody', { name: flow.name, users: new Intl.ListFormat(locale, { type: 'conjunction' }).format(users) })}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" autoFocus onClick={(): void => { setIsConfirming(false); }}>Cancel</Button>
-            <Button variant="primary" size="sm" testId="inplace-save-confirm" onClick={(): void => { setIsConfirming(false); void save(); }}>Save</Button>
+            <Button variant="secondary" size="sm" autoFocus onClick={(): void => { setIsConfirming(false); }}>{t('ui.common.cancel')}</Button>
+            <Button variant="primary" size="sm" testId="inplace-save-confirm" onClick={(): void => { setIsConfirming(false); void save(); }}>{t('flowGraph.toolbar.save')}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

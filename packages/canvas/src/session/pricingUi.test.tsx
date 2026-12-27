@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HarnessOverview, ModelPrice, PlanPriceEntry, SessionUsageReport, UsageTotals } from '@prometheon/contracts';
-import { moneyShown } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
+import { setLocale } from '@prometheon/ui';
+import { moneyShownIn } from '../dashboard/consumptionWords';
 import { CostLimitsEditor, ModelPriceCatalogEditor, PlanPricesEditor, PlanWorthView, withModelPrice } from '../settings/PlansPricesSection';
 import { SessionPauseBanner } from './SessionPauseBanner';
 import { UsageView } from './UsageView';
@@ -35,10 +36,10 @@ const harness = (models: HarnessOverview['descriptor']['models']): HarnessOvervi
 
 describe('Money reads as the daemon priced it (PRICING-04)', () => {
   it('reads not priced, never $0, when no record was priced', () => {
-    expect(moneyShown(totals()).billed).toBe('not priced');
-    expect(moneyShown(totals({ money: { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 4 } })).apiEquivalent).toBe('not priced');
-    expect(moneyShown(null).billed).toBe('not priced');
-    const shown = moneyShown(priced);
+    expect(moneyShownIn(totals(), 'en').billed).toBe('not priced');
+    expect(moneyShownIn(totals({ money: { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 4 } }), 'en').apiEquivalent).toBe('not priced');
+    expect(moneyShownIn(null, 'en').billed).toBe('not priced');
+    const shown = moneyShownIn(priced, 'en');
     expect([shown.billed, shown.apiEquivalent, shown.pricedAsOf]).toEqual(['$1.50', '$12.25', 'priced as of 2026-12-01']);
     expect(shown.notes).toEqual(['1 run not priced', '1 run: billing not confirmed', '2 runs used a tool from your library']);
   });
@@ -50,17 +51,17 @@ describe('Money reads as the daemon priced it (PRICING-04)', () => {
         billed_priced_runs: 0, billed_unpriced_runs: 2, plan_priced_runs: 2, plan_unpriced_runs: 0,
       },
     });
-    const shown = moneyShown(billedUnpriced);
+    const shown = moneyShownIn(billedUnpriced, 'en');
     expect([shown.billed, shown.apiEquivalent]).toEqual(['not priced', '$3.00']);
     expect(shown.notes).toEqual(['2 runs billed, not fully priced']);
     // A run that moved keeps its reported $4 as a floor: shown as "at least".
-    const floor = moneyShown(totals({
+    const floor = moneyShownIn(totals({
       invocations: 1,
       money: {
         billed_usd: 4, plan_api_equivalent_usd: 0, unpriced_runs: 1,
         billed_priced_runs: 0, billed_unpriced_runs: 1, plan_priced_runs: 0, plan_unpriced_runs: 0,
       },
-    }));
+    }), 'en');
     expect(floor.billed).toBe('at least $4.00');
   });
 
@@ -72,6 +73,22 @@ describe('Money reads as the daemon priced it (PRICING-04)', () => {
     for (const text of ['priced as of 2026-12-01', 'billing not confirmed', 'used a tool from your library']) expect(notes).toContain(text);
     const row = within(screen.getByTestId('usage-by-agent')).getByText('agt_dev').closest('tr');
     expect(row?.textContent).toContain('$1.50');
+  });
+
+  it('says the pause banner and the cost limit in Spanish, with Spanish dollars', async () => {
+    const session = makeSession({ id: 'ses_1', status: 'Paused', paused_at_utc_ms: 1, pause_reason: { reason: 'limit', kind: 'billed_cost' } });
+    const sessionCostLimit = (): Promise<{ max_billed_usd: number; own: boolean; billed_usd: number; billed_unpriced_runs: number }> =>
+      Promise.resolve({ max_billed_usd: 5, own: true, billed_usd: 6, billed_unpriced_runs: 1 });
+    const dollars = (n: number): string => new Intl.NumberFormat('es', { style: 'currency', currency: 'USD' }).format(n);
+    setLocale('es');
+    try {
+      render(<SessionPauseBanner session={session} busy={false} onStopNow={vi.fn()} onResume={vi.fn()} costLimit={{ plansClient: { saveSessionCostLimit: vi.fn(), sessionCostLimit }, onStop: vi.fn() }} />);
+      const banner = (await screen.findByTestId('session-pause-banner')).textContent ?? '';
+      for (const text of ['En pausa desde', 'porque sus ejecuciones facturadas llegaron al límite de coste de la sesión.', `Facturado hasta ahora ${dollars(6)} de un límite de ${dollars(5)}`, '1 ejecución facturada', 'Subir el límite de esta sesión']) expect(banner).toContain(text);
+      for (const text of ['Paused since', 'because', 'Billed so far']) expect(banner).not.toContain(text);
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('a session paused at its cost limit shows what it billed, raises the limit then resumes, or stops', async () => {
@@ -136,6 +153,28 @@ describe('Settings > Plans and prices (PRICING-04)', () => {
     expect(screen.getByTestId('plan-worth-left-out').textContent).toContain('1 project could not be read');
     // The latest whole month that is over: November 2026.
     expect(planWorth).toHaveBeenCalledWith(Date.UTC(2026, 10, 1), Date.UTC(2026, 11, 1));
+  });
+
+  it('says plan worth in Spanish, with dollars and months as Spanish writes them', async () => {
+    const planWorth = vi.fn(() => Promise.resolve({
+      rows: [
+        { harness_id: 'Pi', summary: { harness_id: 'Pi', plan_usd: 20, api_equivalent_usd: 30, unpriced_runs: 3, period_from_utc_ms: 0, period_to_utc_ms: 1, multiplier: null } },
+        { harness_id: 'Codex', omitted: 'no_plan_price' as const },
+      ],
+      workspaces_left_out: 0,
+    }));
+    const dollars = (n: number): string => new Intl.NumberFormat('es', { style: 'currency', currency: 'USD' }).format(n);
+    setLocale('es');
+    try {
+      render(<PlanWorthView client={{ planWorth }} harnesses={[harness([])]} nowUtcMs={Date.UTC(2026, 11, 25)} />);
+      const pi = (await screen.findByTestId('plan-worth-Pi')).textContent ?? '';
+      for (const text of [`${dollars(20)} pagados`, `al menos ${dollars(30)} en la API`, '3 ejecuciones sin precio']) expect(pi).toContain(text);
+      expect(screen.getByTestId('plan-worth-Codex').textContent).toContain('Esta CLI no tiene precio de plan.');
+      expect(screen.getByTestId('plan-worth-view').textContent).toContain('noviembre de 2026');
+      expect(screen.getByTestId('plan-worth-view').textContent).not.toContain('What your plans were worth');
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('a model with no price reads not priced and a saved price is marked as yours', async () => {

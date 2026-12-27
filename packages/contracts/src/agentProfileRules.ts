@@ -48,39 +48,56 @@ export function validateEnvNames(names: readonly string[]): Record<string, strin
   return errors;
 }
 
+/** What is wrong with one data field (or the list, `key` `output_contract.fields`), as data. */
+export type DataFieldFinding = { readonly key: string } & (
+  | { readonly code: 'none' | 'description_lines' }
+  | { readonly code: 'too_many'; readonly max: number }
+  | { readonly code: 'name_invalid' | 'name_reserved' | 'name_taken'; readonly name: string }
+  | { readonly code: 'name_too_long' | 'description_too_long'; readonly name: string; readonly max: number }
+);
+
+/** The findings of `validateDataFields`, at most one per key, in its order. */
+export function dataFieldFindings(fields: readonly DataFieldDef[]): DataFieldFinding[] {
+  const list = 'output_contract.fields';
+  if (fields.length === 0) return [{ key: list, code: 'none' }];
+  if (fields.length > DATA_FIELDS_MAX) return [{ key: list, code: 'too_many', max: DATA_FIELDS_MAX }];
+  const found: DataFieldFinding[] = [];
+  const seen = new Set<string>();
+  fields.forEach((def, idx) => {
+    const key = `output_contract.fields[${String(idx)}].name`;
+    const name = def.name;
+    if (!isValidDataFieldName(name)) found.push({ key, code: 'name_invalid', name });
+    else if (name.length > DATA_FIELD_NAME_MAX_CHARS) found.push({ key, code: 'name_too_long', name, max: DATA_FIELD_NAME_MAX_CHARS });
+    else if (RESERVED_SET.has(name)) found.push({ key, code: 'name_reserved', name });
+    else if (seen.has(name)) found.push({ key, code: 'name_taken', name });
+    else seen.add(name);
+    const description = def.description ?? '';
+    const descriptionKey = `output_contract.fields[${String(idx)}].description`;
+    if (/[\r\n]/.test(description)) found.push({ key: descriptionKey, code: 'description_lines' });
+    else if (Array.from(description).length > DATA_FIELD_DESCRIPTION_MAX_CHARS) found.push({ key: descriptionKey, code: 'description_too_long', name, max: DATA_FIELD_DESCRIPTION_MAX_CHARS });
+  });
+  return found;
+}
+
+/** The English sentence of a data field finding (the engine's). */
+export function dataFieldFindingText(f: DataFieldFinding): string {
+  switch (f.code) {
+    case 'none': return 'Data output contract must declare at least one field.';
+    case 'too_many': return `A data output has at most ${String(f.max)} fields.`;
+    case 'name_invalid': return `Data field name '${f.name}' must start with a lowercase letter and contain only lowercase letters, digits, and underscores.`;
+    case 'name_too_long': return `Field name '${f.name}' is longer than ${String(f.max)} characters.`;
+    case 'name_reserved': return `Data field name '${f.name}' is reserved by the runtime envelope.`;
+    case 'name_taken': return `Data field name '${f.name}' is already declared.`;
+    case 'description_lines': return 'Data field description must be a single line.';
+    case 'description_too_long': return `The description of field '${f.name}' is longer than ${String(f.max)} characters.`;
+    default: return f satisfies never;
+  }
+}
+
 /**
  * What is wrong with a list of data fields, by field: the twin of Rust `validate_data_fields`,
  * with the same sentences. Both run `tests/fixtures/data-field-cases.json`.
  */
 export function validateDataFields(fields: readonly DataFieldDef[]): Record<string, string> {
-  if (fields.length === 0) {
-    return { 'output_contract.fields': 'Data output contract must declare at least one field.' };
-  }
-  if (fields.length > DATA_FIELDS_MAX) {
-    return { 'output_contract.fields': `A data output has at most ${String(DATA_FIELDS_MAX)} fields.` };
-  }
-  const errors: Record<string, string> = {};
-  const seen = new Set<string>();
-  fields.forEach((def, idx) => {
-    const nameKey = `output_contract.fields[${String(idx)}].name`;
-    if (!isValidDataFieldName(def.name)) {
-      errors[nameKey] = `Data field name '${def.name}' must start with a lowercase letter and contain only lowercase letters, digits, and underscores.`;
-    } else if (def.name.length > DATA_FIELD_NAME_MAX_CHARS) {
-      errors[nameKey] = `Field name '${def.name}' is longer than ${String(DATA_FIELD_NAME_MAX_CHARS)} characters.`;
-    } else if (RESERVED_SET.has(def.name)) {
-      errors[nameKey] = `Data field name '${def.name}' is reserved by the runtime envelope.`;
-    } else if (seen.has(def.name)) {
-      errors[nameKey] = `Data field name '${def.name}' is already declared.`;
-    } else {
-      seen.add(def.name);
-    }
-    const description = def.description ?? '';
-    const descriptionKey = `output_contract.fields[${String(idx)}].description`;
-    if (/[\r\n]/.test(description)) {
-      errors[descriptionKey] = 'Data field description must be a single line.';
-    } else if (Array.from(description).length > DATA_FIELD_DESCRIPTION_MAX_CHARS) {
-      errors[descriptionKey] = `The description of field '${def.name}' is longer than ${String(DATA_FIELD_DESCRIPTION_MAX_CHARS)} characters.`;
-    }
-  });
-  return errors;
+  return Object.fromEntries(dataFieldFindings(fields).map((f) => [f.key, dataFieldFindingText(f)]));
 }

@@ -2,7 +2,10 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { BreakpointActionRequest, FlowValue, HeldBreakpoint } from '@prometheon/contracts';
 import { parseFlowValue } from '@prometheon/domain';
-import { Alert, AlertDescription, Button, DrawerShell, Input, Textarea } from '@prometheon/ui';
+import { Alert, AlertDescription, Button, DrawerShell, Input, Textarea, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface BreakpointInspectorDrawerProps {
   readonly held: HeldBreakpoint;
@@ -19,8 +22,8 @@ export interface BreakpointInspectorDrawerProps {
 function skipRefusal(held: HeldBreakpoint['held']): string | null {
   if (held.can_manual_replace) return null;
   return held.expected_output_kind === 'Code'
-    ? 'Code changes through commits, so this step cannot be skipped with a typed output.'
-    : 'This step has to run: it has no output contract to check a typed output against.';
+    ? tr('breakpoint.codeNoSkip')
+    : tr('breakpoint.mustRun');
 }
 
 /** The typed output as the node's kind expects it: JSON for data-like kinds, text otherwise. */
@@ -30,7 +33,7 @@ function toManualOutput(text: string, kind: HeldBreakpoint['held']['expected_out
     const raw: unknown = JSON.parse(text);
     return { value: parseFlowValue({ Json: raw }, 'output') };
   } catch {
-    return { error: `This step expects ${kind} as JSON; the output is not valid JSON.` };
+    return { error: tr('breakpoint.badJson', { kind }) };
   }
 }
 
@@ -40,6 +43,7 @@ const SECTION_LABEL = 'text-xs font-medium text-muted-foreground';
 export function BreakpointInspectorDrawer(props: BreakpointInspectorDrawerProps): ReactElement {
   const { held: hold, label, notice, onResolve, onClose } = props;
   const { held } = hold;
+  useI18n();
   const [brief, setBrief] = useState<string>(held.brief);
   const [named, setNamed] = useState<Readonly<Record<string, string>>>(held.named_values);
   const [skipping, setSkipping] = useState<boolean>(false);
@@ -66,16 +70,16 @@ export function BreakpointInspectorDrawer(props: BreakpointInspectorDrawerProps)
   };
 
   return (
-    <DrawerShell title={`Paused before ${label}`} subtitle={held.node_id} onClose={onClose} testId="breakpoint-drawer">
+    <DrawerShell title={tr('session.stand.pausedBefore', { step: label })} subtitle={held.node_id} onClose={onClose} testId="breakpoint-drawer">
       <div className="space-y-4 text-sm">
         {notice !== null ? <p data-testid="breakpoint-notice" className="text-xs text-muted-foreground">{notice}</p> : null}
         <label className="block space-y-1">
-          <span className={SECTION_LABEL}>Brief</span>
+          <span className={SECTION_LABEL}>{tr('glossary.brief.label')}</span>
           <Textarea testId="breakpoint-brief" rows={4} value={brief} onChange={(e) => { setBrief(e.target.value); }} />
         </label>
         {Object.keys(named).length > 0 ? (
           <div className="space-y-2">
-            <span className={SECTION_LABEL}>Named values</span>
+            <span className={SECTION_LABEL}>{tr('breakpoint.namedValues')}</span>
             {Object.entries(named).map(([name, value]) => (
               <label key={name} className="block space-y-1">
                 <span className="font-mono text-xs text-muted-foreground">{name}</span>
@@ -85,17 +89,17 @@ export function BreakpointInspectorDrawer(props: BreakpointInspectorDrawerProps)
           </div>
         ) : null}
         <div className="space-y-1">
-          <span className={SECTION_LABEL}>Prompt it will be sent</span>
+          <span className={SECTION_LABEL}>{tr('breakpoint.prompt')}</span>
           <pre data-testid="breakpoint-prompt" className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-2 font-mono text-xs text-foreground">{held.resolved_prompt}</pre>
         </div>
         {error !== null ? (
           <Alert variant="destructive" testId="breakpoint-error"><AlertDescription>{error}</AlertDescription></Alert>
         ) : null}
         <div className="flex flex-wrap gap-2">
-          <Button variant="primary" size="sm" testId="breakpoint-run" disabled={sending} onClick={() => { void send({ action: 'run', ...edits() }); }}>Run</Button>
-          <Button variant="outline" size="sm" testId="breakpoint-step" disabled={sending} title="Run this step, then pause before the next one" onClick={() => { void send({ action: 'step', ...edits() }); }}>Step</Button>
-          <Button variant="ghost" size="sm" testId="breakpoint-skip-toggle" ariaPressed={skipping} onClick={() => { setSkipping((s) => !s); }}>Skip with my output</Button>
-          <Button variant="ghost" size="sm" testId="breakpoint-continue" disabled={sending} title="Remove this breakpoint and run on" onClick={() => { void send({ action: 'continue_removing_breakpoint' }); }}>Continue without pausing</Button>
+          <Button variant="primary" size="sm" testId="breakpoint-run" disabled={sending} onClick={() => { void send({ action: 'run', ...edits() }); }}>{tr('flowGraph.toolbar.run')}</Button>
+          <Button variant="outline" size="sm" testId="breakpoint-step" disabled={sending} title={tr('breakpoint.stepHint')} onClick={() => { void send({ action: 'step', ...edits() }); }}>{tr('breakpoint.step')}</Button>
+          <Button variant="ghost" size="sm" testId="breakpoint-skip-toggle" ariaPressed={skipping} onClick={() => { setSkipping((s) => !s); }}>{tr('breakpoint.skipToggle')}</Button>
+          <Button variant="ghost" size="sm" testId="breakpoint-continue" disabled={sending} title={tr('breakpoint.continueHint')} onClick={() => { void send({ action: 'continue_removing_breakpoint' }); }}>{tr('breakpoint.continue')}</Button>
         </div>
         {skipping ? (
           <div data-testid="breakpoint-skip" className="space-y-2 border-t border-border pt-3">
@@ -104,10 +108,10 @@ export function BreakpointInspectorDrawer(props: BreakpointInspectorDrawerProps)
             ) : (
               <>
                 <label className="block space-y-1">
-                  <span className={SECTION_LABEL}>{`Output · ${held.expected_output_kind}`}</span>
+                  <span className={SECTION_LABEL}>{tr('breakpoint.output', { kind: held.expected_output_kind })}</span>
                   <Textarea testId="breakpoint-output" rows={4} value={output} onChange={(e) => { setOutput(e.target.value); }} />
                 </label>
-                <Button variant="outline" size="sm" testId="breakpoint-skip-send" disabled={sending} onClick={skip}>Skip this step</Button>
+                <Button variant="outline" size="sm" testId="breakpoint-skip-send" disabled={sending} onClick={skip}>{tr('breakpoint.skipSend')}</Button>
               </>
             )}
           </div>

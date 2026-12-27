@@ -6,9 +6,13 @@ import type {
 import { computeReplaySnapshot, useSessionStore } from '@prometheon/domain';
 import type { ReplayTurnState, ReplayTurnStatus } from '@prometheon/domain';
 import { ChevronRight } from 'lucide-react';
+import { getLocale, translate } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatClockTime, formatDurationCompact, formatSessionStatusDotClass } from './sessionFormatters';
 import { PIPELINE_READ_GAP_MS, throttledReads, useLiveNestedPipeline } from './useLiveNestedPipeline';
 import type { Reads } from './useLiveNestedPipeline';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 // The flow steps of a session, open in its Timeline and its Replay: each step's sessions inside,
 // from the tree's one `/pipeline` read, drawn with their own spans and turns on the same clock.
@@ -41,7 +45,7 @@ function frozenFlowOf(pipeline: SessionPipelineResponse | null, run: SessionPipe
   return pipeline?.tree_flows.find((f) => f.flow_id === run.session.flow_id && (f.pinned_version ?? null) === (run.pinned_version ?? null))?.flow;
 }
 
-const runName = (run: SessionPipelineNodeSummary): string => (run.card_code != null ? `Card ${run.card_code}` : run.session.title);
+const runName = (run: SessionPipelineNodeSummary): string => (run.card_code != null ? tr('assetDetail.card', { card: run.card_code }) : run.session.title);
 const INDENT: readonly string[] = ['', 'pl-3', 'pl-6', 'pl-9'];
 const indentOf = (depth: number): string => INDENT[Math.min(depth, INDENT.length - 1)] ?? '';
 const LANE_ROW = 'grid grid-cols-12 items-center border-t border-border px-1 py-2';
@@ -106,7 +110,7 @@ function LaneGroup(props: LaneGroupProps): ReactElement {
                 type="button"
                 aria-expanded={unfolded}
                 disabled={step.runs.length === 0}
-                title={step.runs.length === 0 ? `${step.label}: not started yet` : `${unfolded ? 'Fold' : 'Unfold'} the flow ${step.label} runs`}
+                title={step.runs.length === 0 ? tr('nestedSteps.notStartedOf', { step: step.label }) : tr(unfolded ? 'nestedSteps.fold' : 'nestedSteps.unfold', { step: step.label })}
                 onClick={() => { toggle(step.nodeId); }}
                 className={`col-span-2 pr-2 text-xs font-medium text-foreground ${DISCLOSURE} ${indentOf(depth)}`}
               >
@@ -114,7 +118,7 @@ function LaneGroup(props: LaneGroupProps): ReactElement {
                 <span className="truncate">{step.label}</span>
               </button>
               <div className={TRACK}>
-                {step.runs.length === 0 ? <span className="absolute inset-y-0 left-2 flex items-center text-[11px] text-muted-foreground">Not started yet</span> : null}
+                {step.runs.length === 0 ? <span className="absolute inset-y-0 left-2 flex items-center text-[11px] text-muted-foreground">{tr('nestedSteps.notStarted')}</span> : null}
                 {step.runs.map((run) => {
                   const end = run.ended_at_utc_ms ?? rightEdge;
                   const words = `${runName(run)} · ${run.summary}`;
@@ -187,7 +191,7 @@ function ChildLanes(props: {
   return (
     <>
       {props.named ? <p className={note}>{runName(run)}</p> : null}
-      {lanes.length === 0 ? <p className={note}>{timeline === null ? 'Reading its timeline…' : 'Nothing recorded yet.'}</p> : null}
+      {lanes.length === 0 ? <p className={note}>{timeline === null ? tr('nestedSteps.readingTimeline') : tr('nestedSteps.nothingYet')}</p> : null}
       {lanes.map((lane) => (
         <div key={lane.name} data-testid={`timeline-child-lane-${id}-${lane.name}`} className={LANE_ROW}>
           <div title={`${run.session.title} · ${lane.name}`} className={`col-span-2 truncate pr-2 text-xs text-muted-foreground ${indentOf(depth)}`}>
@@ -309,7 +313,7 @@ function ReplayFrame(props: {
             className={`size-1.5 shrink-0 rounded-full ${runLight(run, atMs)}`}
           />
         ))}
-        <span className="ml-auto shrink-0 tabular-nums">{step.runs.length === 0 ? 'Not started' : `${String(done)}/${String(step.runs.length)}`}</span>
+        <span className="ml-auto shrink-0 tabular-nums">{step.runs.length === 0 ? tr('nestedSteps.notStartedShort') : `${String(done)}/${String(step.runs.length)}`}</span>
       </button>
       {unfolded
         ? step.runs.map((run) => <ReplayChild key={run.session.session_id} run={run} named={step.runs.length > 1} atMs={atMs} pipeline={props.pipeline} />)
@@ -331,7 +335,7 @@ function ReplayChild(props: {
     <div data-testid={`replay-child-${run.session.session_id}`} className="mt-1.5 space-y-1 border-t border-border pt-1.5">
       {props.named ? <p className="text-muted-foreground">{runName(run)}</p> : null}
       {child === null || child === 'failed' ? (
-        <p className="text-muted-foreground">{child === null ? 'Reading…' : 'This session could not be read.'}</p>
+        <p className="text-muted-foreground">{child === null ? tr('nestedSteps.reading') : tr('nestedSteps.unread')}</p>
       ) : (
         turnsAt(child, atMs).map(({ turn, state }) => (
           <div key={turn.id} data-testid={`replay-child-turn-${turn.id}`} data-state={state} className={`rounded-sm bg-card px-1.5 py-1 transition-opacity ${state === 'pending' ? 'opacity-55' : ''}`}>

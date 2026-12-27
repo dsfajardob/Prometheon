@@ -1,16 +1,15 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import { useNavigationStore } from '@prometheon/domain';
-import { GLOSSARY_TERMS, Input, PageContainer, PageHeader } from '@prometheon/ui';
-import type { GlossaryTerm } from '@prometheon/ui';
+import { Input, PageContainer, PageHeader, getLocale, glossaryTerms, useI18n } from '@prometheon/ui';
+import type { GlossaryTerm, Locale } from '@prometheon/ui';
 
-const TERMS: readonly GlossaryTerm[] = Object.values(GLOSSARY_TERMS).sort((a, b) => a.label.localeCompare(b.label));
-
-/** The terms whose label or explanation holds the query, in alphabetical order. */
-export function filterGlossaryTerms(query: string): readonly GlossaryTerm[] {
-  const q = query.trim().toLowerCase();
-  if (q.length === 0) return TERMS;
-  return TERMS.filter((term) => term.label.toLowerCase().includes(q) || term.explanation.toLowerCase().includes(q));
+/** The terms in `locale` whose label or explanation holds the query, in that language's alphabetical order. */
+export function filterGlossaryTerms(query: string, locale: Locale = getLocale()): readonly GlossaryTerm[] {
+  const terms = Object.values(glossaryTerms(locale)).sort((a, b) => a.label.localeCompare(b.label, locale));
+  const q = query.trim().toLocaleLowerCase(locale);
+  if (q.length === 0) return terms;
+  return terms.filter((term) => term.label.toLocaleLowerCase(locale).includes(q) || term.explanation.toLocaleLowerCase(locale).includes(q));
 }
 
 export const glossaryTermAnchorId = (termId: string): string => `glossary-term-${termId}`;
@@ -21,6 +20,7 @@ export const glossaryTermAnchorId = (termId: string): string => `glossary-term-$
  */
 export function GlossaryPage(): ReactElement {
   const termId = useNavigationStore((state) => state.glossaryTermId);
+  const { locale, t } = useI18n();
   const [query, setQuery] = useState('');
   const [seenTermId, setSeenTermId] = useState<string | null>(null);
   if (termId !== seenTermId) {
@@ -31,22 +31,22 @@ export function GlossaryPage(): ReactElement {
   useEffect(() => {
     if (termId !== null) document.getElementById(glossaryTermAnchorId(termId))?.focus();
   }, [termId]);
-  const shown = filterGlossaryTerms(query);
+  const shown = filterGlossaryTerms(query, locale);
   return (
     <div data-testid="page-glossary" className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-canvas text-foreground">
       <PageContainer width="default">
-        <PageHeader title="Glossary" description="The words the app uses, each explained in a sentence or two." />
+        <PageHeader title={t('shell.page.glossary')} description={t('glossaryPage.description')} />
         <Input
           type="search"
           value={query}
-          placeholder="Search terms"
-          ariaLabel="Search the glossary"
+          placeholder={t('glossaryPage.searchPlaceholder')}
+          ariaLabel={t('glossaryPage.searchLabel')}
           testId="glossary-search"
           onChange={(event): void => { setQuery(event.currentTarget.value); }}
           className="max-w-sm"
         />
         {shown.length === 0 ? (
-          <p data-testid="glossary-empty" className="text-sm text-muted-foreground">No term matches “{query.trim()}”.</p>
+          <p data-testid="glossary-empty" className="text-sm text-muted-foreground">{t('glossaryPage.empty', { query: query.trim() })}</p>
         ) : (
           <dl data-testid="glossary-list" className="flex max-w-2xl flex-col gap-1">
             {shown.map((term) => (

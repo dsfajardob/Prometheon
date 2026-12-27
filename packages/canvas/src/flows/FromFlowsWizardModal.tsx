@@ -4,7 +4,7 @@ import { CANONICAL_PORTS, STEP_NAME_MAX_CHARS, returnKindOk, trimStepText } from
 import type { FlowConfigFile, FlowConnectionDef, FlowGraph, FlowId, FlowSubFlowBindingDef, FlowSummary, FlowTurnDef } from '@prometheon/contracts';
 import { createBlankTurnAwareFlow, turnRoundFlowEngine } from '@prometheon/domain';
 import {
-  Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner, Input, cn,
+  Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner, Input, cn, formatNumber, useI18n,
 } from '@prometheon/ui';
 
 // New flow ▸ From flows (v5 s9.12): flows chosen in an order become a custom flow with one step each,
@@ -28,12 +28,13 @@ export interface FlowChoiceListProps {
 /** A searchable list of flows; one that cannot be chosen is grey and says why. */
 export function FlowChoiceList(props: FlowChoiceListProps): ReactElement {
   const { choices, onChoose, testId } = props;
+  const { t } = useI18n();
   const [query, setQuery] = useState<string>('');
   const needle = query.trim().toLowerCase();
   const shown = needle === '' ? choices : choices.filter((choice) => choice.name.toLowerCase().includes(needle));
   return (
     <div className="flex min-h-0 flex-col gap-2">
-      <Input type="search" ariaLabel="Search flows" testId={`${testId}-search`} value={query} placeholder="Search flows" autoFocus
+      <Input type="search" ariaLabel={t('fromFlows.search')} testId={`${testId}-search`} value={query} placeholder={t('fromFlows.search')} autoFocus
         onChange={(event): void => { setQuery(event.target.value); }} />
       <ul data-testid={testId} className="prometheon-sidebar-scroll flex max-h-80 flex-col gap-0.5 overflow-y-auto">
         {shown.map((choice) => {
@@ -57,7 +58,7 @@ export function FlowChoiceList(props: FlowChoiceListProps): ReactElement {
         })}
       </ul>
       {shown.length === 0 ? (
-        <p className="px-2 text-xs text-muted-foreground">{choices.length === 0 ? 'No flows yet.' : `No flow matches "${query.trim()}".`}</p>
+        <p className="px-2 text-xs text-muted-foreground">{choices.length === 0 ? t('fromFlows.none') : t('fromFlows.noMatch', { query: query.trim() })}</p>
       ) : null}
     </div>
   );
@@ -122,6 +123,7 @@ export interface FromFlowsWizardModalProps {
 
 export function FromFlowsWizardModal(props: FromFlowsWizardModalProps): ReactElement {
   const { flows, flowName, loadConfig, onBack, onCreate } = props;
+  const { locale, t } = useI18n();
   const [chosen, setChosen] = useState<readonly FlowId[]>([]);
   const [isCreating, setIsCreating] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -142,7 +144,7 @@ export function FromFlowsWizardModal(props: FromFlowsWizardModalProps): ReactEle
       })));
       await onCreate(buildFlowFromFlows(flowName, picked));
     } catch (err: unknown) {
-      setError(err instanceof Error && err.message.trim().length > 0 ? err.message : 'The flow could not be made.');
+      setError(err instanceof Error && err.message.trim().length > 0 ? err.message : t('fromFlows.failed'));
     } finally {
       setIsCreating(false);
     }
@@ -152,19 +154,19 @@ export function FromFlowsWizardModal(props: FromFlowsWizardModalProps): ReactEle
     <Dialog open onOpenChange={(open): void => { if (!open && !isCreating) onBack(); }}>
       <DialogContent testId="from-flows-wizard" className="max-w-xl">
         <DialogHeader>
-          <DialogTitle>From flows</DialogTitle>
-          <DialogDescription>Choose flows in the order they run. Each one becomes a step that hands the next its work.</DialogDescription>
+          <DialogTitle>{t('fromFlows.title')}</DialogTitle>
+          <DialogDescription>{t('fromFlows.description')}</DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-col gap-3 px-5 py-4">
-          {error !== null ? <ErrorBanner title="Could not make the flow" messages={[error]} onDismiss={(): void => { setError(null); }} testId="from-flows-error" /> : null}
+          {error !== null ? <ErrorBanner title={t('fromFlows.failedTitle')} messages={[error]} onDismiss={(): void => { setError(null); }} testId="from-flows-error" /> : null}
           <FlowChoiceList choices={choices} testId="from-flows-choice"
             onChoose={(id): void => { setChosen((prev) => (prev.includes(id) ? prev.filter((each) => each !== id) : [...prev, id])); }} />
         </div>
         <DialogFooter>
-          <span data-testid="from-flows-count" className="mr-auto text-xs tabular-nums text-muted-foreground">{`${String(chosen.length)} chosen`}</span>
-          <Button variant="ghost" size="sm" disabled={isCreating} onClick={onBack}>Back</Button>
+          <span data-testid="from-flows-count" className="mr-auto text-xs tabular-nums text-muted-foreground">{t('fromFlows.chosen', { n: formatNumber(chosen.length, locale) })}</span>
+          <Button variant="ghost" size="sm" disabled={isCreating} onClick={onBack}>{t('fromFlows.back')}</Button>
           <Button variant="primary" size="sm" testId="from-flows-create" disabled={isCreating || chosen.length === 0} onClick={(): void => { void create(); }}>
-            {isCreating ? 'Making…' : 'Make flow'}
+            {t(isCreating ? 'fromFlows.making' : 'fromFlows.make')}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -10,39 +10,42 @@ import {
 } from '@prometheon/domain';
 import type { CoordinatorFieldErrors, CoordinatorSettingsField } from '@prometheon/domain';
 import { MAX_FALLBACKS, proposeFallbackCandidates } from '@prometheon/nodes';
-import { FIELD_CLASS, SectionHeading, SettingRow, cn } from '@prometheon/ui';
-import type { SettingRowControlProps } from '@prometheon/ui';
+import { FIELD_CLASS, SectionHeading, SettingRow, cn, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams, SettingRowControlProps } from '@prometheon/ui';
+import { defaultCliOptionsIn } from './defaultCliWords';
 import { SettingsClientsContext } from './SettingsPage';
 
 /** What the orchestrator may do, one line per command (the compiler refuses a missing one). */
-const COMMAND_TEXT: Record<CoordinatorCommandKind, string> = {
-  session_state: 'Read the session: its status, turns, cards and what waits for you.',
-  read_artifact: 'Read an output the session saved.',
-  pause_session: 'Pause the session, as your Pause does.',
-  resume_session: 'Resume a session that is pausing.',
-  create_card: 'Add a card to the Backlog, in your name.',
-  return_card_to_backlog: 'Send a card back to the Backlog.',
-  request_cards_step: 'Ask the flow’s cards step for more cards.',
+const COMMAND_TEXT: Record<CoordinatorCommandKind, MessageKey> = {
+  session_state: 'settings.orch.command.session_state',
+  read_artifact: 'settings.orch.command.read_artifact',
+  pause_session: 'settings.orch.command.pause_session',
+  resume_session: 'settings.orch.command.resume_session',
+  create_card: 'settings.orch.command.create_card',
+  return_card_to_backlog: 'settings.orch.command.return_card_to_backlog',
+  request_cards_step: 'settings.orch.command.request_cards_step',
 };
 
 /** What it may never do, each with where in the app you do it. */
-const NEVER_TEXT: Record<CoordinatorForbiddenAction, string> = {
-  approve: 'Approve or reject a turn, a card or a review: you do it in the session, where it waits for you.',
-  merge: 'Merge or deliver work: you do it in a card’s review or the session’s Delivery menu.',
-  select_cards: 'Choose which cards are worked on: you do it with Choose cards in the session.',
-  cancel: 'Cancel or end the session: you do it with Cancel session in the session.',
+const NEVER_TEXT: Record<CoordinatorForbiddenAction, MessageKey> = {
+  approve: 'settings.orch.never.approve',
+  merge: 'settings.orch.never.merge',
+  select_cards: 'settings.orch.never.select_cards',
+  cancel: 'settings.orch.never.cancel',
 };
 
 interface Option { readonly value: string; readonly label: string }
-const DEFAULT: Option = { value: '', label: 'Default' };
+/** Helpers outside the component read the language when called; the component re-renders on a change. */
+const L = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+const defaultOption = (): Option => ({ value: '', label: L('settings.orch.default') });
 const keyOf = (e: FallbackEntry): string => `${e.harness_id}::${e.model}`;
 const orNull = (value: string): string | null => (value.length > 0 ? value : null);
-const notSet = (value: string | null | undefined): string => (value == null ? 'Not set.' : `Not set: ${value}.`);
+const notSet = (value: string | null | undefined): string => (value == null ? L('settings.orch.notSet') : L('settings.orch.notSetValue', { value }));
 
 /** Default first, then the offered values; a saved value no longer offered stays, marked. */
 function choices(options: readonly Option[], value: string, label: string): readonly Option[] {
-  const named = [DEFAULT, ...options.filter((o) => o.value !== '')];
-  return value === '' || named.some((o) => o.value === value) ? named : [...named, { value, label: `${label} (no longer offered)` }];
+  const named = [defaultOption(), ...options.filter((o) => o.value !== '')];
+  return value === '' || named.some((o) => o.value === value) ? named : [...named, { value, label: L('settings.orch.gone', { label }) }];
 }
 
 function harnessOf(reason: AgentNotRunnableReason): HarnessId | null {
@@ -52,17 +55,17 @@ function harnessOf(reason: AgentNotRunnableReason): HarnessId | null {
 /** Why nobody answers now, in one sentence per kind. */
 function unavailableText(u: CoordinatorUnavailable, harnesses: readonly HarnessOverview[]): string {
   switch (u.kind) {
-    case 'no_agent': return 'No agent declares commands for this yet, so nobody answers plain chat messages.';
-    case 'unknown_agent': return 'The chosen agent no longer exists, so nobody answers. Choose another.';
+    case 'no_agent': return L('settings.orch.noAgent');
+    case 'unknown_agent': return L('settings.orch.unknownAgent');
     case 'not_runnable': {
       const id = harnessOf(u.reason);
-      return `${id !== null ? cliDisplayName(harnesses, id) : 'Its CLI'} is not installed or not signed in, so nobody answers.`;
+      return L('settings.orch.notRunnable', { cli: id !== null ? cliDisplayName(harnesses, id) : L('settings.orch.itsCli') });
     }
     case 'no_tool_server': {
       // The chat still answers on such a CLI, in words only, when it holds a reply to reading only.
       const cli = cliDisplayName(harnesses, u.harness_id);
       const holds = harnesses.some((h) => h.descriptor.harness_id === u.harness_id && h.descriptor.capabilities.holds_tool_limits === true);
-      return holds ? `${cli} cannot be given the orchestrator’s commands, so it answers in words only.` : `${cli} cannot keep a chat reply to reading only, so nobody answers. Choose another CLI.`;
+      return L(holds ? 'settings.orch.wordsOnly' : 'settings.orch.noToolServer', { cli });
     }
     default: return u satisfies never;
   }
@@ -90,6 +93,7 @@ export default function OrchestratorSection(props: SettingsSectionProps): ReactE
   const storeHarnesses = useAgentRosterStore((s) => s.harnesses);
   const harnesses = ctxHarnesses ?? storeHarnesses;
   const agents = useAgentRosterStore((s) => s.agents);
+  const { t } = useI18n();
   const [response, setResponse] = useState<CoordinatorSettingsResponse | null>(null);
   const [form, setForm] = useState<CoordinatorSettings>({});
   const [errors, setErrors] = useState<CoordinatorFieldErrors>({});
@@ -137,7 +141,7 @@ export default function OrchestratorSection(props: SettingsSectionProps): ReactE
   const isCodex = effectiveHarnessId === 'Codex';
   const modelForEffort = form.model_override ?? (resolved?.harness_id === harnessId ? resolved?.model_id : null) ?? null;
   const modelLabel = (h: HarnessId, id: string | null | undefined): string =>
-    id == null ? 'the CLI’s own default model' : getModelsForProvider(harnesses, h).find((m) => m.id === id)?.label ?? id;
+    id == null ? t('settings.orch.cliDefaultModel') : getModelsForProvider(harnesses, h).find((m) => m.id === id)?.label ?? id;
   const entryLabel = (e: FallbackEntry): string => `${modelLabel(e.harness_id, e.model)} · ${cliDisplayName(harnesses, e.harness_id)}`;
 
   const fallbacks = form.fallback_models ?? null;
@@ -152,9 +156,9 @@ export default function OrchestratorSection(props: SettingsSectionProps): ReactE
   const slotOptions = (i: number): readonly Option[] => {
     const own = fallbacks?.[i];
     const taken = new Set((fallbacks ?? []).filter((_, j) => j !== i).map(keyOf));
-    const head = i === 0 ? [DEFAULT, { value: 'none', label: 'None' }] : [{ value: '', label: 'None' }];
+    const head = i === 0 ? [defaultOption(), { value: 'none', label: t('settings.orch.none') }] : [{ value: '', label: t('settings.orch.none') }];
     const listed = candidates.filter((c) => !taken.has(keyOf(c.entry))).map((c) => ({ value: keyOf(c.entry), label: entryLabel(c.entry) }));
-    const kept = own !== undefined && !listed.some((o) => o.value === keyOf(own)) ? [{ value: keyOf(own), label: `${entryLabel(own)} (no longer offered)` }] : [];
+    const kept = own !== undefined && !listed.some((o) => o.value === keyOf(own)) ? [{ value: keyOf(own), label: t('settings.orch.gone', { label: entryLabel(own) }) }] : [];
     return [...head, ...listed, ...kept];
   };
   const pickFallback = (i: number, value: string): void => {
@@ -180,50 +184,50 @@ export default function OrchestratorSection(props: SettingsSectionProps): ReactE
       {control}
     </SettingRow>
   );
-  const status = loadFailed ? 'These settings could not be read.' : response?.unavailable != null ? unavailableText(response.unavailable, harnesses) : '';
-  const shown = Object.entries(COMMAND_TEXT).filter(([kind]) => commands.some((c) => c === kind));
+  const status = loadFailed ? t('settings.orch.loadFailed') : response?.unavailable != null ? unavailableText(response.unavailable, harnesses) : '';
+  const shown = Object.entries(COMMAND_TEXT).filter(([kind]) => commands.some((c) => c === kind)).map(([kind, key]) => [kind, t(key)] as const);
 
   return (
     <div className="flex max-w-2xl flex-col gap-8" data-testid="settings-section-orchestrator">
       <div className="flex flex-col">
-        <SectionHeading title="Who answers the chat" />
+        <SectionHeading title={t('settings.orch.who')} />
         <p className="text-xs text-muted-foreground">
-          The app’s own rules drive a session; the orchestrator only answers plain chat messages and uses the commands below.
+          {t('settings.orch.intro')}
         </p>
-        {row('agent_id', 'agent', 'Agent', 'Only agents that declare commands are offered.', notSet(resolved?.agent_name), (control) => (
+        {row('agent_id', 'agent', t('settings.entry.orchestrator-agent'), t('settings.orch.agentHint'), notSet(resolved?.agent_name), (control) => (
           <Select
             control={control} testId="settings-orchestrator-agent-select" disabled={disabled} value={form.agent_id ?? ''}
             options={choices(offered.map((a) => ({ value: a.id, label: a.name })), form.agent_id ?? '', form.agent_id ?? '')}
             onChange={(v): void => { save({ agent_id: orNull(v) }, 'agent_id'); }}
           />
         ))}
-        {row('default_harness_id', 'cli', 'CLI', 'Only the CLIs installed on this computer are offered.', notSet(resolved?.harness_display_name), (control) => (
+        {row('default_harness_id', 'cli', 'CLI', t('settings.defaults.cliRowHint'), notSet(resolved?.harness_display_name), (control) => (
           <Select
             control={control} testId="settings-orchestrator-cli-select" disabled={disabled} value={form.default_harness_id ?? ''}
-            options={choices(defaultCliOptions(harnesses, form.default_harness_id ?? null), form.default_harness_id ?? '', form.default_harness_id ?? '')}
+            options={choices(defaultCliOptionsIn(defaultCliOptions(harnesses, form.default_harness_id ?? null), getLocale()), form.default_harness_id ?? '', form.default_harness_id ?? '')}
             onChange={(v): void => { save({ default_harness_id: orNull(v), model_override: null, effort_override: null }, 'default_harness_id'); }}
           />
         ))}
-        {row('model_override', 'model', 'Model', 'The models this CLI offers.', notSet(resolved !== null ? modelLabel(resolved.harness_id, resolved.model_id) : null), (control) => (
+        {row('model_override', 'model', t('settings.entry.orchestrator-model'), t('settings.orch.modelHint'), notSet(resolved !== null ? modelLabel(resolved.harness_id, resolved.model_id) : null), (control) => (
           <Select
             control={control} testId="settings-orchestrator-model-select" disabled={disabled} value={form.model_override ?? ''}
-            options={harnessId === null ? [DEFAULT] : choices(defaultCliModelOptions(harnesses, { harness_id: harnessId, model: form.model_override ?? null }), form.model_override ?? '', form.model_override ?? '')}
+            options={harnessId === null ? [defaultOption()] : choices(defaultCliOptionsIn(defaultCliModelOptions(harnesses, { harness_id: harnessId, model: form.model_override ?? null }), getLocale()), form.model_override ?? '', form.model_override ?? '')}
             onChange={(v): void => { save({ model_override: orNull(v), effort_override: null }, 'model_override'); }}
           />
         ))}
-        {row('effort_override', 'effort', 'Effort', 'The levels this model accepts.', notSet(resolved !== null ? response?.resolved_effort ?? 'the model’s default' : null), (control) => (
+        {row('effort_override', 'effort', t('settings.entry.orchestrator-effort'), t('settings.orch.effortHint'), notSet(resolved !== null ? response?.resolved_effort ?? t('settings.orch.modelDefault') : null), (control) => (
           <Select
             control={control} testId="settings-orchestrator-effort-select" disabled={disabled} value={form.effort_override ?? ''}
-            options={harnessId === null ? [DEFAULT] : choices(defaultCliEffortOptions(harnesses, { harness_id: harnessId, model: modelForEffort }), form.effort_override ?? '', form.effort_override ?? '')}
+            options={harnessId === null ? [defaultOption()] : choices(defaultCliOptionsIn(defaultCliEffortOptions(harnesses, { harness_id: harnessId, model: modelForEffort }), getLocale()), form.effort_override ?? '', form.effort_override ?? '')}
             onChange={(v): void => { save({ effort_override: orNull(v) }, 'effort_override'); }}
           />
         ))}
-        {row('fallback_models', 'fallbacks', 'Fallbacks', 'Tried in order when its CLI hits a limit or an outage.',
-          notSet(resolved === null ? null : ownFallbacks.length === 0 ? 'the agent has none' : `the agent’s own, ${ownFallbacks.map(entryLabel).join(', ')}`), (control) => (
+        {row('fallback_models', 'fallbacks', t('settings.entry.orchestrator-fallbacks'), t('settings.orch.fallbacksHint'),
+          notSet(resolved === null ? null : ownFallbacks.length === 0 ? t('settings.orch.agentHasNone') : t('settings.orch.agentOwn', { list: ownFallbacks.map(entryLabel).join(', ') })), (control) => (
             <div className="flex flex-col items-end gap-2">
               {Array.from({ length: slots }, (_, i) => (
                 <Select
-                  key={`fallback-${String(i)}`} control={i === 0 ? control : undefined} ariaLabel={i === 0 ? undefined : `Fallback ${String(i + 1)}`}
+                  key={`fallback-${String(i)}`} control={i === 0 ? control : undefined} ariaLabel={i === 0 ? undefined : t('settings.orch.fallbackN', { n: i + 1 })}
                   testId={`settings-orchestrator-fallback-${String(i)}`} disabled={disabled} value={slotValue(i)} options={slotOptions(i)}
                   onChange={(v): void => { pickFallback(i, v); }}
                 />
@@ -235,22 +239,22 @@ export default function OrchestratorSection(props: SettingsSectionProps): ReactE
         </p>
         {isCodex ? (
           <p data-testid="settings-orchestrator-codex-note" className="mt-1 text-xs text-muted-foreground">
-            Codex runs under its read-only shell sandbox; local Codex MCP servers and plugins in your Codex config remain reachable.
+            {t('settings.orch.codexNote')}
           </p>
         ) : null}
       </div>
       <div className="flex flex-col gap-2">
-        <SectionHeading title="What it may do" />
+        <SectionHeading title={t('settings.orch.mayDo')} />
         <ul className="flex flex-col gap-1 text-sm text-foreground" data-testid="settings-orchestrator-commands">
           {shown.length === 0
-            ? <li className="text-muted-foreground">Nothing.</li>
+            ? <li className="text-muted-foreground">{t('settings.orch.nothing')}</li>
             : shown.map(([kind, text]) => <li key={kind} data-testid={`settings-orchestrator-command-${kind}`}>{text}</li>)}
         </ul>
       </div>
       <div className="flex flex-col gap-2">
-        <SectionHeading title="What it may never do" />
+        <SectionHeading title={t('settings.orch.mayNever')} />
         <ul className="flex flex-col gap-1 text-sm text-foreground" data-testid="settings-orchestrator-never">
-          {Object.entries(NEVER_TEXT).map(([action, text]) => <li key={action} data-testid={`settings-orchestrator-never-${action}`}>{text}</li>)}
+          {Object.entries(NEVER_TEXT).map(([action, key]) => <li key={action} data-testid={`settings-orchestrator-never-${action}`}>{t(key)}</li>)}
         </ul>
       </div>
     </div>

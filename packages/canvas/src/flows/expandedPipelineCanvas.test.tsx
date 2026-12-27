@@ -5,7 +5,10 @@ import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type { FlowGraph, FlowId, FlowNode, NodeKind } from '@prometheon/contracts';
 import { createFlowApiClient, createStarterAgents, createVersionsApiClient, useAgentRosterStore, useFlowGraphStore } from '@prometheon/domain';
 import type { FlowApiClient } from '@prometheon/domain';
+import { memo } from 'react';
+import type { ReactElement } from 'react';
 import { SubFlowFrameNode } from '@prometheon/nodes';
+import { setLocale } from '@prometheon/ui';
 import type { SubFlowFrameNodeProps } from '@prometheon/nodes';
 import { createDefaultPluginRegistry } from '../registry';
 import { DedicatedFlowGraphView } from './DedicatedFlowGraphView';
@@ -89,6 +92,22 @@ describe('Flows drawn open inside their flow steps (1440x900)', () => {
     expect(props.onToggleOpen).toHaveBeenCalledTimes(1);
     for (const handle of container.querySelectorAll('.prometheon-port-handle')) expect(handle.parentElement?.className).toContain('h-3.5 w-3.5');
     expect(FORBIDDEN_CLASSES.test(container.innerHTML)).toBe(false);
+  });
+
+  it('a frame under a memoized parent follows a language switch (LANGUAGE-FIX)', () => {
+    const props = frameProps(false, null);
+    // React Flow draws the frame through a memoized view whose props do not change on a switch.
+    const Still = memo(function Still(): ReactElement { return <SubFlowFrameNode {...props} />; });
+    render(<ReactFlowProvider><Still /></ReactFlowProvider>);
+    const chevron = screen.getByTestId('subflow-frame-chevron-studio');
+    expect(chevron.getAttribute('aria-label')).toBe('Open Studio');
+    try {
+      act(() => { setLocale('es'); });
+      expect(chevron.getAttribute('aria-label')).toBe('Abrir Studio');
+      expect(screen.getByTestId('subflow-frame-interface-studio').textContent).toBe('Dev · recibe topic · devuelve summary');
+    } finally {
+      act(() => { setLocale(null); });
+    }
   });
 
   it('Open all and Fold all in the toolbar open and fold every frame, and the folded frame shows a small picture of its flow', async () => {

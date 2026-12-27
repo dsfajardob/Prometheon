@@ -37,8 +37,8 @@ export {
 export type { ClassValue } from './classNames';
 
 export {
-  DATA_FIELD_TYPE_LABELS,
   DataFieldsEditor,
+  dataFieldTypeLabel,
   formatDataFieldsMark,
 } from './DataFieldsEditor';
 export type {
@@ -270,7 +270,7 @@ export type {
   GlossaryNavigationProviderProps,
   TermHintProps,
 } from './TermHint';
-export { GLOSSARY_TERMS } from './glossary';
+export { GLOSSARY_TERMS, glossaryTerm, glossaryTerms } from './glossary';
 export type { GlossaryTerm, GlossaryTermId } from './glossary';
 
 export { TokenChip } from './TokenChip';
@@ -304,3 +304,36 @@ export type { PluginSettingsFormProps } from './PluginSettingsForm';
 
 export { AttachmentHostContext, AttachmentPasteZone, PICTURE_TYPES, useAttachmentHost, withAttachmentLinks } from './AttachmentPasteZone';
 export type { AttachmentHost, AttachmentPasteZoneProps, AttachmentUpload, PastedAttachment } from './AttachmentPasteZone';
+
+export {
+  CATALOGS,
+  I18nProvider,
+  LOCALE_NAMES,
+  LOCALE_STORAGE_KEY,
+  LanguagePicker,
+  detectBrowserLocale,
+  formatCurrency,
+  formatDate,
+  formatDateTime,
+  formatDurationShort,
+  formatNumber,
+  formatRelative,
+  formatTime,
+  getLocale,
+  getStoredLocale,
+  setLocale,
+  subscribeLocale,
+  syncLocaleFromStorage,
+  translate,
+  useI18n,
+} from './i18n';
+export type {
+  Catalog,
+  DateTimeOptions,
+  I18nProviderProps,
+  LanguagePickerProps,
+  Locale,
+  MessageKey,
+  MessageParams,
+  UseI18nResult,
+} from './i18n';

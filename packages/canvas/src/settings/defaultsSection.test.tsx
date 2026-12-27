@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AppSettings, DefaultCliResolution, EffectivePreferences, HarnessCapabilities, HarnessOverview } from '@prometheon/contracts';
-import { Spec002ApiError, createHarnessConfigApiClient, useAgentRosterStore, useAppSettingsStore } from '@prometheon/domain';
+import { Spec002ApiError, createHarnessConfigApiClient, newAgentFallback, useAgentRosterStore, useAppSettingsStore } from '@prometheon/domain';
+import { setLocale } from '@prometheon/ui';
 import type { HarnessConfigApiClient, WorkerApiClient } from '@prometheon/domain';
 import DefaultsSection from './DefaultsSection';
 import { defaultsSectionPlugin } from './builtinSections';
+import { newAgentFallbackNoteIn } from './defaultCliWords';
 import { SettingsClientsContext } from './SettingsPage';
 
 const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
@@ -100,6 +102,24 @@ describe('Defaults section (1440x900)', () => {
     fireEvent.blur(cards);
     expect(await screen.findByText('Too many cards')).toBeDefined();
     expect(screen.getByTestId('settings-cards-at-once-reset')).toBeDefined();
+  });
+
+  it('says the Default CLI row, its choices and a new agent fallback in Spanish, keeping CLI names as given', () => {
+    setLocale('es');
+    try {
+      setup({ default_cli: { harness_id: 'Beta' } }, { status: 'not_installed', source: 'user', can_run_builder: true, chosen: { harness_id: 'Beta' }, effective: { harness_id: 'Alpha' } });
+      const status = screen.getByTestId('settings-default-cli-status').textContent ?? '';
+      expect(status).toContain('Beta CLI no está instalada. El chat del Builder no se ejecutará hasta que esté instalada o elijas otra');
+      expect(status).toContain('Alpha CLI · su modelo por defecto');
+      const options = Array.from(within(screen.getByTestId('settings-default-cli-select')).getAllByRole('option')).map((o) => o.textContent);
+      expect(options).toEqual(['Automática (la primera instalada)', 'Alpha CLI', 'Beta CLI (no instalada)']);
+      const fallback = newAgentFallback({ status: 'model_unavailable', source: 'user', can_run_builder: true, chosen: { harness_id: 'Alpha', model: 'old-m' }, effective: { harness_id: 'Alpha', model: 'Alpha-m1' } }, HARNESSES);
+      expect(newAgentFallbackNoteIn(fallback, 'es')).toBe('Alpha CLI ya no ofrece old-m. Este agente empieza con Alpha CLI · Alpha CLI M1 en su lugar.');
+      expect(newAgentFallbackNoteIn(fallback, 'en')).toBe('Alpha CLI no longer offers old-m. This agent starts from Alpha CLI · Alpha CLI M1 instead.');
+      expect(newAgentFallbackNoteIn(null, 'es')).toBeNull();
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('lists its rows for search at order 20', () => {

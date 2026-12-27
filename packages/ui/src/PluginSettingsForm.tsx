@@ -2,6 +2,8 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginSettingField, Value } from '@prometheon/contracts';
 import { FieldErrorText } from './FieldErrorText';
+import { formatNumber, useI18n } from './i18n';
+import type { UseI18nResult } from './i18n';
 import { Input, Select, SelectItem } from './ShadcnInputs';
 
 export interface PluginSettingsFormProps {
@@ -23,16 +25,18 @@ function toNumber(f: PluginSettingField, raw: string): number | null {
   return next;
 }
 
-function helpText(f: PluginSettingField): string {
-  const range = f.min != null && f.max != null ? `From ${String(f.min)} to ${String(f.max)}.`
-    : f.min != null ? `At least ${String(f.min)}.` : f.max != null ? `At most ${String(f.max)}.` : '';
-  const safe = f.permission === true ? 'Starts at its safe value; consult and trial runs always use it.' : '';
-  return [f.description ?? '', range, safe].filter((t) => t.length > 0).join(' ');
+function helpText(f: PluginSettingField, { locale, t }: UseI18nResult): string {
+  const [min, max] = [f.min == null ? null : formatNumber(f.min, locale), f.max == null ? null : formatNumber(f.max, locale)];
+  const range = min !== null && max !== null ? t('ui.plugin.range', { min, max })
+    : min !== null ? t('ui.plugin.atLeast', { min }) : max !== null ? t('ui.plugin.atMost', { max }) : '';
+  const safe = f.permission === true ? t('ui.plugin.safe') : '';
+  return [f.description ?? '', range, safe].filter((part) => part.length > 0).join(' ');
 }
 
 /** A plugin's settings drawn from its schema. Values are plain settings: there is no secret or password field. */
 export function PluginSettingsForm(props: PluginSettingsFormProps): ReactElement {
   const { schema, values, onChange, errors } = props;
+  const i18n = useI18n();
   // A number field keeps the text being typed; on blur it shows the value kept, parsed and within range.
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   return (
@@ -40,7 +44,7 @@ export function PluginSettingsForm(props: PluginSettingsFormProps): ReactElement
       {schema.map((f) => {
         const value = values[f.key] ?? f.default_value ?? null;
         const testId = `plugin-setting-${f.key}`;
-        const help = helpText(f);
+        const help = helpText(f, i18n);
         const error = errors?.[f.key];
         const control = f.field_type === 'enum' ? (
           <Select value={typeof value === 'string' ? value : ''} ariaLabel={f.label} ariaInvalid={error !== undefined} testId={testId} className="w-full" onValueChange={(v): void => { onChange(f.key, v); }}>

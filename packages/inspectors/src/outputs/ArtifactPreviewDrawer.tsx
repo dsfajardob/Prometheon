@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { ArtifactRecord } from '@prometheon/contracts';
-import { Badge, DrawerShell, ErrorBanner, SectionHeading } from '@prometheon/ui';
+import { Badge, DrawerShell, ErrorBanner, SectionHeading, formatDateTime, getLocale, translate, useI18n } from '@prometheon/ui';
 import { MarkdownDocumentViewer } from './MarkdownDocumentViewer';
 import { UnifiedDiffViewer } from './UnifiedDiffViewer';
 
@@ -47,6 +47,7 @@ function ArtifactPreview(props: Omit<ArtifactPreviewDrawerProps, 'artifacts'> & 
   const { artifact, contentUrl, loadText } = props;
   const mode = artifactPreviewMode(artifact);
   const needsText = mode !== 'image' && mode !== 'download';
+  const { t } = useI18n();
   const [textState, setTextState] = useState<TextState | null>(null);
 
   useEffect(() => {
@@ -57,7 +58,7 @@ function ArtifactPreview(props: Omit<ArtifactPreviewDrawerProps, 'artifacts'> & 
     loadText(artifact.id).then(
       (text) => { if (!cancelled) setTextState({ id: artifact.id, kind: 'loaded', text }); },
       (err: unknown) => {
-        if (!cancelled) setTextState({ id: artifact.id, kind: 'error', message: err instanceof Error ? err.message : 'Failed to load artifact' });
+        if (!cancelled) setTextState({ id: artifact.id, kind: 'error', message: err instanceof Error ? err.message : translate(getLocale(), 'artifactPreview.loadFailed') });
       },
     );
     return (): void => { cancelled = true; };
@@ -69,15 +70,15 @@ function ArtifactPreview(props: Omit<ArtifactPreviewDrawerProps, 'artifacts'> & 
   if (mode === 'download') {
     return (
       <p data-testid="artifact-download-fallback" className="text-xs text-muted-foreground">
-        This kind of file is not shown here. Download it to open it.
+        {t('artifactPreview.notShown')}
       </p>
     );
   }
   if (textState === null || textState.id !== artifact.id) {
-    return <p className="font-mono text-xs text-muted-foreground">Loading…</p>;
+    return <p className="font-mono text-xs text-muted-foreground">{t('ui.common.loading')}</p>;
   }
   if (textState.kind === 'error') {
-    return <ErrorBanner title="Preview unavailable" messages={[textState.message]} />;
+    return <ErrorBanner title={t('artifactPreview.unavailable')} messages={[textState.message]} />;
   }
   switch (mode) {
     case 'markdown':
@@ -100,6 +101,7 @@ function ArtifactPreview(props: Omit<ArtifactPreviewDrawerProps, 'artifacts'> & 
 export function ArtifactPreviewDrawer(props: ArtifactPreviewDrawerProps): ReactElement | null {
   const { artifacts, contentUrl, loadText } = props;
   const [openId, setOpenId] = useState<string | null>(null);
+  const { locale, t } = useI18n();
   const open = artifacts.find((artifact) => artifact.id === openId) ?? null;
   if (artifacts.length === 0) {
     return null;
@@ -107,7 +109,7 @@ export function ArtifactPreviewDrawer(props: ArtifactPreviewDrawerProps): ReactE
 
   return (
     <section data-testid="artifacts-section" className="space-y-2">
-      <SectionHeading title="Artifacts" count={artifacts.length} />
+      <SectionHeading title={t('artifactPreview.title')} count={artifacts.length} />
       <ul className="divide-y divide-border rounded-lg border border-border bg-card">
         {artifacts.map((artifact) => (
           <li key={artifact.id}>
@@ -123,9 +125,9 @@ export function ArtifactPreviewDrawer(props: ArtifactPreviewDrawerProps): ReactE
               </span>
               <Badge tone="neutral">{artifact.type.replace(/_/g, ' ')}</Badge>
               <span className="text-muted-foreground">
-                {artifact.producer} · <span className="tabular-nums">iteration {String(artifact.iteration)}</span>
+                {artifact.producer} · <span className="tabular-nums">{t('artifactPreview.iteration', { n: artifact.iteration })}</span>
               </span>
-              <span className="tabular-nums text-muted-foreground">{new Date(artifact.created_at_utc_ms).toLocaleString()}</span>
+              <span className="tabular-nums text-muted-foreground">{formatDateTime(artifact.created_at_utc_ms, locale)}</span>
             </button>
           </li>
         ))}
@@ -146,7 +148,7 @@ export function ArtifactPreviewDrawer(props: ArtifactPreviewDrawerProps): ReactE
                 data-testid={`artifact-download-${open.id}`}
                 className="inline-flex h-7 items-center rounded-md bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
               >
-                Download
+                {t('invocation.download')}
               </a>
             }
           >

@@ -3,6 +3,8 @@ import type { ReactElement, ReactNode } from 'react';
 import type { PageMonth } from '@prometheon/contracts';
 import { Button } from './Button';
 import { cn } from './classNames';
+import { useI18n } from './i18n';
+import type { Locale } from './i18n';
 
 /** The months of a list that is newest first, from each row's time: runs of one month in order. */
 export function groupByMonth(timesUtcMs: readonly number[]): PageMonth[] {
@@ -16,10 +18,10 @@ export function groupByMonth(timesUtcMs: readonly number[]): PageMonth[] {
   return months;
 }
 
-/** "2026-12" as "December 2026". */
-function monthLabel(month: string): string {
+/** "2026-12" as "December 2026", or "diciembre de 2026". */
+function monthLabel(month: string, locale: Locale): string {
   const at = Date.parse(`${month}-01T00:00:00Z`);
-  return Number.isNaN(at) ? month : new Date(at).toLocaleString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return Number.isNaN(at) ? month : new Date(at).toLocaleString(locale, { month: 'long', year: 'numeric', timeZone: 'UTC' });
 }
 
 export interface VirtualListProps<T> {
@@ -49,6 +51,7 @@ const FALLBACK_VIEWPORT_PX = 600;
 /** A long list that mounts only the rows on screen; the box scrolls, the page does not. */
 export function VirtualList<T>(props: VirtualListProps<T>): ReactElement {
   const { items, rowHeight, months } = props;
+  const { locale, t } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(FALLBACK_VIEWPORT_PX);
@@ -91,7 +94,7 @@ export function VirtualList<T>(props: VirtualListProps<T>): ReactElement {
             if (slot.kind === 'month') {
               return (
                 <div key={`m-${slot.month}`} role="presentation" style={{ top, height: rowHeight }} className="absolute inset-x-0 flex items-end border-b border-border bg-muted/40 px-4 pb-1 text-[11px] font-semibold text-muted-foreground">
-                  {monthLabel(slot.month)}
+                  {monthLabel(slot.month, locale)}
                 </div>
               );
             }
@@ -107,7 +110,7 @@ export function VirtualList<T>(props: VirtualListProps<T>): ReactElement {
       </div>
       {props.hasMore === true && props.onLoadMore !== undefined ? (
         <Button variant="ghost" size="sm" testId={props.testId === undefined ? undefined : `${props.testId}-load-more`} disabled={props.loadingMore === true} onClick={props.onLoadMore}>
-          {props.loadingMore === true ? 'Loading…' : 'Load 50 more'}
+          {t(props.loadingMore === true ? 'ui.common.loading' : 'ui.list.loadMore')}
         </Button>
       ) : null}
     </div>

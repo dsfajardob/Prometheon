@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import type { ComponentType, ReactElement } from 'react';
 import { formatTimestampMs, isPassiveAudioMime, isPassiveRasterImageMime, isPassiveVideoMime } from '@prometheon/contracts';
 import type { AssetHandle, AssetMeasures, MediaCommentAnchor, OutputRendererProps } from '@prometheon/contracts';
-import { Badge, Button } from '@prometheon/ui';
+import { Badge, Button, useI18n } from '@prometheon/ui';
 import { buildAssetUrl, formatBytes } from '../AssetAndDiffPanel';
 import { MediaPinOverlay } from './MediaPinOverlay';
 import type { MediaCandidateOption, MediaPinItem } from './MediaPinOverlay';
@@ -43,6 +43,7 @@ export interface AssetMediaViewerProps {
 /** Inline HTML5 audio/video Range player with current-time readout and "Pin comment". */
 export function MediaRangePlayer(props: MediaRangePlayerProps): ReactElement {
   const { kind, src, label, durationMs, onPinTimestamp, testId } = props;
+  const { t } = useI18n();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [timeMs, setTimeMs] = useState<number>(0);
@@ -66,7 +67,7 @@ export function MediaRangePlayer(props: MediaRangePlayerProps): ReactElement {
         </span>
         {onPinTimestamp !== undefined ? (
           <Button variant="secondary" size="xs" testId="media-pin-timestamp-btn" onClick={(): void => { onPinTimestamp({ kind: 'media_timestamp', start_ms: readCurrentMs() }); }}>
-            Pin comment
+            {t('assetOutput.pin')}
           </Button>
         ) : null}
       </div>
@@ -88,6 +89,7 @@ function formatMeasures(m: AssetMeasures | null | undefined): string | null {
 export function AssetMediaViewer(props: AssetMediaViewerProps): ReactElement {
   const { handle, contentUrl, relativePath, sourcePath, measures, previewFile, previewUrl, sceneUrl, pins, activePinId, onSelectPin, onCreatePin, candidates, activeCandidateIndex, onSelectCandidate, onPinTimestamp, testId = 'asset-media-viewer' } = props;
   const [copied, setCopied] = useState<boolean>(false);
+  const { t } = useI18n();
   const displayPath = relativePath ?? handle.filename;
   const pinTime = onPinTimestamp ?? (onCreatePin !== undefined ? (a: TimestampPinAnchor): void => { onCreatePin(a); } : undefined);
   const showPreview = previewUrl != null && previewUrl.length > 0 && (previewFile == null || isPassiveRasterImageMime(previewFile.mime));
@@ -106,14 +108,14 @@ export function AssetMediaViewer(props: AssetMediaViewerProps): ReactElement {
   } else if (handle.kind === 'Scene') {
     body = (
       <div data-testid="asset-scene-card" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-3 text-xs">
-        <span className="text-muted-foreground">Interactive scenes open in their own browser tab.</span>
+        <span className="text-muted-foreground">{t('assetOutput.scene')}</span>
         <a href={sceneUrl ?? contentUrl} target="_blank" rel="noopener noreferrer" data-testid="asset-scene-open-tab" className="inline-flex h-7 items-center rounded-md bg-primary-solid px-2.5 text-xs font-medium text-primary-solid-foreground transition-opacity hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-          Open in new tab
+          {t('assetPanel.openTab')}
         </a>
       </div>
     );
   } else if (showPreview) {
-    body = <img src={previewUrl} alt={`Preview of ${displayPath}`} loading="lazy" data-testid="asset-preview-image" className="block max-h-72 max-w-full rounded-md bg-muted object-contain" />;
+    body = <img src={previewUrl} alt={t('assetOutput.previewOf', { path: displayPath })} loading="lazy" data-testid="asset-preview-image" className="block max-h-72 max-w-full rounded-md bg-muted object-contain" />;
   }
 
   return (
@@ -126,17 +128,17 @@ export function AssetMediaViewer(props: AssetMediaViewerProps): ReactElement {
             <span data-testid="asset-path-label" className="truncate font-mono font-medium text-foreground" title={displayPath}>{displayPath}</span>
           </div>
           <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
-            {[handle.mime, formatBytes(handle.size_bytes), formatMeasures(measures), sourcePath != null ? `Source: ${sourcePath}` : null]
+            {[handle.mime, formatBytes(handle.size_bytes), formatMeasures(measures), sourcePath != null ? t('assetOutput.source', { path: sourcePath }) : null]
               .filter((p): p is string => p !== null)
               .join(' · ')}
           </p>
         </div>
         <div className="flex items-center gap-1.5">
           <Button variant="secondary" size="xs" testId="asset-copy-path-btn" onClick={(): void => { void navigator.clipboard?.writeText(displayPath).then(() => { setCopied(true); }).catch(() => undefined); }}>
-            {copied ? 'Copied' : 'Copy path'}
+            {t(copied ? 'xterm.copied' : 'assetOutput.copyPath')}
           </Button>
           <a href={contentUrl} download={handle.filename} data-testid="asset-download-link" className="inline-flex h-6 items-center rounded-sm bg-secondary px-2 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-            Download
+            {t('invocation.download')}
           </a>
         </div>
       </div>

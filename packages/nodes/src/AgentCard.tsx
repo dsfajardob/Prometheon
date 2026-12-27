@@ -28,7 +28,10 @@ import {
   useAgentAvatarUrls,
   exportAgentPerformanceCardPicture,
   formatDataFieldsMark,
+  formatNumber,
+  useI18n,
 } from '@prometheon/ui';
+import type { Locale, MessageKey, UseI18nResult } from '@prometheon/ui';
 import { Copy, Download, FlaskConical, Pencil, Plus, RotateCw, Terminal, Trash2, TriangleAlert, X } from 'lucide-react';
 import {
   findHarnessOverview,
@@ -102,12 +105,12 @@ const QUIET_PILL_CLASS =
 const MAX_CAPABILITY_PILLS = 3;
 
 /** A short word on the badge and the way's full name (as the form says it) on hover. */
-const ASSET_WAY_LABELS: Readonly<Record<AssetWay, { readonly short: string; readonly long: string }>> = {
-  template: { short: 'Template', long: 'Templates' },
-  code: { short: 'Code', long: 'Code' },
-  picture: { short: 'Picture', long: "Its CLI's picture maker" },
-  tool: { short: 'Library tool', long: 'A tool from the Library' },
-  by_hand: { short: 'By hand', long: 'By hand' },
+const ASSET_WAY_LABELS: Readonly<Record<AssetWay, { readonly short: MessageKey; readonly long: MessageKey }>> = {
+  template: { short: 'agentCard.way.template.short', long: 'agentCard.way.template.long' },
+  code: { short: 'agentCard.way.code.short', long: 'agentCard.way.code.long' },
+  picture: { short: 'agentCard.way.picture.short', long: 'agentCard.way.picture.long' },
+  tool: { short: 'agentCard.way.tool.short', long: 'agentCard.way.tool.long' },
+  by_hand: { short: 'agentCard.way.by_hand.short', long: 'agentCard.way.by_hand.long' },
 };
 
 export interface AssetWayBadgesProps {
@@ -121,12 +124,13 @@ export function AssetWayBadges(props: AssetWayBadgesProps): ReactElement | null 
   const { runtime, testId, className } = props;
   const chosen = runtime.runtime_kind === 'cli_harness' ? (runtime.asset_worker?.ways ?? []) : [];
   const ways = ASSET_WAYS.filter((way) => chosen.includes(way));
+  const { t } = useI18n();
   if (ways.length === 0) {
     return null;
   }
   return (
     <ul
-      aria-label="Ways it makes assets"
+      aria-label={t('agentCard.waysLabel')}
       data-testid={testId}
       className={joinClassNames('flex min-w-0 flex-wrap items-center gap-1', className)}
     >
@@ -134,10 +138,10 @@ export function AssetWayBadges(props: AssetWayBadgesProps): ReactElement | null 
         <li
           key={way}
           data-testid={`${testId}-${way}`}
-          title={ASSET_WAY_LABELS[way].long}
+          title={t(ASSET_WAY_LABELS[way].long)}
           className={joinClassNames(QUIET_PILL_CLASS, 'bg-status-warning/12 text-status-warning')}
         >
-          {ASSET_WAY_LABELS[way].short}
+          {t(ASSET_WAY_LABELS[way].short)}
         </li>
       ))}
     </ul>
@@ -152,6 +156,7 @@ function cardFrame(isAssetWorker: boolean): { readonly border: string; readonly 
 }
 
 function formatRuntimePill(
+  t: UseI18nResult['t'],
   runtime: AgentRuntimeConfig,
   harnesses: readonly HarnessOverview[],
 ): string {
@@ -174,8 +179,8 @@ function formatRuntimePill(
     case 'custom_program': {
       const framework = runtime.recognized_framework?.trim();
       return framework !== undefined && framework.length > 0
-        ? `Custom · ${framework}`
-        : 'Custom Program';
+        ? t('agentCard.customFramework', { framework })
+        : t('agentCard.customProgram');
     }
     default:
       return runtime satisfies never;
@@ -248,15 +253,15 @@ function resolveFigureKind(
   return kind === 'cli_harness' && card.category === 'Artist' ? 'asset_worker' : kind;
 }
 
-function formatCardPlanHealth(card: AgentPerformanceCardPayload): string {
+function formatCardPlanHealth(card: AgentPerformanceCardPayload, t: UseI18nResult['t'], locale: Locale): string {
   if (
     !card.plan_health.reported ||
     card.plan_health.remaining_percent === undefined ||
     card.plan_health.remaining_percent === null
   ) {
-    return 'Not reported';
+    return t('agentCard.notReported');
   }
-  const pct = `${String(Math.round(card.plan_health.remaining_percent))}% left`;
+  const pct = t('agentCard.percentLeft', { pct: formatNumber(Math.round(card.plan_health.remaining_percent), locale) });
   const win = card.plan_health.window_label?.trim();
   return win !== undefined && win.length > 0 ? `${win} · ${pct}` : pct;
 }
@@ -268,20 +273,21 @@ function formatLevelTierRange(tier: AgentLevelTier): string {
   return `${String(tier.min_runs)}+`;
 }
 
-function formatToolsSummary(runtime: AgentRuntimeConfig): string {
+function formatToolsSummary(runtime: AgentRuntimeConfig, t: UseI18nResult['t']): string {
   if (runtime.runtime_kind !== 'cli_harness') {
-    return runtime.recognized_framework?.trim() || 'Custom program';
+    return runtime.recognized_framework?.trim() || t('agentCard.customProgram');
   }
   const active: string[] = [];
-  if (runtime.tools.read) active.push('read');
-  if (runtime.tools.edit) active.push('edit');
-  if (runtime.tools.shell) active.push('shell');
-  if (runtime.tools.web) active.push('web');
-  return active.length > 0 ? active.join(', ') : 'none';
+  if (runtime.tools.read) active.push(t('agentCard.tool.read'));
+  if (runtime.tools.edit) active.push(t('agentCard.tool.edit'));
+  if (runtime.tools.shell) active.push(t('agentCard.tool.shell'));
+  if (runtime.tools.web) active.push(t('agentCard.tool.web'));
+  return active.length > 0 ? active.join(', ') : t('agentCard.tool.none');
 }
 
 export function AgentCard(props: AgentCardProps): ReactElement {
   const avatarUrls = useAgentAvatarUrls();
+  const { locale, t } = useI18n();
   const {
     agent,
     harnesses = [],
@@ -318,7 +324,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   } = props;
   const installOffer = onInstallUpdate !== undefined ? updateOffer : undefined;
   const updateLabel = installOffer !== undefined
-    ? `Version ${String(installOffer.available_version)} is available (you have ${String(installOffer.installed_version)})`
+    ? t('agentCard.updateAvailable', { available: String(installOffer.available_version), installed: String(installOffer.installed_version) })
     : '';
 
   const [isLibraryDragOver, setIsLibraryDragOver] = useState<boolean>(false);
@@ -385,7 +391,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   const runtimeSummary =
     cliRuntime !== null
       ? resolveProviderDisplayName(harnesses, cliRuntime.provider)
-      : formatRuntimePill(agent.runtime, harnesses);
+      : formatRuntimePill(t, agent.runtime, harnesses);
 
   const canDropLibraryItem = !compact && onAttachLibraryItem !== undefined;
   const isPickedAlreadyAttached =
@@ -499,7 +505,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     capabilityPills.push(
       <Badge key="cli-missing" tone="warning" testId="cli-missing-badge">
         <TriangleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
-        <span>Not installed</span>
+        <span>{t('agentCard.notInstalled')}</span>
       </Badge>,
     );
   }
@@ -519,7 +525,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           tone="danger"
           testId={`agent-custom-file-missing-badge-${agent.id}`}
         >
-          <span>File missing</span>
+          <span>{t('agentCard.fileMissing')}</span>
         </Badge>,
       );
     } else if (needsReview) {
@@ -529,7 +535,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           tone="warning"
           testId={`agent-custom-review-badge-${agent.id}`}
         >
-          <span>Review required</span>
+          <span>{t('agentCard.reviewRequired')}</span>
         </Badge>,
       );
     }
@@ -553,8 +559,8 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         data-testid={`agent-output-badge-${agent.id}`}
         title={
           outputKind === 'Cards'
-            ? 'Structured Kanban board cards output'
-            : `Output: ${outputBadge.label}`
+            ? t('agentCard.cardsOutput')
+            : t('agentCard.output', { kind: outputBadge.label })
         }
         className={joinClassNames(QUIET_PILL_CLASS, outputBadge.className)}
       >
@@ -582,7 +588,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           'bg-status-warning/14 text-status-warning',
         )}
       >
-        Generates assets
+        {t('agentCard.generatesAssets')}
       </span>,
     );
   }
@@ -591,7 +597,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       <span
         key="shell"
         data-testid={`agent-shell-badge-${agent.id}`}
-        title="Can run shell commands"
+        title={t('agentCard.canRunShell')}
         className={joinClassNames(
           QUIET_PILL_CLASS,
           'bg-secondary text-muted-foreground',
@@ -640,17 +646,17 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       ariaPressed={isFlipped}
       ariaLabel={
         isFlipped
-          ? `Show front of ${agent.name} card`
-          : `Flip ${agent.name} card`
+          ? t('agentCard.showFrontOf', { name: agent.name })
+          : t('agentCard.flipNamed', { name: agent.name })
       }
-      title={isFlipped ? 'Show card front' : 'Flip card'}
+      title={isFlipped ? t('agentCard.showFront') : t('agentCard.flipCard')}
       testId={`agent-card-flip-${agent.id}`}
       onClick={(): void => {
         setIsFlipped((prev) => !prev);
       }}
     >
       <RotateCw className="h-3 w-3 shrink-0" aria-hidden="true" />
-      <span>{isFlipped ? 'Front' : 'Flip'}</span>
+      <span>{isFlipped ? t('agentCard.front') : t('agentCard.flip')}</span>
     </Button>
   ) : null;
 
@@ -662,39 +668,39 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         <Button
           variant="ghost"
           size="sm"
-          ariaLabel={`Edit ${agent.name}`}
-          title={`Edit ${agent.name}`}
+          ariaLabel={t('agentCard.editNamed', { name: agent.name })}
+          title={t('agentCard.editNamed', { name: agent.name })}
           testId={`agent-edit-${agent.id}`}
           onClick={(): void => {
             onEdit(agent);
           }}
         >
           <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>Edit</span>
+          <span>{t('agentCard.edit')}</span>
         </Button>
       ) : null}
       {hasMenuActions && showActions ? (
         <ActionMenu
-          ariaLabel={`More actions for ${agent.name}`}
+          ariaLabel={t('agentCard.moreActions', { name: agent.name })}
           testId={`agent-actions-menu-${agent.id}`}
         >
           {installOffer !== undefined && onInstallUpdate !== undefined ? (
             <DropdownMenuItem testId={`agent-install-update-${agent.id}`} onSelect={(): void => { onInstallUpdate(agent); }}>
-              <span>Install updated version</span>
+              <span>{t('agentCard.installUpdate')}</span>
               <Download aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}
           {onRename !== undefined ? (
-            <DropdownMenuItem testId={`agent-rename-${agent.id}`} onSelect={(): void => { onRename(agent); }}>Rename</DropdownMenuItem>
+            <DropdownMenuItem testId={`agent-rename-${agent.id}`} onSelect={(): void => { onRename(agent); }}>{t('retention.rename')}</DropdownMenuItem>
           ) : null}
           {onArchive !== undefined ? (
             <DropdownMenuItem testId={`agent-archive-${agent.id}`} onSelect={(): void => { onArchive(agent, !isArchived); }}>
-              {isArchived ? 'Unarchive' : 'Archive'}
+              {isArchived ? t('retention.unarchive') : t('retention.archive')}
             </DropdownMenuItem>
           ) : null}
           {onTest !== undefined ? (
             <DropdownMenuItem testId={`agent-test-${agent.id}`} onSelect={(): void => { onTest(agent); }}>
-              <span>Test</span>
+              <span>{t('agentCard.test')}</span>
               <FlaskConical aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}
@@ -705,7 +711,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 onDuplicate(agent);
               }}
             >
-              <span>Duplicate</span>
+              <span>{t('agentCard.duplicate')}</span>
               <Copy aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}
@@ -721,7 +727,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 onDelete(agent);
               }}
             >
-              <span>Delete</span>
+              <span>{t('retention.delete')}</span>
               <Trash2 aria-hidden="true" />
             </DropdownMenuItem>
           ) : null}
@@ -800,12 +806,12 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             {nameElement}
             {installOffer !== undefined ? (
               <Badge variant="secondary" className="h-5 shrink-0" title={updateLabel} testId={`agent-update-badge-${agent.id}`}>
-                <span aria-hidden="true">Update</span><span className="sr-only tabular-nums">{updateLabel}</span>
+                <span aria-hidden="true">{t('agentCard.update')}</span><span className="sr-only tabular-nums">{updateLabel}</span>
               </Badge>
             ) : null}
             {isArchived ? (
               <span className="shrink-0 text-[11px] text-muted-foreground">
-                Archived
+                {t('project.archivedBadge')}
               </span>
             ) : null}
             {trimmedScope.length > 0 ? (
@@ -833,7 +839,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] leading-4 text-muted-foreground">
             <span
               data-testid={`agent-runtime-pill-${agent.id}`}
-              title={formatRuntimePill(agent.runtime, harnesses)}
+              title={formatRuntimePill(t, agent.runtime, harnesses)}
               className="inline-flex min-w-0 items-center gap-1"
             >
               <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -854,11 +860,11 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                   data-testid={`agent-raw-cli-badge-${agent.id}`}
                   title={
                     isDirectClass
-                      ? (uiMeta?.harness_class ?? 'Direct CLI harness')
+                      ? (uiMeta?.harness_class ?? t('agentCard.directHarness'))
                       : undefined
                   }
                 >
-                  Raw CLI
+                  {t('agentCard.rawCli')}
                 </span>
               </>
             ) : null}
@@ -870,7 +876,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                   className="tabular-nums"
                   testId={`agent-card-level-${agent.id}`}
                 >
-                  {`Lv.${String(performanceCard.level_info.level)} · ${performanceCard.level_info.title}`}
+                  {t('agentCard.levelTitle', { level: formatNumber(performanceCard.level_info.level, locale), title: performanceCard.level_info.title })}
                 </Badge>
               ) : null}
             </span>
@@ -894,24 +900,24 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           <div className="space-y-1.5">
             <div>
               <div className="text-[11px] font-medium text-muted-foreground">
-                System prompt
+                {t('promptSources.systemPrompt')}
               </div>
               <p
                 data-testid={`agent-card-system-prompt-${agent.id}`}
                 className="mt-0.5 line-clamp-3 rounded-sm bg-card/70 px-2 py-1 font-mono text-[11px] text-card-foreground"
               >
-                {systemPromptPreview.length > 0 ? systemPromptPreview : 'None'}
+                {systemPromptPreview.length > 0 ? systemPromptPreview : t('agentCard.none')}
               </p>
             </div>
             <div>
               <div className="text-[11px] font-medium text-muted-foreground">
-                Main prompt
+                {t('promptSources.mainPrompt')}
               </div>
               <p
                 data-testid={`agent-card-main-prompt-${agent.id}`}
                 className="mt-0.5 line-clamp-3 rounded-sm bg-card/70 px-2 py-1 font-mono text-[11px] text-card-foreground"
               >
-                {mainPromptPreview.length > 0 ? mainPromptPreview : 'None'}
+                {mainPromptPreview.length > 0 ? mainPromptPreview : t('agentCard.none')}
               </p>
             </div>
           </div>
@@ -921,23 +927,23 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             className="space-y-1 border-t border-border/70 pt-2 text-[11px]"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">Tools</span>
+              <span className="text-muted-foreground">{t('agentCard.tools')}</span>
               <span className="font-mono text-card-foreground">
-                {formatToolsSummary(agent.runtime)}
+                {formatToolsSummary(agent.runtime, t)}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">Context</span>
+              <span className="text-muted-foreground">{t('agentCard.context')}</span>
               <span className="font-mono text-card-foreground">
                 {uiMeta?.context_mode ?? 'fresh'}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">Fallback models</span>
+              <span className="text-muted-foreground">{t('agentCard.fallbackModels')}</span>
               <span className="truncate font-mono text-card-foreground">
                 {performanceCard.fallback_models.length > 0
                   ? performanceCard.fallback_models.join(', ')
-                  : 'None'}
+                  : t('agentCard.none')}
               </span>
             </div>
           </div>
@@ -945,7 +951,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           <div className="space-y-1 border-t border-border/70 pt-2 text-[11px]">
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-card-foreground">
-                Level scale
+                {t('agentCard.levelScale')}
               </span>
               <span className="tabular-nums text-muted-foreground">
                 {`${String(performanceCard.level_info.completed_real_runs)} real runs`}
@@ -967,7 +973,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                         : 'text-muted-foreground',
                     )}
                   >
-                    <span>{`Lv.${String(tier.level)} ${tier.title}`}</span>
+                    <span>{t('agentCard.levelTier', { level: formatNumber(tier.level, locale), title: tier.title })}</span>
                     <span className="font-mono">
                       {formatLevelTierRange(tier)}
                     </span>
@@ -991,7 +997,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
               }}
             >
               <Download className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>Save as picture</span>
+              <span>{t('agentCard.saveAsPicture')}</span>
             </Button>
             <Button
               variant="ghost"
@@ -1018,12 +1024,12 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             >
               <div className="space-y-1.5 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-[11px]">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted-foreground">Plan health</span>
+                  <span className="text-muted-foreground">{t('agentCard.planHealth')}</span>
                   <span
                     data-testid={`agent-card-plan-health-${agent.id}`}
                     className="font-medium tabular-nums text-card-foreground"
                   >
-                    {formatCardPlanHealth(performanceCard)}
+                    {formatCardPlanHealth(performanceCard, t, locale)}
                   </span>
                 </div>
                 <div
@@ -1035,19 +1041,19 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                       {performanceCard.record.success_rate_pct !== undefined &&
                       performanceCard.record.success_rate_pct !== null ? (
                         <span className="font-medium tabular-nums text-card-foreground">
-                          {`Success ${String(Math.round(performanceCard.record.success_rate_pct.value))}% (n=${String(performanceCard.record.success_rate_pct.sample_count)})`}
+                          {t('agentCard.success', { pct: formatNumber(Math.round(performanceCard.record.success_rate_pct.value), locale), n: formatNumber(performanceCard.record.success_rate_pct.sample_count, locale) })}
                         </span>
                       ) : null}
                       {performanceCard.record.median_duration_ms !== undefined &&
                       performanceCard.record.median_duration_ms !== null ? (
                         <span className="tabular-nums text-muted-foreground">
-                          {`${(performanceCard.record.median_duration_ms.value / 1000).toFixed(1)}s (n=${String(performanceCard.record.median_duration_ms.sample_count)})`}
+                          {`${formatNumber(performanceCard.record.median_duration_ms.value / 1000, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}s (n=${formatNumber(performanceCard.record.median_duration_ms.sample_count, locale)})`}
                         </span>
                       ) : null}
                       {performanceCard.record.median_total_tokens !== undefined &&
                       performanceCard.record.median_total_tokens !== null ? (
                         <span className="tabular-nums text-muted-foreground">
-                          {`${Math.round(performanceCard.record.median_total_tokens.value).toLocaleString('en-US')} tok (n=${String(performanceCard.record.median_total_tokens.sample_count)})`}
+                          {`${formatNumber(Math.round(performanceCard.record.median_total_tokens.value), locale)} tok (n=${formatNumber(performanceCard.record.median_total_tokens.sample_count, locale)})`}
                         </span>
                       ) : null}
                     </>
@@ -1133,8 +1139,8 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                   {onDetachLibraryItem !== undefined ? (
                     <button
                       type="button"
-                      aria-label={`Detach ${item.name}`}
-                      title={`Detach ${item.name}`}
+                      aria-label={t('agentCard.detach', { name: item.name })}
+                      title={t('agentCard.detach', { name: item.name })}
                       data-testid={`agent-lib-detach-${agent.id}-${item.id}`}
                       onClick={(): void => {
                         onDetachLibraryItem(agent, item.id);
@@ -1156,7 +1162,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                   {onRestoreLibraryItem !== undefined ? (
                     <button
                       type="button"
-                      aria-label={`Restore ${item.name}`}
+                      aria-label={t('agentCard.restore', { name: item.name })}
                       data-testid={`agent-lib-restore-${agent.id}-${item.id}`}
                       onClick={(): void => {
                         onRestoreLibraryItem(agent, item.id);
@@ -1173,14 +1179,14 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                   variant="secondary"
                   size="sm"
                   testId={`agent-attach-picked-${agent.id}`}
-                  title={`Attach ${pickedLibraryItem.name}`}
+                  title={t('agentCard.attachNamed', { name: pickedLibraryItem.name })}
                   onClick={(): void => {
                     onAttachLibraryItem(agent, pickedLibraryItem.id);
                   }}
                   className="h-6 px-2 text-[11px]"
                 >
                   <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>Attach</span>
+                  <span>{t('agentCard.attach')}</span>
                 </Button>
               ) : null}
             </div>

@@ -43,6 +43,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { FlowApiClient, InvocationsApiClient, PluginsApiClient, PromptPartsClient, VersionsApiClient } from '@prometheon/domain';
+import { validationErrorText } from './flows/validationWords';
 import { getOfflineBundledAgents } from './offlineDefinitions';
 import {
   NodeReplacementPanel,
@@ -52,7 +53,7 @@ import {
 import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { deriveActivePluginGrants } from './workspace/ProjectAgentsOverridesView';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
-import { Button, DrawerShell, ErrorBoundary, toast, trapTab, useFocusReturn } from '@prometheon/ui';
+import { Button, DrawerShell, ErrorBoundary, getLocale, toast, translate, trapTab, useFocusReturn, useI18n } from '@prometheon/ui';
 import {
   ArrowLeftRight,
   Copy,
@@ -128,14 +129,14 @@ function InspectorSuspenseFallback(props: {
   return (
     <DrawerShell
       title={props.label}
-      subtitle="Loading inspector..."
+      subtitle={translate(getLocale(), 'lazyInspector.loading')}
       headerActions={props.headerActions}
       onClose={props.onClose}
       testId="inspector-loading-fallback"
     >
       <div className="flex h-40 items-center justify-center">
         <p className="text-xs text-muted-foreground">
-          Loading inspector...
+          {translate(getLocale(), 'lazyInspector.loading')}
         </p>
       </div>
     </DrawerShell>
@@ -222,6 +223,7 @@ export function LazyInspectorHost(
     invocationsClient,
     runWorkspace,
   } = props;
+  const { t } = useI18n();
 
   const overlay = useOverlaysCanvas();
   // Overlaying, the whole host is the trapped surface: its mode tabs and actions sit inside it,
@@ -389,7 +391,7 @@ export function LazyInspectorHost(
     resolvedGraph,
     resolvedRosterAgents,
   );
-  const sameAgentTurnLabel = `Same agent · ${String(sameAgentTurnCount)} turns`;
+  const sameAgentTurnLabel = t('inspector.sameAgent', { n: sameAgentTurnCount });
   const sameAgentTurnBadge =
     sameAgentTurnCount >= 2 ? (
       <span
@@ -423,7 +425,7 @@ export function LazyInspectorHost(
         />
         <div
           role="tablist"
-          aria-label="Node drawer mode"
+          aria-label={t('lazyInspector.mode')}
           className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
         >
           <button
@@ -441,7 +443,7 @@ export function LazyInspectorHost(
             }
           >
             <Terminal className="h-3 w-3" aria-hidden="true" />
-            <span>Inspect</span>
+            <span>{t('lazyInspector.inspect')}</span>
           </button>
 
           {ConfigEditor !== undefined ? (
@@ -460,7 +462,7 @@ export function LazyInspectorHost(
               }
             >
               <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-              <span>Configure</span>
+              <span>{t('lazyInspector.configure')}</span>
             </button>
           ) : null}
 
@@ -480,7 +482,7 @@ export function LazyInspectorHost(
               }
             >
               <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
-              <span>Replace</span>
+              <span>{t('nodeReplace.replace')}</span>
             </button>
           ) : null}
         </div>
@@ -488,7 +490,7 @@ export function LazyInspectorHost(
         <div className="flex shrink-0 items-center gap-0.5">
           {effectiveMode === 'inspect' && matchingInspectors.length > 1 ? (
             <select
-              aria-label="Inspector plugin"
+              aria-label={t('lazyInspector.plugin')}
               data-testid="inspector-plugin-select"
               value={activeInspector?.id ?? ''}
               onChange={(event): void => {
@@ -512,8 +514,8 @@ export function LazyInspectorHost(
                 .getState()
                 .quickConnectNewAgent(node.id, resolvedRosterAgents[0]);
             }}
-            ariaLabel="Add connected agent"
-            title="Add connected agent"
+            ariaLabel={t('lazyInspector.addAgent')}
+            title={t('lazyInspector.addAgent')}
             testId="inspector-connect-agent"
           >
             <Plus aria-hidden="true" />
@@ -529,8 +531,8 @@ export function LazyInspectorHost(
                 useFlowGraphStore.getState().duplicateNode(node.id);
               }
             }}
-            ariaLabel="Duplicate node"
-            title="Duplicate node in flow"
+            ariaLabel={t('lazyInspector.duplicate')}
+            title={t('lazyInspector.duplicateTitle')}
             testId="inspector-duplicate-node"
           >
             <Copy aria-hidden="true" />
@@ -542,17 +544,17 @@ export function LazyInspectorHost(
               size="icon-sm"
               onClick={(): void => {
                 onDeleteNode(node.id);
-                toast.info('Node deleted', {
+                toast.info(t('lazyInspector.deleted'), {
                   action: {
-                    label: 'Undo',
+                    label: t('builder.undo'),
                     onClick: (): void => {
                       useFlowGraphStore.getState().undoGraphMutation();
                     },
                   },
                 });
               }}
-              ariaLabel="Delete node"
-              title="Remove node from flow"
+              ariaLabel={t('lazyInspector.delete')}
+              title={t('lazyInspector.deleteTitle')}
               testId="inspector-delete-node"
               className="hover:bg-destructive/12 hover:text-destructive"
             >
@@ -565,7 +567,7 @@ export function LazyInspectorHost(
       <div className="min-h-0 flex-1 overflow-hidden">
         {effectiveMode === 'replace' && isReplaceableNode ? (
           <DrawerShell
-            title={`Replace · ${resolvedNodeTitle}`}
+            title={`${t('nodeReplace.replace')} · ${resolvedNodeTitle}`}
             headerActions={sameAgentTurnBadge}
             onClose={onClose}
             testId="node-replace-drawer"
@@ -578,11 +580,12 @@ export function LazyInspectorHost(
               incidentUpstreamCount={incidentCounts.upstream}
               incidentDownstreamCount={incidentCounts.downstream}
               onReplaceNode={resolvedOnReplaceNode}
+              validationText={validationErrorText}
             />
           </DrawerShell>
         ) : effectiveMode === 'config' && ConfigEditor !== undefined ? (
           <DrawerShell
-            title={`Configure · ${resolvedNodeTitle}`}
+            title={`${t('lazyInspector.configure')} · ${resolvedNodeTitle}`}
             headerActions={sameAgentTurnBadge}
             onClose={onClose}
             testId="node-config-drawer"
@@ -609,7 +612,7 @@ export function LazyInspectorHost(
         ) : activeInspector !== undefined ? (
           // A crashing inspector panel stays inside its own boundary; the graph beside it keeps working.
           <ErrorBoundary
-            key={`${activeInspector.id}:${node.id}`} title="This panel stopped working." secondary={{ label: 'Close panel', onClick: onClose }}
+            key={`${activeInspector.id}:${node.id}`} title={t('lazyInspector.crashed')} secondary={{ label: t('lazyInspector.closePanel'), onClick: onClose }}
             onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="inspector-error-boundary"
           >
           <Suspense
@@ -653,7 +656,7 @@ export function LazyInspectorHost(
             testId="node-inspector-empty"
           >
             <p className="text-xs text-muted-foreground">
-              No inspector plugin is registered for this node type.
+              {t('lazyInspector.noPlugin')}
             </p>
           </DrawerShell>
         )}

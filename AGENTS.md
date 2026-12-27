@@ -68,6 +68,8 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 ---
 
 ## 5. Repository Layout
+This repo is the core. It sits in a workspace folder beside its sibling repos: `../plugins/<id>/`, `../languages/<tag>/` and `../themes/<id>/`, each its own git repo, plus `../theme-proposals/` (design input). The core never reads them, except `scripts/dev/sync-extensions.mjs` for the dev build. See `../AGENTS.md`.
+
 ```text
 /
 ├── AGENTS.md                 # Architecture rules and operating manual for all coding agents

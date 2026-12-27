@@ -13,10 +13,16 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { ChevronDown, Repeat } from 'lucide-react';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 import { formatSessionStop, formatTokensCompact, isSessionEnded, repeatRoundCount, sessionRepeat } from './sessionFormatters';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface SessionRoundsBarProps {
   readonly session: Session;
@@ -49,11 +55,11 @@ function formatSpan(ms: number): string {
 function limitsUsed(session: Session, repeat: FlowRepeat, now: number): readonly string[] {
   const used: string[] = [];
   if (repeat.max_duration_ms != null) {
-    used.push(`Time ${formatSpan(now - session.created_at_utc_ms)} of ${formatSpan(repeat.max_duration_ms)}`);
+    used.push(tr('roundsBar.time', { used: formatSpan(now - session.created_at_utc_ms), max: formatSpan(repeat.max_duration_ms) }));
   }
   if (repeat.max_tokens != null) {
     const tokens = session.turns.reduce((n, t) => n + t.tokens.input_tokens + t.tokens.output_tokens, 0);
-    used.push(`Tokens ${formatTokensCompact(tokens)} of ${formatTokensCompact(repeat.max_tokens)}`);
+    used.push(tr('roundsBar.tokens', { used: formatTokensCompact(tokens), max: formatTokensCompact(repeat.max_tokens) }));
   }
   return used;
 }
@@ -76,6 +82,7 @@ function useNow(ticking: boolean): number {
  */
 export function SessionRoundsBar(props: SessionRoundsBarProps): ReactElement | null {
   const { session, busy, onStartNow, onStop } = props;
+  useI18n();
   const repeat = sessionRepeat(session);
   const ended = isSessionEnded(session.status);
   const nextAt = session.status === 'BetweenRounds' ? session.repeat_state?.next_round_at_utc_ms ?? null : null;
@@ -86,8 +93,8 @@ export function SessionRoundsBar(props: SessionRoundsBarProps): ReactElement | n
   const stopped = formatSessionStop(session);
   const round = Math.max(1, session.current_round);
   const lead = stopped ?? (nextAt !== null
-    ? `Round ${String(round + 1)} starts in ${formatCountdown(nextAt - now)}`
-    : `Round ${String(round)} of ${String(repeatRoundCount(repeat.mode))}`);
+    ? tr('roundsBar.startsIn', { round: round + 1, wait: formatCountdown(nextAt - now) })
+    : tr('roundsBar.roundOf', { round, max: repeatRoundCount(repeat.mode) }));
   const parts = [lead, ...(ended ? [] : limitsUsed(session, repeat, now))];
   const stopAsked = session.repeat_state?.stop_after_round != null;
 
@@ -98,19 +105,19 @@ export function SessionRoundsBar(props: SessionRoundsBarProps): ReactElement | n
         <span data-testid="session-rounds-text" title={parts.join(' · ')} className={`truncate tabular-nums ${stopped !== null ? 'text-foreground' : ''}`}>
           {parts.join(' · ')}
         </span>
-        {stopAsked && !ended ? <span className="shrink-0 text-status-warning">Stops after this round.</span> : null}
+        {stopAsked && !ended ? <span className="shrink-0 text-status-warning">{tr('roundsBar.stopsAfter')}</span> : null}
       </span>
       {ended ? null : nextAt !== null ? (
         <span className="flex shrink-0 items-center gap-1.5">
           <OfflineGuard control="rounds-start-now">{(offline) => (
             <Button variant="secondary" size="sm" testId="session-rounds-start-now" disabled={busy || offline} onClick={onStartNow}>
-              Start now
+              {tr('roundsBar.startNow')}
             </Button>
           )}</OfflineGuard>
           {/* Between rounds nothing runs: Stop ends the session as it is, so it asks nothing. */}
           <OfflineGuard control="stop">{(offline) => (
             <Button variant="ghost" size="sm" testId="session-rounds-stop" disabled={busy || offline} onClick={(): void => { onStop('after_round'); }}>
-              Stop
+              {tr('pause.cost.stop')}
             </Button>
           )}</OfflineGuard>
         </span>
@@ -118,15 +125,15 @@ export function SessionRoundsBar(props: SessionRoundsBarProps): ReactElement | n
         <OfflineGuard control="stop">{(offline) => (
         <DropdownMenu>
           <DropdownMenuTrigger variant="ghost" testId="session-rounds-stop" className="h-7 px-2">
-            Stop
+            {tr('pause.cost.stop')}
             <ChevronDown className="size-3 opacity-70" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" testId="session-rounds-stop-menu">
             <DropdownMenuItem testId="session-rounds-stop-after" disabled={busy || stopAsked || offline} onSelect={(): void => { onStop('after_round'); }}>
-              After this round
+              {tr('roundsBar.afterRound')}
             </DropdownMenuItem>
             <DropdownMenuItem testId="session-rounds-stop-now" destructive disabled={busy || offline} onSelect={(): void => { setConfirmNow(true); }}>
-              Now
+              {tr('roundsBar.now')}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -135,15 +142,15 @@ export function SessionRoundsBar(props: SessionRoundsBarProps): ReactElement | n
       <AlertDialog open={confirmNow} onOpenChange={(open): void => { if (!open) setConfirmNow(false); }}>
         <AlertDialogContent testId="session-rounds-stop-confirm">
           <AlertDialogHeader>
-            <AlertDialogTitle>Stop this session now?</AlertDialogTitle>
-            <AlertDialogDescription>What runs is cut, the steps not done are skipped and the session ends. You cannot resume it.</AlertDialogDescription>
+            <AlertDialogTitle>{tr('roundsBar.confirmTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{tr('roundsBar.confirmBody')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <Button variant="ghost" size="sm" autoFocus testId="session-rounds-stop-keep" onClick={(): void => { setConfirmNow(false); }}>
-              Keep going
+              {tr('pause.confirm.keep')}
             </Button>
             <Button variant="destructive" size="sm" testId="session-rounds-stop-go" onClick={(): void => { setConfirmNow(false); onStop('now'); }}>
-              Stop now
+              {tr('pause.stopNow')}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -5,18 +5,22 @@ Updated 2026-12-27. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.
 History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this file under 6 KB.
 
 ## RESUME HERE (active Line A session, 2026-12-27, Opus builds, Fable reviews)
-- **All Line A plan rows are done.** The 16 rows left are Line B's (LANGUAGE 7, INSTALL 3 incl. 01-03 fix round, QUALITY 2, + ticks).
+- **All 844 plan rows are done** (Lines A and B on dev).
 - **On dev:** epics 006, 015, PRICING, METER, CONSUMPTION, SEEN, the audit's risky follow-ups, and **018 + 016** (`6b8f408d`;
   reviews `docs/plan/EPC-016-REVIEW.md`, `docs/plan/EPC-018-REVIEW.md`).
 - **Epic 022 BREAKER:** on dev (see the merge after `6b8f408d`); reviews `docs/plan/EPC-022-REVIEW.md`.
 - **Epic 020 PLATFORM:** on dev (`f4fc802b`) with INSTALL-01..04 and its fix round; reviews `docs/plan/EPC-020-REVIEW.md`, `docs/plan/lane-b/reviews/INSTALL-*.md`.
 - **Explicit delete of a project's records** (user decision B3): on dev (`9762e22a`), `docs/plan/FIX-018-RECORDS-REVIEW.md`.
-- **Left (user, 2026-12-27: finish A+B, clean git, then stop):** epic 019 (INSTALL-05 + QUALITY, Line B merges dev and gates); LANGUAGE (5 takes + VALID4 + DEV2, full gate, short Fable delta check).
+- **Epic 019 INSTALL + QUALITY:** on dev (`a8603ee4`, Line B's full gate on the dev merge green at `4c16f4c0`).
+- **LANGUAGE-01..08:** on dev (`5ab09905`; review PASS + delta check PASS, `docs/plan/lane-b/reviews/LANGUAGE.md`).
+- **Workspace moved (2026-12-27):** the core is now `Documents/Prometheon/prometheon/`; siblings `../plugins/{knowledge,prompt-lab}`, `../languages/es`, `../themes/` (own repos, initial import from `09f7d58d`), `../theme-proposals/` (the user's 6 designs). Git cleanup done (only dev, main, task/LINEC-CONTRACTS).
+- **TOP PRIORITY (user, 2026-12-27): build ALL themes ASAP, UI perfect**, then finish Line C. Seven themes: bored (today's look, an ordinary pack), ink, ink_2, faceplate, bitfire, galley, kiln (tentative default). Spec `docs/plan/LINE-C-THEMES.md`; build plan from the theme-proposals gap analysis → `docs/plan/LINE-C-THEMES-BUILD.md`. Many agents allowed (watch CPU), Antigravity allowed.
+- **Split contracts:** `task/LINEC-CONTRACTS` 1f18318a (full gate green), independent review running → `docs/plan/LINEC-CONTRACTS-REVIEW.md`; then land. Six user questions in its report wait for the user (defaults chosen meanwhile).
+- **Line C step 1 started (user, 2026-12-27):** split core / plugins / languages, community-first: `docs/plan/LINE-C-SPLIT.md` (D-091..D-094). Contracts in `.worktrees/LINEC-CONTRACTS`. Other Line C items wait for the user.
 - **Schema on dev:** workspace step 66 (Line B follow-up batch, `415471aa`), app step 3 (DAEMON_SCHEMA_VERSION 3). Next free: workspace 67, app 4.
 - **Gate (2026-12-27):** quick gates test only what the diff touches, retry a failed target once, clear the vitest cache in
   worktrees; the whole suite runs in the full gate (`docs/plan/RULES.md`, testing strategy). Make every worktree with
   `wt-new.sh` (for a plain `git worktree add`, run `wt-new.sh <slug> x x` after).
-- **Open user decision:** a purged project's records in `<folder>/.prometheon/`: kept (default, dialog says so) or deleted.
 - **Then:** Line B's feature reviews (LANGUAGE, INSTALL 04-05, QUALITY) and dev merges; close-out audits 013, 016, 018-022;
   full gate on dev + the AGENTS.md section 8 five-part check for the user; **Line C** (`docs/plan/AUDIT-DECISIONS.md`).
 
@@ -52,5 +56,5 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 `lab_routes_integration::plugin_off_during_limit_hold_stops_the_lab_cleanly`, `attention_integration::a_cli_limit_hold_lists…` (lock files caught mid-release), `prompt_lab::store::tests::a_failed_save_keeps…`.
 
 ## Tracker
-828 of 844 plan rows done (98%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
+844 of 844 plan rows done (100%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002,
 003, 004, 005, 007, 009, 014, 023, 024. In progress: 006, 008, 010, 011, 012 (Line B part), 015, 018.

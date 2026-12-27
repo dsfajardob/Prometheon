@@ -134,3 +134,68 @@ PASS. Line B takes Fix 1-5 before the final LANGUAGE gate:
 - **Fix 4:** the launch summary and the plugin trust review are translated. These are consent texts, so the Spanish must say exactly what the English says.
 - **Fix 5:** "Integración", "flujo(s)", and one wording for the same permanent-delete action on both screens.
 The review's Line C notes go to docs/plan/AUDIT-DECISIONS.md. The VALID1/VALID3/VALID4/DEV2 delta gets a short Fable check on the final tip.
+
+## Delta check (93580a2b)
+
+Only what changed since c0deddad: the fix round (0e019a9e), VALID1, VALID3 and VALID4 (beff474a, 79aeaea8, 681cc2da), DEV2 and DEV2b (c5f6e3b2, 9a7f72d5), the merge of dev (45633f70) and the two dropped tests (f82a46d3). Read from the commits, without a checkout. No test was run here; the full gate on the tip is the orchestrator's.
+
+### Verdict: PASS
+
+Nothing blocks. The five fixes are done as ruled, the merge kept dev's behaviour, and the catalogs are in step. Seven short takes follow, none of them for this merge.
+
+### What was run
+
+- **Catalog script** over `en.ts` and `es.ts` at the tip:
+  - 6,015 keys each (196 new, none removed), the same set, no duplicate key, no empty value;
+  - placeholder names match for every key;
+  - no English value changed; 15 Spanish values changed, all of them Fix 5.
+- **Call-site script:** 5,432 literal calls checked against the catalog's placeholders, and the 46 `say(...)` calls of `domain/src/validation.ts` against `validation.<key>`. None leaves a placeholder unfilled.
+- **`git show --remerge-diff 45633f70`:** four files, the conflict regions only.
+- **Tip against dev (6c81f43d):** every file that only dev owns is the same at the tip, apart from LANGUAGE's own `locale.language` contract.
+
+### 1. The fix round (2c145546)
+
+All five take-now items are fixed, and fixed correctly.
+
+- **Fix 1:** `PromptLabPage.tsx:323` and `:360` save `Variant N` and `Case N` again. `labLabels.ts` translates only that default, at every place a label is shown: the matrix column and row, the variant select, the case list, the score table and the "now current" toast. The new test asserts the saved value.
+- **Fix 2:** `useI18n()` is called in `SubFlowFrameNode` (`:189`) and `SubFlowInnerFlowNodeView` (`:282`). `LiveParts` and `FrameBox` are plain children, so they follow. The new test puts the frame under a memoized parent and switches the language.
+- **Fix 3:** `FlowWorkbench.tsx:205` says `connection.offline`, the same sentence as before in English. A switch of language while offline does not announce it a second time.
+- **Fix 4:** 51 keys. `formatLaunchSummary` takes the locale and its one caller passes it (`NewSessionModal.tsx:901`); `PluginTrustReview` and both callers of `incompatibleSentence` do the same. Read against the English line by line, the Spanish says the same in each: "Sigue adelante sin esperar tus aprobaciones.", "(solo los nombres, nunca sus valores)", "Inicia ejecuciones de CLI, que gastan la cuota de tu CLI."
+- **Fix 5:** "Integración"; no "flow" or "flows" left as a word in a Spanish value; no "del todo" left. Every key whose English says "for good" says "para siempre", so both screens read "Eliminar para siempre".
+
+### 2. VALID1, VALID3, VALID4, DEV2 and DEV2b
+
+- **Validation (87 keys).** The domain keeps each English `message` and adds its words as data; the canvas says them.
+  - The two places that pair a diagnostic with its finding by position are one to one and in the same order (`domain/src/validation.ts:692-703` against `contracts/src/mixedFlowRules.ts` and `subflowRules.ts:304-316`). No diagnostic gets another one's sentence.
+  - A diagnostic with no local twin keeps its text as sent.
+  - The English catalog values are the sentences the domain and the contracts still build, so the English panel reads as before.
+- **Deleting a project's records (10 keys).** `RecentlyDeletedPanel.tsx` and `ProjectRecordsChoice.tsx` differ from dev's only by keys: the second confirmation, the Enter and double-click guards and the focus on Cancel are untouched. The Spanish is faithful: "¿Eliminar para siempre los registros de {name}?", "Esto no se puede deshacer."
+- **Diagnostics, This computer, the Home notice, the About row and the sidebar entry (48 keys).** Every string of `DiagnosticsPage.tsx` and `PlatformServicesPanel.tsx` goes through a key. The sidebar label is a key rendered through `t` (`AppSidebar.tsx:258`, `:551`, `:576`). The check sentences, remediations, availability reasons and wire errors stay as the daemon sends them, as accepted.
+- **Package boundaries hold.** `nodes` and `inspectors` each got their own `dataFieldWords.ts`; neither imports the canvas or the domain, and `domain` and `contracts` do not import `@prometheon/ui`. No LANGUAGE commit changed a `package.json`, a `tsconfig` or the lockfile.
+
+### 3. The merge of dev (45633f70)
+
+The resolution is right in all four files. Dev's behaviour is kept and nothing is dropped.
+
+- **`SettingsGeneralPanel.tsx`:** dev's side is taken. No keep-awake state, toggle or switch is left; the one switch is dev's, in the This computer panel. The file differs from dev's only by keys.
+- **`GlobalCommandPalette.tsx`:** dev's Diagnostics item is kept with its test id and keywords, and its label is `shell.page.diagnostics`. The kinds of hit are the same, in the same order.
+- **`AboutSection.tsx`:** both imports are kept, and so are dev's Diagnostics row and its button (translated later, in 9a7f72d5).
+- **`builtinSections.ts`:** dev's `platform` and `about-diagnostics` search entries are kept, as getters like their neighbours.
+- Outside the conflict regions the merge commit changes nothing.
+
+### 4. The two dropped tests (f82a46d3)
+
+Confirmed. `es.ts` is imported only by `packages/ui/src/i18n/index.tsx` and the two tests beside it. `@prometheon/ui` exports no `es`; it exports the `CATALOGS` table, and the one user outside the package reads `CATALOGS.en` (`KeyboardShortcutsModal.tsx:100`). After the commit `DiagnosticsPage.test.tsx` and `platformServicesPanel.test.tsx` are the same as dev's.
+
+### Takes
+
+1. **The keep-awake label is not dev's English.** `PlatformServicesPanel.tsx:121` reuses `settingsGeneral.keepAwake`, "Keep this machine awake while a session runs" (`en.ts:5016`). Dev wrote "Keep the computer awake while sessions run", and the hint below it says "The computer". `settingsGeneral.keepAwakeHint` (`en.ts:5017`) now has no user. A `platform.keepAwake` key with dev's wording fixes both.
+2. **Two of the three live-region announcements are still English.** `FlowWorkbench.tsx:196` and `:202`, with the word tables at `:181-186`: "The run finished.", "Turn “X” is waiting for you." Fix 3 translated the third, as asked. A Spanish screen-reader user hears the other two in English. Line C.
+3. **Six test files gained Spanish assertions after the review and keep them**, through the `es` locale, not through an import: `validationWords.test.ts:14` and `:38`, `expandedPipelineCanvas.test.tsx:97`, `promptLab.test.tsx:120`, `launchFormHelpers.test.ts:123`, `recentlyDeleted.test.tsx:175`, `dataContractEditor.test.tsx:150`. The ruling asked for the Fix 2 one. They move with the language at the repo split, as do the 45 test files that already asserted Spanish at c0deddad.
+4. **Spanish wording, three small points** (`es.ts`).
+   - `:5911` `validation.pin_field_unknown` says "El valor fijado", while the dialog where these are edited says "indicador" (`flowPins.*`, `:5226-5232`).
+   - `:5944` and `:5946` write "Ronda" and "Rondas" with a capital inside a sentence; the launch summary and about 100 other keys write "ronda".
+   - `:5897` and `:5902` add two more keys that keep "asset" where 42 keys say "recurso" (already noted under Spanish quality).
+5. **Prompt Lab's label field shows the saved English default.** After a save with an empty label, `PromptLabPage.tsx:325` puts "Variant 2" into the field (`:312`) while the select beside it says "Variante 2". Also, a label the person typed as "Case 3" is shown as "Caso 3" (`labLabels.ts:9`). Both are display only.
+6. **`dataFieldText` exists three times:** `canvas/src/flows/dataFieldWords.ts`, `nodes/src/dataFieldWords.ts` and `inspectors/src/dataFieldWords.ts`. A new code fails the build in all three, so they cannot drift silently; one copy in `@prometheon/ui` would do.
+7. **Two English strings in a screen VALID3 touched**, both older than c0deddad and not on the Line C list: `StepInspectorDrawer.tsx:924` (`label="what you asked for"`) and `:1005` (the placeholder "e.g. spec, cards, implementation").

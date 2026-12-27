@@ -4,7 +4,10 @@ import type {
   AgentId, AgentMessageRecord, CardId, ConversationRecord, NodeId, SessionId, TurnAgentExecution, TurnId,
 } from '@prometheon/contracts';
 import type { ConversationsApiClient, ConversationsListing } from '@prometheon/domain';
-import { Badge, SectionHeading } from '@prometheon/ui';
+import { Badge, SectionHeading, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 /** The client for `GET /api/conversations`, provided once at the app root. Without one nothing is fetched. */
 export const ConversationsClientContext: Context<ConversationsApiClient | null> = createContext<ConversationsApiClient | null>(null);
@@ -123,7 +126,7 @@ export function ConversationCounter(props: { readonly conversation: Conversation
   return (
     <span
       data-testid={testId}
-      title="Messages used of the most this talk line allows"
+      title={tr('conversations.counterHint')}
       className={`shrink-0 tabular-nums ${isConversationAtLimit(conversation) ? 'text-status-warning' : 'text-muted-foreground'}`}
     >
       {`${String(conversation.used)}/${String(conversation.max_messages)}`}
@@ -139,12 +142,13 @@ export interface ConversationThreadsPanelProps extends ConversationsScope {
 /** The consultations agents held along talk lines, grouped by conversation and thread. */
 export function ConversationThreadsPanel(props: ConversationThreadsPanelProps): ReactElement | null {
   const { labelFor, live, sessionId, turnId, cardId } = props;
+  useI18n();
   const listing = useConversations({ sessionId, turnId, cardId }, live);
   if (listing === null || listing.conversations.length === 0) return null;
   const groups = groupConversationThreads(listing);
   return (
     <section data-testid="conversation-threads-panel" className="space-y-2">
-      <SectionHeading title="Consultations" count={groups.length} />
+      <SectionHeading title={tr('conversations.title')} count={groups.length} />
       <div className="space-y-1.5">
         {groups.map(({ conversation, threads }) => (
           <div
@@ -154,11 +158,11 @@ export function ConversationThreadsPanel(props: ConversationThreadsPanelProps): 
           >
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span className="truncate font-medium text-secondary-foreground">
-                {`${labelFor(conversation, conversation.from_node)} and ${labelFor(conversation, conversation.to_node)}`}
+                {tr('conversations.pair', { from: labelFor(conversation, conversation.from_node), to: labelFor(conversation, conversation.to_node) })}
               </span>
               <span className="flex shrink-0 items-center gap-2">
                 {isConversationAtLimit(conversation) ? (
-                  <Badge tone="warning" testId={`conversation-limit-${conversation.id}`}>Limit reached</Badge>
+                  <Badge tone="warning" testId={`conversation-limit-${conversation.id}`}>{tr('conversations.limit')}</Badge>
                 ) : null}
                 <ConversationCounter conversation={conversation} testId={`conversation-counter-${conversation.id}`} />
               </span>
@@ -169,7 +173,7 @@ export function ConversationThreadsPanel(props: ConversationThreadsPanelProps): 
                   <div key={message.id}>
                     <div className="text-[11px] text-muted-foreground">
                       <span className="font-medium text-secondary-foreground">{labelFor(conversation, message.sender)}</span>
-                      {message.kind === 'question' ? ' asked ' : ' answered '}
+                      {message.kind === 'question' ? tr('conversations.asked') : tr('conversations.answered')}
                       <span className="font-medium text-secondary-foreground">{labelFor(conversation, message.recipient)}</span>
                     </div>
                     <p className="text-foreground">{message.content}</p>

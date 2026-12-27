@@ -25,6 +25,7 @@ import type {
   OutputKind,
   PluginRegistry,
   PortDataType,
+  NodeReplacementMessage,
   PortSpec,
   ValidationError,
 } from '@prometheon/contracts';
@@ -33,6 +34,8 @@ import { formatValidationError, validateFlowGraph } from './validation';
 export interface LostConfigWarning {
   readonly field: string;
   readonly summary: string;
+  /** The same warning as data, for the screen to say in the person's language. */
+  readonly message?: NodeReplacementMessage;
 }
 
 export type ReplacementCandidateKind = 'agent' | 'node-kind';
@@ -45,6 +48,11 @@ export interface ReplacementCandidateResult {
   readonly outputKind: OutputKind | null;
   readonly compatible: boolean;
   readonly incompatibilityReasons: readonly string[];
+  /** `incompatibilityReasons` as data, one for one. */
+  readonly incompatibilityMessages?: readonly NodeReplacementMessage[];
+  /** The label and subtitle as data when they are not names (`input_label`, `loop_subtitle`). */
+  readonly labelMessage?: NodeReplacementMessage;
+  readonly subtitleMessage?: NodeReplacementMessage;
   readonly lostConfigWarnings: readonly LostConfigWarning[];
   readonly preservedUpstreamCount: number;
   readonly preservedDownstreamCount: number;
@@ -56,6 +64,7 @@ export interface NodeReplacementEvaluation {
   readonly targetNodeId: NodeId;
   readonly isReplaceable: boolean;
   readonly nonReplaceableReason: string | null;
+  readonly nonReplaceableMessage?: NodeReplacementMessage | null;
   readonly compatible: readonly ReplacementCandidateResult[];
   readonly incompatible: readonly ReplacementCandidateResult[];
 }
@@ -483,6 +492,7 @@ function computeLostConfigWarnings(
             field: 'prompt_template',
             summary:
               'Custom node prompt template will be replaced by the new selection.',
+            message: { code: 'lost_prompt' },
           });
         }
       }
@@ -506,6 +516,7 @@ function computeLostConfigWarnings(
         warnings.push({
           field: 'output_globs',
           summary: `Output globs (${oldGlobs.join(', ')}) will be replaced.`,
+          message: { code: 'lost_globs', globs: oldGlobs.join(', ') },
         });
       }
     }
@@ -515,6 +526,7 @@ function computeLostConfigWarnings(
       warnings.push({
         field: 'gate_role',
         summary: `Gate role "${gateRole}" will be removed.`,
+        message: { code: 'lost_gate_role', role: gateRole },
       });
     }
   }
@@ -529,6 +541,7 @@ function computeLostConfigWarnings(
     warnings.push({
       field: 'LoopPolicy',
       summary: `This loop's settings (at most ${String(maxRounds)} ${maxRounds === 1 ? 'round' : 'rounds'}; ${endCondition.text}) will be discarded.`,
+      message: { code: 'lost_loop', maxRounds, end: endCondition },
     });
   }
 
@@ -537,16 +550,19 @@ function computeLostConfigWarnings(
     hasCustomizedInputPayload(targetNode.kind.Input.value)
   ) {
     if ('Input' in replacementNode.kind) {
-      const nextMode = getInputMediaMode(replacementNode) ?? 'Input';
+      const mediaMode = getInputMediaMode(replacementNode);
+      const nextMode = mediaMode ?? 'Input';
       warnings.push({
         field: 'Input.value',
         summary: `Customized Input payload will be replaced by a new ${nextMode} Input mode.`,
+        message: { code: 'lost_input_mode', mode: mediaMode },
       });
     } else {
       const nextKind = getNodeKindTag(replacementNode.kind);
       warnings.push({
         field: 'Input.value',
         summary: `Customized Input payload will be discarded when switching to ${nextKind}.`,
+        message: { code: 'lost_input_kind', kind: nextKind },
       });
     }
   }
@@ -562,6 +578,8 @@ function evaluateCandidate(params: {
   readonly candidateKind: ReplacementCandidateKind;
   readonly label: string;
   readonly subtitle: string;
+  readonly labelMessage?: NodeReplacementMessage;
+  readonly subtitleMessage?: NodeReplacementMessage;
   readonly outputKind: OutputKind | null;
   readonly replacementNode: FlowNode;
   readonly nodeById: ReadonlyMap<NodeId, FlowNode>;
@@ -582,6 +600,11 @@ function evaluateCandidate(params: {
   } = params;
 
   const reasons: string[] = [];
+  const messages: NodeReplacementMessage[] = [];
+  const refuse = (text: string, message: NodeReplacementMessage): void => {
+    reasons.push(text);
+    messages.push(message);
+  };
   const warnedExitWhenLoopIds = new Set<NodeId>();
   const remappedEdges: FlowEdge[] = [];
   let preservedUpstreamCount = 0;
@@ -598,8 +621,9 @@ function evaluateCandidate(params: {
     }
 
     if (isIncoming && isOutgoing) {
-      reasons.push(
+      refuse(
         `Self-loop edge "${edge.id}" cannot be remapped cleanly across node replacement.`,
+        { code: 'self_loop', edge: edge.id },
       );
       continue;
     }
@@ -610,22 +634,25 @@ function evaluateCandidate(params: {
         (port) => port.id === edge.source_port,
       );
       if (sourceNode === undefined || sourcePort === undefined) {
-        reasons.push(
+        refuse(
           `Upstream edge "${edge.id}" references missing source node or port.`,
+          { code: 'upstream_missing', edge: edge.id },
         );
         continue;
       }
 
       if (replacementNode.inputs.length === 0) {
-        reasons.push(
+        refuse(
           `Upstream edge "${edge.id}" from "${sourceNode.label}" cannot connect because ${label} has no input ports.`,
+          { code: 'upstream_no_inputs', edge: edge.id, source: sourceNode.label, label },
         );
         continue;
       }
 
       if (edge.kind === 'LoopBack' && replacementTag !== 'LoopController') {
-        reasons.push(
+        refuse(
           `Upstream LoopBack edge "${edge.id}" from "${sourceNode.label}" requires a LoopController target, not ${replacementTag}.`,
+          { code: 'upstream_loopback_needs_loop', edge: edge.id, source: sourceNode.label, kind: replacementTag },
         );
         continue;
       }
@@ -637,8 +664,9 @@ function evaluateCandidate(params: {
         edge.kind === 'LoopBack',
       );
       if (matchedInputPort === undefined) {
-        reasons.push(
+        refuse(
           `Upstream "${sourceNode.label}" outputs ${sourcePort.data_type}, which has no compatible input port on ${label}.`,
+          { code: 'upstream_no_port', source: sourceNode.label, dataType: sourcePort.data_type, label },
         );
         continue;
       }
@@ -657,15 +685,17 @@ function evaluateCandidate(params: {
         (port) => port.id === edge.target_port,
       );
       if (downstreamNode === undefined || targetPort === undefined) {
-        reasons.push(
+        refuse(
           `Downstream edge "${edge.id}" references missing target node or port.`,
+          { code: 'downstream_missing', edge: edge.id },
         );
         continue;
       }
 
       if (replacementNode.outputs.length === 0) {
-        reasons.push(
+        refuse(
           `Downstream edge "${edge.id}" to "${downstreamNode.label}" cannot connect because ${label} has no output ports.`,
+          { code: 'downstream_no_outputs', edge: edge.id, target: downstreamNode.label, label },
         );
         continue;
       }
@@ -677,8 +707,9 @@ function evaluateCandidate(params: {
         outputKind,
       );
       if (matchedOutputPort === undefined) {
-        reasons.push(
+        refuse(
           `${label} has no output port compatible with "${downstreamNode.label}.${targetPort.id}" (${targetPort.data_type}).`,
+          { code: 'downstream_no_port', label, target: `${downstreamNode.label}.${targetPort.id}`, dataType: targetPort.data_type },
         );
         continue;
       }
@@ -692,11 +723,18 @@ function evaluateCandidate(params: {
         outputKind !== 'Asset' &&
         outputKind !== 'Any'
       ) {
-        reasons.push(
-          targetPort.data_type === 'Asset'
-            ? `${label} outputs ${outputKind ?? 'Unknown'}, but downstream "${downstreamNode.label}.${targetPort.id}" requires Asset output (or Any).`
-            : `${label} outputs ${outputKind ?? 'Unknown'}, which cannot replace an Asset output edge (${edge.source_port}) to "${downstreamNode.label}.${targetPort.id}".`,
-        );
+        const target = `${downstreamNode.label}.${targetPort.id}`;
+        if (targetPort.data_type === 'Asset') {
+          refuse(
+            `${label} outputs ${outputKind ?? 'Unknown'}, but downstream "${target}" requires Asset output (or Any).`,
+            { code: 'asset_required', label, output: outputKind, target },
+          );
+        } else {
+          refuse(
+            `${label} outputs ${outputKind ?? 'Unknown'}, which cannot replace an Asset output edge (${edge.source_port}) to "${target}".`,
+            { code: 'asset_edge', label, output: outputKind, sourcePort: edge.source_port, target },
+          );
+        }
         continue;
       }
 
@@ -710,8 +748,9 @@ function evaluateCandidate(params: {
             replacementTag === 'Agent' &&
             isStructuredVerdictOrDataOutput(outputKind);
           if (!supportsJsonPredicate) {
-            reasons.push(
+            refuse(
               `${label} (${outputKind ?? replacementTag}) does not emit Verdict, Data, Cards, or Any output required by LoopBack edge "${edge.id}" into loop "${downstreamNode.label}" until_data predicates.`,
+              { code: 'loop_data', label, output: outputKind ?? replacementTag, edge: edge.id, loop: downstreamNode.label },
             );
             continue;
           }
@@ -721,8 +760,9 @@ function evaluateCandidate(params: {
         ) {
           if (!warnedExitWhenLoopIds.has(downstreamNode.id)) {
             warnedExitWhenLoopIds.add(downstreamNode.id);
-            reasons.push(
+            refuse(
               `Loop "${downstreamNode.label}" ends on this node's answer, and ${label} gives none, so the loop would run to its limit.`,
+              { code: 'loop_answer', loop: downstreamNode.label, label },
             );
           }
           continue;
@@ -737,8 +777,9 @@ function evaluateCandidate(params: {
           replacementTag === 'Agent' &&
           isStructuredVerdictOrDataOutput(outputKind);
         if (!supportsAutoDecision) {
-          reasons.push(
+          refuse(
             `${label} (${outputKind ?? replacementTag}) cannot replace a Cards producer feeding AutoDecision gate "${downstreamNode.label}" (requires Cards, Data, Verdict, or Any).`,
+            { code: 'auto_decision', label, output: outputKind ?? replacementTag, gate: downstreamNode.label },
           );
           continue;
         }
@@ -773,7 +814,7 @@ function evaluateCandidate(params: {
   for (const error of validationErrors) {
     const formatted = formatValidationError(error);
     if (!reasons.includes(formatted)) {
-      reasons.push(formatted);
+      refuse(formatted, { code: 'validation', text: formatted, error });
     }
   }
 
@@ -783,8 +824,11 @@ function evaluateCandidate(params: {
     label,
     subtitle,
     outputKind,
+    ...(params.labelMessage !== undefined ? { labelMessage: params.labelMessage } : {}),
+    ...(params.subtitleMessage !== undefined ? { subtitleMessage: params.subtitleMessage } : {}),
     compatible: reasons.length === 0,
     incompatibilityReasons: reasons,
+    incompatibilityMessages: messages,
     lostConfigWarnings: computeLostConfigWarnings(targetNode, replacementNode),
     preservedUpstreamCount,
     preservedDownstreamCount,
@@ -806,6 +850,7 @@ export function evaluateNodeReplacements(params: {
       targetNodeId,
       isReplaceable: false,
       nonReplaceableReason: `Node "${targetNodeId}" was not found in the flow graph.`,
+      nonReplaceableMessage: { code: 'not_found', node: targetNodeId },
       compatible: [],
       incompatible: [],
     };
@@ -817,6 +862,7 @@ export function evaluateNodeReplacements(params: {
       isReplaceable: false,
       nonReplaceableReason:
         'Start and End are flow boundary anchors and cannot be replaced.',
+      nonReplaceableMessage: { code: 'boundary' },
       compatible: [],
       incompatible: [],
     };
@@ -889,6 +935,7 @@ export function evaluateNodeReplacements(params: {
       candidateKind: 'node-kind',
       label: `${mode} Input`,
       subtitle: registry.nodes.Input.displayName,
+      labelMessage: { code: 'input_label', mode },
       outputKind: null,
       replacementNode,
       nodeById,
@@ -911,6 +958,7 @@ export function evaluateNodeReplacements(params: {
       candidateKind: 'node-kind',
       label: registry.nodes.LoopController.displayName,
       subtitle: 'Bounded Cycle Controller',
+      subtitleMessage: { code: 'loop_subtitle' },
       outputKind: null,
       replacementNode,
       nodeById,

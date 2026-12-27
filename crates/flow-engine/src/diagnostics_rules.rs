@@ -198,7 +198,8 @@ pub fn evaluate_git(os: HostOs, git_version_output: Option<&str>) -> DiagnosticC
 
 fn evaluate_harness(cli: HarnessFacts<'_>) -> DiagnosticCheckItem {
     let (name, program) = (cli.display_name, cli.program);
-    let subject = Some(program.to_owned());
+    // The contract names a repeated harness item by its harness id; the program stays in the words.
+    let subject = Some(cli.detection.harness_id.0.clone());
     if !cli.detection.installed {
         let fix = cli.install_hint.map_or_else(
             || format!("Install {name} ({program}) and put it on your PATH, then check again."),
@@ -514,6 +515,14 @@ mod tests {
             data_dir_state: DataDirState::Writable,
             server: Some(ServerState::Answers),
         };
+        // A repeated harness item is named by its harness id, as the contract says.
+        let harness_subjects: Vec<_> = evaluate_diagnostics_report(&base)
+            .checks
+            .into_iter()
+            .filter(|c| c.id == DiagnosticCheckId::Harness)
+            .filter_map(|c| c.subject)
+            .collect();
+        assert_eq!(harness_subjects, ["AlphaId"]);
         let cases: [(DiagnosticsInputs<'_>, DiagnosticSeverity, &[&str]); 8] = [
             (base, DiagnosticSeverity::Ok, &[]),
             // Not running and before the first start: a healthy computer.

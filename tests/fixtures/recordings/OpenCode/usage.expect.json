@@ -1,0 +1,10 @@
+{
+  "source": "tests/fixtures/subagents/opencode-first.stdout.jsonl (three step_finish: input 3653 + 535 + 117, cache write 0; output 136 + 41 + 21)",
+  "exit_code": 0,
+  "quota": "healthy",
+  "events": [
+    "usage"
+  ],
+  "input_tokens": 4305,
+  "output_tokens": 198
+}

@@ -10,7 +10,7 @@ import type {
   PlanQuotaWindow,
   ProjectId,
 } from '@prometheon/contracts';
-import { FieldErrorText, NativeSelect } from '@prometheon/ui';
+import { FieldErrorText, NativeSelect, useI18n } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import { ShieldCheck, TriangleAlert } from 'lucide-react';
 import {
@@ -109,6 +109,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
   } = props;
   // The fallback note speaks of the CLI the form started on; once a person picks one, it is gone.
   const [noteDismissed, setNoteDismissed] = useState(false);
+  const { t } = useI18n();
   const showNote = providerNote !== undefined && !noteDismissed;
 
   const providerOptions: readonly NativeSelectOption[] = harnesses.map(
@@ -124,7 +125,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
           ? version.length > 0
             ? `${name} (${version})`
             : name
-          : `${name} (Not installed)`,
+          : t('agentForm.notInstalled', { name }),
         disabled: !entry.detection.installed,
       };
     },
@@ -145,7 +146,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
     })),
     {
       value: CUSTOM_MODEL_SENTINEL,
-      label: 'Custom model...',
+      label: t('agentForm.customModelOption'),
     },
   ];
 
@@ -155,17 +156,17 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
 
   const effortOptions: readonly NativeSelectOption[] =
     effortNotSupportedByCatalog
-      ? [{ value: '', label: 'None' }]
+      ? [{ value: '', label: t('settings.orch.none') }]
       : catalogSupportedEfforts !== null
         ? [
-            { value: '', label: 'Default' },
+            { value: '', label: t('agentForm.default') },
             ...catalogSupportedEfforts.map((level) => ({
               value: level,
               label: formatEffortLabel(level),
             })),
           ]
         : [
-            { value: '', label: 'Default' },
+            { value: '', label: t('agentForm.default') },
             ...customModelEfforts.map((level) => ({
               value: level,
               label: formatEffortLabel(level),
@@ -173,17 +174,17 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
           ];
 
   const effortHint = effortNotSupportedByCatalog
-    ? 'Not supported by this model'
+    ? t('agentForm.effortUnsupported')
     : catalogSupportedEfforts !== null
-      ? `Supported levels: ${catalogSupportedEfforts.join(', ')}.`
+      ? t('agentForm.effortLevels', { levels: catalogSupportedEfforts.join(', ') })
       : customModelEfforts.length > 0
-        ? `Custom model — available levels: ${customModelEfforts.join(', ')}.`
-        : 'Custom model — uses CLI default effort.';
+        ? t('agentForm.customLevels', { levels: customModelEfforts.join(', ') })
+        : t('agentForm.customDefaultEffort');
 
   const providerDisplayName =
     values.provider !== ''
       ? resolveProviderDisplayName(harnesses, values.provider)
-      : 'Selected Provider';
+      : t('agentForm.selectedProvider');
 
   const quotaWindowsToRender: readonly PlanQuotaWindow[] = values.quotaWindows;
 
@@ -295,13 +296,13 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold tracking-tight text-foreground">Model</h2>
+        <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('settings.entry.orchestrator-model')}</h2>
         <span className="inline-flex items-center gap-1 text-[11px] text-status-success">
           <ShieldCheck
             className="h-3.5 w-3.5 shrink-0"
             aria-hidden="true"
           />
-          <span>Zero credentials stored</span>
+          <span>{t('agentForm.zeroCredentials')}</span>
         </span>
       </div>
 
@@ -310,13 +311,13 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
           <NativeSelect
             id="agent-provider"
             name="runtime.provider"
-            label="Provider"
+            label={t('agentForm.provider')}
             required
             disabled={submitting}
             value={values.provider}
-            placeholder="Select an installed CLI provider"
+            placeholder={t('agentForm.providerPlaceholder')}
             options={providerOptions}
-            hint="Inherits active host CLI login — no API keys stored."
+            hint={t('agentForm.providerHint')}
             error={providerError}
             onChange={handleProviderChange}
             describedById={showNote ? 'agent-provider-fallback-note' : undefined}
@@ -332,7 +333,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
           <NativeSelect
             id="agent-model"
             name="runtime.model"
-            label="Model"
+            label={t('settings.entry.orchestrator-model')}
             required
             disabled={submitting || values.provider === ''}
             value={modelSelectValue}
@@ -347,7 +348,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
                 htmlFor="agent-custom-model"
                 className="text-xs font-medium text-foreground"
               >
-                Custom Model Name
+                {t('agentForm.customModelName')}
               </label>
               <input
                 id="agent-custom-model"
@@ -356,7 +357,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
                 required
                 disabled={submitting}
                 value={values.customModel}
-                placeholder="Enter custom model id"
+                placeholder={t('agentForm.customModelPlaceholder')}
                 aria-invalid={modelError !== undefined}
                 {...(modelError !== undefined
                   ? { 'aria-describedby': 'agent-custom-model-error' }
@@ -381,7 +382,7 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
         <NativeSelect
           id="agent-effort"
           name="runtime.effort"
-          label="Effort"
+          label={t('settings.entry.orchestrator-effort')}
           disabled={submitting || effortNotSupportedByCatalog}
           value={resolvedEffortValue ?? ''}
           options={effortOptions}
@@ -401,14 +402,14 @@ export function ModelSection(props: ModelSectionProps): ReactElement {
         }
       >
         <p className="text-xs font-medium text-foreground">
-          {`Plan of ${providerDisplayName}`}
+          {t('agentForm.planOf', { provider: providerDisplayName })}
         </p>
         {quotaWindowsToRender.length === 0 ? (
           <p
             data-testid="agent-plan-quota-empty"
             className="text-xs text-muted-foreground"
           >
-            No plan usage reported yet.
+            {t('agentForm.noPlanUsage')}
           </p>
         ) : (
           <div className="space-y-2.5">

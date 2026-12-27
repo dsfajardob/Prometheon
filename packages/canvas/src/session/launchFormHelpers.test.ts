@@ -120,6 +120,23 @@ describe('launch form helpers', () => {
     }
   });
 
+  it('says the same launch summary in Spanish (LANGUAGE-FIX)', () => {
+    const req: CreateSessionRequest = { ...base, yolo_enabled: true, max_rounds: 1, cards_by: 'user', input_is_spec: true, disabled_node_ids: ['n1', 'n2'], attachments: [{ name: 'a.png', path: 'data:,', kind: 'Image' }] };
+    const report: SessionPreflightReport = { can_launch: false, skipped_step_ids: ['s-spec'], checks: [{ id: 'harness:x', status: 'Fail', summary: 'Missing CLI' }] };
+    expect(formatLaunchSummary(req, report, new Map([['s-spec', 'Write the spec']]), null, 'es')).toEqual([
+      '1 comprobación falló, así que la sesión aún no puede empezar.',
+      'Omite 1 paso: Write the spec.',
+      'Empieza desde tu brief como una especificación terminada.',
+      'Tú escribes las tarjetas.',
+      'Ejecuta 1 ronda como máximo.',
+      'Sigue adelante sin esperar tus aprobaciones.',
+      'Deja fuera 2 nodos en esta sesión.',
+      'Entrega a los agentes 1 archivo.',
+    ]);
+    expect(formatLaunchSummary({ ...base, yolo_enabled: false }, null, new Map(), { mode: { kind: 'until_stopped', max_rounds: 10_000 }, delay_secs: 7_200 }, 'es'))
+      .toEqual(['Ejecuta 10.000 rondas como máximo, con 2 h entre rondas.', 'Te espera en cada aprobación.']);
+  });
+
   it('records re-enabled nodes as enabled and disabled nodes as disabled', () => {
     const withModel: CreateSessionRequest = {
       ...base,

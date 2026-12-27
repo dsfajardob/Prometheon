@@ -3,22 +3,18 @@ import type { ReactElement } from 'react';
 import type { Project, ProjectId, SearchEntityKind, SearchHit, SearchIndexStatus, SearchQuery } from '@prometheon/contracts';
 import type { SearchApiClient } from '@prometheon/domain';
 import {
-  Alert, AlertDescription, Button, Input, NativeSelect, PageContainer, PageHeader, SectionHeading, VirtualList,
+  Alert, AlertDescription, Button, Input, NativeSelect, PageContainer, PageHeader, SectionHeading, VirtualList, formatNumber, formatRelative, translate, useI18n,
 } from '@prometheon/ui';
-import { formatAge, useMinuteNow } from '../home/NeedsYouSection';
+import type { MessageKey } from '@prometheon/ui';
+import { useMinuteNow } from '../home/NeedsYouSection';
 import { SearchSnippet } from './GlobalCommandPalette';
 
-const KIND_OPTIONS: readonly { readonly value: SearchEntityKind | ''; readonly label: string }[] = [
-  { value: '', label: 'Everything' }, { value: 'project', label: 'Projects' }, { value: 'session', label: 'Sessions' },
-  { value: 'turn', label: 'Turns' }, { value: 'card', label: 'Cards' }, { value: 'document', label: 'Documents' },
-  { value: 'chat', label: 'Chats' }, { value: 'summary', label: 'Summaries' }, { value: 'flow', label: 'Flows' },
-  { value: 'agent', label: 'Agents' },
-];
+const KINDS: readonly SearchEntityKind[] = ['project', 'session', 'turn', 'card', 'document', 'chat', 'summary', 'flow', 'agent'];
 const DAY_MS = 86_400_000;
-const RANGES: readonly { readonly value: string; readonly label: string; readonly days: number | null }[] = [
-  { value: 'any', label: 'Any time', days: null }, { value: 'day', label: 'Past day', days: 1 },
-  { value: 'week', label: 'Past week', days: 7 }, { value: 'month', label: 'Past 30 days', days: 30 },
-  { value: 'year', label: 'Past year', days: 365 },
+const RANGES: readonly { readonly value: string; readonly label: MessageKey; readonly days: number | null }[] = [
+  { value: 'any', label: 'search.range.any', days: null }, { value: 'day', label: 'search.range.day', days: 1 },
+  { value: 'week', label: 'search.range.week', days: 7 }, { value: 'month', label: 'search.range.month', days: 30 },
+  { value: 'year', label: 'search.range.year', days: 365 },
 ];
 const SEARCH_DELAY_MS = 200;
 const ROW_PX = 64;
@@ -40,6 +36,8 @@ interface Results {
 export function SearchPage(props: SearchPageProps): ReactElement {
   const { client, projects, onOpenHit } = props;
   const now = useMinuteNow();
+  const { locale, t } = useI18n();
+  const kindOptions = [{ value: '', label: t('search.everything') }, ...KINDS.map((value) => ({ value, label: t(`palette.kind.${value}`) }))];
   const [q, setQ] = useState('');
   const [projectId, setProjectId] = useState('');
   const [kind, setKind] = useState<SearchEntityKind | ''>('');
@@ -75,9 +73,9 @@ export function SearchPage(props: SearchPageProps): ReactElement {
         index: answer.index,
       }));
     } catch (err) {
-      if (mine === asked.current) setError(err instanceof Error ? err.message : 'Search failed.');
+      if (mine === asked.current) setError(err instanceof Error ? err.message : translate(locale, 'search.failed'));
     }
-  }, [client, query, key]);
+  }, [client, query, key, locale]);
 
   useEffect(() => {
     if (q.trim().length === 0) return undefined;
@@ -93,44 +91,46 @@ export function SearchPage(props: SearchPageProps): ReactElement {
 
   return (
     <PageContainer testId="page-search">
-      <PageHeader title="Search" description="Every project, session, card, document and chat you have." />
+      <PageHeader title={t('shell.page.search')} description={t('search.description')} />
       <div className="flex flex-wrap items-end gap-3">
         <Input
-          type="search" value={q} autoFocus ariaLabel="Search words" placeholder="Search…" testId="search-page-input"
+          type="search" value={q} autoFocus ariaLabel={t('search.inputLabel')} placeholder={t('search.placeholder')} testId="search-page-input"
           className="min-w-64 flex-1" onChange={(event): void => { setQ(event.currentTarget.value); }}
         />
         <NativeSelect
-          id="search-project" label="Project" value={projectId} onChange={setProjectId} testId="search-filter-project"
-          options={[{ value: '', label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
+          id="search-project" label={t('search.project')} value={projectId} onChange={setProjectId} testId="search-filter-project"
+          options={[{ value: '', label: t('search.allProjects') }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
         />
         <NativeSelect
-          id="search-kind" label="Kind" value={kind} testId="search-filter-kind" options={KIND_OPTIONS}
-          onChange={(value): void => { setKind(KIND_OPTIONS.find((o) => o.value === value)?.value ?? ''); }}
+          id="search-kind" label={t('search.kind')} value={kind} testId="search-filter-kind" options={kindOptions}
+          onChange={(value): void => { setKind(KINDS.find((k) => k === value) ?? ''); }}
         />
-        <NativeSelect id="search-range" label="When" value={range} onChange={setRange} testId="search-filter-range" options={RANGES} />
+        <NativeSelect id="search-range" label={t('search.when')} value={range} onChange={setRange} testId="search-filter-range"
+          options={RANGES.map((r) => ({ value: r.value, label: t(r.label) }))}
+        />
       </div>
       {shown?.index.stale === true ? (
         <Alert variant="warning" testId="search-stale-banner">
           <AlertDescription className="flex items-center justify-between gap-3">
             <span className="tabular-nums">
-              {`Search is behind by ${String(shown.index.behind_count)} ${shown.index.behind_count === 1 ? 'change' : 'changes'}; some results may be missing.`}
+              {t(shown.index.behind_count === 1 ? 'search.stale.one' : 'search.stale.other', { n: formatNumber(shown.index.behind_count, locale) })}
             </span>
             <Button variant="secondary" size="sm" testId="search-rebuild" disabled={busy === 'rebuild'} onClick={(): void => { void rebuild(); }}>
-              {busy === 'rebuild' ? 'Rebuilding…' : 'Rebuild index'}
+              {busy === 'rebuild' ? t('search.rebuilding') : t('search.rebuild')}
             </Button>
           </AlertDescription>
         </Alert>
       ) : null}
       {error !== null ? <p role="alert" className="text-[13px] text-status-error">{error}</p> : null}
-      <section aria-label="Results" className="flex min-h-0 flex-1 flex-col gap-2">
-        <SectionHeading title="Results" count={shown === null ? undefined : shown.hits.length} />
+      <section aria-label={t('search.results')} className="flex min-h-0 flex-1 flex-col gap-2">
+        <SectionHeading title={t('search.results')} count={shown === null ? undefined : shown.hits.length} />
         {shown === null ? (
-          <p className="text-[13px] text-muted-foreground">{q.trim().length > 0 && error === null ? 'Searching…' : 'Type a word to search.'}</p>
+          <p className="text-[13px] text-muted-foreground">{q.trim().length > 0 && error === null ? t('search.searching') : t('search.prompt')}</p>
         ) : shown.hits.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground" data-testid="search-no-results">Nothing matches these words.</p>
+          <p className="text-[13px] text-muted-foreground" data-testid="search-no-results">{t('search.noResults')}</p>
         ) : (
           <VirtualList
-            items={shown.hits} rowHeight={ROW_PX} ariaLabel="Search results" testId="search-results" className="h-[560px]"
+            items={shown.hits} rowHeight={ROW_PX} ariaLabel={t('search.resultsList')} testId="search-results" className="h-[560px]"
             rowKey={(hit, i): string => `${hit.kind}-${String(i)}`}
             hasMore={shown.next !== null} loadingMore={busy === 'more'}
             onLoadMore={(): void => {
@@ -145,7 +145,7 @@ export function SearchPage(props: SearchPageProps): ReactElement {
               >
                 <span className="flex items-baseline gap-2">
                   <span className="truncate font-medium text-foreground">{hit.title}</span>
-                  <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{formatAge(hit.updated_at_utc_ms, now)}</span>
+                  <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{formatRelative(Math.min(hit.updated_at_utc_ms, now), now, locale)}</span>
                 </span>
                 <span className="text-xs"><SearchSnippet hit={hit} /></span>
                 <span className="truncate text-[11px] text-muted-foreground">{hit.location_label}</span>

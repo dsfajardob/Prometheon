@@ -2,30 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DiagnosticCheckId, DiagnosticCheckItem, DiagnosticSeverity, DiagnosticsReport } from '@prometheon/contracts';
 import type { DiagnosticsApiClient } from '@prometheon/domain';
-import { ActionMenu, Badge, Button, DropdownMenuItem, PageContainer, PageHeader, SectionHeading, toast } from '@prometheon/ui';
-import type { BadgeTone } from '@prometheon/ui';
+import { ActionMenu, Badge, Button, DropdownMenuItem, PageContainer, PageHeader, SectionHeading, getLocale, toast, translate, useI18n } from '@prometheon/ui';
+import type { BadgeTone, MessageKey } from '@prometheon/ui';
 
-/** Every visible string of the page, in one place for the language catalogs. */
-const DIAGNOSTICS_COPY = {
-  title: 'Diagnostics',
-  description: 'Whether this computer has what Prometheon needs: Git, the CLIs and its data folder.',
-  rerun: 'Re-run checks',
-  rerunning: 'Checking…',
-  moreActions: 'More diagnostics actions',
-  copyJson: 'Copy JSON report',
-  copyPath: 'Copy data path',
-  copiedJson: 'The report is copied.',
-  copiedPath: 'The data path is copied.',
-  loading: 'Checking…',
-  noDaemon: 'Diagnostics are read from the daemon, which cannot be reached.',
-  readFailed: 'The checks could not be read.',
-  gitHint: 'Git is checked when Prometheon starts.',
-  severity: { ok: 'OK', warning: 'Warning', error: 'Needs a fix' },
-  groups: { git: 'Git', harness: 'CLIs', port: 'Ports', data_dir: 'Data folder', server: 'Local server' },
-} as const satisfies {
-  readonly severity: Readonly<Record<DiagnosticSeverity, string>>;
-  readonly groups: Readonly<Record<DiagnosticCheckId, string>>;
-  readonly [key: string]: unknown;
+/** The page's words, as catalog keys; the checks' own sentences are the daemon's. */
+const SEVERITY: Readonly<Record<DiagnosticSeverity, MessageKey>> = {
+  ok: 'diagnostics.severity.ok', warning: 'diagnostics.severity.warning', error: 'diagnostics.severity.error',
+};
+const GROUPS: Readonly<Record<DiagnosticCheckId, MessageKey>> = {
+  git: 'diagnostics.group.git', harness: 'diagnostics.group.harness', port: 'diagnostics.group.port', data_dir: 'diagnostics.group.data_dir', server: 'diagnostics.group.server',
 };
 
 const TONE: Readonly<Record<DiagnosticSeverity, BadgeTone>> = { ok: 'success', warning: 'warning', error: 'danger' };
@@ -40,6 +25,7 @@ function groupChecks(checks: readonly DiagnosticCheckItem[]): readonly (readonly
 
 function CheckRow(props: { readonly check: DiagnosticCheckItem; readonly testId: string }): ReactElement {
   const { check } = props;
+  const { t } = useI18n();
   const subject = check.subject ?? null;
   return (
     <li data-testid={props.testId} data-severity={check.severity} className="flex items-start gap-3 px-4 py-3">
@@ -52,7 +38,7 @@ function CheckRow(props: { readonly check: DiagnosticCheckItem; readonly testId:
         {check.remediation != null ? <p className="mt-1 text-xs text-muted-foreground">{check.remediation}</p> : null}
       </div>
       {/* One mark per row: the dot says OK; a row that needs something also says so in words. */}
-      {check.severity !== 'ok' ? <Badge tone={TONE[check.severity]}>{DIAGNOSTICS_COPY.severity[check.severity]}</Badge> : null}
+      {check.severity !== 'ok' ? <Badge tone={TONE[check.severity]}>{t(SEVERITY[check.severity])}</Badge> : null}
     </li>
   );
 }
@@ -69,6 +55,7 @@ export function DiagnosticsPage(props: DiagnosticsPageProps): ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(client !== null);
   const asked = useRef(0);
+  const { t } = useI18n();
 
   const read = useCallback((load: (c: DiagnosticsApiClient) => Promise<DiagnosticsReport>): void => {
     if (client === null) return;
@@ -80,7 +67,7 @@ export function DiagnosticsPage(props: DiagnosticsPageProps): ReactElement {
         if (mine !== asked.current) return;
         // A failed read shows no checks: never the last report as if it were current.
         setReport(null);
-        setError(err instanceof Error && err.message.length > 0 ? err.message : DIAGNOSTICS_COPY.readFailed);
+        setError(err instanceof Error && err.message.length > 0 ? err.message : translate(getLocale(), 'diagnostics.readFailed'));
         setBusy(false);
       },
     );
@@ -101,35 +88,35 @@ export function DiagnosticsPage(props: DiagnosticsPageProps): ReactElement {
     <div data-testid="page-diagnostics" className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-canvas text-foreground">
       <PageContainer>
         <PageHeader
-          title={DIAGNOSTICS_COPY.title}
-          description={DIAGNOSTICS_COPY.description}
-          meta={report !== null ? <Badge tone={TONE[report.overall]} testId="diagnostics-overall">{DIAGNOSTICS_COPY.severity[report.overall]}</Badge> : undefined}
+          title={t('shell.page.diagnostics')}
+          description={t('diagnostics.description')}
+          meta={report !== null ? <Badge tone={TONE[report.overall]} testId="diagnostics-overall">{t(SEVERITY[report.overall])}</Badge> : undefined}
           actions={(
             <>
               <Button type="button" size="sm" variant="primary" testId="diagnostics-rerun" disabled={client === null || busy} ariaBusy={busy} onClick={(): void => { setBusy(true); read((c) => c.rerunChecks()); }}>
-                {busy ? DIAGNOSTICS_COPY.rerunning : DIAGNOSTICS_COPY.rerun}
+                {busy ? t('diagnostics.checking') : t('diagnostics.rerun')}
               </Button>
-              <ActionMenu ariaLabel={DIAGNOSTICS_COPY.moreActions} testId="diagnostics-actions">
-                <DropdownMenuItem testId="diagnostics-copy-json" disabled={report === null} onSelect={(): void => { if (report !== null) copy(JSON.stringify(report, null, 2), DIAGNOSTICS_COPY.copiedJson); }}>
-                  {DIAGNOSTICS_COPY.copyJson}
+              <ActionMenu ariaLabel={t('diagnostics.moreActions')} testId="diagnostics-actions">
+                <DropdownMenuItem testId="diagnostics-copy-json" disabled={report === null} onSelect={(): void => { if (report !== null) copy(JSON.stringify(report, null, 2), t('diagnostics.copiedJson')); }}>
+                  {t('diagnostics.copyJson')}
                 </DropdownMenuItem>
-                <DropdownMenuItem testId="diagnostics-copy-path" disabled={dataPath === null} onSelect={(): void => { if (dataPath !== null) copy(dataPath, DIAGNOSTICS_COPY.copiedPath); }}>
-                  {DIAGNOSTICS_COPY.copyPath}
+                <DropdownMenuItem testId="diagnostics-copy-path" disabled={dataPath === null} onSelect={(): void => { if (dataPath !== null) copy(dataPath, t('diagnostics.copiedPath')); }}>
+                  {t('diagnostics.copyPath')}
                 </DropdownMenuItem>
               </ActionMenu>
             </>
           )}
         />
-        {client === null ? <p className="text-xs text-muted-foreground">{DIAGNOSTICS_COPY.noDaemon}</p> : null}
+        {client === null ? <p className="text-xs text-muted-foreground">{t('diagnostics.noDaemon')}</p> : null}
         {error !== null ? <p role="alert" data-testid="diagnostics-error" className="text-xs text-status-error">{error}</p> : null}
-        {client !== null && report === null && error === null ? <p className="text-xs text-muted-foreground">{DIAGNOSTICS_COPY.loading}</p> : null}
+        {client !== null && report === null && error === null ? <p className="text-xs text-muted-foreground">{t('diagnostics.checking')}</p> : null}
         {report !== null ? groupChecks(report.checks).map(([id, checks]) => (
-          <section key={id} aria-label={DIAGNOSTICS_COPY.groups[id]} className="flex flex-col gap-3">
+          <section key={id} aria-label={t(GROUPS[id])} className="flex flex-col gap-3">
             <SectionHeading
-              title={DIAGNOSTICS_COPY.groups[id]}
+              title={t(GROUPS[id])}
               testId={`diagnostics-group-${id}`}
               count={checks.length > 1 ? checks.length : undefined}
-              hint={id === 'git' ? DIAGNOSTICS_COPY.gitHint : undefined}
+              hint={id === 'git' ? t('diagnostics.gitHint') : undefined}
             />
             <ul className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
               {checks.map((check, i) => <CheckRow key={`${check.subject ?? ''}-${String(i)}`} check={check} testId={`diagnostics-check-${id}-${String(i)}`} />)}

@@ -13,31 +13,29 @@ import {
   ActionMenu, Alert, AlertDescription, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle, AlertTitle, Button, Dialog, DialogContent, DialogDescription, DialogFooter,
   DialogHeader, DialogTitle, DropdownMenuItem, FieldErrorText, FolderPickerModal, Input, NativeSelect,
-  SectionHeading, Separator, SettingRow, StatTile,
+  SectionHeading, Separator, SettingRow, StatTile, formatNumber, getLocale, translate, useI18n,
 } from '@prometheon/ui';
+import type { Locale } from '@prometheon/ui';
 import { FolderOpen } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { RecentlyDeletedPanel } from './RecentlyDeletedPanel';
 import { SettingsClientsContext } from './SettingsPage';
 
 /** The daemon's reason codes in words; any other reason shows the daemon's own sentence. */
-const REASONS: Readonly<Record<string, string>> = {
-  unknown_setting: 'This version has no such setting.',
-  out_of_range: 'The value is outside the allowed range.',
-  invalid_field: 'The value is not valid for this setting.',
-};
+const REASONS = {
+  unknown_setting: 'settings.storage.reason.unknown',
+  out_of_range: 'settings.storage.reason.range',
+  invalid_field: 'settings.storage.reason.invalid',
+} as const;
 
-const COUNT_ROWS: readonly (readonly [keyof BackupContentCounts, string])[] = [
-  ['sessions', 'Sessions'], ['runs', 'Runs'], ['cards', 'Cards'],
-  ['agents', 'Agents'], ['documents', 'Documents'], ['assets', 'Assets'],
-];
+const COUNT_ROWS: readonly (keyof BackupContentCounts)[] = ['sessions', 'runs', 'cards', 'agents', 'documents', 'assets'];
 
-const USAGE_BUCKETS: readonly { readonly id: string; readonly label: string; readonly cats: readonly StorageUsageCategory[] }[] = [
-  { id: 'sessions', label: 'Sessions', cats: ['database'] },
-  { id: 'blobs', label: 'Blobs', cats: ['assets'] },
-  { id: 'worktrees', label: 'Worktrees', cats: ['worktrees'] },
-  { id: 'backups', label: 'Backups', cats: ['backups'] },
-  { id: 'other', label: 'Runs & other', cats: ['runs', 'documents', 'other'] },
+const USAGE_BUCKETS: readonly { readonly id: 'sessions' | 'blobs' | 'worktrees' | 'backups' | 'other'; readonly cats: readonly StorageUsageCategory[] }[] = [
+  { id: 'sessions', cats: ['database'] },
+  { id: 'blobs', cats: ['assets'] },
+  { id: 'worktrees', cats: ['worktrees'] },
+  { id: 'backups', cats: ['backups'] },
+  { id: 'other', cats: ['runs', 'documents', 'other'] },
 ];
 
 interface WorkspaceTarget {
@@ -48,7 +46,8 @@ interface WorkspaceTarget {
 }
 
 function reasonText(refusal: FieldValidationError): string {
-  return REASONS[refusal.code] ?? refusal.message;
+  const code = refusal.code;
+  return code === 'unknown_setting' || code === 'out_of_range' || code === 'invalid_field' ? translate(getLocale(), REASONS[code]) : refusal.message;
 }
 
 function errorText(err: unknown, fallback: string): string {
@@ -60,8 +59,9 @@ function jsonBody(text: string): Blob {
   return new Blob([text], { type: 'application/json' });
 }
 
-function count(n: number, one: string, many: string): string {
-  return `${String(n)} ${n === 1 ? one : many}`;
+type Counted = 'project' | 'file' | 'knownProject' | 'setting' | 'change';
+function count(locale: Locale, n: number, noun: Counted): string {
+  return translate(locale, n === 1 ? `settings.storage.count.${noun}.one` : `settings.storage.count.${noun}.other`, { n: formatNumber(n, locale) });
 }
 
 function joinBackupFile(folder: string, label: string): string {
@@ -98,22 +98,24 @@ function RefusedList(props: { readonly refused: readonly FieldValidationError[];
 
 function PathRow(props: { readonly label: string; readonly description: string; readonly path: string | null; readonly testId: string }): ReactElement {
   const { label, description, path, testId } = props;
+  const { t } = useI18n();
   const copy = (): void => {
     if (path !== null && navigator.clipboard !== undefined) void navigator.clipboard.writeText(path).catch((): void => undefined);
   };
   return (
     <SettingRow label={label} description={description} source="app_default" testId={testId}>
       <span className="max-w-80 truncate font-mono text-xs text-foreground" title={path ?? undefined} data-testid={`${testId}-path`}>{path ?? '…'}</span>
-      <Button variant="ghost" size="xs" disabled={path === null} testId={`${testId}-copy`} ariaLabel={`Copy ${label.toLowerCase()}`} onClick={copy}>Copy</Button>
+      <Button variant="ghost" size="xs" disabled={path === null} testId={`${testId}-copy`} ariaLabel={t('settings.storage.copyLabel', { label: label.toLowerCase() })} onClick={copy}>{t('settings.storage.copy')}</Button>
     </SettingRow>
   );
 }
 
 function TargetSelector(props: { readonly id: string; readonly targets: readonly WorkspaceTarget[]; readonly active: WorkspaceTarget | null; readonly disabled?: boolean; readonly onChange: (key: string) => void }): ReactElement | null {
   const { id, targets, active, disabled = false, onChange } = props;
+  const { t } = useI18n();
   if (active === null) return null;
-  if (targets.length === 1) return <p className="text-muted-foreground">Project: <span className="font-medium text-foreground">{active.label}</span></p>;
-  return <NativeSelect id={id} label="Project" value={active.key} disabled={disabled} testId={id} options={targets.map((t) => ({ value: t.key, label: t.label }))} onChange={onChange} />;
+  if (targets.length === 1) return <p className="text-muted-foreground">{t('settings.storage.projectColon')} <span className="font-medium text-foreground">{active.label}</span></p>;
+  return <NativeSelect id={id} label={t('settings.storage.project')} value={active.key} disabled={disabled} testId={id} options={targets.map((target) => ({ value: target.key, label: target.label }))} onChange={onChange} />;
 }
 
 /** Data and storage: disk usage, workspace backup/restore, settings export/import, and reset. */
@@ -139,6 +141,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
   const [error, setError] = useState<{ readonly at: 'export' | 'import'; readonly text: string } | null>(null);
   const [resetOpen, setResetOpen] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
+  const { t, locale } = useI18n();
 
   const refreshUsage = useCallback(async (): Promise<void> => {
     if (storageClient == null) return;
@@ -166,7 +169,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
     return Array.from(map.values());
   }, [projects, usage]);
 
-  const activeTarget = targets.find((t) => t.key === selectedKey) ?? (activeProjectId !== null ? targets.find((t) => t.projectId === activeProjectId) : undefined) ?? targets[0] ?? null;
+  const activeTarget = targets.find((target) => target.key === selectedKey) ?? (activeProjectId !== null ? targets.find((target) => target.projectId === activeProjectId) : undefined) ?? targets[0] ?? null;
 
   const run = async (at: 'export' | 'import', work: () => Promise<void>, fallback: string): Promise<void> => {
     setBusy(true);
@@ -178,7 +181,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
   const exportFile = (): Promise<void> => run('export', async () => {
     if (workerClient == null) return;
     const file = await workerClient.exportSettings();
-    if (typeof URL.createObjectURL !== 'function') throw new Error('The export could not be saved here: this window cannot download files.');
+    if (typeof URL.createObjectURL !== 'function') throw new Error(t('settings.storage.exportNoDownload'));
     try {
       const url = URL.createObjectURL(new Blob([`${JSON.stringify(file, null, 2)}\n`], { type: 'application/json' }));
       const anchor = document.createElement('a');
@@ -193,9 +196,9 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
       // Defer revoke so WKWebView / WebKit can read the blob URL before it is released.
       window.setTimeout((): void => { URL.revokeObjectURL(url); }, 1000);
     } catch {
-      throw new Error('The export could not be saved here: this window refused the download.');
+      throw new Error(t('settings.storage.exportRefused'));
     }
-  }, 'The settings could not be exported.');
+  }, t('settings.storage.exportFailed'));
 
   // The file is read once. The secret scan runs on that text first; a file it refuses is never
   // sent. The write later sends the very text the preview showed, even if the file changed since.
@@ -204,11 +207,11 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
     if (workerClient == null) return;
     const text = await file.text();
     if (findSecretPatternMatches(text).length > 0) {
-      setError({ at: 'import', text: 'This file holds what looks like a key or token, so it was not sent. Remove it and try again.' });
+      setError({ at: 'import', text: t('settings.storage.secretRefused') });
       return;
     }
     setPending({ text, preview: await workerClient.importSettings(jsonBody(text), true) });
-  }, 'The file could not be read as settings.');
+  }, t('settings.storage.readFailed'));
 
   const confirmImport = (): Promise<void> => run('import', async () => {
     if (workerClient == null || pending === null) return;
@@ -216,7 +219,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
     setPending(null);
     setApplied(result);
     await useAppSettingsStore.getState().load(workerClient);
-  }, 'The settings were not imported.');
+  }, t('settings.storage.importFailed'));
 
   const reset = (): Promise<void> => run('import', async () => {
     setResetOpen(false);
@@ -224,7 +227,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
     if (workerClient == null) return;
     await workerClient.resetSettings();
     await useAppSettingsStore.getState().load(workerClient);
-  }, 'The settings were not reset.');
+  }, t('settings.storage.resetFailed'));
 
   const cleanUp = async (): Promise<void> => {
     if (retention === null) return;
@@ -232,7 +235,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
     try {
       setCleanup({ busy: false, result: await retention.cleanUpBlobs(), error: null });
       await refreshUsage().catch((): void => undefined);
-    } catch (err: unknown) { setCleanup({ busy: false, result: null, error: errorText(err, 'Unused files could not be cleaned up.') }); }
+    } catch (err: unknown) { setCleanup({ busy: false, result: null, error: errorText(err, t('settings.storage.cleanupFailed')) }); }
   };
 
   const toggleDailyBackup = async (enabled: boolean): Promise<void> => {
@@ -241,7 +244,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
     try {
       setDailyBackup((await storageClient.updateSettings({ daily_backup_enabled: enabled })).daily_backup);
       setDailyState({ busy: false, error: null });
-    } catch (err: unknown) { setDailyState({ busy: false, error: errorText(err, 'Could not update daily backup setting.') }); }
+    } catch (err: unknown) { setDailyState({ busy: false, error: errorText(err, t('settings.storage.dailyFailed')) }); }
   };
 
   const confirmBackup = async (): Promise<void> => {
@@ -252,7 +255,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
       const created = await storageClient.createBackup({ ...targetPayload(activeTarget), ...(dest ? { destination: dest } : {}) });
       setBackup({ open: false, dest: '', picker: false, busy: false, error: null, result: created });
       await refreshUsage().catch((): void => undefined);
-    } catch (err: unknown) { setBackup((b) => ({ ...b, busy: false, error: errorText(err, 'The backup could not be created.') })); }
+    } catch (err: unknown) { setBackup((b) => ({ ...b, busy: false, error: errorText(err, t('settings.storage.backupFailed')) })); }
   };
 
   const runRestorePreview = async (): Promise<void> => {
@@ -261,7 +264,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
     try {
       const next = await storageClient.previewRestore({ ...targetPayload(activeTarget), archive_path: restore.path.trim() });
       setRestore((r) => ({ ...r, busy: false, preview: next }));
-    } catch (err: unknown) { setRestore((r) => ({ ...r, busy: false, preview: null, error: errorText(err, 'The backup archive could not be verified.') })); }
+    } catch (err: unknown) { setRestore((r) => ({ ...r, busy: false, preview: null, error: errorText(err, t('settings.storage.verifyFailed')) })); }
   };
 
   const confirmRestore = async (): Promise<void> => {
@@ -273,7 +276,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
       await refreshUsage().catch((): void => undefined);
     } catch (err: unknown) {
       const conflict = err instanceof Spec002ApiError && err.status === 409;
-      setRestore((r) => ({ ...r, busy: false, conflict: conflict ? errorText(err, 'Cannot restore while runs are actively executing.') : null, error: conflict ? null : errorText(err, 'The backup could not be restored.') }));
+      setRestore((r) => ({ ...r, busy: false, conflict: conflict ? errorText(err, t('settings.storage.restoreBusy')) : null, error: conflict ? null : errorText(err, t('settings.storage.restoreFailed')) }));
     }
   };
 
@@ -290,31 +293,34 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
   };
   const closeBackup = (): void => { if (!backup.busy) setBackup((b) => ({ ...b, open: false, error: null })); };
   const closeRestore = (): void => { if (!restore.busy) setRestore((r) => ({ ...r, open: false, preview: null, error: null, conflict: null })); };
+  const usageHint = usage === null ? undefined : `${count(locale, usage.workspaces.length, 'project')} · ${count(locale, usage.total_files, 'file')}`;
   const fmtUsage = (bytes: number): string => (storageClient == null ? '—' : usage === null ? '…' : formatBytes(bytes));
 
   return (
     <div className="flex max-w-2xl flex-col gap-6" data-testid="settings-section-data">
       <div className="flex flex-col gap-3" data-testid="settings-data-usage">
         <SectionHeading
-          title="Storage usage" testId="settings-data-usage-heading" hint={usage === null ? undefined : `${count(usage.workspaces.length, 'project', 'projects')} · ${count(usage.total_files, 'file', 'files')}`}
+          title={t('settings.entry.data-usage')} testId="settings-data-usage-heading" hint={usageHint}
           actions={(
-            <ActionMenu ariaLabel="More actions for storage" testId="settings-data-usage-actions">
+            <ActionMenu ariaLabel={t('settings.storage.usageMoreActions')} testId="settings-data-usage-actions">
               <DropdownMenuItem disabled={retention === null || cleanup.busy} testId="settings-data-cleanup" onSelect={(): void => { void cleanUp(); }}>
-                Clean up unused files
+                {t('settings.storage.cleanup')}
               </DropdownMenuItem>
             </ActionMenu>
           )}
         />
         <div className="grid grid-cols-3 gap-3" data-testid="settings-data-usage-grid">
-          <StatTile label="Projects" value={fmtUsage(usage?.total_bytes ?? 0)} hint={usage === null ? undefined : `${count(usage.workspaces.length, 'project', 'projects')} · ${count(usage.total_files, 'file', 'files')}`} testId="settings-data-usage-projects" valueTestId="settings-data-usage-projects-value" />
+          <StatTile label={t('settings.section.projects')} value={fmtUsage(usage?.total_bytes ?? 0)} hint={usageHint} testId="settings-data-usage-projects" valueTestId="settings-data-usage-projects-value" />
           {USAGE_BUCKETS.map((b) => {
             const totals = catTotals(usage, b.cats);
-            return <StatTile key={b.id} label={b.label} value={fmtUsage(totals.bytes)} hint={usage === null ? undefined : count(totals.files, 'file', 'files')} testId={`settings-data-usage-${b.id}`} valueTestId={`settings-data-usage-${b.id}-value`} />;
+            return <StatTile key={b.id} label={t(`settings.storage.bucket.${b.id}`)} value={fmtUsage(totals.bytes)} hint={usage === null ? undefined : count(locale, totals.files, 'file')} testId={`settings-data-usage-${b.id}`} valueTestId={`settings-data-usage-${b.id}-value`} />;
           })}
         </div>
         {cleanup.result !== null ? (
           <p className="text-xs text-muted-foreground tabular-nums" role="status" data-testid="settings-data-cleanup-result">
-            {cleanup.result.blobs_removed === 0 ? 'No unused files to remove.' : `Removed ${count(cleanup.result.blobs_removed, 'unused file', 'unused files')} (${formatBytes(cleanup.result.bytes_removed)}).`}
+            {cleanup.result.blobs_removed === 0
+              ? t('settings.storage.cleanupNone')
+              : t(cleanup.result.blobs_removed === 1 ? 'settings.storage.cleanupRemoved.one' : 'settings.storage.cleanupRemoved.other', { n: formatNumber(cleanup.result.blobs_removed, locale), size: formatBytes(cleanup.result.bytes_removed) })}
           </p>
         ) : null}
         <FieldErrorText message={cleanup.error} testId="settings-data-cleanup-error" />
@@ -322,29 +328,29 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
 
       <div className="flex flex-col gap-2" data-testid="settings-data-backups">
         <SectionHeading
-          title="Backups and restore" testId="settings-data-backups-heading"
+          title={t('settings.storage.backups')} testId="settings-data-backups-heading"
           actions={(
             <>
-              <Button variant="secondary" size="sm" disabled={backupDisabled} testId="settings-restore-open" onClick={(): void => { setRestore((r) => ({ ...r, open: true, preview: null, error: null, conflict: null })); }}>Restore…</Button>
-              <Button variant="primary" size="sm" disabled={backupDisabled} testId="settings-backup-open" onClick={(): void => { setBackup((b) => ({ ...b, open: true, error: null })); }}>Back up now</Button>
+              <Button variant="secondary" size="sm" disabled={backupDisabled} testId="settings-restore-open" onClick={(): void => { setRestore((r) => ({ ...r, open: true, preview: null, error: null, conflict: null })); }}>{t('settings.storage.restoreOpen')}</Button>
+              <Button variant="primary" size="sm" disabled={backupDisabled} testId="settings-backup-open" onClick={(): void => { setBackup((b) => ({ ...b, open: true, error: null })); }}>{t('settings.storage.backUpNow')}</Button>
             </>
           )}
         />
-        <SettingRow label="Daily automatic backup" description="Saves a credential-free backup for each project once every 24 hours. Off until you turn it on." source={dailyEnabled ? 'user' : 'app_default'} error={dailyState.error} testId="settings-data-daily-backup" focused={focusedEntryId === 'data-daily-backup'}>
+        <SettingRow label={t('settings.entry.data-daily-backup')} description={t('settings.storage.dailyHint')} source={dailyEnabled ? 'user' : 'app_default'} error={dailyState.error} testId="settings-data-daily-backup" focused={focusedEntryId === 'data-daily-backup'}>
           {(control) => (
             <input {...control} type="checkbox" role="switch" aria-checked={dailyEnabled} checked={dailyEnabled} disabled={storageClient == null || dailyState.busy} data-testid="settings-data-daily-backup-switch" className="size-4 accent-primary disabled:opacity-50" onChange={(e): void => { void toggleDailyBackup(e.currentTarget.checked); }} />
           )}
         </SettingRow>
         {backup.result !== null ? (
           <Alert variant="success" testId="settings-backup-result">
-            <AlertTitle>Backup saved</AlertTitle>
+            <AlertTitle>{t('settings.storage.backupSaved')}</AlertTitle>
             <AlertDescription><span className="font-mono">{backup.result.archive_path}</span> <span className="tabular-nums text-muted-foreground">({formatBytes(backup.result.manifest.total_bytes)})</span></AlertDescription>
           </Alert>
         ) : null}
         {restore.result !== null ? (
           <Alert variant="success" testId="settings-restore-result">
-            <AlertTitle>Workspace restored</AlertTitle>
-            <AlertDescription>{restore.result.fallback_backup_path != null ? <>Fallback snapshot kept at <span className="font-mono">{restore.result.fallback_backup_path}</span>.</> : 'Workspace files have been restored from the backup.'}</AlertDescription>
+            <AlertTitle>{t('settings.storage.restored')}</AlertTitle>
+            <AlertDescription>{restore.result.fallback_backup_path != null ? <>{t('settings.storage.fallbackKept')} <span className="font-mono">{restore.result.fallback_backup_path}</span>.</> : t('settings.storage.restoredBody')}</AlertDescription>
           </Alert>
         ) : null}
       </div>
@@ -360,34 +366,34 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
       <Separator />
 
       <div className="flex flex-col">
-      <SectionHeading title="Settings and locations" actions={(
-        <ActionMenu ariaLabel="More actions for data and storage" testId="settings-data-actions">
+      <SectionHeading title={t('settings.storage.locations')} actions={(
+        <ActionMenu ariaLabel={t('settings.storage.moreActions')} testId="settings-data-actions">
           <DropdownMenuItem destructive disabled={disabled} testId="settings-data-reset" onSelect={(): void => { setResetOpen(true); }}>
-            Reset all settings
+            {t('settings.storage.resetAll')}
           </DropdownMenuItem>
         </ActionMenu>
       )} />
-      <PathRow label="Settings folder" description="Where the app keeps its settings, agents and flows." path={storage?.data_dir ?? null} testId="settings-data-folder" />
-      <PathRow label="Settings file" description="Your preferences from this screen, as one file." path={storage?.settings_file ?? null} testId="settings-data-file" />
+      <PathRow label={t('settings.storage.folder')} description={t('settings.storage.folderHint')} path={storage?.data_dir ?? null} testId="settings-data-folder" />
+      <PathRow label={t('settings.storage.file')} description={t('settings.storage.fileHint')} path={storage?.settings_file ?? null} testId="settings-data-file" />
       <SettingRow
-        label="Project work" description="Each project keeps its sessions, runs and outputs in its own .prometheon folder."
+        label={t('settings.entry.data-projects')} description={t('settings.storage.projectWorkHint')}
         source="app_default" testId="settings-data-projects" focused={focusedEntryId === 'data-projects'}
       >
         <span className="text-sm text-muted-foreground tabular-nums" data-testid="settings-data-project-count">
-          {storage === null ? '…' : count(storage.known_workspace_count, 'known project', 'known projects')}
+          {storage === null ? '…' : count(locale, storage.known_workspace_count, 'knownProject')}
         </span>
         <Button variant="link" size="xs" testId="settings-data-open-projects" onClick={(): void => { useNavigationStore.getState().openSettings('projects'); }}>
-          Projects
+          {t('settings.section.projects')}
         </Button>
       </SettingRow>
       <SettingRow
-        label="Export settings" description="Saves your preferences as prometheon-settings.json to move them to another machine."
+        label={t('settings.entry.data-export')} description={t('settings.storage.exportHint')}
         source="app_default" error={error?.at === 'export' ? error.text : null} testId="settings-data-export" focused={focusedEntryId === 'data-export'}
       >
-        <Button variant="secondary" size="sm" disabled={disabled} testId="settings-data-export-button" onClick={(): void => { void exportFile(); }}>Export</Button>
+        <Button variant="secondary" size="sm" disabled={disabled} testId="settings-data-export-button" onClick={(): void => { void exportFile(); }}>{t('settings.storage.export')}</Button>
       </SettingRow>
       <SettingRow
-        label="Import settings" description="Shows what would change before anything is written."
+        label={t('settings.entry.data-import')} description={t('settings.storage.importHint')}
         source="app_default" error={error?.at === 'import' && preview === null ? error.text : null} testId="settings-data-import" focused={focusedEntryId === 'data-import'}
       >
         <input
@@ -395,13 +401,13 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
           data-testid="settings-data-import-file"
           onChange={(e): void => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (file !== undefined) void previewFile(file); }}
         />
-        <Button variant="secondary" size="sm" disabled={disabled} testId="settings-data-import-button" onClick={(): void => { fileInput.current?.click(); }}>Import…</Button>
+        <Button variant="secondary" size="sm" disabled={disabled} testId="settings-data-import-button" onClick={(): void => { fileInput.current?.click(); }}>{t('settings.storage.importOpen')}</Button>
       </SettingRow>
       {applied !== null ? (
         <div className="flex flex-col gap-2 py-3 text-sm" role="status" data-testid="settings-data-import-result">
           <p className="text-foreground">
-            {applied.changed.length === 0 ? 'Nothing changed.' : `${count(applied.changed.length, 'setting', 'settings')} imported.`}
-            {applied.refused.length > 0 ? ` ${count(applied.refused.length, 'setting was', 'settings were')} left as they were:` : ''}
+            {applied.changed.length === 0 ? t('settings.storage.nothingChanged') : t('settings.storage.imported', { settings: count(locale, applied.changed.length, 'setting') })}
+            {applied.refused.length > 0 ? ` ${t(applied.refused.length === 1 ? 'settings.storage.leftAsIs.one' : 'settings.storage.leftAsIs.other', { n: formatNumber(applied.refused.length, locale) })}` : ''}
           </p>
           <RefusedList refused={applied.refused} testId="settings-data-import-result-refused" />
         </div>
@@ -411,33 +417,33 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
       <Dialog open={backup.open} onOpenChange={(open): void => { if (!open) closeBackup(); }}>
         <DialogContent testId="settings-backup-dialog" showCloseButton={!backup.busy}>
           <DialogHeader>
-            <DialogTitle>Back up workspace</DialogTitle>
-            <DialogDescription>Writes a single BLAKE3-verified archive with workspace state only — no credentials or environment values.</DialogDescription>
+            <DialogTitle>{t('settings.storage.backupTitle')}</DialogTitle>
+            <DialogDescription>{t('settings.storage.backupBody')}</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3 px-5 py-4 text-xs">
             <TargetSelector id="settings-backup-workspace" targets={targets} active={activeTarget} disabled={backup.busy} onChange={setSelectedKey} />
             <div className="flex flex-col gap-1">
-              <label htmlFor="settings-backup-destination" className="text-xs font-medium text-foreground">Destination file</label>
+              <label htmlFor="settings-backup-destination" className="text-xs font-medium text-foreground">{t('settings.storage.destination')}</label>
               <div className="flex items-center gap-2">
-                <Input id="settings-backup-destination" value={backup.dest} disabled={backup.busy} testId="settings-backup-destination" placeholder="Default (.prometheon/backups/)" className="font-mono" onChange={(e): void => { const v = e.currentTarget.value; setBackup((b) => ({ ...b, dest: v })); }} />
+                <Input id="settings-backup-destination" value={backup.dest} disabled={backup.busy} testId="settings-backup-destination" placeholder={t('settings.storage.destinationDefault')} className="font-mono" onChange={(e): void => { const v = e.currentTarget.value; setBackup((b) => ({ ...b, dest: v })); }} />
                 {onBrowseDirectory !== undefined ? (
-                  <Button variant="secondary" size="sm" disabled={backup.busy} testId="settings-backup-browse" onClick={(): void => { setBackup((b) => ({ ...b, picker: true })); }}><FolderOpen className="size-3.5" aria-hidden="true" /><span>Browse</span></Button>
+                  <Button variant="secondary" size="sm" disabled={backup.busy} testId="settings-backup-browse" onClick={(): void => { setBackup((b) => ({ ...b, picker: true })); }}><FolderOpen className="size-3.5" aria-hidden="true" /><span>{t('settings.storage.browse')}</span></Button>
                 ) : null}
               </div>
-              <p className="text-muted-foreground">Leave blank to save inside the project&apos;s .prometheon/backups folder.</p>
+              <p className="text-muted-foreground">{t('settings.storage.destinationHint')}</p>
             </div>
             <FieldErrorText message={backup.error} testId="settings-backup-error" />
           </div>
           <DialogFooter>
-            <Button variant="secondary" size="sm" disabled={backup.busy} testId="settings-backup-cancel" onClick={closeBackup}>Cancel</Button>
-            <Button variant="primary" size="sm" disabled={backup.busy || activeTarget === null} testId="settings-backup-confirm" onClick={(): void => { void confirmBackup(); }}>Create backup</Button>
+            <Button variant="secondary" size="sm" disabled={backup.busy} testId="settings-backup-cancel" onClick={closeBackup}>{t('ui.common.cancel')}</Button>
+            <Button variant="primary" size="sm" disabled={backup.busy || activeTarget === null} testId="settings-backup-confirm" onClick={(): void => { void confirmBackup(); }}>{t('settings.storage.createBackup')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {onBrowseDirectory !== undefined ? (
         <FolderPickerModal
-          isOpen={backup.picker} title="Select backup destination folder" initialPath={activeTarget?.workspaceRoot} requireWritable
+          isOpen={backup.picker} title={t('settings.storage.pickFolder')} initialPath={activeTarget?.workspaceRoot} requireWritable
           onBrowse={onBrowseDirectory} onCheckFolder={onCheckDirectory} onCreateFolder={onCreateDirectory}
           onSelect={(dir): void => { setBackup((b) => ({ ...b, picker: false, dest: joinBackupFile(dir, activeTarget?.label ?? 'workspace') })); }}
           onClose={(): void => { setBackup((b) => ({ ...b, picker: false })); }}
@@ -447,48 +453,48 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
       <Dialog open={restore.open} onOpenChange={(open): void => { if (!open) closeRestore(); }}>
         <DialogContent testId="settings-restore-dialog" showCloseButton={!restore.busy}>
           <DialogHeader>
-            <DialogTitle>Restore workspace backup</DialogTitle>
-            <DialogDescription>Previews every replaced record and file before modifying the workspace.</DialogDescription>
+            <DialogTitle>{t('settings.storage.restoreTitle')}</DialogTitle>
+            <DialogDescription>{t('settings.storage.restoreBody')}</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3 px-5 py-4 text-xs">
             <TargetSelector id="settings-restore-workspace" targets={targets} active={activeTarget} disabled={restore.busy} onChange={(v): void => { setSelectedKey(v); setRestore((r) => ({ ...r, preview: null, error: null, conflict: null })); }} />
             <div className="flex flex-col gap-1">
-              <label htmlFor="settings-restore-path" className="text-xs font-medium text-foreground">Backup archive path</label>
+              <label htmlFor="settings-restore-path" className="text-xs font-medium text-foreground">{t('settings.storage.archivePath')}</label>
               <div className="flex items-center gap-2">
                 <Input id="settings-restore-path" value={restore.path} disabled={restore.busy} testId="settings-restore-path" placeholder="/path/to/backup.prometheon-backup" className="font-mono" onChange={(e): void => { const v = e.currentTarget.value; setRestore((r) => ({ ...r, path: v, preview: null, error: null, conflict: null })); }} />
-                <Button variant="secondary" size="sm" disabled={restore.busy || !restore.path.trim()} testId="settings-restore-preview-button" onClick={(): void => { void runRestorePreview(); }}>Preview</Button>
+                <Button variant="secondary" size="sm" disabled={restore.busy || !restore.path.trim()} testId="settings-restore-preview-button" onClick={(): void => { void runRestorePreview(); }}>{t('settings.storage.preview')}</Button>
               </div>
             </div>
             {restore.preview !== null ? (
               <>
                 <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-3" data-testid="settings-restore-preview-counts">
                   <div className="flex items-center justify-between gap-2 text-muted-foreground tabular-nums">
-                    <span>Archive size: <strong className="font-medium text-foreground">{formatBytes(restore.preview.total_bytes)}</strong></span>
-                    <span>{String(restore.preview.replacements.files_replaced)} files replaced, {String(restore.preview.replacements.files_added)} added, {String(restore.preview.replacements.files_removed)} removed</span>
+                    <span>{t('settings.storage.archiveSize')} <strong className="font-medium text-foreground">{formatBytes(restore.preview.total_bytes)}</strong></span>
+                    <span>{t('settings.storage.fileChanges', { replaced: restore.preview.replacements.files_replaced, added: restore.preview.replacements.files_added, removed: restore.preview.replacements.files_removed })}</span>
                   </div>
                   <dl className="grid grid-cols-2 gap-x-4 gap-y-1 tabular-nums">
-                    {COUNT_ROWS.map(([key, label]) => (
+                    {COUNT_ROWS.map((key) => (
                       <div key={key} className="flex items-center justify-between gap-2">
-                        <dt className="text-muted-foreground">{label}</dt>
-                        <dd className="text-foreground">{String(restore.preview?.replacements.replaced[key] ?? 0)} replaced → {String(restore.preview?.replacements.incoming[key] ?? 0)}</dd>
+                        <dt className="text-muted-foreground">{t(`settings.storage.counts.${key}`)}</dt>
+                        <dd className="text-foreground">{t('settings.storage.replacedTo', { replaced: restore.preview?.replacements.replaced[key] ?? 0, incoming: restore.preview?.replacements.incoming[key] ?? 0 })}</dd>
                       </div>
                     ))}
                   </dl>
-                  {restore.preview.needs_schema_upgrade ? <p className="text-muted-foreground">Older backup schema will upgrade automatically on next write.</p> : null}
+                  {restore.preview.needs_schema_upgrade ? <p className="text-muted-foreground">{t('settings.storage.schemaUpgrade')}</p> : null}
                 </div>
                 <Alert variant="default" testId="settings-restore-fallback-note">
-                  <AlertTitle>{restore.preview.creates_fallback_snapshot ? 'Fallback snapshot protection enabled' : 'No existing workspace files to snapshot'}</AlertTitle>
-                  <AlertDescription>{restore.preview.creates_fallback_snapshot ? 'A safety fallback snapshot of the current workspace is saved automatically before replacing files and restored on failure.' : 'The workspace has no managed files yet; backup files will be unpacked directly.'}</AlertDescription>
+                  <AlertTitle>{t(restore.preview.creates_fallback_snapshot ? 'settings.storage.fallbackOn' : 'settings.storage.fallbackNone')}</AlertTitle>
+                  <AlertDescription>{t(restore.preview.creates_fallback_snapshot ? 'settings.storage.fallbackOnBody' : 'settings.storage.fallbackNoneBody')}</AlertDescription>
                 </Alert>
               </>
             ) : null}
             {restore.conflict !== null ? (
-              <Alert variant="warning" testId="settings-restore-conflict"><AlertTitle>Restore blocked by active runs</AlertTitle><AlertDescription>{restore.conflict}</AlertDescription></Alert>
+              <Alert variant="warning" testId="settings-restore-conflict"><AlertTitle>{t('settings.storage.restoreBlocked')}</AlertTitle><AlertDescription>{restore.conflict}</AlertDescription></Alert>
             ) : <FieldErrorText message={restore.error} testId="settings-restore-error" />}
           </div>
           <DialogFooter>
-            <Button variant="secondary" size="sm" disabled={restore.busy} testId="settings-restore-cancel" onClick={closeRestore}>Cancel</Button>
-            <Button variant="danger" size="sm" disabled={restore.busy || restore.preview === null} testId="settings-restore-confirm" onClick={(): void => { void confirmRestore(); }}>Restore backup</Button>
+            <Button variant="secondary" size="sm" disabled={restore.busy} testId="settings-restore-cancel" onClick={closeRestore}>{t('ui.common.cancel')}</Button>
+            <Button variant="danger" size="sm" disabled={restore.busy || restore.preview === null} testId="settings-restore-confirm" onClick={(): void => { void confirmRestore(); }}>{t('settings.storage.restoreConfirm')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -496,12 +502,12 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
       <Dialog open={preview !== null} onOpenChange={(open): void => { if (!open) closePreview(); }}>
         <DialogContent testId="settings-data-preview" showCloseButton={!writing}>
           <DialogHeader>
-            <DialogTitle>Import these settings?</DialogTitle>
-            <DialogDescription>Nothing is written until you confirm. Projects, agents and flows are not touched.</DialogDescription>
+            <DialogTitle>{t('settings.storage.importTitle')}</DialogTitle>
+            <DialogDescription>{t('settings.storage.importBody')}</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3 px-5 py-4 text-sm">
             <p className="text-foreground tabular-nums" data-testid="settings-data-preview-counts">
-              {count(preview?.changed.length ?? 0, 'change', 'changes')}, {String(preview?.unchanged.length ?? 0)} unchanged, {String(preview?.refused.length ?? 0)} refused
+              {t('settings.storage.previewCounts', { changes: count(locale, preview?.changed.length ?? 0, 'change'), unchanged: preview?.unchanged.length ?? 0, refused: preview?.refused.length ?? 0 })}
             </p>
             {(preview?.changed.length ?? 0) > 0 ? (
               <ul className="flex flex-col gap-1 font-mono text-xs text-foreground" data-testid="settings-data-preview-changed">
@@ -512,12 +518,12 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
             <FieldErrorText message={error?.at === 'import' ? error.text : null} testId="settings-data-preview-error" />
           </div>
           <DialogFooter>
-            <Button variant="secondary" size="sm" disabled={writing} testId="settings-data-preview-cancel" onClick={closePreview}>Cancel</Button>
+            <Button variant="secondary" size="sm" disabled={writing} testId="settings-data-preview-cancel" onClick={closePreview}>{t('ui.common.cancel')}</Button>
             <Button
               variant="primary" size="sm" disabled={busy || (preview?.changed.length ?? 0) === 0} testId="settings-data-preview-confirm"
               onClick={(): void => { void confirmImport(); }}
             >
-              Import
+              {t('settings.storage.import')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -526,15 +532,14 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
       <AlertDialog open={resetOpen} onOpenChange={setResetOpen}>
         <AlertDialogContent testId="settings-data-reset-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>Reset all settings?</AlertDialogTitle>
+            <AlertDialogTitle>{t('settings.storage.resetTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
-              Every preference on this screen goes back to its default: personal, defaults, appearance, notifications, runtime and limits.
-              Your projects, agents and flows are kept as they are.
+              {t('settings.storage.resetBody')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" autoFocus testId="settings-data-reset-cancel" onClick={(): void => { setResetOpen(false); }}>Cancel</Button>
-            <Button variant="danger" size="sm" testId="settings-data-reset-confirm" onClick={(): void => { void reset(); }}>Reset settings</Button>
+            <Button variant="secondary" size="sm" autoFocus testId="settings-data-reset-cancel" onClick={(): void => { setResetOpen(false); }}>{t('ui.common.cancel')}</Button>
+            <Button variant="danger" size="sm" testId="settings-data-reset-confirm" onClick={(): void => { void reset(); }}>{t('settings.storage.resetConfirm')}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

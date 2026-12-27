@@ -8,6 +8,8 @@ import { AgentFigureArt } from './AgentFigureArt';
 import { Badge } from './Badge';
 import { Button } from './Button';
 import { cn } from './classNames';
+import { formatNumber, useI18n } from './i18n';
+import type { UseI18nResult } from './i18n';
 
 export interface AgentPerformanceCardPreviewProps {
   readonly card: AgentPerformanceCardPayload;
@@ -57,15 +59,15 @@ function formatProviderPill(card: AgentPerformanceCardPayload): string {
   return parts.join(' · ');
 }
 
-function formatPlanHealth(card: AgentPerformanceCardPayload): string {
+function formatPlanHealth(card: AgentPerformanceCardPayload, t: UseI18nResult['t']): string {
   if (
     !card.plan_health.reported ||
     card.plan_health.remaining_percent === undefined ||
     card.plan_health.remaining_percent === null
   ) {
-    return 'Not reported';
+    return t('ui.agentCard.notReported');
   }
-  const pct = `${String(Math.round(card.plan_health.remaining_percent))}% left`;
+  const pct = t('ui.agentCard.percentLeft', { percent: Math.round(card.plan_health.remaining_percent) });
   const win = card.plan_health.window_label?.trim();
   return win !== undefined && win.length > 0 ? `${win} · ${pct}` : pct;
 }
@@ -83,6 +85,7 @@ export function AgentPerformanceCardPreview(
     className,
   } = props;
   const [flipped, setFlipped] = useState<boolean>(false);
+  const { locale, t } = useI18n();
   const rootTestId = testId ?? 'agent-performance-card';
   const hasAvatar =
     avatarUrl !== undefined && avatarUrl !== null && avatarUrl.trim().length > 0;
@@ -106,7 +109,7 @@ export function AgentPerformanceCardPreview(
           {hasAvatar ? (
             <img
               src={avatarUrl ?? undefined}
-              alt={`${card.name} avatar`}
+              alt={t('ui.agentCard.avatar', { name: card.name })}
               data-testid={`${rootTestId}-avatar`}
               className={cn(
                 'shrink-0 rounded-md border border-border object-cover',
@@ -137,13 +140,13 @@ export function AgentPerformanceCardPreview(
           variant="ghost"
           size="xs"
           ariaPressed={flipped}
-          ariaLabel={flipped ? 'Show card front' : 'Show card back'}
+          ariaLabel={t(flipped ? 'ui.agentCard.showFront' : 'ui.agentCard.showBack')}
           testId={`${rootTestId}-flip`}
           onClick={(): void => {
             setFlipped((prev) => !prev);
           }}
         >
-          {flipped ? 'Front' : 'Details'}
+          {t(flipped ? 'ui.agentCard.front' : 'ui.agentCard.details')}
         </Button>
       </div>
 
@@ -163,7 +166,7 @@ export function AgentPerformanceCardPreview(
           className="tabular-nums"
           testId={`${rootTestId}-level`}
         >
-          {`Lv.${String(card.level_info.level)} · ${card.level_info.title}`}
+          {`${t('ui.agentCard.level', { level: card.level_info.level })} · ${card.level_info.title}`}
         </Badge>
       </div>
 
@@ -171,12 +174,12 @@ export function AgentPerformanceCardPreview(
         <div data-testid={`${rootTestId}-front`} className="space-y-2">
           <div className="space-y-1 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-[11px]">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">Plan health</span>
+              <span className="text-muted-foreground">{t('ui.agentCard.planHealth')}</span>
               <span
                 data-testid={`${rootTestId}-plan-health`}
                 className="font-medium tabular-nums text-card-foreground"
               >
-                {formatPlanHealth(card)}
+                {formatPlanHealth(card, t)}
               </span>
             </div>
 
@@ -189,20 +192,20 @@ export function AgentPerformanceCardPreview(
                   <span className="font-medium tabular-nums text-card-foreground">
                     {card.record.success_rate_pct !== undefined &&
                     card.record.success_rate_pct !== null
-                      ? `Success ${String(Math.round(card.record.success_rate_pct.value))}% (n=${String(card.record.success_rate_pct.sample_count)})`
-                      : `${String(card.record.total_real_runs)} real runs`}
+                      ? t('ui.agentCard.success', { percent: Math.round(card.record.success_rate_pct.value), n: card.record.success_rate_pct.sample_count })
+                      : t('ui.agentCard.realRuns', { count: card.record.total_real_runs })}
                   </span>
                   {!compact &&
                   card.record.median_duration_ms !== undefined &&
                   card.record.median_duration_ms !== null ? (
                     <span className="tabular-nums text-muted-foreground">
-                      {`${(card.record.median_duration_ms.value / 1000).toFixed(1)}s (n=${String(card.record.median_duration_ms.sample_count)})`}
+                      {`${formatNumber(card.record.median_duration_ms.value / 1000, locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}s (n=${String(card.record.median_duration_ms.sample_count)})`}
                     </span>
                   ) : null}
                 </>
               ) : (
                 <span className="tabular-nums text-muted-foreground">
-                  {`${String(card.record.total_real_runs)}/${String(card.record.min_runs_threshold)} runs to unlock stats`}
+                  {t('ui.agentCard.unlockStats', { done: card.record.total_real_runs, needed: card.record.min_runs_threshold })}
                 </span>
               )}
             </div>
@@ -236,9 +239,9 @@ export function AgentPerformanceCardPreview(
           className="space-y-2 rounded-md border border-border bg-muted/45 px-2.5 py-2 text-[11px]"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="font-medium text-card-foreground">Level scale</span>
+            <span className="font-medium text-card-foreground">{t('ui.agentCard.levelScale')}</span>
             <span className="tabular-nums text-muted-foreground">
-              {`${String(card.level_info.completed_real_runs)} real runs`}
+              {t('ui.agentCard.realRuns', { count: card.level_info.completed_real_runs })}
             </span>
           </div>
 
@@ -258,7 +261,7 @@ export function AgentPerformanceCardPreview(
                       : 'text-muted-foreground',
                   )}
                 >
-                  <span>{`Lv.${String(tier.level)} ${tier.title}`}</span>
+                  <span>{`${t('ui.agentCard.level', { level: tier.level })} ${tier.title}`}</span>
                   <span className="font-mono">{formatTierRange(tier)}</span>
                 </li>
               );
@@ -266,20 +269,20 @@ export function AgentPerformanceCardPreview(
           </ul>
 
           <div className="border-t border-border/70 pt-1.5">
-            <span className="text-muted-foreground">Fallback models: </span>
+            <span className="text-muted-foreground">{`${t('ui.agentCard.fallbackModels')}: `}</span>
             <span
               data-testid={`${rootTestId}-fallbacks`}
               className="font-mono text-card-foreground"
             >
               {card.fallback_models.length > 0
                 ? card.fallback_models.join(', ')
-                : 'None'}
+                : t('ui.agentCard.none')}
             </span>
           </div>
 
           {sysPreview.length > 0 ? (
             <div className="border-t border-border/70 pt-1.5">
-              <div className="text-muted-foreground">System prompt</div>
+              <div className="text-muted-foreground">{t('ui.agentCard.systemPrompt')}</div>
               <p
                 data-testid={`${rootTestId}-system-prompt`}
                 className="mt-0.5 line-clamp-2 font-mono text-[10px] text-card-foreground"
@@ -291,7 +294,7 @@ export function AgentPerformanceCardPreview(
 
           {mainPreview.length > 0 ? (
             <div className="border-t border-border/70 pt-1.5">
-              <div className="text-muted-foreground">Main prompt</div>
+              <div className="text-muted-foreground">{t('ui.agentCard.mainPrompt')}</div>
               <p
                 data-testid={`${rootTestId}-main-prompt`}
                 className="mt-0.5 line-clamp-2 font-mono text-[10px] text-card-foreground"

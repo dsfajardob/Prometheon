@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { InvocationRecord, NodeRunStatus, ReplayFrame, SessionViewProps, SubRunState } from '@prometheon/contracts';
 import {
-  REPLAY_SPEEDS, advanceReplayClock, computeReplaySnapshot, isActiveSubRunState, replayRange, replayStateAt, subRunStateLabel, subRunTitle,
+  REPLAY_SPEEDS, advanceReplayClock, computeReplaySnapshot, isActiveSubRunState, replayRange, replayStateAt,
   useSessionStore,
 } from '@prometheon/domain';
 import type { ReplayAgentState, ReplayTurnState, SubRunRead } from '@prometheon/domain';
@@ -16,10 +16,10 @@ import {
   Square,
   User,
 } from 'lucide-react';
-import { Button, SectionHeading } from '@prometheon/ui';
+import { Button, SectionHeading, useI18n } from '@prometheon/ui';
 import { ReplayFlowFrames } from './NestedFlowSteps';
 import { useLiveNestedPipeline } from './useLiveNestedPipeline';
-import { formatBoardColumnLabel, formatClockTime } from './sessionFormatters';
+import { formatBoardColumnLabel, formatClockTime, formatSubRunState, formatSubRunTitle } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 
 /** How often the replay clock moves while it plays. */
@@ -196,6 +196,7 @@ function getReplayAgentDotClass(status: ReplayAgentState): string {
 
 export function ReplayView(props: SessionViewProps): ReactElement {
   const { session } = props;
+  const { t: tr } = useI18n();
   const [progressPercent, setProgressPercent] = useState<number>(100);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [hoveredAgent, setHoveredAgent] = useState<string | null>(null);
@@ -258,7 +259,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
       {/* Controls row */}
       <div
         className="flex items-center gap-4"
-        title="The session as it went, from what was stored. Nothing runs again."
+        title={tr('replay.hint')}
       >
         <Button
           variant="secondary"
@@ -269,12 +270,12 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           {isPlaying ? (
             <>
               <Pause />
-              Pause
+              {tr('session.pause')}
             </>
           ) : (
             <>
               <Play />
-              Play
+              {tr('replay.play')}
             </>
           )}
         </Button>
@@ -284,7 +285,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           min={0}
           max={100}
           step={1}
-          aria-label="Session replay scrubber"
+          aria-label={tr('replay.scrubber')}
           data-testid="replay-scrubber"
           value={progressPercent}
           onChange={(e) => {
@@ -304,7 +305,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           {formatClockTime(frames === null ? snapshot.currentTimestampMs : atMs)}
         </span>
 
-        <div role="group" aria-label="Replay speed" className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted/50 p-0.5">
+        <div role="group" aria-label={tr('replay.speed')} className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted/50 p-0.5">
           {REPLAY_SPEEDS.map((s) => (
             <button
               key={s}
@@ -321,9 +322,9 @@ export function ReplayView(props: SessionViewProps): ReactElement {
       </div>
 
       {stored !== null ? (
-        <section data-testid="replay-stored" aria-label="What was stored, played back" className="grid grid-cols-3 gap-4 rounded-lg border border-border bg-card p-3 text-[11px]">
+        <section data-testid="replay-stored" aria-label={tr('replay.stored')} className="grid grid-cols-3 gap-4 rounded-lg border border-border bg-card p-3 text-[11px]">
           <div>
-            <SectionHeading title="Nodes" count={stored.nodes.size} className="mb-1" />
+            <SectionHeading title={tr('flowGraph.toolbar.nodes')} count={stored.nodes.size} className="mb-1" />
             <ul className="space-y-1">
               {[...stored.nodes].map(([nodeId, status]) => (
                 <li key={nodeId} data-testid={`replay-node-${nodeId}`} data-status={status} className="flex items-center gap-2 text-secondary-foreground">
@@ -334,7 +335,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
             </ul>
           </div>
           <div>
-            <SectionHeading title="Cards" count={stored.cards.size} className="mb-1" />
+            <SectionHeading title={tr('workspacePages.col.cards')} count={stored.cards.size} className="mb-1" />
             <ul className="space-y-1">
               {[...stored.cards].map(([cardId, column]) => (
                 <li key={cardId} data-testid={`replay-card-${cardId}`} data-column={column} className="flex items-center justify-between gap-2 text-secondary-foreground transition-colors">
@@ -345,7 +346,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
             </ul>
           </div>
           <div>
-            <SectionHeading title="Values" count={stored.values.length} className="mb-1" />
+            <SectionHeading title={tr('replay.values')} count={stored.values.length} className="mb-1" />
             <ul className="space-y-1">
               {stored.values.slice(0, 6).map((frame) => (
                 <li key={frame.seq} data-testid={`replay-value-${String(frame.seq)}`} className="truncate text-secondary-foreground">{frame.label}</li>
@@ -354,7 +355,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           </div>
           {subAgentRuns.length > 0 ? (
             <div data-testid="replay-sub-agents" className="col-span-3">
-              <SectionHeading title="Sub-agents" count={litSubAgents.length} className="mb-1" />
+              <SectionHeading title={tr('replay.subAgents')} count={litSubAgents.length} className="mb-1" />
               {subAgentRuns.map((run) => {
                 const failed = storedSubAgents.get(run.id)?.status === 'failed';
                 const lights = litSubAgents.filter((l) => l.invocationId === run.id);
@@ -363,7 +364,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                   <div key={run.id} data-testid={`replay-sub-lane-${run.id}`} className="mt-1.5">
                     <p className="text-muted-foreground">{agentNameOf(run)}</p>
                     {failed ? (
-                      <p data-testid={`replay-sub-failed-${run.id}`} className="text-muted-foreground">The sub-agents of this run could not be read.</p>
+                      <p data-testid={`replay-sub-failed-${run.id}`} className="text-muted-foreground">{tr('replay.subFailed')}</p>
                     ) : (
                       <ul className="mt-0.5 space-y-0.5">
                         {lights.map(({ subRun, ended }) => (
@@ -374,8 +375,8 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                             className={`flex items-center gap-2 text-secondary-foreground ${subRun.depth > 1 ? 'pl-3' : ''}`}
                           >
                             <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${subAgentLightClass(subRun.state, ended)}`} />
-                            <span className="truncate">{subRunTitle(subRun)}</span>
-                            <span className="shrink-0 text-muted-foreground">{ended ? subRunStateLabel(subRun.state) : 'Working'}</span>
+                            <span className="truncate">{formatSubRunTitle(subRun)}</span>
+                            <span className="shrink-0 text-muted-foreground">{ended ? formatSubRunState(subRun.state) : tr('board.light.working')}</span>
                           </li>
                         ))}
                       </ul>
@@ -390,12 +391,12 @@ export function ReplayView(props: SessionViewProps): ReactElement {
               {stored.roundLines.map((frame) => (
                 // One line per round, and every such line has no stored event of its own (seq 0).
                 <li key={frame.round} data-testid={`replay-round-line-${String(frame.round)}`} className="tabular-nums">
-                  {`Round ${String(frame.round)}${frame.label !== '' ? ` · ${frame.label}` : ''}${frame.round_summary != null ? ` · ${String(frame.round_summary.outputs)} outputs` : ''}`}
+                  {`${tr('session.round', { round: frame.round })}${frame.label !== '' ? ` · ${frame.label}` : ''}${frame.round_summary != null ? ` · ${tr('replay.outputs', { n: frame.round_summary.outputs })}` : ''}`}
                 </li>
               ))}
             </ol>
           ) : null}
-          <p className="col-span-3 tabular-nums text-muted-foreground">{`${String(stored.shown)} of ${String(frames?.length ?? 0)} stored events · nothing runs again`}</p>
+          <p className="col-span-3 tabular-nums text-muted-foreground">{tr('replay.storedEvents', { n: stored.shown, total: frames?.length ?? 0 })}</p>
         </section>
       ) : null}
 
@@ -412,12 +413,12 @@ export function ReplayView(props: SessionViewProps): ReactElement {
               className={HUD_BUTTON_CLASS}
             >
               <Maximize2 className="size-3" />
-              Fit
+              {tr('flowGraph.toolbar.fit')}
             </button>
             <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
             <button
               type="button"
-              aria-label="Zoom out replay map"
+              aria-label={tr('graph.zoomOut')}
               onClick={() => {
                 setZoomScale((z) => Math.max(0.7, Math.round((z - 0.1) * 10) / 10));
               }}
@@ -430,7 +431,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
             </span>
             <button
               type="button"
-              aria-label="Zoom in replay map"
+              aria-label={tr('graph.zoomIn')}
               onClick={() => {
                 setZoomScale((z) => Math.min(1.4, Math.round((z + 0.1) * 10) / 10));
               }}
@@ -473,7 +474,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                   {entry.turn.human_gate ? (
                     <div className="mt-2 flex items-center gap-1.5 rounded-sm bg-secondary px-2 py-1 text-[10px] text-muted-foreground">
                       <User className="h-3 w-3" />
-                      <span>Human gate</span>
+                      <span>{tr('newSession.humanGate')}</span>
                     </div>
                   ) : (
                     <div className="mt-2 flex flex-wrap gap-1.5">
@@ -528,11 +529,11 @@ export function ReplayView(props: SessionViewProps): ReactElement {
         {/* Right: Review runs + cards status feed */}
         <div className="col-span-4 space-y-4">
           <div>
-            <SectionHeading title="Review runs" />
+            <SectionHeading title={tr('replay.reviewRuns')} />
             <ul className="mt-1 space-y-1.5 text-xs">
               {snapshot.agents.length === 0 ? (
                 <li className="text-muted-foreground">
-                  No agent runs recorded yet.
+                  {tr('replay.noRuns')}
                 </li>
               ) : (
                 snapshot.agents.map((agent) => (
@@ -559,14 +560,14 @@ export function ReplayView(props: SessionViewProps): ReactElement {
 
           <div>
             <SectionHeading
-              title="Completed cards"
+              title={tr('replay.completedCards')}
               count={snapshot.cardsDoneCount}
               className="mb-1"
             />
             <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1 text-[11px]">
               {snapshot.completedCards.length === 0 ? (
                 <p className="text-muted-foreground">
-                  No cards completed at this point in the replay.
+                  {tr('replay.noCompleted')}
                 </p>
               ) : (
                 snapshot.completedCards.map((card) => (

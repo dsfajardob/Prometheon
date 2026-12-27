@@ -5,7 +5,8 @@ import type {
   AgentId, InspectableBlobRef, InvocationDetailResponse, InvocationPromptPartsResponse, PromptPartOrigin, PromptPartRecord,
   PromptSection,
 } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import { INLINE_TRUNCATION_THRESHOLD_BYTES, buildAssetUrl, formatBytes, resolveBlobDownloadUrl } from './AssetAndDiffPanel';
 import { LiveActivitySection } from './LiveActivitySection';
@@ -44,22 +45,23 @@ const ORIGIN_TONE: Readonly<Record<PromptPartOrigin, BadgeTone>> = {
   HandedInput: 'success',
 };
 
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+
 type EnvAudit = NonNullable<InvocationDetailResponse['env_audit']>;
 /** Why a variable was not given to the process, in the words the inspector shows. */
 function heldBackWords(reason: EnvAudit['held_back'][number]['reason']): string {
   switch (reason) {
-    case 'secret_name': return 'Looks like a secret';
-    case 'password_url': return 'Holds an address with a password';
-    case 'billing': return 'Changes who pays';
-    case 'strict': return 'Not on the strict list';
-    case 'project_rule': return 'Held back by this project';
+    case 'secret_name': return tr('invocation.held.secret_name');
+    case 'password_url': return tr('invocation.held.password_url');
+    case 'billing': return tr('invocation.held.billing');
+    case 'strict': return tr('invocation.held.strict');
+    case 'project_rule': return tr('invocation.held.project_rule');
     default: return reason satisfies never;
   }
 }
 
 const CODE_WELL = 'max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-[11px] leading-5 text-foreground';
 const DOWNLOAD_LINK = 'inline-flex h-6 items-center justify-center rounded-md bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
-const SECRET_REMOVED_NOTICE = 'A value that looked like a key was removed before this run was stored. Your files were not changed.';
 
 type DetailLoadState =
   | { readonly kind: 'idle' }
@@ -70,7 +72,7 @@ type BlobPreviewState =
   | { readonly kind: 'loaded'; readonly content: string } | { readonly kind: 'error'; readonly message: string };
 
 const formatDuration = (ms: number): string =>
-  !Number.isFinite(ms) || ms < 0 ? '0 ms' : ms < 1000 ? `${String(Math.round(ms))} ms` : `${(ms / 1000).toFixed(1)} s`;
+  !Number.isFinite(ms) || ms < 0 ? '0 ms' : ms < 1000 ? `${String(Math.round(ms))} ms` : `${formatNumber(ms / 1000, getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
 const prettyJson = (raw: string): string => { try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; } };
 const resolveName = (id: string, names?: Readonly<Record<AgentId, string>>): string => names?.[id] ?? id;
 const makeHashBlob = (hash: string | null | undefined, sizeBytes: number, truncated: boolean): InspectableBlobRef | null =>
@@ -80,8 +82,8 @@ function formatPartSource(origin: PromptPartOrigin, source: string | null | unde
   const trimmed = source?.trim() ?? '';
   if (trimmed.length === 0) return null;
   const named = resolveName(trimmed, names);
-  if (origin === 'HandoffBrief') return /^Brief from /i.test(named) ? named : `Brief from ${named}`;
-  if (origin === 'PeerQuestion') return /^Question from /i.test(named) ? named : `Question from ${named}`;
+  if (origin === 'HandoffBrief') return /^Brief from /i.test(named) ? named : tr('invocation.briefFrom', { name: named });
+  if (origin === 'PeerQuestion') return /^Question from /i.test(named) ? named : tr('invocation.questionFrom', { name: named });
   return named;
 }
 
@@ -136,7 +138,7 @@ function detailHoldsSecretMark(detail: InvocationDetailResponse, promptParts: re
 function SecretRemovedNotice(): ReactElement {
   return (
     <p role="note" data-testid="invocation-secret-removed-notice" className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-      {SECRET_REMOVED_NOTICE}
+      {tr('invocation.secretRemoved')}
     </p>
   );
 }
@@ -148,6 +150,7 @@ function BlobPayloadNotice(props: {
   readonly alwaysShow?: boolean | undefined; readonly testId: string;
 }): ReactElement | null {
   const { blob, label, apiBaseUrl, onLoadBlobText, onShownMarkChange, alwaysShow = false, testId } = props;
+  const { t } = useI18n();
   const oversized = blob.truncated || blob.size_bytes > INLINE_TRUNCATION_THRESHOLD_BYTES;
   const visible = oversized || alwaysShow;
   const [preview, setPreview] = useState<BlobPreviewState>({ kind: 'idle' });
@@ -173,14 +176,14 @@ function BlobPayloadNotice(props: {
     <div data-testid={testId} className="space-y-1.5 rounded-md bg-status-warning/10 px-2.5 py-2 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="tabular-nums text-foreground">
-          {oversized ? `${label} truncated above 64 KB (${formatBytes(blob.size_bytes)})` : `${label} · ${formatBytes(blob.size_bytes)}`}
+          {oversized ? t('invocation.blob.truncated', { label, size: formatBytes(blob.size_bytes) }) : `${label} · ${formatBytes(blob.size_bytes)}`}
         </span>
         <div className="flex items-center gap-1.5">
-          <Button variant="secondary" size="xs" onClick={handleToggle} testId={`${testId}-preview-btn`}>{open ? 'Hide full preview' : 'Show full preview'}</Button>
-          <a href={href} download data-testid={`${testId}-download`} className={DOWNLOAD_LINK}>Download</a>
+          <Button variant="secondary" size="xs" onClick={handleToggle} testId={`${testId}-preview-btn`}>{t(open ? 'invocation.blob.hide' : 'invocation.blob.show')}</Button>
+          <a href={href} download data-testid={`${testId}-download`} className={DOWNLOAD_LINK}>{t('invocation.download')}</a>
         </div>
       </div>
-      {open && preview.kind === 'loading' ? <p className="font-mono text-[11px] text-muted-foreground">Loading full content…</p> : null}
+      {open && preview.kind === 'loading' ? <p className="font-mono text-[11px] text-muted-foreground">{t('invocation.blob.loading')}</p> : null}
       {open && preview.kind === 'error' ? <p className="text-[11px] text-status-error">{preview.message}</p> : null}
       {open && preview.kind === 'loaded' ? <pre data-testid={`${testId}-preview`} className={cn(CODE_WELL, 'max-h-60 break-words')}>{preview.content}</pre> : null}
     </div>
@@ -191,6 +194,7 @@ function BlobPayloadNotice(props: {
 export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps): ReactElement {
   const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, inside, initialTab, loadPromptParts, onClose } = props;
   const running = liveActivity != null;
+  const { locale, t } = useI18n();
   const targetId = invocationId ?? givenDetail?.id ?? null;
   const hasMatchingProp = givenDetail != null && (invocationId == null || givenDetail.id === invocationId);
   const [loaded, setLoaded] = useState<DetailLoadState>({ kind: 'idle' });
@@ -232,7 +236,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   const tokensReported = detail !== null && ((detail.usage?.length ?? 0) > 0 || detail.input_tokens + detail.output_tokens > 0);
   const askedRun = detail !== null && !detail.succeeded && asked === true;
   const snap = detail?.agent_definition_snapshot ?? null, names = detail?.session_agent_names;
-  const agentName = detail === null ? (liveActivity?.agentName ?? 'Invocation') : (snap?.name ?? resolveName(detail.agent_id, names));
+  const agentName = detail === null ? (liveActivity?.agentName ?? t('invocation.untitled')) : (snap?.name ?? resolveName(detail.agent_id, names));
   const liveCard = detail === null ? (liveActivity?.cardCode ?? null) : null;
   const subtitle = detail === null ? (targetId ?? undefined) : (snap?.role ? `${snap.role} · ${detail.id}` : detail.id);
   const promptParts = detail === null ? [] : resolvePromptParts(detail);
@@ -245,8 +249,8 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
     return (
       <div className="space-y-2" data-testid={`invocation-prompt-${section}`}>
         <h4 className="text-xs font-medium text-muted-foreground">{heading}</h4>
-        {items.length === 0 ? <p className="text-xs text-muted-foreground">None recorded.</p> : items.map((part, idx) => {
-          const [originLabel, originTone] = [promptOriginLabel(part.origin), ORIGIN_TONE[part.origin]], sourceLabel = formatPartSource(part.origin, part.source, names);
+        {items.length === 0 ? <p className="text-xs text-muted-foreground">{t('invocation.noneRecorded')}</p> : items.map((part, idx) => {
+          const [originLabel, originTone] = [promptOriginLabel(part.origin, locale), ORIGIN_TONE[part.origin]], sourceLabel = formatPartSource(part.origin, part.source, names);
           const partId = `invocation-prompt-${section}-${String(idx)}`;
           const partBlob = makeHashBlob(part.blob_hash, part.size_bytes ?? INLINE_TRUNCATION_THRESHOLD_BYTES, part.truncated === true || (part.size_bytes ?? 0) > INLINE_TRUNCATION_THRESHOLD_BYTES);
           return (
@@ -271,18 +275,18 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
       storageKey="prometheon.invocationInspector.width" testId="invocation-inspector-drawer"
       headerActions={detail !== null ? (
         <>
-          {detail.kind === 'consult' ? <Badge tone="accent" testId="invocation-kind-badge">Consult</Badge> : null}
+          {detail.kind === 'consult' ? <Badge tone="accent" testId="invocation-kind-badge">{t('invocation.consult')}</Badge> : null}
           {detail.card_short_id != null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{detail.card_short_id}</Badge> : null}
-          {detail.incomplete_metrics && tokensReported ? <Badge tone="warning" title={`${askedRun ? 'Asked a question' : 'Stopped'} before the end: the counts are what was collected until then`} testId="invocation-incomplete-badge">Incomplete</Badge> : null}
-          <Badge tone={detail.succeeded ? 'success' : askedRun ? 'neutral' : 'danger'} testId="invocation-status-badge">{detail.succeeded ? 'Succeeded' : askedRun ? 'Asked a question' : 'Failed'}</Badge>
+          {detail.incomplete_metrics && tokensReported ? <Badge tone="warning" title={t(askedRun ? 'invocation.incompleteAsked' : 'invocation.incompleteStopped')} testId="invocation-incomplete-badge">{t('invocation.incomplete')}</Badge> : null}
+          <Badge tone={detail.succeeded ? 'success' : askedRun ? 'neutral' : 'danger'} testId="invocation-status-badge">{t(detail.succeeded ? 'invocation.succeeded' : askedRun ? 'invocation.asked' : 'invocation.failed')}</Badge>
         </>
       ) : liveCard !== null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{liveCard}</Badge> : undefined}
     >
       <Tabs value={tab} onValueChange={(next): void => { setTabOf({ forId: targetId, tab: next === 'inside' ? 'inside' : 'run' }); }}>
       {showInside ? (
-        <TabsList ariaLabel="Inspector views" className="self-start" testId="invocation-inspector-tabs">
-          <TabsTrigger value="run" testId="invocation-tab-run">Run</TabsTrigger>
-          <TabsTrigger value="inside" testId="invocation-tab-inside">Inside</TabsTrigger>
+        <TabsList ariaLabel={t('invocation.views')} className="self-start" testId="invocation-inspector-tabs">
+          <TabsTrigger value="run" testId="invocation-tab-run">{t('invocation.tab.run')}</TabsTrigger>
+          <TabsTrigger value="inside" testId="invocation-tab-inside">{t('invocation.tab.inside')}</TabsTrigger>
         </TabsList>
       ) : null}
       {showInside ? (
@@ -303,39 +307,39 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
           </div>
         ) : <LiveActivitySection live={liveActivity} />
       )
-        : isLoading ? <p data-testid="invocation-inspector-loading" className="text-xs text-muted-foreground">Loading invocation…</p>
-        : loadError !== null ? <ErrorBanner title="Failed to load invocation" messages={[loadError]} testId="invocation-inspector-error" />
-          : detail === null ? <p className="text-xs text-muted-foreground">No invocation selected.</p> : (
+        : isLoading ? <p data-testid="invocation-inspector-loading" className="text-xs text-muted-foreground">{t('invocation.loading')}</p>
+        : loadError !== null ? <ErrorBanner title={t('invocation.loadFailed')} messages={[loadError]} testId="invocation-inspector-error" />
+          : detail === null ? <p className="text-xs text-muted-foreground">{t('invocation.noneSelected')}</p> : (
             <div className="space-y-4">
               {showSecretNotice ? <SecretRemovedNotice /> : null}
-              <Panel title="Immutable snapshot" testId="invocation-snapshot-panel">
+              <Panel title={t('invocation.snapshot')} testId="invocation-snapshot-panel">
                 <div className="space-y-2.5 text-xs">
                   <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-                    <dt className="text-muted-foreground">CLI</dt><dd data-testid="invocation-snapshot-cli" className="font-mono text-foreground">{snap?.harness_id ?? detail.harness_id ?? 'Not reported'}</dd>
-                    <dt className="text-muted-foreground">Model</dt><dd data-testid="invocation-snapshot-model" className="font-mono text-foreground">{snap?.model ?? detail.model ?? 'Default'}</dd>
-                    <dt className="text-muted-foreground">Effort</dt><dd data-testid="invocation-snapshot-effort" className="font-mono text-foreground">{snap?.effort ?? detail.effort ?? 'default'}</dd>
+                    <dt className="text-muted-foreground">CLI</dt><dd data-testid="invocation-snapshot-cli" className="font-mono text-foreground">{snap?.harness_id ?? detail.harness_id ?? t('invocation.notReported')}</dd>
+                    <dt className="text-muted-foreground">{t('invocation.model')}</dt><dd data-testid="invocation-snapshot-model" className="font-mono text-foreground">{snap?.model ?? detail.model ?? t('inspector.default')}</dd>
+                    <dt className="text-muted-foreground">{t('invocation.effort')}</dt><dd data-testid="invocation-snapshot-effort" className="font-mono text-foreground">{snap?.effort ?? detail.effort ?? t('invocation.defaultLower')}</dd>
                   </dl>
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone="info" className="tabular-nums" testId="invocation-iteration">{`Iteration ${String(detail.iteration)}`}</Badge>
+                    <Badge tone="info" className="tabular-nums" testId="invocation-iteration">{t('inspector.iteration', { n: detail.iteration })}</Badge>
                     <span data-testid="invocation-duration" className="font-mono tabular-nums text-muted-foreground">{formatDuration(detail.duration_ms)}</span>
-                    {tokensReported ? <TokenChip inputTokens={detail.input_tokens} outputTokens={detail.output_tokens} testId="invocation-tokens" /> : <span data-testid="invocation-tokens-unreported" className="text-muted-foreground">Tokens not reported</span>}
-                    {detail.cost_usd != null ? <span className="font-mono tabular-nums text-muted-foreground">{`$${detail.cost_usd.toFixed(4)}`}</span> : null}
+                    {tokensReported ? <TokenChip inputTokens={detail.input_tokens} outputTokens={detail.output_tokens} testId="invocation-tokens" /> : <span data-testid="invocation-tokens-unreported" className="text-muted-foreground">{t('invocation.tokensUnreported')}</span>}
+                    {detail.cost_usd != null ? <span className="font-mono tabular-nums text-muted-foreground">{formatNumber(detail.cost_usd, locale, { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 })}</span> : null}
                   </div>
-                  {detail.moved != null ? <p data-testid="invocation-moved" className="text-muted-foreground">{`Fallback from ${detail.moved.meant_model || detail.moved.meant_harness_id} to ${detail.moved.model || detail.moved.harness_id}`}</p> : null}
-                  {detail.parent_invocation_id != null && onInspectInvocation !== undefined ? <Button variant="secondary" size="xs" onClick={(): void => { onInspectInvocation(detail.parent_invocation_id ?? ''); }} testId="invocation-parent-jump">Inspect parent invocation</Button> : null}
-                  {!askedRun && detail.error_message != null && detail.error_message.length > 0 ? <ErrorBanner title="Invocation error" messages={[detail.error_message]} testId="invocation-error-banner" /> : null}
+                  {detail.moved != null ? <p data-testid="invocation-moved" className="text-muted-foreground">{t('invocation.fallback', { from: detail.moved.meant_model || detail.moved.meant_harness_id, to: detail.moved.model || detail.moved.harness_id })}</p> : null}
+                  {detail.parent_invocation_id != null && onInspectInvocation !== undefined ? <Button variant="secondary" size="xs" onClick={(): void => { onInspectInvocation(detail.parent_invocation_id ?? ''); }} testId="invocation-parent-jump">{t('invocation.parent')}</Button> : null}
+                  {!askedRun && detail.error_message != null && detail.error_message.length > 0 ? <ErrorBanner title={t('invocation.error')} messages={[detail.error_message]} testId="invocation-error-banner" /> : null}
                 </div>
               </Panel>
-              <Panel title="Prompt parts" testId="invocation-prompt-parts-panel">
+              <Panel title={t('invocation.promptParts')} testId="invocation-prompt-parts-panel">
                 <div className="space-y-4">
-                  {renderSectionParts('system', 'System prompt')}
-                  {renderSectionParts('main', 'Main prompt')}
-                  {detail.prompt_blob != null ? <BlobPayloadNotice blob={detail.prompt_blob} label="Full prompt" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-prompt-blob" /> : null}
+                  {renderSectionParts('system', t('promptSources.systemPrompt'))}
+                  {renderSectionParts('main', t('promptSources.mainPrompt'))}
+                  {detail.prompt_blob != null ? <BlobPayloadNotice blob={detail.prompt_blob} label={t('invocation.fullPrompt')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-prompt-blob" /> : null}
                 </div>
               </Panel>
               {loadPromptParts != null ? <PromptPartsBreakdown response={promptByLoad} /> : null}
-              <Panel title={`Tool calls (${String(toolCalls.length)})`} className="tabular-nums" testId="invocation-tool-calls-panel">
-                {toolCalls.length === 0 ? <p className="text-xs text-muted-foreground">No tool calls recorded.</p> : (
+              <Panel title={t('invocation.toolCalls', { count: toolCalls.length })} className="tabular-nums" testId="invocation-tool-calls-panel">
+                {toolCalls.length === 0 ? <p className="text-xs text-muted-foreground">{t('invocation.noToolCalls')}</p> : (
                   <ol className="space-y-3">
                     {toolCalls.map((call) => {
                       const resBlob = call.result_blob ?? makeHashBlob(call.result_blob_hash, INLINE_TRUNCATION_THRESHOLD_BYTES + 1, true);
@@ -344,14 +348,14 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono tabular-nums text-muted-foreground">{`#${String(call.seq)}`}</span>
                             <span className="font-mono font-medium text-foreground">{call.tool}</span>
-                            {call.is_error ? <Badge tone="danger">Error</Badge> : null}
-                            {call.consult_invocation_id != null && call.consult_invocation_id.length > 0 ? <Button variant="secondary" size="xs" disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(call.consult_invocation_id ?? ''); }} testId={`tool-call-consult-${call.id}`}>Inspect consult</Button> : null}
+                            {call.is_error ? <Badge tone="danger">{t('invocation.errorBadge')}</Badge> : null}
+                            {call.consult_invocation_id != null && call.consult_invocation_id.length > 0 ? <Button variant="secondary" size="xs" disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(call.consult_invocation_id ?? ''); }} testId={`tool-call-consult-${call.id}`}>{t('invocation.inspectConsult')}</Button> : null}
                             <span className="ml-auto font-mono tabular-nums text-muted-foreground">{formatDuration(call.duration_ms)}</span>
                           </div>
                           <pre className={cn(CODE_WELL, 'max-h-36 break-all')}>{prettyJson(call.args_json)}</pre>
-                          {call.args_blob != null ? <BlobPayloadNotice blob={call.args_blob} label="Tool arguments" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`tool-call-args-blob-${call.id}`} /> : null}
+                          {call.args_blob != null ? <BlobPayloadNotice blob={call.args_blob} label={t('invocation.toolArgs')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`tool-call-args-blob-${call.id}`} /> : null}
                           <p className={cn('whitespace-pre-wrap break-all', call.is_error ? 'text-status-error' : 'text-muted-foreground')}>{call.result_preview}</p>
-                          {resBlob !== null ? <BlobPayloadNotice blob={resBlob} label="Tool result" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`tool-call-result-blob-${call.id}`} /> : null}
+                          {resBlob !== null ? <BlobPayloadNotice blob={resBlob} label={t('invocation.toolResult')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId={`tool-call-result-blob-${call.id}`} /> : null}
                         </li>
                       );
                     })}
@@ -359,7 +363,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                 )}
                 {messages.length > 0 ? (
                   <div data-testid="invocation-consultations" className="mt-4 space-y-2 border-t border-border pt-3">
-                    <h4 className="text-xs font-medium text-muted-foreground">Consultation messages</h4>
+                    <h4 className="text-xs font-medium text-muted-foreground">{t('invocation.consultMessages')}</h4>
                     {messages.map((msg) => (
                       <div key={msg.id} data-testid={`consultation-msg-${msg.id}`} className="space-y-1 rounded-md bg-muted/40 p-2 text-xs">
                         <div className="flex flex-wrap items-center gap-1.5"><Badge tone={msg.kind === 'question' ? 'accent' : 'success'}>{msg.kind}</Badge><span className="font-medium text-foreground">{`${resolveName(msg.sender, names)} → ${resolveName(msg.recipient, names)}`}</span></div>
@@ -369,29 +373,29 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                   </div>
                 ) : null}
               </Panel>
-              <Panel title="Reasoning & output" testId="invocation-output-panel">
+              <Panel title={t('invocation.reasoningOutput')} testId="invocation-output-panel">
                 <div className="space-y-3 text-xs">
-                  {detail.reasoning_text != null && detail.reasoning_text.length > 0 ? <div className="space-y-1"><h4 className="font-medium text-muted-foreground">Reasoning</h4><pre data-testid="invocation-reasoning-text" className={CODE_WELL}>{detail.reasoning_text}</pre></div> : null}
-                  {detail.reasoning_blob != null ? <BlobPayloadNotice blob={detail.reasoning_blob} label="Reasoning" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-reasoning-blob" /> : null}
-                  {detail.output_text != null && detail.output_text.length > 0 ? <div className="space-y-1"><h4 className="font-medium text-muted-foreground">Output</h4><pre data-testid="invocation-output-text" className={CODE_WELL}>{detail.output_text}</pre></div> : null}
-                  {detail.output_blob != null ? <BlobPayloadNotice blob={detail.output_blob} label="Output" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-output-blob" /> : null}
+                  {detail.reasoning_text != null && detail.reasoning_text.length > 0 ? <div className="space-y-1"><h4 className="font-medium text-muted-foreground">{t('trialMetrics.reasoning')}</h4><pre data-testid="invocation-reasoning-text" className={CODE_WELL}>{detail.reasoning_text}</pre></div> : null}
+                  {detail.reasoning_blob != null ? <BlobPayloadNotice blob={detail.reasoning_blob} label={t('trialMetrics.reasoning')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-reasoning-blob" /> : null}
+                  {detail.output_text != null && detail.output_text.length > 0 ? <div className="space-y-1"><h4 className="font-medium text-muted-foreground">{t('outputEditor.title')}</h4><pre data-testid="invocation-output-text" className={CODE_WELL}>{detail.output_text}</pre></div> : null}
+                  {detail.output_blob != null ? <BlobPayloadNotice blob={detail.output_blob} label={t('outputEditor.title')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-output-blob" /> : null}
                   {validations.length > 0 ? (
                     <div data-testid="invocation-output-validation" className="space-y-2 border-t border-border pt-2.5">
-                      <h4 className="font-medium text-muted-foreground">Output check validation</h4>
+                      <h4 className="font-medium text-muted-foreground">{t('invocation.validation')}</h4>
                       {validations.map((val, idx) => (
                         <div key={`val-${String(val.attempt)}-${String(idx)}`} data-testid={`output-validation-${String(idx)}`} className="space-y-1 rounded-md bg-muted/40 p-2">
-                          <div className="flex flex-wrap items-center gap-1.5"><Badge tone={val.passed ? 'success' : 'danger'}>{val.passed ? 'Passed' : 'Failed'}</Badge><span className="font-mono tabular-nums text-muted-foreground">{`Attempt #${String(val.attempt)}`}</span><span className="font-mono text-foreground">{`${val.expected_kind} → ${val.delivered_kind ?? 'none'}`}</span></div>
+                          <div className="flex flex-wrap items-center gap-1.5"><Badge tone={val.passed ? 'success' : 'danger'}>{t(val.passed ? 'invocation.passed' : 'invocation.checkFailed')}</Badge><span className="font-mono tabular-nums text-muted-foreground">{t('invocation.attempt', { n: val.attempt })}</span><span className="font-mono text-foreground">{`${val.expected_kind} → ${val.delivered_kind ?? t('invocation.noneLower')}`}</span></div>
                           {val.errors.map((f, fIdx) => <p key={`finding-${String(fIdx)}`} className={cn('text-[11px]', f.severity === 'error' ? 'text-status-error' : 'text-status-warning')}>{f.path != null ? `${f.path}: ${f.message}` : f.message}</p>)}
                         </div>
                       ))}
                     </div>
                   ) : null}
-                  {detail.reasoning_text == null && detail.output_text == null && detail.reasoning_blob == null && detail.output_blob == null && validations.length === 0 ? <p className="text-muted-foreground">No reasoning or output recorded.</p> : null}
+                  {detail.reasoning_text == null && detail.output_text == null && detail.reasoning_blob == null && detail.output_blob == null && validations.length === 0 ? <p className="text-muted-foreground">{t('invocation.noOutput')}</p> : null}
                 </div>
               </Panel>
-              <Panel title="Logs & artifacts" testId="invocation-artifacts-panel">
+              <Panel title={t('invocation.logs')} testId="invocation-artifacts-panel">
                 <div className="space-y-2.5 text-xs">
-                  {detail.log_blob != null ? <BlobPayloadNotice blob={detail.log_blob} label="Raw CAS log" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} alwaysShow testId="invocation-log-blob" /> : null}
+                  {detail.log_blob != null ? <BlobPayloadNotice blob={detail.log_blob} label={t('invocation.rawLog')} apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} alwaysShow testId="invocation-log-blob" /> : null}
                   {artifacts.length > 0 ? (
                     <ul className="space-y-1.5">
                       {artifacts.map((art) => (
@@ -400,11 +404,11 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                             <div className="flex flex-wrap items-center gap-1.5"><span className="truncate font-mono font-medium text-foreground">{art.name}</span><Badge tone="neutral">{art.type}</Badge><span className="font-mono tabular-nums text-muted-foreground">{formatBytes(art.size_bytes)}</span></div>
                             <p className="truncate font-mono text-[11px] text-muted-foreground">{art.relative_path}</p>
                           </div>
-                          <a href={buildAssetUrl(apiBaseUrl, art.blake3_hash)} download={art.name} data-testid={`invocation-artifact-download-${art.id}`} className={DOWNLOAD_LINK}>Download</a>
+                          <a href={buildAssetUrl(apiBaseUrl, art.blake3_hash)} download={art.name} data-testid={`invocation-artifact-download-${art.id}`} className={DOWNLOAD_LINK}>{t('invocation.download')}</a>
                         </li>
                       ))}
                     </ul>
-                  ) : detail.log_blob == null ? <p className="text-muted-foreground">No CAS logs or artifacts attached.</p> : null}
+                  ) : detail.log_blob == null ? <p className="text-muted-foreground">{t('invocation.noLogs')}</p> : null}
                 </div>
               </Panel>
               {detail.env_audit != null ? <EnvironmentAuditPanel audit={detail.env_audit} /> : null}
@@ -419,26 +423,27 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
 /** The names of the user's variables the process was given and those held back, with why; never a value. */
 function EnvironmentAuditPanel(props: { readonly audit: EnvAudit }): ReactElement {
   const { audit } = props;
+  const { t } = useI18n();
   const [open, setOpen] = useState<boolean>(false);
   const billing = new Set(audit.billing_passed ?? []);
   return (
     <Panel
-      title="Environment" testId="invocation-env-panel"
-      headerRight={<Button variant="secondary" size="xs" onClick={(): void => { setOpen(!open); }} testId="invocation-env-toggle">{open ? 'Hide names' : 'Show names'}</Button>}
+      title={t('invocation.env')} testId="invocation-env-panel"
+      headerRight={<Button variant="secondary" size="xs" onClick={(): void => { setOpen(!open); }} testId="invocation-env-toggle">{t(open ? 'invocation.env.hide' : 'invocation.env.show')}</Button>}
     >
-      <p data-testid="invocation-env-counts" className="text-xs text-muted-foreground">
-        <span className="tabular-nums">{audit.passed.length}</span>{' passed on · '}<span className="tabular-nums">{audit.held_back.length}</span>{' held back'}{audit.strict_mode ? ' · strict' : ''}
+      <p data-testid="invocation-env-counts" className="text-xs tabular-nums text-muted-foreground">
+        {t(audit.strict_mode ? 'invocation.env.countsStrict' : 'invocation.env.counts', { passed: audit.passed.length, held: audit.held_back.length })}
       </p>
       {open ? (
         <div className="mt-2.5 grid grid-cols-2 gap-4 text-xs">
           <div className="space-y-1">
-            <h4 className="font-medium text-muted-foreground">Passed on</h4>
+            <h4 className="font-medium text-muted-foreground">{t('invocation.env.passed')}</h4>
             <ul data-testid="invocation-env-passed" className="space-y-0.5">
-              {audit.passed.map((name) => <li key={name} className="font-mono text-foreground">{name}{billing.has(name) ? <span className="font-sans text-muted-foreground"> · changes who pays</span> : null}</li>)}
+              {audit.passed.map((name) => <li key={name} className="font-mono text-foreground">{name}{billing.has(name) ? <span className="font-sans text-muted-foreground">{t('invocation.env.billing')}</span> : null}</li>)}
             </ul>
           </div>
           <div className="space-y-1">
-            <h4 className="font-medium text-muted-foreground">Held back</h4>
+            <h4 className="font-medium text-muted-foreground">{t('invocation.env.held')}</h4>
             <ul data-testid="invocation-env-held-back" className="space-y-0.5">
               {audit.held_back.map((h) => <li key={h.name}><span className="font-mono text-foreground">{h.name}</span><span className="text-muted-foreground">{` · ${heldBackWords(h.reason)}`}</span></li>)}
             </ul>

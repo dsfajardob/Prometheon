@@ -1,6 +1,6 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
 import type { ContextMode } from '@prometheon/contracts';
-import { FieldErrorText } from '@prometheon/ui';
+import { FieldErrorText, useI18n } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 import { EnvNamesField } from './EnvNamesField';
 import type { AgentFormValues } from './shared';
@@ -17,23 +17,24 @@ export interface RunSectionProps {
 
 export function RunSection(props: RunSectionProps): ReactElement {
   const { values, submitting, getFieldError, setValues, clearLocalErrors, resumeSupported = true } = props;
+  const { t } = useI18n();
   const effectiveContextMode: ContextMode = values.contextMode ?? 'fresh';
   const contextModeError = getFieldError('context_mode') ?? getFieldError('ui_meta.context_mode');
 
   return (
     <section data-testid="agent-run-section" className="space-y-4">
-      <h2 className="text-sm font-semibold tracking-tight text-foreground">Run</h2>
+      <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('agentForm.run')}</h2>
 
       <div className="flex flex-col gap-1.5">
-        <span className="text-xs font-medium text-foreground">Context mode</span>
-        <div role="radiogroup" aria-label="Context mode" data-testid="agent-context-mode" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
+        <span className="text-xs font-medium text-foreground">{t('agentForm.contextMode')}</span>
+        <div role="radiogroup" aria-label={t('agentForm.contextMode')} data-testid="agent-context-mode" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
           {(['fresh', 'resume'] as const).map((mode) => {
             const active = effectiveContextMode === mode;
             const unsupported = mode === 'resume' && !resumeSupported;
             return (
               <button
                 key={mode} type="button" role="radio" aria-checked={active} disabled={submitting || unsupported}
-                {...(unsupported ? { title: 'This CLI cannot continue an earlier conversation' } : {})}
+                {...(unsupported ? { title: t('agentForm.noResume') } : {})}
                 data-testid={`agent-context-mode-${mode}`}
                 onClick={(): void => {
                   setValues((prev) => ({ ...prev, contextMode: mode }));
@@ -44,7 +45,7 @@ export function RunSection(props: RunSectionProps): ReactElement {
                   active ? 'bg-card text-foreground shadow-card' : 'text-muted-foreground hover:text-foreground',
                 )}
               >
-                {mode === 'fresh' ? 'Fresh' : 'Resume'}
+                {t(mode === 'fresh' ? 'agentForm.fresh' : 'agentForm.resume')}
               </button>
             );
           })}

@@ -55,9 +55,17 @@ import {
   cn,
   isDialogOpen,
   isEditableElementFocused,
+  formatNumber,
+  getLocale,
   toast,
+  translate,
+  useI18n,
   useTheme,
 } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
+
+const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
+const num = (n: number): string => formatNumber(n, getLocale());
 import {
   Background,
   BackgroundVariant,
@@ -439,37 +447,38 @@ function slugifyConsultPartner(name: string): string {
   return slug.length > 0 ? slug : 'partner';
 }
 
-const QUICK_ADD_NODE_OPTIONS: readonly QuickAddItem[] = [
+/** Labels and subtitles are catalog keys, put into words when the quick add list is built. */
+const QUICK_ADD_NODE_OPTIONS: readonly (QuickAddItem & { readonly label: MessageKey; readonly subtitle: MessageKey })[] = [
   {
     kind: 'node',
     id: 'quick-node-input',
     nodeKind: 'Input',
-    label: 'Input',
-    subtitle: 'Workspace / Text / Code / Image / Video',
+    label: 'flowGraph.toolbar.input',
+    subtitle: 'flowCanvas.quick.inputHint',
     testId: 'quick-add-node-input',
   },
   {
     kind: 'node',
     id: 'quick-node-agent',
     nodeKind: 'Agent',
-    label: 'Agent',
-    subtitle: 'Generic CLI harness node',
+    label: 'flowGraph.toolbar.agent',
+    subtitle: 'flowCanvas.quick.agentHint',
     testId: 'quick-add-node-agent',
   },
   {
     kind: 'node',
     id: 'quick-node-loop',
     nodeKind: 'LoopController',
-    label: '⇄ Loop',
-    subtitle: 'Bounded cycle package',
+    label: 'flowCanvas.quick.loop',
+    subtitle: 'flowCanvas.quick.loopHint',
     testId: 'quick-add-node-loop',
   },
   {
     kind: 'node',
     id: 'quick-node-gate',
     nodeKind: 'AutoGate',
-    label: '◇ Auto Gate',
-    subtitle: 'select · auto decision gate',
+    label: 'flowCanvas.quick.gate',
+    subtitle: 'flowCanvas.quick.gateHint',
     testId: 'quick-add-node-gate',
   },
 ];
@@ -543,6 +552,7 @@ interface AgentDataInputsFooterProps {
 function AgentDataInputsFooter(
   props: AgentDataInputsFooterProps,
 ): ReactElement {
+  const { t } = useI18n();
   const {
     nodeId,
     nodeLabel,
@@ -639,14 +649,14 @@ function AgentDataInputsFooter(
             data-testid={`node-data-in-source-${nodeId}-${singleInput.nodeId}`}
             title={
               singleInput.turnBadge !== null
-                ? `Data input: ${singleInput.label} (${singleInput.dataKindLabel} · ${singleInput.turnBadge})`
-                : `Data input: ${singleInput.label} (${singleInput.dataKindLabel})`
+                ? t('flowCanvas.dataInputTurn', { label: singleInput.label, kind: singleInput.dataKindLabel, turn: singleInput.turnBadge })
+                : t('flowCanvas.dataInput', { label: singleInput.label, kind: singleInput.dataKindLabel })
             }
             onClick={(event): void => {
               event.stopPropagation();
               onFocusDataNode?.(
                 singleInput.nodeId,
-                `Data input: ${singleInput.label} (${singleInput.dataKindLabel}) → ${nodeLabel}`,
+                `${t('flowCanvas.dataInput', { label: singleInput.label, kind: singleInput.dataKindLabel })} → ${nodeLabel}`,
               );
             }}
             className="inline-flex h-[15px] max-w-[144px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 font-mono text-[9.5px] leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -671,7 +681,7 @@ function AgentDataInputsFooter(
       >
         <PopoverTrigger
           testId={`node-data-in-trigger-${nodeId}`}
-          ariaLabel={`Configure data inputs for ${nodeLabel}`}
+          ariaLabel={t('flowCanvas.configureInputs', { node: nodeLabel })}
           className={
             inputs.length === 0 || showCountOnly
               ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground hover:!bg-accent hover:text-foreground'
@@ -684,10 +694,10 @@ function AgentDataInputsFooter(
                 className="h-2.5 w-2.5 shrink-0 text-status-running/80"
                 aria-hidden="true"
               />
-              <span>inputs</span>
+              <span>{t('flowCanvas.inputsChip')}</span>
             </>
           ) : showCountOnly ? (
-            <span title={`Data inputs: ${inputNamesTooltip}`}>{`⇥ ${String(inputs.length)}`}</span>
+            <span title={t('flowCanvas.dataInputsList', { names: inputNamesTooltip })}>{`⇥ ${String(inputs.length)}`}</span>
           ) : (
             <Plus className="h-2.5 w-2.5" aria-hidden="true" />
           )}
@@ -703,24 +713,24 @@ function AgentDataInputsFooter(
                 className="h-3 w-3 shrink-0 text-status-running"
                 aria-hidden="true"
               />
-              <span className="truncate">Data inputs</span>
+              <span className="truncate">{t('flowCanvas.dataInputs')}</span>
             </div>
             <div className="truncate text-[10px] text-muted-foreground">
-              {`Inputs & upstream outputs feeding ${nodeLabel}`}
+              {t('flowCanvas.inputsFeeding', { node: nodeLabel })}
             </div>
           </div>
 
           <div className="prometheon-sidebar-scroll mt-1.5 max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
             {candidates.length === 0 ? (
               <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
-                No compatible upstream data sources.
+                {t('flowCanvas.noUpstream')}
               </div>
             ) : (
               <>
                 {flowInputCandidates.length > 0 ? (
                   <div className="space-y-0.5">
                     <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Flow inputs
+                      {t('flowCanvas.flowInputs')}
                     </div>
                     {flowInputCandidates.map(renderCandidateRow)}
                   </div>
@@ -728,7 +738,7 @@ function AgentDataInputsFooter(
                 {upstreamOutputCandidates.length > 0 ? (
                   <div className="space-y-0.5">
                     <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Upstream outputs
+                      {t('flowCanvas.upstreamOutputs')}
                     </div>
                     {upstreamOutputCandidates.map(renderCandidateRow)}
                   </div>
@@ -760,6 +770,7 @@ interface InputDataFeedsFooterProps {
 function InputDataFeedsFooter(
   props: InputDataFeedsFooterProps,
 ): ReactElement {
+  const { t } = useI18n();
   const {
     nodeId,
     nodeLabel,
@@ -797,18 +808,18 @@ function InputDataFeedsFooter(
               )}
               aria-hidden="true"
             />
-            <span>{`Feeds ${String(feeds.length)}`}</span>
+            <span>{t('flowCanvas.feedsCount', { n: num(feeds.length) })}</span>
           </span>
           {firstConsumer !== undefined ? (
             <button
               type="button"
               data-testid={`node-data-feed-target-${nodeId}-${firstConsumer.nodeId}`}
-              title={`Feeds ${firstConsumer.label}${firstConsumer.turnBadge !== null ? ` (${firstConsumer.turnBadge})` : ''}`}
+              title={`${t('flowCanvas.feedsNode', { node: firstConsumer.label })}${firstConsumer.turnBadge !== null ? ` (${firstConsumer.turnBadge})` : ''}`}
               onClick={(event): void => {
                 event.stopPropagation();
                 onFocusDataNode?.(
                   firstConsumer.nodeId,
-                  `${nodeLabel} → ${firstConsumer.label} (feeds ${String(feeds.length)} ${feeds.length === 1 ? 'node' : 'nodes'})`,
+                  `${nodeLabel} → ${firstConsumer.label} (${t(feeds.length === 1 ? 'flowCanvas.feedsNodes.one' : 'flowCanvas.feedsNodes.other', { n: num(feeds.length) })})`,
                 );
               }}
               className="inline-flex h-[15px] max-w-[92px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 text-[9.5px] leading-none text-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
@@ -828,7 +839,7 @@ function InputDataFeedsFooter(
       >
         <PopoverTrigger
           testId={`node-data-feeds-trigger-${nodeId}`}
-          ariaLabel={`Configure downstream consumers for ${nodeLabel}`}
+          ariaLabel={t('flowCanvas.configureFeeds', { node: nodeLabel })}
           className={
             feeds.length === 0
               ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
@@ -841,7 +852,7 @@ function InputDataFeedsFooter(
                 className="h-2.5 w-2.5 shrink-0"
                 aria-hidden="true"
               />
-              <span>feeds</span>
+              <span>{t('flowCanvas.feedsChip')}</span>
             </>
           ) : extraCount > 0 ? (
             <span>{`+${String(extraCount)}`}</span>
@@ -863,17 +874,17 @@ function InputDataFeedsFooter(
                 )}
                 aria-hidden="true"
               />
-              <span className="truncate">{`${nodeLabel} feeds`}</span>
+              <span className="truncate">{t('flowCanvas.nodeFeeds', { node: nodeLabel })}</span>
             </div>
             <div className="truncate text-[10px] text-muted-foreground">
-              Toggle nodes receiving this input wirelessly
+              {t('flowCanvas.toggleFeeds')}
             </div>
           </div>
 
           <div className="prometheon-sidebar-scroll mt-1.5 max-h-52 space-y-0.5 overflow-y-auto pr-0.5">
             {candidates.length === 0 ? (
               <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
-                No compatible target nodes in this flow.
+                {t('flowCanvas.noTargets')}
               </div>
             ) : (
               candidates.map((option) => (
@@ -956,6 +967,7 @@ interface AgentCanTalkFooterProps {
 }
 
 function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
+  const { t } = useI18n();
   const {
     nodeId,
     nodeLabel,
@@ -1040,7 +1052,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
       {peerNodeId !== null ? (
         <button
           type="button"
-          aria-label={`Talk line settings with ${option.agentName}`}
+          aria-label={t('flowCanvas.talkSettings', { agent: option.agentName })}
           data-testid={`node-can-talk-settings-${nodeId}-${option.slug}`}
           onClick={(event): void => {
             event.stopPropagation();
@@ -1099,7 +1111,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                 data-same-agent-highlight={
                   partner.highlighted ? 'true' : 'false'
                 }
-                title={`Can talk to ${partner.agentName} (click to locate across steps)`}
+                title={t('flowCanvas.canTalkTo', { agent: partner.agentName })}
                 onClick={(event): void => {
                   event.stopPropagation();
                   onFocusPartner?.(
@@ -1135,7 +1147,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
       >
         <PopoverTrigger
           testId={`node-can-talk-trigger-${nodeId}`}
-          ariaLabel={`Configure who ${nodeLabel} can talk to`}
+          ariaLabel={t('flowCanvas.configureTalk', { node: nodeLabel })}
           className={
             partners.length === 0
               ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-status-accent'
@@ -1155,10 +1167,10 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                 className="h-2.5 w-2.5 shrink-0 text-status-accent/80"
                 aria-hidden="true"
               />
-              <span>talk</span>
+              <span>{t('flowCanvas.talkChip')}</span>
             </>
           ) : compact ? (
-            <span title={`Can talk to: ${partnerNamesTooltip}`}>{`Talks to ${String(partners.length)}`}</span>
+            <span title={t('flowCanvas.canTalkList', { names: partnerNamesTooltip })}>{t('flowCanvas.talksTo', { n: num(partners.length) })}</span>
           ) : overflowCount > 0 ? (
             <span>{`+${String(overflowCount)}`}</span>
           ) : (
@@ -1181,10 +1193,10 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                   aria-hidden="true"
                 />
                 {/* Not truncated: the hint opens below the word and would be clipped. */}
-                <span>Can <TermHint term="talk-line">talk</TermHint> to</span>
+                <span>{t('flowCanvas.canTalk.before')} <TermHint term="talk-line">{t('flowCanvas.canTalk.word')}</TermHint> {t('flowCanvas.canTalk.after')}</span>
               </div>
               <div className="truncate text-[10px] text-muted-foreground">
-                {`Peers ${nodeLabel} may consult`}
+                {t('flowCanvas.peers', { node: nodeLabel })}
               </div>
             </div>
             {partners.length > 0 ? (
@@ -1199,7 +1211,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                 }}
                 className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
-                Clear
+                {t('flowCanvas.clear')}
               </button>
             ) : null}
           </div>
@@ -1207,14 +1219,14 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           <div className="prometheon-sidebar-scroll mt-1.5 max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
             {candidates.length === 0 ? (
               <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
-                No peer agents available.
+                {t('flowCanvas.noPeers')}
               </div>
             ) : (
               <>
                 {inFlowCandidates.length > 0 ? (
                   <div className="space-y-0.5">
                     <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      In this flow
+                      {t('flowCanvas.inThisFlow')}
                     </div>
                     {inFlowCandidates.map(renderCandidateRow)}
                   </div>
@@ -1222,7 +1234,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                 {rosterCandidates.length > 0 ? (
                   <div className="space-y-0.5">
                     <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Agent roster
+                      {t('flowCanvas.roster')}
                     </div>
                     {rosterCandidates.map(renderCandidateRow)}
                   </div>
@@ -1242,6 +1254,7 @@ const PrometheonCanvasNode: ComponentType<
 > = memo(function PrometheonCanvasNodeInner(
   props: NodeProps<PrometheonStandardFlowNode>,
 ): ReactElement {
+  const { t } = useI18n();
   const { data, selected } = props;
   const resolvedInstanceId = data.instanceId ?? data.flowNode.id;
   const alsoInTitles = data.alsoInStepTitles ?? [];
@@ -1361,8 +1374,8 @@ const PrometheonCanvasNode: ComponentType<
     >
       {alsoInTitles.length > 0 ? (
         <div className="pointer-events-none absolute -top-2.5 left-2 z-20 max-w-[172px]">
-          <Badge tone="warning" testId={`node-also-in-badge-${resolvedInstanceId}`} title={`Also active in ${alsoInTitles.join(', ')}`} className="max-w-full truncate px-1.5 py-0 text-[10px]">
-            {`also in ${alsoInTitles.join(', ')}`}
+          <Badge tone="warning" testId={`node-also-in-badge-${resolvedInstanceId}`} title={t('flowCanvas.alsoActive', { titles: alsoInTitles.join(', ') })} className="max-w-full truncate px-1.5 py-0 text-[10px]">
+            {t('flowCanvas.alsoIn', { titles: alsoInTitles.join(', ') })}
           </Badge>
         </div>
       ) : null}
@@ -1373,7 +1386,7 @@ const PrometheonCanvasNode: ComponentType<
             testId={`canvas-node-disabled-badge-${data.flowNode.id}`}
             className="border-border bg-muted text-muted-foreground"
           >
-            Disabled
+            {t('flowCanvas.disabled')}
           </Badge>
         </div>
       ) : null}
@@ -1452,6 +1465,7 @@ interface StepOutputEditorPopoverProps {
 function StepOutputEditorPopover(
   props: StepOutputEditorPopoverProps,
 ): ReactElement {
+  const { t } = useI18n();
   const { turn, resolvedOutput, isOpen, onOpenChange, onOpenStepPanel } = props;
   const [nameDraft, setNameDraft] = useState<string>(resolvedOutput.name);
   const badgeText = formatFlowStepOutputBadge(resolvedOutput);
@@ -1486,11 +1500,11 @@ function StepOutputEditorPopover(
       >
         <PopoverTrigger
           testId={`step-output-trigger-${turn.id}`}
-          ariaLabel={`Configure step output for ${turn.title}`}
+          ariaLabel={t('flowCanvas.configureOutput', { step: turn.title })}
           className="!border-0 !bg-transparent !shadow-none h-[18px] gap-1.5 rounded px-1.5 font-mono text-[10px] font-medium leading-none text-foreground/80 transition-colors hover:!bg-card/80 hover:text-primary"
         >
           <span className="font-sans text-[9.5px] font-normal text-muted-foreground">
-            Out:
+            {t('flowCanvas.out')}
           </span>
           <span
             title={badgeText}
@@ -1516,10 +1530,10 @@ function StepOutputEditorPopover(
           <div className="flex items-start justify-between gap-2 border-b border-border pb-1.5">
             <div className="min-w-0">
               <div className="truncate text-[11px] font-semibold text-popover-foreground">
-                {`Step output · ${turn.title}`}
+                {t('flowCanvas.stepOutput', { step: turn.title })}
               </div>
               <div className="text-[10px] text-muted-foreground">
-                Named typed payload passed downstream
+                {t('flowCanvas.outputHint')}
               </div>
             </div>
             {onOpenStepPanel !== undefined ? (
@@ -1542,7 +1556,7 @@ function StepOutputEditorPopover(
               htmlFor={`step-output-name-${turn.id}`}
               className="block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
             >
-              Output name
+              {t('flowCanvas.outputName')}
             </label>
             <input
               id={`step-output-name-${turn.id}`}
@@ -1570,7 +1584,7 @@ function StepOutputEditorPopover(
 
           <div className="space-y-1">
             <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Output type
+              {t('flowCanvas.outputType')}
             </div>
             <div className="flex flex-wrap gap-1">
               {STEP_OUTPUT_KINDS.map((kind) => {
@@ -1610,7 +1624,7 @@ function StepOutputEditorPopover(
                 htmlFor={`step-conv-turns-${turn.id}`}
                 className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
               >
-                Conversation turns
+                {t('flowCanvas.conversationTurns')}
               </label>
               <span className="text-[9.5px] text-muted-foreground">
                 Multi-agent talk
@@ -1623,7 +1637,7 @@ function StepOutputEditorPopover(
               max={20}
               data-testid={`step-conversation-turns-input-${turn.id}`}
               value={conversationTurns !== null ? String(conversationTurns) : ''}
-              placeholder="Single pass (no multi-turn chat)"
+              placeholder={t('flowCanvas.singlePass')}
               onChange={(event): void => {
                 const raw = event.currentTarget.value.trim();
                 const parsed = raw.length > 0 ? Number(raw) : 0;
@@ -1651,6 +1665,7 @@ const PrometheonTurnGroupNode: ComponentType<
 > = memo(function PrometheonTurnGroupNodeInner(
   props: NodeProps<PrometheonTurnGroupFlowNode>,
 ): ReactElement {
+  const { t } = useI18n();
   const { data } = props;
   const {
     layout,
@@ -1724,11 +1739,11 @@ const PrometheonTurnGroupNode: ComponentType<
         <span
           data-testid={`flow-step-auto-gate-${layout.turn.id}`}
           data-gate-kind={gateKind}
-          title="YOLO decides this step's gate by default"
+          title={t('flowCanvas.yoloGate')}
           className="pointer-events-none absolute top-1/2 -right-3 flex -translate-y-1/2 flex-col items-center gap-0.5"
         >
           <span aria-hidden="true" className="size-3 rotate-45 rounded-[2px] border border-status-warning bg-status-warning/25" />
-          <span className="rounded-sm bg-popover/90 px-1 text-[9px] font-medium text-status-warning">auto</span>
+          <span className="rounded-sm bg-popover/90 px-1 text-[9px] font-medium text-status-warning">{t('flowCanvas.auto')}</span>
         </span>
       ) : null}
       {resolvedConsultNames.length > 0 ? (
@@ -1754,6 +1769,7 @@ const PrometheonInputsGroupNode: ComponentType<
 > = memo(function PrometheonInputsGroupNodeInner(
   props: NodeProps<PrometheonInputsGroupFlowNode>,
 ): ReactElement {
+  const { t } = useI18n();
   const { data } = props;
   const { width, height, inputCount } = data;
 
@@ -1780,10 +1796,10 @@ const PrometheonInputsGroupNode: ComponentType<
             className="h-3.5 w-3.5 shrink-0 text-status-running"
             aria-hidden="true"
           />
-          <span>Inputs</span>
+          <span>{t('flowCanvas.inputs')}</span>
         </span>
         <span className="font-mono text-[10px] leading-4 tabular-nums text-muted-foreground">
-          {`${String(inputCount)} ${inputCount === 1 ? 'source' : 'sources'}`}
+          {t(inputCount === 1 ? 'flowCanvas.sources.one' : 'flowCanvas.sources.other', { n: num(inputCount) })}
         </span>
       </div>
       <Handle
@@ -1817,7 +1833,7 @@ const PrometheonVisualLoopRouterNode: ComponentType<
         isConnectable={false}
         className="!pointer-events-none !h-1 !w-1 !border-0 !bg-transparent !opacity-0"
       />
-      <span>⇄ ▷ Router</span>
+      <span>{say('flowCanvas.router')}</span>
       <Handle
         type="target"
         position={Position.Bottom}
@@ -1926,7 +1942,7 @@ export function toReactFlowEdge(
           ),
           ...(isSelected
             ? {
-                label: 'Talk',
+                label: say('flowCanvas.talkEdge'),
                 labelStyle: {
                   fill: 'var(--status-accent)',
                   fontSize: 10,
@@ -2894,7 +2910,7 @@ function buildNodeConsultData(params: {
             ? (turnTitleById.get(onlyTurnId) ?? onlyTurnId)
             : null;
       } else if (candidate.turnIds.size > 1) {
-        turnBadge = `${String(candidate.turnIds.size)} turns`;
+        turnBadge = say('flowCanvas.turns', { n: num(candidate.turnIds.size) });
       }
       pushOption({
         key: candidate.key,
@@ -2912,7 +2928,7 @@ function buildNodeConsultData(params: {
         key: partner.key,
         agentId: partner.agentId,
         agentName: partner.agentName,
-        roleLabel: 'Custom',
+        roleLabel: say('flowCanvas.custom'),
         turnBadge: null,
         dotColor: partner.dotColor,
         inFlow: false,
@@ -3964,7 +3980,7 @@ export function buildFlowCanvasTopology(
     if (explicitTurns !== null && explicitTurns >= 1) {
       conversationBadgeByTurnId.set(
         layout.turn.id,
-        `Conversation · ${String(explicitTurns)} ${explicitTurns === 1 ? 'turn' : 'turns'}`,
+        say(explicitTurns === 1 ? 'flowCanvas.conversation.one' : 'flowCanvas.conversation.other', { n: num(explicitTurns) }),
       );
     } else {
       const hasLoop = memberNodes.some((n) => 'LoopController' in n.kind);
@@ -4585,6 +4601,7 @@ function buildInstanceDisplayNode(flowNode: FlowNode, turnId: string | null, isP
 }
 
 function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
+  const { t } = useI18n();
   const {
     registry,
     edgeMode,
@@ -4815,12 +4832,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       const store = useFlowGraphStore.getState();
       const target = store.nodes.find((e) => e.id === nodeId);
       if (target === undefined || 'Start' in target.kind || 'End' in target.kind) return;
-      const validTurnIds = new Set<string>((store.flowUiMeta?.turns ?? []).map((t) => t.id));
+      const validTurnIds = new Set<string>((store.flowUiMeta?.turns ?? []).map((turn) => turn.id));
       const activeTurnIds = getActiveTurnIdsForNode(target, validTurnIds);
       if (activeTurnIds.length >= 2 && instanceTurnId != null && activeTurnIds.includes(instanceTurnId)) {
         store.moveNodeInstanceToTurn(target.id, null, instanceTurnId);
         setSelectedInstanceTarget(null); clearMultiSelection();
-        toast.info('Removed instance from step', { action: { label: 'Undo', onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
+        toast.info(say('flowCanvas.removedInstance'), { action: { label: say('flowGraph.toolbar.undo'), onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
         return;
       }
       if (('Agent' in target.kind || 'Harness' in target.kind) && (activeTurnIds.length >= 1 || (target.ui_meta?.turn_id?.trim() ?? '').length > 0)) {
@@ -4828,7 +4845,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         return;
       }
       removeNode(nodeId); setSelectedInstanceTarget(null); clearMultiSelection();
-      toast.info('Node deleted', { action: { label: 'Undo', onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
+      toast.info(say('flowCanvas.nodeDeleted'), { action: { label: say('flowGraph.toolbar.undo'), onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
     },
     [removeNode, clearMultiSelection],
   );
@@ -4849,10 +4866,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       const stillThisDelete = (state: typeof atDelete): boolean =>
         state.flowId === flowAtDelete && state.undoStack.length === depthAtDelete && state.undoStack[depthAtDelete - 1] === snapshotAtDelete;
       let stopWatching = (): void => undefined;
-      const toastId = toast.info(`${String(count)} ${count === 1 ? 'node' : 'nodes'} deleted`, {
+      const toastId = toast.info(say(count === 1 ? 'flowCanvas.nodesDeleted.one' : 'flowCanvas.nodesDeleted.other', { n: String(count) }), {
         durationMs: MULTI_DELETE_TOAST_MS,
         action: {
-          label: 'Undo',
+          label: say('flowGraph.toolbar.undo'),
           onClick: (): void => {
             stopWatching();
             if (stillThisDelete(useFlowGraphStore.getState())) useFlowGraphStore.getState().undoGraphMutation();
@@ -5255,9 +5272,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       const noticeLabel =
         agentId !== null
           ? turnCount === 1
-            ? `Same agent: ${agentName} · active in 1 turn`
-            : `Same agent: ${agentName} · active across ${String(turnCount)} turns`
-          : `Consult partner: ${agentName}`;
+            ? say('flowCanvas.sameAgent.one', { agent: agentName })
+            : say('flowCanvas.sameAgent.other', { agent: agentName, n: String(turnCount) })
+          : say('flowCanvas.consultPartner', { agent: agentName });
 
       setSelectedEdgeId(null);
       setQuickAddState(null);
@@ -5823,9 +5840,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         const srcTurn = effectiveTurns.get(connection.source) ?? null;
         const tgtTurn = effectiveTurns.get(connection.target) ?? null;
         if (srcTurn !== null && tgtTurn !== null && srcTurn !== tgtTurn) {
-          toast.info('Cross-step data dependency connected', {
-            description:
-              'Shown via Step output spine & In: chips on consumer cards.',
+          toast.info(say('flowCanvas.crossStep'), {
+            description: say('flowCanvas.crossStepHint'),
           });
         }
       }
@@ -5886,7 +5902,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           }
           setFlowCheckNotice({
             flowId,
-            label: `Checking flow from ${initialTurnContainer.turn.title}`,
+            label: say('flowCanvas.checkingFrom', { step: initialTurnContainer.turn.title }),
           });
         }
         return;
@@ -6060,7 +6076,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       if (agent === undefined) return;
       const existingNode = storeState.nodes.find((n) => getFlowNodeAgentId(n) === agent.id);
       if (existingNode !== undefined && containingTurnId !== null) {
-        const validTurnSet = new Set<string>((storeState.flowUiMeta?.turns ?? []).map((t) => t.id));
+        const validTurnSet = new Set<string>((storeState.flowUiMeta?.turns ?? []).map((turn) => turn.id));
         const activeTurns = getActiveTurnIdsForNode(existingNode, validTurnSet);
         if (activeTurns.length === 0) {
           storeState.moveNodeInstanceToTurn(existingNode.id, containingTurnId, null, dropPosition);
@@ -6070,7 +6086,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         if (!activeTurns.includes(containingTurnId)) {
           const targetBox = turnContainers.find((c) => c.turn.id === containingTurnId);
           const existingTasks = existingNode.ui_meta?.turn_tasks ?? [];
-          const seededTasks = existingTasks.length > 0 ? existingTasks.map((t) => ({ ...t })) : activeTurns.map((tId) => ({ turn_id: tId, task_prompt: 'Agent' in existingNode.kind ? (existingNode.kind.Agent.overrides?.main_prompt ?? null) : null, output_kind: null }));
+          const seededTasks = existingTasks.length > 0 ? existingTasks.map((task) => ({ ...task })) : activeTurns.map((tId) => ({ turn_id: tId, task_prompt: 'Agent' in existingNode.kind ? (existingNode.kind.Agent.overrides?.main_prompt ?? null) : null, output_kind: null }));
           const localPos = targetBox !== undefined ? { x: Math.max(28, dropPosition.x - targetBox.x), y: Math.max(54, dropPosition.y - targetBox.y) } : null;
           storeState.updateNode({ ...existingNode, ui_meta: { ...(existingNode.ui_meta ?? {}), turn_tasks: [...seededTasks, { turn_id: containingTurnId, task_prompt: null, output_kind: null, position: localPos }] } });
           storeState.selectNode(existingNode.id);
@@ -6370,7 +6386,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         testId: `quick-add-agent-${agent.id}`,
       };
     });
-    const combined = [...QUICK_ADD_NODE_OPTIONS, ...agentItems];
+    const combined = [...QUICK_ADD_NODE_OPTIONS.map((o) => ({ ...o, label: t(o.label), subtitle: t(o.subtitle) })), ...agentItems];
     const query = quickAddQuery.trim().toLowerCase();
     if (query.length === 0) {
       return combined;
@@ -6380,7 +6396,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         item.label.toLowerCase().includes(query) ||
         item.subtitle.toLowerCase().includes(query),
     );
-  }, [availableAgents, quickAddQuery]);
+  }, [availableAgents, quickAddQuery, t]);
 
   const clampedQuickAddIndex =
     quickAddItems.length === 0
@@ -6526,7 +6542,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             <button
               type="button"
               data-testid="flow-canvas-quick-add-trigger"
-              title="Quick add node or agent (/)"
+              title={t('flowCanvas.quickAddTitle')}
               onClick={(): void => {
                 if (quickAddState !== null) {
                   setQuickAddState(null);
@@ -6537,7 +6553,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-pop backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <Plus className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-              <span className="@max-4xl/canvas:sr-only">Quick add</span>
+              <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.quickAdd')}</span>
               <Kbd>/</Kbd>
             </button>
           ) : null}
@@ -6550,7 +6566,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               <span>{activeFlowCheckLabel}</span>
               <button
                 type="button"
-                aria-label="Clear flow check focus"
+                aria-label={t('flowCanvas.clearFocus')}
                 onClick={(): void => {
                   setFlowCheckNotice(null);
                   setFocusedConsultTarget(null);
@@ -6574,8 +6590,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             className="inline-flex h-6 items-center gap-1.5 px-1.5 text-[11px]"
             title={
               graphValidationErrorCount === 0
-                ? 'The flow is valid'
-                : 'The flow has errors to fix'
+                ? t('flowCanvas.validTitle')
+                : t('flowCanvas.errorsTitle')
             }
           >
             <span
@@ -6595,16 +6611,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               }
             >
               {graphValidationErrorCount === 0
-                ? 'Valid'
-                : graphValidationErrorCount === 1
-                  ? '1 error'
-                  : `${String(graphValidationErrorCount)} errors`}
+                ? t('flowGraph.toolbar.valid')
+                : t(graphValidationErrorCount === 1 ? 'flowCanvas.errors.one' : 'flowCanvas.errors.other', { n: num(graphValidationErrorCount) })}
             </span>
             <span
               data-testid="toolbar-graph-counts"
               className="tabular-nums text-muted-foreground @max-4xl/canvas:hidden"
             >
-              {`${String(nodes.length)} ${nodes.length === 1 ? 'node' : 'nodes'} · ${String(edges.length)} ${edges.length === 1 ? 'edge' : 'edges'}`}
+              {`${t(nodes.length === 1 ? 'flowCanvas.nodes.one' : 'flowCanvas.nodes.other', { n: num(nodes.length) })} · ${t(edges.length === 1 ? 'flowGraph.toolbar.edges.one' : 'flowGraph.toolbar.edges.other', { count: num(edges.length) })}`}
             </span>
           </span>
 
@@ -6618,7 +6632,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-status-warning/14 px-2 text-[11px] font-medium text-status-warning transition-colors hover:bg-status-warning/24"
             >
               <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-              <span>Overlap · Tidy</span>
+              <span>{t('flowCanvas.overlapTidy')}</span>
             </button>
           ) : null}
 
@@ -6628,8 +6642,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 type="button"
                 data-testid="flow-canvas-undo"
                 disabled={!canUndo}
-                aria-label="Undo"
-                title="Undo last graph change (⌘Z)"
+                aria-label={t('flowGraph.toolbar.undo')}
+                title={t('flowCanvas.undoTitle')}
                 onClick={(): void => {
                   undoGraphMutation();
                 }}
@@ -6641,12 +6655,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               <button
                 type="button"
                 data-testid="flow-canvas-auto-layout"
-                title="Auto-tidy graph layout"
+                title={t('flowCanvas.tidyTitle')}
                 onClick={handleTidyLayout}
                 className={HUD_BUTTON_CLASS}
               >
                 <Sparkles className="h-3 w-3" aria-hidden="true" />
-                <span className="@max-4xl/canvas:sr-only">Tidy</span>
+                <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.tidy')}</span>
               </button>
             </>
           ) : null}
@@ -6654,18 +6668,18 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           <button
             type="button"
             data-testid="flow-canvas-fit-view"
-            title="Fit graph in viewport (F)"
+            title={t('flowGraph.toolbar.fitTitle')}
             onClick={handleFitView}
             className={HUD_BUTTON_CLASS}
           >
             <Maximize2 className="h-3 w-3" aria-hidden="true" />
-            <span className="@max-4xl/canvas:sr-only">Fit</span>
+            <span className="@max-4xl/canvas:sr-only">{t('flowGraph.toolbar.fit')}</span>
           </button>
 
           <button
             type="button"
             data-testid="flow-canvas-zoom-reset"
-            title="Reset zoom to 100%"
+            title={t('flowCanvas.resetZoom')}
             onClick={handleZoomReset}
             className="inline-flex h-6 min-w-11 cursor-pointer items-center justify-center rounded-md px-1.5 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
           >
@@ -6677,8 +6691,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
               <div
                 role="group"
-                aria-label="Edge mode"
-                title="New connections draw as"
+                aria-label={t('flowGraph.toolbar.edgeMode')}
+                title={t('flowCanvas.drawAs')}
                 className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
               >
                 <button
@@ -6688,7 +6702,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     (edgeInteraction ?? 'OutputHandoff') === 'OutputHandoff'
                   }
                   data-testid="edge-mode-forward"
-                  title="New connections hand off an output"
+                  title={t('flowCanvas.drawOutput')}
                   onClick={(): void => {
                     onChangeEdgeMode('Forward');
                     onChangeEdgeInteraction?.('OutputHandoff');
@@ -6701,7 +6715,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   }
                 >
                   <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                  <span className="@max-4xl/canvas:sr-only">Output</span>
+                  <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.output')}</span>
                 </button>
                 <button
                   type="button"
@@ -6709,7 +6723,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     edgeMode === 'Forward' && edgeInteraction === 'Conversation'
                   }
                   data-testid="edge-mode-conversation"
-                  title="New connections let agents talk"
+                  title={t('flowCanvas.drawTalk')}
                   onClick={(): void => {
                     onChangeEdgeMode('Forward');
                     onChangeEdgeInteraction?.('Conversation');
@@ -6729,13 +6743,13 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     }
                     aria-hidden="true"
                   />
-                  <span className="@max-4xl/canvas:sr-only">Talk line</span>
+                  <span className="@max-4xl/canvas:sr-only">{t('glossary.talk-line.label')}</span>
                 </button>
                 <button
                   type="button"
                   aria-pressed={edgeMode === 'LoopBack'}
                   data-testid="edge-mode-loopback"
-                  title="New connections loop back for another round"
+                  title={t('flowCanvas.drawLoop')}
                   onClick={(): void => {
                     onChangeEdgeMode('LoopBack');
                   }}
@@ -6753,7 +6767,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     }
                     aria-hidden="true"
                   />
-                  <span className="@max-4xl/canvas:sr-only">Loop back</span>
+                  <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.loopBack')}</span>
                 </button>
               </div>
             </>
@@ -6767,7 +6781,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               data-testid="flow-canvas-view-menu"
               aria-haspopup="menu"
               aria-expanded={isViewMenuOpen}
-              title="View options: heat overlay, talk lines"
+              title={t('flowCanvas.viewTitle')}
               onClick={(): void => {
                 setIsViewMenuOpen((prev) => !prev);
               }}
@@ -6779,7 +6793,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               )}
             >
               <Eye className="h-3 w-3" aria-hidden="true" />
-              <span className="@max-4xl/canvas:sr-only">View</span>
+              <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.view')}</span>
               <ChevronDown className="h-3 w-3" aria-hidden="true" />
             </button>
             <PopoverContent
@@ -6796,11 +6810,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     className="h-3.5 w-3.5 text-muted-foreground"
                     aria-hidden="true"
                   />
-                  <span>Heat</span>
+                  <span>{t('flowCanvas.heat')}</span>
                 </span>
                 <select
                   id="flow-canvas-heat-select"
-                  aria-label="Flow heat overlay"
+                  aria-label={t('flowCanvas.heatLabel')}
                   data-testid="flow-canvas-heat-select"
                   value={heatMode}
                   onChange={(event): void => {
@@ -6812,19 +6826,19 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   className="h-7 cursor-pointer rounded-md border border-input bg-field px-1.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
                 >
                   <option value="none" className="bg-popover text-popover-foreground">
-                    Off
+                    {t('flowCanvas.heatOff')}
                   </option>
                   <option
                     value="tokens"
                     className="bg-popover text-popover-foreground"
                   >
-                    Tokens
+                    {t('flowCanvas.heatTokens')}
                   </option>
                   <option
                     value="iterations"
                     className="bg-popover text-popover-foreground"
                   >
-                    Rounds
+                    {t('flowCanvas.heatRounds')}
                   </option>
                 </select>
               </label>
@@ -6849,7 +6863,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     />
                   )}
                   <span>
-                    {hideTalkLines ? 'Show talk lines' : 'Hide talk lines'}
+                    {t(hideTalkLines ? 'flowGraph.toolbar.talkLinesShow' : 'flowGraph.toolbar.talkLinesHide')}
                   </span>
                 </button>
               ) : null}
@@ -6859,7 +6873,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           {onChangeViewMode !== undefined ? (
             <div
               role="group"
-              aria-label="Flow view mode"
+              aria-label={t('flowCanvas.viewMode')}
               className="ml-0.5 inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
             >
               <button
@@ -6876,7 +6890,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 }
               >
                 <LayoutGrid className="h-3 w-3" aria-hidden="true" />
-                <span className="@max-4xl/canvas:sr-only">Graph</span>
+                <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.graph')}</span>
               </button>
               <button
                 type="button"
@@ -6892,7 +6906,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 }
               >
                 <List className="h-3 w-3" aria-hidden="true" />
-                <span className="@max-4xl/canvas:sr-only">List</span>
+                <span className="@max-4xl/canvas:sr-only">{t('flowCanvas.list')}</span>
               </button>
             </div>
           ) : null}
@@ -6908,11 +6922,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           >
             <div className="space-y-1">
               <p className="text-sm font-semibold text-popover-foreground">
-                Start building this flow
+                {t('flowCanvas.emptyTitle')}
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                Add an Agent or Input node to begin, double-click anywhere on
-                the canvas, or press <Kbd>/</Kbd> to search.
+                {t('flowCanvas.emptyBefore')} <Kbd>/</Kbd> {t('flowCanvas.emptyAfter')}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -6925,7 +6938,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 }}
               >
                 <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Add Agent</span>
+                <span>{t('flowCanvas.addAgent')}</span>
               </Button>
               <Button
                 variant="secondary"
@@ -6936,7 +6949,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 }}
               >
                 <FileInput className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Add Input</span>
+                <span>{t('flowCanvas.addInput')}</span>
               </Button>
             </div>
           </div>
@@ -6961,7 +6974,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             <input
               type="text"
               autoFocus
-              aria-label="Quick add search"
+              aria-label={t('flowCanvas.quickAddSearch')}
               data-testid="flow-quick-add-search"
               value={quickAddQuery}
               onChange={(event): void => {
@@ -6996,12 +7009,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   }
                 }
               }}
-              placeholder="Search agents or nodes..."
+              placeholder={t('flowCanvas.quickAddPlaceholder')}
               className="min-w-0 flex-1 bg-transparent text-xs text-popover-foreground placeholder:text-muted-foreground focus:outline-none"
             />
             <button
               type="button"
-              aria-label="Close quick add"
+              aria-label={t('flowCanvas.quickAddClose')}
               data-testid="flow-quick-add-close"
               onClick={(): void => {
                 setQuickAddState(null);
@@ -7013,12 +7026,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           </div>
           <div
             role="listbox"
-            aria-label="Quick add items"
+            aria-label={t('flowCanvas.quickAddItems')}
             className="prometheon-sidebar-scroll max-h-64 space-y-0.5 overflow-y-auto p-1.5"
           >
             {quickAddItems.length === 0 ? (
               <div className="px-2 py-4 text-center text-xs text-muted-foreground">
-                No matching nodes or agents.
+                {t('flowCanvas.noMatches')}
               </div>
             ) : (
               quickAddItems.map((item, idx) => {
@@ -7119,7 +7132,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             }
           >
             <ArrowRight className="h-3 w-3" aria-hidden="true" />
-            <span>Output</span>
+            <span>{t('flowCanvas.output')}</span>
           </button>
 
           <button
@@ -7142,7 +7155,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             }
           >
             <MessageSquare className="h-3 w-3" aria-hidden="true" />
-            <span>Talk line</span>
+            <span>{t('glossary.talk-line.label')}</span>
           </button>
 
           <button
@@ -7165,7 +7178,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             }
           >
             <CornerDownRight className="h-3 w-3" aria-hidden="true" />
-            <span>Next round</span>
+            <span>{t('flowCanvas.nextRound')}</span>
           </button>
 
           <button
@@ -7183,7 +7196,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             }
           >
             <Repeat className="h-3 w-3" aria-hidden="true" />
-            <span>Loop back</span>
+            <span>{t('flowCanvas.loopBack')}</span>
           </button>
 
           <button
@@ -7196,7 +7209,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
           >
             <Trash2 className="h-3 w-3" aria-hidden="true" />
-            <span>Delete edge</span>
+            <span>{t('flowCanvas.deleteEdge')}</span>
           </button>
         </div>
       ) : null}
@@ -7210,19 +7223,17 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           <AlertDialogHeader>
             <AlertDialogTitle>
               {pendingMultiDeleteIds.length >= 2
-                ? `Delete ${String(pendingMultiDeleteIds.length)} selected nodes?`
-                : `Remove ${pendingLastInstanceDelete?.label ?? 'agent'} from flow?`}
+                ? t('flowCanvas.deleteSelectedTitle', { n: num(pendingMultiDeleteIds.length) })
+                : pendingLastInstanceDelete !== null ? t('flowCanvas.removeTitle', { name: pendingLastInstanceDelete.label }) : t('flowCanvas.removeAgentTitle')}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {pendingMultiDeleteIds.length >= 2
-                ? 'This removes the selected nodes and their attached wires from the current flow graph. You can still undo right after deletion.'
-                : pendingLastInstanceDelete?.isMultiTurn
-                  ? 'This is the last active instance of this shared agent. Removing it removes the agent and its attached wires from the flow.'
-                  : 'Removing this step agent removes it and its attached wires from the current flow graph. You can undo right after deletion.'}
+                ? t('flowCanvas.deleteSelectedBody')
+                : t(pendingLastInstanceDelete?.isMultiTurn === true ? 'flowCanvas.removeSharedBody' : 'flowCanvas.removeStepBody')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" testId={pendingMultiDeleteIds.length >= 2 ? 'flow-multi-delete-cancel' : 'flow-last-instance-delete-cancel'} onClick={(): void => { setPendingMultiDeleteIds([]); setPendingLastInstanceDelete(null); }}>Cancel</Button>
+            <Button variant="secondary" size="sm" testId={pendingMultiDeleteIds.length >= 2 ? 'flow-multi-delete-cancel' : 'flow-last-instance-delete-cancel'} onClick={(): void => { setPendingMultiDeleteIds([]); setPendingLastInstanceDelete(null); }}>{t('ui.common.cancel')}</Button>
             <Button
               variant="danger"
               size="sm"
@@ -7236,11 +7247,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 setPendingLastInstanceDelete(null);
                 if (target !== null) {
                   removeNode(target.nodeId); setSelectedInstanceTarget(null); clearMultiSelection();
-                  toast.info('Node deleted', { action: { label: 'Undo', onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
+                  toast.info(say('flowCanvas.nodeDeleted'), { action: { label: say('flowGraph.toolbar.undo'), onClick: (): void => { useFlowGraphStore.getState().undoGraphMutation(); } } });
                 }
               }}
             >
-              {pendingMultiDeleteIds.length >= 2 ? `Delete ${String(pendingMultiDeleteIds.length)} nodes` : 'Remove agent'}
+              {pendingMultiDeleteIds.length >= 2 ? t('flowCanvas.deleteNodes', { n: num(pendingMultiDeleteIds.length) }) : t('flowCanvas.removeAgent')}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

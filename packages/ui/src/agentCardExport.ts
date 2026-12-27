@@ -1,5 +1,7 @@
 import type { AgentPerformanceCardPayload } from '@prometheon/contracts';
 import { serializeAgentFigureSvg } from './AgentFigureArt';
+import { formatNumber, getLocale, translate } from './i18n';
+import type { Locale, MessageKey } from './i18n';
 
 export interface AgentCardExportOptions {
   readonly format?: 'svg' | 'png' | undefined;
@@ -17,6 +19,7 @@ export interface AgentCardExportResult {
 const CARD_WIDTH = 440;
 const CARD_HEIGHT = 580;
 const PNG_SCALE = 2;
+const ONE_DECIMAL = { minimumFractionDigits: 1, maximumFractionDigits: 1 } as const;
 
 function escapeXml(value: string): string {
   return value
@@ -47,15 +50,15 @@ function resolveCardRuntimeKind(
   return 'cli_harness';
 }
 
-function formatPlanHealthText(card: AgentPerformanceCardPayload): string {
+function formatPlanHealthText(card: AgentPerformanceCardPayload, locale: Locale): string {
   if (
     !card.plan_health.reported ||
     card.plan_health.remaining_percent === undefined ||
     card.plan_health.remaining_percent === null
   ) {
-    return 'Not reported';
+    return translate(locale, 'ui.agentCard.notReported');
   }
-  const pct = `${String(Math.round(card.plan_health.remaining_percent))}% left`;
+  const pct = translate(locale, 'ui.agentCard.percentLeft', { percent: Math.round(card.plan_health.remaining_percent) });
   const win = card.plan_health.window_label?.trim();
   return win !== undefined && win.length > 0 ? `${win} · ${pct}` : pct;
 }
@@ -79,10 +82,10 @@ function formatProviderLine(card: AgentPerformanceCardPayload): string {
   return parts.join(' · ');
 }
 
-function formatRecordLines(card: AgentPerformanceCardPayload): readonly string[] {
+function formatRecordLines(card: AgentPerformanceCardPayload, locale: Locale): readonly string[] {
   if (!card.record.threshold_met) {
     return [
-      `${String(card.record.total_real_runs)}/${String(card.record.min_runs_threshold)} runs to unlock stats`,
+      translate(locale, 'ui.agentCard.unlockStats', { done: card.record.total_real_runs, needed: card.record.min_runs_threshold }),
     ];
   }
   const lines: string[] = [];
@@ -91,7 +94,7 @@ function formatRecordLines(card: AgentPerformanceCardPayload): readonly string[]
     card.record.success_rate_pct !== null
   ) {
     lines.push(
-      `Success ${String(Math.round(card.record.success_rate_pct.value))}% (n=${String(card.record.success_rate_pct.sample_count)})`,
+      translate(locale, 'ui.agentCard.success', { percent: Math.round(card.record.success_rate_pct.value), n: card.record.success_rate_pct.sample_count }),
     );
   }
   if (
@@ -99,7 +102,7 @@ function formatRecordLines(card: AgentPerformanceCardPayload): readonly string[]
     card.record.median_duration_ms !== null
   ) {
     lines.push(
-      `Median duration ${(card.record.median_duration_ms.value / 1000).toFixed(1)}s (n=${String(card.record.median_duration_ms.sample_count)})`,
+      translate(locale, 'ui.agentCard.medianDuration', { seconds: formatNumber(card.record.median_duration_ms.value / 1000, locale, ONE_DECIMAL), n: card.record.median_duration_ms.sample_count }),
     );
   }
   if (
@@ -107,11 +110,11 @@ function formatRecordLines(card: AgentPerformanceCardPayload): readonly string[]
     card.record.median_total_tokens !== null
   ) {
     lines.push(
-      `Median tokens ${String(Math.round(card.record.median_total_tokens.value))} (n=${String(card.record.median_total_tokens.sample_count)})`,
+      translate(locale, 'ui.agentCard.medianTokens', { tokens: Math.round(card.record.median_total_tokens.value), n: card.record.median_total_tokens.sample_count }),
     );
   }
   if (lines.length === 0) {
-    lines.push(`${String(card.record.total_real_runs)} real runs`);
+    lines.push(translate(locale, 'ui.agentCard.realRuns', { count: card.record.total_real_runs }));
   }
   return lines;
 }
@@ -130,24 +133,26 @@ export function serializeAgentPerformanceCardSvg(
   card: AgentPerformanceCardPayload,
   options?: Pick<AgentCardExportOptions, 'systemPromptPreview' | 'mainPromptPreview'>,
 ): string {
+  const locale = getLocale();
+  const label = (key: MessageKey): string => escapeXml(translate(locale, key).toLocaleUpperCase(locale));
   const figureSvg = serializeAgentFigureSvg({
     name: card.name,
     runtimeKind: resolveCardRuntimeKind(card),
     size: 96,
   });
-  const levelLabel = `Lv.${String(card.level_info.level)} · ${card.level_info.title}`;
+  const levelLabel = `${translate(locale, 'ui.agentCard.level', { level: card.level_info.level })} · ${card.level_info.title}`;
   const providerLine = truncateText(formatProviderLine(card), 44);
-  const planHealth = truncateText(formatPlanHealthText(card), 36);
-  const recordLines = formatRecordLines(card);
+  const planHealth = truncateText(formatPlanHealthText(card, locale), 36);
+  const recordLines = formatRecordLines(card, locale);
   const moves = card.moves.slice(0, 4);
   const fallbacks =
     card.fallback_models.length > 0
       ? truncateText(card.fallback_models.join(', '), 46)
-      : 'None';
+      : translate(locale, 'ui.agentCard.none');
   const promptPreview = truncateText(
     options?.mainPromptPreview?.trim() ||
       options?.systemPromptPreview?.trim() ||
-      'No custom prompt configured',
+      translate(locale, 'ui.agentCard.noPrompt'),
     52,
   );
 
@@ -169,7 +174,7 @@ export function serializeAgentPerformanceCardSvg(
     .join('');
 
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${escapeXml(`${card.name} performance card`)}" width="${String(CARD_WIDTH)}" height="${String(CARD_HEIGHT)}" viewBox="0 0 ${String(CARD_WIDTH)} ${String(CARD_HEIGHT)}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${escapeXml(translate(locale, 'ui.agentCard.performanceCard', { name: card.name }))}" width="${String(CARD_WIDTH)}" height="${String(CARD_HEIGHT)}" viewBox="0 0 ${String(CARD_WIDTH)} ${String(CARD_HEIGHT)}">`,
     '<style>',
     ':root { --card: oklch(0.985 0.002 250); --card-foreground: oklch(0.18 0.01 250); --muted: oklch(0.94 0.004 250); --muted-foreground: oklch(0.46 0.01 250); --border: oklch(0.88 0.006 250); --primary: oklch(0.54 0.16 250); --status-accent: oklch(0.56 0.16 290); --foreground: oklch(0.18 0.01 250); }',
     '.title { font: 600 18px system-ui, -apple-system, sans-serif; fill: var(--card-foreground); }',
@@ -189,19 +194,19 @@ export function serializeAgentPerformanceCardSvg(
     `<text x="136" y="108" class="sub">${escapeXml(truncateText(card.role, 38))}</text>`,
     `<text x="136" y="132" class="label">${escapeXml(providerLine)}</text>`,
     `<rect x="24" y="176" width="392" height="132" rx="10" fill="var(--muted)" fill-opacity="0.55" stroke="var(--border)" stroke-width="1" />`,
-    `<text x="36" y="200" class="label">PLAN HEALTH</text>`,
+    `<text x="36" y="200" class="label">${label('ui.agentCard.planHealth')}</text>`,
     `<text x="140" y="200" class="val">${escapeXml(planHealth)}</text>`,
     `<line x1="36" y1="214" x2="404" y2="214" stroke="var(--border)" stroke-width="1" />`,
-    `<text x="36" y="230" class="label">PERFORMANCE RECORD</text>`,
+    `<text x="36" y="230" class="label">${label('ui.agentCard.performanceRecord')}</text>`,
     metricsMarkup,
-    `<text x="24" y="334" class="label">MOVES</text>`,
+    `<text x="24" y="334" class="label">${label('ui.agentCard.moves')}</text>`,
     movesMarkup,
     `<rect x="24" y="424" width="392" height="128" rx="10" fill="var(--muted)" fill-opacity="0.4" stroke="var(--border)" stroke-width="1" />`,
-    `<text x="36" y="448" class="label">FALLBACK MODELS</text>`,
+    `<text x="36" y="448" class="label">${label('ui.agentCard.fallbackModels')}</text>`,
     `<text x="36" y="468" class="val">${escapeXml(fallbacks)}</text>`,
-    `<text x="36" y="496" class="label">PROMPT PREVIEW</text>`,
+    `<text x="36" y="496" class="label">${label('ui.agentCard.promptPreview')}</text>`,
     `<text x="36" y="516" class="sub">${escapeXml(promptPreview)}</text>`,
-    `<text x="36" y="540" class="label">${escapeXml(`Real runs: ${String(card.level_info.completed_real_runs)} · Prometheon`)}</text>`,
+    `<text x="36" y="540" class="label">${escapeXml(translate(locale, 'ui.agentCard.realRunsFooter', { count: card.level_info.completed_real_runs }))}</text>`,
     '</svg>',
   ].join('');
 }

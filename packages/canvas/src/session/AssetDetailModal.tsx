@@ -10,10 +10,13 @@ import { Spec002ApiError } from '@prometheon/domain';
 import { AssetMediaViewer, MediaCompareSlider, MediaRangePlayer } from '@prometheon/inspectors';
 import {
   Badge, Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
-  ErrorBanner, FieldErrorText, SectionHeading,
+  ErrorBanner, FieldErrorText, SectionHeading, getLocale, translate, useI18n,
 } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { assetFacts } from './AssetDetailPanel';
 import { formatAssetInProject, formatAssetMeasures, formatAssetSource, formatByteSize, formatDateTimeStamp } from './sessionFormatters';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 const DOWNLOAD_CLS =
   'inline-flex h-6 items-center rounded-sm bg-secondary px-2 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
@@ -26,7 +29,7 @@ function referenceErrorMessage(err: unknown): string {
     if (msg !== undefined && msg.length > 0) return msg;
     if (err.detail.length > 0) return err.detail;
   }
-  return err instanceof Error && err.message.length > 0 ? err.message : 'Could not add this picture as a reference.';
+  return err instanceof Error && err.message.length > 0 ? err.message : tr('assetDetail.refFailed');
 }
 
 function toDiffSide(record: AssetCatalogRecord): AssetDiffSide {
@@ -41,14 +44,14 @@ function usedByInfo(entry: AssetUsedBy, session: Session): { readonly key: strin
   switch (entry.by) {
     case 'card': {
       const card = session.cards.find((c) => c.id === entry.card_id);
-      return { key: `card:${entry.card_id}`, testId: `asset-used-by-card-${entry.card_id}`, label: card !== undefined ? `Card ${card.code} · ${card.title}` : `Card ${entry.card_id}` };
+      return { key: `card:${entry.card_id}`, testId: `asset-used-by-card-${entry.card_id}`, label: tr('assetDetail.card', { card: card !== undefined ? `${card.code} · ${card.title}` : entry.card_id }) };
     }
     case 'turn': {
       const turn = session.turns.find((t) => t.id === entry.turn_id);
-      return { key: `turn:${entry.turn_id}`, testId: `asset-used-by-turn-${entry.turn_id}`, label: `Turn: ${turn?.title ?? entry.turn_id}` };
+      return { key: `turn:${entry.turn_id}`, testId: `asset-used-by-turn-${entry.turn_id}`, label: tr('assetDetail.turn', { turn: turn?.title ?? entry.turn_id }) };
     }
     case 'art_direction_reference':
-      return { key: `art:${entry.project_id}`, testId: `asset-used-by-art-direction-${entry.project_id}`, label: 'Art direction reference' };
+      return { key: `art:${entry.project_id}`, testId: `asset-used-by-art-direction-${entry.project_id}`, label: tr('assetDetail.artRef') };
     default:
       return entry satisfies never;
   }
@@ -79,6 +82,7 @@ export interface AssetDetailModalProps {
 /** Modal inspector for one collected asset: iframe-free media viewer, provenance, versions, candidates, usage links, and reference promotion. */
 export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
   const { session, asset, client, blobUrl, sceneUrl, onClose, projectId = null, artDirectionClient = null, inReferences = false, onReferenceAdded, onNavigateUsedBy } = props;
+  useI18n();
   const [state, setState] = useState<DetailState | null>(null);
   const [refAction, setRefAction] = useState<RefActionState | null>(null);
   const [comparePick, setComparePick] = useState<{ readonly assetId: string; readonly versionId: string } | null>(null);
@@ -89,7 +93,7 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
     let cancelled = false;
     client.getSessionAsset(session.id, asset.id).then(
       (detail) => { if (!cancelled) setState({ id: asset.id, kind: 'loaded', detail }); },
-      (err: unknown) => { if (!cancelled) setState({ id: asset.id, kind: 'error', message: err instanceof Error ? err.message : 'Could not read this file.' }); },
+      (err: unknown) => { if (!cancelled) setState({ id: asset.id, kind: 'error', message: err instanceof Error ? err.message : tr('assetDetail.unreadFile') }); },
     );
     return (): void => { cancelled = true; };
   }, [client, session.id, asset.id]);
@@ -115,10 +119,10 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
   const made = detail?.made ?? null;
   const madeSource = made !== null ? formatAssetSource(made.source) : null;
   const madeMeta = made !== null ? [
-    `Try #${String(made.try_number)}`,
-    made.source.from === 'picture' && made.source.size != null ? `${String(made.source.size.width)} × ${String(made.source.size.height)} requested` : null,
-    made.source.from === 'picture' && made.source.seed != null && made.source.seed.length > 0 ? `Seed ${made.source.seed}` : null,
-    active.source_path != null && active.source_path.length > 0 ? `Source: ${active.source_path}` : null,
+    tr('assetDetail.try', { n: made.try_number }),
+    made.source.from === 'picture' && made.source.size != null ? tr('assetDetail.requested', { size: `${String(made.source.size.width)} × ${String(made.source.size.height)}` }) : null,
+    made.source.from === 'picture' && made.source.seed != null && made.source.seed.length > 0 ? tr('assetDetail.seed', { seed: made.source.seed }) : null,
+    active.source_path != null && active.source_path.length > 0 ? tr('assetDetail.source', { path: active.source_path }) : null,
   ].filter((p): p is string => p !== null) : [];
 
   const handleUseAsReference = (): void => {
@@ -164,23 +168,23 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <Button variant="secondary" size="sm" disabled={inReferences || isAdding} ariaBusy={isAdding} testId="asset-detail-use-as-reference" onClick={handleUseAsReference}>
-                  {inReferences ? 'In references' : isAdding ? 'Adding…' : 'Use as reference'}
+                  {tr(inReferences ? 'assetDetail.inRefs' : isAdding ? 'assetDetail.adding' : 'assetDetail.useAsRef')}
                 </Button>
                 {refState?.kind === 'added' ? (
-                  <p role="status" data-testid="asset-detail-reference-added" className="text-xs text-status-success">Now a reference picture of the project.</p>
+                  <p role="status" data-testid="asset-detail-reference-added" className="text-xs text-status-success">{tr('assetDetail.refAdded')}</p>
                 ) : null}
               </div>
               <FieldErrorText message={refState?.kind === 'error' ? refState.message : null} testId="asset-detail-reference-error" />
             </div>
           ) : null}
 
-          {current === null ? <p className="text-muted-foreground">Loading…</p> : null}
-          {current?.kind === 'error' ? <ErrorBanner title="Could not read this file" messages={[current.message]} /> : null}
+          {current === null ? <p className="text-muted-foreground">{tr('assetDetail.loading')}</p> : null}
+          {current?.kind === 'error' ? <ErrorBanner title={tr('assetDetail.unreadTitle')} messages={[current.message]} /> : null}
           {detail !== null ? (
             <section className="space-y-1.5">
-              <SectionHeading title="How it was made" />
+              <SectionHeading title={tr('assetDetail.howMade')} />
               <p data-testid="asset-detail-made">
-                {madeSource === null ? 'Not reported' : (
+                {madeSource === null ? tr('ui.agentCard.notReported') : (
                   <>{madeSource.way}{madeSource.from !== null ? <span className="text-muted-foreground"> · {madeSource.from}</span> : null}</>
                 )}
               </p>
@@ -190,7 +194,7 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
 
           {versions.length > 0 ? (
             <section data-testid="asset-detail-versions" className="space-y-2.5">
-              <SectionHeading title="Versions" count={versions.length + 1} />
+              <SectionHeading title={tr('assetDetail.versions')} count={versions.length + 1} />
               {versionPair !== null ? (
                 <MediaCompareSlider
                   pair={versionPair} initialMode="side-by-side" testId="asset-version-compare"
@@ -204,15 +208,15 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
                   return (
                     <div key={v.id} data-testid={`asset-version-${v.id}`} className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 tabular-nums text-muted-foreground">
                       <span className="min-w-0 truncate">
-                        Version {String(v.version)} · {formatByteSize(v.file.size_bytes)}{vm !== null ? ` · ${vm}` : ''} · {formatDateTimeStamp(v.collected_at_utc_ms)}
+                        {tr('assetDetail.version', { n: v.version })} · {formatByteSize(v.file.size_bytes)}{vm !== null ? ` · ${vm}` : ''} · {formatDateTimeStamp(v.collected_at_utc_ms)}
                       </span>
                       <div className="flex shrink-0 items-center gap-1.5">
                         {isPassiveRasterImageMime(active.file.mime) && isPassiveRasterImageMime(v.file.mime) ? (
                           <Button variant={activeCmp ? 'primary' : 'secondary'} size="xs" ariaPressed={activeCmp} testId={`asset-version-compare-btn-${v.id}`} onClick={(): void => { setComparePick({ assetId: asset.id, versionId: v.id }); }}>
-                            Compare
+                            {tr('assetDetail.compare')}
                           </Button>
                         ) : null}
-                        <a href={client.assetContentUrl(session.id, v.id)} download={v.file.filename} data-testid={`asset-version-download-${v.id}`} className={DOWNLOAD_CLS}>Download</a>
+                        <a href={client.assetContentUrl(session.id, v.id)} download={v.file.filename} data-testid={`asset-version-download-${v.id}`} className={DOWNLOAD_CLS}>{tr('handover.download')}</a>
                       </div>
                     </div>
                   );
@@ -223,7 +227,7 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
 
           {candidates.length > 0 ? (
             <section data-testid="asset-detail-candidates" className="space-y-2.5">
-              <SectionHeading title="Candidates" count={candidates.length} />
+              <SectionHeading title={tr('assetDetail.candidates')} count={candidates.length} />
               {taken?.notice != null && taken.notice.length > 0 ? <p className="text-muted-foreground">{taken.notice}</p> : null}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {candidates.map((cand, i) => {
@@ -231,22 +235,22 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
                   return (
                     <div key={`${cand.hash}-${String(i)}`} data-testid={`asset-candidate-${String(i)}`} className="flex flex-col gap-2 rounded-md border border-border bg-card p-2.5">
                       {isPassiveRasterImageMime(cand.mime) ? (
-                        <img src={url} alt={`Candidate ${String(i + 1)}`} loading="lazy" className="aspect-video w-full rounded-sm bg-muted object-contain" />
+                        <img src={url} alt={tr('assetDetail.candidate', { n: i + 1 })} loading="lazy" className="aspect-video w-full rounded-sm bg-muted object-contain" />
                       ) : isPassiveAudioMime(cand.mime) ? (
-                        <MediaRangePlayer kind="audio" src={url} label={`Candidate ${String(i + 1)}`} />
+                        <MediaRangePlayer kind="audio" src={url} label={tr('assetDetail.candidate', { n: i + 1 })} />
                       ) : isPassiveVideoMime(cand.mime) ? (
-                        <MediaRangePlayer kind="video" src={url} label={`Candidate ${String(i + 1)}`} />
+                        <MediaRangePlayer kind="video" src={url} label={tr('assetDetail.candidate', { n: i + 1 })} />
                       ) : (
                         <div className="flex aspect-video w-full items-center justify-center rounded-sm bg-muted font-mono text-[11px] text-muted-foreground">{cand.mime}</div>
                       )}
                       <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
                         <div className="flex items-center gap-1.5">
-                          <span className="font-medium text-card-foreground">Candidate #{String(i + 1)}</span>
-                          {i === taken?.taken_index ? <Badge tone="success">Selected</Badge> : null}
+                          <span className="font-medium text-card-foreground">{tr('assetDetail.candidateN', { n: i + 1 })}</span>
+                          {i === taken?.taken_index ? <Badge tone="success">{tr('assetDetail.selected')}</Badge> : null}
                         </div>
                         <span className="text-muted-foreground">{formatByteSize(cand.size_bytes)}</span>
                       </div>
-                      <a href={url} download={cand.filename} data-testid={`asset-candidate-download-${String(i)}`} className={`${DOWNLOAD_CLS} w-fit`}>Download</a>
+                      <a href={url} download={cand.filename} data-testid={`asset-candidate-download-${String(i)}`} className={`${DOWNLOAD_CLS} w-fit`}>{tr('handover.download')}</a>
                     </div>
                   );
                 })}
@@ -256,7 +260,7 @@ export function AssetDetailModal(props: AssetDetailModalProps): ReactElement {
 
           {usedBy.length > 0 ? (
             <section data-testid="asset-detail-used-by" className="space-y-2">
-              <SectionHeading title="Used by" count={usedBy.length} />
+              <SectionHeading title={tr('assetDetail.usedBy')} count={usedBy.length} />
               <div className="flex flex-wrap gap-2">
                 {usedBy.map((entry) => {
                   const info = usedByInfo(entry, session);

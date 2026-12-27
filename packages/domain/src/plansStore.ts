@@ -27,7 +27,6 @@ export interface PlansApiClient {
 }
 
 /** How money no record priced reads: never as $0. */
-export const NOT_PRICED = 'not priced';
 
 const OMITTED: readonly PlanWorthOmitted[] = ['not_whole_months', 'month_not_over', 'filtered', 'no_plan_price', 'not_priced'];
 const SOURCES: readonly PriceSource[] = ['provider_list', 'user'];
@@ -147,13 +146,7 @@ export function createPlansApiClient(baseUrl: string): PlansApiClient {
   };
 }
 
-/** Dollars as a screen shows them: cents, or four places under a cent. */
-export function formatDollars(amount: number): string {
-  if (amount > 0 && amount < 0.01) return `$${amount.toFixed(4)}`;
-  return `$${amount.toFixed(2)}`;
-}
-
-/** What a totals row's money reads: "not priced" when no record of it was priced, never $0. */
+/** A totals row's money in words (canvas `moneyShownIn`): "not priced" when no record of it was priced, never $0. */
 export interface MoneyShown {
   readonly billed: string;
   readonly apiEquivalent: string;
@@ -163,14 +156,24 @@ export interface MoneyShown {
   readonly pricedAsOf: string | null;
 }
 
-const runs = (n: number): string => (n === 1 ? '1 run' : `${String(n)} runs`);
+/** One figure before it is put in words: an amount, a floor ("at least"), or none at all. */
+export type FigureParts =
+  | { readonly kind: 'value'; readonly amount: number }
+  | { readonly kind: 'at_least'; readonly amount: number }
+  | { readonly kind: 'not_priced' }
+  | { readonly kind: 'not_reported' };
 
-/** What a money breakdown over `counted` runs reads, with its notes on what it leaves out. */
-export interface MoneyFigures {
-  readonly billed: string;
-  readonly apiEquivalent: string;
-  readonly notes: readonly string[];
-  /** `false` when runs ran and none of them has a figure: both read "not priced". */
+/** A note under the money figures, before it is put in words: what kind of runs, and how many. */
+export interface MoneyNoteParts {
+  readonly kind: 'billed_not_fully_priced' | 'plan_not_fully_priced' | 'not_priced';
+  readonly runs: number;
+}
+
+/** A money breakdown's figures and notes, as codes and amounts, so a screen can say them in its own language. */
+export interface MoneyFigureParts {
+  readonly billed: FigureParts;
+  readonly apiEquivalent: FigureParts;
+  readonly notes: readonly MoneyNoteParts[];
   readonly priced: boolean;
 }
 
@@ -178,26 +181,26 @@ export interface MoneyFigures {
  * Money as every screen shows it: $0.00 when nothing ran, "not priced" when runs ran and none has a figure (never $0),
  * "at least" when some runs have none.
  */
-export function moneyFigures(money: MoneyBreakdown | null | undefined, counted: number): MoneyFigures {
-  if (money != null && counted === 0) return { billed: formatDollars(0), apiEquivalent: formatDollars(0), notes: [], priced: true };
+export function moneyFigureParts(money: MoneyBreakdown | null | undefined, counted: number): MoneyFigureParts {
+  const zero: FigureParts = { kind: 'value', amount: 0 };
+  if (money != null && counted === 0) return { billed: zero, apiEquivalent: zero, notes: [], priced: true };
   const noFigure = money != null && money.unpriced_runs >= counted && money.billed_usd <= 0 && money.plan_api_equivalent_usd <= 0;
   if (money == null || counted === 0 || noFigure) {
-    return { billed: NOT_PRICED, apiEquivalent: NOT_PRICED, notes: [], priced: false };
+    return { billed: { kind: 'not_priced' }, apiEquivalent: { kind: 'not_priced' }, notes: [], priced: false };
   }
   const billedUnpriced = money.billed_unpriced_runs ?? 0;
   const planUnpriced = money.plan_unpriced_runs ?? 0;
   // No figure at all: no sum to show. Some runs left out (or only a floor): "at least". An older
   // daemon gives no counts.
-  const figure = (usd: number, priced: number | undefined, unpriced: number): string => {
-    if ((priced ?? 0) === 0 && unpriced > 0 && usd <= 0) return NOT_PRICED;
-    return unpriced > 0 ? `at least ${formatDollars(usd)}` : formatDollars(usd);
+  const figure = (usd: number, priced: number | undefined, unpriced: number): FigureParts => {
+    if ((priced ?? 0) === 0 && unpriced > 0 && usd <= 0) return { kind: 'not_priced' };
+    return unpriced > 0 ? { kind: 'at_least', amount: usd } : { kind: 'value', amount: usd };
   };
   const split = money.billed_unpriced_runs != null || money.plan_unpriced_runs != null;
-  const notes = [
-    split && billedUnpriced > 0 ? `${runs(billedUnpriced)} billed, not fully priced` : null,
-    split && planUnpriced > 0 ? `${runs(planUnpriced)} on the plan, not fully priced` : null,
-    !split && money.unpriced_runs > 0 ? `${runs(money.unpriced_runs)} not priced` : null,
-  ].filter((n): n is string => n !== null);
+  const notes: MoneyNoteParts[] = [];
+  if (split && billedUnpriced > 0) notes.push({ kind: 'billed_not_fully_priced', runs: billedUnpriced });
+  if (split && planUnpriced > 0) notes.push({ kind: 'plan_not_fully_priced', runs: planUnpriced });
+  if (!split && money.unpriced_runs > 0) notes.push({ kind: 'not_priced', runs: money.unpriced_runs });
   return {
     billed: figure(money.billed_usd, money.billed_priced_runs, billedUnpriced),
     apiEquivalent: figure(money.plan_api_equivalent_usd, money.plan_priced_runs, planUnpriced),
@@ -207,49 +210,41 @@ export function moneyFigures(money: MoneyBreakdown | null | undefined, counted: 
 }
 
 /** A token count over `counted` runs, `notReported` of which gave none: "not reported" when none did, never 0; "at least" when some did not. */
-export function tokensShown(tokens: number, counted: number, notReported: number | null | undefined): string {
+export function tokensShownParts(tokens: number, counted: number, notReported: number | null | undefined): FigureParts {
   const silent = notReported ?? 0;
-  if (counted > 0 && silent >= counted) return 'not reported';
-  return silent > 0 ? `at least ${tokens.toLocaleString()}` : tokens.toLocaleString();
+  if (counted > 0 && silent >= counted) return { kind: 'not_reported' };
+  return silent > 0 ? { kind: 'at_least', amount: tokens } : { kind: 'value', amount: tokens };
 }
 
-export function moneyShown(totals: UsageTotals | null | undefined): MoneyShown {
-  const figures = moneyFigures(totals?.money, totals?.invocations ?? 0);
+/** A totals row's money, as codes and counts: the figures, then runs of unknown billing and runs that used a library tool. */
+export interface MoneyShownParts {
+  readonly figures: MoneyFigureParts;
+  readonly unknownBilling: number;
+  readonly libraryRuns: number;
+  /** The day of the catalog prices used, `null` when none was. */
+  readonly pricedAsOf: string | null;
+}
+
+export function moneyShownParts(totals: UsageTotals | null | undefined): MoneyShownParts {
+  const figures = moneyFigureParts(totals?.money, totals?.invocations ?? 0);
   if (totals == null || !figures.priced) {
-    return { billed: NOT_PRICED, apiEquivalent: NOT_PRICED, notes: [], pricedAsOf: null };
+    return { figures: { ...figures, notes: [] }, unknownBilling: 0, libraryRuns: 0, pricedAsOf: null };
   }
-  const unknown = totals.unknown_billing ?? 0;
-  const library = totals.library_tool_runs ?? 0;
-  const notes = [
-    ...figures.notes,
-    unknown > 0 ? `${runs(unknown)}: billing not confirmed` : null,
-    library > 0 ? `${runs(library)} used a tool from your library` : null,
-  ].filter((n): n is string => n !== null);
   return {
-    billed: figures.billed,
-    apiEquivalent: figures.apiEquivalent,
-    notes,
-    pricedAsOf: totals.priced_as_of == null ? null : `priced as of ${totals.priced_as_of}`,
+    figures,
+    unknownBilling: totals.unknown_billing ?? 0,
+    libraryRuns: totals.library_tool_runs ?? 0,
+    pricedAsOf: totals.priced_as_of ?? null,
   };
 }
 
-/** Why a plan's worth is not shown, in a sentence. */
-export const PLAN_WORTH_OMITTED_TEXT: Readonly<Record<PlanWorthOmitted, string>> = {
-  not_whole_months: 'Plan worth is shown for whole calendar months only.',
-  month_not_over: 'This month is not over yet.',
-  filtered: 'Plan worth is shown for one CLI with no other filter.',
-  no_plan_price: 'No plan price is set for this CLI.',
-  not_priced: 'None of its plan runs this month has a price.',
-};
-
 /** The whole calendar months (UTC) that are over, the latest first: `[from, to)` each. */
-export function pastWholeMonths(nowUtcMs: number, count: number): readonly { readonly label: string; readonly fromUtcMs: number; readonly toUtcMs: number }[] {
+export function pastWholeMonths(nowUtcMs: number, count: number): readonly { readonly fromUtcMs: number; readonly toUtcMs: number }[] {
   const now = new Date(nowUtcMs);
   return Array.from({ length: count }, (_, i) => {
     const from = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1 - i, 1);
     const to = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1);
-    const label = new Date(from).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-    return { label, fromUtcMs: from, toUtcMs: to };
+    return { fromUtcMs: from, toUtcMs: to };
   });
 }
 

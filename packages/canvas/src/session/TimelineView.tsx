@@ -14,16 +14,20 @@ import type {
   TimelineSpanKind,
 } from '@prometheon/contracts';
 import {
-  buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunModeLabel, subRunStatusWords, subRunTitle, useQuestionStore, useRunTelemetryStore, useSessionStore,
+  buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunStatus, useQuestionStore, useRunTelemetryStore, useSessionStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
 import { ChevronDown, Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
-import { Badge, Button } from '@prometheon/ui';
-import type { BadgeTone } from '@prometheon/ui';
+import { Badge, Button, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
 import {
   formatClockTime,
   formatDateTimeStamp,
   formatDurationCompact,
+  formatInsideNotice,
+  formatSubRunMode,
+  formatSubRunStatus,
+  formatSubRunTitle,
 } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { FlowStepLanes } from './NestedFlowSteps';
@@ -71,6 +75,7 @@ function displaySpans(session: Session, server: SessionTimelineResponse | null):
 }
 
 const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface TimelineActivityEntry {
   readonly id: string;
@@ -120,20 +125,21 @@ const LEGEND_KINDS: readonly TimelineSpanKind[] = [
 
 function AutoApprovedBadge(props: { readonly testId: string }): ReactElement {
   return (
-    <Badge tone="warning" variant="outline" testId={props.testId} title="YOLO approved this card" className="gap-1">
+    <Badge tone="warning" variant="outline" testId={props.testId} title={tr('timeline.yoloApproved')} className="gap-1">
       <Zap className="size-2.5" aria-hidden="true" />
-      Auto-approved
+      {tr('board.autoApproved')}
     </Badge>
   );
 }
 
-function overrideLabel(kind: RunOverrideKind): string {
+/** The badge's test id slug and its words. */
+function overrideLabel(kind: RunOverrideKind): readonly [string, MessageKey] {
   switch (kind) {
     case 'edited_brief':
     case 'edited_inputs':
-      return 'Edited inputs';
+      return ['edited-inputs', 'timeline.editedInputs'];
     case 'manual_output':
-      return 'Manual output';
+      return ['manual-output', 'timeline.manualOutput'];
     default:
       return kind satisfies never;
   }
@@ -141,13 +147,13 @@ function overrideLabel(kind: RunOverrideKind): string {
 
 /** What a person changed at a breakpoint; a hold released without a decision carries no audit. */
 export function OverrideBadges(props: { readonly overrides: readonly RunOverrideKind[]; readonly testId: string }): ReactElement | null {
-  const labels = [...new Set(props.overrides.map(overrideLabel))];
+  const labels = [...new Map(props.overrides.map(overrideLabel))];
   if (labels.length === 0) return null;
   return (
     <>
-      {labels.map((label) => (
-        <Badge key={label} variant="outline" testId={`${props.testId}-${label.toLowerCase().replace(' ', '-')}`} title="Changed by a person at a breakpoint">
-          {label}
+      {labels.map(([slug, key]) => (
+        <Badge key={slug} variant="outline" testId={`${props.testId}-${slug}`} title={tr('timeline.changedAtBreakpoint')}>
+          {tr(key)}
         </Badge>
       ))}
     </>
@@ -162,24 +168,24 @@ function getSpanPresentation(kind: TimelineSpanKind): {
 } {
   switch (kind) {
     case 'Work':
-      return { label: 'Work', tone: 'success', swatchClass: 'bg-status-success/80', barClass: 'bg-status-success/75 hover:bg-status-success/90' };
+      return { label: tr('usage.col.work'), tone: 'success', swatchClass: 'bg-status-success/80', barClass: 'bg-status-success/75 hover:bg-status-success/90' };
     case 'QuestionAnswer':
-      return { label: 'Answer to a question', tone: 'info', swatchClass: 'bg-status-running/75', barClass: 'bg-status-running/70 hover:bg-status-running/90' };
+      return { label: tr('timeline.kind.answer'), tone: 'info', swatchClass: 'bg-status-running/75', barClass: 'bg-status-running/70 hover:bg-status-running/90' };
     case 'Retry':
-      return { label: 'A new try', tone: 'warning', swatchClass: 'bg-status-warning/75', barClass: 'bg-status-warning/70 hover:bg-status-warning/90' };
+      return { label: tr('timeline.kind.retry'), tone: 'warning', swatchClass: 'bg-status-warning/75', barClass: 'bg-status-warning/70 hover:bg-status-warning/90' };
     case 'FallbackModel':
-      return { label: 'On another model', tone: 'accent', swatchClass: 'bg-status-accent/75', barClass: 'bg-status-accent/70 hover:bg-status-accent/90' };
+      return { label: tr('timeline.kind.fallback'), tone: 'accent', swatchClass: 'bg-status-accent/75', barClass: 'bg-status-accent/70 hover:bg-status-accent/90' };
     case 'Stuck':
-      return { label: 'Stuck', tone: 'danger', swatchClass: 'bg-status-error/80', barClass: 'bg-status-error/75 hover:bg-status-error/95' };
+      return { label: tr('timeline.kind.stuck'), tone: 'danger', swatchClass: 'bg-status-error/80', barClass: 'bg-status-error/75 hover:bg-status-error/95' };
     case 'CodeNode':
-      return { label: 'Code node', tone: 'neutral', swatchClass: 'bg-status-idle/75', barClass: 'bg-status-idle/75 hover:bg-status-idle/90' };
+      return { label: tr('timeline.kind.codeNode'), tone: 'neutral', swatchClass: 'bg-status-idle/75', barClass: 'bg-status-idle/75 hover:bg-status-idle/90' };
     case 'GateWait':
-      return { label: 'Gate, Wait between rounds', tone: 'neutral', swatchClass: `bg-muted ${GATE_HATCH}`, barClass: `bg-muted ${GATE_HATCH} ring-1 ring-inset ring-border-strong hover:bg-accent` };
+      return { label: tr('timeline.kind.gateWait'), tone: 'neutral', swatchClass: `bg-muted ${GATE_HATCH}`, barClass: `bg-muted ${GATE_HATCH} ring-1 ring-inset ring-border-strong hover:bg-accent` };
     case 'InstructionUpdated':
-      return { label: 'Instruction updated', tone: 'accent', swatchClass: 'bg-status-accent/80', barClass: 'bg-status-accent/80 hover:bg-status-accent' };
+      return { label: tr('timeline.kind.instruction'), tone: 'accent', swatchClass: 'bg-status-accent/80', barClass: 'bg-status-accent/80 hover:bg-status-accent' };
     case 'QueueWait':
       // A hollow bar: waiting for a place is not working time.
-      return { label: 'In line for a place', tone: 'neutral', swatchClass: 'bg-status-idle/20 ring-1 ring-inset ring-status-idle', barClass: 'bg-status-idle/15 ring-1 ring-inset ring-status-idle hover:bg-status-idle/30' };
+      return { label: tr('timeline.kind.queue'), tone: 'neutral', swatchClass: 'bg-status-idle/20 ring-1 ring-inset ring-status-idle', barClass: 'bg-status-idle/15 ring-1 ring-inset ring-status-idle hover:bg-status-idle/30' };
     default:
       return kind satisfies never;
   }
@@ -269,11 +275,11 @@ function subLaneRows(
   runEndMs: number,
 ): readonly SubLaneRow[] {
   const note = (text: string): SubLaneRow => ({ kind: 'note', key: `${invocationId}:${text}`, invocationId, text });
-  if (read === undefined || read.status === 'loading') return [note('Reading the sub-agents…')];
-  if (read.status === 'failed') return [note('The sub-agents could not be read.')];
+  if (read === undefined || read.status === 'loading') return [note(tr('timeline.subReading'))];
+  if (read.status === 'failed') return [note(tr('timeline.subFailed'))];
   const tree = buildSubRunTree(read.inside.sub_runs ?? [], live?.working ?? [], SUB_LANE_LEVELS);
-  const notices = insideNotices(read.inside);
-  const rows = (notices.length === 0 && tree.length === 0 ? ['It started no sub-agents'] : notices).map(note);
+  const notices = insideNotices(read.inside).map(formatInsideNotice);
+  const rows = (notices.length === 0 && tree.length === 0 ? [tr('timeline.subNone')] : notices).map(note);
   const add = (node: SubRunTreeNode, level: number): void => {
     rows.push({ kind: 'sub', key: node.subRun.id, node, level, runEndMs });
     for (const child of node.children) add(child, level + 1);
@@ -314,19 +320,19 @@ function SubAgentLane(props: { readonly row: SubLaneRow; readonly minMs: number;
   const { node, level, runEndMs } = row;
   const subRun = node.subRun;
   const ended = subRun.ended_at_utc_ms ?? null;
-  const words = subRunStatusWords(subRun, node.live);
+  const words = formatSubRunStatus(subRunStatus(subRun, node.live));
   const atWork = node.live !== null || (subRun.state !== null && isActiveSubRunState(subRun.state));
   const pct = (ms: number): number => ((ms - minMs) / totalRangeMs) * 100;
   const leftPct = Math.max(0, Math.min(98, pct(subRun.started_at_utc_ms)));
   const widthPct = Math.max(1.5, Math.min(100 - leftPct, pct(ended ?? runEndMs) - pct(subRun.started_at_utc_ms)));
   const endPct = leftPct + widthPct;
-  const title = subRunTitle(subRun);
-  const mode = subRun.mode === 'background' ? subRunModeLabel(subRun.mode) : null;
+  const title = formatSubRunTitle(subRun);
+  const mode = subRun.mode === 'background' ? formatSubRunMode(subRun.mode) : null;
   const meta = [
     words.state,
     words.doing,
     `${formatClockTime(subRun.started_at_utc_ms)}–${ended === null ? '…' : formatClockTime(ended)}`,
-    node.hiddenBelow > 0 ? `${String(node.hiddenBelow)} more inside` : null,
+    node.hiddenBelow > 0 ? translate(getLocale(), 'usage.moreInside', { n: node.hiddenBelow }) : null,
   ].filter((part): part is string => part !== null).join(' · ');
   // The words sit after the bar, else before it, else on it.
   const metaPlace = endPct <= 70 ? { left: `${endPct.toFixed(2)}%` } : leftPct >= 30 ? { right: `${(100 - leftPct).toFixed(2)}%` } : { left: `${leftPct.toFixed(2)}%` };
@@ -366,6 +372,7 @@ function InsideWatch(props: { readonly sessionId: SessionId; readonly invocation
 
 export function TimelineView(props: SessionViewProps): ReactElement {
   const { session, onSelectTurn, onOpenView } = props;
+  const { t } = useI18n();
   const [zoomIndex, setZoomIndex] = useState<number>(1);
   const [selectedSpan, setSelectedSpan] = useState<DisplaySpan | null>(
     null,
@@ -492,7 +499,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-muted-foreground"
-          title="Time goes from left to right, an agent per line. Point at a bar to see what it was; click it to open its run."
+          title={t('timeline.legendHint')}
         >
           {LEGEND_KINDS.map((kind) => {
             const pres = getSpanPresentation(kind);
@@ -509,7 +516,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
           <Button
             variant="ghost"
             size="icon-sm"
-            ariaLabel="Zoom out timeline"
+            ariaLabel={t('graph.zoomOut')}
             onClick={() => {
               setZoomIndex((idx) => Math.max(0, idx - 1));
             }}
@@ -523,7 +530,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
           <Button
             variant="ghost"
             size="icon-sm"
-            ariaLabel="Zoom in timeline"
+            ariaLabel={t('graph.zoomIn')}
             onClick={() => {
               setZoomIndex((idx) => Math.min(ZOOM_LEVELS.length - 1, idx + 1));
             }}
@@ -542,7 +549,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
           {/* Time axis */}
           <div className="grid grid-cols-12 px-1 py-2 text-[11px] text-muted-foreground">
             <div className="col-span-2 font-medium text-muted-foreground">
-              Agent
+              {t('inspector.kind.Agent')}
             </div>
             <div className="col-span-10 flex justify-between tabular-nums">
               {ticks.map((tick, idx) => (
@@ -559,12 +566,12 @@ export function TimelineView(props: SessionViewProps): ReactElement {
               <div className="relative col-span-10 h-4">
                 <span
                   data-testid="timeline-first-version"
-                  title="The first Done card reached a target branch"
+                  title={t('timeline.firstVersionHint')}
                   style={firstVersionPct > 60 ? { right: `${(100 - firstVersionPct).toFixed(2)}%` } : { left: `${firstVersionPct.toFixed(2)}%` }}
                   className="absolute top-0 inline-flex items-center gap-1 whitespace-nowrap font-medium tabular-nums text-status-success"
                 >
                   <Flag aria-hidden="true" className="size-3" />
-                  First version · {formatDateTimeStamp(firstVersionAt)}
+                  {t('timeline.firstVersion')} · {formatDateTimeStamp(firstVersionAt)}
                 </span>
               </div>
             </div>
@@ -572,7 +579,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
 
           {agentNames.length === 0 && (session.launch_snapshot?.flow.subflow_nodes ?? []).length === 0 ? (
             <p className="border-t border-border px-1 py-4 text-[13px] text-muted-foreground">
-              No timeline spans recorded for this session yet.
+              {t('timeline.empty')}
             </p>
           ) : (
             <div className="relative">
@@ -618,7 +625,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                           data-testid={`timeline-span-${span.id}`}
                           data-span-kind={span.kind}
                           data-auto-approved={auto ? 'true' : undefined}
-                          aria-label={`${span.agent_name} · ${pres.label} · ${span.label}${auto ? ' · Auto-approved' : ''}`}
+                          aria-label={`${span.agent_name} · ${pres.label} · ${span.label}${auto ? ` · ${t('board.autoApproved')}` : ''}`}
                           title={`${span.agent_name}: ${span.label} (${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)})`}
                           onClick={() => {
                             openSpan(span);
@@ -648,7 +655,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                           type="button"
                           data-testid={`timeline-sub-open-${span.id}`}
                           aria-expanded={open}
-                          aria-label={`${open ? 'Hide' : 'Show'} the ${count === 1 ? 'sub-agent' : `${String(count)} sub-agents`} of ${span.agent_name} · ${span.label}`}
+                          aria-label={t(`timeline.sub${open ? 'Hide' : 'Show'}.${count === 1 ? 'one' : 'other'}`, { n: count, name: `${span.agent_name} · ${span.label}` })}
                           onClick={() => { toggleUnfold(invocationId); }}
                           style={endPct > 95 ? { right: `${(100 - endPct).toFixed(2)}%` } : { left: `${endPct.toFixed(2)}%` }}
                           className="absolute top-1 z-10 inline-flex h-4 cursor-pointer items-center gap-0.5 rounded-sm px-0.5 text-[10px] tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -670,7 +677,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                         <span className="block">{span.label}</span>
                         <span className="block tabular-nums text-muted-foreground">
                           {`${formatClockTime(span.start_utc_ms, false)} · ${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)}`}
-                          {span.invocation_id != null ? ' · click to open the run' : ''}
+                          {span.invocation_id != null ? ` · ${t('timeline.clickToOpen')}` : ''}
                         </span>
                       </div>
                     ))}
@@ -710,8 +717,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                     data-testid={`timeline-arrow-${arrow.thread_id}`}
                     data-direction={to > from ? 'down' : 'up'}
                     data-answered={answered ? 'true' : 'false'}
-                    aria-label={`${arrow.from_lane} asked ${arrow.to_lane}: ${arrow.preview}`}
-                    title={`${arrow.from_lane} asked ${arrow.to_lane}: ${arrow.preview}`}
+                    aria-label={t('timeline.asked', { from: arrow.from_lane, to: arrow.to_lane, preview: arrow.preview })}
+                    title={t('timeline.asked', { from: arrow.from_lane, to: arrow.to_lane, preview: arrow.preview })}
                     style={{ left: `${Math.max(0, Math.min(100, ((arrow.asked_at_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%`, top: `${String(top)}px`, height: `${String(height)}px` }}
                     className={`pointer-events-auto absolute w-0 border-l ${answered ? 'border-status-accent' : 'border-dashed border-status-accent'}`}
                   >
@@ -738,8 +745,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
               <Badge tone={getSpanPresentation(selectedSpan.kind).tone} testId="timeline-selected-kind-badge">
                 {getSpanPresentation(selectedSpan.kind).label}
               </Badge>
-              <span>Duration: {formatDurationCompact(selectedSpan.end_utc_ms - selectedSpan.start_utc_ms)}</span>
-              {selectedSpan.card_code !== null && selectedSpan.card_code !== undefined ? ` · Card ${selectedSpan.card_code}` : ''}
+              <span>{t('turn.meta.duration')}: {formatDurationCompact(selectedSpan.end_utc_ms - selectedSpan.start_utc_ms)}</span>
+              {selectedSpan.card_code !== null && selectedSpan.card_code !== undefined ? ` · ${t('glossary.card.label')} ${selectedSpan.card_code}` : ''}
               {isAutoApproved(selectedSpan) ? <AutoApprovedBadge testId="timeline-selected-auto-approved" /> : null}
               <OverrideBadges overrides={selectedSpan.override_audit?.overrides ?? []} testId="timeline-selected-override" />
             </div>
@@ -759,7 +766,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                 }
               }}
             >
-              Open turn
+              {t('timeline.openTurn')}
             </Button>
           ) : null}
         </div>
@@ -768,7 +775,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       {activityEntries.length > 0 ? (
         <section data-testid="timeline-activity-section" className="rounded-lg border border-border bg-card px-4 py-3 shadow-card">
           <div className="mb-2 flex items-center justify-between gap-2">
-            <h3 className="text-xs font-medium text-foreground">Activity</h3>
+            <h3 className="text-xs font-medium text-foreground">{t('turn.activity')}</h3>
             <span className="text-[11px] tabular-nums text-muted-foreground">{String(activityEntries.length)}</span>
           </div>
           <ul className="divide-y divide-border text-xs">
@@ -781,7 +788,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
               >
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   {entry.isProcessCleanup ? (
-                    <Badge tone="warning" variant="outline" testId={`timeline-activity-cleanup-badge-${entry.id}`}>Process cleanup</Badge>
+                    <Badge tone="warning" variant="outline" testId={`timeline-activity-cleanup-badge-${entry.id}`}>{t('timeline.processCleanup')}</Badge>
                   ) : entry.turnTitle !== null ? (
                     <Badge tone="neutral" variant="outline" testId={`timeline-activity-turn-badge-${entry.id}`}>{entry.turnTitle}</Badge>
                   ) : null}
@@ -796,7 +803,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
 
       {personAnswered(sessionQuestions).length > 0 ? (
         <section className="space-y-2">
-          <h3 className="text-xs font-medium text-foreground">Your answers</h3>
+          <h3 className="text-xs font-medium text-foreground">{t('timeline.yourAnswers')}</h3>
           <PersonAnswers questions={sessionQuestions} testId="timeline-person-answers" />
         </section>
       ) : null}
@@ -804,19 +811,19 @@ export function TimelineView(props: SessionViewProps): ReactElement {
       {/* Collapsible table */}
       <details className="text-xs">
         <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">
-          As a table
+          {t('timeline.asTable')}
         </summary>
         <div className="mt-3 overflow-x-auto">
           <table data-testid="timeline-table" className="w-full border-collapse text-left text-[11px]">
-            <caption className="sr-only">Every bar of the timeline: agent, kind, what it was, card, start and duration</caption>
+            <caption className="sr-only">{t('timeline.caption')}</caption>
             <thead>
               <tr className="text-muted-foreground">
-                <th scope="col" className="py-2 pr-3 font-medium">Agent</th>
-                <th scope="col" className="py-2 pr-3 font-medium">Kind</th>
-                <th scope="col" className="py-2 pr-3 font-medium">Label</th>
-                <th scope="col" className="py-2 pr-3 font-medium">Card</th>
-                <th scope="col" className="py-2 pr-3 font-medium">Start</th>
-                <th scope="col" className="py-2 text-right font-medium">Duration</th>
+                <th scope="col" className="py-2 pr-3 font-medium">{t('inspector.kind.Agent')}</th>
+                <th scope="col" className="py-2 pr-3 font-medium">{t('inspector.kindLabel')}</th>
+                <th scope="col" className="py-2 pr-3 font-medium">{t('inspector.label')}</th>
+                <th scope="col" className="py-2 pr-3 font-medium">{t('glossary.card.label')}</th>
+                <th scope="col" className="py-2 pr-3 font-medium">{t('flowGraph.timeline.start')}</th>
+                <th scope="col" className="py-2 text-right font-medium">{t('turn.meta.duration')}</th>
               </tr>
             </thead>
             <tbody className="text-secondary-foreground">

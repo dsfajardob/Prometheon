@@ -2,6 +2,21 @@
 
 Decided by the user on 2026-12-27. This is the first step of Line C. It starts once epic 019 and LANGUAGE are on `dev`. The rest of Line C still waits for the user.
 
+## Philosophy (user, 2026-12-27)
+
+- **We own the core and nothing else.** Prometheon's team is responsible for the core app and the interfaces it offers. Plugins, add-ons, mods and languages belong to the community, which is free to create them. Our own Knowledge, Prompt Lab and Spanish are plugins and packs like anyone else's: they live outside the core and use only the public interfaces. They get no back door.
+- **Interfaces are the product surface.** The core's job toward extensions is a stable, documented, versioned contract (`docs/PLUGINS.md`, `docs/LANGUAGES.md`) plus the safety rails around it. It is not reviewing, hosting or fixing other people's code.
+- **No marketplace now.** Packs and plugins install from a folder or archive the user picks. A catalog or marketplace may come later. Nothing in this step depends on one, and none is built.
+- **The user is warned, because we don't own outside logic.** Installing a plugin is the user's decision, and the app says so plainly before anything is installed:
+  - the plugin is made by a third party and is not checked by Prometheon;
+  - it runs programs on this computer as the user;
+  - it may ask for grants (to start agent runs, which spend the user's CLI subscriptions, or to propose definition changes);
+  - Prometheon can't answer for what it does.
+
+  The notice names the plugin's author and the grants it requests. The user must confirm it, and the user can turn the plugin off or uninstall it from the same place. A language pack is data only, so it gets a lighter notice: translated by its author, not reviewed by Prometheon. Diagnostics lists the installed plugins and packs, so a problem report shows when outside code is involved.
+- **The folder layout is our development setup, and our dev build always shows the extensions.** The layout is `prometheon/`, `plugins/`, `languages/` and `themes/`. The user's real install and user testing never run from these repos. The core product never looks for extensions in sibling folders; it finds them only through its install path. **For our development flow, Knowledge, Prompt Lab, Spanish and our themes are standard** (user, 2026-12-27): a dev-only script in the core repo (`scripts/dev/sync-extensions.mjs`, run by the dev start command) installs every sibling extension into the dev instance's data folder through the same public install API (preview, then confirm; the developer is the one confirming), and reinstalls one whenever its folder changed. So every core change is seen together with the plugins, languages and themes. Their code and tests stay in their own repos: the core gate never runs them.
+- **Plugins work with every theme.** We will ship 5 themes (the user specifies them). Every plugin screen must look right and stay usable under all 5, including the second navigation model and the second node card. Plugin screens are declared views that the core draws, so they inherit the theme. The core proves it with a check that renders each plugin view kind, and each slot (page, project section, session view section, inspector panel, agent section), under each of the 5 themes at 1440x900. A plugin repo can run the same check on its own views.
+
 ## Decisions
 
 | ID | Decision | Replaces |
@@ -17,7 +32,10 @@ Decided by the user on 2026-12-27. This is the first step of Line C. It starts o
 2. The core repo has no Spanish catalog, no plugin folder under `plugins/` or `packages/canvas/src/plugins/<id>/`, no host module and no plugin-specific tests. Its full gate is green.
 3. Spanish works once installed: install the pack, pick Español in Settings, and the app reads in Spanish. Uninstall it, and the app falls back to English.
 4. Knowledge and Prompt Lab work once installed and turned on: their screens are drawn from declared views, and Prompt Lab runs experiments through the run API after the user grants it. With no plugin installed, the app shows only the Plugins section of Settings.
-5. The interfaces are documented in the core repo: `docs/PLUGINS.md` (manifest, declared views, run API, grants) and `docs/LANGUAGES.md` (pack format, keys, how to test a pack).
+5. Installing a plugin shows the third-party notice (author, "runs programs on this computer", the requested grants, "not checked by Prometheon"). Nothing is installed until the user confirms. A language pack shows the lighter notice. Diagnostics lists what is installed.
+6. The core product finds extensions only through its install path; only the dev script `scripts/dev/sync-extensions.mjs` reads `../plugins`, `../languages` and `../themes`, and it installs them through the public API. The dev start command shows every sibling extension.
+7. Every plugin view kind and slot renders correctly under each of the 5 shipped themes (the core's themed-views check is green).
+8. The interfaces are documented in the core repo: `docs/PLUGINS.md` (manifest, declared views, run API, grants) and `docs/LANGUAGES.md` (pack format, keys, how to test a pack).
 
 ## Order
 
@@ -31,5 +49,10 @@ Decided by the user on 2026-12-27. This is the first step of Line C. It starts o
    - `plugins/knowledge` (its server and tests, plus declared views);
    - `plugins/prompt-lab` (the lab logic in its own server over the run API, rubrics, declared views).
 4. **Move:** with nothing running, move the core repo into `prometheon/` and run `git worktree repair`. Sessions then start in the new folder.
+   Every folder gets the guide files agents read (user, 2026-12-27), so an agent works correctly whether it starts in the root or in any folder:
+   - the root `Documents/Prometheon/` gets `AGENTS.md` (the layout; which repo owns what; commit in the repo you changed; the core never reads sibling folders except `scripts/dev/sync-extensions.mjs`; where the interface docs live), `CLAUDE.md` (`@AGENTS.md`) and `README.md`;
+   - each container (`plugins/`, `languages/`, `themes/`) gets a short `AGENTS.md`, `CLAUDE.md` and `README.md` (what belongs here, how to add one, the contract to follow);
+   - each extension repo gets `AGENTS.md` (purpose, its own tests, the interface it implements with a pointer to `../../prometheon/docs/PLUGINS.md`, `LANGUAGES.md` or the themes contract, the zero-credential rule, and never editing the core from here), `CLAUDE.md` (`@AGENTS.md`) and `README.md`;
+   - the core's own `AGENTS.md` §5 names its siblings.
 
 Every outside repo stays local: nothing is pushed anywhere until the user says so.

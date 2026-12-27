@@ -11,7 +11,11 @@
     "lint": "pnpm exec oxlint --type-aware",
     "build": "pnpm --filter @prometheon/canvas build",
     "dev": "pnpm --filter @prometheon/canvas dev",
-    "test": "pnpm exec vitest run"
+    "test": "pnpm exec vitest run",
+    "definitions:check": "node scripts/sync-definitions.mjs --check",
+    "benchmark:test": "node --test scripts/benchmark-reference.test.mjs",
+    "check": "make check",
+    "check:timing": "make check-timing"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.0",

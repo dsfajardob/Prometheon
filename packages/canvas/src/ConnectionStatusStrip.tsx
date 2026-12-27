@@ -6,7 +6,7 @@ import {
   selectVersionMismatch,
   useConnectionStore,
 } from '@prometheon/domain';
-import { Button, Tooltip, TooltipContent, TooltipTrigger, formatRelativeTime, toast } from '@prometheon/ui';
+import { Button, Tooltip, TooltipContent, TooltipTrigger, formatRelative, toast, translate, useI18n } from '@prometheon/ui';
 
 /** The version this page was built as (`VITE_PROMETHEON_VERSION`, set by vite.config.ts); `null` in tests and dev. */
 export function readBuildVersion(): string | null {
@@ -33,20 +33,21 @@ export function ConnectionStatusStrip(): ReactElement | null {
   const backOnlineAt = useConnectionStore((s) => s.backOnlineAtUtcMs);
   const caughtUpAt = useConnectionStore((s) => s.caughtUpAtUtcMs);
   const toasted = useRef(backOnlineAt);
+  const { locale, t } = useI18n();
   useEffect(() => {
     if (backOnlineAt === null || backOnlineAt === toasted.current) return;
     toasted.current = backOnlineAt;
-    toast.success('Back online', caughtUpAt === backOnlineAt ? { description: 'Caught up on what happened while the daemon was away.' } : {});
-  }, [backOnlineAt, caughtUpAt]);
+    toast.success(translate(locale, 'connection.backOnline'), caughtUpAt === backOnlineAt ? { description: translate(locale, 'connection.caughtUp') } : {});
+  }, [backOnlineAt, caughtUpAt, locale]);
 
   if (reach === 'offline') {
-    const retry = seconds === null || seconds === 0 ? 'Trying again now' : `Trying again in ${String(seconds)}s`;
+    const retry = seconds === null || seconds === 0 ? t('connection.retryNow') : t('connection.retryIn', { seconds });
     return (
       <div data-testid="connection-offline-strip" className={STRIP_CLASS}>
         <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-warning" />
-        <span className="font-medium">Offline: live views are paused.</span>
+        <span className="font-medium">{t('connection.offline')}</span>
         <span aria-hidden="true" className="text-muted-foreground tabular-nums">
-          {lastSeen === null ? 'Not reached yet' : `Last seen ${formatRelativeTime(lastSeen, now)}`} · {retry}
+          {lastSeen === null ? t('connection.notReached') : t('connection.lastSeen', { time: formatRelative(lastSeen, now, locale) })} · {retry}
         </span>
       </div>
     );
@@ -55,9 +56,9 @@ export function ConnectionStatusStrip(): ReactElement | null {
     return (
       <div role="status" data-testid="connection-version-strip" className={STRIP_CLASS}>
         <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-accent" />
-        <span>The daemon was updated to {daemonVersion}. Reload to use the matching screens.</span>
+        <span>{t('connection.versionChanged', { version: daemonVersion ?? '' })}</span>
         <Button variant="secondary" size="xs" className="ml-auto" testId="connection-reload" onClick={(): void => { window.location.reload(); }}>
-          Reload
+          {t('connection.reload')}
         </Button>
       </div>
     );
@@ -75,13 +76,14 @@ export type OfflineGuardedControl = (typeof OFFLINE_GUARDED_CONTROLS)[number];
 /** One of `OFFLINE_GUARDED_CONTROLS`: while offline it is off and its tooltip says why. */
 export function OfflineGuard(props: { readonly control: OfflineGuardedControl; readonly children: (offline: boolean) => ReactElement }): ReactElement {
   const reason = useConnectionStore(selectOfflineReason);
+  const { t } = useI18n();
   if (reason === null) return props.children(false);
   return (
     <Tooltip>
       <TooltipTrigger>
         <span tabIndex={0} data-testid="offline-guard" data-guarded-control={props.control} data-offline-reason={reason}>{props.children(true)}</span>
       </TooltipTrigger>
-      <TooltipContent>{reason}</TooltipContent>
+      <TooltipContent>{t('connection.offlineReason')}</TooltipContent>
     </Tooltip>
   );
 }

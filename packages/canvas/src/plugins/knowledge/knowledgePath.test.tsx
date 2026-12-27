@@ -95,7 +95,7 @@ describe('KnowledgePathPanel & TurnKnowledgeLine (KNOW-10, 1440x900)', () => {
     expect(screen.getByTestId('knowledge-path-step-3').textContent).toContain('backlink');
     expect(screen.getByTestId('knowledge-path-unfollowed').textContent).toContain('docs/oauth.md');
     expect(screen.getByTestId('knowledge-path-budget-notes').textContent).toBe('3 / 15');
-    expect(screen.getByTestId('knowledge-path-budget-tokens').textContent).toBe('480 / 12000 est.');
+    expect(screen.getByTestId('knowledge-path-budget-tokens').textContent).toBe('480 / 12,000 est.');
     expect(screen.getByTestId('knowledge-path-pinned-pack').textContent).toContain('[docs/auth.md] Auth overview line.');
     expect(screen.getByTestId('knowledge-path-pinned-parts').textContent).toContain('entry point (search:title, score 14.5)');
     expect(screen.getByTestId('knowledge-path-pinned-parts').textContent).toContain('1-hop linked from docs/auth.md');

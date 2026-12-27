@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import type { ChangeEvent, MouseEvent, ReactElement } from 'react';
 import { cn } from './classNames';
 import { FieldErrorText } from './FieldErrorText';
+import { formatNumber, useI18n } from './i18n';
 
 export interface PromptTextareaProps {
   readonly id: string;
@@ -72,6 +73,7 @@ function buildKeyedVariables(
 }
 
 export function PromptTextarea(props: PromptTextareaProps): ReactElement {
+  const { locale, t } = useI18n();
   const {
     id,
     label,
@@ -122,7 +124,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
   const resolvedWarningMessage =
     trimmedWarning.length > 0
       ? trimmedWarning
-      : `Prompt exceeds ${String(warnCharThreshold ?? 0)} characters (${String(charCount)} chars). Consider keeping instructions concise to save context tokens.`;
+      : t('ui.prompt.tooLong', { limit: formatNumber(warnCharThreshold ?? 0, locale), count: formatNumber(charCount, locale) });
 
   const errorId = `${id}-error`;
   const hintId = `${id}-hint`;
@@ -212,7 +214,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
             data-testid={`${id}-metrics`}
             className="font-mono text-[11px] leading-4 tabular-nums text-muted-foreground"
           >
-            {`${String(charCount)} chars · ~${String(estimatedTokens)} tokens`}
+            {t('agentDialogs.prompts.metrics', { chars: charCount, tokens: estimatedTokens })}
           </span>
         ) : null}
       </div>
@@ -243,7 +245,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
       {keyedVariables.length > 0 ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           <span className="text-[11px] text-muted-foreground">
-            Insert variable:
+            {t('agentDialogs.prompts.insert')}
           </span>
           {keyedVariables.map((entry) => (
             <button

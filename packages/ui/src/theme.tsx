@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { cn } from './classNames';
+import { useI18n } from './i18n';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
@@ -189,16 +190,7 @@ export interface ThemeToggleProps {
   readonly testId?: string | undefined;
 }
 
-interface ThemeOptionSpec {
-  readonly value: ThemePreference;
-  readonly label: string;
-}
-
-const THEME_OPTIONS: readonly ThemeOptionSpec[] = [
-  { value: 'light', label: 'Light' },
-  { value: 'dark', label: 'Dark' },
-  { value: 'system', label: 'System' },
-];
+const THEME_OPTIONS: readonly ThemePreference[] = ['light', 'dark', 'system'];
 
 function renderThemeIcon(mode: ThemePreference): ReactElement {
   switch (mode) {
@@ -257,6 +249,9 @@ function renderThemeIcon(mode: ThemePreference): ReactElement {
 export function ThemeToggle(props: ThemeToggleProps): ReactElement {
   const { compact = false, className, testId = 'theme-toggle' } = props;
   const { preference, resolvedTheme, setPreference } = useTheme();
+  const { locale, t } = useI18n();
+  const name = (mode: ThemePreference): string => t(`ui.theme.${mode}`);
+  const lower = (mode: ThemePreference): string => name(mode).toLocaleLowerCase(locale);
 
   if (compact) {
     const nextOrder: Record<ThemePreference, ThemePreference> = {
@@ -271,8 +266,8 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
         data-testid={testId}
         data-theme-preference={preference}
         data-resolved-theme={resolvedTheme}
-        aria-label={`Theme: ${preference} (click for ${nextPref})`}
-        title={`Theme: ${preference} (${resolvedTheme}) — switch to ${nextPref}`}
+        aria-label={t('ui.theme.compactLabel', { current: lower(preference), next: lower(nextPref) })}
+        title={t('ui.theme.compactTitle', { current: lower(preference), resolved: lower(resolvedTheme), next: lower(nextPref) })}
         onClick={(): void => {
           setPreference(nextPref);
         }}
@@ -289,7 +284,7 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
   return (
     <div
       role="group"
-      aria-label="Color theme"
+      aria-label={t('ui.theme.group')}
       data-testid={testId}
       data-theme-preference={preference}
       data-resolved-theme={resolvedTheme}
@@ -298,7 +293,8 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
         className,
       )}
     >
-      {THEME_OPTIONS.map((option) => {
+      {THEME_OPTIONS.map((value) => {
+        const option = { value, label: name(value) };
         const active = preference === option.value;
         return (
           <button
@@ -306,7 +302,7 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
             type="button"
             data-testid={`theme-option-${option.value}`}
             aria-pressed={active}
-            title={`${option.label} theme`}
+            title={t('ui.theme.option', { theme: option.label })}
             onClick={(): void => {
               setPreference(option.value);
             }}

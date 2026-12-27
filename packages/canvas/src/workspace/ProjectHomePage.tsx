@@ -19,6 +19,11 @@ import {
   PageHeader,
   Panel,
   SectionHeading,
+  formatDateTime,
+  formatNumber,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import {
   ArrowRight,
@@ -34,7 +39,6 @@ import { FolderUnavailableNote } from './FolderUnavailableNote';
 import {
   buildInputClassName,
   extractSubmissionError,
-  formatUtcTimestamp,
   getFolderAccessMeta,
   getPrimaryFolder,
   mergeFieldErrors,
@@ -70,10 +74,8 @@ export interface ProjectHomePageProps {
     | undefined;
 }
 
-const CLEAN_REPO_GUARANTEE_NOTE: string =
-  'Orchestrator SQLite data, spec history, and CAS blobs stay in FLOW_DATA_DIR — your folder remains clean.';
-
 export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
+  const { locale, t } = useI18n();
   const {
     projects,
     activeProjectId = null,
@@ -166,15 +168,15 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
 
     const validationErrors: Record<string, string> = {};
     if (trimmedName.length === 0) {
-      validationErrors['name'] = 'Project name is required.';
+      validationErrors['name'] = t('home.newProject.nameRequired');
     }
     if (trimmedRootPath.length === 0) {
-      validationErrors['root_path'] = 'Workspace root folder path is required.';
+      validationErrors['root_path'] = t('home.newProject.rootRequired');
     }
 
     if (Object.keys(validationErrors).length > 0) {
       setLocalFieldErrors(validationErrors);
-      setLocalErrorMessage('Please fix the highlighted fields below.');
+      setLocalErrorMessage(t('home.newProject.fixFields'));
       return;
     }
 
@@ -247,9 +249,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
       onBrowseDirectory ??
       ((): Promise<BrowseDirectoryResponse> =>
         Promise.reject(
-          new Error(
-            'Unable to reach the local daemon to browse folders. Start the daemon or enter a folder path directly.',
-          ),
+          new Error(translate(getLocale(), 'home.newProject.noDaemon')),
         )),
     [onBrowseDirectory],
   );
@@ -273,19 +273,18 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
     >
       <PageContainer width="default">
         <PageHeader
-          title="Projects"
+          title={t('projectHome.title')}
           meta={
             <span
               data-testid="project-count-badge"
               className="text-[13px] tabular-nums text-muted-foreground"
             >
-              {`${String(sortedProjects.length)} saved`}
+              {t(sortedProjects.length === 1 ? 'projectHome.saved.one' : 'projectHome.saved.other', { n: formatNumber(sortedProjects.length, locale) })}
             </span>
           }
           description={
             <>
-              Bind a local folder as the place deliverables land, then set up
-              its flows and agents.{' '}
+              {t('projectHome.description')}{' '}
               <span
                 data-testid="project-home-zero-credential-pill"
                 className="inline-flex items-center gap-1 text-status-success"
@@ -294,7 +293,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                   className="h-3.5 w-3.5 shrink-0"
                   aria-hidden="true"
                 />
-                <span>Host-Native · Zero Credentials</span>
+                <span>{t('projectHome.zeroCredentials')}</span>
               </span>
             </>
           }
@@ -309,21 +308,21 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
             >
               <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
-                {isCreateFormVisible ? 'Hide new project form' : 'Open folder'}
+                {isCreateFormVisible ? t('projectHome.hideForm') : t('projectHome.openFolder')}
               </span>
             </Button>
           }
         />
 
         <ErrorBanner
-          title="Project Workspace Error"
+          title={t('home.projectError')}
           messages={errorBannerMessages}
           onDismiss={handleDismissError}
           testId="project-home-error-banner"
         />
 
         {isCreateFormVisible ? (
-          <Panel title="Open a folder as a project" testId="new-project-form-panel">
+          <Panel title={t('home.newProject.title')} testId="new-project-form-panel">
             <form
               onSubmit={handleFormSubmit}
               noValidate
@@ -336,7 +335,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                     htmlFor="new-project-name"
                     className="flex items-center gap-1 text-xs font-medium text-foreground"
                   >
-                    <span>Project name</span>
+                    <span>{t('home.newProject.name')}</span>
                     <span aria-hidden="true" className="text-status-error">
                       *
                     </span>
@@ -352,7 +351,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                       setName(event.currentTarget.value);
                       clearLocalFieldError('name');
                     }}
-                    placeholder="e.g., Prometheon Web App"
+                    placeholder={t('home.newProject.namePlaceholder')}
                     aria-invalid={nameError !== undefined}
                     {...(nameError !== undefined
                       ? { 'aria-describedby': 'new-project-name-error' }
@@ -371,7 +370,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                     htmlFor="new-project-root-path"
                     className="flex items-center gap-1 text-xs font-medium text-foreground"
                   >
-                    <span>Workspace root folder</span>
+                    <span>{t('home.newProject.root')}</span>
                     <span aria-hidden="true" className="text-status-error">
                       *
                     </span>
@@ -418,8 +417,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                     id="new-project-root-path-hint"
                     className="text-[11px] leading-4 text-muted-foreground"
                   >
-                    Absolute path to an existing, writable local directory (Git
-                    or non-Git).
+                    {t('projectHome.rootHint')}
                   </p>
                   <FieldErrorText
                     id="new-project-root-path-error"
@@ -445,7 +443,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                       setDescription(event.currentTarget.value);
                       clearLocalFieldError('description');
                     }}
-                    placeholder="Short summary of this workspace and deliverables"
+                    placeholder={t('projectHome.descriptionPlaceholder')}
                     aria-invalid={descriptionError !== undefined}
                     {...(descriptionError !== undefined
                       ? { 'aria-describedby': 'new-project-description-error' }
@@ -466,7 +464,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                     htmlFor="new-project-subdir"
                     className="text-xs font-medium text-foreground"
                   >
-                    Asset output subfolder
+                    {t('home.newProject.subdir')}
                   </label>
                   <input
                     id="new-project-subdir"
@@ -494,9 +492,9 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                     id="new-project-subdir-hint"
                     className="text-[11px] leading-4 text-muted-foreground"
                   >
-                    Relative subfolder for generated assets (use{' '}
-                    <code className="font-mono text-foreground">.</code> or{' '}
-                    <code className="font-mono text-foreground">outputs</code>).
+                    {t('projectHome.subdirHint.before')}{' '}
+                    <code className="font-mono text-foreground">.</code> {t('projectHome.subdirHint.or')}{' '}
+                    <code className="font-mono text-foreground">outputs</code>{t('projectHome.subdirHint.after')}
                   </p>
                   <FieldErrorText
                     id="new-project-subdir-error"
@@ -514,7 +512,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                   className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-success"
                   aria-hidden="true"
                 />
-                <span>{CLEAN_REPO_GUARANTEE_NOTE}</span>
+                <span>{t('projectHome.cleanRepo')}</span>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-1">
@@ -526,7 +524,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                 >
                   <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
-                    {submitting ? 'Creating project...' : 'Create project'}
+                    {submitting ? t('home.newProject.creating') : t('home.newProject.create')}
                   </span>
                 </Button>
               </div>
@@ -536,10 +534,9 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
 
         <section data-testid="recent-projects-panel" className="space-y-3">
           <div className="space-y-1">
-            <SectionHeading title="Recent projects" />
+            <SectionHeading title={t('projectHome.recent')} />
             <p className="text-xs text-muted-foreground">
-              Most recently updated first. Removing a project never deletes
-              files on disk; its usage stays on the Dashboard until you forget it there.
+              {t('projectHome.recentHint')}
             </p>
           </div>
 
@@ -548,15 +545,14 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                 data-testid="projects-loading"
                 className="py-4 text-xs text-muted-foreground"
               >
-                Loading saved project workspaces...
+                {t('home.projects.loading')}
               </p>
             ) : sortedProjects.length === 0 ? (
               <p
                 data-testid="projects-empty-state"
                 className="text-[13px] text-muted-foreground"
               >
-                No projects yet. Open any writable local folder to start your
-                first one.
+                {t('projectHome.empty')}
               </p>
             ) : (
               <div className="space-y-3" data-testid="projects-list">
@@ -589,7 +585,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                               {project.name}
                             </h2>
                             {isActive ? (
-                              <Badge tone="info">Active</Badge>
+                              <Badge tone="info">{t('projectHome.active')}</Badge>
                             ) : null}
                             {isUnavailable ? (
                               <FolderUnavailableNote
@@ -637,7 +633,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                                     className="h-3 w-3 shrink-0"
                                     aria-hidden="true"
                                   />
-                                  <span>Non-Git folder</span>
+                                  <span>{t('projectHome.nonGit')}</span>
                                 </>
                               )}
                             </span>
@@ -646,7 +642,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                               tone={accessMeta.tone}
                               testId={`project-access-badge-${project.id}`}
                             >
-                              {accessMeta.label}
+                              {t(primaryAccess === 'ReadOnly' ? 'projectHome.access.readOnly' : 'projectHome.access.readWrite')}
                             </Badge>
 
                             <span
@@ -658,7 +654,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                                 aria-hidden="true"
                               />
                               <span>
-                                {`Updated ${formatUtcTimestamp(project.updated_at_utc_ms)}`}
+                                {t('projectHome.updated', { when: project.updated_at_utc_ms > 0 ? formatDateTime(project.updated_at_utc_ms, locale) : '—' })}
                               </span>
                             </span>
                           </div>
@@ -673,7 +669,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                             }}
                             testId={`open-project-${project.id}`}
                           >
-                            <span>Open workspace</span>
+                            <span>{t('projectHome.openWorkspace')}</span>
                             <ArrowRight
                               className="h-3.5 w-3.5"
                               aria-hidden="true"
@@ -681,11 +677,11 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                           </Button>
                           {isDeleting ? (
                             <span className="px-2 text-[11px] text-muted-foreground">
-                              Removing...
+                              {t('home.projects.removing')}
                             </span>
                           ) : (
                             <ActionMenu
-                              ariaLabel={`More actions for ${project.name}`}
+                              ariaLabel={t('home.projects.more', { name: project.name })}
                               testId={`project-menu-${project.id}`}
                             >
                               <DropdownMenuItem
@@ -695,7 +691,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                                   void runDeleteProject(project.id);
                                 }}
                               >
-                                <span>Remove from Prometheon</span>
+                                <span>{t('projectHome.removeFromPrometheon')}</span>
                                 <Trash2 aria-hidden="true" />
                               </DropdownMenuItem>
                             </ActionMenu>
@@ -712,7 +708,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
 
       <FolderPickerModal
         isOpen={isFolderPickerOpen}
-        title="Select Workspace Root Folder"
+        title={t('home.newProject.pickRoot')}
         initialPath={rootPath.trim().length > 0 ? rootPath.trim() : undefined}
         requireWritable={true}
         onBrowse={browseHandler}

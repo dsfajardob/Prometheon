@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { ReactElement } from 'react';
 import type { LiveToolCall, TokenUsage } from '@prometheon/contracts';
-import { Badge, Panel, TokenChip, cn } from '@prometheon/ui';
+import { Badge, Panel, TokenChip, cn, useI18n } from '@prometheon/ui';
 
 /** What the inspector shows of a running invocation: plain values the host folds from its progress frames. */
 export interface LiveActivityView {
@@ -55,8 +55,9 @@ function StreamWell(props: { readonly label: string; readonly content: string; r
 /** Live activity of a running invocation: state, time, tokens, last action, reasoning, answer and tool calls. */
 export function LiveActivitySection(props: { readonly live: LiveActivityView }): ReactElement {
   const { live } = props;
+  const { t } = useI18n();
   return (
-    <Panel title="Live activity" testId="live-activity-section">
+    <Panel title={t('liveActivity.title')} testId="live-activity-section">
       <div className="space-y-3 text-xs">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -64,19 +65,19 @@ export function LiveActivitySection(props: { readonly live: LiveActivityView }):
             <span data-testid="live-activity-elapsed" className="tabular-nums text-muted-foreground">{live.elapsedLabel}</span>
             {live.tokens !== null
               ? <TokenChip inputTokens={live.tokens.input_tokens} outputTokens={live.tokens.output_tokens} testId="live-activity-tokens" />
-              : <span data-testid="live-activity-tokens-unreported" className="text-muted-foreground">Tokens not reported</span>}
-            {live.incomplete ? <Badge tone="warning" testId="live-activity-incomplete">Incomplete</Badge> : null}
+              : <span data-testid="live-activity-tokens-unreported" className="text-muted-foreground">{t('insideRun.tokensNotReported')}</span>}
+            {live.incomplete ? <Badge tone="warning" testId="live-activity-incomplete">{t('liveActivity.incomplete')}</Badge> : null}
           </div>
           {live.lastAction !== null ? (
             <p data-testid="live-activity-last-action" title={live.lastAction} className="truncate font-mono text-[11px] text-muted-foreground">{live.lastAction}</p>
           ) : null}
         </div>
-        <StreamWell label="Reasoning" content={live.reasoning} testId="live-activity-reasoning" />
-        <StreamWell label="Answer so far" content={live.text} testId="live-activity-text" />
+        <StreamWell label={t('liveActivity.reasoning')} content={live.reasoning} testId="live-activity-reasoning" />
+        <StreamWell label={t('liveActivity.answerSoFar')} content={live.text} testId="live-activity-text" />
         {live.toolCalls.length > 0 ? (
           <div className="space-y-1">
             <h4 className="text-xs font-medium text-muted-foreground">
-              Tool calls{live.toolCallsTotal !== null ? <span data-testid="live-activity-tool-total" className="ml-1.5 tabular-nums">{String(live.toolCallsTotal)}</span> : null}
+              {t('insideTab.toolCallsTitle')}{live.toolCallsTotal !== null ? <span data-testid="live-activity-tool-total" className="ml-1.5 tabular-nums">{String(live.toolCallsTotal)}</span> : null}
             </h4>
             <ol data-testid="live-activity-tool-calls" className="max-h-48 space-y-0.5 overflow-auto">
               {live.toolCalls.map((call) => (

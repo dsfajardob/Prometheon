@@ -3,12 +3,12 @@ import type { ReactElement } from 'react';
 import type { CardDependencyEdge, CardId, RoundTeamRole, RouteTarget, SessionCard, SessionViewProps } from '@prometheon/contracts';
 import { findPartialGroupSelections, ownerRoutesKey, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { AlertTriangle, CheckCircle2, Folder, Link2 } from 'lucide-react';
-import { Button, cn } from '@prometheon/ui';
+import { Button, cn, useI18n } from '@prometheon/ui';
 import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
 import { PlanCardDrawer } from './PlanCardDrawer';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 import { CardEstimateLine, cardNumbers, useSessionEstimateRead } from './EstimateRanges';
-import { PARTIAL_LABEL, appetiteLabel, appetiteMinutes, formatAppetiteMinutes, heldSize, isPartial, selectedTotal } from './estimateFormat';
+import { partialLabel, appetiteLabel, appetiteMinutes, formatAppetiteMinutes, heldSize, isPartial, selectedTotal } from './estimateFormat';
 
 interface Bucket { readonly key: string; readonly groupId: string | null; readonly name: string; readonly cards: SessionCard[] }
 interface Ticks { readonly gateId: string | null; readonly ids: ReadonlySet<CardId>; readonly touched: boolean; readonly seededFrom: string | null }
@@ -23,11 +23,11 @@ const ANY_OWNER = 'any';
 const HATCH = 'bg-[image:repeating-linear-gradient(135deg,color-mix(in_oklch,var(--status-error)_16%,transparent)_0_5px,transparent_5px_10px)]';
 
 /** Cards by linked group (the default), or by target folder. */
-function bucketCards(cards: readonly SessionCard[], byFolder: boolean, folderLabel: (id: string) => string): Bucket[] {
+function bucketCards(cards: readonly SessionCard[], byFolder: boolean, folderLabel: (id: string) => string, words: { readonly noFolder: string; readonly ungrouped: string }): Bucket[] {
   const buckets = new Map<string, Bucket>();
   for (const card of cards) {
     const groupId = byFolder ? null : card.group_id?.trim() || null;
-    const name = byFolder ? (card.folder_id ? folderLabel(card.folder_id) : 'No folder') : card.group_name?.trim() || (groupId ?? 'ungrouped');
+    const name = byFolder ? (card.folder_id ? folderLabel(card.folder_id) : words.noFolder) : card.group_name?.trim() || (groupId ?? words.ungrouped);
     const key = byFolder ? `fld:${card.folder_id ?? ''}` : groupId !== null ? `gid:${groupId}` : `name:${name}`;
     const found = buckets.get(key);
     if (found === undefined) buckets.set(key, { key, groupId, name, cards: [card] });
@@ -50,6 +50,7 @@ function columnPillClass(card: SessionCard): string {
 
 export function PlanView(props: SessionViewProps): ReactElement {
   const { session, agents } = props;
+  const { t } = useI18n();
   const plan = useSessionStore((state) => state.plans[session.id]) ?? null;
   const gates = useSessionStore((state) => state.gates);
   const ownerRoutes = useSessionStore((state) => state.ownerRoutes);
@@ -163,31 +164,31 @@ export function PlanView(props: SessionViewProps): ReactElement {
   // decides what a plan may hold, so the button stays as it is.
   const limitHalfSecs = appetitePolicy !== null && appetiteMins !== null ? Math.round(appetitePolicy.overflow_ratio * appetiteMins * 120) : null;
   const aboveAppetite = work !== null && chosenEstimates.length > 1 && limitHalfSecs !== null && work.min + work.max > limitHalfSecs;
-  const sizeText = `${appetiteLabel(counted)} appetite${appetiteMins !== null ? ` of ${formatAppetiteMinutes(appetiteMins)}` : ''}`;
-  const appetiteText = aboveAppetite ? `Too big for the ${sizeText}${held === null ? ' (not sized yet)' : ''}`
-    : held === null ? `Not sized yet, counted as the ${sizeText}` : sizeText;
+  const sizeText = appetiteMins !== null ? t('plan.appetiteOf', { size: appetiteLabel(counted), minutes: formatAppetiteMinutes(appetiteMins) }) : t('plan.appetite', { size: appetiteLabel(counted) });
+  const appetiteText = aboveAppetite ? t(held === null ? 'plan.tooBigNotSized' : 'plan.tooBig', { size: sizeText })
+    : held === null ? t('plan.notSized', { size: sizeText }) : sizeText;
   // The work in the appetite's own format, as the daemon's sentences say both.
   const workText = (r: { readonly min: number; readonly max: number }): string => {
-    if (r.max < 60) return 'under 1 min';
+    if (r.max < 60) return t('plan.underMinute');
     const [lo, hi] = [formatAppetiteMinutes(r.min / 60), formatAppetiteMinutes(r.max / 60)];
-    return lo === hi ? lo : `${lo} to ${hi}`;
+    return lo === hi ? lo : t('plan.range', { lo, hi });
   };
-  const appetiteLine = [...(work !== null ? [workText(work)] : []), ...(notEstimated > 0 ? [`${String(notEstimated)} not estimated`] : []), appetiteText].join(' · ');
+  const appetiteLine = [...(work !== null ? [workText(work)] : []), ...(notEstimated > 0 ? [t('plan.notEstimated', { n: notEstimated })] : []), appetiteText].join(' · ');
 
   const lanes: Lane[] = plan === null ? [] : [
-    { key: 'done', label: 'Done', cards: session.cards.filter((c) => c.column === 'Done'), cap: null },
-    ...plan.waves.map((w) => ({ key: `wave-${String(w.number)}`, label: `Wave ${String(w.number)}`, cards: pick(w.card_codes), cap: plan.max_parallel_cards ?? null })),
-    { key: 'later', label: 'Later', cards: pick(plan.later_codes), cap: null },
+    { key: 'done', label: t('session.done'), cards: session.cards.filter((c) => c.column === 'Done'), cap: null },
+    ...plan.waves.map((w) => ({ key: `wave-${String(w.number)}`, label: t('board.wave', { n: w.number }), cards: pick(w.card_codes), cap: plan.max_parallel_cards ?? null })),
+    { key: 'later', label: t('plan.later'), cards: pick(plan.later_codes), cap: null },
   ].filter((lane) => lane.cards.length > 0);
 
   const laterReason = (card: SessionCard): string | null => {
-    if (card.chat_draft === true) return 'Draft from chat — accept it on the Board to run.';
+    if (card.chat_draft === true) return t('plan.later.draft');
     if (!later.has(card.code)) return null;
     // The person, the planner or the size limit put it off: the card does not record which.
-    if (card.later === true) return 'Put off for later.';
+    if (card.later === true) return t('plan.later.putOff');
     const waitsOn = card.depends_on_codes.filter((code) => later.has(code));
-    if (waitsOn.length === 0) return 'Put off for later.';
-    return `Put off for later because it waits for ${waitsOn.join(', ')}, which is put off.`;
+    if (waitsOn.length === 0) return t('plan.later.putOff');
+    return t('plan.later.waitsFor', { codes: waitsOn.join(', ') });
   };
 
   // The round's team. While a select gate is open it is worked out here from the ticked cards,
@@ -219,7 +220,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const setOwner = (card: SessionCard, name: string, tags: readonly string[] = card.tags): void => {
     void useSessionStore.getState().updateCard(session.id, card.id, { assigned_agent_name: name, tags: [...tags] }).then((saved) => {
       const { ownerRouteRefusal, errorMessage } = useSessionStore.getState();
-      setCardError(saved !== null ? null : { code: card.code, message: ownerRouteRefusal ?? errorMessage ?? 'The owner was not changed.' });
+      setCardError(saved !== null ? null : { code: card.code, message: ownerRouteRefusal ?? errorMessage ?? t('plan.ownerNotChanged') });
     });
   };
   const setRoute = (card: SessionCard, value: string): void => {
@@ -232,25 +233,25 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const ownerPicker = (card: SessionCard): ReactElement | string => {
     const name = card.assigned_agent_name ?? null;
     const pickerClass = 'min-w-0 truncate rounded-sm bg-muted px-1 py-0.5 text-[11px] text-foreground';
-    if (card.column !== 'Backlog' || ownersChecked === undefined) return name ?? 'no owner';
+    if (card.column !== 'Backlog' || ownersChecked === undefined) return name ?? t('plan.noOwner');
     if (ownersChecked) {
       const routes = routesOf(card);
-      if (routes.length === 0) return <span data-testid={`plan-card-no-owner-${card.code}`}>No agent can take cards in this folder</span>;
+      if (routes.length === 0) return <span data-testid={`plan-card-no-owner-${card.code}`}>{t('plan.noAgentInFolder')}</span>;
       const index = routeIndex(card);
       return (
-        <select aria-label={`Owner of ${card.code}`} data-testid={`plan-card-owner-${card.code}`} value={name === null ? ANY_OWNER : String(index)}
+        <select aria-label={t('plan.ownerOf', { code: card.code })} data-testid={`plan-card-owner-${card.code}`} value={name === null ? ANY_OWNER : String(index)}
           onChange={(e) => { setRoute(card, e.target.value); }} className={pickerClass}>
-          <option value={ANY_OWNER}>Any owner</option>
+          <option value={ANY_OWNER}>{t('plan.anyOwner')}</option>
           {name !== null && index < 0 ? <option value="-1">{name}</option> : null}
           {routes.map((r, i) => <option key={`${r.node_id}-${r.tag ?? ''}`} value={String(i)}>{ownerLabel(r)}</option>)}
         </select>
       );
     }
-    if (agentNames.length === 0) return name ?? 'no owner';
+    if (agentNames.length === 0) return name ?? t('plan.noOwner');
     return (
-      <select aria-label={`Owner of ${card.code}`} data-testid={`plan-card-owner-${card.code}`} value={name ?? ''}
+      <select aria-label={t('plan.ownerOf', { code: card.code })} data-testid={`plan-card-owner-${card.code}`} value={name ?? ''}
         onChange={(e) => { setOwner(card, e.target.value); }} className={pickerClass}>
-        <option value="">Any owner</option>
+        <option value="">{t('plan.anyOwner')}</option>
         {name !== null && !agentNames.includes(name) ? <option value={name}>{name}</option> : null}
         {agentNames.map((n) => <option key={n} value={n}>{n}</option>)}
       </select>
@@ -297,7 +298,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
           showChain && chain.includes(card.code) && 'ring-1 ring-primary', HOVER_CLASS[hover ?? 'none'])}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <input type="checkbox" aria-label={`Select ${card.code}`} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id) && selectable(card)} disabled={gateId === null || !selectable(card)}
+            <input type="checkbox" aria-label={t('plan.select', { code: card.code })} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id) && selectable(card)} disabled={gateId === null || !selectable(card)}
               className="size-3.5 accent-primary" onChange={(e) => { toggle(card, e.target.checked); }} />
             <span className="font-mono text-[11px] text-muted-foreground">{card.code}</span>
             <span className={`rounded-sm px-1.5 py-0.5 text-[11px] ${columnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
@@ -314,11 +315,11 @@ export function PlanView(props: SessionViewProps): ReactElement {
           </span>
         ) : null}
         <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-          <span className="flex min-w-0 items-center gap-1 truncate">Size {card.size} &middot; {ownerPicker(card)}</span>
-          {card.depends_on_codes.length > 0 ? <span className="shrink-0">Waits for {card.depends_on_codes.join(', ')}</span> : null}
+          <span className="flex min-w-0 items-center gap-1 truncate">{t('plan.size', { size: card.size })} &middot; {ownerPicker(card)}</span>
+          {card.depends_on_codes.length > 0 ? <span className="shrink-0">{t('plan.waitsFor', { codes: card.depends_on_codes.join(', ') })}</span> : null}
         </div>
         {state === 'waiting' ? (
-          <p data-testid={`plan-card-waiting-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{missing ? 'Waits for a card that no longer exists' : 'Waits for a blocked card'}</p>
+          <p data-testid={`plan-card-waiting-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{t(missing ? 'plan.waitsMissing' : 'plan.waitsBlocked')}</p>
         ) : null}
         {reason !== null ? <p data-testid={`plan-card-later-${card.code}`} className="mt-1.5 text-[11px] text-muted-foreground">{reason}</p> : null}
         {cardError?.code === card.code ? <p role="alert" data-testid={`plan-card-error-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{cardError.message}</p> : null}
@@ -327,8 +328,9 @@ export function PlanView(props: SessionViewProps): ReactElement {
   };
 
   const renderBuckets = (cards: readonly SessionCard[]): ReactElement => {
-    const buckets = bucketCards(cards, byFolder, folderLabel);
-    const showLabels = byFolder || buckets.some((b) => b.name !== 'ungrouped' || b.groupId !== null);
+    const ungrouped = t('plan.ungrouped');
+    const buckets = bucketCards(cards, byFolder, folderLabel, { noFolder: t('plan.noFolder'), ungrouped });
+    const showLabels = byFolder || buckets.some((b) => b.name !== ungrouped || b.groupId !== null);
     return (
       <div className="space-y-3">
         {buckets.map((bucket) => (
@@ -357,41 +359,41 @@ export function PlanView(props: SessionViewProps): ReactElement {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
         <label className="inline-flex items-center gap-1.5">
           <input type="checkbox" data-testid="plan-show-chain" checked={showChain} onChange={(e) => { setShowChain(e.target.checked); }} className="size-3.5 accent-primary" />
-          Longest chain <span className="tabular-nums">{String(chain.length)} cards</span>
+          {t('plan.longestChain')} <span className="tabular-nums">{t('plan.chainCards', { n: chain.length })}</span>
         </label>
         <label className="inline-flex items-center gap-1.5">
           <input type="checkbox" data-testid="plan-group-by-folder" checked={byFolder} onChange={(e) => { setByFolder(e.target.checked); }} className="size-3.5 accent-primary" />
-          Group by folder
+          {t('plan.groupByFolder')}
         </label>
-        <span>Drag a card onto a Backlog card to make it wait. Click an arrow to remove it.</span>
+        <span>{t('plan.dragHint')}</span>
         {selectGate === null ? <span data-testid="plan-appetite" className="tabular-nums">{appetiteLine}</span> : null}
       </div>
 
       {selectGate !== null ? (
         <div data-testid="plan-select-gate" className="flex items-center gap-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
-          <p className="min-w-0 flex-1 text-foreground">{selectGate.prompt} <span className="tabular-nums text-muted-foreground">{`${String(chosen.length)} chosen${later.size > 0 ? ` · ${String(later.size)} put off for later` : ''}`}</span>
+          <p className="min-w-0 flex-1 text-foreground">{selectGate.prompt} <span className="tabular-nums text-muted-foreground">{`${t('board.chosen', { count: chosen.length })}${later.size > 0 ? ` · ${t('plan.putOffCount', { n: later.size })}` : ''}`}</span>
             {total !== null ? (
-              <span data-testid="plan-selected-total" className="tabular-nums text-muted-foreground">{` · ${total.text}${total.partial && notEstimated === 0 ? ` · ${PARTIAL_LABEL}` : ''}`}</span>
+              <span data-testid="plan-selected-total" className="tabular-nums text-muted-foreground">{` · ${total.text}${total.partial && notEstimated === 0 ? ` · ${partialLabel()}` : ''}`}</span>
             ) : null}
             <span data-testid="plan-appetite" className={cn('tabular-nums', aboveAppetite ? 'text-status-warning' : 'text-muted-foreground')}>{` · ${appetiteLine}`}</span>
           </p>
-          <Button variant="secondary" size="sm" testId="plan-select-wave-1" disabled={preselectedIds.length === 0} onClick={() => { setSelected(() => new Set(preselectedIds)); }}>Select wave 1</Button>
+          <Button variant="secondary" size="sm" testId="plan-select-wave-1" disabled={preselectedIds.length === 0} onClick={() => { setSelected(() => new Set(preselectedIds)); }}>{t('plan.selectWave1')}</Button>
           <Button variant="primary" size="sm" testId="plan-implement-selected" disabled={chosen.length === 0 || busy}
             onClick={() => {
               setBusy(true);
               void useSessionStore.getState().decideGate(selectGate, { decision: 'select', item_ids: chosen }).finally(() => { setBusy(false); });
             }}>
-            Implement selected
+            {t('plan.implementSelected')}
           </Button>
         </div>
       ) : null}
 
       {team !== null && teamShown.length > 0 ? (
         <div data-testid="plan-round-team" className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-medium text-foreground">Round <span className="tabular-nums">{String(team.round)}</span> team</span>
+          <span className="font-medium tabular-nums text-foreground">{t('plan.roundTeam', { round: team.round })}</span>
           {teamShown.map((m) => (
             <span key={m.node_id} data-testid={`plan-round-member-${m.node_id}`} className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground">
-              <span className="text-foreground">{m.agent_name}</span>{m.role === 'owner' ? 'Owner' : 'Checks the work'}
+              <span className="text-foreground">{m.agent_name}</span>{t(m.role === 'owner' ? 'plan.owner' : 'plan.checks')}
               <span className="tabular-nums text-foreground">{String(m.count)}</span>
             </span>
           ))}
@@ -401,13 +403,13 @@ export function PlanView(props: SessionViewProps): ReactElement {
       {partialGroupWarnings.length > 0 ? (
         <div data-testid="plan-partial-group-warnings" className="space-y-1 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-2 text-xs text-status-warning">
           {partialGroupWarnings.map((w) => (
-            <div key={w.groupId} className="flex items-center gap-2"><AlertTriangle className="size-3.5 shrink-0" /><span>{w.message}</span></div>
+            <div key={w.groupId} className="flex items-center gap-2"><AlertTriangle className="size-3.5 shrink-0" /><span>{t('plan.partialGroup', { group: w.groupId, selected: w.selectedCardCodes.join(', '), missing: w.missingCardCodes.join(', ') })}</span></div>
           ))}
         </div>
       ) : null}
 
       {planError !== null && plan === null ? <p className="text-[13px] text-muted-foreground">{planError}</p> : null}
-      {plan !== null && lanes.length === 0 ? <p className="text-[13px] text-muted-foreground">No cards in this session yet.</p> : null}
+      {plan !== null && lanes.length === 0 ? <p className="text-[13px] text-muted-foreground">{t('plan.noCards')}</p> : null}
       <div className="overflow-x-auto pb-4">
         <div ref={boxRef} className="relative flex w-max items-start gap-6">
           {lanes.map((lane) => (
@@ -415,7 +417,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
               <div className="flex items-baseline gap-2 px-1 pt-0.5 pb-2 text-xs">
                 <span className="font-medium text-foreground">{lane.label}</span>
                 <span className="tabular-nums text-muted-foreground">{String(lane.cards.length)}</span>
-                {lane.cap !== null ? <span className="ml-auto tabular-nums text-muted-foreground">Can run {String(lane.cap)} at a time</span> : null}
+                {lane.cap !== null ? <span className="ml-auto tabular-nums text-muted-foreground">{t('plan.canRun', { n: lane.cap })}</span> : null}
               </div>
               {renderBuckets(lane.cards)}
             </div>
