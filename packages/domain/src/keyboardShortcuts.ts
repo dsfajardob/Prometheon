@@ -24,13 +24,6 @@ export interface KeyboardShortcut {
 
 const SHORTCUT_SCOPES: readonly ShortcutScope[] = ['everywhere', 'go-to', 'session', 'canvas'];
 
-export const SHORTCUT_SCOPE_LABELS: Readonly<Record<ShortcutScope, string>> = {
-  everywhere: 'Everywhere',
-  'go-to': 'Go to',
-  session: 'In a session',
-  canvas: 'On a flow canvas',
-};
-
 const goTo = (letter: string, page: AppPage, label: string): KeyboardShortcut => ({
   id: `go-${page}`, scope: 'go-to', keys: ['G', letter], description: label, singleKey: true, action: { kind: 'go', page },
 });
