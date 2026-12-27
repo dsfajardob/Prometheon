@@ -1140,6 +1140,23 @@ pub fn collect_types() -> Types {
         .register::<crate::AutoDisabledNode>()
         .register::<crate::HandoverAssetEntry>()
         .register::<crate::HandoverAssetManifest>()
+        // PLATFORM-01: what this computer's OS provides
+        .register::<crate::OsKind>()
+        .register::<crate::PlatformCapability>()
+        .register::<crate::CapabilityAvailability>()
+        .register::<crate::PlatformCapabilityReport>()
+        .register::<crate::HostTool>()
+        .register::<crate::PlatformCapabilities>()
+        .register::<crate::DesktopNotification>()
+        .register::<crate::OpenRequest>()
+        .register::<crate::OpenOutcome>()
+        .register::<crate::KeepAwakeStatus>()
+        .register::<crate::UpdateKeepAwakeRequest>()
+        // INSTALL-01: the diagnostics report behind `doctor --json` and the Diagnostics page.
+        .register::<crate::DiagnosticCheckId>()
+        .register::<crate::DiagnosticSeverity>()
+        .register::<crate::DiagnosticCheckItem>()
+        .register::<crate::DiagnosticsReport>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

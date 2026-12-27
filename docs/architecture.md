@@ -451,7 +451,7 @@ To keep React Flow canvas interactions and workspace tabs smooth at 60 FPS even 
    - Boots `flow_daemon::start_daemon()` in-process bound strictly to `127.0.0.1:0`, serving the exact same SPEC-001 and SPEC-002 HTTP/WS APIs as standalone browser mode.
 2. **Pre-Script Origin Injection:**
    - Generates `window.__PROMETHEON_DAEMON_ORIGIN__ = "<escaped-origin>";` via `build_origin_init_script()` (escaping `"`, `\`, `<`, `>`, `&`, control chars, U+2028, and U+2029) and attaches it to `WebviewWindowBuilder::initialization_script()` before any page script executes.
-   - When built static UI exists (`has_static_dir == true`), opens `WebviewUrl::External(daemon_origin)` directly at `1440x900` (`DEFAULT_WINDOW_WIDTH` x `DEFAULT_WINDOW_HEIGHT`). Otherwise opens `WebviewUrl::App("index.html")` (Vite `devUrl` `http://127.0.0.1:5173` in dev mode, or bundled `crates/flow-tauri/web-shell/index.html` diagnostic shell).
+   - When built static UI exists (`has_static_dir == true`), opens `WebviewUrl::External(daemon_origin)` directly at `1440x900` (`DEFAULT_WINDOW_WIDTH` x `DEFAULT_WINDOW_HEIGHT`). Otherwise opens `WebviewUrl::App("index.html")` (Vite `devUrl` `http://127.0.0.1:5421` in dev mode, or bundled `crates/flow-tauri/web-shell/index.html` diagnostic shell).
    - `crates/flow-tauri/capabilities/default.json` grants only minimal `"core:default"` window permissions for `"main"`.
 3. **Graceful Exit Cleanup:**
    - Stores `RunningDaemon` in `ManagedDaemon`; on `tauri::RunEvent::Exit`, `shutdown_managed_daemon()` calls `running.shutdown()`, cancelling active runs, killing child process trees, releasing Git worktree leases, stopping Axum, and closing the SQLite WAL pool.
@@ -460,7 +460,7 @@ To keep React Flow canvas interactions and workspace tabs smooth at 60 FPS even 
      1. `globalThis.__PROMETHEON_DAEMON_ORIGIN__` (Tauri WebView injected ephemeral loopback origin)
      2. `import.meta.env.VITE_API_BASE_URL` (explicit build/environment override)
      3. `window.location.origin` (Browser mode over `http:`/`https:`, ignoring `file:`, `tauri:`, `about:`, `tauri.localhost`, and `null`)
-     4. `http://127.0.0.1:3000` default fallback (with Vite dev server proxying `/api` with `ws: true` to `FLOW_DAEMON_ORIGIN ?? http://127.0.0.1:3000`).
+     4. `http://127.0.0.1:8421` default fallback (with Vite dev server proxying `/api` with `ws: true` to `FLOW_DAEMON_ORIGIN ?? http://127.0.0.1:8421`).
 
 ---
 

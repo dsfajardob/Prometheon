@@ -421,6 +421,7 @@ impl Drop for ProcessWatch {
 mod tests {
     use std::num::NonZeroU32;
 
+    #[cfg_attr(not(unix), allow(unused_imports))] // used by the Unix-only cases
     use flow_contracts::ProcessKind;
 
     use super::*;

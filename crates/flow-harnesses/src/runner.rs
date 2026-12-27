@@ -14,10 +14,11 @@ use flow_contracts::{
     ASSET_FILE_MAX_BYTES, CliHarnessBackend, ContractError, ContractResult, EnvChanges,
     HarnessAdapter, HarnessCommandLine, HarnessCommandOutput, HarnessInsideNote, HarnessOutcome,
     HarnessRegistry, HarnessRequest, HarnessRunTimes, HarnessStreamEvent, HarnessTelemetryNote,
-    LogStream, NodeId, PlanWindowSample, ProcessWatchPolicy, QuotaStatus, RawLogChunk,
-    ReportedTokens, ScratchFile, StreamSource, SubAgentStreamEvent, TelemetryReportingState,
-    TokenUsage, TrackedProcessRecord, TrackedProcessState, UnreportedTokens, UsageScope,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms, traits::ProcessRegistrySink,
+    LogStream, NodeId, PlanWindowSample, PlatformServices, ProcessWatchPolicy, QuotaStatus,
+    RawLogChunk, ReportedTokens, ScratchFile, StreamSource, SubAgentStreamEvent,
+    TelemetryReportingState, TokenUsage, TrackedProcessRecord, TrackedProcessState,
+    UnreportedTokens, UsageScope, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    traits::ProcessRegistrySink,
 };
 use flow_engine::{
     MaskedStream, SECRET_REMOVED_MARK, mask_json_value, mask_secrets, mend_masked_json,
@@ -37,7 +38,7 @@ use crate::{
     codex_session::{ChildEnv, RecordFollower, last_record_read},
     parser::{detect_tool_server_failure, merge_quota_status, parse_generic_stream_line},
     platform::{
-        ProcessTreeGuard, configure_process_group, extract_basename, inspect_process_identity,
+        ProcessTreeGuard, extract_basename, inspect_process_identity, native_platform_services,
         terminate_process_tree,
     },
     process_watch::ProcessWatch,
@@ -220,6 +221,8 @@ pub struct HeadlessHarnessAdapter {
     registry: Arc<dyn HarnessRegistry>,
     process_registry: Option<Arc<dyn ProcessRegistrySink>>,
     process_watch: Option<Arc<dyn ProcessWatchPolicy>>,
+    /// Isolates each started CLI's process tree.
+    platform: Arc<dyn PlatformServices>,
 }
 
 impl fmt::Debug for HeadlessHarnessAdapter {
@@ -245,6 +248,7 @@ impl HeadlessHarnessAdapter {
             registry: Arc::new(DefaultHarnessRegistry::default()),
             process_registry: None,
             process_watch: None,
+            platform: native_platform_services(),
         }
     }
 
@@ -256,13 +260,22 @@ impl HeadlessHarnessAdapter {
             registry,
             process_registry: None,
             process_watch: None,
+            platform: native_platform_services(),
         }
     }
 
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))] // used by the Unix-only cases
     #[must_use]
     fn with_sub_agent_export_timeout(mut self, timeout: Duration) -> Self {
         self.sub_agent_export_timeout = timeout;
+        self
+    }
+
+    /// Starts each CLI through `platform` instead of this computer's own backend.
+    #[must_use]
+    pub fn with_platform(mut self, platform: Arc<dyn PlatformServices>) -> Self {
+        self.platform = platform;
         self
     }
 
@@ -1452,7 +1465,7 @@ impl HeadlessHarnessAdapter {
         ] {
             apply_env_changes(&mut cmd, &mut path, env).ok()?;
         }
-        configure_process_group(&mut cmd);
+        self.platform.isolate(cmd.as_std_mut());
         let mut child = cmd.spawn().ok()?;
         let Ok(mut guard) = ProcessTreeGuard::attach(&child) else {
             let _ = child.kill().await;
@@ -1731,7 +1744,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             .await?;
         let shared_log_file = Arc::new(Mutex::new(log_file));
 
-        configure_process_group(&mut cmd);
+        self.platform.isolate(cmd.as_std_mut());
 
         let workdir_display = req.workdir.to_string_lossy();
         tracing::debug!(

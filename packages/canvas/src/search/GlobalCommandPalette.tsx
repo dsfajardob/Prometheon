@@ -13,6 +13,7 @@ import { searchSettings } from '../settings/settingsSearch';
 const PAGE_LABELS: Readonly<Record<AppPage, string>> = {
   home: 'Home', search: 'Search', dashboard: 'Dashboard', watch: 'Watch', agents: 'Agents', library: 'Library', flows: 'Flows',
   builder: 'Builder', settings: 'Settings', glossary: 'Glossary', compare: 'Compare sessions', plans: 'Plans',
+  diagnostics: 'Diagnostics',
 };
 
 /** The heading of each kind of hit, in the order the groups are shown. */
@@ -140,6 +141,7 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
             <CommandItem keywords={['Glossary', 'terms', 'words', 'help']} testId="palette-page-glossary" onSelect={done(() => { props.onGoTo('glossary'); })}>
               Glossary
             </CommandItem>
+            <CommandItem keywords={[PAGE_LABELS.diagnostics, 'doctor', 'git', 'prerequisites']} testId="palette-page-diagnostics" onSelect={done(() => { props.onGoTo('diagnostics'); })}>{PAGE_LABELS.diagnostics}</CommandItem>
             <CommandItem keywords={['New session', 'start session']} testId="palette-new-session" onSelect={done(props.onStartSession)}>
               New session
             </CommandItem>

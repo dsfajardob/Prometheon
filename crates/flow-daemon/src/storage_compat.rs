@@ -2,8 +2,8 @@
 //! private permissions for what the app creates, and versioned SQLite migrations with a backup
 //! beside the store. The decisions are `flow_engine::storage_compat`'s; this module does the I/O.
 
+pub use flow_harnesses::platform::paths::{DATA_HOME_DIR_NAME, data_home_for};
 use std::{
-    ffi::OsString,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
@@ -16,37 +16,18 @@ use sqlx::{Connection, SqliteConnection, SqlitePool, sqlite::SqliteConnectOption
 
 use crate::{db::now_unix_ms, error::DaemonError};
 
-/// The folder under the OS data home that holds Prometheon's app data: the desktop app's
-/// identifier (`identifier` in `crates/flow-tauri/tauri.conf.json`), so the standalone daemon and
-/// the desktop app share one data folder.
-pub const DATA_HOME_DIR_NAME: &str = "dev.prometheon.flow";
 /// Marks a pre-migration backup: `<store>.pre-migration.<created ms>.v<schema>.bak`.
 const BACKUP_MARKER: &str = ".pre-migration.";
 const PRIVATE_DIR_MODE: u32 = 0o700;
 const PRIVATE_FILE_MODE: u32 = 0o600;
 
-/// The default data folder on `os` (`std::env::consts::OS`), read from the environment through
-/// `env`: Application Support on macOS, `%APPDATA%` on Windows and the XDG data home elsewhere.
-/// `None` when the variables it needs are unset or not absolute.
-#[must_use]
-pub fn data_home_for(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let var = |name: &str| {
-        env(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let base = match os {
-        "macos" => var("HOME")?.join("Library").join("Application Support"),
-        "windows" => var("APPDATA")?,
-        _ => var("XDG_DATA_HOME").or_else(|| var("HOME").map(|home| home.join(".local/share")))?,
-    };
-    Some(base.join(DATA_HOME_DIR_NAME))
-}
-
-/// The data folder used when neither `--data-dir` nor `FLOW_DATA_DIR` is given.
+/// The data folder used when neither `--data-dir` nor `FLOW_DATA_DIR` is given: this computer's
+/// [`flow_harnesses::platform_data_dir`], `FLOW_DATA_DIR` left to the caller.
 #[must_use]
 pub fn default_data_dir() -> Option<PathBuf> {
-    data_home_for(std::env::consts::OS, |name| std::env::var_os(name))
+    flow_harnesses::platform_data_dir(flow_harnesses::native_platform_services().as_ref(), |_| {
+        None
+    })
 }
 
 /// Sets `mode` on `path` itself, never through a symlink: a symlink is left alone.

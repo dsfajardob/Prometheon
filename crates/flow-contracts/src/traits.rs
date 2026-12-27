@@ -875,6 +875,64 @@ pub trait PlatformServices: Send + Sync {
 
     /// Keeps the computer from sleeping while the returned guard lives.
     fn keep_awake(&self) -> ContractResult<Box<dyn KeepAwakeGuard>>;
+
+    // ── Added with defaults (D-038), so a backend can adopt them one at a time ──────────
+
+    /// What this computer provides. The default claims nothing: an empty list.
+    fn capabilities(&self) -> crate::platform::PlatformCapabilities {
+        crate::platform::PlatformCapabilities {
+            os: crate::platform::OsKind::current(),
+            capabilities: Vec::new(),
+            host_tools: Vec::new(),
+        }
+    }
+
+    /// The OS's own folder for this app's settings and definitions, used only when the daemon
+    /// was given no `--data-dir`. The default knows none.
+    fn os_data_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// The user's home folder. The default knows none.
+    fn home_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Whether the user may create files in this folder. The default cannot tell.
+    fn is_writable_dir(&self, _dir: &Path) -> ContractResult<bool> {
+        Err(ContractError::Other(
+            "folder probes are not supported here".into(),
+        ))
+    }
+
+    /// Whether this file can be run as a program. The default cannot tell.
+    fn is_executable(&self, _path: &Path) -> ContractResult<bool> {
+        Err(ContractError::Other(
+            "file probes are not supported here".into(),
+        ))
+    }
+
+    /// Shows one desktop notification through [`Self::notify`].
+    fn send_notification(
+        &self,
+        notification: &crate::platform::DesktopNotification,
+    ) -> ContractResult<()> {
+        self.notify(&notification.title, &notification.body)
+    }
+
+    /// Opens a path or an address through [`Self::open_path`] or [`Self::open_url`].
+    fn open(&self, request: &crate::platform::OpenRequest) -> crate::platform::OpenOutcome {
+        let opened = match request {
+            crate::platform::OpenRequest::Path { path } => self.open_path(path),
+            crate::platform::OpenRequest::Url { url } => self.open_url(url),
+        };
+        match opened {
+            Ok(()) => crate::platform::OpenOutcome::Opened,
+            Err(err) => crate::platform::OpenOutcome::Failed {
+                reason: err.to_string(),
+            },
+        }
+    }
 }
 
 #[async_trait]
@@ -1325,6 +1383,7 @@ mod tests {
         tokio::fs::create_dir_all(dir.join("folder")).await?;
         let file = dir.join("hero.png");
         tokio::fs::write(&file, [7_u8; 10]).await?;
+        #[cfg_attr(not(unix), allow(unused_mut))] // the symlink case below is Unix only
         let mut cases = vec![
             (file.clone(), 10, true),
             (file.clone(), 9, false),

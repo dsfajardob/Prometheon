@@ -12,10 +12,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
 import type {
-  AppSettings,
   AttentionItem,
   BrowseDirectoryResponse,
-  GeneralSettings,
   CreateProjectRequest,
   FlowGraph,
   FlowNode,
@@ -47,7 +45,6 @@ import {
 } from '@prometheon/domain/testing';
 import { FlowWorkbench } from '../FlowWorkbench';
 import { FlowsTab, FoldersTab, ProjectHomePage } from '../workspace';
-import { SettingsGeneralPanel } from '../pages/SettingsGeneralPanel';
 import { SessionWorkspace } from '../session/SessionWorkspace';
 import { HomeOverviewPage } from './HomeOverviewPage';
 import { FlowRunFacts } from '../flows/FlowsOverviewPage';
@@ -719,18 +716,6 @@ describe('Trigger starts: session action, attribution, Needs you and keeping awa
     expect(useProjectStore.getState().focusedTriggerId).toBe('trg_1');
   });
 
-  it('keeps the machine awake only once switched on, off by default', async () => {
-    const patchSettings = vi.fn(async (patch: AppSettings) => patch);
-    const general = { getGeneralSettings: async () => ({ after_restart_policy: 'wait_paused' as const }), updateGeneralSettings: async (s: GeneralSettings) => s };
-    render(<SettingsGeneralPanel client={general} harnesses={[]} settingsClient={{ getSettings: async () => ({}), patchSettings }} />);
-    const toggle = screen.getByTestId('settings-keep-awake');
-    if (!(toggle instanceof HTMLInputElement)) throw new Error('the switch is a checkbox');
-    await waitFor(() => { expect(toggle.hasAttribute('disabled')).toBe(false); });
-    expect(toggle.checked).toBe(false);
-    fireEvent.click(toggle);
-    await waitFor(() => { expect(patchSettings).toHaveBeenCalledWith({ keep_awake_while_running: true }); });
-    await waitFor(() => { expect(toggle.checked).toBe(true); });
-  });
 });
 
 describe('Needs you offers for a card only what the daemon does', () => {
