@@ -20,18 +20,25 @@ function tokens(selector: string): Map<string, Oklch> {
   return found;
 }
 
-/** WCAG relative luminance of an opaque OKLCH color (OKLab -> linear sRGB). */
-function luminance([l, c, h]: Oklch): number {
+/** Linear sRGB channels (clamped to 0..1) of an opaque OKLCH color (OKLab -> linear sRGB). */
+function linearSrgb([l, c, h]: Oklch): Oklch {
   const a = c * Math.cos((h * Math.PI) / 180);
   const b = c * Math.sin((h * Math.PI) / 180);
   const lc = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
   const mc = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
   const sc = (l - 0.0894841775 * a - 1.291485548 * b) ** 3;
   const clamp = (v: number): number => Math.min(1, Math.max(0, v));
-  const r = clamp(4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc);
-  const g = clamp(-1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc);
-  const bl = clamp(-0.0041960863 * lc - 0.7034186147 * mc + 1.707614701 * sc);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  return [
+    clamp(4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc),
+    clamp(-1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc),
+    clamp(-0.0041960863 * lc - 0.7034186147 * mc + 1.707614701 * sc),
+  ];
+}
+
+/** WCAG relative luminance of an opaque OKLCH color. */
+function luminance(color: Oklch): number {
+  const [r, g, b] = linearSrgb(color);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
 function contrast(fg: Oklch, bg: Oklch): number {
@@ -56,6 +63,55 @@ const TEXT_PAIRS: readonly (readonly [string, string])[] = [
   ['destructive-foreground', 'destructive'],
   ['primary', 'background'],
 ];
+
+/** The body of the first `<header> {` block, up to its closing brace at the start of a line. */
+function blockOf(header: string): string {
+  const start = CSS.indexOf(`${header} {`);
+  return start < 0 ? '' : CSS.slice(start, CSS.indexOf('\n}', start));
+}
+
+/** Every custom property of a block, with its value as written. */
+function declarations(header: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const m of blockOf(header).matchAll(/^\s*--([\w-]+):\s*([^;]+);/gm)) found.set(m[1] ?? '', (m[2] ?? '').trim());
+  return found;
+}
+
+/** OKLCH (with an optional alpha) to 8-bit sRGB, the form xterm is handed. */
+function oklchToRgb8(value: string): readonly number[] {
+  const m = /^oklch\(([\d.]+) ([\d.]+) ([\d.]+)(?: \/ ([\d.]+))?\)$/.exec(value);
+  if (m === null) return [];
+  const gamma = (v: number): number => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
+  const rgb = linearSrgb([Number(m[1]), Number(m[2]), Number(m[3])]).map((v) => Math.round(gamma(v) * 255));
+  return m[4] === undefined ? rgb : [...rgb, Number(m[4])];
+}
+
+const steps = (prefix: string, count: number): string[] => Array.from({ length: count }, (_, i) => `${prefix}${String(i)}`);
+
+/** Tokens added by TOKENS-01. One value for both modes: they live in `:root` only. */
+const SHARED_TOKENS: readonly string[] = [
+  'font-sans', 'font-mono', 'font-heading', 'font-display', 'font-note',
+  'text-4xs', 'text-3xs', 'text-2xs', 'text-mid', 'text-display-1', 'text-display-2', 'text-display-3', 'text-display-4',
+  'radius-xs', 'radius-sm', 'radius-md', 'radius-lg', 'radius-xl', 'radius-2xl', 'radius-pill',
+  'control-height-xs', 'control-height-sm', 'control-height-md', 'spacing-compact',
+  'duration-fast', 'duration-slow', 'duration-enter', 'duration-exit', 'ease-standard', 'ease-emphasized',
+  'nav-rail-width', 'nav-bar-height', 'dock-clearance', 'command-line-height',
+  ...steps('avatar-', 10), 'selection', 'scrollbar', 'port-shadow',
+];
+/** Tokens added by TOKENS-01 with a value per mode: in `:root` and in `.dark`. */
+const MODE_TOKENS: readonly string[] = [
+  'minimap-mask', 'minimap-node', 'term-background', 'term-foreground', 'term-cursor', 'term-selection', ...steps('term-ansi-', 16),
+];
+/** xterm 5's own colors for the ANSI slots `buildTerminalPalette` leaves unset (the same in both modes). */
+const XTERM_DEFAULT_ANSI: Readonly<Record<number, readonly number[]>> = {
+  0: [46, 52, 54], 4: [52, 101, 164], 5: [117, 80, 123], 7: [211, 215, 207],
+  8: [85, 87, 83], 12: [114, 159, 207], 13: [173, 127, 168], 15: [238, 238, 236],
+};
+const XTERM_KEYS: Readonly<Record<string, string>> = {
+  background: 'term-background', foreground: 'term-foreground', cursor: 'term-cursor', selectionBackground: 'term-selection',
+  red: 'term-ansi-1', green: 'term-ansi-2', yellow: 'term-ansi-3', cyan: 'term-ansi-6',
+  brightRed: 'term-ansi-9', brightGreen: 'term-ansi-10', brightYellow: 'term-ansi-11', brightCyan: 'term-ansi-14',
+};
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -104,5 +160,51 @@ describe('theme tokens (SHELL-02)', () => {
       ),
     );
     expect(hits).toEqual([]);
+  });
+});
+
+describe('run-time tokens (TOKENS-01)', () => {
+  const root = declarations(':root');
+  const dark = declarations('.dark');
+
+  it('declares every new token in :root, and the per-mode ones in .dark too', () => {
+    expect([...SHARED_TOKENS, ...MODE_TOKENS].filter((name) => !root.has(name))).toEqual([]);
+    expect(MODE_TOKENS.filter((name) => !dark.has(name))).toEqual([]);
+  });
+
+  it('leaves only color mappings in @theme inline, and names the rest for Tailwind with the :root values', () => {
+    expect([...declarations('@theme inline').keys()].filter((name) => !name.startsWith('color-'))).toEqual([]);
+    const reference = declarations('@theme reference');
+    expect(reference.size).toBeGreaterThan(0);
+    for (const [name, value] of reference) {
+      const expected = name.startsWith('shadow-') ? `var(--elevation-${name.slice('shadow-'.length)})` : root.get(name);
+      expect(value, `--${name}`).toBe(expected);
+    }
+  });
+
+  it('keeps no color or easing literal in a rule: every one is a token', () => {
+    let rules = CSS;
+    for (const header of [':root', '.dark', '@theme reference', '@theme', '@theme inline']) rules = rules.replace(blockOf(header), '');
+    expect(rules.match(/oklch\(|cubic-bezier\(|rgba?\(/g) ?? []).toEqual([]);
+  });
+
+  it('gives the avatar and terminal tokens the values the components use today', () => {
+    const avatar = readFileSync(join(PACKAGES, 'ui', 'src', 'IdenticonAvatar.tsx'), 'utf8');
+    const start = avatar.indexOf('IDENTICON_PALETTE');
+    const palette = avatar.slice(start, avatar.indexOf('];', start));
+    expect([...palette.matchAll(/'(oklch\([^']+\))'/g)].map((m) => m[1])).toEqual(steps('avatar-', 10).map((name) => root.get(name)));
+
+    const xterm = readFileSync(join(PACKAGES, 'inspectors', 'src', 'XtermLogViewer.tsx'), 'utf8');
+    for (const [mode, set] of [['light', root], ['dark', new Map([...root, ...dark])]] as const) {
+      const section = xterm.slice(xterm.indexOf(`case '${mode}':`), xterm.indexOf('};', xterm.indexOf(`case '${mode}':`)));
+      const given = new Map<string, readonly number[]>();
+      for (const m of section.matchAll(/(\w+): 'rgba?\(([\d., ]+)\)'/g)) given.set(m[1] ?? '', (m[2] ?? '').split(',').map(Number));
+      for (const [key, token] of Object.entries(XTERM_KEYS)) {
+        expect(oklchToRgb8(set.get(token) ?? ''), `${mode} --${token}`).toEqual(given.get(key));
+      }
+      for (const [slot, rgb] of Object.entries(XTERM_DEFAULT_ANSI)) {
+        expect(oklchToRgb8(set.get(`term-ansi-${slot}`) ?? ''), `${mode} --term-ansi-${slot}`).toEqual(rgb);
+      }
+    }
   });
 });
