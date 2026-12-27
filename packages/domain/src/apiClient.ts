@@ -485,6 +485,7 @@ const PROMPT_PART_ORIGINS: Readonly<Record<PromptPartOrigin, true>> = {
   PeerQuestion: true,
   RuntimeFooter: true,
   ArtDirection: true,
+  HandedInput: true,
 };
 
 function isPromptPartOrigin(value: unknown): value is PromptPartOrigin {

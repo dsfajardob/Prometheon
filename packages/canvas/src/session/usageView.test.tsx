@@ -53,7 +53,10 @@ describe('Session usage from the SQL report (USAGE-04)', () => {
     const asked: (string | undefined)[] = [];
     const breakdown = (invocations: number): PromptSourceBreakdownResponse => ({
       session_id: 'ses_1', invocations, total_tokens: invocations === 0 ? 0 : 2400,
-      shares: invocations === 0 ? [] : [{ category: 'plugin_skill', item: 'brain', tokens: 600, parts: 2, percent: 25, estimated: false }],
+      shares: invocations === 0 ? [] : [
+        { category: 'plugin_skill', item: 'brain', tokens: 600, parts: 2, percent: 25, estimated: true },
+        { category: 'flow', tokens: 1800, parts: 2, percent: 75, estimated: true },
+      ],
     });
     for (const invocations of [2, 0]) {
       render(
@@ -66,9 +69,12 @@ describe('Session usage from the SQL report (USAGE-04)', () => {
       if (invocations === 0) {
         expect(within(section).getByTestId('usage-prompt-sources-empty').textContent).toBe('No prompt parts are recorded for this session yet.');
       } else {
-        expect(section.textContent).toContain('2,400 prompt tokens over 2 runs');
+        // Every share estimated: said once on the total line, quietly, with what the count covers.
+        expect(within(section).getByTestId('usage-prompt-sources-total').textContent).toBe('2,400 prompt tokens over 2 runs · estimated');
+        expect(within(section).getByTestId('usage-prompt-sources-scope').textContent).toContain('not what the CLI adds');
         expect(within(section).getByTestId('usage-prompt-sources-shares-0').textContent).toContain('Plugin skill');
         expect(within(section).getByTestId('usage-prompt-sources-shares-0-tokens').textContent).toBe('600 tokens · 25%');
+        expect(within(section).queryByTestId('usage-prompt-sources-shares-0-method')).toBeNull();
       }
       cleanup();
     }

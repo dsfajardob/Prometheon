@@ -498,7 +498,9 @@ export function NodeInspectorDrawer(
     runtime?.status,
   );
   const invocation = givenInvocation ?? loadedInvocation;
-  const promptParts = usePromptParts(loadPromptParts, invocation?.id ?? invocationId ?? runtime?.invocationId ?? null, runtime?.status);
+  // The invocation the node ran; none for a node that never ran, which has no prompt to count.
+  const ranInvocationId = invocation?.id ?? invocationId ?? runtime?.invocationId ?? null;
+  const promptParts = usePromptParts(loadPromptParts, ranInvocationId, runtime?.status);
   const resolvedAgentCard = agentCard ?? agentCardPayload ?? null;
   const composedPrompt = resolveComposedPrompt(runtime, nodeSnapshot);
   const promptSources: ComposedPromptBundle | null = promptBundle ?? (composedPrompt !== null ? { system_parts: composedPrompt.parts, main_parts: [] } : null);
@@ -786,7 +788,7 @@ export function NodeInspectorDrawer(
             ) : null}
 
             {promptSources !== null ? <PromptSourcesPanel bundle={promptSources} mainRecorded={promptBundle != null} /> : null}
-            {loadPromptParts != null ? <PromptPartsBreakdown response={promptParts} /> : null}
+            {isAgentNode && loadPromptParts != null && ranInvocationId !== null ? <PromptPartsBreakdown response={promptParts} /> : null}
 
             {isAgentNode && onUpdateNode !== undefined && (node.ui_meta?.turn_tasks?.length ?? 0) > 0 ? (
               <Panel title="Per-Step Tasks & Outputs" testId="inspector-turn-tasks-panel">

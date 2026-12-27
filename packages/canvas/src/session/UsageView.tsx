@@ -17,7 +17,7 @@ import {
   useAgentRosterStore,
   useSessionStore,
 } from '@prometheon/domain';
-import { PromptSourceShares } from '@prometheon/inspectors';
+import { PROMPT_COUNT_SCOPE, PromptSourceShares, estimatedRows } from '@prometheon/inspectors';
 import { Badge, Button, SectionHeading, StatTile } from '@prometheon/ui';
 import {
   formatDurationCompact,
@@ -73,20 +73,24 @@ function useUsageReport(client: UsageApiClient | null, sessionId: string, change
   return read?.report.session_id === sessionId ? read.report : null;
 }
 
-/** The session's prompt tokens by source, read again with the usage report. */
+/** The session's prompt tokens by source, read again with the usage report; from its project's store when known. */
 function usePromptSources(
-  client: Pick<PromptPartsClient, 'summary'> | null, sessionId: string, changedAt: number,
+  client: Pick<PromptPartsClient, 'summary'> | null, sessionId: string, projectId: string | null | undefined, changedAt: number,
 ): PromptSourceBreakdownResponse | null {
   const refreshKey = useThrottledKey(changedAt, USAGE_REREAD_MS);
   const [read, setRead] = useState<{ readonly refreshKey: number; readonly breakdown: PromptSourceBreakdownResponse } | null>(null);
   useEffect(() => {
     if (client === null) return undefined;
     let live = true;
-    client.summary({ session_id: sessionId }).then((breakdown) => { if (live) setRead({ refreshKey, breakdown }); }, () => undefined);
+    client.summary({ session_id: sessionId, project_id: projectId ?? undefined })
+      .then((breakdown) => { if (live) setRead({ refreshKey, breakdown }); }, () => undefined);
     return (): void => { live = false; };
-  }, [client, sessionId, refreshKey]);
+  }, [client, sessionId, projectId, refreshKey]);
   return read?.breakdown.session_id === sessionId ? read.breakdown : null;
 }
+
+/** How the total line says the tokens were come by: estimated rows are marked only when some were counted. */
+const ESTIMATED_NOTE: Readonly<Record<'all' | 'some' | 'none', string>> = { all: ' · estimated', some: ' · some estimated', none: '' };
 
 /** A compact share of the prompt tokens by source; an honest line when none were recorded. */
 function PromptSourcesSection(props: { readonly breakdown: PromptSourceBreakdownResponse }): ReactElement {
@@ -98,9 +102,10 @@ function PromptSourcesSection(props: { readonly breakdown: PromptSourceBreakdown
         <p className="text-xs text-muted-foreground" data-testid="usage-prompt-sources-empty">No prompt parts are recorded for this session yet.</p>
       ) : (
         <>
-          <p className="text-xs tabular-nums text-muted-foreground">
-            {`${formatTokensInteger(breakdown.total_tokens)} prompt tokens over ${String(breakdown.invocations)} ${breakdown.invocations === 1 ? 'run' : 'runs'}`}
+          <p className="text-xs tabular-nums text-muted-foreground" data-testid="usage-prompt-sources-total">
+            {`${formatTokensInteger(breakdown.total_tokens)} prompt tokens over ${String(breakdown.invocations)} ${breakdown.invocations === 1 ? 'run' : 'runs'}${ESTIMATED_NOTE[estimatedRows(breakdown.shares)]}`}
           </p>
+          <p className="text-xs text-muted-foreground" data-testid="usage-prompt-sources-scope">{PROMPT_COUNT_SCOPE}</p>
           <PromptSourceShares shares={breakdown.shares} testId="usage-prompt-sources-shares" />
         </>
       )}
@@ -255,7 +260,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
     () => props.promptPartsClient ?? (storeClient == null ? null : createPromptPartsClient(resolveApiBaseUrl())),
     [props.promptPartsClient, storeClient],
   );
-  const promptSources = usePromptSources(promptClient, session.id, session.updated_at_utc_ms);
+  const promptSources = usePromptSources(promptClient, session.id, session.project_id, session.updated_at_utc_ms);
   // The sub-agents its runs started: the daemon's share once read, else the count the ends recorded.
   const subAgentCount = invocations.reduce((n, inv) => n + (inv.sub_agent_count ?? 0), 0);
   const insideHint = (inside.length === 0 ? '' : ` · ${String(inside.length)} inside`)

@@ -16,10 +16,10 @@ const CATEGORIES: readonly PromptPartSourceCategory[] = [
   'runtime_context',
 ];
 
-function response(recorded: boolean): InvocationPromptPartsResponse {
+function response(recorded: boolean, allEstimated = false): InvocationPromptPartsResponse {
   const parts: RecordedPromptPart[] = CATEGORIES.map((category, i) => ({
     section: i < 5 ? 'system' : 'main', origin: 'AgentSystem', category, item: `item-${category}`,
-    tokens: 1000 + i, method: i % 2 === 0 ? 'counted' : 'estimated',
+    tokens: 1000 + i, method: allEstimated || i % 2 === 1 ? 'estimated' : 'counted',
   }));
   return {
     invocation_id: 'inv_1', recorded, parts: recorded ? parts : [], total_tokens: recorded ? 10_045 : 0, tokenizer: null,
@@ -27,14 +27,13 @@ function response(recorded: boolean): InvocationPromptPartsResponse {
   };
 }
 
-function agentNode(): FlowNode {
-  const kind: NodeKind = { Agent: { agent_id: 'agt_writer', output_globs: [] } };
+function agentNode(kind: NodeKind = { Agent: { agent_id: 'agt_writer', output_globs: [] } }): FlowNode {
   const ports = createDefaultPortsForKind(kind);
   return { id: 'node_writer', label: 'Writer', position: { x: 0, y: 0 }, kind, inputs: ports.inputs, outputs: ports.outputs };
 }
 
 describe('PromptPartsBreakdown', () => {
-  it('shows every source category with its item, tokens and how they were counted', () => {
+  it('shows every source category with its item and tokens, marking estimated rows only among counted ones', () => {
     render(<PromptPartsBreakdown response={response(true)} />);
     CATEGORIES.forEach((category, i) => {
       const id = `prompt-part-${String(i)}`;
@@ -43,15 +42,45 @@ describe('PromptPartsBreakdown', () => {
       const count = screen.getByTestId(`${id}-tokens`);
       expect(count.textContent).toBe(`${(1000 + i).toLocaleString()} tokens`);
       expect(count.className).toContain('tabular-nums');
-      expect(screen.getByTestId(`${id}-method`).textContent).toBe(i % 2 === 0 ? 'Counted' : 'Estimated');
+      if (i % 2 === 1) expect(screen.getByTestId(`${id}-method`).textContent).toBe('estimated');
+      else expect(screen.queryByTestId(`${id}-method`)).toBeNull();
     });
+    expect(screen.queryByTestId('prompt-parts-shares-0-method')).toBeNull();
     expect(screen.getByTestId('prompt-parts-shares-0').textContent).toContain('Plugin skill');
     expect(screen.getByTestId('prompt-parts-shares-0').textContent).toContain('brain');
     expect(screen.getByTestId('prompt-parts-shares-0-tokens').textContent).toBe('1,005 tokens · 10%');
-    expect(screen.getByTestId('prompt-parts-total').textContent).toBe('10,045 tokens, estimated');
+    expect(screen.getByTestId('prompt-parts-total').textContent).toBe('10,045 tokens · some estimated');
+    expect(screen.getByTestId('prompt-parts-scope').textContent).toBe(
+      'Counts what Prometheon wrote into the prompt, not what the CLI adds on its own.',
+    );
     const html = screen.getByTestId('prompt-parts-breakdown').innerHTML;
     expect(html).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(html).not.toMatch(/\b(?:bg|text|border)-(?:zinc|slate|gray|neutral|black|white)-|\bdark:|transition-all/);
+  });
+
+  it('says "Estimated" once, quietly, when every part was estimated', () => {
+    render(<PromptPartsBreakdown response={response(true, true)} />);
+    expect(screen.getByTestId('prompt-parts-total').textContent).toBe('10,045 tokens · Estimated');
+    expect(screen.getByTestId('prompt-parts-total').className).toContain('text-muted-foreground');
+    const panel = screen.getByTestId('prompt-parts-breakdown');
+    expect(panel.querySelectorAll('[data-testid$="-method"]')).toHaveLength(0);
+    expect(panel.innerHTML).not.toMatch(/warning/);
+  });
+
+  it('is left out of the node inspector for a node that never ran', () => {
+    const load = (): Promise<InvocationPromptPartsResponse> => Promise.resolve(response(true));
+    const start: NodeKind = { Start: {} };
+    for (const node of [agentNode(start), agentNode()]) {
+      render(
+        <NodeInspectorDrawer
+          node={node} runtime={undefined} logs={[]} apiBaseUrl="http://127.0.0.1:4310" onClose={(): void => undefined}
+          loadPromptParts={load}
+        />,
+      );
+      fireEvent.click(screen.getByTestId('inspector-tab-details'));
+      expect(screen.queryByTestId('prompt-parts-breakdown')).toBeNull();
+      cleanup();
+    }
   });
 
   it('reads one line before any parts exist, also in the node inspector', async () => {
