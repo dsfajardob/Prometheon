@@ -2455,6 +2455,7 @@ export const es: Catalog = {
   'consumption.note.unknownBilling.other': '{n} ejecuciones: facturación sin confirmar',
   'consumption.pricedAsOf': 'precios al {day}',
   'invocation.noneRecorded': 'No hay nada registrado.',
+  'live.overflow': '{n} más en curso sin detalle en vivo',
   'projectHome.access.readOnly': 'Solo lectura',
   'projectHome.access.readWrite': 'Lectura y escritura',
 };

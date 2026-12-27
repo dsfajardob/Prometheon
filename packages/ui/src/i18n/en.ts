@@ -2453,6 +2453,7 @@ export const en = {
   'consumption.note.unknownBilling.other': '{n} runs: billing not confirmed',
   'consumption.pricedAsOf': 'priced as of {day}',
   'invocation.noneRecorded': 'None recorded.',
+  'live.overflow': '{n} more running without live detail',
   'projectHome.access.readOnly': 'ReadOnly',
   'projectHome.access.readWrite': 'ReadWrite',
 };
