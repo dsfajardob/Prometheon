@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
-import { getFlowNodeAgentId, validateSubflowTree } from '@prometheon/contracts';
+import { getFlowNodeAgentId, subflowTreeFindings } from '@prometheon/contracts';
 import type {
   AgentCardMove,
   AgentLevelTier,
@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { FlowChoiceList } from './FromFlowsWizardModal';
 import { groupPluginAgents } from './paletteHelpers';
+import { formatSubflowTreeFinding } from './subflowProblemWords';
 
 export const FLOW_PALETTE_MIME_TYPE: string =
   'application/prometheon-flow-palette';
@@ -82,10 +83,10 @@ export function subflowPickReason(
   flows: ReadonlyMap<FlowId, SubflowRulesFlow>,
 ): string | null {
   const probe: SubflowRulesFlow = { ...top, turns: [], agents: [], subflow_nodes: [{ node_id: 'picked', label: '', flow_id: candidate, output_kind: needs }] };
-  const found = validateSubflowTree(probe, (id) => flows.get(id));
+  const found = subflowTreeFindings(probe, (id) => flows.get(id));
   for (const code of REFUSED_HERE) {
     const hit = found.find((each) => each.code === code);
-    if (hit !== undefined) return hit.message;
+    if (hit !== undefined) return formatSubflowTreeFinding(hit);
   }
   return null;
 }
