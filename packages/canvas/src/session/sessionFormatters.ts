@@ -16,6 +16,8 @@ import type {
   SessionCard,
   SessionStatus,
   SessionTurn,
+  SubRunMode,
+  SubRunState,
   SummaryAgentUsage,
   SummaryFallback,
   TurnOutputSpec,
@@ -24,6 +26,7 @@ import type {
 } from '@prometheon/contracts';
 import { resolveRepeat } from '@prometheon/contracts';
 import { getModelsForProvider, sessionStandParts } from '@prometheon/domain';
+import type { InsideNotice, SubRunStatus } from '@prometheon/domain';
 import { formatDate as formatLocaleDate, formatNumber, getLocale, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
@@ -464,6 +467,25 @@ export function formatAssetInProject(state: AssetInProject): string | null {
       return unreachable;
     }
   }
+}
+
+/** A sub-agent's state in words; `null` when it is not known. */
+export function formatSubRunState(state: SubRunState | null): string | null {
+  return state === null ? null : tr(`insideRun.state.${state}`);
+}
+
+export function formatSubRunMode(mode: SubRunMode | null): string | null {
+  return mode === null ? null : tr(`insideRun.mode.${mode}`);
+}
+
+/** Where a sub-agent stands, in words: its state, and while at work what it does. */
+export function formatSubRunStatus(status: SubRunStatus): { readonly state: string | null; readonly doing: string | null } {
+  const { doing } = status;
+  return { state: formatSubRunState(status.state), doing: doing === null ? null : doing.kind === 'thinking' ? tr('insideRun.thinking') : tr('insideRun.calling', { tool: doing.tool }) };
+}
+
+export function formatInsideNotice(notice: InsideNotice): string {
+  return notice.code === 'started_while_off' ? tr('insideRun.startedWhileOff', { n: notice.count }) : tr(notice.code === 'not_recorded' ? 'insideRun.notRecorded' : 'insideRun.cliSilent');
 }
 
 export interface SessionSummaryExtra {

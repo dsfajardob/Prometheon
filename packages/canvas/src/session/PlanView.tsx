@@ -403,7 +403,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
       {partialGroupWarnings.length > 0 ? (
         <div data-testid="plan-partial-group-warnings" className="space-y-1 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-2 text-xs text-status-warning">
           {partialGroupWarnings.map((w) => (
-            <div key={w.groupId} className="flex items-center gap-2"><AlertTriangle className="size-3.5 shrink-0" /><span>{w.message}</span></div>
+            <div key={w.groupId} className="flex items-center gap-2"><AlertTriangle className="size-3.5 shrink-0" /><span>{t('plan.partialGroup', { group: w.groupId, selected: w.selectedCardCodes.join(', '), missing: w.missingCardCodes.join(', ') })}</span></div>
           ))}
         </div>
       ) : null}

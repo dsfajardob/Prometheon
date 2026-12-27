@@ -11,7 +11,7 @@ import { ReplayView } from './ReplayView';
 import { SessionGraphView } from './SessionGraphView';
 import { UsageView } from './UsageView';
 import { appetiteLabel, partialLabel } from './estimateFormat';
-import { formatAssetInProject, formatAssetKindLabel, formatAssetMeasures, formatAssetWay, formatSessionStatusLabel, formatTokensInteger, formatUsd } from './sessionFormatters';
+import { formatAssetInProject, formatAssetKindLabel, formatAssetMeasures, formatAssetWay, formatInsideNotice, formatSessionStatusLabel, formatSubRunStatus, formatTokensInteger, formatUsd } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { TimelineView } from './TimelineView';
 
@@ -214,6 +214,8 @@ describe('Timeline and Replay (1440x900)', () => {
         [appetiteLabel('small'), 'Pequeño'],
         [partialLabel(), 'parcial'],
         [formatSessionStatusLabel('StoppedAtLimit'), 'Detenida en el límite'],
+        [formatSubRunStatus({ state: 'working', doing: { kind: 'calling', tool: 'Bash' } }).doing, 'llamando a Bash'],
+        [formatInsideNotice({ code: 'started_while_off', count: 2 }), 'Los subagentes están desactivados para este agente, y inició 2'],
       ];
       expect(cases.map(([got]) => got)).toEqual(cases.map(([, want]) => want));
     } finally {

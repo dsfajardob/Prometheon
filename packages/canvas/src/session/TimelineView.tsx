@@ -14,7 +14,7 @@ import type {
   TimelineSpanKind,
 } from '@prometheon/contracts';
 import {
-  buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunModeLabel, subRunStatusWords, subRunTitle, useQuestionStore, useRunTelemetryStore, useSessionStore,
+  buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunStatus, subRunTitle, useQuestionStore, useRunTelemetryStore, useSessionStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
 import { ChevronDown, Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
@@ -24,6 +24,9 @@ import {
   formatClockTime,
   formatDateTimeStamp,
   formatDurationCompact,
+  formatInsideNotice,
+  formatSubRunMode,
+  formatSubRunStatus,
 } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { FlowStepLanes } from './NestedFlowSteps';
@@ -274,7 +277,7 @@ function subLaneRows(
   if (read === undefined || read.status === 'loading') return [note(tr('timeline.subReading'))];
   if (read.status === 'failed') return [note(tr('timeline.subFailed'))];
   const tree = buildSubRunTree(read.inside.sub_runs ?? [], live?.working ?? [], SUB_LANE_LEVELS);
-  const notices = insideNotices(read.inside);
+  const notices = insideNotices(read.inside).map(formatInsideNotice);
   const rows = (notices.length === 0 && tree.length === 0 ? [tr('timeline.subNone')] : notices).map(note);
   const add = (node: SubRunTreeNode, level: number): void => {
     rows.push({ kind: 'sub', key: node.subRun.id, node, level, runEndMs });
@@ -316,14 +319,14 @@ function SubAgentLane(props: { readonly row: SubLaneRow; readonly minMs: number;
   const { node, level, runEndMs } = row;
   const subRun = node.subRun;
   const ended = subRun.ended_at_utc_ms ?? null;
-  const words = subRunStatusWords(subRun, node.live);
+  const words = formatSubRunStatus(subRunStatus(subRun, node.live));
   const atWork = node.live !== null || (subRun.state !== null && isActiveSubRunState(subRun.state));
   const pct = (ms: number): number => ((ms - minMs) / totalRangeMs) * 100;
   const leftPct = Math.max(0, Math.min(98, pct(subRun.started_at_utc_ms)));
   const widthPct = Math.max(1.5, Math.min(100 - leftPct, pct(ended ?? runEndMs) - pct(subRun.started_at_utc_ms)));
   const endPct = leftPct + widthPct;
   const title = subRunTitle(subRun);
-  const mode = subRun.mode === 'background' ? subRunModeLabel(subRun.mode) : null;
+  const mode = subRun.mode === 'background' ? formatSubRunMode(subRun.mode) : null;
   const meta = [
     words.state,
     words.doing,
