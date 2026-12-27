@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { AgentId, AgentProfile, ProjectId, Session, SessionId, SessionViewTab, TurnStatus } from '@prometheon/contracts';
 import { computeRunningNowStrips, useAgentRosterStore } from '@prometheon/domain';
-import { IdenticonAvatar, SectionHeading, StatusIndicator, agentAvatarSrc, useAgentAvatarUrls } from '@prometheon/ui';
+import { IdenticonAvatar, SectionHeading, StatusIndicator, agentAvatarSrc, useAgentAvatarUrls, useI18n } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
 import { daemonAgentAvatarUrls } from '../agentAvatarUrls';
 import { useMinuteNow } from './NeedsYouSection';
@@ -89,10 +89,11 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
     [strips],
   );
   const agents = useWithProjectAgents(props.agents, projectIds, props.agentsClient);
+  const { t } = useI18n();
   if (strips.length === 0) return null;
   return (
-    <section data-testid="home-section-running-now" aria-label="Running now" className="space-y-1">
-      <SectionHeading title="Running now" count={strips.length} />
+    <section data-testid="home-section-running-now" aria-label={t('home.running')} className="space-y-1">
+      <SectionHeading title={t('home.running')} count={strips.length} />
       <ul>
         {strips.map((strip) => {
           const { session } = strip;
@@ -108,7 +109,7 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
               >
                 {session.title}
               </button>
-              <span className="hidden shrink-0 items-center gap-1 sm:flex" role="group" aria-label={`Turns of ${session.title}`}>
+              <span className="hidden shrink-0 items-center gap-1 sm:flex" role="group" aria-label={t('home.running.turns', { title: session.title })}>
                 {strip.turnDots.map((dot) => (
                   // The row's own dot is the one that pulses: the turn dots stay still.
                   <StatusIndicator key={dot.turnId} shape={turnShape(dot.status)} className="animate-none!" testId={`home-running-dot-${session.id}-${dot.turnId}`} />
@@ -117,7 +118,7 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
               <AgentAvatarStack agentIds={strip.workingAgentIds} agents={agents} testId={`home-running-agents-${session.id}`} />
               <span
                 role="progressbar"
-                aria-label={`${String(percent)}% of turns done`}
+                aria-label={t('home.running.percent', { percent })}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={percent}
@@ -126,7 +127,7 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
               >
                 <span className="block h-full rounded-full bg-status-running" style={{ width: `${String(percent)}%` }} />
               </span>
-              <span data-testid={`home-running-elapsed-${session.id}`} title="Since the running turn started" className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+              <span data-testid={`home-running-elapsed-${session.id}`} title={t('home.running.since')} className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
                 {strip.elapsedMs === null ? null : formatElapsed(strip.elapsedMs)}
               </span>
             </li>

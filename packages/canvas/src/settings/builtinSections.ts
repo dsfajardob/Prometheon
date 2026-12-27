@@ -79,6 +79,7 @@ export const PERSONAL_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'display-name', label: 'Display name', keywords: ['name', 'profile', 'author', 'you'] },
   { id: 'time-format', label: 'Time format', keywords: ['time', 'clock', '12-hour', '24-hour'] },
   { id: 'date-format', label: 'Date format', keywords: ['date', 'day', 'month', 'iso'] },
+  { id: 'language', label: 'Language', keywords: ['language', 'idioma', 'english', 'spanish', 'español'] },
   { id: 'start-screen', label: 'Start screen', keywords: ['start', 'open', 'home', 'first screen'] },
   { id: 'ask-duplicate_flow', label: 'Ask before duplicating a flow', keywords: ['confirm', 'ask', 'duplicate', 'copy'] },
   { id: 'ask-delete_flow', label: 'Ask before deleting a flow', keywords: ['confirm', 'ask', 'delete', 'remove', 'undo'] },
