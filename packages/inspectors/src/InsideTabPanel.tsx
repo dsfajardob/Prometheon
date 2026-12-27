@@ -4,7 +4,7 @@ import type {
   InsideChangedEvent, InvocationInsideResponse, InvocationSubAgentUsage, LiveWorkerState, ProcessCommandLineRequest, ProcessCommandLineResponse,
   ProcessKind, RunProcessRecord, SubAgentTokenAccounting, SubRunDetailResponse, SubRunLive, SubRunMode, SubRunRecord, SubRunState, SubRunTokens,
 } from '@prometheon/contracts';
-import { Badge, Button, Popover, PopoverContent, cn, getLocale, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, Popover, PopoverContent, cn, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { Check, ChevronRight, Copy } from 'lucide-react';
 
@@ -86,7 +86,6 @@ const INDENT: readonly string[] = ['pl-2', 'pl-6', 'pl-10', 'pl-14'];
 const CLIP_CHARS = 600;
 const CLIP_LINES = 12;
 const ROW = 'flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pr-2 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
-const NUMBER = new Intl.NumberFormat('en-US');
 const HOVER_OPEN_MS = 500;
 const HOVER_CLOSE_MS = 150;
 /** Lanes for the sub-agents a sub-agent started, in its timeline; the rest are counted. */
@@ -94,7 +93,7 @@ const TIMELINE_CHILDREN = 4;
 /** A bar is never thinner than this, in percent of the axis. */
 const MIN_BAR_PCT = 2;
 
-const count = (n: number): string => NUMBER.format(n);
+const count = (n: number): string => formatNumber(n, getLocale());
 const indent = (level: number): string => INDENT[Math.min(level, INDENT.length) - 1] ?? '';
 const isActive = (state: SubRunState | null): boolean => state === 'starting' || state === 'working';
 const titleOf = (r: InsideSubRun): string => r.name ?? r.kind ?? tr('insideRun.untitled');

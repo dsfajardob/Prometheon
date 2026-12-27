@@ -314,7 +314,7 @@ describe('Inside tab of the run inspector (1440x900)', () => {
         processes: [proc(7, { kind: 'package_manager', command: 'npm', left_running: true })], processes_more: 3,
       });
       render(<InsideTabPanel invocationId="inv_1" source={makeSource({ read })} agentName="Builder" runTokens={1000} running={false} />);
-      expect(screen.getByTestId('inside-summary').textContent).toBe('2 subagentes · 1 siguen trabajando · 1,000 tokens, de ellos subagentes 400 (1 de 2 informados)');
+      expect(screen.getByTestId('inside-summary').textContent).toBe('2 subagentes · 1 siguen trabajando · 1000 tokens, de ellos subagentes 400 (1 de 2 informados)');
       fireEvent.click(screen.getByTestId('inside-processes-toggle'));
       const rows = [
         screen.getByTestId('inside-processes-toggle').textContent, screen.getByTestId('inside-process-7').textContent,
