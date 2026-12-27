@@ -105,3 +105,7 @@ FIX-022-B, on task/FIX-022:
 - **Blocking:** update session_launch_integration.rs (396-410) to B1's rule: no warning for a node that is off in its file, and still a warning when the project turns a shipped node off.
 - **Card ownership:** the bypass change must not change card ownership. In tpl_game_dev, with Game Dev off or an art sub-flow off, cards go to exactly the owners they went to before 449748cb. Keep the port-type rule for passing values on, and leave the card owner routing to its previous behaviour. Test both tpl_game_dev cases against the old routing.
 - **Follow-up:** switching the Breaker on and then off again in the launch form brings no warning back. A node set back to its file default counts as untouched.
+
+## Second fix (2026-12-27)
+FIX-022-B c0d12360: the launch test follows B1; card owners in tpl_game_dev with an owner off are exactly the pre-449748cb ones (test a_game_card_owner_turned_off_hands_its_cards_on_as_before, failing on 449748cb, passing against the old disabled_effects.rs); a node switched back to its file default counts as untouched. Fast gate exit 0. Accepted by the orchestrator.
+Line C: with a tpl_game_dev owner turned off, the router value now reaches QA on its feedback port, where before the bypass it reached workspace and prompt. Check that QA still gets the card text and the workspace in that case.
