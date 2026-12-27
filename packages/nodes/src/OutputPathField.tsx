@@ -2,14 +2,13 @@ import { useLayoutEffect, useRef } from 'react';
 import type { MouseEvent, ReactElement } from 'react';
 import {
   OUTPUT_PATH_NAMES,
-  assetFolderProblem,
   expandOutputPath,
   outputPathForWay,
-  outputPathProblem,
   outsideAssetPaths,
 } from '@prometheon/contracts';
 import type { AssetWay, OutputPathName, OutputPathNames } from '@prometheon/contracts';
-import { Button, FieldErrorText } from '@prometheon/ui';
+import { Button, FieldErrorText, useI18n } from '@prometheon/ui';
+import { outputPathSentence } from './assetRuleText';
 import { joinClassNames } from './classNames';
 import { INPUT_BASE_CLASS } from './agentForm/shared';
 
@@ -29,15 +28,12 @@ export interface OutputPathFieldProps {
   readonly onChange: (next: string) => void;
 }
 
-const EXAMPLE_NAMES: OutputPathNames = { card: 'Title screen', round: 2, agent: 'Asset worker' };
-const EXAMPLE_TITLE = 'With the card "Title screen", round 2 and the agent "Asset worker"';
+const EXAMPLE = { card: 'Title screen', round: 2, agent: 'Asset worker' } as const;
+const EXAMPLE_NAMES: OutputPathNames = EXAMPLE;
 const CHIP_CLASS =
   'inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 font-mono text-[11px] text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45';
 
-/** What the path check says about `value`, or null when it can be used. */
-export function outputPathSentence(value: string): string | null {
-  return assetFolderProblem(value) ?? outputPathProblem(value)?.message ?? null;
-}
+
 
 /** The pattern that puts `value` inside the asset paths: its folders before the first name in braces, then `/**`. */
 export function assetPathPatternFor(value: string): string {
@@ -56,6 +52,7 @@ function insertName(value: string, name: OutputPathName, start: number, end: num
 /** An asset worker's output path: the four names to insert, the path check, an example and the asset-path warning. */
 export function OutputPathField(props: OutputPathFieldProps): ReactElement {
   const { id, label, value, disabled = false, error, assetPaths, onAddAssetPath, exampleWay = 'template', onChange } = props;
+  const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const pendingCursor = useRef<number | null>(null);
 
@@ -96,7 +93,7 @@ export function OutputPathField(props: OutputPathFieldProps): ReactElement {
         onChange={(event): void => { onChange(event.currentTarget.value); }}
         className={joinClassNames(INPUT_BASE_CLASS, 'font-mono', sentence !== null ? 'border-status-error/70' : 'border-input hover:border-border-strong')}
       />
-      <div className="flex flex-wrap items-center gap-1.5" aria-label="Insert in the path">
+      <div className="flex flex-wrap items-center gap-1.5" aria-label={t('nodes.outputPath.insert')}>
         {OUTPUT_PATH_NAMES.map((name) => (
           <button
             key={name}
@@ -114,13 +111,13 @@ export function OutputPathField(props: OutputPathFieldProps): ReactElement {
       <div id={`${id}-check`}>
         <FieldErrorText testId={`${id}-error`} message={sentence} />
         {preview !== null ? (
-          <p data-testid={`${id}-preview`} title={EXAMPLE_TITLE} className="text-[11px] leading-4 text-muted-foreground">
-            For example <span className="font-mono text-foreground">{preview}</span>
+          <p data-testid={`${id}-preview`} title={t('nodes.outputPath.exampleTitle', EXAMPLE)} className="text-[11px] leading-4 text-muted-foreground">
+            {t('nodes.outputPath.example')} <span className="font-mono text-foreground">{preview}</span>
           </p>
         ) : null}
         {outside ? (
           <p role="status" data-testid={`${id}-outside`} className="flex flex-wrap items-center gap-x-2 text-[11px] leading-4 text-status-warning">
-            This path is outside the folder&apos;s asset paths.
+            {t('nodes.outputPath.outside')}
             {onAddAssetPath !== undefined ? (
               <Button
                 type="button"
@@ -131,7 +128,7 @@ export function OutputPathField(props: OutputPathFieldProps): ReactElement {
                 className="h-auto px-0"
                 onClick={(): void => { onAddAssetPath(assetPathPatternFor(value)); }}
               >
-                Add to asset paths
+                {t('nodes.outputPath.add')}
               </Button>
             ) : null}
           </p>

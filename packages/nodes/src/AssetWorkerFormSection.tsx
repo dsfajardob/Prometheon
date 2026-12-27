@@ -6,13 +6,13 @@ import {
   ASSET_TRIES_DEFAULT,
   ASSET_TRIES_MAX,
   ASSET_WAYS,
-  assetFolderProblem,
   assetWayBlockers,
   effectiveAssetPaths,
 } from '@prometheon/contracts';
 import type { AssetWay, AssetWorkerConfig, FolderAssetRules, HarnessCapabilities, LibraryItemId } from '@prometheon/contracts';
-import { Button, FieldErrorText, FolderPickerModal, NativeSelect } from '@prometheon/ui';
+import { Button, FieldErrorText, FolderPickerModal, NativeSelect, useI18n } from '@prometheon/ui';
 import type { FolderPickerModalProps } from '@prometheon/ui';
+import { assetFolderProblemText, assetWayBlockerText } from './assetRuleText';
 import { joinClassNames } from './classNames';
 import { OutputPathField } from './OutputPathField';
 
@@ -41,14 +41,6 @@ export interface AssetWorkerFormSectionProps {
   readonly onChange: (next: AssetWorkerConfig) => void;
 }
 
-const WAY_LABELS: Readonly<Record<AssetWay, string>> = {
-  template: 'Templates',
-  code: 'Code',
-  picture: "Its CLI's picture maker",
-  tool: 'A tool from the Library',
-  by_hand: 'By hand: you make it',
-};
-
 const FIELD = 'runtime.asset_worker';
 
 function countOptions(max: number): readonly { readonly value: string; readonly label: string }[] {
@@ -64,6 +56,7 @@ function relativeToProject(projectRoot: string, picked: string): string {
 
 export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): ReactElement {
   const { block, capabilities, libraryToolsOn, problemOf, folderHost, submitting, onChange } = props;
+  const { t } = useI18n();
   const [pickerOpen, setPickerOpen] = useState<boolean>(false);
   const [watchRefusal, setWatchRefusal] = useState<string | null>(null);
   const blockers = assetWayBlockers({ ways: ASSET_WAYS }, capabilities, libraryToolsOn);
@@ -80,7 +73,7 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
     setPickerOpen(false);
     if (folderHost === undefined) return;
     const folder = relativeToProject(folderHost.projectRoot, picked);
-    const problem = assetFolderProblem(folder);
+    const problem = assetFolderProblemText(folder);
     setWatchRefusal(problem);
     if (problem === null) onChange({ ...block, watch_folder: folder });
   }
@@ -90,7 +83,7 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
       <div className="flex flex-wrap items-center gap-2">
         {watchFolder !== null ? (
           <span className="text-muted-foreground">
-            Watching <span className="font-mono text-foreground">{watchFolder}</span>
+            {t('assetWorker.watching')} <span className="font-mono text-foreground">{watchFolder}</span>
           </span>
         ) : null}
         <Button
@@ -101,7 +94,7 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
           testId="asset-watch-folder-choose"
           onClick={(): void => { setPickerOpen(true); }}
         >
-          {watchFolder !== null ? 'Change' : 'Watch a folder for my pictures'}
+          {t(watchFolder !== null ? 'assetWorker.change' : 'assetWorker.watch')}
         </Button>
         {watchFolder !== null ? (
           <Button
@@ -112,12 +105,12 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
             testId="asset-watch-folder-clear"
             onClick={(): void => { setWatchRefusal(null); onChange({ ...block, watch_folder: null }); }}
           >
-            Stop watching
+            {t('assetWorker.stopWatching')}
           </Button>
         ) : null}
       </div>
       {folderHost === undefined ? (
-        <p className="text-[11px] leading-4 text-muted-foreground">Open this agent from a project to choose a folder.</p>
+        <p className="text-[11px] leading-4 text-muted-foreground">{t('assetWorker.openFromProject')}</p>
       ) : null}
       <FieldErrorText id="asset-watch-folder-error" testId="asset-watch-folder-error" message={watchRefusal ?? problemOf(`${FIELD}.watch_folder`)} />
     </div>
@@ -125,14 +118,15 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
 
   return (
     <section data-testid="asset-worker-section" className="space-y-4">
-      <h2 className="text-sm font-semibold tracking-tight text-foreground">Assets</h2>
+      <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('assetWorker.title')}</h2>
 
       <fieldset className="space-y-1.5">
-        <legend className="text-xs font-medium text-foreground">Ways it may use</legend>
+        <legend className="text-xs font-medium text-foreground">{t('assetWorker.ways')}</legend>
         <div className="flex flex-col gap-1.5 pt-1.5">
           {ASSET_WAYS.map((way) => {
             const checked = block.ways.includes(way);
-            const reason = blockers.find((item) => item.way === way)?.reason;
+            const blocker = blockers.find((item) => item.way === way);
+            const reason = blocker === undefined ? undefined : assetWayBlockerText(way, blocker.reason);
             // A blocked way that is still chosen stays on so it can be taken off.
             const off = reason !== undefined && !checked;
             return (
@@ -148,7 +142,7 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
                     {...(reason !== undefined ? { 'aria-describedby': `asset-way-${way}-reason` } : {})}
                   />
                   <span className="leading-relaxed">
-                    <span className={off ? 'text-muted-foreground' : 'font-medium text-foreground'}>{WAY_LABELS[way]}</span>
+                    <span className={off ? 'text-muted-foreground' : 'font-medium text-foreground'}>{t(`assetWorker.way.${way}`)}</span>
                     {reason !== undefined ? (
                       <span id={`asset-way-${way}-reason`} data-testid={`asset-way-${way}-reason`} className="ml-2 text-muted-foreground">
                         {reason}
@@ -166,7 +160,7 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
 
       <OutputPathField
         id="asset-output-path"
-        label="Save files in"
+        label={t('assetWorker.saveIn')}
         value={block.output_path}
         disabled={submitting}
         error={problemOf(`${FIELD}.output_path`)}
@@ -180,7 +174,7 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
         <NativeSelect
           id="asset-max-tries"
           testId="asset-max-tries"
-          label="Tries per asset"
+          label={t('assetWorker.tries')}
           disabled={submitting}
           value={String(block.max_tries ?? ASSET_TRIES_DEFAULT)}
           options={countOptions(ASSET_TRIES_MAX)}
@@ -190,7 +184,7 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
         <NativeSelect
           id="asset-candidates"
           testId="asset-candidates"
-          label="Candidates per picture"
+          label={t('assetWorker.candidates')}
           disabled={submitting}
           value={String(block.candidate_count ?? ASSET_CANDIDATES_DEFAULT)}
           options={countOptions(ASSET_CANDIDATES_MAX)}
@@ -204,7 +198,7 @@ export function AssetWorkerFormSection(props: AssetWorkerFormSectionProps): Reac
       {folderHost !== undefined ? (
         <FolderPickerModal
           isOpen={pickerOpen}
-          title="Watch a folder for my pictures"
+          title={t('assetWorker.watch')}
           initialPath={watchFolder !== null ? `${folderHost.projectRoot}/${watchFolder}` : folderHost.projectRoot}
           onBrowse={folderHost.onBrowse}
           onSelect={handlePicked}

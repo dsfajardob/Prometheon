@@ -30,6 +30,9 @@ import {
   FieldDescription,
   FieldLabel,
   NodeStatusBadge,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import { ArrowLeftRight, FolderOpen, Play, Terminal, User } from 'lucide-react';
@@ -215,6 +218,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
     disabled,
     zoomTier,
   } = props;
+  const { t } = useI18n();
   const outputStyle = getOutputKindBadgeStyle(described.outputKind);
   const trimmedAgentId = described.agentId ?? '';
 
@@ -274,7 +278,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
               testId={`node-card-disabled-badge-${node.id}`}
               className="px-1.5 py-0 text-[11px]"
             >
-              Disabled
+              {t('nodes.disabled')}
             </Badge>
           ) : null}
           <span data-testid="agent-node-gate-badge" className="sr-only">
@@ -318,7 +322,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
               testId={`node-card-disabled-badge-${node.id}`}
               className="px-1.5 py-0 text-[11px]"
             >
-              Disabled
+              {t('nodes.disabled')}
             </Badge>
           ) : null}
         </div>
@@ -327,7 +331,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
     }
     case 'HumanReview': {
       const displayLabel =
-        node.label.trim().length > 0 ? node.label : 'You · auto';
+        node.label.trim().length > 0 ? node.label : t('nodes.gate.youAuto');
       const sublineText =
         described.state === 'unknown'
           ? described.subtitle
@@ -335,9 +339,9 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
               described.role !== null &&
               described.role.length > 0
             ? described.role
-            : displayLabel === 'You · auto'
-              ? 'Human review gate'
-              : 'You · auto';
+            : displayLabel === t('nodes.gate.youAuto')
+              ? t('nodes.gate.humanReview')
+              : t('nodes.gate.youAuto');
       wrapperClass = joinClassNames(
         'prometheon-node-card w-[184px] rounded-lg border px-3 py-2 text-card-foreground transition-[border-color,box-shadow,background-color]',
         disabled ? 'opacity-60 bg-muted/60 border-dashed' : 'bg-card',
@@ -373,7 +377,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
                   testId={`node-card-disabled-badge-${node.id}`}
                   className="px-1.5 py-0 text-[11px]"
                 >
-                  Disabled
+                  {t('nodes.disabled')}
                 </Badge>
               ) : null}
               {runtime?.status === 'Succeeded' ? (
@@ -417,11 +421,11 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
 
       <div className="sr-only">
         <span data-testid="agent-node-output-kind">
-          <span className="sr-only">Output: </span>
+          <span className="sr-only">{t('nodes.outputPrefix')}</span>
           {outputStyle.label}
         </span>
         {turnId.length > 0 ? (
-          <span data-testid="agent-node-turn-badge">{`Step: ${turnId}`}</span>
+          <span data-testid="agent-node-turn-badge">{t('nodes.stepPrefix', { step: turnId })}</span>
         ) : null}
         {runtime !== undefined ? (
           <NodeStatusBadge
@@ -436,18 +440,19 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
 
 /** The live pre-trip counter of the loop or stall guard on a running node, in plain words. */
 function GuardWarningBadge(props: { readonly runtime: NodeRuntimeState | undefined; readonly nodeId: string }): ReactElement | null {
+  const { t } = useI18n();
   const warning = props.runtime?.status === 'Running' ? props.runtime.guardWarning : null;
   if (warning === null || warning === undefined) return null;
   const { count, limit } = warning;
   const text = warning.reason === 'silence'
-    ? `Quiet for ${String(count)} ${count === 1 ? 'minute' : 'minutes'}`
+    ? t(count === 1 ? 'nodes.guard.quiet.one' : 'nodes.guard.quiet.other', { count })
     : warning.tool_name != null && warning.tool_name.length > 0
-      ? `Repeating ${warning.tool_name}`
-      : `Repeated the same call ${String(count)} times`;
-  const stopsAt = warning.reason === 'silence' ? `${String(limit)} minutes` : `${String(limit)} repeats`;
+      ? t('nodes.guard.repeating', { tool: warning.tool_name })
+      : t('nodes.guard.repeated', { count });
+  const stopsAt = t(warning.reason === 'silence' ? 'nodes.guard.minutes' : 'nodes.guard.repeats', { count: limit });
   return (
     <div className="pt-0.5">
-      <Badge tone="warning" testId={`agent-node-guard-badge-${props.nodeId}`} title={`Stopped as stuck at ${stopsAt}`} className="max-w-full truncate px-1.5 py-0 text-[11px] tabular-nums">
+      <Badge tone="warning" testId={`agent-node-guard-badge-${props.nodeId}`} title={t('nodes.guard.stopsAt', { limit: stopsAt })} className="max-w-full truncate px-1.5 py-0 text-[11px] tabular-nums">
         {text}
       </Badge>
     </div>
@@ -456,6 +461,7 @@ function GuardWarningBadge(props: { readonly runtime: NodeRuntimeState | undefin
 
 function AgentNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime, footerSlot, rosterAgents } = props;
+  const { t } = useI18n();
   const ports = agentNodePlugin.getPorts(node);
   const zoomTier = useZoomDetailTier();
   const isDisabled = isNodeCardDisabled(node);
@@ -466,7 +472,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         node={node}
         nodeId={node.id}
         title={node.label}
-        kindLabel="Agent"
+        kindLabel={t('modelControl.layer.agent')}
         kindBadgeTone="info"
         accentClass={AGENT_ACCENT_CLASS}
         icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
@@ -510,7 +516,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
 
   const globCount = outputGlobs.length;
   const globLabel =
-    globCount === 1 ? '1 output glob' : `${String(globCount)} output globs`;
+    t(globCount === 1 ? 'nodes.agent.globs.one' : 'nodes.agent.globs.other', { count: globCount });
 
   const turnId = node.ui_meta?.turn_id?.trim() ?? '';
   const outputStyle = getOutputKindBadgeStyle(described.outputKind);
@@ -539,7 +545,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
       node={node}
       nodeId={node.id}
       title={described.title}
-      kindLabel="Agent"
+      kindLabel={t('modelControl.layer.agent')}
       kindBadgeTone="info"
       accentClass={outputStyle.className}
       icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
@@ -556,7 +562,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         <span className="inline-flex items-center gap-1.5">
           <PlanMeterRing harnessId={flowNodeHarnessId(node, rosterAgents ?? [])} testId={`agent-node-plan-ring-${node.id}`} />
           <span
-            title={`Produces ${outputStyle.label}`}
+            title={t('nodes.agent.produces', { kind: outputStyle.label })}
             className="font-mono text-[11px] font-medium leading-none text-muted-foreground"
           >
             {`→ ${outputStyle.label}`}
@@ -596,7 +602,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         {assetOutputPath !== null ? (
           <p
             data-testid={`agent-node-output-path-${node.id}`}
-            title={`Saves files in ${assetOutputPath}`}
+            title={t('nodes.agent.savesIn', { path: assetOutputPath })}
             className="flex min-w-0 items-center gap-1 text-[11px] leading-4 text-muted-foreground"
           >
             <FolderOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -619,10 +625,10 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
             <Badge
               tone="accent"
               testId={`agent-node-override-badge-${node.id}`}
-              title={`Flow node override: ${modelOverrideSummary}`}
+              title={t('nodes.agent.nodeOverrideTitle', { summary: modelOverrideSummary })}
               className="max-w-full truncate px-1.5 py-0 text-[11px]"
             >
-              {`Flow node · ${modelOverrideSummary}`}
+              {t('nodes.agent.nodeOverride', { summary: modelOverrideSummary })}
             </Badge>
           </div>
         ) : null}
@@ -640,7 +646,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
             {`Output: ${outputStyle.label}`}
           </span>
           {turnId.length > 0 ? (
-            <span data-testid="agent-node-turn-badge">{`Step: ${turnId}`}</span>
+            <span data-testid="agent-node-turn-badge">{t('nodes.stepPrefix', { step: turnId })}</span>
           ) : null}
           <span data-testid={`harness-globs-${node.id}`}>{globLabel}</span>
         </div>
@@ -664,6 +670,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
 
 function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   const { node, onChange, rosterAgents, isReviewAdviser, onStopsYoloChange } = props;
+  const { t } = useI18n();
   const flowSteps = useContext(FlowStepsContext);
   const activeOutputGlobs =
     'Agent' in node.kind
@@ -703,15 +710,15 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     return (
       <div className="space-y-4">
         <div className="space-y-1">
-          <p className={EDITOR_LABEL_CLASS}>Output globs</p>
+          <p className={EDITOR_LABEL_CLASS}>{t('nodes.agent.outputGlobs')}</p>
           <p className="font-mono text-xs text-muted-foreground">
             {harnessPayload.output_globs.length > 0
               ? harnessPayload.output_globs.join(', ')
-              : '(none)'}
+              : t('nodes.none')}
           </p>
         </div>
         <p className="text-[11px] text-muted-foreground">
-          Bound run snapshot nodes are read-only.
+          {t('nodes.agent.readOnly')}
         </p>
       </div>
     );
@@ -792,7 +799,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     <div className="space-y-4">
       <div className="space-y-1">
         <label htmlFor={`harness-label-${node.id}`} className={EDITOR_LABEL_CLASS}>
-          Node label
+          {t('nodes.nodeLabel')}
         </label>
         <input
           id={`harness-label-${node.id}`}
@@ -811,7 +818,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       {/* Step Assignment */}
       <div className="space-y-1">
         <label htmlFor={`agent-node-turn-${node.id}`} className={EDITOR_LABEL_CLASS}>
-          Step
+          {t('nodes.agent.step')}
         </label>
         <select
           id={`agent-node-turn-${node.id}`}
@@ -825,7 +832,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           }}
           className={EDITOR_INPUT_CLASS}
         >
-          <option value="">No step</option>
+          <option value="">{t('nodes.agent.noStep')}</option>
           {flowSteps.map((step) => (
             <option key={step.id} value={step.id}>
               {step.title}
@@ -841,7 +848,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         <Field>
           <div className="flex items-center justify-between gap-3">
             <FieldLabel htmlFor={`agent-node-stops-yolo-${node.id}`}>
-              Stops YOLO when it rejects
+              {t('nodes.agent.stopsYolo')}
             </FieldLabel>
             <input
               id={`agent-node-stops-yolo-${node.id}`}
@@ -863,7 +870,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             />
           </div>
           <FieldDescription id={`agent-node-stops-yolo-desc-${node.id}`}>
-            When on, YOLO holds the card for you if this adviser rejects it.
+            {t('nodes.agent.stopsYoloHint')}
           </FieldDescription>
         </Field>
       ) : null}
@@ -874,7 +881,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           htmlFor={`agent-node-gate-role-${node.id}`}
           className={EDITOR_LABEL_CLASS}
         >
-          Gate role
+          {t('nodes.agent.gateRole')}
         </label>
         <select
           id={`agent-node-gate-role-${node.id}`}
@@ -886,10 +893,10 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           }}
           className={EDITOR_INPUT_CLASS}
         >
-          <option value="">None (standard agent)</option>
-          <option value="AutoDecision">Auto decision</option>
-          <option value="LoopRouter">Loop router</option>
-          <option value="HumanReview">Human review</option>
+          <option value="">{t('nodes.agent.gate.none')}</option>
+          <option value="AutoDecision">{t('nodes.agent.gate.AutoDecision')}</option>
+          <option value="LoopRouter">{t('nodes.agent.gate.LoopRouter')}</option>
+          <option value="HumanReview">{t('nodes.agent.gate.HumanReview')}</option>
         </select>
       </div>
 
@@ -899,7 +906,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           htmlFor={`agent-node-consults-${node.id}`}
           className={EDITOR_LABEL_CLASS}
         >
-          Can talk to
+          {t('nodes.agent.canTalk')}
         </label>
         <input
           id={`agent-node-consults-${node.id}`}
@@ -915,17 +922,17 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               consult_agent_names: parsed.length > 0 ? parsed : null,
             });
           }}
-          placeholder="Comma-separated agent names"
+          placeholder={t('nodes.agent.canTalkPlaceholder')}
           className={EDITOR_INPUT_CLASS}
         />
         <p className="text-[11px] text-muted-foreground">
-          Peers this agent may consult ad-hoc without transferring turn ownership.
+          {t('nodes.agent.canTalkHint')}
         </p>
       </div>
 
       <div className="space-y-1">
         <label htmlFor={`agent-step-task-${node.id}`} className={EDITOR_LABEL_CLASS}>
-          Task for this step
+          {t('nodes.agent.task')}
         </label>
         <textarea
           id={`agent-step-task-${node.id}`}
@@ -940,7 +947,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               ),
             });
           }}
-          placeholder="Override what this agent does in this step..."
+          placeholder={t('nodes.agent.taskPlaceholder')}
           className={EDITOR_MONO_TEXTAREA_CLASS}
         />
         <p className="text-[11px] text-muted-foreground">
@@ -952,7 +959,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 
       {cliBase !== null || flowModelOverride.summary !== null ? (
         <div className="space-y-1">
-          <p className={EDITOR_LABEL_CLASS}>Model &amp; effort</p>
+          <p className={EDITOR_LABEL_CLASS}>{t('nodes.agent.modelEffort')}</p>
           <ModelControl
             boundLayer="flow_node"
             provider={agentPayload.overrides?.provider ?? cliBase?.provider ?? 'claude'}
@@ -985,7 +992,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 
       <div className="space-y-1">
         <label htmlFor={`harness-globs-${node.id}`} className={EDITOR_LABEL_CLASS}>
-          Output globs (comma or newline separated)
+          {t('nodes.agent.outputGlobsInput')}
         </label>
         <textarea
           id={`harness-globs-${node.id}`}
@@ -1006,9 +1013,8 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 
 export const agentNodePlugin: NodePlugin = {
   kind: 'Agent',
-  displayName: 'Agent',
-  description:
-    'Runs a configured agent or local CLI harness over an isolated git worktree.',
+  get displayName(): string { return translate(getLocale(), 'modelControl.layer.agent'); },
+  get description(): string { return translate(getLocale(), 'nodes.palette.agent'); },
   accentClass: AGENT_ACCENT_CLASS,
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = {
