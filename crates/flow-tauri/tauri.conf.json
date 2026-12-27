@@ -5,7 +5,7 @@
   "identifier": "dev.prometheon.flow",
   "build": {
     "frontendDist": "web-shell",
-    "devUrl": "http://127.0.0.1:5173"
+    "devUrl": "http://127.0.0.1:5421"
   },
   "app": {
     "windows": [],
@@ -15,6 +15,10 @@
   },
   "bundle": {
     "active": true,
+    "targets": ["app", "dmg", "msi", "nsis", "deb", "appimage"],
+    "resources": {
+      "../../packages/canvas/dist/": "dist/"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

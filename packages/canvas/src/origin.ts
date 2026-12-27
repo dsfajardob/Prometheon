@@ -1,4 +1,4 @@
-const DEFAULT_DAEMON_ORIGIN: string = 'http://127.0.0.1:3000';
+const DEFAULT_DAEMON_ORIGIN: string = 'http://127.0.0.1:8421';
 const DAEMON_ORIGIN_GLOBAL_KEY = '__PROMETHEON_DAEMON_ORIGIN__' as const;
 
 function trimTrailingSlashes(origin: string): string {
