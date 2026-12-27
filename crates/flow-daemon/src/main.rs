@@ -250,6 +250,8 @@ async fn main() -> ExitCode {
     };
 
     tracing::info!(url = %daemon.origin(), "Prometheon flow-daemon ready");
+    // Taken before the browser opens, so a `stop` from then on is never refused.
+    let stop = daemon.stop_requested();
     if serves_ui {
         cli::open_browser(&daemon.origin(), cli.no_open);
     }
@@ -259,7 +261,7 @@ async fn main() -> ExitCode {
             Ok(()) => tracing::info!("received Ctrl-C signal, shutting down flow-daemon"),
             Err(err) => tracing::error!(error = %err, "failed to listen for Ctrl-C signal"),
         },
-        () = daemon.stop_requested() => tracing::info!("asked to stop, shutting down flow-daemon"),
+        () = stop => tracing::info!("asked to stop, shutting down flow-daemon"),
     }
 
     daemon.shutdown().await;

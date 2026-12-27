@@ -104,6 +104,22 @@ fn get(addr: SocketAddr, path: &str, origin: &str) -> TestResult<(u16, String)> 
     request(addr, "GET", path, Some(origin), "")
 }
 
+/// The address the daemon over `data` recorded, once it has.
+fn wait_for_daemon(daemon: &mut Daemon, data: &Path) -> TestResult<SocketAddr> {
+    let started = Instant::now();
+    loop {
+        let owner = std::fs::read_to_string(data.join(".writer.lock.owner")).unwrap_or_default();
+        let origin = serde_json::from_str::<serde_json::Value>(&owner).ok();
+        let origin = origin.as_ref().and_then(|o| o["origin"].as_str());
+        if let Some(addr) = origin.and_then(|o| o.strip_prefix("http://")) {
+            return Ok(addr.parse()?);
+        }
+        assert!(daemon.0.try_wait()?.is_none(), "the daemon exited");
+        assert!(started.elapsed() < Duration::from_secs(90), "no daemon");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn git_item(report: &DiagnosticsReport) -> Option<DiagnosticSeverity> {
     let git = report
         .checks
@@ -139,19 +155,7 @@ fn start_reports_git_and_harnesses_serves_the_spa_and_stops_its_own_daemon() -> 
         ];
         let mut daemon = Daemon(launcher(root, &data, &args).spawn()?);
 
-        let started = Instant::now();
-        let addr: SocketAddr = loop {
-            let owner =
-                std::fs::read_to_string(data.join(".writer.lock.owner")).unwrap_or_default();
-            let origin = serde_json::from_str::<serde_json::Value>(&owner).ok();
-            let origin = origin.as_ref().and_then(|o| o["origin"].as_str());
-            if let Some(addr) = origin.and_then(|o| o.strip_prefix("http://")) {
-                break addr.parse()?;
-            }
-            assert!(daemon.0.try_wait()?.is_none(), "the daemon exited");
-            assert!(started.elapsed() < Duration::from_secs(90), "no daemon");
-            std::thread::sleep(Duration::from_millis(100));
-        };
+        let addr = wait_for_daemon(&mut daemon, &data)?;
         let own = format!("http://{addr}");
 
         let (status, body) = get(addr, "/api/diagnostics", &own)?;
@@ -318,6 +322,8 @@ fn data_folder(root: &Path, marked: bool) -> TestResult<PathBuf> {
     std::fs::create_dir_all(data.join("photos"))?;
     std::fs::write(data.join("state.db"), "")?;
     std::fs::write(data.join("photos/cat.jpg"), "meow")?;
+    std::fs::create_dir_all(data.join("state.db-archive"))?;
+    std::fs::write(data.join("state.db-archive/2019.sql"), "old")?;
     if marked {
         std::fs::write(data.join(DATA_MARKER_FILE), "")?;
     }
@@ -340,6 +346,8 @@ fn uninstall_removes_only_what_prometheon_put_there() -> TestResult {
         std::fs::write(install.join("ui/index.html"), "<html></html>")?;
         std::fs::write(install.join("ui").join(UI_MANIFEST_FILE), "")?;
         std::fs::write(install.join("prometheon.old"), "")?;
+        // As the last `update` recorded it.
+        std::fs::write(install.join(".prometheon-previous"), "prometheon.old")?;
         // Someone's `ui` folder without index.html or manifest is not the install.
         std::fs::create_dir_all(notes.join("ui"))?;
         std::fs::write(notes.join("ui/todo.txt"), "mine")?;
@@ -385,6 +393,8 @@ fn uninstall_removes_only_what_prometheon_put_there() -> TestResult {
             );
         }
         assert!(data.join("photos/cat.jpg").is_file(), "{args:?}");
+        // The index's name rule takes regular files only, never a folder named like it.
+        assert!(data.join("state.db-archive/2019.sql").is_file(), "{args:?}");
         if removes_data {
             assert!(String::from_utf8(out.stderr.clone())?.contains("photos"));
         }
@@ -403,7 +413,13 @@ fn uninstall_removes_only_what_prometheon_put_there() -> TestResult {
 
 /// A release archive in `root/<name>.tar.gz` holding `prometheon` (a copy of the binary under test
 /// with mode 0644, or `text`) and `ui/index.html` holding `page`.
-fn release(root: &Path, name: &str, text: Option<&str>, page: &str) -> TestResult<PathBuf> {
+fn release(
+    root: &Path,
+    name: &str,
+    text: Option<&str>,
+    page: &str,
+    extra: impl Fn(&Path) -> TestResult,
+) -> TestResult<PathBuf> {
     let dir = root.join(name);
     std::fs::create_dir_all(dir.join("ui"))?;
     std::fs::write(dir.join("ui/index.html"), page)?;
@@ -413,6 +429,7 @@ fn release(root: &Path, name: &str, text: Option<&str>, page: &str) -> TestResul
         None => drop(std::fs::copy(BIN, &program)?),
     }
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644))?;
+    extra(&dir)?;
     let archive = root.join(format!("{name}.tar.gz"));
     let packed = Command::new("tar")
         .arg("-czf")
@@ -447,7 +464,7 @@ fn update_installs_a_runnable_release_and_refuses_anything_else() -> TestResult 
             .output()
     };
 
-    let good = release(root, "good", None, "new")?;
+    let good = release(root, "good", None, "new", |_| Ok(()))?;
     let out = update(&good)?;
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
@@ -465,7 +482,7 @@ fn update_installs_a_runnable_release_and_refuses_anything_else() -> TestResult 
 
     // A text file under the binary's name is refused, and nothing changes.
     let size = std::fs::metadata(&binary)?.len();
-    let bad = release(root, "bad", Some("not a program"), "bad")?;
+    let bad = release(root, "bad", Some("not a program"), "bad", |_| Ok(()))?;
     let out = update(&bad)?;
     assert!(!out.status.success(), "{out:?}");
     assert!(String::from_utf8(out.stderr)?.contains("nothing was changed"));
@@ -571,6 +588,146 @@ fn install_script_installs_from_a_local_archive_twice_and_uninstalls() -> TestRe
     let again = run(&["--uninstall", "--yes"])?;
     assert!(again.status.success());
     assert!(String::from_utf8(again.stdout)?.contains("nothing to remove"));
+    Ok(())
+}
+
+/// `start` over a folder that already holds someone's files marks nothing, so `--remove-data`
+/// refuses there and every file stays.
+#[test]
+fn a_project_folder_used_as_data_folder_is_never_removed() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = tmp.path();
+    for dir in ["bin", "home"] {
+        std::fs::create_dir(root.join(dir))?;
+    }
+    fake_path(&root.join("bin"), "2.45.1")?;
+    let project = root.join("project");
+    for dir in ["agents", "flows", "src"] {
+        std::fs::create_dir_all(project.join(dir))?;
+    }
+    std::fs::write(project.join("agents/research-notes.md"), "mine")?;
+    std::fs::write(project.join("catalog.json"), "{}")?;
+    let mut daemon =
+        Daemon(launcher(root, &project, &["start", "--no-open", "--port", "0"]).spawn()?);
+    wait_for_daemon(&mut daemon, &project)?;
+    assert!(
+        launcher(root, &project, &["stop"])
+            .output()?
+            .status
+            .success()
+    );
+    let started = Instant::now();
+    while daemon.0.try_wait()?.is_none() {
+        assert!(started.elapsed() < Duration::from_secs(60), "still running");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!project.join(DATA_MARKER_FILE).exists());
+
+    let install = root.join("install");
+    std::fs::create_dir(&install)?;
+    std::fs::copy(BIN, install.join("prometheon"))?;
+    let out = Command::new(install.join("prometheon"))
+        .env_clear()
+        .args(["uninstall", "--yes", "--remove-data", "--data-dir"])
+        .arg(&project)
+        .stdin(Stdio::null())
+        .output()?;
+    assert!(!out.status.success(), "{out:?}");
+    for kept in ["agents/research-notes.md", "catalog.json", "state.db"] {
+        assert!(project.join(kept).exists(), "{kept}");
+    }
+    assert!(install.join("prometheon").exists());
+    Ok(())
+}
+
+/// `doctor --data-dir <one relative word>` before the first start is healthy.
+#[test]
+fn doctor_takes_a_relative_data_folder() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = tmp.path();
+    for dir in ["bin", "home"] {
+        std::fs::create_dir(root.join(dir))?;
+    }
+    fake_path(&root.join("bin"), "2.45.1")?;
+    let out = launcher(root, Path::new("fresh-data"), &["doctor", "--port", "0"])
+        .current_dir(root)
+        .output()?;
+    assert!(out.status.success(), "{out:?}");
+    assert!(!root.join("fresh-data").exists());
+    Ok(())
+}
+
+/// `update` touches no `.old` it cannot prove is its own, and puts everything back when the UI
+/// step fails.
+#[test]
+fn update_keeps_foreign_leftovers_and_rolls_back_a_failed_ui_step() -> TestResult {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = TempDir::new()?;
+    let root = tmp.path();
+    let (install, data) = (root.join("install"), root.join("data"));
+    std::fs::create_dir_all(install.join("ui"))?;
+    std::fs::write(install.join("ui/index.html"), "old")?;
+    std::fs::write(install.join("ui").join(UI_MANIFEST_FILE), "")?;
+    let binary = install.join("prometheon");
+    std::fs::copy(BIN, &binary)?;
+    let update = |archive: &Path| {
+        Command::new(&binary)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .arg("update")
+            .arg(archive)
+            .arg("--data-dir")
+            .arg(&data)
+            .stdin(Stdio::null())
+            .output()
+    };
+    let good = release(root, "good", None, "new", |_| Ok(()))?;
+
+    // Someone's `ui.old` and a `prometheon.old` folder no update of ours recorded.
+    std::fs::create_dir_all(install.join("ui.old"))?;
+    std::fs::write(install.join("ui.old/keep.txt"), "mine")?;
+    std::fs::create_dir_all(install.join("prometheon.old"))?;
+    std::fs::write(install.join("prometheon.old/project.txt"), "mine")?;
+    for (leftover, foreign) in [
+        ("ui.old", "ui.old/keep.txt"),
+        ("prometheon.old", "prometheon.old/project.txt"),
+    ] {
+        let out = update(&good)?;
+        assert!(!out.status.success(), "{leftover}: {out:?}");
+        assert!(install.join(foreign).is_file());
+        assert_eq!(
+            std::fs::read_to_string(install.join("ui/index.html"))?,
+            "old"
+        );
+        std::fs::rename(install.join(leftover), root.join(leftover))?;
+    }
+
+    // The UI step fails (the manifest's name is taken by a folder): binary and UI are back.
+    let inode = std::fs::metadata(&binary)?.ino();
+    let broken = release(root, "broken", None, "broken", |dir| {
+        Ok(std::fs::create_dir_all(
+            dir.join("ui").join(UI_MANIFEST_FILE),
+        )?)
+    })?;
+    let out = update(&broken)?;
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(std::fs::metadata(&binary)?.ino(), inode);
+    assert_eq!(
+        std::fs::read_to_string(install.join("ui/index.html"))?,
+        "old"
+    );
+    assert!(!install.join(".prometheon-update").exists());
+
+    // Then a good update, and a second one over the leftovers the first recorded.
+    for _ in 0..2 {
+        let out = update(&good)?;
+        assert!(out.status.success(), "{out:?}");
+    }
+    assert!(install.join("prometheon.old").is_file());
+    assert_eq!(
+        std::fs::read_to_string(install.join("ui/index.html"))?,
+        "new"
+    );
     Ok(())
 }
 

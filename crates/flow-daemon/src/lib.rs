@@ -461,6 +461,9 @@ async fn start_daemon_inner(
 ) -> Result<RunningDaemon, DaemonError> {
     // Refused before the data directory, the lock or any socket is touched.
     let bind_ip = security::loopback_bind_ip(&config.host)?;
+    // Read before the folder is made: only a folder this start makes, one found empty, or the
+    // default data folder is marked as Prometheon's.
+    let mark_data_dir = install::may_mark_data_dir(&config.data_dir);
     tokio::fs::create_dir_all(&config.data_dir).await?;
 
     let lock_dir = config.data_dir.clone();
@@ -479,7 +482,7 @@ async fn start_daemon_inner(
     // The store opens through the folder the lock was taken for, not the path passed in.
     let db = DaemonDb::connect(&db_lock.data_dir).await?;
     // What lets `prometheon uninstall --remove-data` prove the folder is Prometheon's.
-    if let Err(err) = install::ensure_data_marker(&config.data_dir) {
+    if let Err(err) = install::ensure_data_marker(&config.data_dir, mark_data_dir) {
         tracing::warn!(error = %err, "data folder marker not written");
     }
 

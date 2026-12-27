@@ -8,7 +8,7 @@ import type { BadgeTone } from '@prometheon/ui';
 /** Every visible string of the page, in one place for the language catalogs. */
 const DIAGNOSTICS_COPY = {
   title: 'Diagnostics',
-  description: 'Whether this computer has what Prometheon needs: Git, the CLIs, the port it answers on and its data folder.',
+  description: 'Whether this computer has what Prometheon needs: Git, the CLIs and its data folder.',
   rerun: 'Re-run checks',
   rerunning: 'Checking…',
   moreActions: 'More diagnostics actions',

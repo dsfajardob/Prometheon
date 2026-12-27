@@ -101,7 +101,9 @@ fn data_dir_state(data_dir: &Path) -> DataDirState {
             DataDirState::NotWritable
         };
     }
-    match data_dir.ancestors().skip(1).find(|dir| dir.exists()) {
+    // A relative folder is walked up from where the command runs, not from the empty path.
+    let absolute = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    match absolute.ancestors().skip(1).find(|dir| dir.exists()) {
         Some(parent) if writable(parent) => DataDirState::MadeAtFirstStart,
         Some(_) | None => DataDirState::NotWritable,
     }

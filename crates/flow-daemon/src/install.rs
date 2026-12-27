@@ -24,6 +24,9 @@ pub const DATA_MARKER_FILE: &str = ".prometheon-data";
 pub const UI_MANIFEST_FILE: &str = ".prometheon-ui";
 /// Where `update` unpacks, beside the binary.
 const STAGING_DIR: &str = ".prometheon-update";
+/// Beside the binary: the name of the `<name>.old` the last `update` kept. Only that file is a
+/// leftover of ours; any other `.old` stays.
+const OLD_RECORD_FILE: &str = ".prometheon-previous";
 /// Top-level entries Prometheon writes in a data folder, besides every name starting with
 /// `state.db` or `.writer.lock` (the index, its side files, migration backups and the locks).
 const DATA_ENTRIES: &[&str] = &[
@@ -53,13 +56,27 @@ pub fn data_marker_path(data_dir: &Path) -> PathBuf {
     data_dir.join(DATA_MARKER_FILE)
 }
 
-/// Writes the data folder's marker when nothing has that name yet (the daemon, at start).
+/// Whether a start over `data_dir` may mark it: it does not exist yet, it is empty, or it is the
+/// default data folder. A folder that already holds other things is never marked, so
+/// `--remove-data` refuses there.
+#[must_use]
+pub fn may_mark_data_dir(data_dir: &Path) -> bool {
+    let default = crate::storage_compat::default_data_dir();
+    let fresh = match std::fs::read_dir(data_dir) {
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        Ok(mut entries) => entries.next().is_none(),
+    };
+    fresh || default.as_deref() == Some(data_dir)
+}
+
+/// Writes the data folder's marker when `allowed` and nothing has that name yet; an existing
+/// marker stays (the daemon, at start).
 ///
 /// # Errors
 /// The marker cannot be written.
-pub fn ensure_data_marker(data_dir: &Path) -> std::io::Result<()> {
+pub fn ensure_data_marker(data_dir: &Path, allowed: bool) -> std::io::Result<()> {
     let path = data_marker_path(data_dir);
-    if std::fs::symlink_metadata(&path).is_ok() {
+    if !allowed || std::fs::symlink_metadata(&path).is_ok() {
         return Ok(());
     }
     std::fs::write(
@@ -128,8 +145,16 @@ fn installer_launcher(exe: &Path, dir: &Path) -> Option<PathBuf> {
     };
     let launcher = dir.parent()?.parent()?.join("bin").join(name);
     let text = std::fs::read_to_string(&launcher).ok()?;
-    let runs = text.split(['\'', '"']).nth(1)?;
+    // A Windows path may hold an apostrophe but never a double quote.
+    let quotes: &[char] = if cfg!(windows) { &['"'] } else { &['\'', '"'] };
+    let runs = text.split(quotes).nth(1)?;
     (!is_link(&launcher) && std::fs::canonicalize(runs).ok()? == exe).then_some(launcher)
+}
+
+/// The writer lock's files and the marker: removed after `uninstall` lets the lock go.
+fn late_entry(path: &Path) -> bool {
+    let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+    name.starts_with(crate::lock::LOCK_FILE_NAME) || name == DATA_MARKER_FILE
 }
 
 /// What `--remove-data` deletes (the marker last) and what it leaves in `data_dir`.
@@ -147,13 +172,22 @@ fn data_plan(data_dir: &Path, install_dir: &Path) -> Result<(Vec<PathBuf>, Vec<P
     for entry in std::fs::read_dir(data_dir).map_err(io("Cannot read the data folder"))? {
         let path = entry.map_err(io("Cannot read the data folder"))?.path();
         let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
-        if DATA_ENTRIES.contains(&name) || DATA_PREFIXES.iter().any(|p| name.starts_with(p)) {
+        let file = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+        let indexed = file && DATA_PREFIXES.iter().any(|p| name.starts_with(p));
+        if DATA_ENTRIES.contains(&name) || indexed {
             ours.push(path);
         } else {
             left.push(path);
         }
     }
-    ours.sort_by_key(|path| (path.ends_with(DATA_MARKER_FILE), path.clone()));
+    // The writer lock's files and the marker go last, after the lock this command holds is let go.
+    ours.sort_by_key(|path| {
+        (
+            late_entry(path),
+            path.ends_with(DATA_MARKER_FILE),
+            path.clone(),
+        )
+    });
     left.sort();
     Ok((ours, left))
 }
@@ -184,25 +218,30 @@ fn list(lines: &mut Vec<String>, title: &str, paths: &[PathBuf]) {
 /// The binary goes first, so nothing else is removed when it cannot be. Unix deletes a running
 /// program's file.
 #[cfg(not(windows))]
-fn remove_binary(exe: &Path) -> Result<Option<String>, String> {
+fn remove_binary(exe: &Path, _folder: Option<&Path>) -> Result<Option<String>, String> {
     std::fs::remove_file(exe).map_err(io("Cannot remove this binary; nothing was removed"))?;
     Ok(None)
 }
 
 /// Windows cannot delete a running program's file, but can rename it: it is set aside, and a
-/// detached `cmd` deletes it once this process has ended.
+/// detached `cmd` deletes it once this process has let it go (retrying for up to a minute), then
+/// the installer's folder when `folder` names it and it is empty.
 #[cfg(windows)]
-fn remove_binary(exe: &Path) -> Result<Option<String>, String> {
+fn remove_binary(exe: &Path, folder: Option<&Path>) -> Result<Option<String>, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let aside = exe.with_extension("removed");
     let _ = std::fs::remove_file(&aside);
     std::fs::rename(exe, &aside).map_err(io("Cannot remove this binary; nothing was removed"))?;
+    let file = aside.display();
+    let mut script = format!(
+        "/d /c for /l %i in (1,1,60) do @(if exist \"{file}\" (del /f /q \"{file}\" >nul 2>&1 & if exist \"{file}\" ping -n 2 127.0.0.1 >nul))"
+    );
+    if let Some(folder) = folder {
+        script.push_str(&format!(" & rmdir \"{}\" >nul 2>&1", folder.display()));
+    }
     let scheduled = std::process::Command::new("cmd")
-        .raw_arg(format!(
-            "/d /c ping -n 4 127.0.0.1 >nul & del /f /q \"{}\"",
-            aside.display()
-        ))
+        .raw_arg(script)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -210,44 +249,132 @@ fn remove_binary(exe: &Path) -> Result<Option<String>, String> {
         .spawn()
         .is_ok();
     Ok(Some(if scheduled {
-        format!(
-            "Windows deletes '{}' a few seconds after this command ends.",
-            aside.display()
-        )
+        format!("Windows deletes '{file}' once this command has ended.")
     } else {
-        format!("Delete '{}' once this command has ended.", aside.display())
+        format!("Delete '{file}' once this command has ended.")
     }))
+}
+
+/// What one `uninstall` removes: the binary first, then the rest of the install, then the data
+/// folder's entries; `left` is listed as staying.
+struct Removal {
+    exe: PathBuf,
+    dir: PathBuf,
+    launcher: Option<PathBuf>,
+    install: Vec<PathBuf>,
+    data: Vec<PathBuf>,
+    left: Vec<PathBuf>,
+}
+
+/// The `<name>.old` the last `update` recorded, when it is still a regular file.
+fn recorded_old(exe: &Path, dir: &Path) -> Option<PathBuf> {
+    let old = exe.with_extension("old");
+    let name = old.file_name()?.to_str()?;
+    let recorded = std::fs::read_to_string(dir.join(OLD_RECORD_FILE)).ok()?;
+    let file = std::fs::symlink_metadata(&old).is_ok_and(|meta| meta.is_file());
+    (file && recorded.trim() == name).then_some(old)
+}
+
+fn plan_removal(
+    exe: PathBuf,
+    dir: PathBuf,
+    data_dir: &Path,
+    remove_data: bool,
+) -> Result<Removal, String> {
+    let launcher = installer_launcher(&exe, &dir);
+    let mut install = Vec::new();
+    for ui in [dir.join(UI_DIR_NAME), dir.join("ui.old")] {
+        install.extend(is_installed_ui(&ui).then_some(ui));
+    }
+    install.extend(recorded_old(&exe, &dir));
+    for ours in [dir.join(OLD_RECORD_FILE), dir.join(STAGING_DIR)] {
+        install.extend(exists(&ours).then_some(ours));
+    }
+    install.extend(launcher.clone());
+    let (data, left) = if remove_data {
+        data_plan(data_dir, &dir)?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    Ok(Removal {
+        exe,
+        dir,
+        launcher,
+        install,
+        data,
+        left,
+    })
+}
+
+/// Removes what `removal` lists while holding the data folder's writer lock, so no Prometheon can
+/// start over the folder in between; refuses when one holds it.
+fn carry_out(removal: &Removal, data_dir: &Path) -> Result<String, String> {
+    // A folder no Prometheon ever locked gets no lock file from this command.
+    let locked_before = exists(&data_dir.join(crate::lock::LOCK_FILE_NAME));
+    let lock = if exists(data_dir) && (locked_before || !removal.data.is_empty()) {
+        Some(crate::lock::acquire_dir_lock(data_dir).map_err(|_| {
+            format!(
+                "Prometheon started over '{}' meanwhile: quit it or run `prometheon stop` first; nothing was removed.",
+                data_dir.display()
+            )
+        })?)
+    } else {
+        None
+    };
+    let folder = removal.launcher.as_ref().map(|_| removal.dir.as_path());
+    let note = remove_binary(&removal.exe, folder)?;
+    let mut failed = Vec::new();
+    let mut remove = |path: &PathBuf| {
+        if let Err(err) = remove_entry(path) {
+            failed.push(format!("  {}: {err}", path.display()));
+        }
+    };
+    let (early, late): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        removal.data.iter().partition(|path| !late_entry(path));
+    removal.install.iter().chain(early).for_each(&mut remove);
+    drop(lock);
+    late.into_iter().for_each(&mut remove);
+    if removal.launcher.is_some() {
+        let _ = std::fs::remove_dir(&removal.dir);
+    }
+    if !removal.data.is_empty() {
+        let _ = std::fs::remove_dir(data_dir);
+    }
+    let mut lines = if failed.is_empty() {
+        vec!["Prometheon is uninstalled.".to_owned()]
+    } else {
+        failed.insert(0, "These could not be removed:".to_owned());
+        failed.push("Everything else listed above is gone.".to_owned());
+        failed
+    };
+    let done = lines.len() == 1;
+    lines.extend(note);
+    let text = lines.join("\n");
+    if done { Ok(text) } else { Err(text) }
 }
 
 /// `uninstall`: removes the install, and with `remove_data` what Prometheon wrote in the data
 /// folder. It lists everything first and asks; without a terminal it needs `yes`.
 ///
 /// # Errors
-/// Running over the data folder, a data folder that is not Prometheon's, not confirmed, or a
-/// removal failed (the error then says what is gone and what is not).
+/// Running over the data folder (before the question or after it), a data folder that is not
+/// Prometheon's, not confirmed, or a removal failed (the error then says what is gone).
 pub fn uninstall(data_dir: &Path, remove_data: bool, yes: bool) -> Result<String, String> {
     refuse_in_use(data_dir, "removed")?;
     let (exe, dir) = installed_binary()?;
-    let launcher = installer_launcher(&exe, &dir);
-    let mut doomed = vec![exe.clone()];
-    let ui = dir.join(UI_DIR_NAME);
-    doomed.extend(is_installed_ui(&ui).then_some(ui));
-    let old_ui = dir.join("ui.old");
-    doomed.extend(is_installed_ui(&old_ui).then_some(old_ui));
-    for leftover in [exe.with_extension("old"), dir.join(STAGING_DIR)] {
-        doomed.extend(exists(&leftover).then_some(leftover));
-    }
-    doomed.extend(launcher.clone());
-    let (data, left) = if remove_data {
-        data_plan(data_dir, &dir)?
-    } else {
-        (Vec::new(), Vec::new())
-    };
-
+    let removal = plan_removal(exe, dir, data_dir, remove_data)?;
     let mut lines = Vec::new();
-    list(&mut lines, "This removes:", &doomed);
-    list(&mut lines, "and in the data folder:", &data);
-    list(&mut lines, "These are not Prometheon's and stay:", &left);
+    list(
+        &mut lines,
+        "This removes:",
+        &[std::slice::from_ref(&removal.exe), &removal.install].concat(),
+    );
+    list(&mut lines, "and in the data folder:", &removal.data);
+    list(
+        &mut lines,
+        "These are not Prometheon's and stay:",
+        &removal.left,
+    );
     if !remove_data {
         lines.push(format!(
             "Your data in '{}' is kept (add --remove-data to delete it).",
@@ -257,32 +384,7 @@ pub fn uninstall(data_dir: &Path, remove_data: bool, yes: bool) -> Result<String
     lines.push("Workspaces keep their .prometheon folders.".to_owned());
     let _ = writeln!(std::io::stderr(), "{}", lines.join("\n"));
     confirm(yes)?;
-
-    let note = remove_binary(&exe)?;
-    let failed: Vec<String> = doomed[1..]
-        .iter()
-        .chain(&data)
-        .filter_map(|path| {
-            remove_entry(path)
-                .err()
-                .map(|err| format!("  {}: {err}", path.display()))
-        })
-        .collect();
-    if launcher.is_some() {
-        let _ = std::fs::remove_dir(&dir);
-    }
-    if remove_data {
-        let _ = std::fs::remove_dir(data_dir);
-    }
-    if !failed.is_empty() {
-        return Err(format!(
-            "These could not be removed:\n{}\nEverything else listed above is gone.",
-            failed.join("\n")
-        ));
-    }
-    let mut done = vec!["Prometheon is uninstalled.".to_owned()];
-    done.extend(note);
-    Ok(done.join("\n"))
+    carry_out(&removal, data_dir)
 }
 
 /// Removes the staging folder on every way out of `update`.
@@ -414,12 +516,23 @@ pub async fn update(archive: &Path, data_dir: &Path) -> Result<String, String> {
         )));
     }
 
-    let old_exe = exe.with_extension("old");
+    // Only leftovers this command can prove are its own are replaced.
+    let (old_exe, old_ui) = (exe.with_extension("old"), dir.join("ui.old"));
+    let foreign_old = exists(&old_exe) && recorded_old(&exe, &dir).is_none();
+    let foreign_ui = new_ui.is_some() && exists(&old_ui) && !is_installed_ui(&old_ui);
+    if let Some(foreign) = [(foreign_old, &old_exe), (foreign_ui, &old_ui)]
+        .into_iter()
+        .find_map(|(foreign, path)| foreign.then_some(path))
+    {
+        return Err(refuse(format!(
+            "would replace '{}', which no update of Prometheon kept: move it away first",
+            foreign.display()
+        )));
+    }
     swap_in(&new_exe, &exe, &old_exe).map_err(io(
         "Cannot put the new binary in place; nothing was changed",
     ))?;
     if let Some(new_ui) = new_ui {
-        let old_ui = dir.join("ui.old");
         let placed = std::fs::write(new_ui.join(UI_MANIFEST_FILE), MANIFEST_TEXT)
             .and_then(|()| swap_in(&new_ui, &ui, &old_ui));
         if let Err(err) = placed {
@@ -429,9 +542,47 @@ pub async fn update(archive: &Path, data_dir: &Path) -> Result<String, String> {
             ));
         }
     }
+    if let Some(name) = old_exe.file_name() {
+        let _ = std::fs::write(dir.join(OLD_RECORD_FILE), name.as_encoded_bytes());
+    }
     Ok(format!(
         "Updated to {version} from '{}'. Restart Prometheon to use it; the previous version is kept as '{}'.",
         archive.display(),
         old_exe.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+    use crate::{DaemonConfig, start_daemon_without_clis};
+
+    /// A Prometheon that starts while `uninstall` waits for "yes" makes it refuse; the binary and
+    /// the data folder stay.
+    #[tokio::test]
+    async fn a_daemon_started_during_the_question_stops_the_removal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let (install, data) = (tmp.path().join("install"), tmp.path().join("data"));
+        std::fs::create_dir_all(&install)?;
+        let exe = install.join("prometheon");
+        std::fs::write(&exe, "binary")?;
+        let config = || DaemonConfig {
+            data_dir: data.clone(),
+            port: 0,
+            ..DaemonConfig::default()
+        };
+        start_daemon_without_clis(config()).await?.shutdown().await;
+        // The list is made and the question asked; then a daemon starts.
+        let removal = plan_removal(exe.clone(), install, &data, true)?;
+        assert!(removal.data.iter().any(|p| p.ends_with("state.db")));
+        let daemon = start_daemon_without_clis(config()).await?;
+        let refused = carry_out(&removal, &data);
+        assert!(refused.is_err_and(|why| why.contains("meanwhile")));
+        assert!(exe.is_file() && data.join("state.db").is_file());
+        assert!(data_marker_path(&data).is_file());
+        daemon.shutdown().await;
+        Ok(())
+    }
 }
