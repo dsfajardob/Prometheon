@@ -33,6 +33,10 @@ pub const PLUGIN_FORM_MAX_LIST_ITEMS: u32 = 100;
 pub const PLUGIN_MATRIX_MAX_CELLS: usize = 2_000;
 /// The most bytes of the arguments one action call sends, the form's values included.
 pub const PLUGIN_ACTION_ARGUMENTS_MAX_BYTES: usize = 256 * 1024;
+/// The most characters of a text field's `pattern`.
+pub const PLUGIN_FORM_PATTERN_MAX_CHARS: usize = 200;
+/// How long the app lets one check of a `pattern` run before it gives up on it.
+pub const PLUGIN_FORM_PATTERN_TIMEOUT_MS: u32 = 50;
 
 /// What a badge, a line or a cell says about its content. The design system picks the colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -200,8 +204,15 @@ pub enum PluginFormFieldKind {
         min_length: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_length: Option<u32>,
-        /// A regular expression the whole value must match (the common subset of the Rust
-        /// `regex` crate and JavaScript: no look-around, no back-references).
+        /// A regular expression the whole value must match: no look-around, no
+        /// back-references, [`PLUGIN_FORM_PATTERN_MAX_CHARS`] at most. A view with a longer
+        /// one, or one that does not compile, is not drawn.
+        ///
+        /// It is the one small program a view carries, and the app's engine backtracks, so the
+        /// app never runs it where it could hold the screen: each check runs off the screen's
+        /// thread and is cut after [`PLUGIN_FORM_PATTERN_TIMEOUT_MS`]. A check that was cut
+        /// counts as no match, and the field says the rule could not be checked. It is a help
+        /// to the user, never a guard: the plugin's tool checks the value again.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pattern: Option<String>,
         /// What to say when the pattern does not match.

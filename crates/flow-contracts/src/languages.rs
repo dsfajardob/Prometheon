@@ -13,14 +13,30 @@
 //! A pack is written by its author, not by Prometheon, and nobody reviews it: install shows a
 //! [`LanguagePackNotice`] first and writes nothing until the user confirms its hash.
 //!
+//! What an install writes is what was checked, never the bytes of the source: the core writes
+//! the manifest and the catalog again from their parsed, checked form
+//! (`flow_engine::language_pack_install_files`). So a field the core does not know, the first
+//! of two equal keys, a comment-like key and the source's own layout are not installed, and
+//! the notice hash, the secret scan and the installed files all speak of the same content.
+//!
+//! The saved choice is `LocalePreferences::language`, a [`LanguageTag`]. A tag whose pack is
+//! missing or cannot be used shows English and the setting is kept: installing the pack later
+//! brings the language back without asking again.
+//!
+//! Shared with the other pack kinds (`crate::extensions`): the core range, the compatibility
+//! states, the install record and the manifest caps.
+//!
 //! Types only: no logic, no I/O. The pure checks live in `flow-engine` (`language_pack`).
 //!
 //! Routes (docs/LANGUAGES.md):
 //! - `GET /api/languages`: a [`LanguagesListResponse`]. A read: it changes nothing.
 //! - `POST /api/languages/preview` with a [`LanguagePackSource`]: a [`LanguagePackPreview`].
-//!   Nothing is written.
+//!   Nothing is written. A pack for a newer core is previewed, with
+//!   `compatibility.status = "needs_newer_core"`, so the user reads which core it needs; every
+//!   other problem of [`LanguagePackRefusal`] refuses the preview too.
 //! - `POST /api/languages` with an [`InstallLanguagePackRequest`]: 201 and the
-//!   [`InstalledLanguagePack`].
+//!   [`InstalledLanguagePack`]. A pack for a newer core is refused here (`needs_newer_core`).
+//!   The route takes a body of [`LANGUAGE_PACK_FILE_MAX_BYTES`].
 //! - `GET /api/languages/{tag}`: the [`InstalledLanguagePack`].
 //! - `GET /api/languages/{tag}/catalog`: a [`LanguageCatalogResponse`], only the messages the
 //!   core can use.
@@ -33,7 +49,9 @@ use std::{collections::BTreeMap, fmt, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{Blake3Hash, impl_branded_id};
+use crate::{
+    Blake3Hash, ExtensionCompatibility, ExtensionCoreRange, PackInstallRecord, impl_branded_id,
+};
 
 /// The pack format this core reads. Raised only on a breaking change of the format.
 pub const LANGUAGE_PACK_SCHEMA_VERSION: u32 = 1;
@@ -41,8 +59,6 @@ pub const LANGUAGE_PACK_SCHEMA_VERSION: u32 = 1;
 pub const LANGUAGE_MANIFEST_FILE: &str = "prometheon-language.json";
 /// The catalog's usual file name; the manifest names the real one.
 pub const LANGUAGE_DEFAULT_CATALOG_FILE: &str = "catalog.json";
-/// The record the core writes beside an installed pack.
-pub const LANGUAGE_INSTALL_RECORD_FILE: &str = "install.json";
 /// The folder of installed packs inside the app's data folder.
 pub const LANGUAGE_PACKS_DIR: &str = "languages";
 /// The language built into the core. No pack may take this tag.
@@ -50,8 +66,6 @@ pub const BUILTIN_LANGUAGE_TAG: &str = "en";
 /// The built-in language named in itself.
 pub const BUILTIN_LANGUAGE_NAME: &str = "English";
 
-/// The most bytes of a manifest file.
-pub const LANGUAGE_MANIFEST_MAX_BYTES: usize = 16 * 1024;
 /// The most bytes of a catalog file (the English catalog is about a third of a MiB).
 pub const LANGUAGE_CATALOG_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// The most keys a catalog may hold.
@@ -60,8 +74,8 @@ pub const LANGUAGE_CATALOG_MAX_KEYS: usize = 20_000;
 pub const LANGUAGE_KEY_MAX_CHARS: usize = 120;
 /// The most characters of one translated message.
 pub const LANGUAGE_MESSAGE_MAX_CHARS: usize = 4_000;
-/// The most characters of a manifest text field (name, author, version, homepage, license).
-pub const LANGUAGE_MANIFEST_TEXT_MAX_CHARS: usize = 200;
+/// The most bytes of a single-file pack (the manifest, the catalog and the JSON around them).
+pub const LANGUAGE_PACK_FILE_MAX_BYTES: usize = 3 * 1024 * 1024;
 /// The most packs installed at once.
 pub const LANGUAGE_PACKS_MAX_INSTALLED: usize = 64;
 /// The most keys each list of a [`LanguagePackReport`] names; its counts are always whole.
@@ -70,25 +84,15 @@ pub const LANGUAGE_REPORT_MAX_LISTED: usize = 200;
 /// A language tag in the BCP 47 subset the core accepts, in its canonical case:
 /// `language[-Script][-REGION]`, such as `es`, `pt-BR`, `es-419` or `zh-Hans-CN`. It is also the
 /// pack's folder name, so the pure check (`flow_engine::is_safe_language_tag`) allows nothing
-/// else.
+/// else, and refuses the four language codes that are device names on Windows when they stand
+/// alone (`con`, `prn`, `aux`, `nul`): such a pack names its region or script (`nul-ID`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct LanguageTag(pub String);
 impl_branded_id!(LanguageTag);
 
-/// The core versions a pack was written for, as `MAJOR.MINOR.PATCH`, both ends included.
-///
-/// A core older than `min` refuses the pack: it may rest on a newer format. A core newer than
-/// `max` still uses it and says it is outdated: newer text simply shows in English.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct LanguageCoreRange {
-    pub min: String,
-    /// The newest core the author checked the pack against; no upper end when missing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max: Option<String>,
-}
-
-/// `prometheon-language.json`: what a pack is and who wrote it.
+/// `prometheon-language.json`: what a pack is and who wrote it. A field this core does not
+/// know is read past and is not installed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct LanguagePackManifest {
     /// [`LANGUAGE_PACK_SCHEMA_VERSION`].
@@ -109,8 +113,11 @@ pub struct LanguagePackManifest {
     /// An SPDX license identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
-    pub core: LanguageCoreRange,
-    /// The catalog's file name beside the manifest: a plain `.json` file name, no folder.
+    /// A core newer than `max` still uses the pack: text added since shows in English.
+    pub core: ExtensionCoreRange,
+    /// The catalog's file name beside the manifest: a plain `.json` file name, no folder
+    /// (`flow_engine::is_safe_pack_file_name`). Not the manifest's name, not the install
+    /// record's, in any letter case, and no device name of Windows.
     pub catalog: String,
 }
 
@@ -118,7 +125,8 @@ pub struct LanguagePackManifest {
 /// shape, so a translator starts from a copy of `en.json`.
 ///
 /// `{name}` in a message marks a value filled in at use; a translation must hold exactly the
-/// placeholders of the English message.
+/// placeholders of the English message. Of two equal keys in a file the last one counts, and
+/// only it is checked, hashed and installed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct LanguageCatalog(pub BTreeMap<String, String>);
@@ -132,37 +140,18 @@ pub struct LanguagePackFile {
 }
 
 /// Where a pack to preview or install comes from. Always something the user picked: there is no
-/// catalog of packs and nothing is fetched.
+/// catalog of packs and nothing is fetched. A path is absolute; a relative one is refused as
+/// `unreadable`, because the daemon's own folder means nothing to the user. No zip and no tar:
+/// a pack passed around as one file is the single-file form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LanguagePackSource {
     /// A folder on this computer holding the manifest and its catalog.
     Folder { path: PathBuf },
-    /// A single-file pack on this computer.
+    /// A single-file pack on this computer, of [`LANGUAGE_PACK_FILE_MAX_BYTES`] at most.
     File { path: PathBuf },
     /// A single-file pack the app read itself (a file picked in the browser).
     Inline { pack: Box<LanguagePackFile> },
-}
-
-/// Whether this core can use a pack.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum LanguagePackCompatibility {
-    Compatible,
-    /// Written for an older core: it works, and text added since shows in English.
-    Outdated {
-        core: String,
-        max: String,
-    },
-    /// Written for a newer core: it is listed and cannot be chosen.
-    NeedsNewerCore {
-        core: String,
-        min: String,
-    },
-    /// A pack format this core does not read: it is listed and cannot be chosen.
-    UnsupportedSchemaVersion {
-        schema_version: u32,
-    },
 }
 
 /// A translation whose `{placeholders}` are not those of the English message. It is never
@@ -199,11 +188,13 @@ pub struct LanguagePackReport {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum LanguagePackRefusal {
-    /// The source cannot be read as a pack: a missing file, a link, something that is not JSON.
+    /// The source cannot be read as a pack: a missing file, a link, a path that is not
+    /// absolute, something that is not JSON. `detail` never quotes the file's content.
     Unreadable {
         detail: String,
     },
-    /// The tag is not `language[-Script][-REGION]` in canonical case.
+    /// The tag is not `language[-Script][-REGION]` in canonical case, or it is a device name of
+    /// Windows.
     UnsafeTag {
         tag: String,
     },
@@ -229,6 +220,11 @@ pub enum LanguagePackRefusal {
         bytes: u32,
         max: u32,
     },
+    /// A single-file pack over [`LANGUAGE_PACK_FILE_MAX_BYTES`].
+    PackFileTooLarge {
+        bytes: u32,
+        max: u32,
+    },
     TooManyKeys {
         keys: u32,
         max: u32,
@@ -247,8 +243,10 @@ pub enum LanguagePackRefusal {
     },
     /// No key of the pack is one the core can use.
     NothingToUse,
-    /// A manifest field or a message looks like a credential
-    /// (`definitions/secret-patterns.json`); `location` is the manifest field or the message key.
+    /// A manifest field, a message or a message key looks like a credential
+    /// (`definitions/secret-patterns.json`). `location` is the manifest field or the message
+    /// key; for a key that itself looks like one it is `key #<n>`, the key's place in key
+    /// order, so that the refusal never repeats it.
     SecretFound {
         location: String,
         pattern_id: String,
@@ -286,14 +284,16 @@ pub struct LanguagePackNotice {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct LanguagePackPreview {
     pub manifest: LanguagePackManifest,
-    pub compatibility: LanguagePackCompatibility,
+    pub compatibility: ExtensionCompatibility,
     pub report: LanguagePackReport,
     pub notice: LanguagePackNotice,
     /// The installed pack with this tag that the install would replace, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces_version: Option<String>,
-    /// The installed pack with this tag is exactly this content (the same notice hash):
-    /// installing it again would change nothing.
+    /// The installed pack with this tag is exactly this content: the notice worked out from
+    /// the installed files, not from their record, has this notice's hash. Installing it again
+    /// would change nothing. An install damaged by hand is therefore never `unchanged`, and a
+    /// second install repairs it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unchanged: bool,
 }
@@ -314,25 +314,15 @@ pub struct InstallLanguagePackRequest {
     pub replace: bool,
 }
 
-/// `install.json`, written by the core beside an installed pack.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct LanguagePackInstallRecord {
-    #[specta(type = specta_typescript::Number)]
-    pub installed_at_utc_ms: i64,
-    /// The hash of the notice the user confirmed.
-    pub confirmed_notice_hash: Blake3Hash,
-    /// The hash of the catalog file as installed.
-    pub catalog_hash: Blake3Hash,
-}
-
 /// One installed pack, as the list shows it. The report is computed on every read against this
 /// core's English catalog, so it is right after a core update too.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct InstalledLanguagePack {
     pub manifest: LanguagePackManifest,
-    pub compatibility: LanguagePackCompatibility,
+    pub compatibility: ExtensionCompatibility,
     pub report: LanguagePackReport,
-    pub record: LanguagePackInstallRecord,
+    /// `content_hash` is `flow_engine::language_catalog_hash` of the installed catalog.
+    pub record: PackInstallRecord,
     /// Why the pack cannot be used although it is installed (its files were changed by hand and
     /// no longer pass the checks), in one sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -364,8 +354,10 @@ pub struct LanguageCatalogResponse {
     pub language: LanguageTag,
     pub name: String,
     pub version: String,
-    /// Changes when the served messages change; the app keeps its copy until then.
-    pub catalog_hash: Blake3Hash,
+    /// The hash of `messages`, which is not the installed catalog's (`record.content_hash`):
+    /// it also changes when a core update changes which messages are served. The app keeps its
+    /// first-paint copy under this hash.
+    pub messages_hash: Blake3Hash,
     pub messages: LanguageCatalog,
 }
 
@@ -411,7 +403,7 @@ mod tests {
         let installed = json!({
             "manifest": manifest, "compatibility": { "status": "outdated", "core": "0.3.0", "max": "0.2.0" },
             "report": report,
-            "record": { "installed_at_utc_ms": 1, "confirmed_notice_hash": "h", "catalog_hash": "c" }
+            "record": { "installed_at_utc_ms": 1, "confirmed_notice_hash": "h", "content_hash": "c" }
         });
         assert_eq!(
             round_trip::<LanguagePackManifest>(&manifest),
@@ -429,10 +421,14 @@ mod tests {
             round_trip::<InstalledLanguagePack>(&installed),
             Some(installed)
         );
+        let served = json!({ "language": "es", "name": "Español", "version": "1.0.0",
+                             "messages_hash": "m", "messages": { "language.label": "Idioma" } });
+        assert_eq!(round_trip::<LanguageCatalogResponse>(&served), Some(served));
         for refusal in [
             json!({ "code": "secret_found", "location": "language.label", "pattern_id": "sk-*" }),
             json!({ "code": "builtin_language" }),
             json!({ "code": "already_installed", "language": "es" }),
+            json!({ "code": "pack_file_too_large", "bytes": 4, "max": 3 }),
         ] {
             assert_eq!(round_trip::<LanguagePackRefusal>(&refusal), Some(refusal));
         }

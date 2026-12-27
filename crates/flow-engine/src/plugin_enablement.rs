@@ -343,6 +343,7 @@ mod tests {
             manifest: None,
             confirmed_notice_hash: None,
             grants: None,
+            project_grants: BTreeMap::new(),
         }
     }
 

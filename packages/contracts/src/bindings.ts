@@ -9,6 +9,10 @@ export type AcceptDisclaimerRequest = {
 /**
  *  `POST /api/plugins/{id}/proposals/{proposal}/accept`. Refused with `target_changed` when the
  *  setting no longer holds the proposal's `before`.
+ * 
+ *  Its mirror, `POST /api/plugins/{id}/proposals/{proposal}/undo` (a
+ *  [`PluginHostProjectRequest`]), is refused with `target_changed` when the setting no longer
+ *  holds the proposal's `applied`. Either way nothing is written.
  */
 export type AcceptPluginProposalRequest = {
 	project_id: ProjectId,
@@ -2553,7 +2557,8 @@ export type ConcurrencySettings = {
 
 /**
  *  `POST /api/plugins/{id}/run-batches/{batch}/confirm`: the user's yes to the count they saw.
- *  Answered 409 `preflight_changed` with the fresh figures when the hash is no longer current.
+ *  Answered 409 `preflight_changed` with the current hash when the one sent is no longer
+ *  current; the app reads the batch again and shows the fresh figures.
  */
 export type ConfirmPluginRunBatchRequest = {
 	project_id: ProjectId,
@@ -3585,7 +3590,7 @@ export type DiagnosticLanguagePackEntry = {
 	version: string,
 	/**  The author as the manifest states it. Not checked by anyone. */
 	author: string,
-	compatibility: LanguagePackCompatibility,
+	compatibility: ExtensionCompatibility,
 	/**  Keys the pack translates in a form the core uses, of `english_keys`. */
 	translated: number,
 	english_keys: number,
@@ -3614,6 +3619,8 @@ export type DiagnosticPluginEntry = {
 	requested_grants: PluginHostGrant[],
 	/**  The host grants the user gave it for the whole app. */
 	granted: PluginHostGrant[],
+	/**  How many projects hold an answer of their own to one of its grants, yes or no. */
+	projects_with_own_grants?: number | null,
 };
 
 /**  How bad one finding is. Ordered: the report's overall status is the worst item. */
@@ -3623,7 +3630,10 @@ export type DiagnosticSeverity = "ok" |
 /**  Prometheon cannot work until this is fixed. */
 "error";
 
-/**  Everything installed that Prometheon did not write, by id and by tag. */
+/**
+ *  Everything installed that Prometheon did not write, by id and by tag. A kind added later
+ *  (theme packs) joins as one more list with a serde default, so an older report still reads.
+ */
 export type DiagnosticsExtensions = {
 	plugins: DiagnosticPluginEntry[],
 	language_packs: DiagnosticLanguagePackEntry[],
@@ -4088,6 +4098,31 @@ export type ExportSecretWarning = {
 	location: string,
 	pattern_id: string,
 	message: string,
+};
+
+/**
+ *  Whether this core can use an extension. Four states and no more: what a kind finds wrong
+ *  inside its own content (a key it does not know, a contract it does not read) goes in that
+ *  kind's report.
+ */
+export type ExtensionCompatibility = { status: "compatible" } | 
+/**  Written for an older core: it works, and what the core added since is not covered. */
+{ status: "outdated"; core: string; max: string } | 
+/**  Written for a newer core: it is listed and cannot be chosen. */
+{ status: "needs_newer_core"; core: string; min: string } | 
+/**  A format this core does not read: it is listed and cannot be chosen. */
+{ status: "unsupported_schema_version"; schema_version: number };
+
+/**
+ *  The core versions an extension was written for, as `MAJOR.MINOR.PATCH`, both ends included.
+ * 
+ *  A core older than `min` refuses it: it may rest on a newer format. A core newer than `max`
+ *  still uses it and says it is outdated.
+ */
+export type ExtensionCoreRange = {
+	min: string,
+	/**  The newest core the author checked it against; no upper end when missing. */
+	max?: string | null,
 };
 
 /**  One model an agent may move to when its own harness hits a quota or an outage. */
@@ -5881,9 +5916,10 @@ export type InstallPluginRequest = {
  */
 export type InstalledLanguagePack = {
 	manifest: LanguagePackManifest,
-	compatibility: LanguagePackCompatibility,
+	compatibility: ExtensionCompatibility,
 	report: LanguagePackReport,
-	record: LanguagePackInstallRecord,
+	/**  `content_hash` is `flow_engine::language_catalog_hash` of the installed catalog. */
+	record: PackInstallRecord,
 	/**
 	 *  Why the pack cannot be used although it is installed (its files were changed by hand and
 	 *  no longer pass the checks), in one sentence.
@@ -5923,6 +5959,13 @@ export type InstalledPluginRecord = {
 	 *  (`PUT /api/plugins/{id}/grants`, app scope). Installing gives none.
 	 */
 	grants?: PluginGrantSetting[] | null,
+	/**
+	 *  The user's answers for single projects, by project id (the same route, project scope).
+	 *  A project's answer wins over the app's. Kept here and not in the project's folder, so
+	 *  that no file of a workspace can give a grant and every answer ends with the uninstall;
+	 *  the answers of a project the app forgets are dropped with it.
+	 */
+	project_grants?: { [key in ProjectId]: PluginGrantSetting[] },
 };
 
 export type InstantiateTemplateRequest = {
@@ -6707,7 +6750,8 @@ export type LabVariantId = string;
  *  shape, so a translator starts from a copy of `en.json`.
  * 
  *  `{name}` in a message marks a value filled in at use; a translation must hold exactly the
- *  placeholders of the English message.
+ *  placeholders of the English message. Of two equal keys in a file the last one counts, and
+ *  only it is checked, hashed and installed.
  */
 export type LanguageCatalog = { [key in string]: string };
 
@@ -6720,31 +6764,14 @@ export type LanguageCatalogResponse = {
 	language: LanguageTag,
 	name: string,
 	version: string,
-	/**  Changes when the served messages change; the app keeps its copy until then. */
-	catalog_hash: Blake3Hash,
+	/**
+	 *  The hash of `messages`, which is not the installed catalog's (`record.content_hash`):
+	 *  it also changes when a core update changes which messages are served. The app keeps its
+	 *  first-paint copy under this hash.
+	 */
+	messages_hash: Blake3Hash,
 	messages: LanguageCatalog,
 };
-
-/**
- *  The core versions a pack was written for, as `MAJOR.MINOR.PATCH`, both ends included.
- * 
- *  A core older than `min` refuses the pack: it may rest on a newer format. A core newer than
- *  `max` still uses it and says it is outdated: newer text simply shows in English.
- */
-export type LanguageCoreRange = {
-	min: string,
-	/**  The newest core the author checked the pack against; no upper end when missing. */
-	max?: string | null,
-};
-
-/**  Whether this core can use a pack. */
-export type LanguagePackCompatibility = { status: "compatible" } | 
-/**  Written for an older core: it works, and text added since shows in English. */
-{ status: "outdated"; core: string; max: string } | 
-/**  Written for a newer core: it is listed and cannot be chosen. */
-{ status: "needs_newer_core"; core: string; min: string } | 
-/**  A pack format this core does not read: it is listed and cannot be chosen. */
-{ status: "unsupported_schema_version"; schema_version: number };
 
 /**
  *  A whole pack in one JSON file (`<tag>.prometheon-language-pack.json`): what a user picks when
@@ -6755,16 +6782,10 @@ export type LanguagePackFile = {
 	catalog: LanguageCatalog,
 };
 
-/**  `install.json`, written by the core beside an installed pack. */
-export type LanguagePackInstallRecord = {
-	installed_at_utc_ms: number,
-	/**  The hash of the notice the user confirmed. */
-	confirmed_notice_hash: Blake3Hash,
-	/**  The hash of the catalog file as installed. */
-	catalog_hash: Blake3Hash,
-};
-
-/**  `prometheon-language.json`: what a pack is and who wrote it. */
+/**
+ *  `prometheon-language.json`: what a pack is and who wrote it. A field this core does not
+ *  know is read past and is not installed.
+ */
 export type LanguagePackManifest = {
 	/**  [`LANGUAGE_PACK_SCHEMA_VERSION`]. */
 	schema_version: number,
@@ -6783,8 +6804,13 @@ export type LanguagePackManifest = {
 	homepage?: string | null,
 	/**  An SPDX license identifier. */
 	license?: string | null,
-	core: LanguageCoreRange,
-	/**  The catalog's file name beside the manifest: a plain `.json` file name, no folder. */
+	/**  A core newer than `max` still uses the pack: text added since shows in English. */
+	core: ExtensionCoreRange,
+	/**
+	 *  The catalog's file name beside the manifest: a plain `.json` file name, no folder
+	 *  (`flow_engine::is_safe_pack_file_name`). Not the manifest's name, not the install
+	 *  record's, in any letter case, and no device name of Windows.
+	 */
 	catalog: string,
 };
 
@@ -6807,28 +6833,38 @@ export type LanguagePackNotice = {
 /**  What installing a pack would bring, shown before the user confirms. */
 export type LanguagePackPreview = {
 	manifest: LanguagePackManifest,
-	compatibility: LanguagePackCompatibility,
+	compatibility: ExtensionCompatibility,
 	report: LanguagePackReport,
 	notice: LanguagePackNotice,
 	/**  The installed pack with this tag that the install would replace, when there is one. */
 	replaces_version?: string | null,
 	/**
-	 *  The installed pack with this tag is exactly this content (the same notice hash):
-	 *  installing it again would change nothing.
+	 *  The installed pack with this tag is exactly this content: the notice worked out from
+	 *  the installed files, not from their record, has this notice's hash. Installing it again
+	 *  would change nothing. An install damaged by hand is therefore never `unchanged`, and a
+	 *  second install repairs it.
 	 */
 	unchanged?: boolean,
 };
 
 /**  Why a pack is refused. Nothing is written when one is answered. */
 export type LanguagePackRefusal = 
-/**  The source cannot be read as a pack: a missing file, a link, something that is not JSON. */
+/**
+ *  The source cannot be read as a pack: a missing file, a link, a path that is not
+ *  absolute, something that is not JSON. `detail` never quotes the file's content.
+ */
 { code: "unreadable"; detail: string } | 
-/**  The tag is not `language[-Script][-REGION]` in canonical case. */
+/**
+ *  The tag is not `language[-Script][-REGION]` in canonical case, or it is a device name of
+ *  Windows.
+ */
 { code: "unsafe_tag"; tag: string } | 
 /**  A pack may not replace the built-in language. */
 { code: "builtin_language" } | { code: "unsupported_schema_version"; schema_version: number } | 
 /**  A manifest field is missing, too long or not in its form; `field` names it. */
-{ code: "invalid_manifest"; field: string; reason: string } | { code: "needs_newer_core"; core: string; min: string } | { code: "manifest_too_large"; bytes: number; max: number } | { code: "catalog_too_large"; bytes: number; max: number } | { code: "too_many_keys"; keys: number; max: number } | 
+{ code: "invalid_manifest"; field: string; reason: string } | { code: "needs_newer_core"; core: string; min: string } | { code: "manifest_too_large"; bytes: number; max: number } | { code: "catalog_too_large"; bytes: number; max: number } | 
+/**  A single-file pack over [`LANGUAGE_PACK_FILE_MAX_BYTES`]. */
+{ code: "pack_file_too_large"; bytes: number; max: number } | { code: "too_many_keys"; keys: number; max: number } | 
 /**  A key is empty, too long or holds a character outside `A-Z a-z 0-9 . _ -`. */
 { code: "invalid_key"; key: string } | { code: "message_too_long"; key: string; max: number } | 
 /**  A message holds a control character other than a line break or a tab. */
@@ -6836,8 +6872,10 @@ export type LanguagePackRefusal =
 /**  No key of the pack is one the core can use. */
 { code: "nothing_to_use" } | 
 /**
- *  A manifest field or a message looks like a credential
- *  (`definitions/secret-patterns.json`); `location` is the manifest field or the message key.
+ *  A manifest field, a message or a message key looks like a credential
+ *  (`definitions/secret-patterns.json`). `location` is the manifest field or the message
+ *  key; for a key that itself looks like one it is `key #<n>`, the key's place in key
+ *  order, so that the refusal never repeats it.
  */
 { code: "secret_found"; location: string; pattern_id: string } | 
 /**  The install did not confirm the notice, or the pack changed since the notice was shown. */
@@ -6868,12 +6906,14 @@ export type LanguagePackReport = {
 
 /**
  *  Where a pack to preview or install comes from. Always something the user picked: there is no
- *  catalog of packs and nothing is fetched.
+ *  catalog of packs and nothing is fetched. A path is absolute; a relative one is refused as
+ *  `unreadable`, because the daemon's own folder means nothing to the user. No zip and no tar:
+ *  a pack passed around as one file is the single-file form.
  */
 export type LanguagePackSource = 
 /**  A folder on this computer holding the manifest and its catalog. */
 { kind: "folder"; path: string } | 
-/**  A single-file pack on this computer. */
+/**  A single-file pack on this computer, of [`LANGUAGE_PACK_FILE_MAX_BYTES`] at most. */
 { kind: "file"; path: string } | 
 /**  A single-file pack the app read itself (a file picked in the browser). */
 { kind: "inline"; pack: LanguagePackFile };
@@ -6893,7 +6933,8 @@ export type LanguagePlaceholderMismatch = {
  *  A language tag in the BCP 47 subset the core accepts, in its canonical case:
  *  `language[-Script][-REGION]`, such as `es`, `pt-BR`, `es-419` or `zh-Hans-CN`. It is also the
  *  pack's folder name, so the pure check (`flow_engine::is_safe_language_tag`) allows nothing
- *  else.
+ *  else, and refuses the four language codes that are device names on Windows when they stand
+ *  alone (`con`, `prn`, `aux`, `nul`): such a pack names its region or script (`nul-ID`).
  */
 export type LanguageTag = string;
 
@@ -7160,8 +7201,18 @@ export type LocalServerProbe =
 export type LocalePreferences = {
 	hour_cycle?: HourCycle | null,
 	date_style?: DateStyle | null,
-	/**  Missing follows the browser's language (D-068). */
-	language?: UiLanguage | null,
+	/**
+	 *  The language of the app's own words, as a tag (D-092): `en` for the built-in English,
+	 *  else the tag of an installed language pack (`es`, `pt-BR`). Wire messages stay coded
+	 *  English. Missing follows the browser's language (D-068).
+	 * 
+	 *  Any tag of the accepted shape is saved (`flow_engine::is_safe_language_tag`); another
+	 *  value is refused naming `locale.language`. A tag whose pack is not installed, or cannot
+	 *  be used by this core, shows English and the setting is kept, so installing the pack
+	 *  later brings the language back. Files written while the choice was the closed pair
+	 *  `"en"` and `"es"` read unchanged: both are tags.
+	 */
+	language?: LanguageTag | null,
 };
 
 export type LogStream = "Stdout" | "Stderr" | "System";
@@ -7656,6 +7707,21 @@ export type OutputValidationRecord = {
 export type OverrideLayer = "agent" | "flow_node" | "project_all_agents" | "project" | "session";
 
 /**
+ *  `install.json`, written by the core beside an installed pack. A kind that keeps more (a
+ *  theme's consent to its raw CSS) adds it beside this record, never inside it.
+ */
+export type PackInstallRecord = {
+	installed_at_utc_ms: number,
+	/**  The hash of the notice the user confirmed. */
+	confirmed_notice_hash: Blake3Hash,
+	/**
+	 *  The hash of the pack's content as the core wrote it; each kind says what it covers. A
+	 *  read that finds another hash knows the files were changed by hand.
+	 */
+	content_hash: Blake3Hash,
+};
+
+/**
  *  The rows of one calendar month on a page, for a list that shows month dividers: the month
  *  as `YYYY-MM` (the daemon's UTC), the first row of the page in it, and how many of its rows.
  */
@@ -8092,6 +8158,47 @@ export type PluginActionScope = {
 	agent_id?: AgentId | null,
 };
 
+/**
+ *  A yes-or-no switch a plugin adds to every agent: what the core's two fixed switches
+ *  `brain_write` and `knowledge_enabled` become, so that the core knows no plugin's words.
+ * 
+ *  The host draws the switch in the agent editor while the plugin is on, resolves it through
+ *  the same layers as any agent setting (agent, flow step, project, session), hands the result
+ *  to the plugin's server in [`PLUGIN_AGENT_SWITCHES_VAR`], and keeps or cuts the parts of the
+ *  plugin's skill texts marked with the switch's id. What the switch means is the plugin's
+ *  business; the host only stores and delivers a boolean.
+ * 
+ *  Where the answers are kept: on each layer's change to the plugin, as
+ *  `PluginOverride::switches` (switch id to boolean), added with the task that moves the two
+ *  fixed switches. Until then `brain_write` and `knowledge_enabled` keep their own fields on
+ *  agents and overrides, and are read as the switches of those ids of the plugin that declares
+ *  them.
+ */
+export type PluginAgentSwitchDef = {
+	/**
+	 *  1 to 64 of `a-z 0-9 _`, unique in the plugin. Also the marker of the skill-text parts
+	 *  the switch keeps or cuts.
+	 */
+	id: string,
+	/**  What the agent editor writes beside the switch. */
+	label: string,
+	description?: string | null,
+	/**  What holds when no layer sets it. Off when missing. */
+	default_on?: boolean,
+	/**
+	 *  Turning it on lets an agent change something that lasts (write a note). Such a switch
+	 *  is held off wherever work is not real, whatever the layers say: a consult, a trial run,
+	 *  a run a plugin started, and a step of an imported flow the user has not approved yet.
+	 */
+	writes?: boolean,
+};
+
+/**
+ *  One layer's answers to a plugin's agent switches, by switch id: the value of
+ *  `PluginOverride::switches`. A switch left out is inherited from the layer below.
+ */
+export type PluginAgentSwitchValues = { [key in string]: boolean };
+
 /**  Whether the user approved what the plugin may do. */
 export type PluginApproval = 
 /**  Installed or updated, and waiting for the user to approve the trust review. */
@@ -8107,8 +8214,8 @@ export type PluginBadge = {
 
 /**  Why the host called a plugin tool. The host calls a plugin only in these cases. */
 export type PluginCallReason = "action" | "context_provider" | "tool_relay" | 
-/**  The host told the plugin about its runs or proposals (`contributes.run_listener`). */
-"run_event";
+/**  The host told the plugin about its runs or proposals (`contributes.host_listener`). */
+"host_event";
 
 export type PluginCapabilityKind = "mcp_tools" | "skill" | "commands" | "inspector_trace";
 
@@ -8151,7 +8258,9 @@ export type PluginContributions = {
 	flows?: string[],
 	session_templates?: string[],
 	/**  The tool the host calls when a run or a proposal of this plugin changes (D-093). */
-	run_listener?: PluginRunListenerDef | null,
+	host_listener?: PluginHostListenerDef | null,
+	/**  Yes-or-no switches this plugin adds to every agent. */
+	agent_switches?: PluginAgentSwitchDef[],
 };
 
 /**  A project whose copy of a Git plugin's files could not be fetched or moved to its pin. */
@@ -8272,8 +8381,15 @@ export type PluginFormFieldKind =
 /**  Visible rows of a multiline field. */
 rows?: number | null; min_length?: number | null; max_length?: number | null; 
 /**
- *  A regular expression the whole value must match (the common subset of the Rust
- *  `regex` crate and JavaScript: no look-around, no back-references).
+ *  A regular expression the whole value must match: no look-around, no
+ *  back-references, [`PLUGIN_FORM_PATTERN_MAX_CHARS`] at most. A view with a longer
+ *  one, or one that does not compile, is not drawn.
+ * 
+ *  It is the one small program a view carries, and the app's engine backtracks, so the
+ *  app never runs it where it could hold the screen: each check runs off the screen's
+ *  thread and is cut after [`PLUGIN_FORM_PATTERN_TIMEOUT_MS`]. A check that was cut
+ *  counts as no match, and the field says the rule could not be checked. It is a help
+ *  to the user, never a guard: the plugin's tool checks the value again.
  */
 pattern?: string | null; 
 /**  What to say when the pattern does not match. */
@@ -8347,6 +8463,17 @@ export type PluginFormSubmit = {
 	confirm?: PluginConfirm | null,
 };
 
+/**
+ *  Where an answer to a grant holds. A scope of its own, not the scope of turning a plugin on:
+ *  a project is named by its id in the app's own list, never by a folder, because the answer
+ *  is kept by the app and not in the folder.
+ */
+export type PluginGrantScope = 
+/**  Every project. */
+{ kind: "app" } | 
+/**  One project. Its answer wins over the app's, either way. */
+{ kind: "project"; project_id: ProjectId };
+
 /**  The user's answer for one grant at one scope. */
 export type PluginGrantSetting = {
 	grant: PluginHostGrant,
@@ -8402,10 +8529,10 @@ export type PluginGraphNode = {
 };
 
 /**
- *  What the host answers to a [`PluginHostCall`]: `{ "ok": "batch", "value": { … } }`, or
- *  `{ "ok": "refused", "value": { "code": … } }`.
+ *  What the host answers to a [`PluginHostCall`]: `{ "answer": "batch", "value": { … } }`, or
+ *  `{ "answer": "refused", "value": { "code": … } }`.
  */
-export type PluginHostAnswer = { ok: "batch"; value: PluginRunBatchView } | { ok: "batches"; value: PluginRunBatchView[] } | { ok: "output"; value: PluginRunOutput } | { ok: "settings"; value: PluginDefinitionSetting[] } | { ok: "proposal"; value: PluginProposal } | { ok: "proposals"; value: PluginProposal[] } | { ok: "refused"; value: PluginHostRefusal };
+export type PluginHostAnswer = { answer: "batch"; value: PluginRunBatchView } | { answer: "batches"; value: PluginRunBatchView[] } | { answer: "output"; value: PluginRunOutput } | { answer: "settings"; value: PluginDefinitionSetting[] } | { answer: "proposal"; value: PluginProposal } | { answer: "proposals"; value: PluginProposal[] } | { answer: "refused"; value: PluginHostRefusal };
 
 /**  The range of host plugin API versions a plugin supports, both ends included. */
 export type PluginHostApiRange = {
@@ -8415,14 +8542,20 @@ export type PluginHostApiRange = {
 
 /**
  *  One call of a plugin to the host: `{ "method": "runs.request", "params": { … } }`, posted to
- *  [`PLUGIN_HOST_URL_VAR`] with the ticket of [`PLUGIN_HOST_TICKET_VAR`], or passed to
- *  `prometheon-tool host`. The ticket names the plugin and the project, so no call carries
- *  either.
+ *  [`PLUGIN_HOST_URL_VAR`] with the ticket of [`PLUGIN_HOST_TICKET_VAR`], or piped to
+ *  `prometheon-tool host` on its standard input (a call can be larger than one argument may
+ *  be). The ticket names the plugin and the project, so no call carries either.
  */
 export type PluginHostCall = 
-/**  Ask the user to confirm a batch of runs. Needs `runs.start`; only from an action call. */
+/**
+ *  Ask the user to confirm a batch of runs. Needs `runs.start`, and `records.read` when a
+ *  run's input names a record; only from an action call.
+ */
 { method: "runs.request"; params: PluginRunBatchRequest } | 
-/**  Add reserved follow-up runs. Needs `runs.start`; only from a run event of that batch. */
+/**
+ *  Add reserved follow-up runs. Needs `runs.start`, and `records.read` when a run's input
+ *  names a record; only from a host event of that batch.
+ */
 { method: "runs.add"; params: PluginRunAddRequest } | 
 /**  One batch of this plugin with its runs. */
 { method: "runs.get"; params: {
@@ -8451,6 +8584,23 @@ export type PluginHostCall =
 } };
 
 /**
+ *  What the host tells a plugin about its runs and proposals, as the arguments of the tool its
+ *  manifest names in `contributes.host_listener`. The host waits for the call to end (bounded
+ *  like an action) before it starts the batch's next run, so the plugin can record the result
+ *  and add follow-up runs in order. A plugin without a listener reads its batches when the
+ *  user next clicks one of its actions.
+ */
+export type PluginHostEvent = 
+/**  The user confirmed the batch; its first run starts after this call. */
+{ event: "batch_confirmed"; batch: PluginRunBatchView } | 
+/**  One run reached its end, with its output when it succeeded. */
+{ event: "run_ended"; batch_id: PluginRunBatchId; group?: string | null; run: PluginRunView; output?: PluginRunOutput | null } | 
+/**  The batch finished, was stopped or was declined. No call follows for it. */
+{ event: "batch_ended"; batch: PluginRunBatchView } | 
+/**  The user accepted, refused or undid a proposal. */
+{ event: "proposal_settled"; proposal: PluginProposal };
+
+/**
  *  Something only the host can do, which a plugin may ask for and only the user can allow. A
  *  manifest names the grants it wants in `permissions.uses_grants` by these tokens; naming one
  *  grants nothing.
@@ -8458,8 +8608,22 @@ export type PluginHostCall =
 export type PluginHostGrant = 
 /**  Start agent runs. Each run spends the user's own CLI subscription. */
 "runs.start" | 
+/**
+ *  Hand the project's records to the runs it starts: a session's record, a past
+ *  invocation's input. The plugin reads what those runs answer, so it can see the records.
+ *  Worth nothing without `runs.start`.
+ */
+"records.read" | 
 /**  Propose changes to agents and flows, and read the settings a proposal may change. */
 "definitions.propose";
+
+/**  The plugin's listener (`contributes.host_listener`). */
+export type PluginHostListenerDef = {
+	/**  The plugin's MCP tool the host calls with a [`PluginHostEvent`]. */
+	tool: string,
+	/**  Bound of one call (30 s when missing, 600 s at most). */
+	timeout_seconds?: number | null,
+};
 
 /**
  *  The name of a first-party feature compiled into the daemon. Going away with the host
@@ -8481,7 +8645,7 @@ export type PluginHostRefusal =
 /**  The user has not given this grant here, or the manifest does not ask for it. */
 { code: "grant_missing"; grant: PluginHostGrant } | 
 /**
- *  The call is allowed only from an action the user clicked, or from the batch's own run
+ *  The call is allowed only from an action the user clicked, or from the batch's own host
  *  event.
  */
 { code: "wrong_caller" } | 
@@ -8494,19 +8658,30 @@ export type PluginHostRefusal =
  *  has left.
  */
 { code: "too_many_runs"; asked: number; allowed: number } | 
+/**
+ *  A follow-up run matches no reservation of its batch that has runs left (the same agent,
+ *  model, tools and flow node); `key` names the run. No run of the call was added.
+ */
+{ code: "not_reserved"; key: string } | 
 /**  The plugin already has a batch open in this project. */
 { code: "batch_open"; batch_id: PluginRunBatchId } | { code: "unknown_batch" } | 
 /**  The batch is not in the state the request needs (not running, already confirmed, ended). */
 { code: "batch_state"; status: PluginRunBatchStatus } | 
-/**  The figures changed since the user saw them; the fresh batch is answered with it. */
-{ code: "preflight_changed" } | 
+/**
+ *  The figures changed since the user saw them. `preflight_hash` is the current one: the
+ *  app reads the batch again and asks the user about the fresh figures.
+ */
+{ code: "preflight_changed"; preflight_hash: Blake3Hash } | 
 /**  The batch would pass these limits as estimated. */
 { code: "over_limits"; limits: PluginRunLimitKind[] } | { code: "unknown_run" } | 
 /**  The agent does not exist here, is not a CLI agent, or belongs to a plugin that is off. */
 { code: "agent_not_runnable"; agent_id: AgentId } | 
 /**  The setting does not exist (no such agent, flow, node or talk line). */
 { code: "unknown_target" } | 
-/**  The setting no longer holds the value the proposal rests on. */
+/**
+ *  The setting no longer holds the value the request rests on: the proposal's `before`
+ *  for a proposal or an acceptance, its `applied` for an undo. Nothing was written.
+ */
 { code: "target_changed" } | 
 /**  The plugin has [`PLUGIN_PROPOSALS_MAX_PENDING`] proposals waiting already. */
 { code: "too_many_pending" } | { code: "unknown_proposal" } | 
@@ -8713,9 +8888,11 @@ export type PluginPermissions = {
 	writes?: string[],
 	network_hosts?: string[],
 	/**
-	 *  Host grants it asks for, by token: `runs.start` and `definitions.propose`
-	 *  ([`PluginHostGrant`]), or an agent grant such as `brain_write`. Asking grants nothing:
-	 *  the user gives each one after install.
+	 *  Host grants it asks for, by token: `runs.start`, `records.read` and
+	 *  `definitions.propose` ([`PluginHostGrant`]). Asking grants nothing: the user gives each
+	 *  one after install. The two older tokens `brain_write` and `knowledge_enabled` are agent
+	 *  switches, not host grants; a plugin declares its own in `contributes.agent_switches`
+	 *  ([`PluginAgentSwitchDef`]).
 	 */
 	uses_grants?: string[],
 	/**  It starts CLI runs, which spend the user's CLI subscription quota. */
@@ -8773,6 +8950,11 @@ export type PluginProposal = {
 	evidence?: PluginProposalEvidence | null,
 	author_agent_id?: AgentId | null,
 	status: PluginProposalStatus,
+	/**
+	 *  The definition belongs to the whole app, not to this project: accepting changes it for
+	 *  every project that uses it. The card says so.
+	 */
+	app_wide?: boolean,
 	/**  The revision the acceptance wrote in the definition's history. */
 	produced_revision?: number | null,
 	/**  The revision the undo wrote in that same history. */
@@ -8833,7 +9015,8 @@ export type PluginProposalRequest = {
 
 /**
  *  Where a proposal is. Only the user moves it out of `Pending`; `Refused` and `Undone` are
- *  final, and only an accepted proposal can be undone.
+ *  final, and only an accepted proposal can be undone, and only while its change is still the
+ *  one in place.
  */
 export type PluginProposalStatus = "pending" | 
 /**  Written as proposed. */
@@ -8842,7 +9025,13 @@ export type PluginProposalStatus = "pending" |
 "accepted_after_edit" | 
 /**  Nothing was written. */
 "refused" | 
-/**  Accepted, then the value before was written back as a new version. */
+/**
+ *  Accepted, then the value before was written back as a new version. Possible only
+ *  while the setting still holds this proposal's `applied`: once the user edited it by
+ *  hand or accepted another proposal on it, undo is refused with `target_changed` and
+ *  nothing is written, so a later change is never lost to an undo. The definition's own
+ *  history still takes any version back.
+ */
 "undone";
 
 /**  One proposal as the user's screens list it. */
@@ -8903,8 +9092,10 @@ session_templates?: string[] | null } | { code: "plugin_not_enabled" } | { code:
 
 /**
  *  `runs.add`: follow-up runs for a batch that is running, taken from what it reserved. Allowed
- *  only inside a run event of that batch (the call that told the plugin it was confirmed, or
- *  that one of its runs ended).
+ *  only inside a host event of that batch (the call that told the plugin it was confirmed, or
+ *  that one of its runs ended). Each run must match a reservation with runs left
+ *  ([`PluginRunReservation`]); when one does not, the whole call is refused (`not_reserved`)
+ *  and no run is added.
  */
 export type PluginRunAddRequest = {
 	batch_id: PluginRunBatchId,
@@ -8958,8 +9149,11 @@ export type PluginRunBatchView = {
 	preflight: PluginRunPreflight,
 	/**  In the order they run; follow-up runs are appended as the plugin adds them. */
 	runs: PluginRunView[],
-	/**  Reserved runs the plugin has not added yet. */
-	follow_up_runs_left: number,
+	/**
+	 *  What is left of each reservation: the runs the plugin may still add, and nothing else.
+	 *  A reservation with none left is not listed.
+	 */
+	follow_ups_left?: PluginRunReservation[],
 	/**  CLI starts so far. */
 	starts: number,
 	spent_tokens: TokenUsage,
@@ -8991,23 +9185,6 @@ export type PluginRunBatchesResponse = {
 	batches: PluginRunBatchView[],
 };
 
-/**
- *  What the host tells a plugin about its runs and proposals, as the arguments of the tool its
- *  manifest names in `contributes.run_listener`. The host waits for the call to end (bounded
- *  like an action) before it starts the batch's next run, so the plugin can record the result
- *  and add follow-up runs in order. A plugin without a listener reads its batches when the
- *  user next clicks one of its actions.
- */
-export type PluginRunEvent = 
-/**  The user confirmed the batch; its first run starts after this call. */
-{ event: "batch_confirmed"; batch: PluginRunBatchView } | 
-/**  One run reached its end, with its output when it succeeded. */
-{ event: "run_ended"; batch_id: PluginRunBatchId; group?: string | null; run: PluginRunView; output?: PluginRunOutput | null } | 
-/**  The batch finished, was stopped or was declined. No call follows for it. */
-{ event: "batch_ended"; batch: PluginRunBatchView } | 
-/**  The user accepted, refused or undid a proposal. */
-{ event: "proposal_settled"; proposal: PluginProposal };
-
 /**  The agent node of a flow a run stands for: the run takes that node's own settings. */
 export type PluginRunFlowNode = {
 	flow_id: FlowId,
@@ -9015,15 +9192,18 @@ export type PluginRunFlowNode = {
 };
 
 /**
- *  One piece of a run's input. The pieces are joined in order, a blank line between them. A
- *  piece the host fills in is read by the agent, never handed to the plugin.
+ *  One piece of a run's input. The pieces are joined in order, a blank line between them.
+ * 
+ *  A piece the host fills in from the project's records is not handed to the plugin as such,
+ *  but the agent reads it and the plugin reads the agent's output: naming one needs the
+ *  `records.read` grant besides `runs.start`, and is refused with `grant_missing` without it.
  */
 export type PluginRunInputPart = { kind: "text"; text: string } | 
-/**  The recorded input of a past invocation of this project. */
+/**  The recorded input of a past invocation of this project. Needs `records.read`. */
 { kind: "recorded_invocation"; invocation_id: string } | 
 /**
  *  The record of a finished session of this project, as the host writes it for an agent to
- *  read: its turns, steps, outcomes and usage.
+ *  read: its turns, steps, outcomes and usage. Needs `records.read`.
  */
 { kind: "session_record"; session_id: SessionId } | 
 /**  The output of an earlier run of the same batch, by its key. It must have succeeded. */
@@ -9053,14 +9233,6 @@ export type PluginRunLimits = {
 	run_timeout_secs?: number | null,
 };
 
-/**  The plugin's listener (`contributes.run_listener`). */
-export type PluginRunListenerDef = {
-	/**  The plugin's MCP tool the host calls with a [`PluginRunEvent`]. */
-	tool: string,
-	/**  Bound of one call (30 s when missing, 600 s at most). */
-	timeout_seconds?: number | null,
-};
-
 /**  One run's output text, read back from its trial run. */
 export type PluginRunOutput = {
 	batch_id: PluginRunBatchId,
@@ -9081,6 +9253,13 @@ export type PluginRunPreflight = {
 	runs: number,
 	/**  The runs reserved for later. */
 	follow_up_runs: number,
+	/**
+	 *  Runs, reserved ones included, whose agent keeps an edit or a shell tool. They work in a
+	 *  scratch repository, never in the user's files; the confirmation still says how many.
+	 */
+	runs_with_write_tools: number,
+	/**  Runs, reserved ones included, whose input names a record of the project. */
+	runs_reading_records: number,
 	runs_per_plan: PluginRunsPerPlan[],
 	estimated_tokens: TokenUsage,
 	/**  `None` when a model has no catalog price. */
@@ -9098,8 +9277,9 @@ export type PluginRunPreflight = {
 	 */
 	file_access?: string[],
 	/**
-	 *  Covers every run with its resolved agent, CLI, model and input, the reservations, the
-	 *  limits and the figures: anything that changed since makes the confirmation stale.
+	 *  Covers every run with its resolved agent, CLI, plan, model, tools and input, the
+	 *  reservations, the limits and the figures above: anything that changed since makes the
+	 *  confirmation stale. Worked out by one pure function of `flow-engine`.
 	 */
 	preflight_hash: Blake3Hash,
 };
@@ -9117,11 +9297,27 @@ export type PluginRunRef = {
 
 /**
  *  Runs a plugin will add to its batch later, because they depend on earlier results (a judge
- *  that compares two outputs). Counted and shown in the confirmation like any run.
+ *  that compares two outputs). Counted and shown in the confirmation like any run, on the CLI,
+ *  the plan, the model and the tools these four fields resolve to.
+ * 
+ *  A reservation is what the user confirmed, so a follow-up run is held to it: `runs.add`
+ *  takes a run only when it states the same `agent_id`, `model`, `tools` and `flow_node` as a
+ *  reservation of its batch that has runs left, and takes one run off that reservation. Any
+ *  other run is refused with `not_reserved`. A plugin that wants runs on another agent, model
+ *  or set of tools asks for a new batch, which the user confirms.
  */
 export type PluginRunReservation = {
 	agent_id: AgentId,
+	/**
+	 *  As `PluginRunSpec::model`: missing means the agent's own model, and matches only a run
+	 *  that names none.
+	 */
 	model?: string | null,
+	/**  The tools these runs keep, shown in the confirmation. */
+	tools?: PluginRunTools,
+	/**  As `PluginRunSpec::flow_node`, which can change the model a run resolves to. */
+	flow_node?: PluginRunFlowNode | null,
+	/**  How many runs. In a batch's `follow_ups_left`: how many are left. */
 	runs: number,
 	/**  What these runs are for, in the confirmation ("Judge runs"). */
 	label?: string | null,
@@ -9180,7 +9376,10 @@ export type PluginRunStopReason = { kind: "limit"; limit: PluginRunLimitKind } |
 
 /**  Which tools the run's agent keeps. */
 export type PluginRunTools = 
-/**  As the agent is set up. */
+/**
+ *  As the agent is set up: its edit and shell tools stay on when it has them, and the
+ *  preflight counts such runs ([`PluginRunPreflight::runs_with_write_tools`]).
+ */
 "agent" | 
 /**  Reading only: no edit, no shell, no web, no library items. */
 "read_only" | 
@@ -9364,12 +9563,18 @@ export type PluginTableRow = {
  *  What the user reads and confirms before a plugin is installed, besides its trust review.
  *  A plugin is someone else's program: Prometheon neither wrote nor checked it, and it runs on
  *  this computer as the user. The facts are data; the app words them in the user's language.
+ * 
+ *  The hash covers every fact, the version included: a confirmed hash is for one version of
+ *  one plugin, and every update is confirmed again, with what changed since.
  */
 export type PluginThirdPartyNotice = {
 	plugin_id: PluginId,
 	name: string,
 	version: string,
-	/**  The author as the manifest states it; `None` when it states none. Not checked by anyone. */
+	/**
+	 *  The author as the manifest states it; `None` when it states none, which the notice
+	 *  shows as "no stated author" and which does not stop an install. Not checked by anyone.
+	 */
 	author?: string | null,
 	homepage?: string | null,
 	/**  The command lines it runs on this computer, as the user (the trust review's `runs`). */
@@ -9378,8 +9583,16 @@ export type PluginThirdPartyNotice = {
 	requested_grants: PluginHostGrant[],
 	/**  It says it starts CLI runs (`permissions.spends_quota`), or asks for `runs.start`. */
 	spends_quota: boolean,
-	/**  Always false: no one at Prometheon reviews a plugin. */
-	checked_by_prometheon: boolean,
+	/**
+	 *  It asks for `records.read`: with that grant it can read the project's sessions and
+	 *  past invocations through the runs it starts.
+	 */
+	reads_records?: boolean,
+	/**
+	 *  Always false: no one at Prometheon reviews a plugin. The same name in every kind's
+	 *  notice.
+	 */
+	reviewed_by_prometheon: boolean,
 	/**  Covers every field above: an install confirms exactly this notice. */
 	notice_hash: Blake3Hash,
 };
@@ -10052,13 +10265,6 @@ export type ProjectSettingsFile = {
 	 *  `PUT /api/projects/{id}/environment`.
 	 */
 	environment?: ProjectEnvPolicy | null,
-	/**
-	 *  The user's answers to each plugin's host grants for this project (D-093); they win over
-	 *  the answers for the whole app. Written only by `PUT /api/plugins/{id}/grants`. It is not
-	 *  part of `plugins`, which agents, flows and sessions also carry: no definition file can
-	 *  give a grant.
-	 */
-	plugin_grants?: { [key in PluginId]: PluginGrantSetting[] } | null,
 };
 
 export type ProjectSpecDetail = {
@@ -12798,9 +13004,16 @@ export type SetPluginEnablementRequest = {
  *  `PUT /api/plugins/{id}/grants`: the user's answers at one scope, replacing that scope's
  *  earlier ones. A grant left out is not decided there (a project then follows the app). A
  *  grant the manifest does not ask for is refused.
+ * 
+ *  The answers are written on the installed plugin's record in the app's data folder
+ *  (`InstalledPluginRecord::grants` for the app, `::project_grants` by project id), and
+ *  nowhere else: a project folder that is copied, cloned or edited by an agent carries no
+ *  answer, and uninstalling the plugin ends every one, so a plugin installed later under the
+ *  same id starts with none. An update that asks for a new grant has no answer for it; the
+ *  answers to grants it no longer asks for are dropped.
  */
 export type SetPluginGrantsRequest = {
-	scope: PluginEnablementScope,
+	scope: PluginGrantScope,
 	grants: PluginGrantSetting[],
 };
 
@@ -14233,9 +14446,6 @@ export type TurnProgressFigure = {
 };
 
 export type TurnStatus = "Pending" | "Running" | "WaitingForYou" | "Done" | "Skipped" | "Failed";
-
-/**  The language of the app's own words. Wire messages stay coded English. */
-export type UiLanguage = "en" | "es";
 
 /**
  *  A Git branch with work that never reached one of the user's branches. A delete removes it

@@ -25,8 +25,8 @@ use crate::{
     AgentId, Blake3Hash, FlowId, LibrarySourceId, NodeId, PluginCapabilityKind, PluginSettingField,
     ProjectId, PrometheonPluginManifest, RunId, impl_branded_id,
     plugin_host::{
-        PluginGrantSetting, PluginGrantsView, PluginHostGrant, PluginHostRefusal,
-        PluginProposalStatus, PluginRunListenerDef, PluginThirdPartyNotice,
+        PluginGrantSetting, PluginGrantsView, PluginHostGrant, PluginHostListenerDef,
+        PluginHostRefusal, PluginProposalStatus, PluginThirdPartyNotice,
     },
     plugin_views::{
         PluginActionCall, PluginActionPresentation, PluginActionScope, PluginBadge,
@@ -77,9 +77,11 @@ pub struct PluginPermissions {
     pub writes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub network_hosts: Vec<String>,
-    /// Host grants it asks for, by token: `runs.start` and `definitions.propose`
-    /// ([`PluginHostGrant`]), or an agent grant such as `brain_write`. Asking grants nothing:
-    /// the user gives each one after install.
+    /// Host grants it asks for, by token: `runs.start`, `records.read` and
+    /// `definitions.propose` ([`PluginHostGrant`]). Asking grants nothing: the user gives each
+    /// one after install. The two older tokens `brain_write` and `knowledge_enabled` are agent
+    /// switches, not host grants; a plugin declares its own in `contributes.agent_switches`
+    /// ([`PluginAgentSwitchDef`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses_grants: Vec<String>,
     /// It starts CLI runs, which spend the user's CLI subscription quota.
@@ -109,8 +111,56 @@ pub struct PluginContributions {
     pub session_templates: Vec<String>,
     /// The tool the host calls when a run or a proposal of this plugin changes (D-093).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_listener: Option<PluginRunListenerDef>,
+    pub host_listener: Option<PluginHostListenerDef>,
+    /// Yes-or-no switches this plugin adds to every agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_switches: Vec<PluginAgentSwitchDef>,
 }
+
+/// The variable that carries an agent's switch values into a plugin's server, as one JSON
+/// object from switch id to `true` or `false`. Only the plugin's own switches are in it.
+pub const PLUGIN_AGENT_SWITCHES_VAR: &str = "PROMETHEON_AGENT_SWITCHES_JSON";
+/// The most switches one plugin may declare.
+pub const PLUGIN_AGENT_SWITCHES_MAX: usize = 8;
+
+/// A yes-or-no switch a plugin adds to every agent: what the core's two fixed switches
+/// `brain_write` and `knowledge_enabled` become, so that the core knows no plugin's words.
+///
+/// The host draws the switch in the agent editor while the plugin is on, resolves it through
+/// the same layers as any agent setting (agent, flow step, project, session), hands the result
+/// to the plugin's server in [`PLUGIN_AGENT_SWITCHES_VAR`], and keeps or cuts the parts of the
+/// plugin's skill texts marked with the switch's id. What the switch means is the plugin's
+/// business; the host only stores and delivers a boolean.
+///
+/// Where the answers are kept: on each layer's change to the plugin, as
+/// `PluginOverride::switches` (switch id to boolean), added with the task that moves the two
+/// fixed switches. Until then `brain_write` and `knowledge_enabled` keep their own fields on
+/// agents and overrides, and are read as the switches of those ids of the plugin that declares
+/// them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginAgentSwitchDef {
+    /// 1 to 64 of `a-z 0-9 _`, unique in the plugin. Also the marker of the skill-text parts
+    /// the switch keeps or cuts.
+    pub id: String,
+    /// What the agent editor writes beside the switch.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// What holds when no layer sets it. Off when missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_on: bool,
+    /// Turning it on lets an agent change something that lasts (write a note). Such a switch
+    /// is held off wherever work is not real, whatever the layers say: a consult, a trial run,
+    /// a run a plugin started, and a step of an imported flow the user has not approved yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writes: bool,
+}
+
+/// One layer's answers to a plugin's agent switches, by switch id: the value of
+/// `PluginOverride::switches`. A switch left out is inherited from the layer below.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct PluginAgentSwitchValues(pub BTreeMap<String, bool>);
 
 /// A tool the user runs from a surface by an explicit click.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -522,6 +572,12 @@ pub struct InstalledPluginRecord {
     /// (`PUT /api/plugins/{id}/grants`, app scope). Installing gives none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grants: Option<Vec<PluginGrantSetting>>,
+    /// The user's answers for single projects, by project id (the same route, project scope).
+    /// A project's answer wins over the app's. Kept here and not in the project's folder, so
+    /// that no file of a workspace can give a grant and every answer ends with the uninstall;
+    /// the answers of a project the app forgets are dropped with it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_grants: BTreeMap<ProjectId, Vec<PluginGrantSetting>>,
 }
 
 /// Why a plugin cannot be turned on in this host.
@@ -639,8 +695,8 @@ pub enum PluginCallReason {
     Action,
     ContextProvider,
     ToolRelay,
-    /// The host told the plugin about its runs or proposals (`contributes.run_listener`).
-    RunEvent,
+    /// The host told the plugin about its runs or proposals (`contributes.host_listener`).
+    HostEvent,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1078,7 +1134,11 @@ mod tests {
                                                   "field_type": "string" }] },
                                 { "id": "save", "label": "Save", "tool": "save",
                                   "open_arguments": true, "presents": "drawer" }],
-                    "run_listener": { "tool": "on_run_event", "timeout_seconds": 60 },
+                    "host_listener": { "tool": "on_host_event", "timeout_seconds": 60 },
+                    "agent_switches": [
+                        { "id": "brain_write", "label": "Write notes", "writes": true },
+                        { "id": "knowledge_enabled", "label": "Use the project's knowledge",
+                          "description": "Pinned notes open the prompt.", "default_on": true }],
                     "context_providers": [{ "id": "c", "label": "C", "tool": "t" }],
                     "data_globs": ["*.json"], "agents": ["agents/a.json"],
                     "flows": ["flows/f.json"], "session_templates": ["sessions/s.json"]

@@ -4,32 +4,53 @@
 //!
 //! Three things, each behind a grant the user gives:
 //! - **Start agent runs** ([`PluginHostGrant::RunsStart`]). A plugin asks for a batch of runs;
-//!   the host shows the user how many runs that is, on which CLI and plan, and what they are
-//!   estimated to cost; nothing starts until the user confirms that count
+//!   the host shows the user how many runs that is, on which CLI and plan, with which tools,
+//!   and what they are estimated to cost; nothing starts until the user confirms that count
 //!   ([`PluginRunBatchRequest`] → [`PluginRunBatchView`]). Every run is a trial run: one agent,
 //!   one input, in a scratch repository under the project's `.prometheon/`, never in the user's
 //!   files or branches. Runs take a place in the run pool like any run, obey limit holds and
-//!   Emergency Stop, and are listed under the plugin.
-//! - **Read its results**: the batch with each run's state, usage and output.
+//!   Emergency Stop, and are listed under the plugin. The plugin reads its results: the batch
+//!   with each run's state, usage and output.
+//! - **Hand the project's records to those runs** ([`PluginHostGrant::RecordsRead`]). Only
+//!   with this grant may a run's input name a session's record or a past invocation. The host
+//!   fills the record in for the agent to read, and the plugin reads the agent's output, so
+//!   this grant is what lets a plugin see the project's records. `runs.start` alone gives it
+//!   only the texts it wrote itself and the outputs of its own runs.
 //! - **Propose a definition change** ([`PluginHostGrant::DefinitionsPropose`]). A proposal
 //!   changes nothing: only the user's acceptance, on the host's own card, writes the definition,
 //!   as a version of its history that one click takes back ([`PluginProposal`]). A plugin never
 //!   writes a definition, not even on a click in one of its own views.
 //!
 //! How a plugin calls it: the host starts a plugin's server for an action the user clicked, or
-//! to tell it about its runs ([`PluginRunEvent`]); only then does the server's environment hold
-//! [`PLUGIN_HOST_URL_VAR`] and [`PLUGIN_HOST_TICKET_VAR`]. The plugin posts a [`PluginHostCall`]
-//! as JSON to that URL with the ticket as a bearer token, or runs
-//! `prometheon-tool host '<json>'`, and reads a [`PluginHostAnswer`]. The ticket lives in memory
-//! only, names one plugin and one project, and ends with the call it was made for. A server
-//! started for an agent's step or for a context provider gets no ticket: an agent can never
-//! make a plugin start runs.
+//! to tell it about its runs and proposals ([`PluginHostEvent`]); only then does the server's
+//! environment hold [`PLUGIN_HOST_URL_VAR`] and [`PLUGIN_HOST_TICKET_VAR`]. The plugin posts a
+//! [`PluginHostCall`] as JSON to that URL with the ticket as a bearer token, or pipes it to
+//! `prometheon-tool host` on standard input, and reads a [`PluginHostAnswer`]. A server started
+//! for an agent's step or for a context provider gets no ticket: an agent can never make a
+//! plugin start runs.
+//!
+//! The ticket: at least 128 random bits, kept in memory only and never written to a log, a
+//! record or an event. It names one plugin and one project and ends with the call it was made
+//! for (600 s at most). What it allows depends on that call:
+//! - an action the user clicked: every method but `runs.add`;
+//! - `batch_confirmed` and `run_ended`: every method but `runs.request`, and `runs.add` for
+//!   that batch only;
+//! - `batch_ended` and `proposal_settled`: every method but `runs.request` and `runs.add`.
+//!
+//! What the ticket is not: a wall against the plugin's own program. A plugin runs on this
+//! computer as the user and the app's own routes take no credential, so a plugin that means
+//! harm can call them, the user's confirm and accept among them. The ticket and the grants
+//! bind an honest plugin and an agent acting through one; the notice before install says the
+//! rest.
 //!
 //! Where things live (hard constraint 8): batches, runs and proposals are records of the
-//! project, kept under `<workspace>/.prometheon/` through `WorkspacePaths`, never in the
-//! plugin's own data folder. A grant is configuration: the answer for the whole app sits on
-//! the installed plugin's record (`InstalledPluginRecord::grants`), a project's answer in that
-//! project's settings (`ProjectSettingsFile::plugin_grants`).
+//! project, kept under `<workspace>/.prometheon/` through `WorkspacePaths` (rows of the
+//! project's store, in tables of the host, not of any plugin), never in the plugin's own data
+//! folder. Uninstalling a plugin with its data keeps them: they are the project's record of
+//! what ran and what was changed. A grant is configuration and consent: every answer, for the
+//! whole app and for each project, sits on the installed plugin's record
+//! (`InstalledPluginRecord::grants` and `::project_grants`) and ends with the uninstall. No
+//! file of a workspace can give a grant.
 //!
 //! Zero credentials (hard constraint 2): every text a plugin sends (inputs, prompts, proposed
 //! values, reasons) passes the shared secret scan, and a credential-shaped value is refused.
@@ -43,7 +64,7 @@ use specta::Type;
 
 use crate::{
     AgentId, Blake3Hash, EffortId, FlowId, HarnessId, NodeId, OutputCheckResult, PluginId,
-    PluginOverride, RunId, SessionId, TokenUsage, impl_branded_id,
+    PluginOverride, ProjectId, RunId, SessionId, TokenUsage, impl_branded_id,
     session_runtime::LimitHoldReason,
 };
 
@@ -52,7 +73,9 @@ pub const PLUGIN_HOST_URL_VAR: &str = "PROMETHEON_HOST_URL";
 /// The variable that carries the call's ticket into a plugin's server. Memory only.
 pub const PLUGIN_HOST_TICKET_VAR: &str = "PROMETHEON_HOST_TICKET";
 /// `PROMETHEON_INVOCATION_KIND` of a call that tells a plugin about its runs or proposals.
-pub const PLUGIN_RUN_EVENT_INVOCATION_KIND: &str = "run_event";
+pub const PLUGIN_HOST_EVENT_INVOCATION_KIND: &str = "host_event";
+/// The fewest random bits of a ticket.
+pub const PLUGIN_HOST_TICKET_MIN_BITS: u32 = 128;
 
 /// The most runs one batch may hold, follow-up runs included, whatever the plugin asks for.
 pub const PLUGIN_RUN_BATCH_MAX_RUNS: u32 = 200;
@@ -81,24 +104,30 @@ pub enum PluginHostGrant {
     /// Start agent runs. Each run spends the user's own CLI subscription.
     #[serde(rename = "runs.start")]
     RunsStart,
+    /// Hand the project's records to the runs it starts: a session's record, a past
+    /// invocation's input. The plugin reads what those runs answer, so it can see the records.
+    /// Worth nothing without `runs.start`.
+    #[serde(rename = "records.read")]
+    RecordsRead,
     /// Propose changes to agents and flows, and read the settings a proposal may change.
     #[serde(rename = "definitions.propose")]
     DefinitionsPropose,
 }
 
 impl PluginHostGrant {
-    pub const ALL: [Self; 2] = [Self::RunsStart, Self::DefinitionsPropose];
+    pub const ALL: [Self; 3] = [Self::RunsStart, Self::RecordsRead, Self::DefinitionsPropose];
 
     /// The grant's token, as a manifest and the wire write it.
     #[must_use]
     pub const fn token(self) -> &'static str {
         match self {
             Self::RunsStart => "runs.start",
+            Self::RecordsRead => "records.read",
             Self::DefinitionsPropose => "definitions.propose",
         }
     }
 
-    /// The grant a manifest token names; `None` for any other token (an older grant such as
+    /// The grant a manifest token names; `None` for any other token (an agent switch such as
     /// `brain_write`, or one this host does not know).
     #[must_use]
     pub fn from_token(token: &str) -> Option<Self> {
@@ -119,12 +148,31 @@ pub struct PluginGrantSetting {
     pub allowed: bool,
 }
 
+/// Where an answer to a grant holds. A scope of its own, not the scope of turning a plugin on:
+/// a project is named by its id in the app's own list, never by a folder, because the answer
+/// is kept by the app and not in the folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PluginGrantScope {
+    /// Every project.
+    App,
+    /// One project. Its answer wins over the app's, either way.
+    Project { project_id: ProjectId },
+}
+
 /// `PUT /api/plugins/{id}/grants`: the user's answers at one scope, replacing that scope's
 /// earlier ones. A grant left out is not decided there (a project then follows the app). A
 /// grant the manifest does not ask for is refused.
+///
+/// The answers are written on the installed plugin's record in the app's data folder
+/// (`InstalledPluginRecord::grants` for the app, `::project_grants` by project id), and
+/// nowhere else: a project folder that is copied, cloned or edited by an agent carries no
+/// answer, and uninstalling the plugin ends every one, so a plugin installed later under the
+/// same id starts with none. An update that asks for a new grant has no answer for it; the
+/// answers to grants it no longer asks for are dropped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SetPluginGrantsRequest {
-    pub scope: crate::PluginEnablementScope,
+    pub scope: PluginGrantScope,
     pub grants: Vec<PluginGrantSetting>,
 }
 
@@ -147,12 +195,16 @@ pub struct PluginGrantsView {
 /// What the user reads and confirms before a plugin is installed, besides its trust review.
 /// A plugin is someone else's program: Prometheon neither wrote nor checked it, and it runs on
 /// this computer as the user. The facts are data; the app words them in the user's language.
+///
+/// The hash covers every fact, the version included: a confirmed hash is for one version of
+/// one plugin, and every update is confirmed again, with what changed since.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginThirdPartyNotice {
     pub plugin_id: PluginId,
     pub name: String,
     pub version: String,
-    /// The author as the manifest states it; `None` when it states none. Not checked by anyone.
+    /// The author as the manifest states it; `None` when it states none, which the notice
+    /// shows as "no stated author" and which does not stop an install. Not checked by anyone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,8 +215,13 @@ pub struct PluginThirdPartyNotice {
     pub requested_grants: Vec<PluginHostGrant>,
     /// It says it starts CLI runs (`permissions.spends_quota`), or asks for `runs.start`.
     pub spends_quota: bool,
-    /// Always false: no one at Prometheon reviews a plugin.
-    pub checked_by_prometheon: bool,
+    /// It asks for `records.read`: with that grant it can read the project's sessions and
+    /// past invocations through the runs it starts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_records: bool,
+    /// Always false: no one at Prometheon reviews a plugin. The same name in every kind's
+    /// notice.
+    pub reviewed_by_prometheon: bool,
     /// Covers every field above: an install confirms exactly this notice.
     pub notice_hash: Blake3Hash,
 }
@@ -193,20 +250,23 @@ pub struct PluginRunRef {
     pub key: String,
 }
 
-/// One piece of a run's input. The pieces are joined in order, a blank line between them. A
-/// piece the host fills in is read by the agent, never handed to the plugin.
+/// One piece of a run's input. The pieces are joined in order, a blank line between them.
+///
+/// A piece the host fills in from the project's records is not handed to the plugin as such,
+/// but the agent reads it and the plugin reads the agent's output: naming one needs the
+/// `records.read` grant besides `runs.start`, and is refused with `grant_missing` without it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginRunInputPart {
     Text {
         text: String,
     },
-    /// The recorded input of a past invocation of this project.
+    /// The recorded input of a past invocation of this project. Needs `records.read`.
     RecordedInvocation {
         invocation_id: String,
     },
     /// The record of a finished session of this project, as the host writes it for an agent to
-    /// read: its turns, steps, outcomes and usage.
+    /// read: its turns, steps, outcomes and usage. Needs `records.read`.
     SessionRecord {
         session_id: SessionId,
     },
@@ -216,11 +276,23 @@ pub enum PluginRunInputPart {
     },
 }
 
+impl PluginRunInputPart {
+    /// Whether the piece is filled in from the project's records, which needs `records.read`.
+    #[must_use]
+    pub const fn reads_records(&self) -> bool {
+        match self {
+            Self::RecordedInvocation { .. } | Self::SessionRecord { .. } => true,
+            Self::Text { .. } | Self::RunOutput { .. } => false,
+        }
+    }
+}
+
 /// Which tools the run's agent keeps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginRunTools {
-    /// As the agent is set up.
+    /// As the agent is set up: its edit and shell tools stay on when it has them, and the
+    /// preflight counts such runs ([`PluginRunPreflight::runs_with_write_tools`]).
     #[default]
     Agent,
     /// Reading only: no edit, no shell, no web, no library items.
@@ -272,12 +344,28 @@ pub struct PluginRunSpec {
 }
 
 /// Runs a plugin will add to its batch later, because they depend on earlier results (a judge
-/// that compares two outputs). Counted and shown in the confirmation like any run.
+/// that compares two outputs). Counted and shown in the confirmation like any run, on the CLI,
+/// the plan, the model and the tools these four fields resolve to.
+///
+/// A reservation is what the user confirmed, so a follow-up run is held to it: `runs.add`
+/// takes a run only when it states the same `agent_id`, `model`, `tools` and `flow_node` as a
+/// reservation of its batch that has runs left, and takes one run off that reservation. Any
+/// other run is refused with `not_reserved`. A plugin that wants runs on another agent, model
+/// or set of tools asks for a new batch, which the user confirms.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginRunReservation {
     pub agent_id: AgentId,
+    /// As `PluginRunSpec::model`: missing means the agent's own model, and matches only a run
+    /// that names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The tools these runs keep, shown in the confirmation.
+    #[serde(default)]
+    pub tools: PluginRunTools,
+    /// As `PluginRunSpec::flow_node`, which can change the model a run resolves to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_node: Option<PluginRunFlowNode>,
+    /// How many runs. In a batch's `follow_ups_left`: how many are left.
     pub runs: u32,
     /// What these runs are for, in the confirmation ("Judge runs").
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -318,8 +406,10 @@ pub struct PluginRunBatchRequest {
 }
 
 /// `runs.add`: follow-up runs for a batch that is running, taken from what it reserved. Allowed
-/// only inside a run event of that batch (the call that told the plugin it was confirmed, or
-/// that one of its runs ended).
+/// only inside a host event of that batch (the call that told the plugin it was confirmed, or
+/// that one of its runs ended). Each run must match a reservation with runs left
+/// ([`PluginRunReservation`]); when one does not, the whole call is refused (`not_reserved`)
+/// and no run is added.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct PluginRunAddRequest {
     pub batch_id: PluginRunBatchId,
@@ -353,6 +443,11 @@ pub struct PluginRunPreflight {
     pub runs: u32,
     /// The runs reserved for later.
     pub follow_up_runs: u32,
+    /// Runs, reserved ones included, whose agent keeps an edit or a shell tool. They work in a
+    /// scratch repository, never in the user's files; the confirmation still says how many.
+    pub runs_with_write_tools: u32,
+    /// Runs, reserved ones included, whose input names a record of the project.
+    pub runs_reading_records: u32,
     pub runs_per_plan: Vec<PluginRunsPerPlan>,
     pub estimated_tokens: TokenUsage,
     /// `None` when a model has no catalog price.
@@ -369,8 +464,9 @@ pub struct PluginRunPreflight {
     /// still read the project's files).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_access: Vec<String>,
-    /// Covers every run with its resolved agent, CLI, model and input, the reservations, the
-    /// limits and the figures: anything that changed since makes the confirmation stale.
+    /// Covers every run with its resolved agent, CLI, plan, model, tools and input, the
+    /// reservations, the limits and the figures above: anything that changed since makes the
+    /// confirmation stale. Worked out by one pure function of `flow-engine`.
     pub preflight_hash: Blake3Hash,
 }
 
@@ -482,8 +578,10 @@ pub struct PluginRunBatchView {
     pub preflight: PluginRunPreflight,
     /// In the order they run; follow-up runs are appended as the plugin adds them.
     pub runs: Vec<PluginRunView>,
-    /// Reserved runs the plugin has not added yet.
-    pub follow_up_runs_left: u32,
+    /// What is left of each reservation: the runs the plugin may still add, and nothing else.
+    /// A reservation with none left is not listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups_left: Vec<PluginRunReservation>,
     /// CLI starts so far.
     pub starts: u32,
     pub spent_tokens: TokenUsage,
@@ -518,13 +616,13 @@ pub struct PluginRunOutput {
 }
 
 /// What the host tells a plugin about its runs and proposals, as the arguments of the tool its
-/// manifest names in `contributes.run_listener`. The host waits for the call to end (bounded
+/// manifest names in `contributes.host_listener`. The host waits for the call to end (bounded
 /// like an action) before it starts the batch's next run, so the plugin can record the result
 /// and add follow-up runs in order. A plugin without a listener reads its batches when the
 /// user next clicks one of its actions.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "event", rename_all = "snake_case")]
-pub enum PluginRunEvent {
+pub enum PluginHostEvent {
     /// The user confirmed the batch; its first run starts after this call.
     BatchConfirmed { batch: PluginRunBatchView },
     /// One run reached its end, with its output when it succeeded.
@@ -542,10 +640,10 @@ pub enum PluginRunEvent {
     ProposalSettled { proposal: PluginProposal },
 }
 
-/// The plugin's listener (`contributes.run_listener`).
+/// The plugin's listener (`contributes.host_listener`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct PluginRunListenerDef {
-    /// The plugin's MCP tool the host calls with a [`PluginRunEvent`].
+pub struct PluginHostListenerDef {
+    /// The plugin's MCP tool the host calls with a [`PluginHostEvent`].
     pub tool: String,
     /// Bound of one call (30 s when missing, 600 s at most).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -563,7 +661,8 @@ pub enum PluginRunBatchEvent {
 }
 
 /// `POST /api/plugins/{id}/run-batches/{batch}/confirm`: the user's yes to the count they saw.
-/// Answered 409 `preflight_changed` with the fresh figures when the hash is no longer current.
+/// Answered 409 `preflight_changed` with the current hash when the one sent is no longer
+/// current; the app reads the batch again and shows the fresh figures.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ConfirmPluginRunBatchRequest {
     pub project_id: crate::ProjectId,
@@ -711,7 +810,8 @@ pub struct PluginProposalRequest {
 }
 
 /// Where a proposal is. Only the user moves it out of `Pending`; `Refused` and `Undone` are
-/// final, and only an accepted proposal can be undone.
+/// final, and only an accepted proposal can be undone, and only while its change is still the
+/// one in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginProposalStatus {
@@ -722,7 +822,11 @@ pub enum PluginProposalStatus {
     AcceptedAfterEdit,
     /// Nothing was written.
     Refused,
-    /// Accepted, then the value before was written back as a new version.
+    /// Accepted, then the value before was written back as a new version. Possible only
+    /// while the setting still holds this proposal's `applied`: once the user edited it by
+    /// hand or accepted another proposal on it, undo is refused with `target_changed` and
+    /// nothing is written, so a later change is never lost to an undo. The definition's own
+    /// history still takes any version back.
     Undone,
 }
 
@@ -751,6 +855,10 @@ pub struct PluginProposal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_agent_id: Option<AgentId>,
     pub status: PluginProposalStatus,
+    /// The definition belongs to the whole app, not to this project: accepting changes it for
+    /// every project that uses it. The card says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub app_wide: bool,
     /// The revision the acceptance wrote in the definition's history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub produced_revision: Option<u32>,
@@ -822,6 +930,10 @@ pub struct PluginProposalsResponse {
 
 /// `POST /api/plugins/{id}/proposals/{proposal}/accept`. Refused with `target_changed` when the
 /// setting no longer holds the proposal's `before`.
+///
+/// Its mirror, `POST /api/plugins/{id}/proposals/{proposal}/undo` (a
+/// [`PluginHostProjectRequest`]), is refused with `target_changed` when the setting no longer
+/// holds the proposal's `applied`. Either way nothing is written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AcceptPluginProposalRequest {
     pub project_id: crate::ProjectId,
@@ -839,16 +951,18 @@ pub struct PluginHostProjectRequest {
 // ── The call a plugin makes ─────────────────────────────────────────────────────────────
 
 /// One call of a plugin to the host: `{ "method": "runs.request", "params": { … } }`, posted to
-/// [`PLUGIN_HOST_URL_VAR`] with the ticket of [`PLUGIN_HOST_TICKET_VAR`], or passed to
-/// `prometheon-tool host`. The ticket names the plugin and the project, so no call carries
-/// either.
+/// [`PLUGIN_HOST_URL_VAR`] with the ticket of [`PLUGIN_HOST_TICKET_VAR`], or piped to
+/// `prometheon-tool host` on its standard input (a call can be larger than one argument may
+/// be). The ticket names the plugin and the project, so no call carries either.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "method", content = "params")]
 pub enum PluginHostCall {
-    /// Ask the user to confirm a batch of runs. Needs `runs.start`; only from an action call.
+    /// Ask the user to confirm a batch of runs. Needs `runs.start`, and `records.read` when a
+    /// run's input names a record; only from an action call.
     #[serde(rename = "runs.request")]
     RunsRequest(PluginRunBatchRequest),
-    /// Add reserved follow-up runs. Needs `runs.start`; only from a run event of that batch.
+    /// Add reserved follow-up runs. Needs `runs.start`, and `records.read` when a run's input
+    /// names a record; only from a host event of that batch.
     #[serde(rename = "runs.add")]
     RunsAdd(PluginRunAddRequest),
     /// One batch of this plugin with its runs.
@@ -884,20 +998,32 @@ pub enum PluginHostCall {
 }
 
 impl PluginHostCall {
-    /// The grant a call needs; `None` for a call that only reads or stops the plugin's own
-    /// work.
+    /// The grants a call needs, every one of them; none for a call that only reads or stops
+    /// the plugin's own work. Starting runs needs `runs.start`, and `records.read` too when
+    /// any run's input names a record of the project.
     #[must_use]
-    pub const fn required_grant(&self) -> Option<PluginHostGrant> {
+    pub fn required_grants(&self) -> Vec<PluginHostGrant> {
+        let for_runs = |runs: &[PluginRunSpec]| {
+            let reads_records = runs
+                .iter()
+                .any(|run| run.input.iter().any(PluginRunInputPart::reads_records));
+            if reads_records {
+                vec![PluginHostGrant::RunsStart, PluginHostGrant::RecordsRead]
+            } else {
+                vec![PluginHostGrant::RunsStart]
+            }
+        };
         match self {
-            Self::RunsRequest(_) | Self::RunsAdd(_) => Some(PluginHostGrant::RunsStart),
+            Self::RunsRequest(request) => for_runs(&request.runs),
+            Self::RunsAdd(request) => for_runs(&request.runs),
             Self::DefinitionsSettings(_) | Self::DefinitionsPropose(_) => {
-                Some(PluginHostGrant::DefinitionsPropose)
+                vec![PluginHostGrant::DefinitionsPropose]
             }
             Self::RunsGet { .. }
             | Self::RunsList { .. }
             | Self::RunsOutput { .. }
             | Self::RunsCancel { .. }
-            | Self::DefinitionsProposals { .. } => None,
+            | Self::DefinitionsProposals { .. } => Vec::new(),
         }
     }
 }
@@ -914,7 +1040,7 @@ pub enum PluginHostRefusal {
     GrantMissing {
         grant: PluginHostGrant,
     },
-    /// The call is allowed only from an action the user clicked, or from the batch's own run
+    /// The call is allowed only from an action the user clicked, or from the batch's own host
     /// event.
     WrongCaller,
     /// The request does not fit: `field` names what, `reason` says why in one sentence.
@@ -933,6 +1059,11 @@ pub enum PluginHostRefusal {
         asked: u32,
         allowed: u32,
     },
+    /// A follow-up run matches no reservation of its batch that has runs left (the same agent,
+    /// model, tools and flow node); `key` names the run. No run of the call was added.
+    NotReserved {
+        key: String,
+    },
     /// The plugin already has a batch open in this project.
     BatchOpen {
         batch_id: PluginRunBatchId,
@@ -942,8 +1073,11 @@ pub enum PluginHostRefusal {
     BatchState {
         status: PluginRunBatchStatus,
     },
-    /// The figures changed since the user saw them; the fresh batch is answered with it.
-    PreflightChanged,
+    /// The figures changed since the user saw them. `preflight_hash` is the current one: the
+    /// app reads the batch again and asks the user about the fresh figures.
+    PreflightChanged {
+        preflight_hash: Blake3Hash,
+    },
     /// The batch would pass these limits as estimated.
     OverLimits {
         limits: Vec<PluginRunLimitKind>,
@@ -955,7 +1089,8 @@ pub enum PluginHostRefusal {
     },
     /// The setting does not exist (no such agent, flow, node or talk line).
     UnknownTarget,
-    /// The setting no longer holds the value the proposal rests on.
+    /// The setting no longer holds the value the request rests on: the proposal's `before`
+    /// for a proposal or an acceptance, its `applied` for an undo. Nothing was written.
     TargetChanged,
     /// The plugin has [`PLUGIN_PROPOSALS_MAX_PENDING`] proposals waiting already.
     TooManyPending,
@@ -966,10 +1101,10 @@ pub enum PluginHostRefusal {
     },
 }
 
-/// What the host answers to a [`PluginHostCall`]: `{ "ok": "batch", "value": { … } }`, or
-/// `{ "ok": "refused", "value": { "code": … } }`.
+/// What the host answers to a [`PluginHostCall`]: `{ "answer": "batch", "value": { … } }`, or
+/// `{ "answer": "refused", "value": { "code": … } }`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[serde(tag = "ok", content = "value", rename_all = "snake_case")]
+#[serde(tag = "answer", content = "value", rename_all = "snake_case")]
 pub enum PluginHostAnswer {
     Batch(Box<PluginRunBatchView>),
     Batches(Vec<PluginRunBatchView>),
@@ -997,9 +1132,17 @@ mod tests {
             assert_eq!(PluginHostGrant::from_token(grant.token()), Some(grant));
         }
         assert_eq!(PluginHostGrant::from_token("brain_write"), None);
-        let set = json!({ "scope": { "kind": "app" },
+        let app = json!({ "scope": { "kind": "app" },
                           "grants": [{ "grant": "runs.start", "allowed": true }] });
-        assert_eq!(round_trip::<SetPluginGrantsRequest>(&set), Some(set));
+        // A project is named by its id, as docs/PLUGINS.md §7.2 writes it.
+        let project = json!({ "scope": { "kind": "project", "project_id": "prj_1" },
+                              "grants": [{ "grant": "records.read", "allowed": false }] });
+        for set in [app, project] {
+            assert_eq!(round_trip::<SetPluginGrantsRequest>(&set), Some(set));
+        }
+        // The scope of turning a plugin on names a folder and is not a grant scope.
+        let by_folder = json!({ "scope": { "kind": "project", "workspace": "/w" }, "grants": [] });
+        assert_eq!(round_trip::<SetPluginGrantsRequest>(&by_folder), None);
     }
 
     fn batch_request() -> Value {
@@ -1014,7 +1157,8 @@ mod tests {
                   "main_prompt": "Be warm.", "model": "small", "effort": "low", "tools": "agent",
                   "plugins": { "knowledge": { "enabled": false } } }
             ],
-            "follow_ups": [{ "agent_id": "agt_judge", "runs": 1, "label": "Judge runs" }],
+            "follow_ups": [{ "agent_id": "agt_judge", "model": "small", "tools": "none",
+                             "runs": 1, "label": "Judge runs" }],
             "limits": { "max_runs": 12, "max_tokens": 400_000, "run_timeout_secs": 600 }
         } })
     }
@@ -1049,36 +1193,54 @@ mod tests {
         for call in calls {
             assert_eq!(round_trip::<PluginHostCall>(&call), Some(call));
         }
-        let refused = json!({ "ok": "refused", "value": { "code": "grant_missing",
-                                                          "grant": "runs.start" } });
-        let output = json!({ "ok": "output", "value": { "batch_id": "prb_1", "key": "k",
+        let refused = json!({ "answer": "refused", "value": { "code": "grant_missing",
+                                                              "grant": "records.read" } });
+        let not_reserved = json!({ "answer": "refused",
+                                   "value": { "code": "not_reserved", "key": "c_1/judge" } });
+        let stale = json!({ "answer": "refused",
+                            "value": { "code": "preflight_changed", "preflight_hash": "h2" } });
+        let output = json!({ "answer": "output", "value": { "batch_id": "prb_1", "key": "k",
             "run_id": "run_1", "text": "Hello.", "truncated": true } });
-        for answer in [refused, output] {
+        for answer in [refused, not_reserved, stale, output] {
             assert_eq!(round_trip::<PluginHostAnswer>(&answer), Some(answer));
         }
     }
 
     #[test]
-    fn only_starting_and_proposing_need_a_grant() {
+    fn starting_proposing_and_reading_records_each_need_their_grant() {
         let call = |v: Value| serde_json::from_value::<PluginHostCall>(v).ok();
-        let grant = |v: Value| call(v).map(|c| c.required_grant());
+        let grants = |v: Value| call(v).map(|c| c.required_grants());
+        let text_only = json!({ "method": "runs.request", "params": {
+            "title": "T", "limits": { "max_runs": 1 },
+            "runs": [{ "key": "a", "agent_id": "agt_writer",
+                       "input": [{ "kind": "text", "text": "Hi." },
+                                 { "kind": "run_output", "key": "b" }] }] } });
+        assert_eq!(grants(text_only), Some(vec![PluginHostGrant::RunsStart]));
+        // The batch of the other tests names a recorded invocation: starting runs alone does
+        // not let a plugin put the project's records in front of its agent.
+        let with_records = Some(vec![
+            PluginHostGrant::RunsStart,
+            PluginHostGrant::RecordsRead,
+        ]);
+        assert_eq!(grants(batch_request()), with_records);
+        let add = json!({ "method": "runs.add", "params": { "batch_id": "b", "runs": [
+            { "key": "j", "agent_id": "agt_judge",
+              "input": [{ "kind": "session_record", "session_id": "ses_1" }] }] } });
+        assert_eq!(grants(add), with_records);
         assert_eq!(
-            grant(batch_request()),
-            Some(Some(PluginHostGrant::RunsStart))
+            grants(json!({ "method": "definitions.settings", "params": {} })),
+            Some(vec![PluginHostGrant::DefinitionsPropose])
         );
         assert_eq!(
-            grant(json!({ "method": "definitions.settings", "params": {} })),
-            Some(Some(PluginHostGrant::DefinitionsPropose))
-        );
-        assert_eq!(
-            grant(json!({ "method": "runs.cancel", "params": { "batch_id": "b" } })),
-            Some(None)
+            grants(json!({ "method": "runs.cancel", "params": { "batch_id": "b" } })),
+            Some(Vec::new())
         );
     }
 
     #[test]
     fn a_batch_and_its_events_round_trip() {
-        let preflight = json!({ "runs": 2, "follow_up_runs": 1,
+        let preflight = json!({ "runs": 2, "follow_up_runs": 1, "runs_with_write_tools": 2,
+            "runs_reading_records": 1,
             "runs_per_plan": [{ "harness_id": "claude", "plan_label": "Max", "runs": 3 }],
             "estimated_tokens": { "input_tokens": 100, "output_tokens": 100 },
             "exceeded_limits": [], "preflight_hash": "h" });
@@ -1090,7 +1252,9 @@ mod tests {
         let batch = json!({ "batch_id": "prb_1", "plugin_id": "prompt-lab", "title": "T",
             "group": "lab_1", "state": "paused", "reason": "quota",
             "limits": { "max_runs": 12 }, "preflight": preflight, "runs": [run, skipped],
-            "follow_up_runs_left": 1, "starts": 1,
+            "follow_ups_left": [{ "agent_id": "agt_judge", "model": "small", "tools": "none",
+                                  "runs": 1 }],
+            "starts": 1,
             "spent_tokens": { "input_tokens": 10, "output_tokens": 20 },
             "requested_at_utc_ms": 1, "confirmed_at_utc_ms": 2 });
         assert_eq!(
@@ -1104,7 +1268,7 @@ mod tests {
                                 "text": "Hello." } }),
         ];
         for event in events {
-            assert_eq!(round_trip::<PluginRunEvent>(&event), Some(event));
+            assert_eq!(round_trip::<PluginHostEvent>(&event), Some(event));
         }
     }
 
@@ -1113,7 +1277,8 @@ mod tests {
         let proposal = json!({ "proposal_id": "ppr_1", "plugin_id": "prompt-lab",
             "target": { "kind": "flow_node_task", "flow_id": "flw_1", "node_id": "n_1" },
             "proposed": "Be warm.", "diff": "@@ -0,0 +1 @@\n+Be warm.", "reason": "R",
-            "status": "accepted_after_edit", "applied": "Be warm!", "produced_revision": 4,
+            "status": "accepted_after_edit", "app_wide": true, "applied": "Be warm!",
+            "produced_revision": 4,
             "created_at_utc_ms": 1, "accepted_at_utc_ms": 2, "settled_at_utc_ms": 2 });
         let view = json!({ "proposal": proposal, "impact": {
             "before": { "runs": 9, "succeeded": 7, "outputs_refused": 1, "stuck": 0,
@@ -1123,8 +1288,9 @@ mod tests {
             "min_runs_threshold": 5 } });
         let notice = json!({ "plugin_id": "prompt-lab", "name": "Prompt Lab", "version": "1.0.0",
             "author": "Someone", "runs_programs": ["node server.mjs"],
-            "requested_grants": ["runs.start", "definitions.propose"], "spends_quota": true,
-            "checked_by_prometheon": false, "notice_hash": "h" });
+            "requested_grants": ["runs.start", "records.read", "definitions.propose"],
+            "spends_quota": true, "reads_records": true, "reviewed_by_prometheon": false,
+            "notice_hash": "h" });
         assert_eq!(round_trip::<PluginProposalView>(&view), Some(view));
         assert_eq!(round_trip::<PluginThirdPartyNotice>(&notice), Some(notice));
     }

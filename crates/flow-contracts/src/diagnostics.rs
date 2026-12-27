@@ -6,8 +6,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    LanguagePackCompatibility, LanguageTag, LibrarySourceKind, PluginHostGrant, PluginId,
-    PluginState,
+    ExtensionCompatibility, LanguageTag, LibrarySourceKind, PluginHostGrant, PluginId, PluginState,
 };
 
 /// Which prerequisite one diagnostics item checks.
@@ -89,6 +88,9 @@ pub struct DiagnosticPluginEntry {
     pub requested_grants: Vec<PluginHostGrant>,
     /// The host grants the user gave it for the whole app.
     pub granted: Vec<PluginHostGrant>,
+    /// How many projects hold an answer of their own to one of its grants, yes or no.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_with_own_grants: Option<u32>,
 }
 
 /// One installed language pack, as a problem report names it.
@@ -99,7 +101,7 @@ pub struct DiagnosticLanguagePackEntry {
     pub version: String,
     /// The author as the manifest states it. Not checked by anyone.
     pub author: String,
-    pub compatibility: LanguagePackCompatibility,
+    pub compatibility: ExtensionCompatibility,
     /// Keys the pack translates in a form the core uses, of `english_keys`.
     pub translated: u32,
     pub english_keys: u32,
@@ -107,7 +109,8 @@ pub struct DiagnosticLanguagePackEntry {
     pub active: bool,
 }
 
-/// Everything installed that Prometheon did not write, by id and by tag.
+/// Everything installed that Prometheon did not write, by id and by tag. A kind added later
+/// (theme packs) joins as one more list with a serde default, so an older report still reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DiagnosticsExtensions {
     pub plugins: Vec<DiagnosticPluginEntry>,

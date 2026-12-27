@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AppSettings, DEFAULT_KEPT_ROUNDS, EffortId, FieldValidationError, HarnessId, YoloConfig,
+    AppSettings, DEFAULT_KEPT_ROUNDS, EffortId, FieldValidationError, HarnessId, LanguageTag,
+    YoloConfig,
     session_runtime::{AfterRestartPolicy, ConcurrencySettings},
     settings::{
         DEFAULT_MAX_PARALLEL_CARDS, DEFAULT_STALL_STOP_MINUTES, DEFAULT_STALL_WARN_MINUTES,
@@ -45,24 +46,24 @@ pub enum DateStyle {
     Iso,
 }
 
-/// The language of the app's own words. Wire messages stay coded English.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum UiLanguage {
-    En,
-    Es,
-}
-
 /// How times and dates are written, and the language the app speaks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct LocalePreferences {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hour_cycle: Option<HourCycle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_style: Option<DateStyle>,
-    /// Missing follows the browser's language (D-068).
+    /// The language of the app's own words, as a tag (D-092): `en` for the built-in English,
+    /// else the tag of an installed language pack (`es`, `pt-BR`). Wire messages stay coded
+    /// English. Missing follows the browser's language (D-068).
+    ///
+    /// Any tag of the accepted shape is saved (`flow_engine::is_safe_language_tag`); another
+    /// value is refused naming `locale.language`. A tag whose pack is not installed, or cannot
+    /// be used by this core, shows English and the setting is kept, so installing the pack
+    /// later brings the language back. Files written while the choice was the closed pair
+    /// `"en"` and `"es"` read unchanged: both are tags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub language: Option<UiLanguage>,
+    pub language: Option<LanguageTag>,
 }
 
 /// The screen the app opens on.

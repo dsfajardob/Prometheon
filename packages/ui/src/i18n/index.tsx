@@ -20,6 +20,15 @@ function isLocale(value: string | null): value is Locale {
   return LOCALES.some((l) => l === value);
 }
 
+/**
+ * The language to show for the tag `locale.language` saves: none saved follows the browser
+ * (`null`), and a tag with no catalog here shows English while the setting is kept (D-092).
+ */
+export function localeForSavedLanguage(tag: string | null | undefined): Locale | null {
+  if (tag === null || tag === undefined) return null;
+  return isLocale(tag) ? tag : 'en';
+}
+
 /** The browser's language: Spanish for any `es*`, English otherwise. */
 export function detectBrowserLocale(): Locale {
   const language = typeof navigator === 'object' ? navigator.language : '';

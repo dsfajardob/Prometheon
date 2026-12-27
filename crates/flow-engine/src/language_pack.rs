@@ -12,24 +12,42 @@
 //! - a **report** ([`LanguagePackReport`]): the pack is installed and each key listed reads in
 //!   English. A missing key, a key the core does not have and a translation whose placeholders
 //!   differ are all ordinary: a pack is never complete for every core version.
+//!
+//! What is installed is what these functions saw: [`language_pack_install_files`] writes the
+//! two files again from the parsed manifest and catalog, and the daemon stores exactly those
+//! bytes, never the source's.
+//!
+//! The checks every pack kind shares (the core range, file names, manifest texts, the notice
+//! hash) live in `extension_pack`.
 
 use std::collections::BTreeMap;
 
 use flow_contracts::{
     BUILTIN_LANGUAGE_TAG, Blake3Hash, LANGUAGE_CATALOG_MAX_BYTES, LANGUAGE_CATALOG_MAX_KEYS,
-    LANGUAGE_KEY_MAX_CHARS, LANGUAGE_MANIFEST_MAX_BYTES, LANGUAGE_MANIFEST_TEXT_MAX_CHARS,
-    LANGUAGE_MESSAGE_MAX_CHARS, LANGUAGE_PACK_SCHEMA_VERSION, LANGUAGE_REPORT_MAX_LISTED,
-    LanguageCatalog, LanguagePackCompatibility, LanguagePackManifest, LanguagePackNotice,
-    LanguagePackRefusal, LanguagePackReport, LanguagePlaceholderMismatch,
+    LANGUAGE_KEY_MAX_CHARS, LANGUAGE_MESSAGE_MAX_CHARS, LANGUAGE_PACK_FILE_MAX_BYTES,
+    LANGUAGE_PACK_SCHEMA_VERSION, LANGUAGE_REPORT_MAX_LISTED, LanguageCatalog,
+    LanguagePackManifest, LanguagePackNotice, LanguagePackRefusal, LanguagePackReport,
+    LanguagePlaceholderMismatch, PACK_MANIFEST_MAX_BYTES,
 };
 
-use crate::flow_portability::collect_secret_pattern_hits;
+use crate::{
+    extension_pack::{
+        PackTextProblem, check_pack_manifest_text, is_safe_pack_file_name, is_windows_device_name,
+        pack_notice_hash, parse_core_version,
+    },
+    flow_portability::collect_secret_pattern_hits,
+};
 
 /// Whether `tag` is a language tag the core accepts: `language[-Script][-REGION]` in canonical
 /// case (`es`, `pt-BR`, `es-419`, `zh-Hans-CN`). The tag is also a folder name, so nothing else
-/// passes: no separator, no dot, no other case.
+/// passes: no separator, no dot, no other case, and none of the four language codes that are
+/// device names on Windows when they stand alone (`con`, `prn`, `aux`, `nul`). A pack for one
+/// of those names its region or script (`nul-ID`), which is an ordinary folder name.
 #[must_use]
 pub fn is_safe_language_tag(tag: &str) -> bool {
+    if is_windows_device_name(tag) {
+        return false;
+    }
     let mut parts = tag.split('-');
     let Some(language) = parts.next() else {
         return false;
@@ -59,53 +77,6 @@ fn is_region(part: &str) -> bool {
         || (bytes.len() == 3 && bytes.iter().all(u8::is_ascii_digit))
 }
 
-/// `MAJOR.MINOR.PATCH` as numbers; anything else (a pre-release, a missing part) is `None`.
-#[must_use]
-pub fn parse_core_version(version: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = version.split('.');
-    let mut next = || -> Option<u32> {
-        let part = parts.next()?;
-        if part.is_empty() || part.len() > 9 || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        part.parse().ok()
-    };
-    let version = (next()?, next()?, next()?);
-    parts.next().is_none().then_some(version)
-}
-
-/// Whether this core can use a pack, from its manifest alone. A range that cannot be read
-/// counts as compatible here: [`validate_language_manifest`] refuses such a manifest.
-#[must_use]
-pub fn language_pack_compatibility(
-    manifest: &LanguagePackManifest,
-    core_version: &str,
-) -> LanguagePackCompatibility {
-    if manifest.schema_version != LANGUAGE_PACK_SCHEMA_VERSION {
-        return LanguagePackCompatibility::UnsupportedSchemaVersion {
-            schema_version: manifest.schema_version,
-        };
-    }
-    let Some(core) = parse_core_version(core_version) else {
-        return LanguagePackCompatibility::Compatible;
-    };
-    if parse_core_version(&manifest.core.min).is_some_and(|min| core < min) {
-        return LanguagePackCompatibility::NeedsNewerCore {
-            core: core_version.to_owned(),
-            min: manifest.core.min.clone(),
-        };
-    }
-    if let Some(max) = &manifest.core.max
-        && parse_core_version(max).is_some_and(|parsed| core > parsed)
-    {
-        return LanguagePackCompatibility::Outdated {
-            core: core_version.to_owned(),
-            max: max.clone(),
-        };
-    }
-    LanguagePackCompatibility::Compatible
-}
-
 fn invalid(field: &str, reason: &str) -> LanguagePackRefusal {
     LanguagePackRefusal::InvalidManifest {
         field: field.to_owned(),
@@ -113,44 +84,35 @@ fn invalid(field: &str, reason: &str) -> LanguagePackRefusal {
     }
 }
 
-fn check_manifest_text(field: &str, text: &str) -> Result<(), LanguagePackRefusal> {
-    if text.trim().is_empty() {
-        return Err(invalid(field, "It is empty."));
-    }
-    if text.chars().count() > LANGUAGE_MANIFEST_TEXT_MAX_CHARS {
-        return Err(invalid(field, "It is too long."));
-    }
-    if text.chars().any(char::is_control) {
-        return Err(invalid(field, "It holds a control character."));
-    }
-    if let Some(pattern_id) = collect_secret_pattern_hits(text).into_iter().next() {
-        return Err(LanguagePackRefusal::SecretFound {
+fn secret_in(field: &str, text: &str) -> Result<(), LanguagePackRefusal> {
+    match collect_secret_pattern_hits(text).into_iter().next() {
+        Some(pattern_id) => Err(LanguagePackRefusal::SecretFound {
             location: field.to_owned(),
             pattern_id,
-        });
+        }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
-/// Whether `name` is a plain `.json` file name: no folder, no dot at the start, nothing a file
-/// system reads specially.
-#[must_use]
-pub fn is_safe_catalog_file_name(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".json") else {
-        return false;
-    };
-    !stem.is_empty()
-        && name.len() <= 64
-        && !stem.starts_with('.')
-        && stem
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        && !stem.contains("..")
+fn check_manifest_text(field: &str, text: &str) -> Result<(), LanguagePackRefusal> {
+    check_pack_manifest_text(text).map_err(|problem| match problem {
+        PackTextProblem::Secret { pattern_id } => LanguagePackRefusal::SecretFound {
+            location: field.to_owned(),
+            pattern_id,
+        },
+        PackTextProblem::Empty | PackTextProblem::TooLong | PackTextProblem::ControlCharacter => {
+            invalid(field, problem.sentence())
+        }
+    })
 }
 
 /// Checks a manifest by itself: its format, its tag, its texts and its version range. The first
 /// problem found is answered. `Ok` says nothing about the core's version: a pack for a newer
-/// core has a valid manifest and is [`LanguagePackCompatibility::NeedsNewerCore`].
+/// core has a valid manifest and `extension_compatibility` answers `NeedsNewerCore` for it.
+///
+/// Every value of the manifest is either a closed shape that can hold no credential (the
+/// format version, a tag that passed, the two ends of the core range) or passes the secret
+/// scan, so nothing key-shaped is installed or repeated in a refusal.
 ///
 /// # Errors
 /// The first [`LanguagePackRefusal`] the manifest earns.
@@ -164,6 +126,7 @@ pub fn validate_language_manifest(
     }
     let tag = manifest.language.as_str();
     if !is_safe_language_tag(tag) {
+        secret_in("language", tag)?;
         return Err(LanguagePackRefusal::UnsafeTag {
             tag: tag.chars().take(LANGUAGE_KEY_MAX_CHARS).collect(),
         });
@@ -195,10 +158,11 @@ pub fn validate_language_manifest(
             return Err(invalid("core.max", "It is older than core.min."));
         }
     }
-    if !is_safe_catalog_file_name(&manifest.catalog) {
+    secret_in("catalog", &manifest.catalog)?;
+    if !is_safe_pack_file_name(&manifest.catalog, "json") {
         return Err(invalid(
             "catalog",
-            "It is not a plain .json file name beside the manifest.",
+            "It is not a plain .json file name beside the manifest, or it is a name the core keeps for itself.",
         ));
     }
     Ok(())
@@ -216,16 +180,31 @@ pub fn check_language_pack_sizes(
     manifest_bytes: usize,
     catalog_bytes: usize,
 ) -> Result<(), LanguagePackRefusal> {
-    if manifest_bytes > LANGUAGE_MANIFEST_MAX_BYTES {
+    if manifest_bytes > PACK_MANIFEST_MAX_BYTES {
         return Err(LanguagePackRefusal::ManifestTooLarge {
             bytes: as_u32(manifest_bytes),
-            max: as_u32(LANGUAGE_MANIFEST_MAX_BYTES),
+            max: as_u32(PACK_MANIFEST_MAX_BYTES),
         });
     }
     if catalog_bytes > LANGUAGE_CATALOG_MAX_BYTES {
         return Err(LanguagePackRefusal::CatalogTooLarge {
             bytes: as_u32(catalog_bytes),
             max: as_u32(LANGUAGE_CATALOG_MAX_BYTES),
+        });
+    }
+    Ok(())
+}
+
+/// Checks the size of a single-file pack as read, before it is parsed. Its manifest and its
+/// catalog are then held to [`check_language_pack_sizes`] by their size written alone.
+///
+/// # Errors
+/// `PackFileTooLarge`.
+pub fn check_language_pack_file_size(bytes: usize) -> Result<(), LanguagePackRefusal> {
+    if bytes > LANGUAGE_PACK_FILE_MAX_BYTES {
+        return Err(LanguagePackRefusal::PackFileTooLarge {
+            bytes: as_u32(bytes),
+            max: as_u32(LANGUAGE_PACK_FILE_MAX_BYTES),
         });
     }
     Ok(())
@@ -278,10 +257,14 @@ fn list<T>(items: &mut Vec<T>, item: T) {
 
 /// Checks a catalog against the English catalog of this core.
 ///
-/// Refused: too many keys, a key that is not a message key, a message that is too long, holds
-/// a control character other than a line break or a tab, or looks like a credential, and a
-/// catalog with no message the core could use. Everything else is reported and the pack is
-/// installed.
+/// Refused: too many keys, a key that is not a message key, a key or a message that looks like
+/// a credential, a message that is too long or holds a control character other than a line
+/// break or a tab, and a catalog with no message the core could use. Everything else is
+/// reported and the pack is installed.
+///
+/// Every key and every message passes the secret scan, known to the core or not, because all
+/// of them are installed. A key that looks like a credential is named by its place in key
+/// order, never by itself.
 ///
 /// # Errors
 /// The first [`LanguagePackRefusal`] the catalog earns, in key order.
@@ -299,7 +282,8 @@ pub fn check_language_catalog(
         english_keys: as_u32(english.0.len()),
         ..LanguagePackReport::default()
     };
-    for (key, message) in &catalog.0 {
+    for (index, (key, message)) in catalog.0.iter().enumerate() {
+        secret_in(&format!("key #{}", index + 1), key)?;
         if !is_safe_message_key(key) {
             return Err(LanguagePackRefusal::InvalidKey { key: clip_key(key) });
         }
@@ -388,14 +372,39 @@ pub fn language_catalog_hash(catalog: &LanguageCatalog) -> Blake3Hash {
     Blake3Hash::new(blake3::hash(&canonical).to_hex().to_string())
 }
 
-fn hash_parts(domain: &[u8], parts: &[&[u8]]) -> Blake3Hash {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(domain);
-    for part in parts {
-        hasher.update(&(part.len() as u64).to_le_bytes());
-        hasher.update(part);
-    }
-    Blake3Hash::new(hasher.finalize().to_hex().to_string())
+/// The two files of an installed pack, as the core writes them, and the hash its record keeps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanguagePackInstallFiles {
+    /// The bytes of `prometheon-language.json`.
+    pub manifest_json: Vec<u8>,
+    /// The bytes of the catalog file the manifest names.
+    pub catalog_json: Vec<u8>,
+    /// `PackInstallRecord::content_hash`: [`language_catalog_hash`] of the catalog written.
+    pub content_hash: Blake3Hash,
+}
+
+/// What an install writes: the manifest and the catalog written again from their parsed form,
+/// as indented JSON with the catalog's keys in order. Call it only for a manifest
+/// [`validate_language_manifest`] accepted and a catalog [`check_language_catalog`] accepted.
+///
+/// The daemon stores exactly these bytes and never copies the source. So what is installed is
+/// what was scanned for credentials and what the notice hash covers: a field the core does not
+/// know, and the first of two equal keys, are in the source and not in the install.
+///
+/// # Errors
+/// `Unreadable` when the pack cannot be written as JSON, which no checked pack causes.
+pub fn language_pack_install_files(
+    manifest: &LanguagePackManifest,
+    catalog: &LanguageCatalog,
+) -> Result<LanguagePackInstallFiles, LanguagePackRefusal> {
+    let unwritable = |_| LanguagePackRefusal::Unreadable {
+        detail: "The pack cannot be written as JSON.".to_owned(),
+    };
+    Ok(LanguagePackInstallFiles {
+        manifest_json: serde_json::to_vec_pretty(manifest).map_err(unwritable)?,
+        catalog_json: serde_json::to_vec_pretty(catalog).map_err(unwritable)?,
+        content_hash: language_catalog_hash(catalog),
+    })
 }
 
 /// What the user confirms before a pack is installed. Its hash covers the whole manifest and
@@ -414,7 +423,7 @@ pub fn language_pack_notice(
         version: manifest.version.clone(),
         author: manifest.author.clone(),
         reviewed_by_prometheon: false,
-        notice_hash: hash_parts(
+        notice_hash: pack_notice_hash(
             b"prometheon.language-pack-notice.v1",
             &[&manifest_json, &catalog_json],
         ),
@@ -424,7 +433,7 @@ pub fn language_pack_notice(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flow_contracts::{LanguageCoreRange, LanguageTag};
+    use flow_contracts::{ExtensionCoreRange, LanguagePackFile, LanguageTag};
 
     fn catalog(entries: &[(&str, &str)]) -> LanguageCatalog {
         LanguageCatalog(
@@ -445,7 +454,7 @@ mod tests {
             author: "Ada".to_owned(),
             homepage: None,
             license: Some("MIT".to_owned()),
-            core: LanguageCoreRange {
+            core: ExtensionCoreRange {
                 min: "0.1.0".to_owned(),
                 max: Some("0.2.0".to_owned()),
             },
@@ -464,36 +473,14 @@ mod tests {
         ] {
             assert!(!is_safe_language_tag(tag), "{tag}");
         }
-    }
-
-    #[test]
-    fn the_core_range_decides_between_usable_outdated_and_too_new() {
-        let m = manifest();
-        let at = |core: &str| language_pack_compatibility(&m, core);
-        assert_eq!(at("0.1.0"), LanguagePackCompatibility::Compatible);
-        assert_eq!(at("0.2.0"), LanguagePackCompatibility::Compatible);
-        assert_eq!(
-            at("0.10.0"),
-            LanguagePackCompatibility::Outdated {
-                core: "0.10.0".to_owned(),
-                max: "0.2.0".to_owned()
-            }
-        );
-        assert_eq!(
-            at("0.0.9"),
-            LanguagePackCompatibility::NeedsNewerCore {
-                core: "0.0.9".to_owned(),
-                min: "0.1.0".to_owned()
-            }
-        );
-        let newer_format = LanguagePackManifest {
-            schema_version: 2,
-            ..manifest()
-        };
-        assert_eq!(
-            language_pack_compatibility(&newer_format, "0.1.0"),
-            LanguagePackCompatibility::UnsupportedSchemaVersion { schema_version: 2 }
-        );
+        // Real language codes that are device names on Windows: refused alone, fine with a
+        // region or a script, which is an ordinary folder name.
+        for tag in ["con", "prn", "aux", "nul"] {
+            assert!(!is_safe_language_tag(tag), "{tag}");
+        }
+        for tag in ["nul-ID", "con-EC", "aux-BR", "prn-Arab"] {
+            assert!(is_safe_language_tag(tag), "{tag}");
+        }
     }
 
     #[test]
@@ -544,6 +531,12 @@ mod tests {
             ".json",
             "catalog.txt",
             ".hidden.json",
+            // The catalog would be written over the install record or over the manifest.
+            "install.json",
+            "Install.json",
+            "prometheon-language.json",
+            "PROMETHEON-language.json",
+            "nul.json",
         ] {
             let mut m = manifest();
             m.catalog = name.to_owned();
@@ -551,6 +544,31 @@ mod tests {
                 field(validate_language_manifest(&m)).as_deref(),
                 Some("catalog"),
                 "{name}"
+            );
+        }
+        assert_eq!(
+            with(|m| m.language = LanguageTag::new("nul")),
+            Err(LanguagePackRefusal::UnsafeTag {
+                tag: "nul".to_owned()
+            })
+        );
+        // A credential-shaped value is refused where it sits and never repeated.
+        let secret = || format!("ghp_{}", "a1B2".repeat(9));
+        for (change, location) in [
+            (
+                (|m, s| m.catalog = format!("{s}.json")) as fn(&mut LanguagePackManifest, String),
+                "catalog",
+            ),
+            (|m, s| m.language = LanguageTag::new(s), "language"),
+            (|m, s| m.homepage = Some(s), "homepage"),
+        ] {
+            let mut m = manifest();
+            change(&mut m, secret());
+            let refused = validate_language_manifest(&m);
+            assert!(
+                matches!(&refused, Err(LanguagePackRefusal::SecretFound { location: at, .. })
+                    if at == location),
+                "{location}: {refused:?}"
             );
         }
     }
@@ -669,8 +687,24 @@ mod tests {
                 "{refused:?}"
             );
         }
+        // A key that looks like a credential is named by its place, never by itself.
+        let secret_key = format!("x.sk-ant-api03-{}", "A".repeat(40));
+        let refused = check(&[("a.title", "Ejecuciones"), (secret_key.as_str(), "x")]);
+        assert!(
+            matches!(&refused, Err(LanguagePackRefusal::SecretFound { location, .. })
+                if location == "key #2"),
+            "{refused:?}"
+        );
         assert!(matches!(
-            check_language_pack_sizes(LANGUAGE_MANIFEST_MAX_BYTES + 1, 0),
+            check_language_pack_file_size(LANGUAGE_PACK_FILE_MAX_BYTES + 1),
+            Err(LanguagePackRefusal::PackFileTooLarge { .. })
+        ));
+        assert_eq!(
+            check_language_pack_file_size(LANGUAGE_PACK_FILE_MAX_BYTES),
+            Ok(())
+        );
+        assert!(matches!(
+            check_language_pack_sizes(PACK_MANIFEST_MAX_BYTES + 1, 0),
             Err(LanguagePackRefusal::ManifestTooLarge { .. })
         ));
         assert!(matches!(
@@ -678,7 +712,7 @@ mod tests {
             Err(LanguagePackRefusal::CatalogTooLarge { .. })
         ));
         assert_eq!(
-            check_language_pack_sizes(LANGUAGE_MANIFEST_MAX_BYTES, LANGUAGE_CATALOG_MAX_BYTES),
+            check_language_pack_sizes(PACK_MANIFEST_MAX_BYTES, LANGUAGE_CATALOG_MAX_BYTES),
             Ok(())
         );
     }
@@ -708,5 +742,46 @@ mod tests {
             language_catalog_hash(&c),
             language_catalog_hash(&other_text)
         );
+    }
+
+    #[test]
+    fn what_is_installed_is_what_was_checked_never_the_source_bytes() -> Result<(), String> {
+        let secret = format!("sk-ant-api03-{}", "A".repeat(40));
+        // The source hides a credential twice: in a manifest field the core does not know, and
+        // in the first of two equal keys, which a JSON reader drops.
+        let source = format!(
+            r#"{{ "manifest": {{ "schema_version": 1, "language": "es", "name": "Español",
+                   "version": "1.2.0", "author": "Ada", "core": {{ "min": "0.1.0" }},
+                   "catalog": "catalog.json", "note": "{secret}" }},
+                 "catalog": {{ "a.title": "{secret}", "a.title": "Ejecuciones" }} }}"#
+        );
+        let pack: LanguagePackFile = serde_json::from_str(&source).map_err(|e| e.to_string())?;
+        let english = catalog(&[("a.title", "Runs")]);
+        assert_eq!(validate_language_manifest(&pack.manifest), Ok(()));
+        assert_eq!(
+            check_language_catalog(&english, &pack.catalog).map(|r| r.translated),
+            Ok(1)
+        );
+        let files = language_pack_install_files(&pack.manifest, &pack.catalog)
+            .map_err(|e| format!("{e:?}"))?;
+        for bytes in [&files.manifest_json, &files.catalog_json] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains("sk-ant"), "{text}");
+            assert!(!text.contains("note"), "{text}");
+        }
+        // The installed files read back as the checked pack, with the hashes the user confirmed
+        // and the record keeps.
+        let manifest: LanguagePackManifest =
+            serde_json::from_slice(&files.manifest_json).map_err(|e| e.to_string())?;
+        let installed: LanguageCatalog =
+            serde_json::from_slice(&files.catalog_json).map_err(|e| e.to_string())?;
+        assert_eq!(manifest, pack.manifest);
+        assert_eq!(installed, catalog(&[("a.title", "Ejecuciones")]));
+        assert_eq!(files.content_hash, language_catalog_hash(&installed));
+        assert_eq!(
+            language_pack_notice(&manifest, &installed).notice_hash,
+            language_pack_notice(&pack.manifest, &pack.catalog).notice_hash
+        );
+        Ok(())
     }
 }

@@ -11,6 +11,7 @@ import { getLocalStorage, useAppSettingsStore, useNavigationStore } from '@prome
 import type { WorkerApiClient } from '@prometheon/domain';
 import {
   getStoredThemePreference,
+  localeForSavedLanguage,
   setLocale,
   setThemePreference,
   subscribeTheme,
@@ -204,7 +205,7 @@ export function startApplyingSettings(client: SettingsClient): () => void {
     writePrefsCopy(copy);
     applyPrefsCopy(copy);
     // The saved language wins as the theme does; none saved follows the browser (D-068).
-    setLocale(file.locale?.language ?? state.effective?.settings.locale?.language ?? null);
+    setLocale(localeForSavedLanguage(file.locale?.language ?? state.effective?.settings.locale?.language));
     if (startScreenPending && copy.start_page !== undefined) {
       useNavigationStore.getState().setActivePage(copy.start_page);
     }

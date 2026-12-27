@@ -1025,6 +1025,7 @@ fn approved_record(
         content_hash: Some(p.content_hash.clone()),
         confirmed_notice_hash: None,
         grants: None,
+        project_grants: BTreeMap::new(),
     }
 }
 
