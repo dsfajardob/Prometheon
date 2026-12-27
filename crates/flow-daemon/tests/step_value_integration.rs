@@ -234,7 +234,7 @@ async fn a_verdict_is_read_from_the_answer_with_or_without_a_captured_file() -> 
     let cases = [
         ("approved\nAll good.", Some("approved\nnotes"), true),
         ("approved\nAll good.", None, true),
-        ("rejected: the tests fail", None, false),
+        ("rejected\nThe tests fail.", None, false),
     ];
     for (answer, file, want) in cases {
         let tmp = tempfile::TempDir::new()?;

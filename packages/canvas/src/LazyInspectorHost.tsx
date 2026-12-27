@@ -28,6 +28,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   createFlowApiClient,
+  createPromptPartsClient,
   createVersionsApiClient,
   evaluateNodeReplacements,
   mayCarryStopsYolo,
@@ -41,7 +42,7 @@ import {
   useNavigationStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { FlowApiClient, InvocationsApiClient, PluginsApiClient, VersionsApiClient } from '@prometheon/domain';
+import type { FlowApiClient, InvocationsApiClient, PluginsApiClient, PromptPartsClient, VersionsApiClient } from '@prometheon/domain';
 import { getOfflineBundledAgents } from './offlineDefinitions';
 import {
   NodeReplacementPanel,
@@ -82,6 +83,8 @@ export interface LazyInspectorHostProps {
   readonly flowsClient?: Pick<FlowApiClient, 'listFlows'> | undefined;
   /** Reads a flow's saved versions; defaults to the daemon at `apiBaseUrl`. */
   readonly versionsClient?: Pick<VersionsApiClient, 'listVersions'> | undefined;
+  /** Reads an invocation's prompt parts by source; defaults to the daemon at `apiBaseUrl`. */
+  readonly promptPartsClient?: Pick<PromptPartsClient, 'invocationParts'> | undefined;
 }
 
 type InspectorHostMode = 'inspect' | 'config' | 'replace';
@@ -285,6 +288,7 @@ export function LazyInspectorHost(
   const isFlowStep = 'SubFlow' in node.kind;
   const flowsClient = useMemo(() => props.flowsClient ?? createFlowApiClient(apiBaseUrl), [props.flowsClient, apiBaseUrl]);
   const versionsClient = useMemo(() => props.versionsClient ?? createVersionsApiClient(apiBaseUrl), [props.versionsClient, apiBaseUrl]);
+  const promptPartsClient = useMemo(() => props.promptPartsClient ?? createPromptPartsClient(apiBaseUrl), [props.promptPartsClient, apiBaseUrl]);
   const [availableFlows, setAvailableFlows] = useState<readonly FlowSummary[]>([]);
   useEffect(() => {
     if (!isFlowStep) return undefined;
@@ -631,6 +635,7 @@ export function LazyInspectorHost(
               loadToolCalls: invocationsClient?.listToolCalls ?? null,
               invocationId: runtime?.invocationId ?? null,
               loadInvocation: invocationsClient?.getInvocation ?? null,
+              loadPromptParts: promptPartsClient.invocationParts,
               showBrainWriteGrant: activeGrants.brainWrite,
               showKnowledgeGrant: activeGrants.knowledgeEnabled,
               availableFlows,

@@ -1035,8 +1035,9 @@ mod tests {
         };
         // (the answer's ports, what it reads as): approved, rejected, unreadable, missing.
         for (outputs, read) in [
-            (text("Approved: all 12 tests pass"), Some(true)),
-            (text("rejected: the login test fails"), Some(false)),
+            (text("Approved\nAll 12 tests pass"), Some(true)),
+            (text("rejected\nThe login test fails"), Some(false)),
+            (text("Ok, but the tests fail"), None),
             (text("Looks fine to me"), None),
             (BTreeMap::new(), None),
         ] {

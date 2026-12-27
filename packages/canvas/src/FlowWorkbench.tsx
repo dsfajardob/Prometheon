@@ -28,11 +28,13 @@ import type {
 } from '@prometheon/contracts';
 import { PlanWindowsContext } from '@prometheon/contracts';
 import { usePlanMeterView } from './plans/PlanMeterStrip';
+import { DashboardClientContext } from './dashboard/dashboardLinks';
 import {
   FlowApiError,
   createBlankTurnAwareFlow,
   createChatApiClient,
   createDisclaimerApiClient,
+  createDashboardApiClient,
   createEnvironmentApiClient,
   createEstimateApiClient,
   createFlowApiClient,
@@ -267,6 +269,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const estimateClient = useMemo(() => createEstimateApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
+  const consumptionClient = useMemo(() => createDashboardApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   const chatClient = useMemo(() => createChatApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   const chatStreamClient = useMemo(() => resolvedApiClient.eventStreamClient?.() ?? null, [resolvedApiClient]);
 
@@ -404,7 +407,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   useEffect(() => {
     let cancelled = false;
     void resolvedApiClient
-      .listFlows()
+      .listFlows({ includeArchived: true })
       .then((flows) => {
         if (!cancelled) {
           setSavedFlows(flows);
@@ -525,9 +528,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     let projectsBootError: string | null = null;
     const silentProjectsClient: Spec002ApiClient = {
       ...resolvedSpec002Client,
-      listProjects: async (): Promise<Project[]> => {
+      listProjects: async (opts): Promise<Project[]> => {
         try {
-          return await resolvedSpec002Client.listProjects();
+          return await resolvedSpec002Client.listProjects(opts);
         } catch (err: unknown) {
           projectsBootError =
             err instanceof Error
@@ -572,9 +575,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     };
     const silentAgentsClient: Spec002ApiClient = {
       ...resolvedSpec002Client,
-      listAgents: async (projectId?: ProjectId): Promise<AgentProfile[]> => {
+      listAgents: async (projectId, opts): Promise<AgentProfile[]> => {
         try {
-          return await resolvedSpec002Client.listAgents(projectId);
+          return await resolvedSpec002Client.listAgents(projectId, opts);
         } catch (err: unknown) {
           agentsBootError =
             err instanceof Error
@@ -671,7 +674,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const handleRefreshSavedFlows = useCallback((): void => {
     void resolvedApiClient
-      .listFlows()
+      .listFlows({ includeArchived: true })
       .then((flows) => {
         setSavedFlows(flows);
       })
@@ -1062,7 +1065,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       }
       if (prevRev !== null && prevRev >= 1) setFlowUndo({ kind: 'save', id: saved.id, name: saved.name, prevRevision: prevRev });
       void resolvedApiClient
-        .listFlows()
+        .listFlows({ includeArchived: true })
         .then((flows) => {
           setSavedFlows(flows);
         })
@@ -1385,6 +1388,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         <GlossaryNavigationProvider onOpenTerm={openGlossaryTerm}>
         <LimitHoldsProvider holds={limitHolds} loadInvocation={invocationsClient?.getInvocation ?? null}>
         <PlanWindowsContext.Provider value={planWindows}>
+        <DashboardClientContext.Provider value={consumptionClient}>
         <div
           data-testid="flow-workbench"
           className="flex h-screen w-screen overflow-hidden bg-background text-foreground"
@@ -1515,9 +1519,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
           <NewSessionModal
             isOpen={isNewSessionModalOpen}
-            projects={workspaceProjects}
+            projects={workspaceProjects.filter((p) => p.archived_at_utc_ms == null || p.id === activeBackendProjectId)}
             defaultProjectId={activeBackendProjectId}
-            agents={rosterAgents}
+            agents={rosterAgents.filter((a) => a.ui_meta?.archived !== true)}
             flows={knownFlows}
             spec002Client={resolvedSpec002Client}
             spec003Client={resolvedSpec003Client}
@@ -1564,6 +1568,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           <LiveAnnouncer />
           <ShellAnnouncements />
         </div>
+        </DashboardClientContext.Provider>
         </PlanWindowsContext.Provider>
         </LimitHoldsProvider>
         </GlossaryNavigationProvider>

@@ -334,6 +334,24 @@ pub fn with_handed_back_slots(
     out
 }
 
+/// Sets empty in `vars` each input port of `node` that is not a text port, that `template`
+/// names and that `vars` does not set: a port no value reaches in a run (an edge from a node
+/// that is off, gone in the bypass) puts nothing in the prompt, never its raw placeholder. A
+/// text handed on the port at run time still fills it
+/// ([`crate::project_rules::node_prompt_variables`]).
+fn with_empty_port_slots(node: &FlowNode, template: &str, vars: &mut BTreeMap<String, String>) {
+    let mut named: Vec<String> = Vec::new();
+    let _ = render_template_with_lookup(template, |key| {
+        named.push(key.to_owned());
+        None
+    });
+    for port in (node.inputs.iter()).filter(|p| p.data_type != PortDataType::Text) {
+        if named.iter().any(|k| k == port.id.as_str()) {
+            vars.entry(port.id.as_str().to_owned()).or_default();
+        }
+    }
+}
+
 fn incoming_text_port<'a>(graph: &'a FlowGraph, node: &'a FlowNode) -> Option<&'a str> {
     node.inputs
         .iter()
@@ -529,6 +547,7 @@ pub fn bind_agent_nodes_under(
                 let mut node_static_vars = static_vars.clone();
                 let prompt_template =
                     with_handed_back_slots(graph, node, &prompt_template, &mut node_static_vars);
+                with_empty_port_slots(node, &prompt_template, &mut node_static_vars);
                 node_static_vars.insert("max_iterations".to_owned(), max_iterations_str);
 
                 let env =
@@ -1407,6 +1426,49 @@ mod tests {
             vars.insert("iteration", round.to_owned());
             let shown = crate::project_rules::render_node_prompt(slot, &vars);
             assert_eq!(shown, expected, "round {round} {value:?}");
+        }
+    }
+
+    /// A port the prompt names but no value reaches (its feeder off) shows nothing; a text
+    /// handed on it at run time shows as before.
+    #[test]
+    fn a_named_port_no_value_reaches_puts_nothing_in_the_prompt() {
+        let kind = NodeKind::Agent {
+            agent_id: Some(AgentId::new("agt_qa")),
+            overrides: None,
+            output_globs: Vec::new(),
+            required_output: None,
+        };
+        let (inputs, outputs) = default_ports_for_kind(&kind);
+        let node = FlowNode {
+            id: NodeId::from("check"),
+            label: "check".to_owned(),
+            position: NodePosition::default(),
+            kind,
+            inputs,
+            outputs,
+            ui_meta: None,
+        };
+        let template = "Check it.\n\n{{prompt}}\n\n{{feedback}}";
+        let mut vars = BTreeMap::new();
+        with_empty_port_slots(&node, template, &mut vars);
+        assert_eq!(
+            vars,
+            BTreeMap::from([("feedback".to_owned(), String::new())])
+        );
+        let text = |s: &str| FlowValue::Text(s.to_owned());
+        let report = (PortId::from(ports::HARNESS_IN_PROMPT), text("Report"));
+        let findings = (PortId::from(ports::HARNESS_IN_FEEDBACK), text("Findings"));
+        for (inputs, want) in [
+            (vec![report.clone()], "Check it.\n\nReport"),
+            (vec![report, findings], "Check it.\n\nReport\n\nFindings"),
+        ] {
+            let inputs: BTreeMap<PortId, FlowValue> = inputs.into_iter().collect();
+            let shown = crate::project_rules::node_prompt_variables(Some(&vars), &inputs);
+            assert_eq!(
+                crate::project_rules::render_node_prompt(template, &shown),
+                want
+            );
         }
     }
 

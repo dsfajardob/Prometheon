@@ -93,7 +93,7 @@ fn fake_cli(root: &Path) -> TestResult<std::path::PathBuf> {
         "#!/bin/sh\ncase \"$*\" in\n\
          *OWNER_WORK*) n=$(ls '{r}' | grep -c '^owner\\.'); printf '%s' \"$*\" > '{r}'/owner.$n; echo built ;;\n\
          *CHECK_WORK*) echo check >> '{r}/checks.log';\n\
-           if [ -f '{r}/checked' ]; then echo approved; else touch '{r}/checked'; echo 'rejected: MARK-7731 the login test fails'; fi ;;\n\
+           if [ -f '{r}/checked' ]; then echo approved; else touch '{r}/checked'; printf 'rejected\\nMARK-7731 the login test fails\\n'; fi ;;\n\
          *MAKE_CARDS*) printf '%s\\n' '[{{\"code\":\"K-1\",\"title\":\"One\",\"brief\":\"x\"}}]' ;;\n\
          esac\n"
     );
@@ -674,7 +674,7 @@ async fn a_per_card_loop_with_two_checkers_ends_only_when_both_approve() -> Test
             "#!/bin/sh\ncase \"$*\" in\n\
              *OWNER_WORK*) n=$(ls '{r}' | grep -c '^owner\\.'); printf '%s' \"$*\" > '{r}'/owner.$n; echo built ;;\n\
              *CHECK_A*) n=$(wc -l < '{r}/check_a.log' 2>/dev/null || echo 0); echo a >> '{r}/check_a.log';\n\
-               if [ \"$n\" -lt {reject_a_rounds} ]; then echo 'rejected: MARK-A1 missing tests'; else echo 'approved'; fi ;;\n\
+               if [ \"$n\" -lt {reject_a_rounds} ]; then printf 'rejected\\nMARK-A1 missing tests\\n'; else echo 'approved'; fi ;;\n\
              *CHECK_B*) echo b >> '{r}/check_b.log'; echo 'approved'; echo 'MARK-B1 security ok' ;;\n\
              *MAKE_CARDS*) printf '%s\\n' '[{{\"code\":\"K-1\",\"title\":\"One\",\"brief\":\"x\"}}]' ;;\n\
              esac\n"

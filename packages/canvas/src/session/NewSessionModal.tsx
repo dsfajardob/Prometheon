@@ -721,18 +721,16 @@ function NewSessionModalBody(
   // The daemon's own set (flow < project < session) arrives as `node_turned_off` checks; it also
   // covers offs this form cannot see. The session's own switch always wins.
   const reportOffIds = new Set<string>((preflight?.report.checks ?? []).filter((c) => c.id.startsWith('node_turned_off')).flatMap((c) => (c.node_id != null ? [c.node_id] : [])));
-  const isNodeOff = (node: FlowNode): boolean => {
+  // Off because someone turned it off: the project, the daemon's report or this session.
+  const isTurnedOff = (node: FlowNode): boolean => {
     const override = choices.node_overrides?.find((o) => o.node_id === node.id)?.changes.enabled;
     if (override === true) return false;
-    return (
-      override === false ||
-      choices.disabled_node_ids?.includes(node.id) === true ||
-      isFlowNodeDisabled(node) ||
-      projectOffIds.has(node.id) ||
-      reportOffIds.has(node.id)
-    );
+    return override === false || choices.disabled_node_ids?.includes(node.id) === true || projectOffIds.has(node.id) || reportOffIds.has(node.id);
   };
-  const offNodes = flowLaunch ? agentNodes.filter(isNodeOff) : [];
+  const isNodeOff = (node: FlowNode): boolean =>
+    isTurnedOff(node) || (isFlowNodeDisabled(node) && choices.node_overrides?.find((o) => o.node_id === node.id)?.changes.enabled !== true);
+  // A node off only in the flow file is the flow's design: shown off, never asked about at Start.
+  const offNodes = flowLaunch ? agentNodes.filter(isTurnedOff) : [];
 
   // The switches shown and launched: the chosen ones, else the project's, else the flow's
   // default, else the user's default; none while YOLO is off.
@@ -1256,7 +1254,7 @@ function NewSessionModalBody(
                       return (
                         <div key={node.id} className="space-y-1.5">
                           <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                            <input type="checkbox" data-testid={`new-session-node-${node.id}`} checked={!isNodeOff(node)} onChange={(e) => { const on = e.target.checked; setChoices((c) => setNodeEnabled(c, node.id, on)); }} className="size-3.5 accent-primary" />
+                            <input type="checkbox" data-testid={`new-session-node-${node.id}`} checked={!isNodeOff(node)} onChange={(e) => { const on = e.target.checked; setChoices((c) => setNodeEnabled(c, node.id, on, isFlowNodeDisabled(node))); }} className="size-3.5 accent-primary" />
                             {node.label}
                           </label>
                           {[

@@ -75,6 +75,8 @@ struct ListSpecsQuery {
 #[derive(Debug, Deserialize)]
 struct ListAgentsQuery {
     project_id: Option<String>,
+    #[serde(default)]
+    include_archived: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,6 +98,7 @@ pub fn spec002_router() -> Router<AppState> {
                 .patch(update_project)
                 .delete(delete_project),
         )
+        .route("/projects/{id}/forget", post(forget_project))
         .route(
             "/projects/{id}/folders",
             get(list_project_folders).post(create_project_folder),
@@ -244,6 +247,7 @@ async fn hydrate_project_readonly(
                     default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id)
                 });
             let mut project = build_project_from_parts(entry, record, true);
+            project.archived_at_utc_ms = store.db().project_archived_at().await?;
             refresh_project_folders_readonly(&mut project).await;
             Ok(project)
         }
@@ -376,13 +380,18 @@ async fn find_spec_across_workspaces(
 
 // ─── PROJECTS ───────────────────────────────────────────────────────────────
 
+/// The projects; an archived one only with `include_archived=true`.
 async fn list_projects(
     State(state): State<AppState>,
+    Query(query): Query<ListSpecsQuery>,
 ) -> Result<Json<Vec<Project>>, Spec002ApiError> {
     let entries = state.db.list_workspaces().await?;
     let mut projects = Vec::with_capacity(entries.len());
     for entry in entries {
-        projects.push(hydrate_project_readonly(&state, entry).await?);
+        let project = hydrate_project_readonly(&state, entry).await?;
+        if query.include_archived || project.archived_at_utc_ms.is_none() {
+            projects.push(project);
+        }
     }
     Ok(Json(projects))
 }
@@ -461,20 +470,37 @@ async fn create_project(
     };
 
     let now = now_utc_ms();
-    let entry = WorkspaceListEntry {
-        id: ProjectId::generate(),
-        name: trimmed_name.to_owned(),
-        root_path: inspection.canonical_path.clone(),
-        created_at_utc_ms: now,
-        updated_at_utc_ms: now,
+    // A removed project's folder added again comes back as itself, its totals with it.
+    let root = &inspection.canonical_path;
+    let readded = state
+        .db
+        .unremove_workspace_at(root, trimmed_name, now)
+        .await?;
+    let entry = match &readded {
+        Some(entry) => entry.clone(),
+        None => {
+            let entry = WorkspaceListEntry {
+                id: ProjectId::generate(),
+                name: trimmed_name.to_owned(),
+                root_path: root.clone(),
+                created_at_utc_ms: now,
+                updated_at_utc_ms: now,
+            };
+            state.db.create_workspace(&entry).await?
+        }
     };
-
-    state.db.create_workspace(&entry).await?;
+    let undo = async |state: &AppState| {
+        if readded.is_some() {
+            let _ = state.db.mark_workspace_removed(&entry.id, now).await;
+        } else {
+            let _ = state.db.delete_workspace(&entry.id).await;
+        }
+    };
 
     let store = match open_project_store_for_write(&state, &entry.root_path).await {
         Ok(store) => store,
         Err(err) => {
-            let _ = state.db.delete_workspace(&entry.id).await;
+            undo(&state).await;
             return Err(err);
         }
     };
@@ -516,7 +542,7 @@ async fn create_project(
             if let Err(err) = store.db().upsert_workspace_project(&record).await {
                 drop(store);
                 state.workspaces.evict(&entry.root_path).await;
-                let _ = state.db.delete_workspace(&entry.id).await;
+                undo(&state).await;
                 return Err(err.into());
             }
             record
@@ -524,7 +550,7 @@ async fn create_project(
         Err(err) => {
             drop(store);
             state.workspaces.evict(&entry.root_path).await;
-            let _ = state.db.delete_workspace(&entry.id).await;
+            undo(&state).await;
             return Err(err.into());
         }
     };
@@ -838,9 +864,12 @@ async fn update_project(
     Ok(Json(build_project_from_parts(updated_entry, record, true)))
 }
 
+/// Removes a project (Recently Deleted); the body may choose undelivered branches of the
+/// delete preview for its purge (`SoftDeleteRequest`).
 async fn delete_project(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    body: axum::body::Bytes,
 ) -> Result<StatusCode, Spec002ApiError> {
     let project_id = ProjectId::new(id);
     let Some(entry) = state.db.get_workspace(&project_id).await? else {
@@ -848,6 +877,18 @@ async fn delete_project(
             "Project '{project_id}' not found"
         )));
     };
+    let chosen = crate::retention::parse_chosen(&body)?;
+    match state.workspaces.lookup(&entry.root_path).await? {
+        WorkspaceLookup::Open(store) if !chosen.is_empty() => {
+            let sessions = store.db().list_sessions(None).await?;
+            let pid = Some(&project_id);
+            crate::retention::check_chosen(&state, &store, pid, &sessions, true, &chosen).await?;
+        }
+        WorkspaceLookup::Open(_)
+        | WorkspaceLookup::Unavailable(_)
+        | WorkspaceLookup::Uninitialized(_)
+        | WorkspaceLookup::Outdated(_) => crate::retention::refuse_unlisted(&chosen, &[])?,
+    }
     if let Err(active_run_id) = state.run_manager.evict_workspace(&entry.root_path).await {
         let message = format!(
             "Project '{}' has an active run ('{active_run_id}') and cannot be deleted until the run finishes or is cancelled",
@@ -862,13 +903,39 @@ async fn delete_project(
             }],
         ));
     }
-    let deleted = state.db.delete_workspace(&project_id).await?;
-    if !deleted {
+    // The entry stays, marked removed: its store is still summed in the consumption dashboard
+    // until it is forgotten for good.
+    let removed = state
+        .db
+        .mark_workspace_removed(&project_id, now_utc_ms())
+        .await?;
+    if !removed {
         return Err(Spec002ApiError::not_found(format!(
             "Project '{project_id}' not found"
         )));
     }
+    (state.db.set_removed_delete_branches(&project_id, &chosen)).await?;
     state.workspaces.evict(&entry.root_path).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Forgets a removed project for good (the UI asks first): its entry goes, and with it its
+/// share of the consumption dashboard, and the branches chosen at its removal are deleted. Its
+/// folder and store on disk are not touched.
+async fn forget_project(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, Spec002ApiError> {
+    let project_id = ProjectId::new(id);
+    let removed = state.db.list_removed_workspaces().await?;
+    let Some(entry) = removed.into_iter().find(|e| e.id == project_id) else {
+        let why = format!("No removed project '{project_id}' to forget");
+        return Err(Spec002ApiError::not_found(why));
+    };
+    crate::retention::delete_removed_project_branches(&state, &entry).await?;
+    if state.db.forget_removed_workspace(&project_id).await? {
+        state.workspaces.evict(&entry.root_path).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2083,9 +2150,9 @@ async fn list_agents(
         .filter(|value| !value.is_empty())
         .map(ProjectId::from);
 
-    Ok(Json(
-        list_agents_for_scope(&state, project_id.as_ref()).await?,
-    ))
+    let mut agents = list_agents_for_scope(&state, project_id.as_ref()).await?;
+    agents.retain(|a| query.include_archived || a.archived_at_utc_ms.is_none());
+    Ok(Json(agents))
 }
 
 pub(crate) fn append_agent_security_errors<T: serde::Serialize>(

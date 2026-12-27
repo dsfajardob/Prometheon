@@ -60,7 +60,7 @@ import { UnknownEventsNotice } from './UnknownEventsNotice';
 import { CustomMetricsSection } from './CustomMetricsSection';
 import type { PluginTraceEntry } from './CustomMetricsSection';
 import { countAgentTurnsInGraph } from './agentTurns';
-import { PromptSourcesPanel, isComposedPromptPart } from './PromptSourcesPanel';
+import { PromptPartsBreakdown, PromptSourcesPanel, isComposedPromptPart, usePromptParts } from './PromptSourcesPanel';
 import { ToolCallsPanel } from './ToolCallsPanel';
 import { NodeAssetThumbnails } from './NodeAssetThumbnails';
 import { RunFailureSummary } from './outputs/RunFailureSummary';
@@ -476,6 +476,7 @@ export function NodeInspectorDrawer(
     loadToolCalls,
     invocationId,
     loadInvocation,
+    loadPromptParts,
     onInspectInvocation,
     treePath,
   } = props;
@@ -485,6 +486,9 @@ export function NodeInspectorDrawer(
     runtime?.status,
   );
   const invocation = givenInvocation ?? loadedInvocation;
+  // The invocation the node ran; none for a node that never ran, which has no prompt to count.
+  const ranInvocationId = invocation?.id ?? invocationId ?? runtime?.invocationId ?? null;
+  const promptParts = usePromptParts(loadPromptParts, ranInvocationId, runtime?.status);
   const resolvedAgentCard = agentCard ?? agentCardPayload ?? null;
   const composedPrompt = resolveComposedPrompt(runtime, nodeSnapshot);
   const promptSources: ComposedPromptBundle | null = promptBundle ?? (composedPrompt !== null ? { system_parts: composedPrompt.parts, main_parts: [] } : null);
@@ -783,6 +787,7 @@ export function NodeInspectorDrawer(
             ) : null}
 
             {promptSources !== null ? <PromptSourcesPanel bundle={promptSources} mainRecorded={promptBundle != null} /> : null}
+            {isAgentNode && loadPromptParts != null && ranInvocationId !== null ? <PromptPartsBreakdown response={promptParts} /> : null}
 
             {isAgentNode && onUpdateNode !== undefined && (node.ui_meta?.turn_tasks?.length ?? 0) > 0 ? (
               <Panel title={t('inspector.turnTasks')} testId="inspector-turn-tasks-panel">

@@ -84,6 +84,7 @@ import {
 } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { RecentMoneyTile, useRecentUsageTotals } from '../session/RecentMoneyTile';
+import { HomeRecentConsumption, OpenDashboardButton } from '../dashboard/dashboardLinks';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
 import { FlowRunFacts } from '../flows/FlowsOverviewPage';
 import type { FlowsStartWith } from '../flows/FlowsOverviewPage';
@@ -430,7 +431,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   );
 
   const sortedProjects = useMemo<readonly Project[]>(
-    () => sortProjectsByRecency(projects),
+    // The store holds archived projects too; Home lists the live ones (the sidebar can show the rest).
+    () => sortProjectsByRecency(projects.filter((p) => p.archived_at_utc_ms == null)),
     [projects],
   );
 
@@ -1076,9 +1078,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         >
           <SectionHeading
             title={t('home.last30')}
+            actions={<OpenDashboardButton params={{ level: 'all' }} testId="home-open-dashboard" />}
           />
 
           {dashboardClient?.getHomeStrip !== undefined ? <HomeStrip client={dashboardClient} /> : null}
+          <HomeRecentConsumption changedAt={sessions.length} />
           {overview.totalSessions === 0 ? (
             <p
               data-testid="home-last-30-days-empty"

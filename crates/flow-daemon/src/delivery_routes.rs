@@ -152,6 +152,7 @@ async fn bring_target(
             | Answer::TakenBack(_)
             | Answer::Requeued(_)
             | Answer::TimingApplied
+            | Answer::Settled(_)
             | Answer::CardChanged(_),
         )
         | None => Err(unexpected()),
@@ -178,6 +179,7 @@ async fn tidy(
             | Answer::TakenBack(_)
             | Answer::Requeued(_)
             | Answer::TimingApplied
+            | Answer::Settled(_)
             | Answer::CardChanged(_),
         )
         | None => Err(unexpected()),
@@ -273,6 +275,7 @@ async fn take_back(
             | Answer::CardDeleted(_)
             | Answer::Requeued(_)
             | Answer::TimingApplied
+            | Answer::Settled(_)
             | Answer::CardChanged(_),
         )
         | None => Err(unexpected()),

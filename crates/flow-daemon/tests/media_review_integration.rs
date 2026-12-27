@@ -1059,6 +1059,7 @@ async fn vision_source_path_preview_file_and_run_media_lifecycle() -> TestResult
                     note: "Revise hero.".to_owned(),
                 },
                 confirm_open_comments: None,
+        round: None,
             })?,
         )
         .await?;

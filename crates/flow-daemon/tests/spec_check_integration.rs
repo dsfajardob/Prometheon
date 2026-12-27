@@ -116,7 +116,7 @@ async fn boot(dirs: &Dirs) -> TestResult<RunningDaemon> {
     let script = format!(
         "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) echo x >> \"$d/checks\"; n=$(wc -l < \"$d/checks\")\n  \
          if [ -f \"$d/pass_at\" ] && [ \"$n\" -ge \"$(cat \"$d/pass_at\")\" ]; then echo approved; \
-         else echo 'rejected: acceptance criteria are not measurable'; fi ;;\n\
+         else printf 'rejected\\nacceptance criteria are not measurable\\n'; fi ;;\n\
          *WRITE_SPEC*) echo \"$*\" | tr '\\n' ' ' >> \"$d/spec.log\"; echo >> \"$d/spec.log\"; printf '# Spec\\n' > spec.md; echo written ;;\n\
          *BUILD*) echo build >> \"$d/build.log\"; printf 'changed\\n' > spec.md; echo built ;;\nesac\n",
         dirs.2.path().display()
@@ -567,7 +567,7 @@ async fn in_git_the_checker_reads_the_session_branch_and_a_card_cannot_change_a_
     git(ws, &["commit", "-q", "-m", "init"])?;
     let script = format!(
         "#!/bin/sh\nd='{}'\ncase \"$*\" in\n\
-         *CHECK_SPEC*) echo x >> \"$d/checks\"; if [ -f spec.md ]; then echo approved; else echo 'rejected: there is no spec'; fi ;;\n\
+         *CHECK_SPEC*) echo x >> \"$d/checks\"; if [ -f spec.md ]; then echo approved; else printf 'rejected\\nthere is no spec\\n'; fi ;;\n\
          *BUILD*) echo build >> \"$d/build.log\"; mkdir -p docs; printf 'changed\\n' > docs/spec.md; echo built ;;\n\
          *PLAN*) printf '%s\\n' '[{{\"code\":\"K-1\",\"title\":\"One\",\"brief\":\"First\"}}]' ;;\n\
          *WRITE_SPEC*) printf '# Spec\\n' > spec.md; echo written ;;\nesac\n",

@@ -203,6 +203,10 @@ pub struct HarnessModelDef {
     /// The model runs on this computer: its runs are billed as local and cost nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<bool>,
+    /// The tokenizer that counts this model's prompts, by the id a registered
+    /// `PromptTokenizer` gives. None: its prompts' tokens are estimated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokenizer: Option<String>,
 }
 
 /// One personalized command of a CLI as its definition file declares it. The registry turns it

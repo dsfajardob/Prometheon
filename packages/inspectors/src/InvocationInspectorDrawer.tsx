@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import { holdsSecretMark } from '@prometheon/contracts';
 import type {
-  AgentId, InspectableBlobRef, InvocationDetailResponse, PromptPartOrigin, PromptPartRecord, PromptSection,
+  AgentId, InspectableBlobRef, InvocationDetailResponse, InvocationPromptPartsResponse, PromptPartOrigin, PromptPartRecord,
+  PromptSection,
 } from '@prometheon/contracts';
 import { Badge, Button, DrawerShell, ErrorBanner, Panel, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, cn } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
@@ -10,6 +11,7 @@ import { INLINE_TRUNCATION_THRESHOLD_BYTES, buildAssetUrl, formatBytes, resolveB
 import { LiveActivitySection } from './LiveActivitySection';
 import type { LiveActivityView } from './LiveActivitySection';
 import { InsideTabPanel } from './InsideTabPanel';
+import { PromptPartsBreakdown, promptOriginLabel, usePromptParts } from './PromptSourcesPanel';
 import type { InsideTabSource } from './InsideTabPanel';
 
 export type InspectorTab = 'run' | 'inside';
@@ -29,17 +31,17 @@ export interface InvocationInspectorDrawerProps {
   readonly inside?: InsideTabSource | undefined;
   /** The tab it opens on (a link's `?tab=inside`); another run always opens on "Run". */
   readonly initialTab?: InspectorTab | undefined;
+  /** Reads the invocation's prompt parts with their tokens by source; without it the view is left out. */
+  readonly loadPromptParts?: ((invocationId: string) => Promise<InvocationPromptPartsResponse>) | null | undefined;
   readonly onClose: () => void;
 }
 
-const ORIGIN_STYLE: Readonly<Record<PromptPartOrigin, readonly [string, BadgeTone]>> = {
-  AgentSystem: ['Agent system', 'info'], ProjectInstruction: ['Project instruction', 'success'],
-  ProjectFolders: ['Project folders', 'neutral'], SkillsAndRules: ['Skills & rules', 'accent'],
-  LibrarySkills: ['Library skills', 'accent'], PinnedContext: ['Pinned context', 'neutral'],
-  PluginContext: ['Plugin context', 'accent'], MainTemplate: ['Main template', 'info'],
-  HandoffBrief: ['Handoff brief', 'success'], CardContext: ['Card context', 'neutral'],
-  PeerQuestion: ['Peer question', 'accent'], RuntimeFooter: ['Runtime footer', 'neutral'],
-  ArtDirection: ['Art direction', 'info'],
+/** Each origin's tone; its words are its source's, as in "Prompt by source" (`promptOriginLabel`). */
+const ORIGIN_TONE: Readonly<Record<PromptPartOrigin, BadgeTone>> = {
+  AgentSystem: 'info', ProjectInstruction: 'success', ProjectFolders: 'neutral', SkillsAndRules: 'accent',
+  LibrarySkills: 'accent', PinnedContext: 'neutral', PluginContext: 'accent', PluginSkill: 'accent', MainTemplate: 'info',
+  HandoffBrief: 'success', CardContext: 'neutral', PeerQuestion: 'accent', RuntimeFooter: 'neutral', ArtDirection: 'info',
+  HandedInput: 'success',
 };
 
 type EnvAudit = NonNullable<InvocationDetailResponse['env_audit']>;
@@ -187,7 +189,7 @@ function BlobPayloadNotice(props: {
 
 /** Lazy per-invocation inspector drawer displaying snapshot, prompt origins, tools, validation, and CAS blobs. */
 export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps): ReactElement {
-  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, inside, initialTab, onClose } = props;
+  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, inside, initialTab, loadPromptParts, onClose } = props;
   const running = liveActivity != null;
   const targetId = invocationId ?? givenDetail?.id ?? null;
   const hasMatchingProp = givenDetail != null && (invocationId == null || givenDetail.id === invocationId);
@@ -209,6 +211,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   if (wasRunning !== running) { setWasRunning(running); if (!running) setLoaded({ kind: 'idle' }); }
   // The tab is kept while the drawer stays on the same run; another run opens on "Run".
   const [tabOf, setTabOf] = useState<{ readonly forId: string | null; readonly tab: InspectorTab }>({ forId: targetId, tab: initialTab ?? 'run' });
+  const promptByLoad = usePromptParts(loadPromptParts, targetId, running);
   const showInside = inside !== undefined && targetId !== null;
   const tab: InspectorTab = showInside && tabOf.forId === targetId ? tabOf.tab : 'run';
 
@@ -243,7 +246,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
       <div className="space-y-2" data-testid={`invocation-prompt-${section}`}>
         <h4 className="text-xs font-medium text-muted-foreground">{heading}</h4>
         {items.length === 0 ? <p className="text-xs text-muted-foreground">None recorded.</p> : items.map((part, idx) => {
-          const [originLabel, originTone] = ORIGIN_STYLE[part.origin], sourceLabel = formatPartSource(part.origin, part.source, names);
+          const [originLabel, originTone] = [promptOriginLabel(part.origin), ORIGIN_TONE[part.origin]], sourceLabel = formatPartSource(part.origin, part.source, names);
           const partId = `invocation-prompt-${section}-${String(idx)}`;
           const partBlob = makeHashBlob(part.blob_hash, part.size_bytes ?? INLINE_TRUNCATION_THRESHOLD_BYTES, part.truncated === true || (part.size_bytes ?? 0) > INLINE_TRUNCATION_THRESHOLD_BYTES);
           return (
@@ -330,6 +333,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
                   {detail.prompt_blob != null ? <BlobPayloadNotice blob={detail.prompt_blob} label="Full prompt" apiBaseUrl={apiBaseUrl} onLoadBlobText={onLoadBlobText} onShownMarkChange={handleBlobMarkChange} testId="invocation-prompt-blob" /> : null}
                 </div>
               </Panel>
+              {loadPromptParts != null ? <PromptPartsBreakdown response={promptByLoad} /> : null}
               <Panel title={`Tool calls (${String(toolCalls.length)})`} className="tabular-nums" testId="invocation-tool-calls-panel">
                 {toolCalls.length === 0 ? <p className="text-xs text-muted-foreground">No tool calls recorded.</p> : (
                   <ol className="space-y-3">

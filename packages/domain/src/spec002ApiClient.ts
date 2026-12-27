@@ -1,4 +1,5 @@
 import type {
+  ChosenBranch,
   DashboardBucket,
   DashboardFilterOption,
   DashboardSeries,
@@ -110,6 +111,9 @@ import {
   parseNullableOutputKind,
   Spec002ApiError,
   Spec002ConcurrencyConflictError,
+  archivedQuery,
+  deleteWithBranches,
+  type ListArchivedOptions,
 } from './wireHelpers';
 
 export { Spec002ApiError, Spec002ConcurrencyConflictError };
@@ -127,11 +131,12 @@ export type CreateFolderResponse =
   | { readonly kind: 'git_init_preview'; readonly preview: GitInitPreview };
 
 export interface Spec002ApiClient {
-  listProjects(): Promise<Project[]>;
+  listProjects(opts?: ListArchivedOptions): Promise<Project[]>;
   createProject(req: CreateProjectRequest): Promise<Project>;
   getProject(id: ProjectId): Promise<Project>;
   updateProject(id: ProjectId, req: UpdateProjectRequest): Promise<Project>;
-  deleteProject(id: ProjectId): Promise<void>;
+  /** Soft delete; `deleteBranches` are the ticked undelivered branches, taken at purge. */
+  deleteProject(id: ProjectId, deleteBranches?: readonly ChosenBranch[]): Promise<void>;
   listProjectRagStrategies(projectId: ProjectId): Promise<RagStrategyInfo[]>;
   listProjectSpecs(
     projectId: ProjectId,
@@ -165,7 +170,7 @@ export interface Spec002ApiClient {
     req: RunProjectFlowRequest,
     flowId: FlowTemplateId,
   ): Promise<StartRunResponse>;
-  listAgents(projectId?: ProjectId): Promise<AgentProfile[]>;
+  listAgents(projectId?: ProjectId, opts?: ListArchivedOptions): Promise<AgentProfile[]>;
   createAgent(req: CreateAgentProfileRequest): Promise<AgentProfile>;
   getAgent(id: AgentId): Promise<AgentProfile>;
   updateAgent(
@@ -1155,9 +1160,9 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
   };
 
   return {
-    listProjects(): Promise<Project[]> {
+    listProjects(opts?: ListArchivedOptions): Promise<Project[]> {
       return fetchJson(
-        `${normalizedBase}/api/projects`,
+        `${normalizedBase}/api/projects${archivedQuery(opts)}`,
         { method: 'GET' },
         (raw) =>
           expectArray(raw, 'Project[]').map((item, idx) =>
@@ -1198,11 +1203,8 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
       );
     },
 
-    deleteProject(id: ProjectId): Promise<void> {
-      return fetchVoid(
-        `${normalizedBase}/api/projects/${encodeURIComponent(id)}`,
-        { method: 'DELETE' },
-      );
+    deleteProject(id: ProjectId, deleteBranches?: readonly ChosenBranch[]): Promise<void> {
+      return fetchVoid(`${normalizedBase}/api/projects/${encodeURIComponent(id)}`, deleteWithBranches(deleteBranches));
     },
 
     async listProjectRagStrategies(
@@ -1316,11 +1318,11 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
       );
     },
 
-    listAgents(projectId?: ProjectId): Promise<AgentProfile[]> {
+    listAgents(projectId?: ProjectId, opts?: ListArchivedOptions): Promise<AgentProfile[]> {
       const query =
         projectId !== undefined
-          ? `?project_id=${encodeURIComponent(projectId)}`
-          : '';
+          ? `?project_id=${encodeURIComponent(projectId)}${archivedQuery(opts, '&')}`
+          : archivedQuery(opts);
       return fetchJson(
         `${normalizedBase}/api/agents${query}`,
         { method: 'GET' },

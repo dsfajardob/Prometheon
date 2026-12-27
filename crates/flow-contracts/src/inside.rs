@@ -251,6 +251,26 @@ pub struct InvocationSubAgentUsage {
     pub tokens: Option<SubRunTokens>,
 }
 
+/// The sub-agents of a session's runs together, for "of which sub-agents" on its usage: each
+/// run's tokens as its own standing reads them. A figure no run reported is `None`, never 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SubAgentShare {
+    /// The runs that started sub-agents.
+    pub runs: u32,
+    /// Their sub-agents, at every depth.
+    pub sub_agents: u32,
+    /// Tokens of sub-agents already in their runs' totals (a part of the session's tokens).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub included_tokens: Option<u64>,
+    /// Tokens of sub-agents added to their runs' totals once (also in the session's tokens).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub added_tokens: Option<u64>,
+    /// Runs whose sub-agents' tokens are not reported, in part or at all.
+    pub not_reported_runs: u32,
+}
+
 /// The start of a sub-agent, as a harness class read it or as a program said it through
 /// [`TASK_SUB_STARTED_TOOL_NAME`]. A second start with a known `cli_ref` fills in what the
 /// first left out.

@@ -346,6 +346,7 @@ async fn a_session_inside_adds_its_work_and_counts_as_no_session() -> TestResult
         depth: NonZeroU32::MIN,
         session_path: vec![top.id.clone()],
         start_commits: BTreeMap::new(),
+        read_only_status: None,
         card_code: None,
         paused_with_parent: None,
         given_values: None,

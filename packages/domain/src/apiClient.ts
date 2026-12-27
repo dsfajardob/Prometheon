@@ -104,6 +104,8 @@ import {
   parseEtagRevision,
   tryParseApiErrorEnvelope,
   tryParseConcurrencyConflictPayload,
+  archivedQuery,
+  type ListArchivedOptions,
 } from './wireHelpers';
 
 export interface RunEventHandlers {
@@ -125,7 +127,7 @@ export type CreateFlowInput =
   | FlowGraph;
 
 export interface FlowApiClient {
-  listFlows(): Promise<FlowSummary[]>;
+  listFlows(opts?: ListArchivedOptions): Promise<FlowSummary[]>;
   getFlow(id: FlowId): Promise<FlowGraph>;
   createFlow?: ((input: CreateFlowInput) => Promise<FlowGraph>) | undefined;
   getFlowOverview?:
@@ -478,12 +480,14 @@ const PROMPT_PART_ORIGINS: Readonly<Record<PromptPartOrigin, true>> = {
   LibrarySkills: true,
   PinnedContext: true,
   PluginContext: true,
+  PluginSkill: true,
   MainTemplate: true,
   HandoffBrief: true,
   CardContext: true,
   PeerQuestion: true,
   RuntimeFooter: true,
   ArtDirection: true,
+  HandedInput: true,
 };
 
 function isPromptPartOrigin(value: unknown): value is PromptPartOrigin {
@@ -1624,7 +1628,7 @@ export function parseFlowGraph(value: unknown, field: string): FlowGraph {
   return base;
 }
 
-function parseFlowSummary(value: unknown, field: string): FlowSummary {
+export function parseFlowSummary(value: unknown, field: string): FlowSummary {
   const rec = expectRecord(value, field);
   return {
     id: expectString(rec.id, `${field}.id`),
@@ -2429,9 +2433,9 @@ export function createFlowApiClient(baseUrl: string): FullFlowApiClient {
     `${normalizedBase}/api/assets/${encodeURIComponent(hash)}`;
 
   return {
-    listFlows(): Promise<FlowSummary[]> {
+    listFlows(opts?: ListArchivedOptions): Promise<FlowSummary[]> {
       return fetchJson(
-        `${normalizedBase}/api/flows`,
+        `${normalizedBase}/api/flows${archivedQuery(opts)}`,
         { method: 'GET' },
         (raw) =>
           expectArray(raw, 'FlowSummary[]').map((item, idx) =>

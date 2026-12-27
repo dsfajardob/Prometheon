@@ -43,11 +43,13 @@ import type {
   StopWhen,
   TriggerId,
   TurnId,
+  UndeliveredBranch,
 } from '@prometheon/contracts';
 import {
   buildSubRunTree,
   createInsideApiClient,
   createPictureRequestApiClient,
+  createPromptPartsClient,
   createQuestionApiClient,
   parseInvocationRecord,
   selectFirstPendingQuestion,
@@ -71,6 +73,7 @@ import {
   withYoloFlips,
   createPlansApiClient,
   createAssetCatalogApiClient,
+  createRetentionApiClient,
 } from '@prometheon/domain';
 import type {
   ChatApiClient,
@@ -79,6 +82,7 @@ import type {
   GitDeliveryApiClient,
   PictureRequestApiClient,
   QuestionApiClient,
+  RetentionApiClient,
   SessionControlAction,
   Spec002ApiClient,
   Spec003ApiClient,
@@ -86,7 +90,7 @@ import type {
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { ActionMenu, AttachmentHostContext, Button, DropdownMenuItem, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, toast, translate, useI18n } from '@prometheon/ui';
+import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, toast, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { projectPictureHost } from '../pictureHost';
 import {
@@ -114,6 +118,7 @@ import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseB
 import { SessionRoundsBar } from './SessionRoundsBar';
 import { sessionRepeat } from './sessionFormatters';
 import { SessionTurnLine } from './SessionTurnLine';
+import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { IdentityChangedNotice } from '../home/CommitIdentityChip';
 import { DeliveryTimingSelect } from '../workspace/TargetBranchPicker';
@@ -209,6 +214,8 @@ export interface SessionWorkspaceProps {
   readonly eventStreamClient?: EventStreamClient | null | undefined;
   /** The question routes; without one, the daemon's at the API base URL. */
   readonly questionClient?: QuestionApiClient | undefined;
+  /** Archive and the delete preview; by default the daemon's. */
+  readonly retentionClient?: RetentionApiClient | undefined;
 }
 
 const lazySessionViewCache = new WeakMap<
@@ -330,6 +337,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     chatClient,
     eventStreamClient,
     questionClient,
+    retentionClient,
   } = props;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -477,6 +485,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   }, [session.id, session.status, activeTab, onChangeTab]);
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(session.title);
+  const [titleError, setTitleError] = useState<string | null>(null);
   const [addTurnOpen, setAddTurnOpen] = useState<boolean>(false);
   const [deliveryNotice, setDeliveryNotice] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const [copyDialogOpen, setCopyDialogOpen] = useState<boolean>(false);
@@ -489,6 +498,24 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const closeChat = useCallback((): void => { setChatOpen(false); }, []);
   const [chatDrafts] = useState<ChatDrafts>(() => new Map());
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
+  const retention = useMemo<RetentionApiClient>(() => retentionClient ?? createRetentionApiClient(resolvedApiBaseUrl), [retentionClient, resolvedApiBaseUrl]);
+  const [deleting, setDeleting] = useState<boolean>(false);
+  const [archivedFlip, setArchivedFlip] = useState<{ readonly id: SessionId; readonly archived: boolean } | null>(null);
+  const archived = archivedFlip?.id === session.id ? archivedFlip.archived : session.archived_at_utc_ms != null;
+  const toggleArchived = (): void => {
+    setControlError(null);
+    retention.setArchived('session', session.id, !archived).then(
+      () => { setArchivedFlip({ id: session.id, archived: !archived }); },
+      (err: unknown) => { setControlError(err instanceof Error ? err.message : String(err)); },
+    );
+  };
+  const deleteSession = async (branches: readonly UndeliveredBranch[]): Promise<void> => {
+    const store = useSessionStore.getState();
+    if (!(await store.deleteSession(session.id, spec003Client, branches.map(({ folder, branch }) => ({ folder, branch }))))) throw new Error(useSessionStore.getState().errorMessage ?? 'The session was not deleted.');
+    setDeleting(false);
+    onBackToHome();
+  };
+  const promptPartsClient = useMemo(() => createPromptPartsClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   // Pictures pasted in the chat, an answer or a review comment go to the session's project.
   const pictureHost = useMemo(() => projectPictureHost(session.project_id, createAssetCatalogApiClient(resolvedApiBaseUrl)), [session.project_id, resolvedApiBaseUrl]);
   // Picture requests: read again whenever the session changes, and taken from the daemon's frames.
@@ -597,14 +624,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const handleRenameSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     const trimmed = titleDraft.trim();
-    setEditingTitle(false);
     if (trimmed.length === 0 || trimmed === session.title) {
+      setEditingTitle(false);
       setTitleDraft(session.title);
       return;
     }
-    void useSessionStore
-      .getState()
-      .updateSession(session.id, { title: trimmed });
+    // The daemon's refusal (a taken or unsafe name) stays under the field, as on the other renames.
+    void useSessionStore.getState().updateSession(session.id, { title: trimmed }).then((updated) => {
+      if (updated !== null) { setEditingTitle(false); setTitleError(null); return; }
+      setTitleError(useSessionStore.getState().errorMessage ?? 'The name was not saved.');
+    });
   };
 
   // What the daemon confirmed, plus the flips still on their way.
@@ -797,14 +826,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           {editingTitle ? (
             <form
               onSubmit={handleRenameSubmit}
-              className="flex items-center gap-1.5"
+              className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5"
             >
               <input
                 type="text"
                 data-testid="session-title-input"
                 value={titleDraft}
+                aria-label="Session name"
+                aria-invalid={titleError !== null}
                 onChange={(e) => {
                   setTitleDraft(e.target.value);
+                  setTitleError(null);
                 }}
                 autoFocus
                 className="h-8 w-72 rounded-md border border-input bg-field px-2.5 text-sm font-semibold text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
@@ -818,6 +850,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               >
                 <Check />
               </Button>
+              {titleError !== null ? <span role="alert" data-testid="session-title-input-error" className="basis-full text-[11px] text-status-error">{titleError}</span> : null}
             </form>
           ) : (
             <div className="flex min-w-0 items-center gap-0.5">
@@ -1028,29 +1061,42 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           </Popover>
           )}
 
-          {(sessionEnded || repeats) && !canMakeTrigger ? null : (
-            <ActionMenu ariaLabel={t('session.options')} testId="session-controls-trigger" contentTestId="session-controls-menu" align="end">
-              {canMakeTrigger ? (
-                <DropdownMenuItem testId="session-make-trigger" onSelect={handleMakeTrigger}>
-                  <Zap className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  {t('session.makeTrigger')}
+          {archived ? <Badge tone="warning" testId="session-archived">{t('session.archivedBadge')}</Badge> : null}
+          <ActionMenu ariaLabel={t('session.options')} testId="session-controls-trigger" contentTestId="session-controls-menu" align="end">
+            <DropdownMenuItem testId="session-rename" onSelect={() => { setTitleDraft(session.title); setEditingTitle(true); }}>{t('retention.rename')}</DropdownMenuItem>
+            <DropdownMenuItem testId="session-archive" onSelect={toggleArchived}>{archived ? t('retention.unarchive') : t('retention.archive')}</DropdownMenuItem>
+            {canMakeTrigger ? (
+              <DropdownMenuItem testId="session-make-trigger" onSelect={handleMakeTrigger}>
+                <Zap className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                {t('session.makeTrigger')}
+              </DropdownMenuItem>
+            ) : null}
+            {sessionEnded || repeats ? null : (
+              <>
+                <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { setConfirmControl('finish'); }}>
+                  <span className="flex flex-col">
+                    <span>{t('session.finish')}</span>
+                    <span className="text-[11px] text-muted-foreground">{t('session.finishHint')}</span>
+                  </span>
                 </DropdownMenuItem>
-              ) : null}
-              {sessionEnded || repeats ? null : (
-                <>
-                  <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { setConfirmControl('finish'); }}>
-                    <span className="flex flex-col">
-                      <span>{t('session.finish')}</span>
-                      <span className="text-[11px] text-muted-foreground">{t('session.finishHint')}</span>
-                    </span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem testId="session-control-cancel" destructive disabled={controlBusy} onSelect={() => { setConfirmControl('cancel'); }}>
-                    {t('session.cancel')}
-                  </DropdownMenuItem>
-                </>
-              )}
-            </ActionMenu>
-          )}
+                <DropdownMenuItem testId="session-control-cancel" destructive disabled={controlBusy} onSelect={() => { setConfirmControl('cancel'); }}>
+                  {t('session.cancel')}
+                </DropdownMenuItem>
+              </>
+            )}
+            {isChildSession ? null : (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem testId="session-delete" destructive onSelect={() => { setDeleting(true); }}>{t('retention.delete')}</DropdownMenuItem>
+              </>
+            )}
+          </ActionMenu>
+          <DeleteImpactDialog
+            target={deleting ? { kind: 'session', id: session.id, name: session.title, stops: !sessionEnded } : null}
+            client={retention}
+            onCancel={() => { setDeleting(false); }}
+            onConfirm={deleteSession}
+          />
 
           {chatClient === undefined ? null : <SessionChatToggle open={chatOpen} onToggle={toggleChat} />}
 
@@ -1271,6 +1317,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   key={inspectedInvocationId} invocationId={inspectedInvocationId}
                   loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
                   apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live} asked={inspectedAsked}
+                  loadPromptParts={promptPartsClient.invocationParts}
                   inside={effectiveClient?.getSubRun === undefined ? undefined : { read: insideRead, live: liveInside, watch: watchInside, loadSubRun: effectiveClient.getSubRun, buildTree: buildSubRunTree, readCommand: readProcessCommand }}
                   onClose={(): void => { setInspectedInvocation(null); }}
                 />

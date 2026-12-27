@@ -442,6 +442,42 @@ async fn a_chain_of_three_flows_hands_a_given_value_an_asset_path_and_planned_ca
     Ok(())
 }
 
+/// A read-only folder that holds changes from before a child started does not refuse the
+/// child's work; a change the child makes there still does.
+#[tokio::test]
+async fn changes_in_a_read_only_folder_from_before_the_child_started_are_not_the_childs()
+-> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (d, project) = setup(&root).await?;
+    std::fs::write(
+        root.join("ro").join("before.txt"),
+        "the person's own work\n",
+    )?;
+    let folders = [(0, Some("main")), (1, None)];
+    for (flow, child, ends) in [
+        ("flw_dev_top", "flw_dev", "Completed"),
+        ("flw_ro_top", "flw_ro", "Failed"),
+    ] {
+        let steps = json!([step("outer", 1, "Any")]);
+        let nodes = json!([runs("sub", child, "Any", "outer", json!({}))]);
+        let links = [("start", "out", "sub", "prompt", "Forward")];
+        save(
+            &d,
+            flow,
+            [steps, json!([]), nodes, json!([]), Value::Null],
+            &links,
+        )
+        .await?;
+        let top = run(&d, &project, flow, &folders, Value::Null).await?;
+        assert_eq!(top["status"], ends, "{flow}: {top}");
+        let refused = top.to_string().contains("subflow_readonly_folder_modified");
+        assert_eq!(refused, ends == "Failed", "{flow}: {top}");
+    }
+    d.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_loop_of_two_flow_steps_keeps_the_children_of_both_passes() -> TestResult {
     let tmp = tempfile::TempDir::new()?;

@@ -640,6 +640,7 @@ mod tests {
                 local_server: &LocalServerProbe::NotConfigured,
                 now_utc_ms: 0,
                 repeat: None,
+                off_by_design: &BTreeSet::new(),
             };
             let given: BTreeMap<String, String> = given
                 .map(|w| ("way".to_owned(), w.to_owned()))

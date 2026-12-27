@@ -1,7 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project, Session } from '@prometheon/contracts';
-import { createSpec002ApiClient, describeSessionStand, useSessionStore } from '@prometheon/domain';
+import { createSpec002ApiClient, createSpec003ApiClient, describeSessionStand, useNavigationStore, useSessionStore } from '@prometheon/domain';
 import { makeSession, makeTurn } from '@prometheon/domain/testing';
 import { WorkspacePages } from '../pages/WorkspacePages';
 import { createDefaultPluginRegistry } from '../registry';
@@ -78,5 +78,29 @@ describe("the project's session lists say where and why a session stopped (1440x
     expect(stand()).toBe(describeSessionStand(s));
     expect(screen.getByTestId('project-session-round-ses_s').textContent).toBe('Round 3');
     expect(dashboardLine()).toBeNull();
+  });
+});
+
+describe("the project's Sessions tab: Show archived (1440x900)", () => {
+  beforeEach(() => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    localStorage.clear();
+    useNavigationStore.setState({ archivedShownIn: [] });
+  });
+  afterEach(() => { cleanup(); });
+
+  it('hides archived sessions until Show archived, a stored preference, reads them from the daemon', async () => {
+    const live = session({ id: 'ses_live', title: 'Live' });
+    const old = session({ id: 'ses_old', title: 'Old', archived_at_utc_ms: NOW - 1 });
+    const listSessions = vi.fn(() => Promise.resolve([live, old]));
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:1'), listSessions };
+    render(<ProjectSessionsTab project={PROJECT} sessions={[live, old]} agents={[]} spec003Client={spec003Client} />);
+    expect(screen.getByTestId('project-session-row-ses_live')).toBeTruthy();
+    expect(screen.queryByTestId('project-session-row-ses_old')).toBeNull();
+    fireEvent.click(screen.getByTestId('project-sessions-show-archived'));
+    expect(await screen.findByTestId('project-session-archived-ses_old')).toBeTruthy();
+    expect(listSessions).toHaveBeenCalledWith('prj_1', { includeArchived: true });
+    expect(localStorage.getItem('prometheon.sidebar.v1')).toContain('"archivedShownIn":["sessions"]');
   });
 });

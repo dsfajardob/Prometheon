@@ -692,6 +692,31 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
     expect(useSessionStore.getState().errorMessage).toBeNull();
   });
 
+  it('sends the round the session is in with a gate decision', async () => {
+    const shown = makeSession({ id: 'ses_round', status: 'NeedsYou', current_round: 2 });
+    const gate = {
+      gate_id: 'gat_round',
+      session_id: 'ses_round',
+      kind: 'approve_output' as const,
+      version: 1,
+      prompt: 'Approve spec',
+      opened_at_utc_ms: 1,
+    };
+    useSessionStore.getState().setSessions([shown]);
+    useSessionStore.setState({ gates: [gate] });
+    const stale = new GateConflictError({ error: 'Another round', reason: 'gate_round_stale', current_version: 1 });
+    const decideGate = vi.fn().mockRejectedValue(stale);
+    const ok = await useSessionStore.getState().decideGate(gate, { decision: 'approve' }, {
+      ...createSpec003ApiClient('http://127.0.0.1:4321'),
+      decideGate,
+      getSession: vi.fn<() => Promise<Session>>().mockResolvedValue(shown),
+      listAttention: vi.fn(() => Promise.resolve({ items: [], notices: [], activity: [] })),
+    });
+    expect(ok).toBe(false);
+    expect(decideGate).toHaveBeenCalledWith('ses_round', 'gat_round', { expected_version: 1, decision: { decision: 'approve' }, round: 2 });
+    expect(useSessionStore.getState().lastGateConflictReason).toBe('gate_round_stale');
+  });
+
   it('uses the stored client fallback when addCard is called without a client argument', async () => {
     const base = makeSampleSessionFixture(1_700_000_500_000);
     const serverCard = makeCard({

@@ -1,4 +1,5 @@
 import type {
+  ChosenBranch,
   CompareSessionSide,
   CompareTurnSide,
   SessionCompareResponse,
@@ -229,6 +230,7 @@ import {
   parseNullableOutputKind,
   parseOutputKind,
   Spec002ApiError,
+  deleteWithBranches,
 } from './wireHelpers';
 
 /** One stored event of a session's log: its place in the workspace log and what kind it is. */
@@ -355,7 +357,7 @@ export interface Spec003ApiClient {
     req: CreateDirectoryRequest,
   ): Promise<BrowseDirectoryResponse>;
   /** `top: true` lists only top sessions, the ones no flow step started. */
-  listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean }): Promise<Session[]>;
+  listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean; readonly includeArchived?: boolean }): Promise<Session[]>;
   /** The tree a session belongs to, from its top session down (`GET /api/sessions/{id}/tree`). */
   getSessionTree(sessionId: SessionId): Promise<SessionTreeResponse>;
   /** The tree's frozen flows and where each of its sessions stands (`GET /api/sessions/{id}/pipeline`). */
@@ -372,7 +374,8 @@ export interface Spec003ApiClient {
   ): Promise<Session>;
   /** Replaces the session's YOLO switches live (`PATCH /api/sessions/{id}/yolo`). */
   updateSessionYolo?: (sessionId: SessionId, req: UpdateSessionYoloRequest) => Promise<Session>;
-  deleteSession(sessionId: SessionId): Promise<void>;
+  /** Soft delete; `deleteBranches` are the ticked undelivered branches, taken at purge. */
+  deleteSession(sessionId: SessionId, deleteBranches?: readonly ChosenBranch[]): Promise<void>;
   addSessionTurn(
     sessionId: SessionId,
     req: CreateSessionTurnInput,
@@ -2204,7 +2207,8 @@ function parseGateConflict(value: unknown): GateConflict | null {
   const reason = value['reason'];
   const version = value['current_version'];
   const error = value['error'];
-  if ((reason !== 'stale' && reason !== 'closed' && reason !== 'wrong_kind' && reason !== 'open_comments') || typeof version !== 'number' || typeof error !== 'string') {
+  const known = reason === 'stale' || reason === 'closed' || reason === 'wrong_kind' || reason === 'open_comments' || reason === 'gate_round_stale';
+  if (!known || typeof version !== 'number' || typeof error !== 'string') {
     return null;
   }
   return { error, reason, current_version: version };
@@ -2963,10 +2967,11 @@ export function createSpec003ApiClient(
       );
     },
 
-    listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean }): Promise<Session[]> {
+    listSessions(projectId?: ProjectId, filter?: { readonly top?: boolean; readonly includeArchived?: boolean }): Promise<Session[]> {
       const params = [
         ...(projectId !== undefined ? [`project_id=${encodeURIComponent(projectId)}`] : []),
         ...(filter?.top === true ? ['top=true'] : []),
+        ...(filter?.includeArchived === true ? ['include_archived=true'] : []),
       ];
       const query = params.length > 0 ? `?${params.join('&')}` : '';
       return fetchJson(
@@ -3050,11 +3055,8 @@ export function createSpec003ApiClient(
       );
     },
 
-    deleteSession(sessionId: SessionId): Promise<void> {
-      return fetchVoid(
-        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}`,
-        { method: 'DELETE' },
-      );
+    deleteSession(sessionId: SessionId, deleteBranches?: readonly ChosenBranch[]): Promise<void> {
+      return fetchVoid(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}`, deleteWithBranches(deleteBranches));
     },
 
     addSessionTurn(
@@ -3640,10 +3642,10 @@ export function createSpec003ApiClient(
 
 const PROMPT_PART_ORIGINS: readonly PromptPartOrigin[] = [
   'AgentSystem', 'ProjectInstruction', 'ProjectFolders', 'SkillsAndRules', 'LibrarySkills',
-  'PinnedContext', 'PluginContext', 'MainTemplate', 'HandoffBrief', 'CardContext', 'PeerQuestion', 'RuntimeFooter',
-  'ArtDirection',
+  'PinnedContext', 'PluginContext', 'PluginSkill', 'MainTemplate', 'HandoffBrief', 'CardContext', 'PeerQuestion', 'RuntimeFooter',
+  'ArtDirection', 'HandedInput',
 ];
-function parsePromptPartOrigin(v: unknown, f: string): PromptPartOrigin {
+export function parsePromptPartOrigin(v: unknown, f: string): PromptPartOrigin {
   const origin = PROMPT_PART_ORIGINS.find((o) => o === v);
   if (origin === undefined) throw new Error(`Invalid PromptPartOrigin for ${f}`);
   return origin;

@@ -93,13 +93,13 @@ describe('Custom turns in session screens (1440x900)', () => {
     expect(screen.getByTestId('turn-gate-go-on').textContent).toBe('Continue');
     fireEvent.click(screen.getByTestId('turn-gate-go-on'));
     await waitFor(() => { expect(posts).toHaveLength(2); });
-    expect(posts[1]).toEqual({ url: 'http://daemon.test/api/sessions/ses_custom/gates/gate_wait/decide', body: { expected_version: 1, decision: { decision: 'approve' } } });
+    expect(posts[1]).toEqual({ url: 'http://daemon.test/api/sessions/ses_custom/gates/gate_wait/decide', body: { expected_version: 1, round: 1, decision: { decision: 'approve' } } });
 
     fireEvent.click(screen.getByTestId('turn-gate-menu'));
     fireEvent.click(screen.getByTestId('turn-gate-stop'));
     fireEvent.click(await screen.findByTestId('turn-gate-stop-accept'));
     await waitFor(() => { expect(posts).toHaveLength(3); });
-    expect(posts[2]).toEqual({ url: 'http://daemon.test/api/sessions/ses_custom/gates/gate_wait/decide', body: { expected_version: 1, decision: { decision: 'stop' } } });
+    expect(posts[2]).toEqual({ url: 'http://daemon.test/api/sessions/ses_custom/gates/gate_wait/decide', body: { expected_version: 1, round: 1, decision: { decision: 'stop' } } });
     expect(container.innerHTML).not.toMatch(FORBIDDEN_CLASSES);
   });
 
