@@ -1073,7 +1073,7 @@ describe('where each card is (WORK-04)', () => {
     expect(light.className).toContain('size-2');
     expect(light.className).toContain('animate-pulse');
     expect(screen.getByTestId('graph-agent-card-count-trn_build-agt_dev').textContent).toBe('5 cards');
-    expect(screen.getByTestId('graph-agent-card-count-trn_build-agt_dev').querySelector('.tabular-nums')?.textContent).toBe('5');
+    expect(screen.getByTestId('graph-agent-card-count-trn_build-agt_dev').querySelector('.tabular-nums')?.textContent).toBe('5 cards');
     expect(screen.getByTestId('graph-card-chip-C-1').textContent).toBe('C-1 2/31');
     expect(screen.getByTestId('graph-card-chip-C-1').title).toBe('C-1: loop 2 of 3, sent back once');
     expect(screen.getByTestId('graph-card-sent-back-C-1')).toBeDefined();
