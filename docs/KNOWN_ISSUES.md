@@ -31,6 +31,7 @@ they run alone in `make check-timing`.
 | 16 | Asset tools library | The Library creates tools as `local-mcp-<name>`, but the shipped Model and Sprite makers need `blender-mcp` and `aseprite-mcp`, so they stay off. | Audit item 36. | no |
 | 17 | Command palette | "Nothing found yet." shows while Go to or Needs you rows match; Cmd/Ctrl-K opens over an open dialog. | Audit EPC-011 (SEARCH #10). | no |
 | 18 | Coordinator chat tests | `a_plain_message_is_answered…` in `coordinator_chat_integration` is on the flaky list. | Audit EPC-011 follow-ups; needs a test run on `dev`. | yes |
+| 26 | Diagnostics | `GET /api/diagnostics` answers 404 on `feature/EPC-019-QUALITY`: the route and the Diagnostics page come with `feature/EPC-019-INSTALL` (INSTALL-02/03). | Ignored test `diagnostics_report_names_each_prerequisite_and_its_fix` in `crates/flow-daemon/tests/acceptance_diagnostics_integration.rs` (QUALITY-02); un-ignore it once INSTALL is merged. | no |
 
 ## Documented limitations
 
@@ -39,7 +40,7 @@ they run alone in `make check-timing`.
 | 19 | Test suite | Five timing tests are `#[ignore]`d and run only by `make check-timing`: `timing_log_burst_coalesces_into_few_frames`, `timing_cancellation_cleans_up_within_two_seconds`, `timing_sigkill_escalation_follows_the_grace_period_closely` (flow-harnesses `harness_e2e`), `timing_cancel_active_run_kills_grandchild_within_2s`, `timing_burst_logs_are_stored_compacted` (flow-daemon `daemon_integration`). | Their bounds depend on machine load, so they can fail on a loaded shared machine or CI runner (QUALITY-01). Run them on an idle machine. | yes |
 | 20 | Desktop launcher | In the desktop app, `prometheon stop` cannot shut down the daemon embedded in the app process. | The embedded daemon runs inside the Tauri app process; open until INSTALL-04 lands. Quit the app instead. | no |
 | 21 | Uninstall (Windows) | Uninstall cannot delete the running `prometheon` binary. | Windows does not let a running executable be deleted; delete the file by hand after it exits. | no |
-| 22 | Acceptance coverage | No browser end-to-end tests. | EPC-019 ruling: coverage is the daemon integration tests plus the UI tests; no new dependency (Playwright) is added. | no |
+| 22 | Acceptance coverage | No browser end-to-end tests. | EPC-019 ruling: coverage is the daemon integration tests plus the UI tests; no new dependency (Playwright) is added. The acceptance stories run as daemon tests (`acceptance_stories_integration`, `acceptance_diagnostics_integration`) over `tests/acceptance/fixtures/acceptance-flow.json` (QUALITY-02). | no |
 | 23 | Reference benchmark | `scripts/benchmark-reference.mjs` runs only with `--authorized` and never in tests or CI. A run on a plan whose CLI reports no cost scores the cost check as failed (cost unknown). | It runs real CLIs and may cost money; a missing cost is never taken as zero. | no |
 | 24 | Sub-agent tracing | Pi and Hermes do not report sub-agents, so none are shown for them. | Their streams carry no sub-agent lines (audit EPC-012). | no |
 | 25 | CI (Linux) | The Linux job installs Tauri's system libraries with `apt-get` before `make check`. | `cargo clippy --workspace` builds `flow-tauri`, which links WebKitGTK. | no |
