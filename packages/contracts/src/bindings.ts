@@ -7220,6 +7220,18 @@ export type PlanWorthSummary = {
 	multiplier?: number | null,
 };
 
+/**
+ *  The `/ws/global` frame sent after plan readings or a limit hit were saved: the app reads
+ *  `GET /api/plans` again. It carries nothing else, is never stored and has no sequence number
+ *  (`seq` is 0); it is told from the stream's other frames by its `plans_changed` field.
+ */
+export type PlansChangedFrame = {
+	seq: number,
+	ts_utc_ms: number,
+	/**  Always `true`. */
+	plans_changed: boolean,
+};
+
 /**  `GET /api/plans`: every CLI's windows and recent limit hits, over the known workspaces. */
 export type PlansOverviewResponse = {
 	windows: PlanWindowState[],

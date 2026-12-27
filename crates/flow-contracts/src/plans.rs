@@ -159,6 +159,31 @@ pub struct PlansOverviewResponse {
     pub stores_left_out: u32,
 }
 
+/// The `/ws/global` frame sent after plan readings or a limit hit were saved: the app reads
+/// `GET /api/plans` again. It carries nothing else, is never stored and has no sequence number
+/// (`seq` is 0); it is told from the stream's other frames by its `plans_changed` field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PlansChangedFrame {
+    #[specta(type = specta_typescript::Number)]
+    pub seq: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub ts_utc_ms: i64,
+    /// Always `true`.
+    pub plans_changed: bool,
+}
+
+impl PlansChangedFrame {
+    /// The frame for a save seen at `ts_utc_ms`.
+    #[must_use]
+    pub const fn new(ts_utc_ms: i64) -> Self {
+        Self {
+            seq: 0,
+            ts_utc_ms,
+            plans_changed: true,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

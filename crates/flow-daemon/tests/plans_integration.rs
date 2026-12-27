@@ -17,6 +17,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -36,7 +37,11 @@ use flow_daemon::{
 use flow_harnesses::{DefaultHarnessRegistry, HeadlessHarnessAdapter};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::mpsc;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::mpsc,
+};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
@@ -552,5 +557,83 @@ async fn the_plans_page_serves_facts_and_never_asks_a_cli() -> TestResult {
         json!({"warn_percent": 70, "critical_percent": 90})
     );
     assert_eq!(body["windows"][0]["level"], json!("warning"));
+    Ok(())
+}
+
+/// A socket on `/ws/global`, upgraded.
+async fn global(d: &RunningDaemon) -> TestResult<TcpStream> {
+    let mut stream = TcpStream::connect(d.addr()).await?;
+    let req = format!(
+        "GET /ws/global HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nUpgrade: websocket\r\n\
+         Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n",
+        d.addr(),
+        d.origin()
+    );
+    stream.write_all(req.as_bytes()).await?;
+    let (mut head, mut byte) = (Vec::new(), [0_u8; 1]);
+    while !head.ends_with(b"\r\n\r\n") {
+        if stream.read(&mut byte).await? == 0 {
+            return Err("closed during the upgrade".into());
+        }
+        head.push(byte[0]);
+    }
+    if !head.starts_with(b"HTTP/1.1 101") {
+        return Err(String::from_utf8_lossy(&head).into_owned().into());
+    }
+    Ok(stream)
+}
+
+/// The next text frame with a `plans_changed` field, within 20 seconds (a server's frames are
+/// not masked).
+async fn plans_frame(stream: &mut TcpStream) -> TestResult<PlansChangedFrame> {
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let mut head = [0_u8; 2];
+        tokio::time::timeout_at(until, stream.read_exact(&mut head))
+            .await
+            .map_err(|_| "no plans_changed frame within 20 s")??;
+        let len = match head[1] & 0x7f {
+            126 => usize::from(stream.read_u16().await?),
+            127 => usize::try_from(stream.read_u64().await?)?,
+            n => usize::from(n),
+        };
+        let mut payload = vec![0_u8; len];
+        stream.read_exact(&mut payload).await?;
+        if head[0] & 0x0f == 0x1 {
+            let frame: Value = serde_json::from_slice(&payload)?;
+            if frame.get("plans_changed").is_some() {
+                return Ok(serde_json::from_value(frame)?);
+            }
+        }
+    }
+}
+
+/// A run that prints a window, with the daemon's limit holds: every open `/ws/global` is sent
+/// one `plans_changed` frame (the contract's frame, `seq` 0) once the reading is saved.
+#[tokio::test]
+async fn a_saved_reading_reaches_the_global_stream_as_its_frame() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(Counting(Arc::new(AtomicUsize::new(0))));
+    let d = start_daemon_with_detector(support::accepted(config), detector).await?;
+    let mut tab = global(&d).await?;
+    let store = WorkspaceStores::new().open(ws.path()).await?;
+    let adapter = Arc::new(Printed(
+        Mutex::new(vec![window(0.3)]),
+        false,
+        AtomicUsize::new(0),
+    ));
+    let mut run = runner(adapter, "ClaudeCode");
+    run.holds = Some(d.state().limit_holds.clone());
+    let started = now_utc_ms();
+    run.run(&store, request(plan(ws.path())?)).await;
+    let frame = plans_frame(&mut tab).await?;
+    assert_eq!((frame.seq, frame.plans_changed), (0, true));
+    assert!(frame.ts_utc_ms >= started, "{frame:?}");
     Ok(())
 }
