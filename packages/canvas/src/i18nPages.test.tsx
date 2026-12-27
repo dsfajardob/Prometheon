@@ -1,13 +1,17 @@
+import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { windowNotes } from '@prometheon/contracts';
+import { planRing, windowNotes } from '@prometheon/contracts';
 import type { ActivityDay, ActivityMetric, PlanWindowState } from '@prometheon/contracts';
 import { setLocale, translate } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
 import { describeDay } from './home/ActivityCalendarSection';
+import { CommitIdentityChip } from './home/CommitIdentityChip';
+import AppearanceSection from './settings/AppearanceSection';
+import NotificationsSection from './settings/NotificationsSection';
 import { BUILTIN_SETTINGS_SECTION_PLUGINS } from './settings/builtinSections';
 import { searchSettings } from './settings/settingsSearch';
 
-afterEach(() => { setLocale('en'); });
+afterEach(() => { cleanup(); setLocale('en'); });
 
 const DAY: ActivityDay = {
   day_iso: '2026-12-01', in_range: true, sessions: 1, delivered_cards: 3, tokens: 1500, plan_share_used: 0.42,
@@ -50,5 +54,17 @@ describe('settings, plans and Home pages in Spanish (LANGUAGE-05)', () => {
     };
     expect(windowNotes(w, now)).toEqual(['resets in 2h 05m', 'read 1d 2h ago']);
     expect(windowNotes(w, now, (code, params) => translate('es', `plans.text.${code}`, params))).toEqual(['se renueva en 2 h 05 min', 'leído hace 1 d 2 h']);
+    const view = { windows: [w], atLimit: ['Codex'], nowUtcMs: now };
+    expect(planRing(view, 'Codex')?.text).toBe('Plan limit reached, 5 hours window 40% used');
+    expect(planRing(view, 'Codex', (code, params) => translate('es', `plans.text.${code}`, params))?.text).toBe('Límite del plan alcanzado, ventana 5 hours con 40 % usado');
+  });
+
+  it('draws the settings sections and the commit chip in Spanish (LANGUAGE-05C)', () => {
+    setLocale('es');
+    render(<><AppearanceSection onDirtyChange={(): void => undefined} focusedEntryId={null} /><NotificationsSection onDirtyChange={(): void => undefined} focusedEntryId={null} /></>);
+    expect(Array.from(screen.getByTestId('settings-motion-select').querySelectorAll('option')).map((o) => o.textContent)).toEqual(['Seguir el sistema', 'Reducido']);
+    expect(screen.getByTestId('settings-notifications-test').textContent).toBe('Enviar una prueba');
+    render(<CommitIdentityChip global={{ global: null, stale: false, read: true, folders: [] }} anyFolderDiffers={false} checking={false} onCheckAgain={(): void => undefined} />);
+    expect(screen.getByTestId('home-commit-identity-label').textContent).toBe('Sin identidad de Git');
   });
 });

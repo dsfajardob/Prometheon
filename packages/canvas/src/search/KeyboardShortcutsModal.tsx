@@ -101,7 +101,7 @@ function isMessageKey(key: string): key is MessageKey {
 }
 
 /** A shortcut's description in the app's language; one the catalog lacks keeps the registry's English. */
-function shortcutLabel(shortcut: KeyboardShortcut, t: (key: MessageKey) => string): string {
+export function shortcutLabel(shortcut: KeyboardShortcut, t: (key: MessageKey) => string): string {
   const key = `shortcuts.item.${shortcut.id}`;
   return isMessageKey(key) ? t(key) : shortcut.description;
 }

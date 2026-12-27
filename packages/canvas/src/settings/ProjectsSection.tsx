@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { Project, ProjectId, SettingsSectionProps } from '@prometheon/contracts';
 import { useAppSettingsStore, useNavigationStore, useProjectStore } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
-import { Button, FIELD_CLASS, FolderPickerModal, SectionHeading, SettingRow } from '@prometheon/ui';
+import { Button, FIELD_CLASS, FolderPickerModal, SectionHeading, SettingRow, getLocale, translate, useI18n } from '@prometheon/ui';
 import { FolderOpen } from 'lucide-react';
 import { SettingsClientsContext } from './SettingsPage';
 
@@ -15,7 +15,7 @@ export function projectOverrideCount(project: Project): number {
 }
 
 function overridesText(count: number): string {
-  return count === 0 ? 'No overrides' : `${String(count)} ${count === 1 ? 'override' : 'overrides'}`;
+  return translate(getLocale(), count === 0 ? 'settings.projects.noOverrides' : count === 1 ? 'settings.projects.override.one' : 'settings.projects.override.other', { n: count });
 }
 
 /** Opens the project's own Settings tab, where its overrides are changed. */
@@ -34,6 +34,7 @@ export default function ProjectsSection(props: SettingsSectionProps): ReactEleme
   const fieldErrors = useAppSettingsStore((s) => s.fieldErrors);
   const projects = useProjectStore((s) => s.projects);
   const [pickerOpen, setPickerOpen] = useState<boolean>(false);
+  const { t } = useI18n();
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect((): void => {
@@ -52,33 +53,33 @@ export default function ProjectsSection(props: SettingsSectionProps): ReactEleme
     <div className="flex max-w-2xl flex-col gap-8" data-testid="settings-section-projects">
       <div className="flex flex-col">
         <SettingRow
-          label="Default folder for new projects" description="The folder the folder picker opens in when you add a project."
+          label={t('settings.entry.workspace-root')} description={t('settings.projects.rootHint')}
           source={root !== null ? 'user' : 'app_default'} error={fieldErrors['workspace_root']}
           testId="settings-workspace-root" focused={focusedEntryId === 'workspace-root'}
         >
           {(control) => (
             <div className="flex items-center gap-2">
               <input
-                {...control} type="text" readOnly disabled={disabled} value={root ?? ''} placeholder="Choose a folder..."
+                {...control} type="text" readOnly disabled={disabled} value={root ?? ''} placeholder={t('settings.projects.choose')}
                 data-testid="settings-workspace-root-input" aria-invalid={fieldErrors['workspace_root'] !== undefined}
                 className={`${FIELD_CLASS} w-64 font-mono`}
               />
               {onBrowseDirectory !== undefined ? (
                 <Button type="button" variant="secondary" size="sm" disabled={disabled} testId="settings-workspace-root-browse" onClick={(): void => { setPickerOpen(true); }}>
-                  <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" /><span>Browse</span>
+                  <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" /><span>{t('settings.storage.browse')}</span>
                 </Button>
               ) : null}
               {root !== null ? (
-                <Button type="button" variant="ghost" size="sm" disabled={disabled} testId="settings-workspace-root-clear" onClick={(): void => { saveRoot(null); }}>Clear</Button>
+                <Button type="button" variant="ghost" size="sm" disabled={disabled} testId="settings-workspace-root-clear" onClick={(): void => { saveRoot(null); }}>{t('settings.projects.clear')}</Button>
               ) : null}
             </div>
           )}
         </SettingRow>
       </div>
       <div ref={listRef} tabIndex={-1} className="flex flex-col rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <SectionHeading title="Projects" hint="Open a project to change what it sets for itself." />
+        <SectionHeading title={t('settings.section.projects')} hint={t('settings.projects.listHint')} />
         {projects.length === 0 ? (
-          <p className="py-3 text-xs text-muted-foreground" data-testid="settings-projects-empty">No projects yet.</p>
+          <p className="py-3 text-xs text-muted-foreground" data-testid="settings-projects-empty">{t('settings.projects.empty')}</p>
         ) : (
           <ul className="flex flex-col divide-y divide-border" data-testid="settings-projects-list">
             {projects.map((project) => {
@@ -96,7 +97,7 @@ export default function ProjectsSection(props: SettingsSectionProps): ReactEleme
                       <span className="block truncate font-mono text-xs text-muted-foreground">{project.root_path}</span>
                     </span>
                     {project.available === false ? (
-                      <span className="shrink-0 text-xs text-status-warning" data-testid={`settings-project-${project.id}-missing`}>Folder not found</span>
+                      <span className="shrink-0 text-xs text-status-warning" data-testid={`settings-project-${project.id}-missing`}>{t('settings.projects.missing')}</span>
                     ) : null}
                     <span className="shrink-0 text-xs text-muted-foreground tabular-nums" data-testid={`settings-project-${project.id}-overrides`}>
                       {overridesText(count)}
@@ -110,7 +111,7 @@ export default function ProjectsSection(props: SettingsSectionProps): ReactEleme
       </div>
       {onBrowseDirectory !== undefined ? (
         <FolderPickerModal
-          isOpen={pickerOpen} title="Select Default Folder for New Projects" initialPath={root ?? undefined}
+          isOpen={pickerOpen} title={t('settings.projects.pickTitle')} initialPath={root ?? undefined}
           onBrowse={onBrowseDirectory} onCheckFolder={onCheckDirectory} onCreateFolder={onCreateDirectory}
           onSelect={(p): void => { setPickerOpen(false); saveRoot(p); }}
           onClose={(): void => { setPickerOpen(false); }}

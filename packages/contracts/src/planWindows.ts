@@ -72,11 +72,14 @@ export function planMeterView(overview: PlansOverviewResponse, nowUtcMs: number)
 export const WINDOW_NOT_REPORTED = 'not reported';
 
 /** The sentences the plan helpers write, by code; the UI fills them from its catalog. */
-export type PlanTextCode = 'notReported' | 'underMinute' | 'spanDays' | 'spanHours' | 'spanMinutes' | 'resetAgo' | 'resetsIn' | 'readAgo';
+export type PlanTextCode = 'notReported' | 'underMinute' | 'spanDays' | 'spanHours' | 'spanMinutes' | 'resetAgo' | 'resetsIn' | 'readAgo'
+  | 'limitReached' | 'limitReachedWindow' | 'ring' | 'ringNote';
 export type PlanText = (code: PlanTextCode, params: Readonly<Record<string, string | number>>) => string;
 const ENGLISH: Readonly<Record<PlanTextCode, string>> = {
   notReported: WINDOW_NOT_REPORTED, underMinute: 'under a minute', spanDays: '{d}d {h}h', spanHours: '{h}h {m}m', spanMinutes: '{m}m',
   resetAgo: 'reset {span} ago: not known until the CLI runs again', resetsIn: 'resets in {span}', readAgo: 'read {span} ago',
+  limitReached: 'Plan limit reached', limitReachedWindow: 'Plan limit reached, {label} window {percent}% used',
+  ring: 'Plan, {label} window: {percent}% used', ringNote: 'Plan, {label} window: {percent}% used, {note}',
 };
 /** English, for callers that pass no translator. */
 export const PLAN_TEXT_EN: PlanText = (code, params) => ENGLISH[code].replace(/\{(\w+)\}/gu, (whole, name: string) => String(params[name] ?? whole));
@@ -142,17 +145,17 @@ export interface PlanRing {
 
 /** Calm below the warning, amber with its number from it, red from critical or at a limit, no
  *  colour for a stale reading without a reset; `null` when the CLI reported nothing. */
-export function planRing(view: PlanMeterView | null, harnessId: string | null): PlanRing | null {
+export function planRing(view: PlanMeterView | null, harnessId: string | null, say: PlanText = PLAN_TEXT_EN): PlanRing | null {
   if (view === null || harnessId === null) return null;
   const w = tightestWindow(view.windows, harnessId);
   const share = w === null ? null : windowShare(w);
   const percent = share === null ? null : Math.round(share);
   if (view.atLimit.includes(harnessId)) {
-    return { tone: 'red', percent, text: percent === null ? 'Plan limit reached' : `Plan limit reached, ${w?.sample.label ?? ''} window ${String(percent)}% used` };
+    return { tone: 'red', percent, text: percent === null ? say('limitReached', {}) : say('limitReachedWindow', { label: w?.sample.label ?? '', percent }) };
   }
   if (w === null || percent === null) return null;
-  const note = uncolouredNote(w, view.nowUtcMs);
-  const text = `Plan, ${w.sample.label} window: ${String(percent)}% used${note === null ? '' : `, ${note}`}`;
+  const note = uncolouredNote(w, view.nowUtcMs, say);
+  const text = note === null ? say('ring', { label: w.sample.label, percent }) : say('ringNote', { label: w.sample.label, percent, note });
   return { tone: windowTone(w), percent, text };
 }
 
