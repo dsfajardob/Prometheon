@@ -13,7 +13,7 @@ import {
 import type { LibraryApiClient, OverridesApiClient, Spec002ApiClient } from '@prometheon/domain';
 import { ModelControl, OutputPathField, formatOverrideLayerLabel } from '@prometheon/nodes';
 import type { ModelControlChange } from '@prometheon/nodes';
-import { Badge, Button, ErrorBanner, Input, PageContainer, PageHeader, cn } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, Input, PageContainer, PageHeader, cn, getLocale, translate, useI18n } from '@prometheon/ui';
 import { ChevronDown, ChevronRight, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { CompactLibraryPanel } from '../library/CompactLibraryPanel';
 import { resolveApiBaseUrl } from '../origin';
@@ -155,13 +155,14 @@ function ProvenanceMeta(props: {
   readonly onReset: () => void;
 }): ReactElement {
   const { layer, boundLayer, resetTestId, badgeTestId, onReset } = props;
+  const { t } = useI18n();
   return (
     <div className="flex items-center gap-1.5">
       <Badge variant="outline" testId={badgeTestId}>{formatOverrideLayerLabel(layer)}</Badge>
       {layer === boundLayer ? (
         <Button variant="link" size="xs" testId={resetTestId} onClick={onReset} className="h-auto px-0 py-0 text-[11px]">
           <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>Reset</span>
+          <span>{t('ui.setting.reset')}</span>
         </Button>
       ) : null}
     </div>
@@ -244,7 +245,7 @@ export function AssetOutputPathOverride(props: AssetOutputPathOverrideProps): Re
         <ProvenanceMeta layer={used.layer} boundLayer={boundLayer} badgeTestId={`${id}-layer`} resetTestId={`${id}-reset`} onReset={(): void => { onChange(null); }} />
       </div>
       <OutputPathField
-        id={id} label="Save files in" value={draft} assetPaths={assetPaths} onAddAssetPath={addAssetPath} exampleWay={worker.ways[0]}
+        id={id} label={translate(getLocale(), 'assetWorker.saveIn')} value={draft} assetPaths={assetPaths} onAddAssetPath={addAssetPath} exampleWay={worker.ways[0]}
         onChange={(next): void => { setDraft(next); if (wrapRef.current?.contains(document.activeElement) !== true) commit(next); }}
       />
     </div>
@@ -291,12 +292,13 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
   } = props;
   const [envDraft, setEnvDraft] = useState<string>('');
   const [envError, setEnvError] = useState<string | null>(null);
+  const { t } = useI18n();
 
   function addEnvName(): void {
     const trimmed = envDraft.trim();
     if (trimmed.length === 0) return;
     if (trimmed.includes('=') || !ENV_NAME_RE.test(trimmed)) {
-      setEnvError('Variable name only (letters, numbers, underscores; no =value).');
+      setEnvError(translate(getLocale(), 'projectOverrides.envInvalid'));
       return;
     }
     setEnvError(null);
@@ -310,7 +312,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
     <div className="grid gap-3 pt-1 md:grid-cols-2">
       <div className="flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2">
-          <label htmlFor={`override-context-${targetKey}`} className="text-[11px] font-medium text-muted-foreground">Context mode</label>
+          <label htmlFor={`override-context-${targetKey}`} className="text-[11px] font-medium text-muted-foreground">{t('agentForm.contextMode')}</label>
           <ProvenanceMeta
             layer={contextProvenance.layer} boundLayer={boundLayer}
             badgeTestId={`override-context-provenance-${targetKey}`} resetTestId={`override-context-reset-${targetKey}`}
@@ -325,14 +327,14 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
             contextProvenance.layer !== boundLayer ? 'text-muted-foreground' : 'text-foreground',
           )}
         >
-          <option value="fresh">Fresh</option>
-          <option value="resume">Resume</option>
+          <option value="fresh">{t('agentForm.fresh')}</option>
+          <option value="resume">{t('agentForm.resume')}</option>
         </select>
       </div>
 
       <div className="flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium text-muted-foreground">Env var names (names only)</span>
+          <span className="text-[11px] font-medium text-muted-foreground">{t('agentDialogs.env.label')}</span>
           <ProvenanceMeta
             layer={envProvenance.layer} boundLayer={boundLayer}
             badgeTestId={`override-env-provenance-${targetKey}`} resetTestId={`override-env-reset-${targetKey}`}
@@ -341,12 +343,12 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
         </div>
         <div className="flex items-center gap-1.5">
           <Input
-            type="text" value={envDraft} placeholder="ENV_VAR_NAME" ariaLabel={`Add environment variable name for ${targetKey}`}
+            type="text" value={envDraft} placeholder="ENV_VAR_NAME" ariaLabel={t('projectOverrides.envAdd', { target: targetKey })}
             testId={`override-env-input-${targetKey}`} className="h-8 font-mono text-xs"
             onChange={(e): void => { setEnvDraft(e.currentTarget.value); if (envError !== null) setEnvError(null); }}
             onKeyDown={(e): void => { if (e.key === 'Enter') { e.preventDefault(); addEnvName(); } }}
           />
-          <Button variant="secondary" size="sm" testId={`override-env-add-${targetKey}`} onClick={addEnvName}><span>Add</span></Button>
+          <Button variant="secondary" size="sm" testId={`override-env-add-${targetKey}`} onClick={addEnvName}><span>{t('agentDialogs.env.add')}</span></Button>
         </div>
         {envError !== null ? <p className="text-[11px] text-destructive">{envError}</p> : null}
         {envNames.length > 0 ? (
@@ -354,7 +356,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
             {envNames.map((name) => (
               <span key={name} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
                 <span>{name}</span>
-                <button type="button" aria-label={`Remove ${name}`} onClick={(): void => { onChangeEnvNames(envNames.filter((n) => n !== name)); }} className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground hover:text-foreground">
+                <button type="button" aria-label={t('agentDialogs.env.remove', { name })} onClick={(): void => { onChangeEnvNames(envNames.filter((n) => n !== name)); }} className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground hover:text-foreground">
                   <X className="h-2.5 w-2.5" aria-hidden="true" />
                 </button>
               </span>
@@ -370,7 +372,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
               id={`override-brain-write-${targetKey}`} type="checkbox" data-testid={`override-brain-write-toggle-${targetKey}`}
               checked={brainWrite} onChange={(e): void => { onChangeBrainWrite(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
             />
-            <span className="font-medium">May write to the Brain</span>
+            <span className="font-medium">{t('agentForm.brainWrite')}</span>
           </label>
           <ProvenanceMeta
             layer={brainWriteProvenance.layer} boundLayer={boundLayer}
@@ -387,7 +389,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
               id={`override-knowledge-enabled-${targetKey}`} type="checkbox" data-testid={`override-knowledge-enabled-toggle-${targetKey}`}
               checked={knowledgeEnabled} onChange={(e): void => { onChangeKnowledgeEnabled(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
             />
-            <span className="font-medium">Project knowledge</span>
+            <span className="font-medium">{t('agentForm.knowledge')}</span>
           </label>
           <ProvenanceMeta
             layer={knowledgeProvenance.layer} boundLayer={boundLayer}
@@ -403,7 +405,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
             <span className="max-w-36 truncate">{item.name}</span>
             <span className="text-[10px] text-muted-foreground">{formatOverrideLayerLabel(layer)}</span>
             <button
-              type="button" aria-label={`Detach ${item.name}`} data-testid={`override-lib-detach-${targetKey}-${item.id}`}
+              type="button" aria-label={t('agentCard.detach', { name: item.name })} data-testid={`override-lib-detach-${targetKey}-${item.id}`}
               onClick={(): void => { onDetachLibraryItem(item.id); }}
               className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground"
             >
@@ -415,8 +417,8 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
           <span key={`removed-${item.id}`} data-testid={`override-lib-removed-chip-${targetKey}-${item.id}`} className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground line-through opacity-75">
             <span className="max-w-36 truncate">{item.name}</span>
             {onRestoreLibraryItem !== undefined ? (
-              <button type="button" aria-label={`Restore ${item.name}`} data-testid={`override-lib-restore-${targetKey}-${item.id}`} onClick={(): void => { onRestoreLibraryItem(item.id); }} className="ml-0.5 cursor-pointer font-medium text-primary no-underline hover:underline">
-                Restore
+              <button type="button" aria-label={t('agentCard.restore', { name: item.name })} data-testid={`override-lib-restore-${targetKey}-${item.id}`} onClick={(): void => { onRestoreLibraryItem(item.id); }} className="ml-0.5 cursor-pointer font-medium text-primary no-underline hover:underline">
+                {t('flows.deleted.restore')}
               </button>
             ) : null}
           </span>
@@ -424,7 +426,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
         {canAttach && pickedItem !== null ? (
           <Button variant="secondary" size="sm" testId={`override-attach-picked-${targetKey}`} onClick={(): void => { onAttachLibraryItem(pickedItem.id); }} className="h-6 px-2 text-[11px]">
             <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>Attach {pickedItem.name}</span>
+            <span>{t('agentCard.attachNamed', { name: pickedItem.name })}</span>
           </Button>
         ) : null}
       </div>
@@ -437,6 +439,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
     projectId, projectName, agents, harnesses, projectFlows = [],
     overridesClient, libraryClient, onOpenLibrary, showLibraryPanel = true, className,
   } = props;
+  const { t } = useI18n();
   const apiBaseUrl = resolveApiBaseUrl();
   const resolvedClient = useMemo<OverridesApiClient>(
     () => overridesClient ?? createOverridesApiClient(apiBaseUrl),
@@ -520,7 +523,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
       useOverridesStore.setState(
         err instanceof OverridesConflictError
           ? { loading: false, conflictMessage: err.detail }
-          : { loading: false, error: err instanceof Error ? err.message : 'Failed to reset field' },
+          : { loading: false, error: err instanceof Error ? err.message : translate(getLocale(), 'projectOverrides.resetFailed') },
       );
     }
   }
@@ -597,8 +600,8 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
           <div className="flex min-w-0 items-center gap-2">
             <h3 className="truncate text-sm font-semibold text-foreground">{agent.name}</h3>
             <span className="truncate text-xs text-muted-foreground">{agent.role}</span>
-            <Badge tone="neutral">{agent.project_id === projectId ? 'Project' : 'Global'}</Badge>
-            {resolved?.runnable === false ? <Badge tone="warning" title={resolved.not_runnable_reason ?? 'Not runnable'}>Not runnable</Badge> : null}
+            <Badge tone="neutral">{agent.project_id === projectId ? t('modelControl.layer.project') : t('projectOverrides.global')}</Badge>
+            {resolved?.runnable === false ? <Badge tone="warning" title={resolved.not_runnable_reason ?? t('projectOverrides.notRunnable')}>{t('projectOverrides.notRunnable')}</Badge> : null}
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="flex items-center gap-1.5">
@@ -607,13 +610,13 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
                 onClick={(): void => { void savePatch(agent.id, { enabled: !effectiveEnabled }); }}
                 className={cn('inline-flex h-7 cursor-pointer items-center rounded-md border px-2.5 text-xs font-medium transition-colors', effectiveEnabled ? 'border-status-success/40 bg-status-success/10 text-foreground' : 'border-border bg-muted text-muted-foreground')}
               >
-                <span>{effectiveEnabled ? 'Enabled' : 'Disabled'}</span>
+                <span>{effectiveEnabled ? t('library.enabled') : t('nodes.disabled')}</span>
               </button>
               <ProvenanceMeta layer={enabledProv.layer} boundLayer="project" badgeTestId={`override-enabled-provenance-${agent.id}`} resetTestId={`override-enabled-reset-${agent.id}`} onReset={(): void => { void resetFields(agent.id, row, ['enabled']); }} />
             </div>
             {hasActivePatch(patch) ? (
               <Button variant="ghost" size="xs" testId={`override-reset-row-${agent.id}`} onClick={(): void => { void resetRow(agent.id); }}>
-                <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>Reset all</span>
+                <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('projectOverrides.resetAll')}</span>
               </Button>
             ) : null}
           </div>
@@ -621,7 +624,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
 
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-muted-foreground">Model &amp; effort</span>
+            <span className="text-[11px] font-medium text-muted-foreground">{t('nodes.agent.modelEffort')}</span>
             {modelProv.layer === 'project' || effortProv.layer === 'project' ? (
               <Badge variant="outline" testId={`override-model-layer-${agent.id}`}>{formatOverrideLayerLabel('project')}</Badge>
             ) : null}
@@ -683,24 +686,24 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
   }));
 
   return (
-    <section data-testid="project-agents-overrides-view" aria-label={projectName !== undefined ? `${projectName} agent overrides` : 'Project agent overrides'} className={cn('w-full text-foreground', className)}>
+    <section data-testid="project-agents-overrides-view" aria-label={projectName !== undefined ? t('projectOverrides.ariaNamed', { name: projectName }) : t('projectOverrides.title')} className={cn('w-full text-foreground', className)}>
       <PageContainer width="wide" className="gap-5">
-        <PageHeader level={2} title="Project agent overrides" description="Tune model, context mode, environment variable names, and Library items for this project without changing global agent definitions." />
+        <PageHeader level={2} title={t('projectOverrides.title')} description={t('projectOverrides.lead')} />
 
         {conflictMessage !== null ? (
           <div role="alert" data-testid="project-overrides-conflict-banner" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-status-warning/50 bg-status-warning/10 px-3.5 py-2.5 text-foreground">
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-status-warning">Override revision conflict</p>
+              <p className="text-xs font-semibold text-status-warning">{t('projectOverrides.conflict')}</p>
               <p className="mt-0.5 text-xs text-foreground/90">{conflictMessage}</p>
             </div>
             <Button variant="secondary" size="sm" testId="project-overrides-reload-button" onClick={(): void => { void useOverridesStore.getState().loadProjectOverrides(resolvedClient, projectId); }}>
-              <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>Reload overrides</span>
+              <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{t('projectOverrides.reload')}</span>
             </Button>
           </div>
         ) : null}
 
         {error !== null ? (
-          <ErrorBanner testId="project-overrides-error-banner" title="Project overrides error" messages={[error]} onDismiss={(): void => { useOverridesStore.getState().clearError(); }} />
+          <ErrorBanner testId="project-overrides-error-banner" title={t('projectOverrides.error')} messages={[error]} onDismiss={(): void => { useOverridesStore.getState().clearError(); }} />
         ) : null}
 
         <div className={cn('grid gap-5', showLibraryPanel && enabledLibraryItems.length > 0 ? 'xl:grid-cols-[minmax(0,1fr)_18rem] xl:items-start' : '')}>
@@ -711,12 +714,12 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-foreground">All agents</h3>
-                  <p className="text-xs text-muted-foreground">Project-wide defaults applied across every agent unless overridden below.</p>
+                  <h3 className="text-sm font-semibold text-foreground">{t('modelControl.layer.project_all_agents')}</h3>
+                  <p className="text-xs text-muted-foreground">{t('projectOverrides.allLead')}</p>
                 </div>
                 {hasActivePatch(allAgentsPatch) ? (
                   <Button variant="ghost" size="xs" testId="project-overrides-all-agents-reset" onClick={(): void => { void resetRow(null); }}>
-                    <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>Reset all</span>
+                    <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>{t('projectOverrides.resetAll')}</span>
                   </Button>
                 ) : null}
               </div>
@@ -725,7 +728,7 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
                 model={allAgentsPatch.model ?? null} effort={allAgentsPatch.effort ?? null}
                 modelProvenance={{ layer: allAgentsPatch.model != null ? 'project_all_agents' : 'agent', supported: true }}
                 effortProvenance={{ layer: allAgentsPatch.effort != null ? 'project_all_agents' : 'agent', supported: true }}
-                harnesses={harnesses} agentLabel="All agents" providerTestId="all-agents-provider"
+                harnesses={harnesses} agentLabel={t('modelControl.layer.project_all_agents')} providerTestId="all-agents-provider"
                 modelTestId="all-agents-model" effortTestId="all-agents-effort" resetTestId="all-agents-model-reset"
                 onChange={(next): void => { void savePatch(null, { provider: next.provider, model: next.model, effort: next.effort }); }}
                 onReset={(): void => { void resetFields(null, allAgentsRow, ['provider', 'model', 'effort']); }}
@@ -756,12 +759,12 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
 
             <div data-testid="project-overrides-relevant-section" className="flex flex-col gap-3">
               <div className="flex items-center gap-2">
-                <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Project-relevant agents</h2>
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('projectOverrides.relevant')}</h2>
                 <Badge tone="neutral" className="tabular-nums">{String(relevantAgents.length)}</Badge>
               </div>
               {relevantAgents.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-border bg-muted/30 px-3.5 py-3 text-xs text-muted-foreground">
-                  No agents are assigned to this project&apos;s flows or customized yet. Expand All agents below to override any agent.
+                  {t('projectOverrides.relevantEmpty')}
                 </p>
               ) : (
                 <div className="flex flex-col gap-3">{relevantAgents.map(renderAgentRow)}</div>
@@ -775,12 +778,12 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
                 className="flex w-fit cursor-pointer items-center gap-1.5 rounded-md px-1 py-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:text-foreground"
               >
                 {showOtherAgents ? <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
-                <span>All agents</span>
+                <span>{t('modelControl.layer.project_all_agents')}</span>
                 <Badge tone="neutral" className="tabular-nums">{String(otherAgents.length)}</Badge>
               </button>
               {showOtherAgents ? (
                 <div data-testid="project-overrides-other-agents-list" className="flex flex-col gap-3">
-                  {otherAgents.length === 0 ? <p className="text-xs text-muted-foreground">All available agents are already listed above.</p> : otherAgents.map(renderAgentRow)}
+                  {otherAgents.length === 0 ? <p className="text-xs text-muted-foreground">{t('projectOverrides.othersEmpty')}</p> : otherAgents.map(renderAgentRow)}
                 </div>
               ) : null}
             </div>

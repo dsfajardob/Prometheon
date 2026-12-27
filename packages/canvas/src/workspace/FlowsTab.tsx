@@ -24,8 +24,11 @@ import {
   PageContainer,
   Panel,
   SectionHeading,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
-import type { BadgeTone, NativeSelectOption } from '@prometheon/ui';
+import type { BadgeTone, MessageKey, NativeSelectOption } from '@prometheon/ui';
 import { CheckCircle2, ExternalLink, Play } from 'lucide-react';
 import { BaseFlowCanvas } from './BaseFlowCanvas';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
@@ -57,7 +60,7 @@ export interface FlowsTabProps {
 }
 
 interface FlowBadgeMeta {
-  readonly label: string;
+  readonly label: MessageKey;
   readonly tone: BadgeTone;
 }
 
@@ -74,9 +77,9 @@ interface ResultBranchView {
 
 function getFlowReadinessBadge(flowView: ProjectFlowView): FlowBadgeMeta {
   if (flowView.ready_to_run) {
-    return { label: 'Ready', tone: 'success' };
+    return { label: 'flowsTab.ready', tone: 'success' };
   }
-  return { label: 'Needs Agents', tone: 'warning' };
+  return { label: 'flowsTab.needsAgents', tone: 'warning' };
 }
 
 function countFlowSteps(flowView: ProjectFlowView): number {
@@ -103,7 +106,7 @@ function collectApiErrorMessages(err: unknown): readonly string[] {
     }
     return messages.length > 0
       ? messages
-      : [`Request failed with HTTP ${String(err.status)}.`];
+      : [translate(getLocale(), 'flowsTab.httpFailed', { status: err.status })];
   }
   const extracted = extractSubmissionError(err);
   const messages: string[] = [extracted.errorMessage];
@@ -163,6 +166,8 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     onClearErrors,
     apiClient,
   } = props;
+  const { t } = useI18n();
+  const noSpecLabel = t('flowsTab.noSpec');
 
   const [selectedFlowId, setSelectedFlowId] =
     useState<FlowTemplateId | null>(null);
@@ -213,13 +218,13 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
 
   const specSelectOptions = useMemo<readonly NativeSelectOption[]>(
     () => [
-      { value: '', label: 'None — use brief only' },
+      { value: '', label: noSpecLabel },
       ...activeSpecs.map((spec) => ({
         value: spec.id,
         label: `${spec.title} (v${String(spec.current_version)} · ${spec.status})`,
       })),
     ],
-    [activeSpecs],
+    [activeSpecs, noSpecLabel],
   );
 
   const errorBannerMessages = useMemo<readonly string[]>(() => {
@@ -391,12 +396,12 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
       <PageContainer width="wide" className="gap-6">
         <div className="flex min-w-0 flex-col gap-1">
           <SectionHeading
-            title="Project flows"
+            title={t('flowsTab.title')}
             count={projectFlows.length}
             countTestId="flows-count-badge"
           />
           <p className="truncate text-xs text-muted-foreground">
-            {'Bind saved agents on each flow. Git workspaces publish results on a new branch without changing your checkout; non-Git folders write directly to '}
+            {`${t('flowsTab.lead')} `}
             <span title={project.root_path} className="font-mono text-[11px]">
               {project.root_path}
             </span>
@@ -406,7 +411,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
         <ShellFolderWarning folders={project.linked_folders} agents={boundAgents} testId="flows-shell-warning" />
 
         <ErrorBanner
-          title="Flow Validation Error"
+          title={t('flowsTab.validationError')}
           messages={errorBannerMessages}
           onDismiss={handleDismissError}
           testId="flows-error-banner"
@@ -417,20 +422,20 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
             data-testid="flows-loading"
             className="py-6 text-xs text-muted-foreground"
           >
-            Loading flows for this workspace...
+            {t('flowsTab.loading')}
           </p>
         ) : projectFlows.length === 0 ? (
           <p
             data-testid="flows-empty-state"
             className="text-[13px] text-muted-foreground"
           >
-            No flow definitions found.
+            {t('flowsTab.empty')}
           </p>
         ) : (
           <>
             <div
               role="group"
-              aria-label="Project Flow Definitions"
+              aria-label={t('flowsTab.aria')}
               data-testid="base-flow-selector-grid"
               className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-card"
             >
@@ -465,14 +470,14 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                         data-testid={`flow-slots-badge-${flowView.template.id}`}
                         className="text-xs tabular-nums text-muted-foreground"
                       >
-                        {`${String(stepCount)} step${stepCount === 1 ? '' : 's'}`}
+                        {t(stepCount === 1 ? 'flowsTab.steps.one' : 'flowsTab.steps.other', { n: stepCount })}
                       </span>
                       <Badge
                         tone={badgeMeta.tone}
                         testId={`flow-readiness-badge-${flowView.template.id}`}
                         className="shrink-0"
                       >
-                        {badgeMeta.label}
+                        {t(badgeMeta.label)}
                       </Badge>
                     </div>
                   </button>
@@ -484,12 +489,12 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
               <>
                 <div className="space-y-3">
                   <SectionHeading
-                    title={`${activeFlowView.template.name} graph`}
-                    hint="Read-only. Pick an agent on any role node to bind or swap it."
+                    title={t('flowsTab.graph', { name: activeFlowView.template.name })}
+                    hint={t('flowsTab.graphHint')}
                     actions={
                       assigningSlot ? (
                         <Badge tone="info" testId="flow-assigning-badge">
-                          Saving slot binding...
+                          {t('flowsTab.savingSlot')}
                         </Badge>
                       ) : undefined
                     }
@@ -506,7 +511,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                 </div>
 
                 <Panel
-                  title={`Run ${activeFlowView.template.name}`}
+                  title={t('flowsTab.run', { name: activeFlowView.template.name })}
                   testId="single-agent-run-controls"
                 >
                   <form
@@ -521,7 +526,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                           htmlFor="single-agent-brief"
                           className="text-xs font-medium text-foreground"
                         >
-                          Task brief
+                          {t('flowsTab.brief')}
                         </label>
                         <textarea
                           id="single-agent-brief"
@@ -534,7 +539,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                           ): void => {
                             setBrief(event.currentTarget.value);
                           }}
-                          placeholder="Describe the deliverable or code change to execute in this project folder..."
+                          placeholder={t('flowsTab.briefPlaceholder')}
                           data-testid="single-agent-brief-input"
                           className="w-full rounded-md border border-input bg-field px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
                         />
@@ -543,12 +548,12 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                       <div className="flex flex-col justify-between gap-3 lg:col-span-5">
                         <NativeSelect
                           id="single-agent-spec-select"
-                          label="Attach active spec (optional)"
+                          label={t('flowsTab.spec')}
                           value={effectiveSpecId}
                           onChange={setSelectedSpecId}
                           options={specSelectOptions}
                           disabled={launching}
-                          hint="Archived specs are excluded and cannot be launched."
+                          hint={t('flowsTab.specHint')}
                           testId="single-agent-spec-select"
                         />
 
@@ -560,8 +565,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                               data-testid="single-agent-not-ready-hint"
                               className="text-[11px] text-status-warning"
                             >
-                              Assign ready agents to all required slots above to
-                              run.
+                              {t('flowsTab.notReady')}
                             </span>
                           ) : null}
 
@@ -574,8 +578,8 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                             <Play className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>
                               {launching
-                                ? 'Launching Flow...'
-                                : `Run ${activeFlowView.template.name}`}
+                                ? t('flowsTab.launching')
+                                : t('flowsTab.run', { name: activeFlowView.template.name })}
                             </span>
                           </Button>
                         </div>
@@ -595,7 +599,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                               aria-hidden="true"
                             />
                             <span className="font-semibold text-status-success">
-                              Run launched
+                              {t('flowsTab.launched')}
                             </span>
                             <Badge tone="info" testId="launched-run-status">
                               {displayedRun.status}
@@ -617,7 +621,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                               }}
                               testId="watch-launched-run-button"
                             >
-                              <span>Watch Telemetry</span>
+                              <span>{t('flowsTab.watch')}</span>
                               <ExternalLink
                                 className="h-3 w-3"
                                 aria-hidden="true"
@@ -633,8 +637,8 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                           >
                             <span>
                               {resultBranches.length === 1
-                                ? 'Result branch:'
-                                : 'Result branches:'}
+                                ? t('flowsTab.branch.one')
+                                : t('flowsTab.branch.other')}
                             </span>
                             {resultBranches.map((b) => (
                               <span

@@ -7,10 +7,10 @@ export function CodexScreen(_props: HarnessScreenProps): ReactElement | null {
 }
 
 export const CODEX_COMMAND_DISPLAYS: HarnessScreenModule['commandDisplays'] = {
-  '/status': createCommandDisplay({ testId: 'codex-status-display', badgeLabel: 'Codex Status', preferredKinds: ['facts', 'text'] }),
-  '/usage': createCommandDisplay({ testId: 'codex-usage-display', badgeLabel: 'Usage & Quota', preferredKinds: ['meters', 'facts'] }),
-  '/diff': createCommandDisplay({ testId: 'codex-diff-display', badgeLabel: 'Worktree Diff', preferredKinds: ['diff', 'facts'], showDiffLineStats: true }),
-  '/approvals': createCommandDisplay({ testId: 'codex-approvals-display', badgeLabel: 'Approval Policy', preferredKinds: ['facts', 'table'] }),
+  '/status': createCommandDisplay({ testId: 'codex-status-display', badgeLabel: 'harnessBadge.codexStatus', preferredKinds: ['facts', 'text'] }),
+  '/usage': createCommandDisplay({ testId: 'codex-usage-display', badgeLabel: 'harnessBadge.usageQuota', preferredKinds: ['meters', 'facts'] }),
+  '/diff': createCommandDisplay({ testId: 'codex-diff-display', badgeLabel: 'harnessBadge.worktreeDiff', preferredKinds: ['diff', 'facts'], showDiffLineStats: true }),
+  '/approvals': createCommandDisplay({ testId: 'codex-approvals-display', badgeLabel: 'harnessBadge.approvals', preferredKinds: ['facts', 'table'] }),
 };
 
 export const codexHarnessScreenModule: HarnessScreenModule = {

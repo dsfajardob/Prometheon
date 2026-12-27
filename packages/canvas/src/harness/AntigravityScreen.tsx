@@ -11,7 +11,7 @@ export const antigravityHarnessScreenModule: HarnessScreenModule = {
   Screen: AntigravityScreen,
   commandDisplays: {
     ...ANTIGRAVITY_COMMAND_DISPLAYS,
-    '/status': createCommandDisplay({ testId: 'antigravity-status-display', badgeLabel: 'Session & Quota', preferredKinds: ['facts', 'meters'] }),
-    '/nano-banana': createCommandDisplay({ testId: 'antigravity-nano-banana-display', badgeLabel: 'Nano Banana Asset Gen', preferredKinds: ['facts', 'text'] }),
+    '/status': createCommandDisplay({ testId: 'antigravity-status-display', badgeLabel: 'harnessBadge.sessionQuota', preferredKinds: ['facts', 'meters'] }),
+    '/nano-banana': createCommandDisplay({ testId: 'antigravity-nano-banana-display', badgeLabel: 'harnessBadge.nanoBanana', preferredKinds: ['facts', 'text'] }),
   },
 };
