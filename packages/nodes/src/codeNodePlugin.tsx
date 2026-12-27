@@ -9,7 +9,7 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Badge, formatDataFieldsMark } from '@prometheon/ui';
+import { Badge, formatDataFieldsMark, getLocale, translate, useI18n } from '@prometheon/ui';
 import { getOutputKindBadgeStyle } from './agentHelpers';
 import { joinClassNames } from './classNames';
 import { NodeCardShell, isNodeCardDisabled, useZoomDetailTier } from './NodeCardShell';
@@ -20,14 +20,15 @@ const CODE_GLYPH_ICON: ReactElement = <span className="font-mono text-[10px] fon
 
 function CodeNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime } = props;
+  const { t } = useI18n();
   const ports = codeNodePlugin.getPorts(node);
   const zoomTier = useZoomDetailTier();
-  const title = node.label.trim().length > 0 ? node.label : 'Code';
+  const title = node.label.trim().length > 0 ? node.label : t('nodes.code.kind');
 
   if (!('Code' in node.kind)) {
     return (
       <NodeCardShell
-        node={node} nodeId={node.id} title={title} kindLabel="Code" kindBadgeTone="accent"
+        node={node} nodeId={node.id} title={title} kindLabel={t('nodes.code.kind')} kindBadgeTone="accent"
         accentClass={CODE_ACCENT_CLASS} icon={CODE_GLYPH_ICON} selected={selected} runtime={runtime}
         disabled={isNodeCardDisabled(node)} zoomTier={zoomTier} inputs={ports.inputs} outputs={ports.outputs}
       >
@@ -49,7 +50,7 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
   const outputPill = (
     <span
       data-testid={`code-node-output-pill-${node.id}`}
-      title={`Produces ${outputStyle.label}`}
+      title={t('nodes.agent.produces', { kind: outputStyle.label })}
       className={joinClassNames('inline-flex items-center rounded-sm border px-1.5 py-0 font-mono text-[11px] font-medium leading-4 whitespace-nowrap', outputStyle.className)}
     >
       {code.output_kind.toLowerCase()}
@@ -72,7 +73,7 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
 
   return (
     <NodeCardShell
-      node={node} nodeId={node.id} title={title} kindLabel="Code" kindBadgeTone="accent"
+      node={node} nodeId={node.id} title={title} kindLabel={t('nodes.code.kind')} kindBadgeTone="accent"
       accentClass={CODE_ACCENT_CLASS} icon={CODE_GLYPH_ICON} selected={selected} runtime={runtime}
       disabled={isNodeCardDisabled(node) || isUnreviewed} zoomTier={zoomTier}
       inputs={ports.inputs} outputs={ports.outputs} widthClass="w-[216px]" minHeightClass="min-h-[82px]"
@@ -83,12 +84,12 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
         {languageBadge}
         {isUnreviewed ? (
           <Badge tone="warning" testId={`code-node-unreviewed-badge-${node.id}`} className="px-1.5 py-0 text-[11px]">
-            Unreviewed
+            {t('nodes.code.unreviewed')}
           </Badge>
         ) : null}
         {code.writes_code === true ? (
           <Badge tone="neutral" testId={`code-node-writes-code-badge-${node.id}`} className="px-1.5 py-0 text-[11px]">
-            writes code
+            {t('nodes.code.writesCode')}
           </Badge>
         ) : null}
       </div>
@@ -98,8 +99,8 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
 
 export const codeNodePlugin: NodePlugin = {
   kind: 'Code',
-  displayName: 'Code',
-  description: 'Runs a local Python or Shell script over workspace and stdin JSON.',
+  get displayName(): string { return translate(getLocale(), 'nodes.code.kind'); },
+  get description(): string { return translate(getLocale(), 'nodes.palette.code'); },
   accentClass: CODE_ACCENT_CLASS,
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = {

@@ -10,11 +10,13 @@ import type {
   PortSchema,
 } from '@prometheon/contracts';
 import { Handle, Position } from '@xyflow/react';
+import { getLocale, translate, useI18n } from '@prometheon/ui';
 import { Square } from 'lucide-react';
 import { joinClassNames } from './classNames';
 
 function EndNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime } = props;
+  const { t } = useI18n();
   const isSucceeded = runtime?.status === 'Succeeded';
 
   return (
@@ -22,7 +24,7 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
       data-testid={`node-card-${node.id}`}
-      title="Visual flow termination — derived from the final turn"
+      title={t('nodes.end.title')}
       className={joinClassNames(
         'prometheon-node-card relative inline-flex h-[36px] items-center gap-1.5 rounded-full border bg-card px-3 text-xs font-medium text-card-foreground transition-[border-color,box-shadow,background-color]',
         selected
@@ -51,9 +53,8 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
 
 export const endNodePlugin: NodePlugin = {
   kind: 'End',
-  displayName: 'End',
-  description:
-    'Non-executable visual termination anchor derived from the final turn.',
+  get displayName(): string { return translate(getLocale(), 'nodes.end.kind'); },
+  get description(): string { return translate(getLocale(), 'nodes.palette.end'); },
   accentClass: 'border-status-success/40',
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = { End: {} };
