@@ -875,14 +875,8 @@ async fn drive(
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
 ) -> Result<(bool, Option<i64>), DaemonError> {
-    let Some(mut d) = Box::pin(Driver::rebuild(
-        store,
-        (runs, held, asks, platform),
-        sid,
-        control,
-    ))
-    .await?
-    else {
+    let with = (runs, held, asks, platform);
+    let Some(mut d) = Driver::rebuild_boxed(store, with, sid, control).await? else {
         asks.refuse("this session has no flow to drive");
         platform.hold_for(sid, false);
         return Ok((false, None));
@@ -901,11 +895,23 @@ async fn drive(
     }
     // Once the pass is over the share follows what is still in flight and the status: a
     // session parked on a plan limit or waiting between rounds keeps it while no pass runs.
-    let status = store.db().get_session(sid, None).await;
-    let going = status.ok().flatten().is_some_and(|s| keeps_awake(s.status));
+    let going = stored_keeps_awake(store, sid).await;
     let in_flight = !d.running.is_empty() || !d.checking.is_empty();
     platform.hold_for(sid, in_flight || going);
     passed.map(|()| (d.limit_held, d.wake_at))
+}
+
+/// Whether the session as stored now keeps the machine awake (none stored: no), built and
+/// boxed in its own frame: read in [`drive`], the session and its copies would make that frame,
+/// which stays on the stack under every pass (the take-back path's among them), 20 KB bigger.
+fn stored_keeps_awake<'a>(store: &'a WorkspaceStore, sid: &'a SessionId) -> BoxFuture<'a, bool> {
+    Box::pin(async move {
+        let session = store.db().get_session(sid, None).await;
+        session
+            .ok()
+            .flatten()
+            .is_some_and(|s| keeps_awake(s.status))
+    })
 }
 
 impl Driver {
@@ -2035,6 +2041,18 @@ impl Driver {
             return;
         };
         crate::sessions_routes::pause_inside(&subflows.state, &self.store, &self.sid).await;
+    }
+
+    /// [`Self::rebuild`], built and boxed in its own frame as [`Self::start_run_boxed`]: built
+    /// in [`drive`], whose frame stays on the stack under every pass (the take-back path's among
+    /// them), its 26 KB future would be kept there.
+    fn rebuild_boxed<'a>(
+        store: &'a Arc<WorkspaceStore>,
+        with: DriveWith<'a>,
+        sid: &'a SessionId,
+        control: &'a Arc<tokio::sync::Mutex<()>>,
+    ) -> BoxFuture<'a, Result<Option<Self>, DaemonError>> {
+        Box::pin(Self::rebuild(store, with, sid, control))
     }
 
     /// The engine state as the store has it: turn statuses, cards, the rounds of the event log
@@ -8719,7 +8737,10 @@ impl Driver {
         let ended = matches!(event, SessionEvent::SessionFinished { .. });
         commit_session_event(&self.store, &self.runs, &self.sid, run, event).await?;
         if ended {
-            let title = self.session().await.map(|s| s.title).unwrap_or_default();
+            // Boxed: read inline, the session made this future 2 KB bigger, and every caller
+            // keeps it in its frame (`exec` 16 KB more, on the take-back path).
+            let title = Box::pin(self.session()).await.map(|s| s.title);
+            let title = title.unwrap_or_default();
             let text = format!("'{title}' ended");
             self.platform.tell(NotificationKind::SessionEnded, text);
         }
