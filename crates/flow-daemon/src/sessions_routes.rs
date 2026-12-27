@@ -108,8 +108,9 @@ use crate::{
     session_storage::SessionStorage,
     sessions_db::{
         RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, build_session_turn,
-        check_answer_gate, compute_session_status, find_next_active_turn_id, gate_closed_by,
-        keeps_ended_status, make_turn_activity_item, next_card_code,
+        card_with_branch_of, check_answer_gate, compute_session_status, find_next_active_turn_id,
+        free_card_code, gate_closed_by, keeps_ended_status, make_turn_activity_item,
+        next_card_code,
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
@@ -4141,14 +4142,12 @@ async fn create_session_card_once(
         Some(code) => code,
         None => {
             let issued = store.db().card_code_high(&session_id).await?;
-            next_card_code(&session.cards, issued)
+            next_card_code(&session_id, &session.cards, issued)
         }
     };
 
-    // Two codes that make one branch name ("K 1" and "K-1") would share one card branch.
-    let branch = flow_contracts::card_branch_name(&session_id, &code);
-    let same = |c: &&SessionCard| flow_contracts::card_branch_name(&session_id, &c.code) == branch;
-    if let Some(other) = branch.as_ref().and(session.cards.iter().find(same)) {
+    // Two codes that make one branch name ("K 1", "k-1" and "K-1") would share one card branch.
+    if let Some(other) = card_with_branch_of(&session_id, &session.cards, &code) {
         let why = format!(
             "Card {} already has the branch the code '{code}' makes; choose another code",
             other.code
@@ -5583,7 +5582,11 @@ pub(crate) fn apply_card_drafts(
             continue;
         }
 
-        let code = explicit_code.unwrap_or_else(|| next_card_code(&session.cards, issued));
+        // A code whose branch another card has is renamed: a sync never fails on it.
+        let code = match explicit_code {
+            Some(code) => free_card_code(&session_id, &session.cards, code),
+            None => next_card_code(&session_id, &session.cards, issued),
+        };
         synced_summaries.push(format!("{code}: {trimmed_title}"));
         synced_codes.push(code.clone());
 
@@ -6839,6 +6842,27 @@ mod tests {
     use serde_json::json;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A card an agent syncs whose code makes the branch of a card on the board (case ignored)
+    /// is renamed with the next free suffix, and one without a code skips a taken branch: the
+    /// sync never fails on it.
+    #[test]
+    fn a_synced_card_whose_branch_is_taken_is_renamed() -> TestResult {
+        let mut s = session()?;
+        let drafts = serde_json::from_value(json!([
+            {"code": "c-1", "title": "Twin", "brief": ""},
+            {"code": "c 2", "title": "Typed", "brief": ""},
+            {"title": "Coded by the app", "brief": ""},
+        ]))?;
+        let synced = apply_card_drafts(&mut s, 0, drafts, "Agent", &[], 2, 0, None);
+        assert!(
+            synced.is_ok(),
+            "the sync is never refused on a taken branch"
+        );
+        let codes: Vec<&str> = s.cards.iter().map(|c| c.code.as_str()).collect();
+        assert_eq!(codes, ["C-1", "c-1-2", "c 2", "C-3"]);
+        Ok(())
+    }
 
     fn session() -> Result<Session, serde_json::Error> {
         let turn = json!({"id": "trn", "session_id": "ses", "order_index": 0, "round": 1, "title": "Build",

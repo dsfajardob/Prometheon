@@ -8201,7 +8201,7 @@ impl Driver {
                     added = false;
                     return Ok(None);
                 }
-                let code = next_card_code(&s.cards, issued);
+                let code = next_card_code(&s.id, &s.cards, issued);
                 let card = integration_card(
                     s.id.clone(),
                     round,
@@ -8457,7 +8457,7 @@ impl Driver {
                     )) {
                         continue;
                     }
-                    let code = next_card_code(&s.cards, issued);
+                    let code = next_card_code(&s.id, &s.cards, issued);
                     let card = SessionCard {
                         code: code.clone(),
                         ..probe
@@ -10608,7 +10608,7 @@ async fn add_fix_card(
     let mut code = String::new();
     let ended = is_ended(session.status).then_some(session.status);
     edit_session(db, &session.id, ended, |s| {
-        code = next_card_code(&s.cards, issued);
+        code = next_card_code(&s.id, &s.cards, issued);
         s.cards.push(SessionCard {
             owner_tag: owner_tag.clone(),
             column_entered_at_utc_ms: None,

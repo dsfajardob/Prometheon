@@ -880,8 +880,9 @@ async fn a_chosen_card_that_has_not_started_is_returned_out_of_the_round_and_the
     Ok(())
 }
 
-/// Two card codes that make one branch name ("K 1" and "K-1") are refused at the second card,
-/// 422 `card_branch_taken` naming the first, with nothing stored.
+/// Two card codes that make one branch name ("K 1", "k-1" and "K-1", case ignored) are refused
+/// at the second card, 422 `card_branch_taken` naming the first, with nothing stored. A card
+/// made without a code skips a code whose branch a typed one has ("c 1" for "C-1").
 #[tokio::test]
 async fn a_card_code_whose_branch_another_card_has_is_refused() -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
@@ -889,17 +890,26 @@ async fn a_card_code_whose_branch_another_card_has_is_refused() -> TestResult {
     std::fs::write(&hold, "")?;
     let (d, s) = session_of(data.path(), ws.path(), false).await?;
     add_card(&d, &s, "K-1", &[]).await?;
-    let card = json!({"code": "K 1", "title": "Twin", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": []});
     let uri = format!("/api/sessions/{}/cards", s.id);
+    for code in ["K 1", "k-1"] {
+        let card = json!({"code": code, "title": "Twin", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": []});
+        let (st, body) = send(&d, Method::POST, &uri, card).await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{code}: {body}");
+        assert_eq!(body["fields"][0]["code"], "card_branch_taken", "{body}");
+        assert!(
+            body["detail"]
+                .as_str()
+                .is_some_and(|d| d.contains("Card K-1")),
+            "{body}"
+        );
+    }
+    add_card(&d, &s, "c 1", &[]).await?;
+    let card = json!({"title": "Coded by the app", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": []});
     let (st, body) = send(&d, Method::POST, &uri, card).await?;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(body["fields"][0]["code"], "card_branch_taken", "{body}");
-    assert!(
-        body["detail"]
-            .as_str()
-            .is_some_and(|d| d.contains("Card K-1")),
-        "{body}"
-    );
+    assert!(st.is_success(), "{body}");
+    let coded =
+        (body["cards"].as_array().into_iter().flatten()).find(|c| c["title"] == "Coded by the app");
+    assert_eq!(coded.map(|c| &c["code"]), Some(&json!("C-2")), "{body}");
     let (_, read) = send(
         &d,
         Method::GET,
@@ -907,7 +917,7 @@ async fn a_card_code_whose_branch_another_card_has_is_refused() -> TestResult {
         Value::Null,
     )
     .await?;
-    assert_eq!(read["cards"].as_array().map(Vec::len), Some(1), "{read}");
+    assert_eq!(read["cards"].as_array().map(Vec::len), Some(3), "{read}");
     std::fs::remove_file(&hold)?;
     d.shutdown().await;
     Ok(())
