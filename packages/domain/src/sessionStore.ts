@@ -364,6 +364,7 @@ export interface SessionStoreState extends SessionStoreData {
   readonly deleteSession: (
     sessionId: SessionId,
     client?: Spec003ApiClient,
+    deleteBranches?: readonly string[],
   ) => Promise<boolean>;
   readonly addTurn: (
     sessionId: SessionId,
@@ -1130,12 +1131,13 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     async deleteSession(
       sessionId: SessionId,
       client?: Spec003ApiClient,
+      deleteBranches?: readonly string[],
     ): Promise<boolean> {
       set({ errorMessage: null });
       const activeClient = client ?? get().client ?? undefined;
       if (activeClient !== undefined) {
         try {
-          await activeClient.deleteSession(sessionId);
+          await (deleteBranches !== undefined && deleteBranches.length > 0 ? activeClient.deleteSession(sessionId, deleteBranches) : activeClient.deleteSession(sessionId));
           set((state) => ({
             sessions: state.sessions.filter((s) => s.id !== sessionId),
           }));

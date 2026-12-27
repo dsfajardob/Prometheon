@@ -380,3 +380,21 @@ export async function fetchVoid(url: string, init: RequestInit): Promise<void> {
     return throwForErrorResponse(response);
   }
 }
+
+/** A list read the daemon trims of archived items unless asked (FTR-RETENTION). */
+export interface ListArchivedOptions {
+  /** The shared stores read the whole list and hide archived items where they are listed. */
+  readonly includeArchived?: boolean | undefined;
+}
+
+/** `?include_archived=true` (or `&…` after `lead`) when asked, else nothing. */
+export function archivedQuery(opts: ListArchivedOptions | undefined, lead: '?' | '&' = '?'): string {
+  return opts?.includeArchived === true ? `${lead}include_archived=true` : '';
+}
+
+/** A DELETE that also takes away the undelivered branches the person ticked; none, a plain DELETE. */
+export function deleteWithBranches(deleteBranches?: readonly string[]): RequestInit {
+  return deleteBranches !== undefined && deleteBranches.length > 0
+    ? { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delete_branches: deleteBranches }) }
+    : { method: 'DELETE' };
+}

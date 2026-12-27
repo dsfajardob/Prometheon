@@ -485,7 +485,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const resolvedAgentCardsClient = useMemo<AgentCardsApiClient>(() => agentCardsClient ?? createAgentCardsApiClient({ baseUrl: apiBaseUrl }), [agentCardsClient, apiBaseUrl]);
   const resolvedCustomAgentsClient = useMemo<CustomAgentsApiClient>(() => customAgentsClient ?? createCustomAgentsApiClient({ baseUrl: apiBaseUrl }), [apiBaseUrl, customAgentsClient]);
   const retention = useMemo<RetentionApiClient>(() => retentionClient ?? createRetentionApiClient(apiBaseUrl), [apiBaseUrl, retentionClient]);
-  const [archivedAgents, setArchivedAgents] = useState<readonly AgentProfile[]>([]);
   const [renamingAgentId, setRenamingAgentId] = useState<AgentId | null>(null);
   const [deletingAgent, setDeletingAgent] = useState<AgentProfile | null>(null);
   const cardsByAgentId = useAgentCardsStore((s) => s.cardsByAgentId);
@@ -498,7 +497,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const installedPlugins = usePluginsStore((s) => s.installed);
   const activeGrants = useMemo(() => deriveActivePluginGrants(installedPlugins), [installedPlugins]);
   const defaultWorkspaceRoot = projectRootPath ?? (projectId !== null ? storeProjects.find((p) => p.id === projectId)?.root_path : undefined) ?? null;
-  const workspaceOptions = useMemo(() => storeProjects.map((p) => ({ path: p.root_path, label: `${p.name} (${p.root_path})` })), [storeProjects]);
+  const workspaceOptions = useMemo(() => storeProjects.filter((p) => p.archived_at_utc_ms == null || p.id === projectId).map((p) => ({ path: p.root_path, label: `${p.name} (${p.root_path})` })), [storeProjects, projectId]);
   const resolveAvatarUrl = (id: AgentId, updatedAtUtcMs: number): string =>
     versionedAgentAvatarUrl(resolvedWorkerClient, id, updatedAtUtcMs);
 
@@ -506,7 +505,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const [categoryFilter, setCategoryFilter] =
     useState<AgentCategoryFilter>('All');
   const [viewMode, setViewMode] = useState<AgentViewMode>('cards');
-  const [showArchived, setShowArchived] = useState<boolean>(false);
+  const showArchived = useNavigationStore((s) => s.archivedShownIn.includes('agents'));
   const [editorState, setEditorState] = useState<EditorState | null>(null);
   const [versionsAgent, setVersionsAgent] = useState<AgentProfile | null>(null);
   const [isRecentlyDeletedOpen, setIsRecentlyDeletedOpen] = useState<boolean>(false);
@@ -688,31 +687,22 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
 
   const resolvedRegistry = useMemo<PluginRegistry>(() => registry ?? createDefaultPluginRegistry(), [registry]);
 
-  // The daemon lists archived agents only when asked: they are read while they are shown.
-  const archivedScope = projectId !== null && projectId.trim().length > 0 ? projectId : undefined;
-  useEffect(() => {
-    if (!showArchived) return undefined;
-    let cancelled = false;
-    retention.listArchivedAgents(archivedScope).then((list) => { if (!cancelled) setArchivedAgents(list); }, () => undefined);
-    return (): void => { cancelled = true; };
-  }, [showArchived, retention, archivedScope]);
-
+  // The roster holds archived agents too; the list below hides them unless Show archived is on.
   const effectiveAgents = useMemo<readonly AgentProfile[]>(() => {
-    const extra = [...sessionImportedAgents, ...(showArchived ? archivedAgents : [])];
-    if (extra.length === 0) {
+    if (sessionImportedAgents.length === 0) {
       return agents;
     }
     const byId = new Map<AgentId, AgentProfile>();
     for (const agent of agents) {
       byId.set(agent.id, agent);
     }
-    for (const imported of extra) {
+    for (const imported of sessionImportedAgents) {
       if (!byId.has(imported.id)) {
         byId.set(imported.id, imported);
       }
     }
     return [...byId.values()];
-  }, [agents, sessionImportedAgents, showArchived, archivedAgents]);
+  }, [agents, sessionImportedAgents]);
 
   const templateAgents = useMemo<readonly AgentProfile[]>(() => {
     const offlineAgents = getOfflineBundledAgents(harnessClient);
@@ -2005,7 +1995,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         <DropdownMenuItem
           testId="agents-show-archived"
           onSelect={(): void => {
-            setShowArchived((prev) => !prev);
+            useNavigationStore.getState().toggleArchivedShown('agents');
           }}
         >
           <span>Show archived</span>

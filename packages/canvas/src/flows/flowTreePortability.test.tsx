@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundledFlowImportResponse, FlowConfigFile, FlowConsumerRef, FlowGraph, FlowId, FlowSummary, FlowTreeBundle, ImportQuarantineReport } from '@prometheon/contracts';
-import { createHarnessConfigApiClient, parseAndValidateFlowConfigJson, useAppSettingsStore } from '@prometheon/domain';
+import { createHarnessConfigApiClient, parseAndValidateFlowConfigJson, useAppSettingsStore, useNavigationStore } from '@prometheon/domain';
 import type { HarnessConfigApiClient } from '@prometheon/domain';
 import { FlowConfigModal } from './FlowConfigModal';
 import { FlowImportModal } from './FlowImportModal';
@@ -42,6 +42,8 @@ describe('Flows directory: flows that run flows, exported and imported together 
     Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 });
     useAppSettingsStore.setState({ settings: {} });
+    localStorage.clear();
+    useNavigationStore.setState({ archivedShownIn: [] });
   });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 

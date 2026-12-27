@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionDocumentItem, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab, UpdateProjectRequest } from '@prometheon/contracts';
-import { createEventStreamClient, createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, parsePluginManifest, useConnectionStore, useDisclaimerStore, useNavigationStore, usePluginsStore, useProjectStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
+import { Spec002ApiError, createEventStreamClient, createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, parsePluginManifest, useConnectionStore, useDisclaimerStore, useNavigationStore, usePluginsStore, useProjectStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, EventWebSocketLike, GitDeliveryApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
@@ -302,6 +302,19 @@ describe('SessionWorkspace & 9 Views', () => {
         'Calculator Plotter v2',
       );
     });
+  });
+
+  it("shows the daemon's refusal of a session name under the field and keeps it open", async () => {
+    const updateSession = vi.fn(() => Promise.reject(new Spec002ApiError(409, 'A session named Calculator already exists.')));
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:1'), updateSession });
+    render(<Harness initialSessionId="ses_01JCALC_ROUND3" />);
+    fireEvent.click(screen.getByTestId('session-rename-button'));
+    const titleInput = screen.getByTestId('session-title-input');
+    fireEvent.change(titleInput, { target: { value: 'Calculator' } });
+    const form = titleInput.closest('form');
+    if (form !== null) fireEvent.submit(form);
+    expect((await screen.findByTestId('session-title-input-error')).textContent).toBe('A session named Calculator already exists.');
+    expect(screen.getByTestId('session-title-input')).toBeTruthy();
   });
 
   it('adds personalized turns with None/Optional output and completes with no output or with output', async () => {

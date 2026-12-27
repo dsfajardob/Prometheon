@@ -72,8 +72,11 @@ export interface ProjectWorkspaceViewProps {
   readonly activeTab?: ProjectWorkspaceTab | undefined;
   readonly onSelectTab?: ((tab: ProjectWorkspaceTab) => void) | undefined;
   readonly onBackToProjects: () => void;
-  /** Removes the project from the app (its files stay on disk), as Home's project menu does. */
-  readonly onRemoveProject?: (() => Promise<void>) | undefined;
+  /**
+   * Removes the project from the app (its files stay on disk), as Home's project menu does, with
+   * the undelivered branches the person ticked; `false` when the daemon refused.
+   */
+  readonly onRemoveProject?: ((deleteBranches: readonly string[]) => Promise<boolean | void>) | undefined;
   readonly projectFlows: readonly ProjectFlowView[];
   readonly agents: readonly AgentProfile[];
   readonly harnesses: readonly HarnessOverview[];
@@ -268,10 +271,11 @@ export function ProjectWorkspaceView(
     useState<ProjectWorkspaceTab>('flows');
   const [renaming, setRenaming] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
-  const [archivedFlip, setArchivedFlip] = useState<boolean | null>(null);
+  // Tied to the project: the next project shown starts from its own mark.
+  const [archivedFlip, setArchivedFlip] = useState<{ readonly id: string; readonly archived: boolean } | null>(null);
   const [menuError, setMenuError] = useState<string | null>(null);
   const retention = useMemo<RetentionApiClient>(() => retentionClient ?? createRetentionApiClient(resolveApiBaseUrl()), [retentionClient]);
-  const archived = archivedFlip ?? project.archived_at_utc_ms != null;
+  const archived = archivedFlip?.id === project.id ? archivedFlip.archived : project.archived_at_utc_ms != null;
 
   const renameProject = async (name: string): Promise<string | null> => {
     if (onUpdateProject === undefined) return null;
@@ -282,7 +286,7 @@ export function ProjectWorkspaceView(
   const toggleArchived = (): void => {
     setMenuError(null);
     retention.setArchived('project', project.id, !archived).then(
-      () => { setArchivedFlip(!archived); },
+      () => { setArchivedFlip({ id: project.id, archived: !archived }); },
       (err: unknown) => { setMenuError(err instanceof Error ? err.message : String(err)); },
     );
   };
@@ -548,10 +552,16 @@ export function ProjectWorkspaceView(
             </ActionMenu>
             {menuError !== null ? <p role="alert" className="w-full text-xs text-status-error">{menuError}</p> : null}
             <DeleteImpactDialog
-              target={deleting ? { kind: 'project', id: project.id, name: project.name } : null}
+              target={deleting ? { kind: 'project', id: project.id, name: project.name, folder: project.root_path } : null}
               client={retention}
               onCancel={(): void => { setDeleting(false); }}
-              onConfirm={async (): Promise<void> => { await onRemoveProject?.(); setDeleting(false); }}
+              onConfirm={async (branches): Promise<void> => {
+                // A refusal stays in the dialog with the daemon's words.
+                if ((await onRemoveProject?.(branches.map((b) => b.branch))) === false) {
+                  throw new Error(useProjectStore.getState().errorMessage ?? 'The project was not deleted.');
+                }
+                setDeleting(false);
+              }}
             />
           </div>
 
