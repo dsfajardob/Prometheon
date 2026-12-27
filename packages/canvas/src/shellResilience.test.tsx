@@ -15,8 +15,10 @@ import {
 } from '@prometheon/domain';
 import type { EventStreamClient, EventWebSocketLike } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
-import { Button, toast } from '@prometheon/ui';
-import { OFFLINE_GUARDED_CONTROLS, OfflineGuard } from './ConnectionStatusStrip';
+import { Button, setLocale, toast } from '@prometheon/ui';
+import { ConnectionStatusStrip, OFFLINE_GUARDED_CONTROLS, OfflineGuard } from './ConnectionStatusStrip';
+import { KeyboardShortcutsModal } from './search/KeyboardShortcutsModal';
+import { WorkbenchToolbar } from './WorkbenchToolbar';
 import { AnswerContext, AnswerGatePanel } from './session/AnswerGatePanel';
 import { FlowWorkbench } from './FlowWorkbench';
 
@@ -241,5 +243,23 @@ describe('shell resilience at 1440x900', () => {
     expect([open.mock.calls.length, undo.mock.calls.length]).toEqual([1, 1]);
     expect(screen.queryByText('Node deleted')).toBeNull();
     expect(useConnectionStore.getState().reach).not.toBe('offline');
+  });
+});
+
+describe('Shell chrome in Spanish (1440x900)', () => {
+  afterEach(() => { act(() => { setLocale('en'); }); useConnectionStore.setState({ reach: 'online' }); });
+
+  it.each<[string, () => ReactElement, readonly string[]]>([
+    ['offline strip', (): ReactElement => <ConnectionStatusStrip />, ['Sin conexión: las vistas en vivo están en pausa.', 'Aún sin conexión']],
+    ['shortcuts list', (): ReactElement => <KeyboardShortcutsModal open onOpenChange={(): void => {}} />, ['Atajos de teclado', 'En el lienzo de un flujo', 'Guardar el flujo']],
+    ['flow toolbar', (): ReactElement => (
+      <WorkbenchToolbar edgeMode="Forward" savedFlows={[]} isSaving={false} isStartingRun={false} isCancellingRun={false}
+        onChangeEdgeMode={vi.fn()} onRefreshSavedFlows={vi.fn()} onAddNodeKind={vi.fn()} onSave={vi.fn()} onRun={vi.fn()} onCancel={vi.fn()} />
+    ), ['Guardar', 'Ejecutar', 'Conectar con', 'Válido']],
+  ])('speaks Spanish in the %s', (_name, view, texts) => {
+    useConnectionStore.setState({ reach: 'offline', lastSeenUtcMs: null });
+    act(() => { setLocale('es'); });
+    render(view());
+    for (const text of texts) expect(document.body.textContent).toContain(text);
   });
 });
