@@ -35,6 +35,7 @@ import {
   ToggleGroupItem,
   formatNumber,
   getLocale,
+  useI18n,
 } from '@prometheon/ui';
 import { Repeat, Trash2 } from 'lucide-react';
 
@@ -183,6 +184,7 @@ function AmountField(props: AmountFieldProps): ReactElement {
 }
 
 function UnitSelect(props: { readonly label: string; readonly value: Unit; readonly onChange: (unit: Unit) => void }): ReactElement {
+  const { t } = useI18n();
   return (
     <Select
       ariaLabel={props.label}
@@ -193,7 +195,7 @@ function UnitSelect(props: { readonly label: string; readonly value: Unit; reado
         if (unit !== undefined) props.onChange(unit);
       }}
     >
-      {UNITS.map((unit) => <SelectItem key={unit} value={unit}>{unit}</SelectItem>)}
+      {UNITS.map((unit) => <SelectItem key={unit} value={unit}>{t(`flowRepeat.unit.${unit}`)}</SelectItem>)}
     </Select>
   );
 }
@@ -222,6 +224,7 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
   const failedStepId = useId();
   const [draft, setDraft] = useState<Draft>(() => toDraft(flowUiMeta?.repeat));
   const nextKeyRef = useRef<number>(draft.rules.length);
+  const { t } = useI18n();
   const set = (patch: Partial<Draft>): void => { setDraft((prev) => ({ ...prev, ...patch })); };
   const setRule = (key: number, patch: Partial<RuleDraft>): void => {
     setDraft((prev) => ({ ...prev, rules: prev.rules.map((rule) => (rule.key === key ? { ...rule, ...patch } : rule)) }));
@@ -258,21 +261,21 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
     <div className="flex flex-col gap-6">
       <section className="flex flex-col gap-3">
         <ToggleGroup
-          ariaLabel="How often the steps run"
+          ariaLabel={t('flowRepeat.howOften')}
           testId="flow-repeat-mode"
           value={draft.mode}
           onValueChange={(value): void => {
             if (value === 'once' || value === 'rounds' || value === 'until_stopped') set({ mode: value });
           }}
         >
-          <ToggleGroupItem value="once">Once</ToggleGroupItem>
-          <ToggleGroupItem value="rounds">Rounds</ToggleGroupItem>
-          <ToggleGroupItem value="until_stopped">Until stopped</ToggleGroupItem>
+          <ToggleGroupItem value="once">{t('flowRepeat.once')}</ToggleGroupItem>
+          <ToggleGroupItem value="rounds">{t('flowRepeat.rounds')}</ToggleGroupItem>
+          <ToggleGroupItem value="until_stopped">{t('flowRepeat.untilStopped')}</ToggleGroupItem>
         </ToggleGroup>
-        {draft.mode === 'once' ? <FieldDescription>The steps run once.</FieldDescription> : null}
+        {draft.mode === 'once' ? <FieldDescription>{t('flowRepeat.runOnce')}</FieldDescription> : null}
         {draft.mode === 'rounds' ? (
           <AmountField
-            label="Rounds"
+            label={t('flowRepeat.rounds')}
             testId="flow-repeat-count"
             value={draft.count}
             error={roundsError}
@@ -282,34 +285,34 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
         ) : null}
         {draft.mode === 'until_stopped' ? (
           <AmountField
-            label="Stop after at most"
+            label={t('flowRepeat.stopAfter')}
             testId="flow-repeat-max-rounds"
             value={draft.maxRounds}
             error={roundsError}
-            hint="It repeats until a rule or you stop it, and never past this number."
+            hint={t('flowRepeat.stopAfterHint')}
             onChange={(maxRounds): void => { set({ maxRounds }); }}
             onBlur={(): void => { set({ maxRounds: String(roundsOf(draft.maxRounds, REPEAT_DEFAULT_MAX_ROUNDS)) }); }}
           >
-            rounds
+            {t('flowRepeat.roundsUnit')}
           </AmountField>
         ) : null}
       </section>
 
       {draft.mode !== 'once' ? (
         <section className="flex flex-col gap-3">
-          <SectionHeading title="Between rounds" />
+          <SectionHeading title={t('flowRepeat.between')} />
           <AmountField
-            label="Wait"
+            label={t('flowRepeat.wait')}
             testId="flow-repeat-wait"
             value={draft.wait}
-            placeholder="No wait"
+            placeholder={t('flowRepeat.noWait')}
             error={sentence((p) => p.code === 'repeat_delay_too_long')}
             onChange={(wait): void => { set({ wait }); }}
           >
-            <UnitSelect label="Unit of the wait" value={draft.waitUnit} onChange={(waitUnit): void => { set({ waitUnit }); }} />
+            <UnitSelect label={t('flowRepeat.waitUnit')} value={draft.waitUnit} onChange={(waitUnit): void => { set({ waitUnit }); }} />
           </AmountField>
           <Field>
-            <FieldLabel htmlFor={failedStepId}>When a step fails</FieldLabel>
+            <FieldLabel htmlFor={failedStepId}>{t('flowRepeat.whenFails')}</FieldLabel>
             <Select
               id={failedStepId}
               testId="flow-repeat-on-failed-step"
@@ -318,11 +321,11 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
                 if (value === 'wait_for_me' || value === 'go_on') set({ onFailedStep: value });
               }}
             >
-              <SelectItem value="wait_for_me">Wait for me</SelectItem>
-              <SelectItem value="go_on">Go on with the next round</SelectItem>
+              <SelectItem value="wait_for_me">{t('flowRepeat.waitForMe')}</SelectItem>
+              <SelectItem value="go_on">{t('flowRepeat.goOn')}</SelectItem>
             </Select>
             {draft.onFailedStep === 'go_on' ? (
-              <FieldDescription>{`After ${String(FAILED_ROUNDS_IN_A_ROW_MAX)} failed rounds in a row it waits for you.`}</FieldDescription>
+              <FieldDescription>{t('flowRepeat.afterFailed', { n: String(FAILED_ROUNDS_IN_A_ROW_MAX) })}</FieldDescription>
             ) : null}
           </Field>
         </section>
@@ -330,8 +333,8 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
 
       <section className="flex flex-col gap-3">
         <SectionHeading
-          title="Break rules"
-          hint="Checked after each step."
+          title={t('flowRepeat.breakRules')}
+          hint={t('flowRepeat.breakRulesHint')}
           actions={draft.rules.length < BREAK_RULES_MAX ? (
             <Button
               variant="ghost"
@@ -343,7 +346,7 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
                 set({ rules: [...draft.rules, { key, when: '', ends: 'round', reason: '' }] });
               }}
             >
-              + Add rule
+              {t('flowRepeat.addRule')}
             </Button>
           ) : undefined}
         />
@@ -354,7 +357,7 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
             <div key={rule.key} data-testid={`flow-repeat-rule-${n}`} className="flex flex-col gap-1.5 rounded-md bg-muted/50 p-2.5">
               <div className="flex items-center gap-1.5">
                 <Input
-                  ariaLabel={`Rule ${n} condition`}
+                  ariaLabel={t('flowRepeat.ruleCondition', { n })}
                   testId={`flow-repeat-rule-when-${n}`}
                   value={rule.when}
                   placeholder='risk.verdict == "fail"'
@@ -364,7 +367,7 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  ariaLabel={`Remove rule ${n}`}
+                  ariaLabel={t('flowRepeat.removeRule', { n })}
                   onClick={(): void => { set({ rules: draft.rules.filter((each) => each.key !== rule.key) }); }}
                 >
                   <Trash2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
@@ -373,21 +376,21 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
               <RuleProblems found={ruleProblems(idx, false)} />
               <div className="flex items-center gap-1.5">
                 <Select
-                  ariaLabel={`Rule ${n} ends`}
+                  ariaLabel={t('flowRepeat.ruleEnds', { n })}
                   value={rule.ends}
                   className="w-40 shrink-0"
                   onValueChange={(value): void => {
                     if (value === 'round' || value === 'session') setRule(rule.key, { ends: value });
                   }}
                 >
-                  <SelectItem value="round">Ends the round</SelectItem>
-                  <SelectItem value="session">Ends the session</SelectItem>
+                  <SelectItem value="round">{t('flowRepeat.endsRound')}</SelectItem>
+                  <SelectItem value="session">{t('flowRepeat.endsSession')}</SelectItem>
                 </Select>
                 <Input
-                  ariaLabel={`Rule ${n} reason`}
+                  ariaLabel={t('flowRepeat.ruleReason', { n })}
                   testId={`flow-repeat-rule-reason-${n}`}
                   value={rule.reason}
-                  placeholder="Reason (optional)"
+                  placeholder={t('flowRepeat.reasonPlaceholder')}
                   onChange={(event): void => { setRule(rule.key, { reason: event.target.value }); }}
                 />
               </div>
@@ -398,32 +401,32 @@ function RepeatForm(props: { readonly agents: readonly AgentProfile[]; readonly 
       </section>
 
       <section className="flex flex-col gap-3">
-        <SectionHeading title="Limits" hint="Empty means no limit." />
+        <SectionHeading title={t('plansPrices.limitsTitle')} hint={t('flowRepeat.limitsHint')} />
         <AmountField
-          label="Time limit"
+          label={t('flowRepeat.timeLimit')}
           testId="flow-repeat-time-limit"
           value={draft.timeLimit}
-          placeholder="No limit"
+          placeholder={t('flowRepeat.noLimit')}
           error={sentence((p) => p.code === 'repeat_limit_zero' && p.field === 'max_duration_ms')}
           onChange={(timeLimit): void => { set({ timeLimit }); }}
         >
-          <UnitSelect label="Unit of the time limit" value={draft.timeUnit} onChange={(timeUnit): void => { set({ timeUnit }); }} />
+          <UnitSelect label={t('flowRepeat.timeUnit')} value={draft.timeUnit} onChange={(timeUnit): void => { set({ timeUnit }); }} />
         </AmountField>
         <AmountField
-          label="Token limit"
+          label={t('flowRepeat.tokenLimit')}
           testId="flow-repeat-token-limit"
           value={draft.tokens}
-          placeholder="No limit"
+          placeholder={t('flowRepeat.noLimit')}
           error={sentence((p) => p.code === 'repeat_limit_zero' && p.field === 'max_tokens')}
           onChange={(tokens): void => { set({ tokens }); }}
         >
-          tokens
+          {t('flowRepeat.tokensUnit')}
         </AmountField>
       </section>
 
       <div className="flex justify-end gap-2">
-        <Button variant="ghost" size="sm" onClick={props.onClose}>Cancel</Button>
-        <Button variant="primary" size="sm" testId="flow-repeat-save" disabled={hasErrors} onClick={save}>Save</Button>
+        <Button variant="ghost" size="sm" onClick={props.onClose}>{t('ui.common.cancel')}</Button>
+        <Button variant="primary" size="sm" testId="flow-repeat-save" disabled={hasErrors} onClick={save}>{t('flowGraph.toolbar.save')}</Button>
       </div>
     </div>
   );
@@ -436,6 +439,7 @@ export function FlowRepeatDrawer(props: FlowRepeatDrawerProps): ReactElement {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const summary = repeatSummary(flowUiMeta?.repeat);
   const perCard = flowUiMeta?.turns.some((turn) => turn.step_mode === 'per_card_loop') === true;
+  const { t } = useI18n();
   const close = (): void => {
     setIsOpen(false);
     buttonRef.current?.focus();
@@ -454,12 +458,12 @@ export function FlowRepeatDrawer(props: FlowRepeatDrawerProps): ReactElement {
         }`}
       >
         <Repeat className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span>Repeat</span>
+        <span>{t('flowRepeat.title')}</span>
         {summary !== null ? <span className="tabular-nums text-foreground">{summary}</span> : null}
       </button>
       {isOpen ? (
         <div className="fixed inset-y-0 right-0 z-50 flex">
-          <DrawerShell title="Repeat" testId="flow-repeat-drawer" defaultWidth={400} onClose={close}>
+          <DrawerShell title={t('flowRepeat.title')} testId="flow-repeat-drawer" defaultWidth={400} onClose={close}>
             {perCard ? (
               <p data-testid="flow-repeat-cards" className="text-xs leading-5 text-muted-foreground">
                 {repeatProblemText({ code: 'repeat_with_cards' })}
