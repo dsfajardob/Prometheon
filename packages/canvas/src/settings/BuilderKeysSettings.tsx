@@ -2,7 +2,7 @@ import { useContext, useEffect, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type { HarnessEnvFacts, HarnessOverview } from '@prometheon/contracts';
 import { useAppSettingsStore } from '@prometheon/domain';
-import { FieldErrorText, SectionHeading, cn } from '@prometheon/ui';
+import { FieldErrorText, SectionHeading, cn, useI18n } from '@prometheon/ui';
 import { SettingsClientsContext } from './SettingsPage';
 
 /** The setting, and the prefix of the fields a refused write names (`builder_billing_opt_in[0]`). */
@@ -33,6 +33,7 @@ export function builderKeyRows(facts: Readonly<Record<string, HarnessEnvFacts>>,
  */
 export function BuilderKeysSettings(props: { readonly harnesses: readonly HarnessOverview[] }): ReactElement | null {
   const { harnesses } = props;
+  const { t } = useI18n();
   const { workerClient, environmentClient } = useContext(SettingsClientsContext);
   const saved = useAppSettingsStore((s) => s.settings.builder_billing_opt_in);
   const error = useAppSettingsStore((s) => Object.entries(s.fieldErrors).find(([field]) => field.startsWith(FIELD))?.[1]);
@@ -66,18 +67,18 @@ export function BuilderKeysSettings(props: { readonly harnesses: readonly Harnes
 
   return (
     <div className="flex flex-col gap-2" data-testid="settings-builder-keys">
-      <SectionHeading title="Keys the Builder may use" count={ticked.length > 0 ? ticked.length : undefined} />
+      <SectionHeading title={t('builderKeys.title')} count={ticked.length > 0 ? ticked.length : undefined} />
       <p data-testid="settings-builder-keys-rule" className="text-xs text-muted-foreground">
-        A ticked key is billed by whoever issued it, not by your plan. One tick gives the key to the Builder on every CLI that is held to it: the CLIs named beside it, and any CLI with no list of its own.
+        {t('builderKeys.rule')}
       </p>
-      {facts === null ? <p className="text-xs text-muted-foreground">The keys the CLIs declare could not be read.</p> : null}
+      {facts === null ? <p className="text-xs text-muted-foreground">{t('builderKeys.readFailed')}</p> : null}
       <div className="grid grid-cols-2 gap-x-6 gap-y-1.5">
         {(open ? rows : rows.filter((r) => isOn(r.name))).map((r) => row(r.name, r.name, <span className="text-muted-foreground">{` · ${r.clis.join(', ')}`}</span>))}
-        {stale.map((name) => row(`stale:${name}`, name, <span className="block text-status-warning">No CLI declares this name any more: it is dropped at the next save.</span>))}
+        {stale.map((name) => row(`stale:${name}`, name, <span className="block text-status-warning">{t('builderKeys.stale')}</span>))}
       </div>
       {rows.length > 0 ? (
         <button type="button" aria-expanded={open} data-testid="settings-builder-keys-more" onClick={(): void => { setOpen(!open); }} className={cn(QUIET_CONTROL, 'self-start')}>
-          {open ? 'Show only the ticked keys' : 'Choose keys'}
+          {open ? t('builderKeys.showTicked') : t('builderKeys.choose')}
           <span className="tabular-nums">{` · ${String(rows.length)}`}</span>
         </button>
       ) : null}

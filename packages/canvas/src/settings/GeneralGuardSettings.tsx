@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import { Spec002ApiError } from '@prometheon/domain';
 import type { WorkerApiClient } from '@prometheon/domain';
-import { Button, Input } from '@prometheon/ui';
+import { Button, Input, getLocale, translate, useI18n } from '@prometheon/ui';
 
 /** The daemon's defaults when the settings do not say (`DEFAULT_STALL_WARN_MINUTES` / `DEFAULT_STALL_STOP_MINUTES`). */
 export const DEFAULT_STALL_WARN_MINUTES = 5;
@@ -26,6 +26,7 @@ function wholeMinutes(text: string): number | null {
 /** Settings > Stall guard: how long a silent agent runs before its node warns, and before it is stopped. */
 export function GeneralGuardSettings(props: GeneralGuardSettingsProps): ReactElement {
   const { workerClient, onDirtyChange } = props;
+  const { t } = useI18n();
   const initial: StallMinutes = { warn: String(DEFAULT_STALL_WARN_MINUTES), stop: String(DEFAULT_STALL_STOP_MINUTES) };
   const [saved, setSaved] = useState<StallMinutes>(initial);
   const [draft, setDraft] = useState<StallMinutes>(initial);
@@ -43,7 +44,7 @@ export function GeneralGuardSettings(props: GeneralGuardSettingsProps): ReactEle
       };
       setSaved(read);
       setDraft(read);
-    }).catch((): void => { if (!cancelled) setError('The settings could not be read.'); });
+    }).catch((): void => { if (!cancelled) setError(translate(getLocale(), 'settingsGeneral.readFailed')); });
     return (): void => { cancelled = true; };
   }, [workerClient]);
   useEffect((): void => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
@@ -51,8 +52,8 @@ export function GeneralGuardSettings(props: GeneralGuardSettingsProps): ReactEle
   const save = async (): Promise<void> => {
     const warn = wholeMinutes(draft.warn);
     const stop = wholeMinutes(draft.stop);
-    if (warn === null || stop === null) { setError('Enter whole minutes of 1 or more.'); return; }
-    if (stop <= warn) { setError('Stopping must come after the warning.'); return; }
+    if (warn === null || stop === null) { setError(translate(getLocale(), 'stallGuard.minutesInvalid')); return; }
+    if (stop <= warn) { setError(translate(getLocale(), 'stallGuard.stopAfterWarn')); return; }
     setSaving(true);
     setError(null);
     try {
@@ -64,7 +65,7 @@ export function GeneralGuardSettings(props: GeneralGuardSettingsProps): ReactEle
       setSaved(stored);
       setDraft(stored);
     } catch (err: unknown) {
-      setError(err instanceof Spec002ApiError ? (err.fields[0]?.message ?? err.detail) : 'The minutes could not be saved.');
+      setError(err instanceof Spec002ApiError ? (err.fields[0]?.message ?? err.detail) : translate(getLocale(), 'stallGuard.saveFailed'));
     } finally {
       setSaving(false);
     }
@@ -78,23 +79,23 @@ export function GeneralGuardSettings(props: GeneralGuardSettingsProps): ReactEle
         testId={`stall-${key}-minutes`} className="h-8 w-20 text-xs tabular-nums"
         onChange={(event): void => { const text = event.target.value; setDraft((prev) => ({ ...prev, [key]: text })); setError(null); }}
       />
-      <span className="text-muted-foreground">minutes</span>
+      <span className="text-muted-foreground">{t('stallGuard.minutes')}</span>
     </label>
   );
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
-        <h2 id="settings-section-stall-guard-heading" className="text-sm font-semibold tracking-tight text-foreground">Stall guard</h2>
-        <p className="text-xs leading-relaxed text-muted-foreground">When an agent goes quiet, its node warns first, then the agent is stopped and tried again with a hint.</p>
+        <h2 id="settings-section-stall-guard-heading" className="text-sm font-semibold tracking-tight text-foreground">{t('stallGuard.title')}</h2>
+        <p className="text-xs leading-relaxed text-muted-foreground">{t('stallGuard.lead')}</p>
       </div>
       <div className="flex flex-col gap-2">
-        {field('warn', 'Warn when quiet for')}
-        {field('stop', 'Stop when quiet for')}
+        {field('warn', t('stallGuard.warn'))}
+        {field('stop', t('stallGuard.stop'))}
       </div>
       {dirty ? (
         <div>
-          <Button type="button" size="sm" variant="primary" testId="stall-guard-save" disabled={saving} onClick={(): void => { void save(); }}>Save</Button>
+          <Button type="button" size="sm" variant="primary" testId="stall-guard-save" disabled={saving} onClick={(): void => { void save(); }}>{t('builder.save')}</Button>
         </div>
       ) : null}
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}

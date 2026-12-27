@@ -7,41 +7,42 @@ import {
   canListModelsFromClis, catalogEntriesForEditor, findRemovedModelWarnings, useCatalogStore,
 } from '@prometheon/domain';
 import type { CatalogApiClient } from '@prometheon/domain';
-import { Badge, Button, Input } from '@prometheon/ui';
-import type { BadgeTone } from '@prometheon/ui';
+import { Badge, Button, Input, useI18n } from '@prometheon/ui';
+import type { BadgeTone, MessageKey } from '@prometheon/ui';
 
-const PROVENANCE: Record<CatalogEntryProvenance, { readonly label: string; readonly tone: BadgeTone }> = {
-  shipped: { label: 'shipped', tone: 'neutral' },
-  cli: { label: 'cli', tone: 'info' },
-  user: { label: 'user', tone: 'accent' },
+const PROVENANCE: Record<CatalogEntryProvenance, { readonly label: MessageKey; readonly tone: BadgeTone }> = {
+  shipped: { label: 'modelsCatalog.prov.shipped', tone: 'neutral' },
+  cli: { label: 'modelsCatalog.prov.cli', tone: 'info' },
+  user: { label: 'modelsCatalog.prov.user', tone: 'accent' },
 };
-const LOGIN: Record<LoginState, { readonly label: string; readonly tone: BadgeTone }> = {
-  signed_in: { label: 'Signed in', tone: 'success' },
-  signed_out: { label: 'Signed out', tone: 'warning' },
-  unknown: { label: 'Sign-in unknown', tone: 'neutral' },
+const LOGIN: Record<LoginState, { readonly label: MessageKey; readonly tone: BadgeTone }> = {
+  signed_in: { label: 'plans.login.signedIn', tone: 'success' },
+  signed_out: { label: 'plans.login.signedOut', tone: 'warning' },
+  unknown: { label: 'modelsCatalog.loginUnknown', tone: 'neutral' },
 };
 
 function DiffPreview(props: { readonly diffs: readonly CatalogRefreshDiff[]; readonly harnesses: readonly HarnessOverview[]; readonly onAccept: () => void; readonly onDiscard: () => void }): ReactElement {
   const { diffs, harnesses, onAccept, onDiscard } = props;
+  const { t } = useI18n();
   const rows = diffs.flatMap((diff) => {
     const name = harnesses.find((h) => h.descriptor.harness_id === diff.harness_id)?.descriptor.display_name ?? diff.harness_id ?? '';
     return [
-      ...diff.added.map((e) => ({ key: `${name}+${e.model.id}`, text: `${name}: added ${e.model.id}`, tone: 'success' as const })),
-      ...diff.changed.map((c) => ({ key: `${name}~${c.after.id}`, text: `${name}: changed ${c.after.id}`, tone: 'info' as const })),
-      ...diff.removed.map((e) => ({ key: `${name}-${e.model.id}`, text: `${name}: removed ${e.model.id}`, tone: 'warning' as const })),
+      ...diff.added.map((e) => ({ key: `${name}+${e.model.id}`, text: t('modelsCatalog.added', { name, id: e.model.id }), tone: 'success' as const })),
+      ...diff.changed.map((c) => ({ key: `${name}~${c.after.id}`, text: t('modelsCatalog.changed', { name, id: c.after.id }), tone: 'info' as const })),
+      ...diff.removed.map((e) => ({ key: `${name}-${e.model.id}`, text: t('modelsCatalog.removed', { name, id: e.model.id }), tone: 'warning' as const })),
     ];
   });
   return (
     <div data-testid="catalog-diff-preview" className="flex flex-col gap-3 rounded-md border border-border bg-card p-4">
-      <p className="text-xs font-medium text-foreground">{rows.length === 0 ? 'The CLIs list no changes.' : 'Changes the CLIs report. Nothing is saved until you accept.'}</p>
+      <p className="text-xs font-medium text-foreground">{rows.length === 0 ? t('modelsCatalog.noChanges') : t('modelsCatalog.changesLead')}</p>
       {rows.length > 0 ? (
         <ul className="flex flex-col gap-1">
           {rows.map((row) => <li key={row.key}><Badge tone={row.tone}>{row.text}</Badge></li>)}
         </ul>
       ) : null}
       <div className="flex gap-2">
-        {rows.length > 0 ? <Button type="button" size="sm" variant="primary" testId="catalog-diff-accept" onClick={onAccept}>Accept changes</Button> : null}
-        <Button type="button" size="sm" variant="ghost" testId="catalog-diff-discard" onClick={onDiscard}>{rows.length > 0 ? 'Discard' : 'Close'}</Button>
+        {rows.length > 0 ? <Button type="button" size="sm" variant="primary" testId="catalog-diff-accept" onClick={onAccept}>{t('modelsCatalog.accept')}</Button> : null}
+        <Button type="button" size="sm" variant="ghost" testId="catalog-diff-discard" onClick={onDiscard}>{rows.length > 0 ? t('modelsCatalog.discard') : t('ui.common.close')}</Button>
       </div>
     </div>
   );
@@ -57,6 +58,7 @@ export interface ModelsCatalogSettingsProps {
 /** Settings > Models: each harness's merged model list, editable labels and a confirmed CLI refresh. */
 export function ModelsCatalogSettings(props: ModelsCatalogSettingsProps): ReactElement {
   const { harnesses, onDirtyChange } = props;
+  const { t } = useI18n();
   const client = props.catalogClient ?? null;
   const { saved, draft, dirty, error, pendingDiffs, discardEdits, save, previewRefresh, acceptRefresh, discardRefresh, editModel } = useCatalogStore();
 
@@ -74,14 +76,14 @@ export function ModelsCatalogSettings(props: ModelsCatalogSettingsProps): ReactE
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <h2 id="settings-section-models-heading" className="text-sm font-semibold tracking-tight text-foreground">Models</h2>
-          <p className="text-xs leading-relaxed text-muted-foreground">The models each CLI offers. Your label edits are kept over shipped and CLI entries.</p>
+          <h2 id="settings-section-models-heading" className="text-sm font-semibold tracking-tight text-foreground">{t('modelsCatalog.title')}</h2>
+          <p className="text-xs leading-relaxed text-muted-foreground">{t('modelsCatalog.lead')}</p>
         </div>
         {client !== null ? <div className="flex gap-2">
-          {dirty ? <Button type="button" size="sm" variant="ghost" testId="catalog-discard-edits" onClick={(): void => { discardEdits(); }}>Discard edits</Button> : null}
+          {dirty ? <Button type="button" size="sm" variant="ghost" testId="catalog-discard-edits" onClick={(): void => { discardEdits(); }}>{t('modelsCatalog.discardEdits')}</Button> : null}
           {dirty
-            ? <Button type="button" size="sm" variant="primary" testId="catalog-save" onClick={(): void => { void save(client); }}>Save</Button>
-            : canListModels ? <Button type="button" size="sm" variant="secondary" testId="catalog-refresh" onClick={(): void => { void previewRefresh(client); }}>Check CLIs for changes</Button> : null}
+            ? <Button type="button" size="sm" variant="primary" testId="catalog-save" onClick={(): void => { void save(client); }}>{t('builder.save')}</Button>
+            : canListModels ? <Button type="button" size="sm" variant="secondary" testId="catalog-refresh" onClick={(): void => { void previewRefresh(client); }}>{t('modelsCatalog.refresh')}</Button> : null}
         </div> : null}
       </div>
       {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
@@ -96,20 +98,20 @@ export function ModelsCatalogSettings(props: ModelsCatalogSettingsProps): ReactE
           <div key={descriptor.harness_id} data-testid={`catalog-harness-${descriptor.harness_id}`} className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-foreground">{descriptor.display_name}</span>
-              <Badge tone={login.tone} testId={`catalog-login-${descriptor.harness_id}`}>{login.label}</Badge>
+              <Badge tone={login.tone} testId={`catalog-login-${descriptor.harness_id}`}>{t(login.label)}</Badge>
             </div>
             {capabilities.length > 0 ? <p className="text-[11px] text-muted-foreground">{capabilities.join(' · ')}</p> : null}
             <ul className="flex flex-col gap-1.5">
               {entries.map(({ model, provenance, removed }) => (
                 <li key={model.id} className="flex items-center gap-3">
                   <Input
-                    value={model.label} ariaLabel={`Label for ${model.id}`} testId={`catalog-label-${model.id}`} className="h-8 max-w-56 text-xs"
+                    value={model.label} ariaLabel={t('modelsCatalog.labelFor', { id: model.id })} testId={`catalog-label-${model.id}`} className="h-8 max-w-56 text-xs"
                     onChange={(event): void => { editModel(descriptor.harness_id, { ...model, label: event.target.value }); }}
                   />
                   <span className="font-mono text-[11px] text-muted-foreground">{model.id}</span>
-                  <Badge tone={PROVENANCE[provenance].tone} testId={`catalog-provenance-${model.id}`}>{PROVENANCE[provenance].label}</Badge>
+                  <Badge tone={PROVENANCE[provenance].tone} testId={`catalog-provenance-${model.id}`}>{t(PROVENANCE[provenance].label)}</Badge>
                   {model.efforts.length > 0 ? <span className="text-[11px] text-muted-foreground">{model.efforts.join(' / ')}</span> : null}
-                  {removed === true ? <Badge tone="warning">no longer listed</Badge> : null}
+                  {removed === true ? <Badge tone="warning">{t('modelsCatalog.noLongerListed')}</Badge> : null}
                 </li>
               ))}
             </ul>
@@ -128,6 +130,7 @@ export interface RemovedModelWarningsProps {
 /** Advisory notes for agents whose model a CLI no longer lists. Never changes an agent. */
 export function RemovedModelWarnings(props: RemovedModelWarningsProps): ReactElement | null {
   const { catalogClient } = props;
+  const { t } = useI18n();
   const saved = useCatalogStore((s) => s.saved);
   // The app shell loads the catalog once; a client given here (tests, standalone use) loads it too.
   useEffect((): void => {
@@ -140,8 +143,8 @@ export function RemovedModelWarnings(props: RemovedModelWarningsProps): ReactEle
     <ul data-testid="removed-model-warnings" role="status" className="flex flex-col gap-1 text-xs text-status-warning">
       {warnings.map((w) => (
         <li key={w.agent_id} data-testid={`removed-model-warning-${w.agent_id}`}>
-          {`${w.agent_name} uses ${w.missing_model}, which its CLI no longer lists.`}
-          {w.suggested_replacements.length > 0 ? ` Suggested: ${w.suggested_replacements.slice(0, 3).join(', ')}.` : ''}
+          {t('modelsCatalog.removedWarning', { agent: w.agent_name, model: w.missing_model })}
+          {w.suggested_replacements.length > 0 ? ` ${t('modelsCatalog.suggested', { models: w.suggested_replacements.slice(0, 3).join(', ') })}` : ''}
         </li>
       ))}
     </ul>

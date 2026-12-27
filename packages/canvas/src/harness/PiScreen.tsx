@@ -15,17 +15,18 @@ import {
   Button,
   Card,
   CardContent,
+  useI18n,
 } from '@prometheon/ui';
-import type { BadgeTone } from '@prometheon/ui';
+import type { BadgeTone, MessageKey } from '@prometheon/ui';
 import { createCommandDisplay, extractDaemonError } from './HarnessScreenShell';
 import type { CommandDisplayOptions } from './HarnessScreenShell';
 
 export type PiBillingMode = 'plan' | 'billed' | 'unknown';
 
-const BILLING_LABEL: Readonly<Record<PiBillingMode, string>> = {
-  plan: 'Plan',
-  billed: 'Billed',
-  unknown: 'Unknown',
+const BILLING_LABEL: Readonly<Record<PiBillingMode, MessageKey>> = {
+  plan: 'piScreen.billing.plan',
+  billed: 'piScreen.billing.billed',
+  unknown: 'piScreen.unknown',
 };
 
 const BILLING_TONE: Readonly<Record<PiBillingMode, BadgeTone>> = {
@@ -34,16 +35,16 @@ const BILLING_TONE: Readonly<Record<PiBillingMode, BadgeTone>> = {
   unknown: 'neutral',
 };
 
-const BILLING_DESCRIPTION: Readonly<Record<PiBillingMode, string>> = {
-  plan: 'Signed in with an account: your plan pays. Pi does not report quota percentages.',
-  billed: 'Signed in with an API key: every token is billed. No quota percentages are inferred.',
-  unknown: 'Pi checks sign-in for one provider at a time. Billing shows here after /login runs with a --provider in its arguments.',
+const BILLING_DESCRIPTION: Readonly<Record<PiBillingMode, MessageKey>> = {
+  plan: 'piScreen.billingHint.plan',
+  billed: 'piScreen.billingHint.billed',
+  unknown: 'piScreen.billingHint.unknown',
 };
 
-const LOGIN_LABEL: Readonly<Record<HarnessDetection['login'], string>> = {
-  signed_in: 'Signed in',
-  signed_out: 'Signed out',
-  unknown: 'Unknown',
+const LOGIN_LABEL: Readonly<Record<HarnessDetection['login'], MessageKey>> = {
+  signed_in: 'plans.login.signedIn',
+  signed_out: 'plans.login.signedOut',
+  unknown: 'piScreen.unknown',
 };
 
 /** Reads the "Billing" fact the Pi harness class reports with a `/login` report. */
@@ -67,6 +68,7 @@ function createPiBillingCommandDisplay(options: CommandDisplayOptions): Componen
   const BaseDisplay = createCommandDisplay(options);
   return function PiBillingCommandDisplay(props: HarnessCommandDisplayProps): ReactElement {
     const billingMode = derivePiBillingMode(props.report);
+    const { t } = useI18n();
     return (
       <div className="space-y-2.5">
         <div
@@ -74,8 +76,8 @@ function createPiBillingCommandDisplay(options: CommandDisplayOptions): Componen
           data-billing-mode={billingMode}
           className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2 text-xs"
         >
-          <span className="text-muted-foreground">Billing mode</span>
-          <Badge tone={BILLING_TONE[billingMode]}>{BILLING_LABEL[billingMode]}</Badge>
+          <span className="text-muted-foreground">{t('piScreen.billingMode')}</span>
+          <Badge tone={BILLING_TONE[billingMode]}>{t(BILLING_LABEL[billingMode])}</Badge>
         </div>
         <BaseDisplay {...props} />
       </div>
@@ -85,6 +87,7 @@ function createPiBillingCommandDisplay(options: CommandDisplayOptions): Componen
 
 export function PiScreen(props: HarnessScreenProps): ReactElement {
   const { descriptor, detection, runCommand } = props;
+  const { t } = useI18n();
   const [latestReport, setLatestReport] = useState<HarnessCommandReport | null>(null);
   const [pending, setPending] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -113,17 +116,17 @@ export function PiScreen(props: HarnessScreenProps): ReactElement {
   };
 
   return (
-    <section aria-label="Pi runtime details" data-testid="pi-harness-screen" className="max-w-2xl space-y-3">
+    <section aria-label={t('piScreen.details')} data-testid="pi-harness-screen" className="max-w-2xl space-y-3">
       <Card testId="pi-billing-card">
         <CardContent className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div data-testid="pi-billing-mode" data-billing-mode={billingMode} className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium text-foreground">Billing mode</span>
+              <span className="text-xs font-medium text-foreground">{t('piScreen.billingMode')}</span>
               <Badge tone={BILLING_TONE[billingMode]} testId="pi-billing-mode-badge">
-                {BILLING_LABEL[billingMode]}
+                {t(BILLING_LABEL[billingMode])}
               </Badge>
               <span className="text-xs text-muted-foreground">
-                {`· Auth: ${LOGIN_LABEL[detection.login]}`}
+                {`· ${t('piScreen.auth', { state: t(LOGIN_LABEL[detection.login]) })}`}
               </span>
             </div>
             {canRunLogin ? (
@@ -135,12 +138,12 @@ export function PiScreen(props: HarnessScreenProps): ReactElement {
                 onClick={handleCheckBilling}
                 testId="pi-check-billing-button"
               >
-                Check /login
+                {t('piScreen.checkLogin')}
               </Button>
             ) : null}
           </div>
           <p data-testid="pi-billing-description" className="text-xs leading-relaxed text-muted-foreground">
-            {BILLING_DESCRIPTION[billingMode]}
+            {t(BILLING_DESCRIPTION[billingMode])}
           </p>
           {error !== null ? (
             <p role="alert" data-testid="pi-billing-error" className="text-xs text-status-error">
@@ -154,17 +157,17 @@ export function PiScreen(props: HarnessScreenProps): ReactElement {
         <div data-testid="pi-capability-notices" className="space-y-2">
           {missingWebTools ? (
             <Alert variant="default" testId="pi-notice-no-web-tools">
-              <AlertTitle>No built-in web tools</AlertTitle>
+              <AlertTitle>{t('piScreen.noWeb')}</AlertTitle>
               <AlertDescription>
-                Pi has no built-in web search or fetch tools. Disable web tool access or attach external tools when web lookups are required.
+                {t('piScreen.noWebHint')}
               </AlertDescription>
             </Alert>
           ) : null}
           {missingPermissionRules ? (
             <Alert variant="default" testId="pi-notice-no-permission-rules">
-              <AlertTitle>No declarative permission rules</AlertTitle>
+              <AlertTitle>{t('piScreen.noRules')}</AlertTitle>
               <AlertDescription>
-                Pi does not support declarative permission rules. Tool permissions are applied per run through explicit tool allowlists.
+                {t('piScreen.noRulesHint')}
               </AlertDescription>
             </Alert>
           ) : null}
@@ -173,7 +176,7 @@ export function PiScreen(props: HarnessScreenProps): ReactElement {
 
       {interactiveCommands.length > 0 ? (
         <div data-testid="pi-interactive-commands" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs">
-          <span className="font-medium text-foreground">Interactive Pi commands:</span>
+          <span className="font-medium text-foreground">{t('piScreen.commands')}</span>
           {interactiveCommands.map((cmd) => (
             <Badge key={cmd.command} variant="outline" className="font-mono">
               {cmd.command}
