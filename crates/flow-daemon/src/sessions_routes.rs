@@ -102,7 +102,7 @@ use crate::{
     routes::AppState,
     session_driver::{
         Answer, RUN_GONE, ReturnCardOutcome, SessionDrivers, StoredCheck, edit_session,
-        findings_note, remove_session_card_worktrees,
+        findings_note, remove_cards, remove_session_card_worktrees,
     },
     session_estimates::refreshed_session,
     session_storage::SessionStorage,
@@ -5094,7 +5094,7 @@ async fn delete_session_card(
         {
             return Err(card_refused(locked_code(&locked), locked.to_string()));
         }
-        session.cards.retain(|card| card.id != card_id);
+        remove_cards(&mut session, &[&card_id]);
         recompute_status_preserving_explicit_pause(&mut session, false);
         session.updated_at_utc_ms = now_utc_ms();
         if let Some(saved) = write_session(&store, &session, read).await? {
@@ -6617,6 +6617,7 @@ async fn revise_session_spec(
 ) -> Result<Json<ReviseSessionSpecResponse>, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    refuse_while_running(&session)?;
     let linked_spec_id = session.spec_id.clone().ok_or_else(|| {
         unprocessable_field(
             "spec_id",
@@ -6674,6 +6675,7 @@ async fn revise_session_spec(
     let mut tries = SessionTries::new(&store, session);
     let (saved, plan, comment_turn_id) = loop {
         let session = tries.next().await?;
+        refuse_while_running(&session)?;
         // Another revision that landed meanwhile is never set back to this one's version.
         if session.spec_version != read_spec_version {
             let now_at = session
@@ -6725,6 +6727,22 @@ async fn revise_session_spec(
         preserved_card_ids: plan.preserved_card_ids,
         replaced_card_ids: plan.replaceable_card_ids,
     }))
+}
+
+/// A spec revision would take cards away from the run that goes on: 409 `session_running` while
+/// the session runs a round (or is pausing); paused or idle, it is revised.
+fn refuse_while_running(session: &Session) -> Result<(), Spec002ApiError> {
+    if !matches!(
+        session.status,
+        SessionStatus::Running | SessionStatus::Pausing
+    ) {
+        return Ok(());
+    }
+    let why = "Pause the session to revise its spec";
+    Err(Spec002ApiError::conflict(
+        why,
+        vec![field_err("status", "session_running", why)],
+    ))
 }
 
 /// The session part of one try of [`revise_session_spec`] on `session` as read, at the spec
@@ -6792,10 +6810,8 @@ async fn revise_session_once(
             session.current_round = t.round;
         }
     }
-    if !plan.replaceable_card_ids.is_empty() {
-        let replace_set: HashSet<&CardId> = plan.replaceable_card_ids.iter().collect();
-        session.cards.retain(|c| !replace_set.contains(&c.id));
-    }
+    let replaced: Vec<&CardId> = plan.replaceable_card_ids.iter().collect();
+    remove_cards(&mut session, &replaced);
 
     recompute_status_preserving_explicit_pause(&mut session, !plan.reopened_turn_ids.is_empty());
     session.updated_at_utc_ms = now;

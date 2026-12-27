@@ -3969,7 +3969,7 @@ impl Driver {
                 }
             });
             if waited_for.is_none() {
-                s.cards.retain(|c| &c.id != card_id);
+                remove_cards(s, &[card_id]);
             }
             Ok(waited_for.is_none())
         })
@@ -9608,6 +9608,13 @@ impl StoredCheck {
         });
         Some(answered.unwrap_or_else(|| findings_note(last)))
     }
+}
+
+/// Takes the cards `ids` off the session's board: the one way a card leaves it (the driver's
+/// delete, a person's delete in a session without a flow, a spec revision of a session whose
+/// run does not go on).
+pub(crate) fn remove_cards(session: &mut Session, ids: &[&CardId]) {
+    session.cards.retain(|c| !ids.contains(&&c.id));
 }
 
 /// A failed check's findings as a revision request.
