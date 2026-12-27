@@ -304,3 +304,35 @@ export type { PluginSettingsFormProps } from './PluginSettingsForm';
 
 export { AttachmentHostContext, AttachmentPasteZone, PICTURE_TYPES, useAttachmentHost, withAttachmentLinks } from './AttachmentPasteZone';
 export type { AttachmentHost, AttachmentPasteZoneProps, AttachmentUpload, PastedAttachment } from './AttachmentPasteZone';
+
+export {
+  CATALOGS,
+  I18nProvider,
+  LOCALE_NAMES,
+  LOCALE_STORAGE_KEY,
+  LanguagePicker,
+  detectBrowserLocale,
+  formatCurrency,
+  formatDate,
+  formatDateTime,
+  formatNumber,
+  formatRelative,
+  formatTime,
+  getLocale,
+  getStoredLocale,
+  setLocale,
+  subscribeLocale,
+  syncLocaleFromStorage,
+  translate,
+  useI18n,
+} from './i18n';
+export type {
+  Catalog,
+  DateTimeOptions,
+  I18nProviderProps,
+  LanguagePickerProps,
+  Locale,
+  MessageKey,
+  MessageParams,
+  UseI18nResult,
+} from './i18n';
