@@ -74,3 +74,62 @@ Fix round on fix/016-review (from the epic), in two parts that run side by side.
 **For RETENTION-05 (24):** the blob sweep treats an agent's `avatar_cas_hash` and every `cas:` line in specs, comments and answers as references.
 
 After the fix round: full gate, then the browser check (list above), then a Fable fix check of the fix diff.
+
+## Fix check (reviewer, Fable, 2026-12-26) — BLOCK (1)
+
+Checked `git diff 140040ec 3690b391` (fix/016-review, 72 files) against the ruling in `docs/plan/EPC-016-REVIEW.md` by reading the whole diff and the code around it. Run in a scratch worktree at `3690b391` (removed, with `target/wt-F016-REVIEW`): the round's own UI tests (ui, inspectors, nodes, domain: 9 files, 86 tests; canvas: 8 files, 73 tests) and daemon tests (`asset_upload_integration` 2, `brief_pictures_integration` 2): all pass. The engine's unit tests were not run again (the full gate ran them). "Probe" marks a reviewer's probe test (not kept): 9 UI cases and 6 daemon cases over the fake Codex and fake Claude CLIs. No real CLI was run. Mechanical checks on the added lines: no `@prometheon/domain` import in `ui`, `nodes` or `inspectors`, no new dependency, no hex colour, grey utility, `dark:` or `transition-all`, no `dangerouslySetInnerHTML`, no `unwrap`, `expect` or wildcard arm in new non-test Rust, one new timer (the 2 s grace).
+
+One defect blocks: a pasted picture now stops a Claude step in some workspaces (new defect 1). Everything else ruled is done, two follow-up items only in part (15, 16).
+
+## Per item
+
+**Part A**
+- **2 — done.** `attached_by_person` (`sessions_routes.rs:1530-1544`) leaves out only the daemon's own last `spec.md`. Test: `a_session_from_a_finished_spec_names_no_attached_file`. Probe: a spec launch with the person's own `spec.md` and `notes.md` attached keeps three entries in the snapshot and names `spec.md` and `notes.md` once each in the brief; without `input_is_spec` a person's `spec.md` is named. Card children, restarts and triggers: by reading, all go through `launch_session`, and a trigger's launch drops stored files (`triggers_routes.rs:354-361`), so there is never a second copy. The deviation is right.
+- **3 — done.** Both files say the same sentence; the coverage test pins it.
+- **8 — done as ruled, with new defects 1 and 2.** One way for every picture: `![name](cas:<hash>)` in the brief, pointed at `.prometheon/runs/<run>/media/<hash>.<ext>` when the node starts. Probe: a workspace path with a space and parentheses gives `![mock.png](</…/My (work) space/…/media/<hash>.png>)` and the file is there when the CLI starts; an agent whose model reads no pictures gets "## Attached files / - shot.png", keeps the `cas:` line and gets no media folder. No blob path is in any brief. The `![name](<path>)` form is a fair reading of "name: path". Still open from the finding: no real run shows that `claude` or `codex` open such a line as an image.
+- **9 (daemon) — done.** The handover scans the node's whole prompt, so a comment (`review_comments.rs:213`, the body as written) and an answer (`question_rules.rs:396`) are covered the same way as the brief. Only the brief and a launch picture are tested; the other two are from reading.
+- **23 — done, third clause in part.** A missing or empty `project_id` answers 400 in the JSON shape; direction marks leave the label (test: `gnp.exe`). "Kind is the client's word": the bytes now decide what is copied, not what the brief calls a picture (new defect 2).
+
+**Part B**
+- **1 — done.** Probe, 10 hostile and plain lines (`a<b and c>d`, `<main>`, `<img onerror>`, `<script>`, `<iframe>`, a tag inside a link label and inside alt text): every one is drawn as written, and no `script`, `iframe`, `style`, handler attribute or `javascript:` link is built.
+- **4 — done.** Probe on the store: a daemon down at start reads Offline after the 2 s grace and comes back without "caught up"; three lagged closes in a row say nothing; a blip resets, so a later outage is still said and its `since_seq` reconnect is "caught up"; a lagged close followed by a real loss is said; stopping the watch clears both timers.
+- **5 — done.** The strip has no role, the countdown is `aria-hidden`, the announcer says "Offline" once, and only the toast says "Back online".
+- **6 — done.** Probe: a saved "folded" is kept through narrow and wide; with "open" saved, changing the width or a pin while folded never writes `collapsed: true`; the person's toggle wins until 1200px is crossed.
+- **7 — done.** Chat `C` and the diff's `C`, `J`, `K` read the switch (the diff through a prop, in both places that mount it) and are in the registry.
+- **9 (UI) — done.** Probe, 12 addresses: only `cas:<64 hex>` and `/api/assets/<64 hex>` on a line of their own become a picture; `https:`, `javascript:`, `data:`, `//host`, a hash followed by `/../` or `?x` stay text; without a project nothing is drawn. `casPictureHash` in `ui` with `resolveImageSource` calling it is the one rule, and "answers" as the thread's developer answer plus the Summary's decided answers is a fair scope. The Summary's use has no test.
+- **10 — done.** Probe: a paste with text is left alone; one with only white space as text attaches; two uploads at once both stay; a list cleared during an upload gets only the late picture.
+- **11 — done.** One list per spec and document (`listKey`); probe: an upload that ends after the document was switched lands in the list it was pasted into.
+- **12 — done.** `resetKey` is better than a React key here: it lets a crash go without mounting a healthy page again at every switch. Probe: no loop when the next page crashes too. The inspector panel says "This panel stopped working." with "Close panel"; that wiring in `LazyInspectorHost` is tested only at the primitive.
+- **13 — done.** One helper for both sources; the stacks (Home, turn line, flow cards) and the canvas card read it, the card through `AgentAvatarUrlsContext` (no domain import in `nodes`).
+- **14 — done.** A unit only from the key's suffix; a date number below 1e11 as seconds; a refused clipboard is caught.
+- **15 — in part.** Done: one shortcuts list, one `isDialogOpen`. Left: the three "x ago" formatters, the two answers for `Pausing` (`AppSidebar.tsx:97`), `applyProjectRepoPath` (`flowGraphStore.ts:3252`, only its test calls it).
+- **16 — in part.** The set is named once and these are behind it: chat Send, Start now, both Stop forms of the rounds bar, Pause, Send answers, the Board's Approve, the toolbar's Run. Not behind it: a card's Approve in the card detail drawer (`CardDetailDrawer.tsx:274`) and in the review panel (`CardReviewPanel.tsx:322`, `:447`), and "You decide the rest" (`AnswerGatePanel.tsx:227`), which also sends.
+- **18, 20, 21, 26 — done**, each with a test.
+
+**Asked checks**
+- Path traversal and reads outside the workspace: none. Only 64 lower-case hex after `cas:` counts (`cas_pictures.rs:24-35`); probe: `cas:../../../../etc/passwd`, `<hash>/../../x`, an upper-case hash, `/etc/passwd` and `<hash>%2f..` reach the CLI untouched and nothing is copied. The blob is read through the workspace's own store and copied only under the run's media folder, behind `refuse_links`.
+- User text as a CLI option: no. The rewrite changes text only inside `![name](…)`, so an argument's first character never changes; the folder arguments are the daemon's own paths.
+- Stored text: unchanged. The rewrite works on the request's copy of the prompt and command line; the test compares the stored brief.
+- Package graph, tokens, dependencies: clean.
+
+## New defects
+
+1. **Blocking. A pasted picture stops a Claude step in a workspace whose path Claude's read-only rules cannot hold (probe).** `agent_executor.rs:1392-1401` adds the run's media folder to the node's read-only folders whenever its prompt names a stored picture, and `:1427` fails the node when the CLI's write-deny form cannot hold a folder. Claude's form refuses `( ) , * ? [ ] { } \ " '` and every Windows drive path (`flow-harnesses/src/classes/claude.rs:327-334`). Probe, workspace `…/app (v2)`, a Claude agent, the fake CLI: the brief "No picture here" completes; the brief `Match ![mock.png](cas:<uploaded PNG>) now` ends Failed with "invalid input: Claude Code cannot keep the read-only folder '…/app (v2)/.prometheon/runs/<run>/media' read-only: its path contains '('", and the CLI is never called. In a plain path the same brief runs with `--add-dir=…/media` and the two `--disallowedTools` rules. The rule itself is older (reviewer media fails the same way, and from reading so did a launch picture at `140040ec`). What the round adds: a screenshot pasted into a brief, a spec, a review comment or an answer was text before and the step ran; now it stops every Claude step that reads that text, on Windows always (from reading, not run). The message does not name the picture, and the only way out is to delete it from the stored text. Fix (under 25 lines, `agent_executor.rs`): hand pictures over only when the node's CLI can take the media folder (`validate_invocation` before the rewrite); when it cannot, leave the `cas:` lines as they are and write one System log line saying why. One daemon case: Claude, a path with a parenthesis, a brief with a picture line, the CLI runs.
+
+2. **Small; take with 1. A launch file the browser calls an image, but that is no PNG, JPEG, GIF or WebP, is listed as a picture with an address no agent can open (probe).** `run_manager.rs:412-421` still reads `kind: Image` (any `image/*`, `NewSessionModal.tsx:205`) as "picture", `project_rules.rs:444-452` lists it, and `run_media.rs:255-258` copies only the four types. Probe, `logo.svg` and a text file sent as `kind: Image`: the brief ends "## Attached pictures (open each file to see it) / - ![logo.svg](cas:38522446…) / - ![note.txt](cas:1d0ccceb…)" and the media folder is empty. At `140040ec` the line was the blob's path, which an agent could at least read as SVG source. Fix: let the bytes decide in `launch_attachments` too, so such a file is named under "Attached files".
+
+## Follow-ups
+- 16: put the two other Approve buttons and "You decide the rest" behind the guard, or take `card-approve` to mean the Board only and say so.
+- 15: the three leftovers above.
+- 10: a picture file copied in Finder comes with its name as `text/plain` (to confirm in the browser), so `AttachmentPasteZone.tsx:74` would paste the name and attach nothing. A narrower rule: leave the paste alone only when the text is more than the files' names.
+- 8: the cap of 50 (`run_media.rs:247`) counts addresses before it knows they are pictures; a copy has no size limit of its own (a paste is at most 10 MiB, another workspace blob is not bounded).
+- Tests still missing: a comment and an answer with a `cas:` line through the daemon; the Summary's decided answer; "Close panel" in `LazyInspectorHost`; Pause, Stop, Approve and Run while offline.
+- The same refusal as defect 1 for reviewer media (`agent_executor.rs:1362-1371`) is older than this epic; the fix for 1 could cover it.
+- Sidebar: folding by hand in a narrow window saves "folded", so the wide window stays folded. It is the person's own toggle; worth a look in the browser.
+
+## For the browser check
+- A screenshot in a review comment, sent back to a Claude agent, in a project folder with a parenthesis in its name (defect 1; the fake CLI is enough).
+- Attach an `.svg` at launch and read the first agent's brief (defect 2).
+- Copy a picture file in Finder and paste it into chat and a comment (10).
+- Offline: the card detail drawer's Approve and "You decide the rest" are still on (16).
+- Item 8 against a real `claude` or `codex` needs the user's yes for a paid run.
