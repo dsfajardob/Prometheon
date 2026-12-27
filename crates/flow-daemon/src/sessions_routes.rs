@@ -4161,7 +4161,7 @@ pub(crate) async fn add_session_card(
             break saved;
         }
     };
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     if !is_chat_draft {
         wake_driver(state, &store, session_id).await;
     }
@@ -4368,7 +4368,7 @@ async fn change_card(
     }
     let saved = store.db().get_session(&session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
-    let saved = refreshed_session(store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(store, &state.run_manager, saved)).await;
     Ok(Json(with_stopped_by(store, saved).await?))
 }
 
@@ -5117,7 +5117,7 @@ async fn delete_session_card(
                 let saved = saved.ok_or_else(|| {
                     Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
                 })?;
-                let saved = refreshed_session(&store, &state.run_manager, saved).await;
+                let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
                 Ok(Json(with_stopped_by(&store, saved).await?))
             }
             Some(Answer::CardDeleted(Err((code, why)))) => {
@@ -5162,7 +5162,7 @@ async fn delete_session_card(
             break saved;
         }
     };
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -5288,8 +5288,12 @@ async fn return_card_to_backlog_inner(
                 }
             }
             if !live_work {
-                let refreshed =
-                    refreshed_session(&store, &state.run_manager, session.clone()).await;
+                let refreshed = Box::pin(refreshed_session(
+                    &store,
+                    &state.run_manager,
+                    session.clone(),
+                ))
+                .await;
                 if let Ok(filled) = with_stopped_by(&store, refreshed).await {
                     live_work = filled
                         .active_nodes
@@ -5374,7 +5378,7 @@ async fn return_card_to_backlog_inner(
     };
     let saved = store.db().get_session(session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     Ok((with_stopped_by(&store, saved).await?, outcome))
 }
 
@@ -5401,7 +5405,7 @@ async fn retry_card_merge(
     ask_card_change(&state, &store, &session_id, command).await?;
     let saved = store.db().get_session(&session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
@@ -5891,7 +5895,7 @@ pub(crate) async fn add_requested_card_drafts(
             let _ = emit(&store, &state.run_manager, sid, None, ev).await;
         }
     }
-    let _ = refreshed_session(&store, &state.run_manager, saved).await;
+    let _ = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     Ok(added.into_iter().map(|c| c.code).collect())
 }
 
@@ -5912,7 +5916,7 @@ async fn sync_turn_cards(
             break saved;
         }
     };
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -6763,7 +6767,7 @@ async fn revise_session_spec(
             break done;
         }
     };
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     // With the project's sync on, the driver commits the new documents onto the session's own
     // branch; a failure is said on the turn and never refuses the revision.
     if let Some(turn_id) = comment_turn_id.filter(|_| rewritten) {
