@@ -260,3 +260,88 @@ BLOCK(2) accepted. Third round on task/FIX-INSTALL:
   - write `.prometheon-previous` without following a link (temp file plus rename, or refuse a link);
   - remove a `.writer.lock` that `--remove-data` itself created.
 - **Line C:** the microsecond gap between lock release and file removal; lock files opened through links; re-checking the `state.db` lock after the question; `%` in the Windows install path.
+
+## Third fix check (2026-12-27)
+
+**Verdict: PASS.** Checked `git diff 1a7a86d5 a4426b10` in `.worktrees/REVIEW-INST3`.
+
+Both blockers of the second check and the three takes are done as ruled, each confirmed by running. One narrow case of B1 is still open and takes one word to close. It is listed under "Take now" and not counted, because the fix does exactly what the ruling prescribed (`&& !is_link`), and that wording came from the second check.
+
+"(probe)" and "by reading" mean what they meant in the second check. The probes of the default data folder ran with a temporary HOME; the helper refused to start unless `where` showed the default inside it.
+
+What ran and passed:
+- `install_cli_integration`: 11 of 11.
+- The `install.rs` lib test: 1 of 1.
+- `install.rs` at `a4426b10` in the scratch crate: `cargo check` and `cargo clippy -- -D warnings` for `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`, offline.
+
+What did not run: the full gate, clippy on `flow-daemon` itself, and anything on a real Windows or Linux machine.
+
+The probe folders, the probe daemons, the scratch crate, the worktree and `target/wt-REVIEW-INST3` are removed.
+
+### Ruled items
+
+| Item | State | Evidence (probe) |
+|---|---|---|
+| B1 a linked default data folder is not marked | done, one narrow case open | See below and Take now 1. |
+| B2 a file already gone counts as removed | done | After `kill -9` and after a plain `kill`: "Prometheon is uninstalled.", exit 0, the data folder and the install are gone. |
+| Take: lock errors named truthfully | done | See "Lock errors". |
+| Take: `.prometheon-previous` never written through a link | done | See "The record". |
+| Take: the lone `.writer.lock` is removed | done | See "The lone lock file". |
+
+### B1, the linked default (`install.rs:70`)
+
+- The second check's probe, a default that is a link to a project folder with files: no marker. `--remove-data` refuses on the link and on the folder it points at, and every file and the binary stay.
+- A link chain (default to a link to a link to the project folder): no marker.
+- A link, and a link chain, to an empty folder: marked, through the `fresh` rule. That is the ruling's "found empty".
+- A default that is a real folder left by an older daemon (`state.db`, no marker) is still marked.
+- A default that is a dangling link: the start fails with "File exists" and nothing is made where the link points.
+- Nothing that held before changed: a project folder given through `--data-dir` is still not marked and `--remove-data` refuses there.
+
+### B2, the removal (`install.rs:343-348`)
+
+- A real failure is still reported. With one entry that cannot be removed (a read-only folder inside `agents/`): "These could not be removed: …/agents: Permission denied", exit 1.
+- The lock is still held through the deletion. A second process sampled it over three runs and was refused 7,600 to 19,700 times per run; when the lock came free the folder held at most the marker.
+- The integration test plants only an owner file, with no `.writer.lock`. A real `kill -9` leaves both. The probe above covers the real case.
+
+### Lock errors (`install.rs:318-338`)
+
+- A held lock still reads "Prometheon started … meanwhile". A daemon started while the question waits on a terminal, with and without `--remove-data`: exit 1, the binary, `state.db` and the marker stay.
+- With `--remove-data`, a lock that cannot be taken stops the command with its own reason and nothing removed:
+  - `.writer.lock` mode 0400: "Cannot lock the data folder (directory lock I/O error at '…/.writer.lock': Permission denied (os error 13)); nothing was removed."
+  - A read-only data folder: the same sentence, naming `.writer.lock.owner`.
+- A plain uninstall goes on past such an error. Is anything in the kept folder touched? No. The folder was compared before and after by name, mode, size, time and content hash, 26 entries:
+  - `.writer.lock` mode 0400: identical.
+  - A read-only folder (0555) with a writable lock file: identical.
+  - `.writer.lock` replaced by a folder of that name: identical.
+  - A folder that was never locked, and a marked folder whose `.writer.lock` was deleted by hand: nothing made, identical.
+- One touch remains, and it is on the path where the lock is taken, not on the error path, the same as at `1a7a86d5`. A stale owner file left by a killed daemon is replaced by this command's own record and then removed. In a read-only folder the removal fails, so the file stays holding the uninstall's record. Harmless: `stop` and `doctor` need an address and a live process in that file.
+- By reading: when the lock cannot be opened, a Prometheon that another user starts during the question goes unnoticed. A plain uninstall then removes only the install, never anything in the data folder.
+
+### The record (`install.rs:565-574`)
+
+- `.prometheon-previous` planted as a link to a file outside: after a successful `update` the outside file still reads "precious", and the record is a regular file holding `flow-daemon.old`.
+- Planted as a dangling link: nothing is created where it points.
+- Planted as a link to a folder outside: the folder and its file are untouched.
+- `create_new` cannot open through a link, so a link put back between the removal and the write makes the write fail. The next `update` then refuses the unrecorded `.old`, which is the safe side. By reading.
+
+### The lone lock file (`install.rs:316`, `:354-356`)
+
+- A marked folder whose `.writer.lock` was deleted by hand, with `--remove-data`: "Prometheon is uninstalled.", exit 0, the data folder is gone.
+- The same with someone's own `mine/k.txt` in the folder: only `mine/` is left, with no lock file.
+
+### Take now
+
+1. **A linked default is still marked when its path is passed explicitly with a trailing `/` or `/.`.** `install.rs:70`.
+   - `is_link(data_dir)` asks about the path as typed. With a trailing slash the system answers for the folder the link points at, so the link is not seen. The comparison with the default ignores the trailing slash, so the exemption applies.
+   - Probe: the default is a link to a project folder with its own `agents/`, `flows/` and `catalog.json`. `start --data-dir "<default>/"`, then `stop`: the marker is in the project folder. `uninstall --yes --remove-data --data-dir "<default>/"` removed all three; only `src/` stayed. The same with `<default>/.`.
+   - It needs two unlikely things at once: a default linked to a folder that holds other things, and the default path passed by hand through `--data-dir` or `FLOW_DATA_DIR` with that ending. A linked folder that is not the default is not marked with a trailing slash (probe).
+   - Fix: ask about the default path itself, which never ends in a slash: `default.as_deref().is_some_and(|default| default == data_dir && !is_link(default))`.
+   - Test: the existing `a_linked_default_data_folder_is_never_marked`, with `--data-dir "<default>/"` added.
+
+### Line C
+
+Unchanged from the ruling on the second check: the gap between lock release and file removal, lock files opened through links, the `state.db` lock after the question, and `%` in the Windows install path. `lock.rs`, `lib.rs`, `main.rs` and the installer scripts are the same as at `1a7a86d5`.
+
+
+## Orchestrator ruling on the third fix check (2026-12-27)
+PASS. Take the trailing-slash fix before the merge: `!is_link(default)` at install.rs:70, with `--data-dir "<default>/"` added to the existing test. Then merge into feature/EPC-019-INSTALL. No further fix check.
