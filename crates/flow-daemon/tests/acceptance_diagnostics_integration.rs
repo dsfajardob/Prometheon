@@ -361,7 +361,6 @@ fn severity_rank(v: &Value) -> Option<u8> {
 /// remediation steps are the distinct remediations, errors before warnings. A GET changes
 /// nothing, so a second read answers the same.
 #[tokio::test]
-#[ignore = "KNOWN: GET /api/diagnostics (INSTALL-02/03) is not on this branch; it lands with feature/EPC-019-INSTALL"]
 async fn diagnostics_report_names_each_prerequisite_and_its_fix() -> TestResult {
     let s = Setup::start().await?;
     let report = s.api(Method::GET, "/api/diagnostics", json!({})).await?;

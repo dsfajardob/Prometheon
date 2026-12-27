@@ -31,7 +31,6 @@ they run alone in `make check-timing`.
 | 16 | Asset tools library | The Library creates tools as `local-mcp-<name>`, but the shipped Model and Sprite makers need `blender-mcp` and `aseprite-mcp`, so they stay off. | Audit item 36. | no |
 | 17 | Command palette | "Nothing found yet." shows while Go to or Needs you rows match; Cmd/Ctrl-K opens over an open dialog. | Audit EPC-011 (SEARCH #10). | no |
 | 18 | Coordinator chat tests | `a_plain_message_is_answered…` in `coordinator_chat_integration` is on the flaky list. | Audit EPC-011 follow-ups; needs a test run on `dev`. | yes |
-| 26 | Diagnostics | `GET /api/diagnostics` answers 404 on `feature/EPC-019-QUALITY`: the route and the Diagnostics page come with `feature/EPC-019-INSTALL` (INSTALL-02/03). | Ignored test `diagnostics_report_names_each_prerequisite_and_its_fix` in `crates/flow-daemon/tests/acceptance_diagnostics_integration.rs` (QUALITY-02); un-ignore it once INSTALL is merged. | no |
 
 ## Documented limitations
 
