@@ -704,6 +704,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             "/api/diagnostics".to_owned(),
             StatusCode::OK,
         ),
+        (
+            "/api/platform/capabilities",
+            "/api/platform/capabilities".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/platform/preferences",
+            "/api/platform/preferences".to_owned(),
+            StatusCode::OK,
+        ),
         ("/api/flows", "/api/flows".to_owned(), StatusCode::OK),
         (
             "/api/flows/{id}",

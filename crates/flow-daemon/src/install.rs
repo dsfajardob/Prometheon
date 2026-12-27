@@ -15,6 +15,8 @@ use std::{
     time::Duration,
 };
 
+use flow_contracts::PlatformServices;
+
 use crate::{cli::UI_DIR_NAME, lock::data_dir_in_use};
 
 /// Written by the daemon at its first start over a data folder: `--remove-data` deletes nothing
@@ -57,11 +59,12 @@ pub fn data_marker_path(data_dir: &Path) -> PathBuf {
 }
 
 /// Whether a start over `data_dir` may mark it: it does not exist yet, it is empty, or it is the
-/// default data folder. A folder that already holds other things is never marked, so
-/// `--remove-data` refuses there.
+/// default data folder, the OS folder of `platform` ([`flow_harnesses::platform_data_dir`]
+/// without `FLOW_DATA_DIR`, which names a folder by hand like `--data-dir`). A folder that
+/// already holds other things is never marked, so `--remove-data` refuses there.
 #[must_use]
-pub fn may_mark_data_dir(data_dir: &Path) -> bool {
-    let default = crate::storage_compat::default_data_dir();
+pub fn may_mark_data_dir(data_dir: &Path, platform: &dyn PlatformServices) -> bool {
+    let default = flow_harnesses::platform_data_dir(platform, |_| None);
     let fresh = match std::fs::read_dir(data_dir) {
         Err(err) => err.kind() == std::io::ErrorKind::NotFound,
         Ok(mut entries) => entries.next().is_none(),

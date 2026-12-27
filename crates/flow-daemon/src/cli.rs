@@ -10,7 +10,8 @@ use std::{
 };
 
 use flow_contracts::{
-    CliProviderDetector, CreateBackupRequest, DiagnosticSeverity, DiagnosticsReport,
+    CliProviderDetector, CreateBackupRequest, DiagnosticSeverity, DiagnosticsReport, OpenOutcome,
+    OpenRequest, PlatformServices,
 };
 use flow_engine::diagnostics_rules::{PortProbe, PortState, ServerState};
 use flow_harnesses::{HostCliProviderDetector, is_process_alive};
@@ -23,7 +24,6 @@ use tokio::{
 use crate::{
     diagnostics, emergency_stop,
     lock::{LOCK_OWNER_FILE_NAME, data_dir_in_use},
-    preview_manager::{HostPreviewOpener, PreviewOpener},
 };
 
 /// The default local port of the daemon (`--port` overrides it, `0` asks the OS for one).
@@ -57,13 +57,20 @@ pub fn resolve_static_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
     })
 }
 
-/// Opens `origin` in the default browser, unless `no_open` or [`NO_OPEN_ENV`] says not to.
-pub fn open_browser(origin: &str, no_open: bool) {
+/// Opens `origin` in the default browser through `platform`, unless `no_open` or
+/// [`NO_OPEN_ENV`] says not to. Whether it opened: if not, the caller prints the address.
+pub fn open_browser(platform: &dyn PlatformServices, origin: &str, no_open: bool) -> bool {
     if no_open || std::env::var_os(NO_OPEN_ENV).is_some() {
-        return;
+        return false;
     }
-    if let Err(err) = HostPreviewOpener.open_url(origin) {
-        tracing::warn!(error = %err, "could not open the browser at {origin}");
+    let url = origin.to_owned();
+    match platform.open(&OpenRequest::Url { url }) {
+        OpenOutcome::Opened => true,
+        OpenOutcome::Failed { reason } => {
+            tracing::warn!("could not open the browser at {origin}: {reason}");
+            false
+        }
+        OpenOutcome::Unsupported { .. } => false,
     }
 }
 

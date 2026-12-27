@@ -751,6 +751,7 @@ pub fn build_router(
         .merge(crate::disclaimer::disclaimer_router())
         .merge(crate::definition_updates::definition_updates_router())
         .merge(crate::diagnostics::install_router())
+        .merge(crate::platform_routes::platform_router())
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::disclaimer::launch_gate,

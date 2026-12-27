@@ -6,17 +6,17 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{path::PathBuf, process::ExitCode, sync::Arc};
 
 use clap::{Parser, Subcommand};
 use flow_contracts::RunTriggerRequest;
 use flow_daemon::{
     DaemonConfig, cli, install,
     plugin_check::{CheckFailure, run_plugin_check},
-    start_daemon,
-    storage_compat::default_data_dir,
+    start_daemon_with_platform,
     triggers_routes::request_trigger_run,
 };
+use flow_harnesses::{native_platform_services, platform_data_dir};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 #[derive(Debug, Parser)]
@@ -179,7 +179,10 @@ async fn main() -> ExitCode {
     if let Some(Command::Plugin { command }) = &cli.command {
         return plugin_check(command).await;
     }
-    let Some(data_dir) = cli.data_dir.clone().or_else(default_data_dir) else {
+    // This computer's services, chosen once: the data folder, the daemon and the browser.
+    let platform = native_platform_services();
+    let os_data_dir = || platform_data_dir(platform.as_ref(), |name| std::env::var_os(name));
+    let Some(data_dir) = cli.data_dir.clone().or_else(os_data_dir) else {
         eprintln!(
             "No data folder: pass --data-dir or set FLOW_DATA_DIR (the OS data home is unknown)."
         );
@@ -240,7 +243,7 @@ async fn main() -> ExitCode {
         plugin_clone_dir: std::env::temp_dir(),
     };
 
-    let daemon = match start_daemon(config).await {
+    let daemon = match start_daemon_with_platform(config, Arc::clone(&platform)).await {
         Ok(running) => running,
         Err(err) => {
             // One line on stderr: for a lock conflict it names the process holding the folder.
@@ -252,8 +255,9 @@ async fn main() -> ExitCode {
     tracing::info!(url = %daemon.origin(), "Prometheon flow-daemon ready");
     // Taken before the browser opens, so a `stop` from then on is never refused.
     let stop = daemon.stop_requested();
-    if serves_ui {
-        cli::open_browser(&daemon.origin(), cli.no_open);
+    let opened = serves_ui && cli::open_browser(platform.as_ref(), &daemon.origin(), cli.no_open);
+    if !opened {
+        println!("Prometheon is running at {}", daemon.origin());
     }
 
     tokio::select! {

@@ -36,6 +36,7 @@ pub mod media_review;
 pub mod mixed;
 pub mod overrides;
 pub mod plans;
+pub mod platform;
 pub mod plugins;
 pub mod preferences;
 pub mod pricing;
@@ -69,6 +70,11 @@ pub use plans::{
     PlanCliFacts, PlanMeterThresholds, PlanReadingSource, PlanWindowLevel, PlanWindowReading,
     PlanWindowSample, PlanWindowState, PlansChangedFrame, PlansOverviewResponse,
     ProviderLimitEvent,
+};
+pub use platform::{
+    CapabilityAvailability, DesktopNotification, HostTool, KeepAwakeStatus, OpenOutcome,
+    OpenRequest, OsKind, PlatformCapabilities, PlatformCapability, PlatformCapabilityReport,
+    UpdateKeepAwakeRequest,
 };
 pub use pricing::{
     BillingClass, BillingMode, CostCeilingSettings, CostSource, DEFAULT_ARTIFACT_LIMIT_BYTES,
@@ -275,7 +281,7 @@ pub use storage::{
     AGENT_FILE_SCHEMA_VERSION, BACKUP_ARCHIVE_VERSION, BackupArchiveEntry, BackupArchiveManifest,
     BackupContentCounts, BlobSweepReport, ChosenBranch, CreateBackupRequest, CreateBackupResponse,
     DAILY_BACKUP_INTERVAL_MS, DaemonSettingsFile, DailyBackupSchedule, DeleteImpactCounts,
-    DeleteImpactPreview, FLOW_FILE_SCHEMA_VERSION, PROJECT_SETTINGS_SCHEMA_VERSION,
+    DeleteImpactPreview, FLOW_FILE_SCHEMA_VERSION, PROJECT_SETTINGS_SCHEMA_VERSION, PurgeRequest,
     RestoreBackupRequest, RestoreBackupResponse, RestorePreview, RestoreReplacementCounts,
     RetentionDeletedItem, RetentionItemKind, SESSION_TEMPLATE_FILE_SCHEMA_VERSION,
     SETTINGS_SCHEMA_VERSION, SoftDeleteRequest, StorageSettingsResponse, StorageUsageBreakdown,

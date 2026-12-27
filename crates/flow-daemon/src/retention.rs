@@ -28,7 +28,7 @@ use axum::{
 };
 use flow_contracts::{
     APP_BRANCH_PREFIX, AgentId, ArchiveFlowRequest, ChosenBranch, DeleteImpactCounts,
-    DeleteImpactPreview, DeliveryDriver as _, FieldValidationError, ProjectId,
+    DeleteImpactPreview, DeliveryDriver as _, FieldValidationError, ProjectId, PurgeRequest,
     RetentionDeletedItem, RetentionItemKind as Kind, Session, SessionId, SoftDeleteRequest,
     UndeliveredBranch, VersionedEntityKind, session_branch_name, session_short_hash,
 };
@@ -78,6 +78,7 @@ async fn recently_deleted(
         deleted_at_utc_ms: at,
         restorable_until_utc_ms: at.saturating_add(SOFT_DELETE_RETENTION_MS),
         delete_branches: None,
+        folder: None,
     };
     let chosen = |names: Vec<ChosenBranch>| (!names.is_empty()).then_some(names);
     let mut items = Vec::new();
@@ -85,6 +86,7 @@ async fn recently_deleted(
         let names = state.db.removed_delete_branches(&entry.id).await?;
         let mut one = item(Kind::Project, entry.id.as_str(), entry.name, None, at);
         one.delete_branches = chosen(names);
+        one.folder = Some(entry.root_path.clone());
         items.push(one);
     }
     for entry in state.db.list_workspaces().await? {
@@ -143,7 +145,12 @@ async fn preview(
         }
         Kind::Project => {
             let pid = ProjectId::new(&id);
-            let entry = state.db.get_workspace(&pid).await?;
+            let mut entry = state.db.get_workspace(&pid).await?;
+            if entry.is_none() {
+                // A deleted project: what deleting its records would remove.
+                let removed = state.db.list_removed_workspaces().await?;
+                entry = removed.into_iter().find(|e| e.id == pid);
+            }
             let entry = entry.ok_or_else(|| Spec002ApiError::not_found(missing()))?;
             preview.kept_folders.push(entry.root_path.clone());
             if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
@@ -398,20 +405,47 @@ async fn restore(
     State(state): State<AppState>,
     target: Target,
 ) -> Result<Response, Spec002ApiError> {
-    recover(state, target, false).await
+    recover(state, target, false, false).await
 }
 
-async fn purge(State(state): State<AppState>, target: Target) -> Result<Response, Spec002ApiError> {
-    recover(state, target, true).await
+/// The body (a [`PurgeRequest`], `null` or empty) may ask a project's purge to delete its
+/// records too; only the person does, in Recently Deleted.
+async fn purge(
+    State(state): State<AppState>,
+    target: Target,
+    body: axum::body::Bytes,
+) -> Result<Response, Spec002ApiError> {
+    let invalid =
+        |why: String| Spec002ApiError::unprocessable(format!("Invalid body: {why}"), Vec::new());
+    let records = if body.trim_ascii().is_empty() {
+        false
+    } else {
+        // Only an object (or `null`): serde would read a struct from an array too.
+        let value: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|err| invalid(err.to_string()))?;
+        if !(value.is_object() || value.is_null()) {
+            return Err(invalid("it must be a JSON object".to_owned()));
+        }
+        let request: Option<PurgeRequest> =
+            serde_json::from_value(value).map_err(|err| invalid(err.to_string()))?;
+        request.and_then(|r| r.delete_records).unwrap_or(false)
+    };
+    if records && target.0.0 != Kind::Project {
+        let why = "Only a project has records to delete with its purge.";
+        return Err(Spec002ApiError::unprocessable(why, Vec::new()));
+    }
+    recover(state, target, true, records).await
 }
 
 /// Puts a deleted thing back as it was, forgetting the branches chosen at its delete, or with
 /// `purge` purges it for good at once with those branches. A purged project's entry goes, and
-/// with it its share of the consumption dashboard; its folder and store stay.
+/// with it its share of the consumption dashboard; its folder stays, and its records
+/// (`.prometheon`) too unless `delete_records`.
 async fn recover(
     state: AppState,
     AxumPath((kind, id)): Target,
     purge: bool,
+    delete_records: bool,
 ) -> Result<Response, Spec002ApiError> {
     let done = match kind {
         Kind::Flow | Kind::Agent => {
@@ -431,8 +465,51 @@ async fn recover(
             let Some((entry, _)) = removed.into_iter().find(|(e, _)| e.id.as_str() == id) else {
                 return answer(false, kind, &id);
             };
-            delete_removed_project_branches(&state, &entry).await?;
-            state.workspaces.evict(&entry.root_path).await;
+            // Checked before anything goes, so a refusal (409) changes nothing.
+            let records = if delete_records {
+                crate::project_records::prepare(&state, &entry).await?
+            } else {
+                None
+            };
+            if let Some(records) = records {
+                // The chosen branches are read from the store before it goes, and deleted
+                // after Git has forgotten the worktrees that were inside the records.
+                let branches = chosen_project_branches(&state, &entry).await?;
+                state.workspaces.evict(&entry.root_path).await;
+                crate::project_records::delete(&state, &entry, records).await?;
+                // A retry after a delete that failed midway has no store left to read them
+                // from: the pairs ticked at the delete go as they are (only the app's
+                // branches, never one in use).
+                let chosen = state.db.removed_delete_branches(&entry.id).await?;
+                let found = branches.map_or_else(
+                    || {
+                        (chosen.iter())
+                            .map(|c| UndeliveredBranch {
+                                folder: c.folder.clone(),
+                                branch: c.branch.clone(),
+                                undelivered_commits: 0,
+                            })
+                            .collect()
+                    },
+                    |(found, _)| found,
+                );
+                if !chosen.is_empty() {
+                    // A retry pruned only the root: Git first forgets, in each ticked branch's
+                    // folder, the worktrees that were inside the records.
+                    let folders: BTreeSet<&Path> =
+                        chosen.iter().map(|c| c.folder.as_path()).collect();
+                    for folder in folders {
+                        let prune = ["worktree", "prune"];
+                        let _ = crate::session_driver::git_text(folder, &prune).await;
+                    }
+                    delete_chosen(&state, found, &chosen).await;
+                    state.db.set_removed_delete_branches(&entry.id, &[]).await?;
+                }
+            } else {
+                delete_removed_project_branches(&state, &entry).await?;
+                state.workspaces.evict(&entry.root_path).await;
+            }
+            // Only once the records are gone: a failed delete keeps the project for a retry.
             state.db.forget_removed_workspace(&entry.id).await?
         }
         Kind::Session => {
@@ -470,17 +547,29 @@ pub(crate) async fn delete_removed_project_branches(
     state: &AppState,
     entry: &WorkspaceListEntry,
 ) -> Result<(), Spec002ApiError> {
-    let chosen = state.db.removed_delete_branches(&entry.id).await?;
-    if chosen.is_empty() {
-        return Ok(());
-    }
-    if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
-        let sessions = store.db().list_sessions(None).await?;
-        let found = app_branches(state, &store, Some(&entry.id), &sessions, true);
-        delete_chosen(state, found.await?, &chosen).await;
+    if let Some((found, chosen)) = chosen_project_branches(state, entry).await? {
+        delete_chosen(state, found, &chosen).await;
         state.db.set_removed_delete_branches(&entry.id, &[]).await?;
     }
     Ok(())
+}
+
+/// The branches found for the removed project `entry` and those chosen at its removal; `None`
+/// when none was chosen or its store cannot be opened.
+async fn chosen_project_branches(
+    state: &AppState,
+    entry: &WorkspaceListEntry,
+) -> Result<Option<(Vec<UndeliveredBranch>, Vec<ChosenBranch>)>, Spec002ApiError> {
+    let chosen = state.db.removed_delete_branches(&entry.id).await?;
+    if chosen.is_empty() {
+        return Ok(None);
+    }
+    let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? else {
+        return Ok(None);
+    };
+    let sessions = store.db().list_sessions(None).await?;
+    let found = app_branches(state, &store, Some(&entry.id), &sessions, true).await?;
+    Ok(Some((found, chosen)))
 }
 
 /// Purges the deleted session `sid` ([`purge_session`]) with the branches chosen at its delete.
@@ -511,7 +600,8 @@ pub(crate) async fn project_archived_at(state: &AppState, root: &Path) -> Option
 /// Purges what waited more than 7 days in Recently Deleted at `now`: deleted sessions (their
 /// usage kept as day totals, the branches chosen at their delete deleted) and trashed flows and
 /// agents. A removed project leaves the list and its chosen branches go; its entry stays for
-/// the consumption dashboard until the person purges it. Folders stay. Run by the daemon at
+/// the consumption dashboard until the person purges it. Folders stay, and a project's records
+/// too: this purge never deletes them (`PurgeRequest::delete_records`). Run by the daemon at
 /// start and daily, never by a GET; idempotent. Returns how many it purged.
 pub async fn purge_expired(state: &AppState, now: i64) -> usize {
     let mut purged = 0_usize;

@@ -51,7 +51,9 @@ pub use registry::{
 pub use coalescer::{CoalescedLogFrame, LOG_COALESCE_INTERVAL_MS, spawn_log_coalescer};
 pub use parser::merge_quota_status;
 pub use platform::{
-    ProcessTreeGuard, configure_process_group, inspect_process_identity, is_process_alive,
+    ProcessTreeGuard, configure_process_group,
+    fake::{FakePlatformCalls, FakePlatformServices},
+    inspect_process_identity, is_process_alive, native_platform_services, platform_data_dir,
     terminate_process_group, terminate_process_tree,
 };
 pub use plugin_tool_runner::{

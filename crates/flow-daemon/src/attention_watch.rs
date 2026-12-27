@@ -108,6 +108,11 @@ impl AttentionWatch {
         rx
     }
 
+    /// Whether a tab watches now: it shows what is new itself.
+    pub fn has_tabs(&self) -> bool {
+        self.snapshot.receiver_count() > 0
+    }
+
     /// The pokes so far (a test hook).
     pub fn pokes(&self) -> u64 {
         self.pokes.load(Ordering::SeqCst)

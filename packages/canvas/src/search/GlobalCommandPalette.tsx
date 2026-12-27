@@ -12,7 +12,8 @@ import { searchSettings } from '../settings/settingsSearch';
 /** The words of the sidebar's entries: the palette's "Go to" mirrors them. */
 const PAGE_LABELS: Readonly<Record<AppPage, string>> = {
   home: 'Home', search: 'Search', dashboard: 'Dashboard', watch: 'Watch', agents: 'Agents', library: 'Library', flows: 'Flows',
-  builder: 'Builder', settings: 'Settings', glossary: 'Glossary', compare: 'Compare sessions', plans: 'Plans', diagnostics: 'Diagnostics',
+  builder: 'Builder', settings: 'Settings', glossary: 'Glossary', compare: 'Compare sessions', plans: 'Plans',
+  diagnostics: 'Diagnostics',
 };
 
 /** The heading of each kind of hit, in the order the groups are shown. */

@@ -38,6 +38,7 @@ import {
   createAssetCatalogApiClient,
   createContextFilesApiClient,
   createDiagnosticsApiClient,
+  createPlatformApiClient,
   createPlanMeterClient,
   createSearchApiClient,
   createSettingsApiClient,
@@ -224,6 +225,7 @@ function HomePage(props: {
 
   const projects = useProjectStore((state) => state.projects);
   const contextFilesClient = useMemo(() => createContextFilesApiClient(resolveApiBaseUrl()), []);
+  const platformClient = useMemo(() => createPlatformApiClient(resolveApiBaseUrl()), []);
   const activeBackendProjectId = useProjectStore(
     (state) => state.activeProjectId,
   );
@@ -516,6 +518,7 @@ function HomePage(props: {
         flows={props.savedFlows}
         onOpenFlow={props.onSelectFlow}
         onOpenFlows={props.onOpenFlowsWith}
+        platformClient={platformClient}
       />
     </div>
   );

@@ -9,6 +9,7 @@ export const RUNTIME_LIMITS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'models', label: 'Models', keywords: ['model list', 'catalog', 'labels', 'refresh'] },
   { id: 'local-models', label: 'Local model server', keywords: ['local', 'server', 'address', 'url', 'openai-compatible'] },
   { id: 'stall-guard', label: 'Stall guard', keywords: ['stall', 'warn', 'stop', 'minutes', 'quiet', 'limits'] },
+  { id: 'platform', label: 'This computer', keywords: ['keep awake', 'sleep', 'operating system', 'notifications', 'data folder', 'open', 'platform'] },
 ];
 
 export const runtimeLimitsSectionPlugin: SettingsSectionPlugin = {

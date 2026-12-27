@@ -9,9 +9,9 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 - **On dev:** epics 006, 015, PRICING, METER, CONSUMPTION, SEEN, the audit's risky follow-ups, and **018 + 016** (`6b8f408d`;
   reviews `docs/plan/EPC-016-REVIEW.md`, `docs/plan/EPC-018-REVIEW.md`).
 - **Epic 022 BREAKER:** on dev (see the merge after `6b8f408d`); reviews `docs/plan/EPC-022-REVIEW.md`.
-- **Epic 020 PLATFORM:** review PASS, fixes merged, full gate green (`docs/plan/EPC-020-REVIEW.md`). It carries INSTALL-01/02,
-  whose review blocked (`docs/plan/lane-b/reviews/INSTALL-01-03.md`): wait for Line B's INSTALL fix tip, merge it into
-  feature/EPC-020-PLATFORM, re-run the cross-OS check, then land 020 on dev.
+- **Epic 020 PLATFORM:** on dev (`f4fc802b`) with INSTALL-01..04 and its fix round; reviews `docs/plan/EPC-020-REVIEW.md`, `docs/plan/lane-b/reviews/INSTALL-*.md`.
+- **Explicit delete of a project's records** (user decision B3): on dev (`9762e22a`), `docs/plan/FIX-018-RECORDS-REVIEW.md`.
+- **Left (user, 2026-12-27: finish A+B, clean git, then stop):** epic 019 (INSTALL-05 + QUALITY, Line B merges dev and gates); LANGUAGE (5 takes + VALID4 + DEV2, full gate, short Fable delta check).
 - **Schema on dev:** workspace step 66 (Line B follow-up batch, `415471aa`), app step 3 (DAEMON_SCHEMA_VERSION 3). Next free: workspace 67, app 4.
 - **Gate (2026-12-27):** quick gates test only what the diff touches, retry a failed target once, clear the vitest cache in
   worktrees; the whole suite runs in the full gate (`docs/plan/RULES.md`, testing strategy). Make every worktree with
