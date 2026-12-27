@@ -1,5 +1,6 @@
 import { useId, useMemo } from 'react';
 import type { ReactElement } from 'react';
+import { getLocale, translate } from '@prometheon/ui';
 
 export interface MermaidNode {
   readonly id: string;
@@ -65,11 +66,11 @@ export function parseMermaidFlowchart(source: string): MermaidParseResult {
   const header = HEADER.exec(lines[0] ?? '');
   if (header === null) {
     const kind = (lines[0] ?? '').split(/\s+/)[0] ?? '';
-    return { ok: false, reason: kind.length > 0 ? `This kind of diagram isn't drawn here: ${kind}` : 'The diagram is empty.' };
+    return { ok: false, reason: kind.length > 0 ? translate(getLocale(), 'mermaid.kind', { kind }) : translate(getLocale(), 'mermaid.empty') };
   }
   const dir = header[2] ?? '';
   if (dir !== 'TD' && dir !== 'TB' && dir !== 'LR') {
-    return { ok: false, reason: `This direction isn't drawn here: ${dir}` };
+    return { ok: false, reason: translate(getLocale(), 'mermaid.direction', { dir }) };
   }
   const labels = new Map<string, string>();
   const decisions = new Set<string>();
@@ -80,7 +81,7 @@ export function parseMermaidFlowchart(source: string): MermaidParseResult {
     let pendingLabel: string | null = null;
     for (;;) {
       const node = NODE.exec(rest);
-      if (node === null) return { ok: false, reason: `This line isn't understood: ${line}` };
+      if (node === null) return { ok: false, reason: translate(getLocale(), 'mermaid.line', { line }) };
       const id = node[1] ?? '';
       const label = node[2] ?? node[3] ?? node[4];
       if (node[4] !== undefined) decisions.add(id);
@@ -90,13 +91,13 @@ export function parseMermaidFlowchart(source: string): MermaidParseResult {
       rest = rest.slice(node[0].length).trim();
       if (rest.length === 0) break;
       const arrow = ARROW.exec(rest);
-      if (arrow === null) return { ok: false, reason: `This line isn't understood: ${line}` };
+      if (arrow === null) return { ok: false, reason: translate(getLocale(), 'mermaid.line', { line }) };
       pendingLabel = arrow[1] === undefined ? null : unquote(arrow[1]);
       previous = id;
       rest = rest.slice(arrow[0].length).trim();
     }
   }
-  if (labels.size === 0) return { ok: false, reason: 'The diagram has no nodes.' };
+  if (labels.size === 0) return { ok: false, reason: translate(getLocale(), 'mermaid.noNodes') };
   return {
     ok: true,
     chart: {
@@ -190,7 +191,7 @@ export function MermaidDiagramBlock({ source }: { readonly source: string }): Re
     <svg
       data-testid="mermaid-diagram"
       role="img"
-      aria-label="Diagram"
+      aria-label={translate(getLocale(), 'mermaid.aria')}
       viewBox={`${String(-pad)} ${String(-pad)} ${String(layout.width + pad * 2)} ${String(layout.height + pad * 2)}`}
       className="max-w-full text-xs"
       width={layout.width + pad * 2}

@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import { casPictureHash, cn } from '@prometheon/ui';
+import { casPictureHash, cn, getLocale, translate } from '@prometheon/ui';
 import { buildAssetUrl } from '../AssetAndDiffPanel';
 import { MermaidDiagramBlock } from './MermaidDiagramBlock';
 
@@ -123,7 +123,7 @@ function renderInline(text: string, apiBaseUrl: string): ReactNode[] {
       const url = resolveImageSource(src, apiBaseUrl);
       nodes.push(url !== null
         ? <img key={key} src={url} alt={alt ?? ''} className="my-2 max-w-full rounded-md" />
-        : <span key={key} data-testid="markdown-blocked-image" className="text-muted-foreground">{`Image not loaded: ${src}`}</span>);
+        : <span key={key} data-testid="markdown-blocked-image" className="text-muted-foreground">{translate(getLocale(), 'markdownDoc.imageBlocked', { src })}</span>);
     } else if (label !== undefined && href !== undefined && SAFE_LINK.test(href)) {
       nodes.push(
         <a key={key} href={href} target="_blank" rel="noopener noreferrer" className="text-primary underline decoration-primary/40 underline-offset-2">
@@ -160,7 +160,7 @@ export function MarkdownDocumentViewer(props: MarkdownDocumentViewerProps): Reac
   return (
     <div data-testid="markdown-document-viewer" className="flex gap-6">
       {headings.length > 0 ? (
-        <nav aria-label="Outline" className="sticky top-0 w-40 shrink-0 space-y-0.5 self-start text-xs">
+        <nav aria-label={translate(getLocale(), 'markdownDoc.outline')} className="sticky top-0 w-40 shrink-0 space-y-0.5 self-start text-xs">
           {headings.map((heading) => (
             <button
               key={heading.id}

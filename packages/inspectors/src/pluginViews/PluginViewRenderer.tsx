@@ -12,6 +12,7 @@ import type {
 import {
   ActionMenu, AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader,
   AlertDialogTitle, Badge, Button, Card, CardDescription, CardHeader, CardTitle, DropdownMenuItem, SectionHeading,
+  formatNumber, formatTime, getLocale, translate, useI18n,
 } from '@prometheon/ui';
 
 export interface PluginViewRendererProps {
@@ -26,7 +27,6 @@ export interface PluginViewRendererProps {
 }
 
 const MAX_TABLE_ROWS = 500;
-const NEEDS_FORM = 'This action needs a form that is not built yet.';
 /** An argument without a default can only come from a form, which is not built yet. */
 const needsForm = (action: PluginActionDef): boolean => (action.arguments ?? []).some((f) => f.default_value == null);
 
@@ -38,12 +38,13 @@ function cellText(value: Value | undefined): string {
 }
 
 function outcomeSentence(label: string, result: PluginToolResult): string {
+  const locale = getLocale();
   switch (result.outcome) {
-    case 'ok': return result.is_error ? `${label}: the plugin reported an error.` : `${label} finished.`;
-    case 'failed': return `${label} failed: ${result.message}`;
-    case 'timed_out': return `${label} ran out of time.`;
-    case 'cancelled': return `${label} was cancelled.`;
-    case 'output_too_large': return `${label} answered with too much output.`;
+    case 'ok': return translate(locale, result.is_error ? 'pluginView.outcome.error' : 'pluginView.outcome.ok', { label });
+    case 'failed': return translate(locale, 'pluginView.outcome.failed', { label, message: result.message });
+    case 'timed_out': return translate(locale, 'pluginView.outcome.timedOut', { label });
+    case 'cancelled': return translate(locale, 'pluginView.outcome.cancelled', { label });
+    case 'output_too_large': return translate(locale, 'pluginView.outcome.tooLarge', { label });
     default: return result satisfies never;
   }
 }
@@ -51,6 +52,7 @@ function outcomeSentence(label: string, result: PluginToolResult): string {
 function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'graph' }> }): ReactElement {
   const prefix = useId();
   const domId = (id: string): string => `${prefix}-${id}`;
+  const { t } = useI18n();
   const { labels, outgoing } = useMemo(() => {
     const out = new Map<string, PluginGraphEdge[]>();
     for (const edge of props.data.edges) out.set(edge.from, [...(out.get(edge.from) ?? []), edge]);
@@ -65,7 +67,7 @@ function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'grap
             <span className="font-medium text-foreground">{node.label}</span>
             {out.length > 0 ? (
               <span className="ml-2 text-muted-foreground">
-                {'leads to '}
+                {t('pluginView.leadsTo')}
                 {out.map((edge, i) => (
                   <span key={`${edge.to}-${String(i)}`}>
                     {i > 0 ? ', ' : null}
@@ -87,6 +89,7 @@ function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'grap
 /** Draws one declared view kind; every plugin string is plain React text (no HTML, no markdown). */
 export function PluginViewBody(props: { readonly data: PluginViewData }): ReactElement | null {
   const { data } = props;
+  const { locale, t } = useI18n();
   switch (data.kind) {
     case 'table':
       return (
@@ -100,7 +103,7 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
           </tbody>
         </table>
         {data.rows.length > MAX_TABLE_ROWS ? (
-          <p className="text-xs text-muted-foreground tabular-nums">{`Showing ${String(MAX_TABLE_ROWS)} of ${String(data.rows.length)}`}</p>
+          <p className="text-xs text-muted-foreground tabular-nums">{t('pluginView.showing', { shown: formatNumber(MAX_TABLE_ROWS, locale), total: formatNumber(data.rows.length, locale) })}</p>
         ) : null}
         </div>
       );
@@ -136,7 +139,7 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
         <div className="space-y-2" data-testid="plugin-view-diff">
           {data.path != null ? <p className="font-mono text-xs text-muted-foreground">{data.path}</p> : null}
           <div className="grid grid-cols-2 gap-3">
-            {([['Before', data.before], ['After', data.after]] as const).map(([label, text]) => (
+            {([[t('mediaCompare.before'), data.before], [t('mediaCompare.after'), data.after]] as const).map(([label, text]) => (
               <div key={label} className="min-w-0 space-y-1">
                 <p className="text-xs text-muted-foreground">{label}</p>
                 <pre className="overflow-auto rounded-md bg-muted/50 p-2 font-mono text-xs text-foreground">{text}</pre>
@@ -155,7 +158,7 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
                 <span className="text-foreground">{step.label}</span>
                 {step.detail != null ? <span className="block text-muted-foreground">{step.detail}</span> : null}
               </span>
-              {step.at_utc_ms != null ? <span className="text-xs text-muted-foreground tabular-nums">{new Date(step.at_utc_ms).toLocaleTimeString()}</span> : null}
+              {step.at_utc_ms != null ? <span className="text-xs text-muted-foreground tabular-nums">{formatTime(step.at_utc_ms, locale)}</span> : null}
             </li>
           ))}
         </ol>
@@ -180,6 +183,7 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   // Bumped after an action finishes, so the surface's data is read again.
   const [reloads, setReloads] = useState(0);
   const running = useRef(false);
+  const { t } = useI18n();
 
   useEffect(() => {
     if (unavailable !== null) return undefined;
@@ -221,11 +225,11 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   const [first, ...rest] = actions;
   const actionBar = first === undefined ? null : (
     <div className="flex items-center gap-1">
-      <Button variant="secondary" size="sm" disabled={blocked(first)} title={needsForm(first) ? NEEDS_FORM : undefined} testId={`plugin-action-${first.id}`} onClick={(): void => { choose(first); }}>
+      <Button variant="secondary" size="sm" disabled={blocked(first)} title={needsForm(first) ? t('pluginView.needsForm') : undefined} testId={`plugin-action-${first.id}`} onClick={(): void => { choose(first); }}>
         {first.label}
       </Button>
       {rest.length > 0 ? (
-        <ActionMenu ariaLabel={`More actions for ${surface.title}`} testId={`plugin-actions-menu-${surface.id}`}>
+        <ActionMenu ariaLabel={t('pluginView.moreActions', { title: surface.title })} testId={`plugin-actions-menu-${surface.id}`}>
           {rest.map((a) => (
             <DropdownMenuItem key={a.id} disabled={blocked(a)} testId={`plugin-action-${a.id}`} onSelect={(): void => { choose(a); }}>{a.label}</DropdownMenuItem>
           ))}
@@ -238,7 +242,7 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
     <section className="space-y-3" data-testid={`plugin-surface-${surface.id}`}>
       <SectionHeading title={surface.title} actions={actionBar} />
       {actions.filter(needsForm).map((a) => (
-        <p key={a.id} className="text-xs text-muted-foreground" data-testid={`plugin-action-needs-form-${a.id}`}>{`${a.label}: ${NEEDS_FORM}`}</p>
+        <p key={a.id} className="text-xs text-muted-foreground" data-testid={`plugin-action-needs-form-${a.id}`}>{`${a.label}: ${t('pluginView.needsForm')}`}</p>
       ))}
       {noticeText !== null ? <p role="status" className="text-sm text-muted-foreground">{noticeText}</p> : null}
       {unavailable !== null ? (
@@ -246,17 +250,17 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
       ) : loadError !== null ? (
         <p className="text-sm text-status-error">{loadError}</p>
       ) : data === null ? (
-        <p className="text-sm text-muted-foreground">Loading…</p>
+        <p className="text-sm text-muted-foreground">{t('ui.common.loading')}</p>
       ) : (
         <PluginViewBody data={data} />
       )}
       <AlertDialog open={asking !== null} onOpenChange={(open): void => { if (!open) setAsking(null); }}>
         <AlertDialogContent testId="plugin-action-confirm">
-          <AlertDialogHeader><AlertDialogTitle>{`Run ${asking?.label ?? ''}?`}</AlertDialogTitle></AlertDialogHeader>
-          <AlertDialogDescription>{asking?.description ?? 'The plugin runs on your computer once, bounded in time.'}</AlertDialogDescription>
+          <AlertDialogHeader><AlertDialogTitle>{t('pluginView.runQuestion', { label: asking?.label ?? '' })}</AlertDialogTitle></AlertDialogHeader>
+          <AlertDialogDescription>{asking?.description ?? t('pluginView.runBody')}</AlertDialogDescription>
           <AlertDialogFooter>
-            <Button variant="ghost" onClick={(): void => { setAsking(null); }}>Cancel</Button>
-            <Button variant="primary" testId="plugin-action-confirm-run" onClick={(): void => { const a = asking; setAsking(null); if (a !== null) void run(a); }}>Run</Button>
+            <Button variant="ghost" onClick={(): void => { setAsking(null); }}>{t('ui.common.cancel')}</Button>
+            <Button variant="primary" testId="plugin-action-confirm-run" onClick={(): void => { const a = asking; setAsking(null); if (a !== null) void run(a); }}>{t('pluginView.run')}</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

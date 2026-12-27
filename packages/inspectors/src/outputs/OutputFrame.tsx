@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import type { FindingSeverity, FlowValue, OutputCheckResult, Value } from '@prometheon/contracts';
-import { ScrollArea } from '@prometheon/ui';
+import { ScrollArea, useI18n } from '@prometheon/ui';
 
 export interface OutputFrameProps {
   readonly value: FlowValue | null;
@@ -36,12 +36,13 @@ export function JsonBlock({ value }: { readonly value: Value }): ReactElement {
 
 export function OutputFrame({ value, check, testId, children }: OutputFrameProps): ReactElement {
   const findings = check?.findings ?? [];
+  const { t } = useI18n();
   return (
     <div data-testid={testId} className="flex min-w-0 flex-col gap-2">
       {value === null ? (
-        <p className="text-xs text-muted-foreground">No output submitted.</p>
+        <p className="text-xs text-muted-foreground">{t('outputFrame.none')}</p>
       ) : value === 'Skip' ? (
-        <p className="text-xs text-muted-foreground">Output was skipped.</p>
+        <p className="text-xs text-muted-foreground">{t('outputFrame.skipped')}</p>
       ) : (
         children
       )}

@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import type { SpecDiffLineKind } from '@prometheon/contracts';
-import { Badge } from '@prometheon/ui';
+import { Badge, useI18n } from '@prometheon/ui';
 
 export interface DiffStatSummary {
   readonly filesChanged: number;
@@ -106,8 +106,9 @@ function getDiffLineClass(line: string): string {
 /** A unified diff with its file and line counts, shared by snapshots and `code_diff` artifacts. */
 export function UnifiedDiffViewer(props: UnifiedDiffViewerProps): ReactElement {
   const { patch, testIdSuffix, openUrl } = props;
+  const { t } = useI18n();
   if (patch.trim().length === 0) {
-    return <p className="text-xs text-muted-foreground">No diff changes recorded.</p>;
+    return <p className="text-xs text-muted-foreground">{t('unifiedDiff.none')}</p>;
   }
   const summary = summarizeUnifiedDiff(patch);
   const allLines = patch.split(/\r?\n/);
@@ -121,7 +122,7 @@ export function UnifiedDiffViewer(props: UnifiedDiffViewerProps): ReactElement {
         className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums"
       >
         <Badge tone="neutral" className="tabular-nums">
-          {`${String(summary.filesChanged)} ${summary.filesChanged === 1 ? 'file' : 'files'}`}
+          {t(summary.filesChanged === 1 ? 'cardDiff.files.one' : 'cardDiff.files.other', { count: summary.filesChanged })}
         </Badge>
         <Badge tone="success" className="tabular-nums">{`+${String(summary.insertions)}`}</Badge>
         <Badge tone="danger" className="tabular-nums">{`-${String(summary.deletions)}`}</Badge>
@@ -132,7 +133,7 @@ export function UnifiedDiffViewer(props: UnifiedDiffViewerProps): ReactElement {
             rel="noopener noreferrer"
             className="ml-auto text-primary underline decoration-primary/40 underline-offset-2 hover:opacity-85"
           >
-            Open patch
+            {t('unifiedDiff.open')}
           </a>
         ) : null}
       </div>

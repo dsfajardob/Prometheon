@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
-  formatMediaAnchor, isPassiveAudioMime, isPassiveMediaMime, isPassiveRasterImageMime, isPassiveVideoMime,
+  isPassiveAudioMime, isPassiveMediaMime, isPassiveRasterImageMime, isPassiveVideoMime,
 } from '@prometheon/contracts';
 import type {
   AssetCatalogId, AssetCatalogRecord, AssetDetailResponse, AssetDiffPair, AssetDiffSide, AssetKind, Blake3Hash,
@@ -16,7 +16,7 @@ import { MediaCompareSlider } from '../outputs/MediaCompareSlider';
 import { MediaPinOverlay } from '../outputs/MediaPinOverlay';
 import type { MediaCandidateOption, MediaPinItem } from '../outputs/MediaPinOverlay';
 import { InlineCommentComposer, InlineCommentThread } from './InlineCommentThread';
-import { mediaAnchorChipText } from './mediaAnchorText';
+import { mediaAnchorChipText, mediaAnchorDetailText } from './mediaAnchorText';
 
 export type MediaDiffSide = 'base' | 'head';
 
@@ -260,7 +260,7 @@ export function CardMediaDiffBlock(props: CardMediaDiffBlockProps): ReactElement
       {pendingAnchor !== null && onCreateComment !== undefined ? (
         <InlineCommentComposer
           label={mediaAnchorChipText(pendingAnchor, measures).label} submitLabel={t('cardDiff.comment')}
-          ariaLabel={t('cardDiff.commentOn', { path: file.path, lines: formatMediaAnchor(pendingAnchor, measures) })}
+          ariaLabel={t('cardDiff.commentOn', { path: file.path, lines: mediaAnchorDetailText(pendingAnchor, measures) })}
           onSubmit={async (body): Promise<void> => {
             await onCreateComment({
               commit_sha: headSha, path: file.path, side: 'New', start_line: 0, end_line: 0, line_text: '', body,
