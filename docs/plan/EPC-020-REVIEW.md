@@ -85,3 +85,6 @@ PASS, with a fix round on `fix/020-review` (from feature/EPC-020-PLATFORM), spli
 
 ## Fix round result (2026-12-27)
 fix/020-review at ad730702 (FIX-020-D 3ba06ef3, FIX-020-U 0338ab01). Fast gate exit 0 (tsc, vitest 2478/2478, clippy and tests for contracts, daemon selection, harnesses). Cross-target clippy for Windows and Linux passes. Orchestrator spot-check of the open route: a local full path only, canonicalized, a folder and not a bundle, under the data folder or a known workspace, with the canonical path (no verbatim prefix) handed to the opener. Accepted without a second Fable pass, since the review was PASS. Line C: a deleted parked session keeps its keep-awake share until the next wake; a folder name holding a comma given to explorer.exe on Windows.
+
+## Full gate (2026-12-27)
+Green on the pre-fix tip 2f868f3f: tsc, oxlint, vitest, design tokens, definitions, rustfmt, specta, workspace clippy, workspace cargo test. The fixes were fast-gated separately. Landing on dev waits for the INSTALL-01..03 review, since this epic carries INSTALL-01/02.

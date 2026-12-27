@@ -61,3 +61,6 @@ One fix task, FIX-022, on `fix/022-review` (from feature/EPC-022-BREAKER).
 - **F1:** one line in the Breaker's description: it runs under the dev loop's limits, and with it on, each round has three runs.
 - **Fix 3:** drive the launch form's switch and assert the request's `node_overrides`. That covers B1's UI side too. Rename the test to what it checks.
 - **Left for Line C:** F2 (keep a turned-on node for the next launch), and F3 added to the slot item (overrides.enabled / override_patch.enabled).
+
+## Full gate (2026-12-27)
+Green on 333833f1 (one automatic retry of a timing target).
