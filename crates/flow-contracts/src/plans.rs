@@ -157,6 +157,9 @@ pub struct PlansOverviewResponse {
     /// readings, hits and tokens are not in these figures.
     #[serde(default)]
     pub stores_left_out: u32,
+    /// How many limit hits the 60 days hold; `limit_events` lists only the newest of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_events_total: Option<u32>,
 }
 
 /// The `/ws/global` frame sent after plan readings or a limit hit were saved: the app reads

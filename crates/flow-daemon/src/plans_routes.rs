@@ -205,6 +205,7 @@ async fn get_plans(State(state): State<AppState>) -> ApiResult<Json<PlansOvervie
             at_limit_until_utc_ms: at_limit_until,
         });
     }
+    let limit_events_total = u32::try_from(hits.len()).unwrap_or(u32::MAX);
     let mut limit_events = hits.split_off(shown_from);
     for (hit, span) in limit_events.iter_mut().zip(before_span) {
         hit.tokens_before = span.map(sum_of);
@@ -215,6 +216,7 @@ async fn get_plans(State(state): State<AppState>) -> ApiResult<Json<PlansOvervie
         thresholds,
         clis,
         stores_left_out,
+        limit_events_total: Some(limit_events_total),
     }))
 }
 

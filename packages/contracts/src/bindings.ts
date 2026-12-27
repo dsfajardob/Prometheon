@@ -7243,6 +7243,8 @@ export type PlansOverviewResponse = {
 	 *  readings, hits and tokens are not in these figures.
 	 */
 	stores_left_out?: number,
+	/**  How many limit hits the 60 days hold; `limit_events` lists only the newest of them. */
+	limit_events_total?: number | null,
 };
 
 /**  A tool the user runs from a surface by an explicit click. */
