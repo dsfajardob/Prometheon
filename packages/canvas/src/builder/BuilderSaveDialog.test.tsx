@@ -26,10 +26,11 @@ import {
 } from '@prometheon/domain';
 import type { BuilderApiClient } from '@prometheon/domain';
 import { AgentProfileForm } from '@prometheon/nodes';
-import { Toaster, clearToasts } from '@prometheon/ui';
+import { Toaster, clearToasts, setLocale } from '@prometheon/ui';
 import { DedicatedFlowGraphView } from '../flows/DedicatedFlowGraphView';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { createDefaultPluginRegistry } from '../registry';
+import { BuilderDraftPreview } from './BuilderDraftPreview';
 import { BuilderModalSheet } from './BuilderModalSheet';
 import { BuilderPage } from './BuilderPage';
 import { BuilderSaveDialog } from './BuilderSaveDialog';
@@ -288,6 +289,23 @@ describe('BuilderSaveDialog, BuilderModalSheet, and Home Builder starter', () =>
     expect(onConfirmSave).toHaveBeenCalledWith({
       approved_permission_ids: ['perm_edit_2'],
     });
+  });
+
+  it('says the save dialog and the draft preview in Spanish, keeping the names as written', () => {
+    setLocale('es');
+    try {
+      const draft = makeDraftFixture();
+      render(<BuilderSaveDialog open={true} draft={draft} savePreview={null} existingAgents={[]} existingFlows={[]} onConfirmSave={vi.fn()} onClose={vi.fn()} />);
+      const dialog = screen.getByTestId('builder-save-dialog').textContent;
+      for (const text of ['Revisar y guardar el borrador del Builder', 'Creaciones: ', 'Confirmar y guardar', 'Cancelar']) expect(dialog).toContain(text);
+      for (const text of ['Review & Save', 'Creations:', 'Confirm Save']) expect(dialog).not.toContain(text);
+      cleanup();
+      render(<BuilderDraftPreview draft={draft} registry={createDefaultPluginRegistry()} />);
+      expect(screen.getByTestId('builder-preview-tab-agents').textContent).toBe('Agentes');
+      expect(screen.getByTestId('builder-preview-tab-changes').textContent).toBe('Cambios');
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('2) blocks saving invalid drafts and gates confirm until every conflict has an explicit choice selected', () => {

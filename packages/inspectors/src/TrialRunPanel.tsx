@@ -5,7 +5,7 @@ import type {
   FlowValue, InvocationRecord, LogLineEntry, NodeExecutionSnapshot, OutputCheckResult, OutputKind,
   OutputRendererPlugin, OutputRendererProps, PluginRegistry, RunId, RunStatus, TrialRunView,
 } from '@prometheon/contracts';
-import { DrawerShell, ErrorBanner, RunStatusBadge, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip } from '@prometheon/ui';
+import { DrawerShell, ErrorBanner, RunStatusBadge, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, TokenChip, formatDurationShort, getLocale, translate, useI18n } from '@prometheon/ui';
 import { CustomMetricsSection } from './CustomMetricsSection';
 import type { PluginTraceEntry } from './CustomMetricsSection';
 import { STARTER_OUTPUT_RENDERER_PLUGINS, defaultOutputRendererPlugin } from './outputs';
@@ -47,27 +47,26 @@ function extractTrialOutputValue(kind: OutputKind, outputs?: Readonly<Record<str
 }
 
 function formatDuration(started?: number, finished?: number | null, status?: RunStatus): string {
-  if (started === undefined || finished == null) return status === 'Queued' || status === 'Running' ? 'In progress' : '—';
-  const ms = Math.max(0, finished - started);
-  if (ms < 1000) return `${String(Math.round(ms))}ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  return `${String(Math.floor(ms / 60_000))}m ${String(Math.round((ms % 60_000) / 1000))}s`;
+  if (started === undefined || finished == null) return status === 'Queued' || status === 'Running' ? translate(getLocale(), 'trialPanel.inProgress') : '—';
+  return formatDurationShort(Math.max(0, finished - started), getLocale());
 }
 
 function renderContractStatus(check: OutputCheckResult | null, status: RunStatus): ReactElement {
+  const locale = getLocale();
   if (check === null) {
-    return <p data-testid="trial-contract-status" className="text-xs text-muted-foreground">{status === 'Queued' || status === 'Running' ? 'Waiting for output contract check…' : 'Output contract not checked'}</p>;
+    return <p data-testid="trial-contract-status" className="text-xs text-muted-foreground">{translate(locale, status === 'Queued' || status === 'Running' ? 'trialPanel.contractWaiting' : 'trialPanel.contractUnchecked')}</p>;
   }
   if (!check.findings.some((f) => f.severity === 'error')) {
     const warnings = check.findings.map((f) => f.message).join(' · ');
-    return <p data-testid="trial-contract-status" className="text-xs font-medium text-status-success">{warnings.length > 0 ? `Contract met · ${warnings}` : 'Contract met'}</p>;
+    return <p data-testid="trial-contract-status" className="text-xs font-medium text-status-success">{warnings.length > 0 ? translate(locale, 'trialPanel.contractMetWith', { warnings }) : translate(locale, 'trialPanel.contractMet')}</p>;
   }
   const msgs = check.findings.map((f) => (f.path ? `${f.message} (${f.path})` : f.message)).join(' · ');
-  return <p data-testid="trial-contract-status" className="text-xs font-medium text-status-error">{`Contract not met: ${msgs}`}</p>;
+  return <p data-testid="trial-contract-status" className="text-xs font-medium text-status-error">{translate(locale, 'trialPanel.contractNotMet', { messages: msgs })}</p>;
 }
 
 export function TrialRunPanel(props: TrialRunPanelProps): ReactElement {
   const { runId, initialStatus = 'Queued', agentName, outputKind = 'Any', trial, logs, errorMessage, apiBaseUrl, registry, invocation, pluginTraceEntries, onClose } = props;
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<'output' | 'logs'>('output');
   const status: RunStatus = trial?.run.summary.status ?? initialStatus;
   const agentNode: NodeExecutionSnapshot | undefined =
@@ -85,7 +84,7 @@ export function TrialRunPanel(props: TrialRunPanelProps): ReactElement {
 
   const ActiveRenderer = loaded !== null && loaded.plugin === plugin ? loaded.Component : null;
   const errors = [errorMessage?.trim(), agentNode?.error?.trim()].filter((m): m is string => Boolean(m));
-  const title = agentName !== undefined && agentName.trim().length > 0 ? `Trial · ${agentName.trim()}` : 'Agent trial';
+  const title = agentName !== undefined && agentName.trim().length > 0 ? t('trialPanel.title', { name: agentName.trim() }) : t('trialPanel.untitled');
 
   return (
     <DrawerShell title={title} subtitle={runId} onClose={onClose} headerActions={<RunStatusBadge status={status} testId="trial-run-status-badge" />} testId="trial-run-drawer">
@@ -95,11 +94,11 @@ export function TrialRunPanel(props: TrialRunPanelProps): ReactElement {
           <span data-testid="trial-duration" className="tabular-nums text-muted-foreground">{formatDuration(trial?.run.summary.started_at_ms, trial?.run.summary.finished_at_ms, status)}</span>
         </div>
         {renderContractStatus(trial?.output_check ?? null, status)}
-        {errors.length > 0 ? <ErrorBanner title="Trial error" messages={errors} testId="trial-error-banner" /> : null}
+        {errors.length > 0 ? <ErrorBanner title={t('trialPanel.error')} messages={errors} testId="trial-error-banner" /> : null}
         <Tabs value={activeTab} onValueChange={(next): void => { setActiveTab(next === 'logs' ? 'logs' : 'output'); }} testId="trial-tabs">
-          <TabsList ariaLabel="Trial sections" className="w-full">
-            <TabsTrigger value="output" testId="trial-tab-output" className="flex-1">Output</TabsTrigger>
-            <TabsTrigger value="logs" testId="trial-tab-logs" className="flex-1">Raw log</TabsTrigger>
+          <TabsList ariaLabel={t('trialPanel.sections')} className="w-full">
+            <TabsTrigger value="output" testId="trial-tab-output" className="flex-1">{t('outputEditor.title')}</TabsTrigger>
+            <TabsTrigger value="logs" testId="trial-tab-logs" className="flex-1">{t('trialPanel.rawLog')}</TabsTrigger>
           </TabsList>
           <TabsContent value="output" testId="trial-panel-output">
             <div className="flex flex-col gap-3 pt-1">

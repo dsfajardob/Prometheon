@@ -11,7 +11,7 @@ describe('consumption words', () => {
     expect(moneyFiguresIn(someUnpriced, 3, 'en')).toEqual(moneyFigures(someUnpriced, 3));
     expect(tokensShownIn(1200, 3, 1, 'en')).toBe(tokensShown(1200, 3, 1));
     const cases: readonly (readonly [string, string])[] = [
-      [moneyFiguresIn(someUnpriced, 3, 'es').billed, 'al menos $1.50'],
+      [moneyFiguresIn(someUnpriced, 3, 'es').billed, `al menos ${new Intl.NumberFormat('es', { style: 'currency', currency: 'USD' }).format(1.5)}`],
       [moneyFiguresIn(someUnpriced, 3, 'es').notes.join(' · '), '1 ejecución facturada, sin precio completo'],
       [moneyFiguresIn(money({ billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 2 }), 2, 'es').billed, 'sin precio'],
       [tokensShownIn(5, 2, 2, 'es'), 'sin informar'],

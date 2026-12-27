@@ -18,6 +18,7 @@ import {
   cn,
   useI18n,
 } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { GripVertical, Layers, Search, Sparkles } from 'lucide-react';
 
 export interface CompactLibraryPanelProps {
@@ -30,26 +31,8 @@ export interface CompactLibraryPanelProps {
   readonly className?: string | undefined;
 }
 
-function getKindLabel(kind: LibraryItemKind): string {
-  switch (kind) {
-    case 'Skill':
-      return 'Skill';
-    case 'McpServer':
-      return 'MCP';
-    case 'Plugin':
-      return 'Plugin';
-    case 'Command':
-      return 'Command';
-    case 'Rule':
-      return 'Rule';
-    case 'AgentTemplate':
-      return 'Template';
-    case 'CustomAgent':
-      return 'Custom';
-    default:
-      return kind satisfies never;
-  }
-}
+/** A kind's short label: the wire value stays as sent. */
+const kindShortKey = (kind: LibraryItemKind): MessageKey => `library.kindShort.${kind}`;
 
 function readDraggedLibraryItemId(
   dataTransfer: DataTransfer | null,
@@ -308,7 +291,7 @@ export function CompactLibraryPanel(
                       {item.name}
                     </p>
                   </div>
-                  <Badge tone="neutral">{getKindLabel(item.kind)}</Badge>
+                  <Badge tone="neutral">{t(kindShortKey(item.kind))}</Badge>
                 </div>
                 <Button
                   variant={isPicked ? 'primary' : 'secondary'}

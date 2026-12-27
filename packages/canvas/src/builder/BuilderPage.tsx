@@ -6,7 +6,7 @@ import type {
   CheckDirectoryResponse, DefaultCliResolution, EdgeInteraction, EdgeKind, FlowSummary, HarnessOverview, PluginRegistry, ProjectId,
 } from '@prometheon/contracts';
 import {
-  builderBlockedReason, cliDisplayName, createBuilderApiClient, createVersionsApiClient, createWorkerApiClient, defaultCliModelOptions, turnRoundFlowEngine,
+  builderBlockedParts, cliDisplayName, createBuilderApiClient, createVersionsApiClient, createWorkerApiClient, defaultCliModelOptions, turnRoundFlowEngine,
   useAgentRosterStore, useAppSettingsStore, useBuilderStore, useFlowGraphStore, useNavigationStore,
 } from '@prometheon/domain';
 import type { BuilderApiClient, VersionsApiClient, WorkerApiClient } from '@prometheon/domain';
@@ -20,6 +20,19 @@ import { resolveApiBaseUrl } from '../origin';
 import { UndoBanner } from '../versions/UndoBanner';
 import { BuilderDraftPreview } from './BuilderDraftPreview';
 import { BuilderSaveDialog } from './BuilderSaveDialog';
+
+/** Why Builder chat cannot run on the default CLI, in `locale` (D-065). */
+function builderBlockedReasonIn(resolution: DefaultCliResolution, harnesses: readonly HarnessOverview[], locale: Locale): string {
+  const parts = builderBlockedParts(resolution, harnesses);
+  const cli = (name: string | null): string => name ?? translate(locale, 'builder.blocked.theDefaultCli');
+  switch (parts.kind) {
+    case 'not_installed': return translate(locale, 'builder.blocked.notInstalled', { cli: cli(parts.cli) });
+    case 'model_unavailable': return translate(locale, 'builder.blocked.modelUnavailable', { cli: cli(parts.cli), model: parts.model ?? translate(locale, 'builder.blocked.theChosenModel') });
+    case 'none_installed': return translate(locale, 'builder.blocked.noneInstalled');
+    case 'no_tools': return translate(locale, 'builder.blocked.noTools', { cli: cli(parts.cli) });
+    default: return parts satisfies never;
+  }
+}
 
 export type BuilderSettingsClient = Pick<WorkerApiClient, 'getSettings' | 'patchSettings' | 'getEffectivePreferences'>;
 
@@ -165,7 +178,7 @@ export function BuilderPage(props: BuilderPageProps): ReactElement {
   const activeChat: BuilderChat | null = useMemo(() => chats.find((c) => c.id === activeChatId) ?? null, [chats, activeChatId]);
   const effectiveOrchestratorId = activeChat !== null ? (activeChat.orchestrator_agent_id ?? '') : newChatOrchestratorId;
   const composerBlocked = effectiveOrchestratorId.length === 0 && defaultCli !== null && !defaultCli.can_run_builder;
-  const blockedReason = composerBlocked ? builderBlockedReason(defaultCli, harnesses) : defaultCliRefusal;
+  const blockedReason = composerBlocked ? builderBlockedReasonIn(defaultCli, harnesses, locale) : defaultCliRefusal;
   const primaryFlow = activeDraft?.current.flows?.[0] ?? null;
 
   useEffect(() => {

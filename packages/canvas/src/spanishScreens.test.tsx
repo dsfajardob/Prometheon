@@ -42,17 +42,14 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); setLocale(null); });
 
 /** Each screen's heading in Spanish, and English chrome it once showed that must be gone; `null` while another task translates it. */
 const PAGES: readonly (readonly [AppPage, string | null, readonly string[]])[] = [
-  // TODO(LANGUAGE-SWEEP2): "Billed" and "not priced" on Home.
-  ['home', 'Inicio', ['Home', 'New session', 'Needs you', 'Continue', 'Projects', 'Open the dashboard']],
+  ['home', 'Inicio', ['Home', 'New session', 'Needs you', 'Continue', 'Projects', 'Open the dashboard', 'Billed', 'not priced']],
   ['search', 'Buscar', ['Search', 'All projects', 'Everything', 'Any time', 'Results', 'Type a word to search.']],
   ['flows', 'Flujos', ['Flows', 'Created flows', 'Templates', 'Import JSON', 'Show archived']],
   ['settings', 'Ajustes', ['Settings', 'Keyboard', 'About']],
   ['glossary', 'Glosario', ['Glossary']],
   ['plans', 'Planes', ['Plans', 'Prices are read from the daemon.']],
-  // TODO(LANGUAGE-SWEEP2): the Dashboard's money and token words are still in English.
-  ['dashboard', null, []],
+  ['dashboard', 'Panel', ['Dashboard', 'Usage by session', 'Compare sessions', 'Billed', 'not priced', 'not reported', 'Days', 'Filters']],
   ['watch', 'Seguimiento', ['Watch', 'Second screen', 'No agent is at work right now.', '0 agents at work']],
-  // The agent category names ("Dev", "Artist", …) come with AgentCard (LANGUAGE-SWEEP2).
   ['agents', 'Agentes', ['Agents', 'Global agent library', 'List', 'Cards', 'New agent by chat', '+ New agent', 'Open the Library']],
   ['library', 'Biblioteca', ['Library', 'Your library is empty', 'Install', 'Local MCP servers', 'Add MCP']],
   ['builder', 'Empieza una conversación con Builder', ['New chat', 'Include archived', 'No builder chats yet.', 'Send', 'Draft preview', 'Open in editor']],
