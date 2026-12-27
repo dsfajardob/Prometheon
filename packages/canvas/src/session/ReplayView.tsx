@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { InvocationRecord, NodeRunStatus, ReplayFrame, SessionViewProps, SubRunState } from '@prometheon/contracts';
 import {
-  REPLAY_SPEEDS, advanceReplayClock, computeReplaySnapshot, isActiveSubRunState, replayRange, replayStateAt, subRunStateLabel, subRunTitle,
+  REPLAY_SPEEDS, advanceReplayClock, computeReplaySnapshot, isActiveSubRunState, replayRange, replayStateAt, subRunTitle,
   useSessionStore,
 } from '@prometheon/domain';
 import type { ReplayAgentState, ReplayTurnState, SubRunRead } from '@prometheon/domain';
@@ -19,7 +19,7 @@ import {
 import { Button, SectionHeading, useI18n } from '@prometheon/ui';
 import { ReplayFlowFrames } from './NestedFlowSteps';
 import { useLiveNestedPipeline } from './useLiveNestedPipeline';
-import { formatBoardColumnLabel, formatClockTime } from './sessionFormatters';
+import { formatBoardColumnLabel, formatClockTime, formatSubRunState } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 
 /** How often the replay clock moves while it plays. */
@@ -259,7 +259,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
       {/* Controls row */}
       <div
         className="flex items-center gap-4"
-        title="The session as it went, from what was stored. Nothing runs again."
+        title={tr('replay.hint')}
       >
         <Button
           variant="secondary"
@@ -285,7 +285,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           min={0}
           max={100}
           step={1}
-          aria-label="Session replay scrubber"
+          aria-label={tr('replay.scrubber')}
           data-testid="replay-scrubber"
           value={progressPercent}
           onChange={(e) => {
@@ -305,7 +305,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
           {formatClockTime(frames === null ? snapshot.currentTimestampMs : atMs)}
         </span>
 
-        <div role="group" aria-label="Replay speed" className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted/50 p-0.5">
+        <div role="group" aria-label={tr('replay.speed')} className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted/50 p-0.5">
           {REPLAY_SPEEDS.map((s) => (
             <button
               key={s}
@@ -322,7 +322,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
       </div>
 
       {stored !== null ? (
-        <section data-testid="replay-stored" aria-label="What was stored, played back" className="grid grid-cols-3 gap-4 rounded-lg border border-border bg-card p-3 text-[11px]">
+        <section data-testid="replay-stored" aria-label={tr('replay.stored')} className="grid grid-cols-3 gap-4 rounded-lg border border-border bg-card p-3 text-[11px]">
           <div>
             <SectionHeading title={tr('flowGraph.toolbar.nodes')} count={stored.nodes.size} className="mb-1" />
             <ul className="space-y-1">
@@ -376,7 +376,7 @@ export function ReplayView(props: SessionViewProps): ReactElement {
                           >
                             <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${subAgentLightClass(subRun.state, ended)}`} />
                             <span className="truncate">{subRunTitle(subRun)}</span>
-                            <span className="shrink-0 text-muted-foreground">{ended ? subRunStateLabel(subRun.state) : tr('board.light.working')}</span>
+                            <span className="shrink-0 text-muted-foreground">{ended ? formatSubRunState(subRun.state) : tr('board.light.working')}</span>
                           </li>
                         ))}
                       </ul>

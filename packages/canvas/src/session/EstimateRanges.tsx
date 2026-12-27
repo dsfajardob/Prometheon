@@ -4,7 +4,7 @@ import type { CardActual, CardEstimate, CardId, FlowAppetitePolicy, Session, Ses
 import type { EstimateApiClient } from '@prometheon/domain';
 import { cn } from '@prometheon/ui';
 import {
-  CACHE_READS_NOTE, GATE_WAITS_NOTE, NO_PRICE_LABEL, PARTIAL_LABEL, actualParts, actualText, formatMinutesRange, isPartial,
+  CACHE_READS_NOTE, GATE_WAITS_NOTE, NO_PRICE_LABEL, partialLabel, actualParts, actualText, formatMinutesRange, isPartial,
   missingUsageText, provenanceLabel, tokensText, usdText,
 } from './estimateFormat';
 
@@ -31,7 +31,7 @@ export function EstimateRanges(props: EstimateRangesProps): ReactElement {
   const { estimate, className, noteInTitle = false, priceInTitle = false } = props;
   const note = 'provenance' in estimate
     ? provenanceLabel(estimate.provenance)
-    : isPartial(estimate) ? PARTIAL_LABEL : null;
+    : isPartial(estimate) ? partialLabel() : null;
   const usd = usdText(estimate);
   const usdInTitle = noteInTitle && priceInTitle && usd === NO_PRICE_LABEL;
   return (

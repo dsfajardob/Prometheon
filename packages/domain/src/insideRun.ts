@@ -102,26 +102,33 @@ export function subRunDoingLabel(state: LiveWorkerState): string | null {
   }
 }
 
-export interface SubRunStatusWords {
-  /** "Starting", "Working", "Done", …; `null`: not known, nothing is shown. */
-  readonly state: string | null;
-  /** While at work: "thinking" or "calling <tool>". */
-  readonly doing: string | null;
+/** What a sub-agent at work does, from the live picture; the screen says it in its language. */
+export type SubRunDoing = { readonly kind: 'thinking' } | { readonly kind: 'calling'; readonly tool: string };
+
+export interface SubRunStatus {
+  /** Its state; `null`: not known, nothing is shown. */
+  readonly state: SubRunState | null;
+  /** While at work: thinking, or calling a tool. */
+  readonly doing: SubRunDoing | null;
 }
 
 /** Where a sub-agent stands: its stored state, or while it is at work the live picture laid over it. */
-export function subRunStatusWords(subRun: SubRunRead, live: SubRunLive | null): SubRunStatusWords {
-  if (live === null || (subRun.state !== null && !isActiveSubRunState(subRun.state))) return { state: subRunStateLabel(subRun.state), doing: null };
-  return live.state.kind === 'starting' ? { state: 'Starting', doing: null } : { state: 'Working', doing: subRunDoingLabel(live.state) };
+export function subRunStatus(subRun: SubRunRead, live: SubRunLive | null): SubRunStatus {
+  if (live === null || (subRun.state !== null && !isActiveSubRunState(subRun.state))) return { state: subRun.state, doing: null };
+  if (live.state.kind === 'starting') return { state: 'starting', doing: null };
+  const doing: SubRunDoing | null = live.state.kind === 'thinking' ? { kind: 'thinking' } : live.state.kind === 'tool_call' ? { kind: 'calling', tool: live.state.tool_name } : null;
+  return { state: 'working', doing };
 }
 
-/** The sentences said with the list: why it is empty, and the sub-agents started while they were turned off. */
-export function insideNotices(inside: InvocationInsideRead): readonly string[] {
-  if (!inside.recorded) return ['Not recorded for this run'];
+/** What is said with the list: why it is empty, and the sub-agents started while they were turned off. */
+export type InsideNotice = { readonly code: 'not_recorded' } | { readonly code: 'cli_silent' } | { readonly code: 'started_while_off'; readonly count: number };
+
+export function insideNotices(inside: InvocationInsideRead): readonly InsideNotice[] {
+  if (!inside.recorded) return [{ code: 'not_recorded' }];
   const count = inside.usage?.sub_agents ?? inside.sub_runs?.length ?? 0;
-  const notes: string[] = [];
-  if (!inside.cli_reports_sub_agents && count === 0) notes.push('This CLI does not report its sub-agents');
-  if (inside.started_while_off) notes.push(`Sub-agents are turned off for this agent, and it started ${String(count)}`);
+  const notes: InsideNotice[] = [];
+  if (!inside.cli_reports_sub_agents && count === 0) notes.push({ code: 'cli_silent' });
+  if (inside.started_while_off) notes.push({ code: 'started_while_off', count });
   return notes;
 }
 

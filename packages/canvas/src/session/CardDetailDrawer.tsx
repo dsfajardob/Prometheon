@@ -14,13 +14,13 @@ import type {
   SubRunState,
   TestRunReport,
 } from '@prometheon/contracts';
-import { NOT_REPORTED, buildSubRunTree, invocationTotal, startedSubAgentsLabel, subRunStateLabel, subRunTitle, useSessionStore } from '@prometheon/domain';
+import { NOT_REPORTED, buildSubRunTree, invocationTotal, startedSubAgentsLabel, subRunTitle, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
 import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
 import { Button, DrawerShell, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea } from '@prometheon/ui';
 import { ChevronRight } from 'lucide-react';
 import { buildConversationLabeler, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
-import { formatClockTime, formatDurationCompact, formatTokensCompact } from './sessionFormatters';
+import { formatClockTime, formatDurationCompact, formatSubRunState, formatTokensCompact } from './sessionFormatters';
 import { ScreenshotGallery } from './SummaryView';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 
@@ -151,7 +151,7 @@ function SubAgentTree(props: { readonly nodes: readonly SubRunTreeNode[] }): Rea
           <span className="flex items-center gap-2">
             <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${subAgentDot(subRun.state)}`} />
             <span className="min-w-0 truncate text-foreground">{subRunTitle(subRun)}</span>
-            <span className="shrink-0 text-muted-foreground">{subRunStateLabel(subRun.state)}</span>
+            <span className="shrink-0 text-muted-foreground">{formatSubRunState(subRun.state)}</span>
           </span>
           {children.length > 0 ? <div className="pl-3.5 pt-0.5"><SubAgentTree nodes={children} /></div> : null}
         </li>

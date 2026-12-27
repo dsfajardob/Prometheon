@@ -10,7 +10,8 @@ import { PlanView } from './PlanView';
 import { ReplayView } from './ReplayView';
 import { SessionGraphView } from './SessionGraphView';
 import { UsageView } from './UsageView';
-import { formatTokensInteger, formatUsd } from './sessionFormatters';
+import { appetiteLabel, partialLabel } from './estimateFormat';
+import { formatAssetInProject, formatAssetKindLabel, formatAssetMeasures, formatAssetWay, formatInsideNotice, formatSessionStatusLabel, formatSubRunStatus, formatTokensInteger, formatUsd } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { TimelineView } from './TimelineView';
 
@@ -197,6 +198,26 @@ describe('Timeline and Replay (1440x900)', () => {
         unmount();
       }
       expect([formatTokensInteger(12_345), formatUsd(1.5)]).toEqual(['12.345', '1,50\u00a0US$']);
+    } finally {
+      setLocale(null);
+    }
+  });
+
+  it('names asset kinds, ways, sizes and session states in Spanish', () => {
+    setLocale('es');
+    try {
+      const cases: readonly (readonly [string | null, string])[] = [
+        [formatAssetKindLabel('Model3d'), 'Modelo 3D'],
+        [formatAssetMeasures({ width_px: 4, height_px: 2, file_count: 2 }), '4 × 2 · 2 archivos'],
+        [formatAssetWay('by_hand'), 'A mano'],
+        [formatAssetInProject('not_there'), 'Ya no está en la carpeta'],
+        [appetiteLabel('small'), 'Pequeño'],
+        [partialLabel(), 'parcial'],
+        [formatSessionStatusLabel('StoppedAtLimit'), 'Detenida en el límite'],
+        [formatSubRunStatus({ state: 'working', doing: { kind: 'calling', tool: 'Bash' } }).doing, 'llamando a Bash'],
+        [formatInsideNotice({ code: 'started_while_off', count: 2 }), 'Los subagentes están desactivados para este agente, y inició 2'],
+      ];
+      expect(cases.map(([got]) => got)).toEqual(cases.map(([, want]) => want));
     } finally {
       setLocale(null);
     }
