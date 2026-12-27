@@ -4,6 +4,8 @@
     clippy::expect_used,
     clippy::wildcard_enum_match_arm
 )]
+// Several cases are Unix-only (`#[cfg(unix)]`).
+#![cfg_attr(not(unix), allow(unused_imports))]
 
 use std::{
     collections::BTreeMap,

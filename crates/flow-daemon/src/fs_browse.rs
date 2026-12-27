@@ -12,7 +12,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::Query,
+    extract::{Query, State},
     http::StatusCode,
     routing::{get, post},
 };
@@ -47,15 +47,13 @@ pub fn fs_browse_router() -> Router<AppState> {
         .route("/fs/mkdir", post(create_directory))
 }
 
-fn home_directory() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|raw| !raw.is_empty())
-        .map(PathBuf::from)
+/// The user's home folder, as the platform knows it.
+fn home_directory(state: &AppState) -> Option<PathBuf> {
+    state.platform().services().home_dir()
 }
 
-fn default_browse_path() -> Result<PathBuf, Spec002ApiError> {
-    if let Some(home) = home_directory()
+fn default_browse_path(home: Option<PathBuf>) -> Result<PathBuf, Spec002ApiError> {
+    if let Some(home) = home
         && home.exists()
     {
         return Ok(home);
@@ -73,9 +71,9 @@ fn default_browse_path() -> Result<PathBuf, Spec002ApiError> {
     })
 }
 
-async fn collect_shortcuts() -> Vec<FsShortcut> {
+async fn collect_shortcuts(home: Option<PathBuf>) -> Vec<FsShortcut> {
     let mut candidates: Vec<(&str, PathBuf)> = Vec::with_capacity(5);
-    if let Some(home) = home_directory() {
+    if let Some(home) = home {
         candidates.push(("Home", home.clone()));
         candidates.push(("Documents", home.join("Documents")));
         candidates.push(("Desktop", home.join("Desktop")));
@@ -112,6 +110,7 @@ async fn collect_shortcuts() -> Vec<FsShortcut> {
 async fn browse_directory_impl(
     target_path: &Path,
     include_hidden: bool,
+    home: Option<PathBuf>,
 ) -> Result<BrowseDirectoryResponse, Spec002ApiError> {
     let inspected = inspect_folder_readonly_for_field(target_path, "path")
         .await
@@ -125,7 +124,7 @@ async fn browse_directory_impl(
 
     let is_writable_on_disk = inspected.is_writable_on_disk;
     let git_branch = inspected.git_branch;
-    let shortcuts = collect_shortcuts().await;
+    let shortcuts = collect_shortcuts(home).await;
 
     let mut read_dir = tokio::fs::read_dir(&current_path).await.map_err(|err| {
         Spec002ApiError::unprocessable(
@@ -185,8 +184,10 @@ async fn browse_directory_impl(
 }
 
 async fn browse_directory(
+    State(state): State<AppState>,
     Query(query): Query<BrowseDirectoryQuery>,
 ) -> Result<Json<BrowseDirectoryResponse>, Spec002ApiError> {
+    let home = home_directory(&state);
     let target_path = match query
         .path
         .as_deref()
@@ -194,11 +195,11 @@ async fn browse_directory(
         .filter(|value| !value.is_empty())
     {
         Some(raw) => PathBuf::from(raw),
-        None => default_browse_path()?,
+        None => default_browse_path(home.clone())?,
     };
 
-    let response =
-        browse_directory_impl(&target_path, query.include_hidden.unwrap_or(false)).await?;
+    let hidden = query.include_hidden.unwrap_or(false);
+    let response = browse_directory_impl(&target_path, hidden, home).await?;
     Ok(Json(response))
 }
 
@@ -244,6 +245,7 @@ fn validate_new_directory_name(raw_name: &str) -> Result<String, FieldValidation
 }
 
 async fn create_directory(
+    State(state): State<AppState>,
     Json(req): Json<CreateDirectoryRequest>,
 ) -> Result<(StatusCode, Json<BrowseDirectoryResponse>), Spec002ApiError> {
     let mut errors = Vec::new();
@@ -333,7 +335,7 @@ async fn create_directory(
         )));
     }
 
-    let response = browse_directory_impl(&target_dir, false).await?;
+    let response = browse_directory_impl(&target_dir, false, home_directory(&state)).await?;
     Ok((StatusCode::CREATED, Json(response)))
 }
 

@@ -1,5 +1,52 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::PathBuf};
+
+use flow_contracts::{
+    CapabilityAvailability, ContractError, ContractResult, HostTool, KeepAwakeGuard, OpenOutcome,
+    OpenRequest, PlatformCapabilities, PlatformCapability, PlatformCapabilityReport,
+    PlatformServices, ProcessTree,
+};
 use tokio::process::Command;
+
+/// The methods every backend shares, written into its `impl PlatformServices`: the process
+/// tree, opening through its own `open`, and the probes of [`paths`].
+macro_rules! shared_platform_methods {
+    () => {
+        fn isolate(&self, command: &mut std::process::Command) {
+            $crate::platform::isolate_command(command);
+        }
+        fn adopt(&self, pid: u32) -> ContractResult<Box<dyn flow_contracts::ProcessTree>> {
+            $crate::platform::adopt_tree(pid)
+        }
+        fn open_path(&self, path: &std::path::Path) -> ContractResult<()> {
+            let path = path.to_path_buf();
+            $crate::platform::opened(self.open(&OpenRequest::Path { path }))
+        }
+        fn open_url(&self, url: &str) -> ContractResult<()> {
+            $crate::platform::opened(self.open(&OpenRequest::Url { url: url.into() }))
+        }
+        fn os_data_dir(&self) -> Option<std::path::PathBuf> {
+            $crate::platform::paths::os_data_dir()
+        }
+        fn home_dir(&self) -> Option<std::path::PathBuf> {
+            $crate::platform::paths::home_dir()
+        }
+        fn is_writable_dir(&self, dir: &std::path::Path) -> ContractResult<bool> {
+            Ok($crate::platform::paths::is_writable_dir(dir)?)
+        }
+        fn is_executable(&self, path: &std::path::Path) -> ContractResult<bool> {
+            Ok($crate::platform::paths::is_executable(path)?)
+        }
+    };
+}
+
+pub mod fake;
+#[cfg(any(all(unix, not(target_os = "macos")), all(test, unix)))]
+mod linux;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos;
+pub mod paths;
+#[cfg(windows)]
+mod windows;
 
 /// Configures `cmd` prior to spawning so the child and all of its descendants form an isolated
 /// OS process tree.
@@ -278,7 +325,12 @@ mod imp {
         /// # Errors
         /// Returns an error if the child PID exceeds `pid_t` bounds.
         pub fn attach(child: &Child) -> std::io::Result<Self> {
-            let pgid = match child.id() {
+            Self::attach_pid(child.id())
+        }
+
+        /// [`Self::attach`] for a child known by its pid only.
+        pub(crate) fn attach_pid(pid: Option<u32>) -> std::io::Result<Self> {
+            let pgid = match pid {
                 Some(pid) => {
                     let converted = libc::pid_t::try_from(pid).map_err(|_| {
                         std::io::Error::new(
@@ -286,12 +338,11 @@ mod imp {
                             format!("child pid {pid} exceeds pid_t range"),
                         )
                     })?;
-                    (converted > 0).then_some(converted)
+                    (converted > 1).then_some(converted)
                 }
                 None => None,
             };
-            let root_start_token = child
-                .id()
+            let root_start_token = pid
                 .and_then(inspect_process_identity)
                 .and_then(|identity| identity.start_token);
             Ok(Self {
@@ -464,7 +515,8 @@ mod imp {
         pgid: libc::pid_t,
         signal: libc::c_int,
     ) -> std::io::Result<()> {
-        if pgid <= 0 {
+        // Never `kill(-1)`: that signals every process of the user.
+        if pgid <= 1 {
             return Ok(());
         }
         // SAFETY: `libc::kill` with a negative pid targets the isolated process group `pgid`
@@ -483,7 +535,7 @@ mod imp {
     }
 
     fn is_process_group_alive(pgid: libc::pid_t) -> bool {
-        if pgid <= 0 {
+        if pgid <= 1 {
             return false;
         }
         // SAFETY: signal 0 checks whether any process still belongs to process group `pgid`
@@ -760,6 +812,15 @@ mod imp {
         /// # Errors
         /// Returns an I/O error if Job Object creation, configuration, or assignment fails.
         pub fn attach(child: &Child) -> std::io::Result<Self> {
+            Self::attach_parts(child.raw_handle(), child.id())
+        }
+
+        /// [`Self::attach`] for a child known by its pid only.
+        pub(crate) fn attach_pid(pid: Option<u32>) -> std::io::Result<Self> {
+            Self::attach_parts(None, pid)
+        }
+
+        fn attach_parts(raw_handle: Option<HANDLE>, pid: Option<u32>) -> std::io::Result<Self> {
             // SAFETY: Null security attributes and null name create an anonymous Job Object.
             let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
             if job.is_null() {
@@ -798,9 +859,9 @@ mod imp {
             }
 
             let mut owned_process_handle: Option<HANDLE> = None;
-            let process_handle = if let Some(raw) = child.raw_handle() {
+            let process_handle = if let Some(raw) = raw_handle {
                 raw
-            } else if let Some(pid) = child.id() {
+            } else if let Some(pid) = pid {
                 // SAFETY: Opens the spawned child process handle for Job Object assignment.
                 let opened = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
                 if opened.is_null() {
@@ -1366,13 +1427,224 @@ pub async fn read_process_command_line(
     }
 }
 
+#[cfg(target_os = "macos")]
+type NativePlatform = macos::MacosPlatform;
+#[cfg(all(unix, not(target_os = "macos")))]
+type NativePlatform = linux::LinuxPlatform;
+#[cfg(windows)]
+type NativePlatform = windows::WindowsPlatform;
+
+/// The [`PlatformServices`] of this computer: the backend of the OS this build targets.
+#[must_use]
+pub fn native_platform_services() -> std::sync::Arc<dyn PlatformServices> {
+    std::sync::Arc::new(NativePlatform::default())
+}
+
+/// The app's data folder when no `--data-dir` was given: [`paths::DATA_DIR_ENV`] (read through
+/// `env`) when it is set and not empty, else the OS folder of `platform`.
+#[must_use]
+pub fn platform_data_dir(
+    platform: &dyn PlatformServices,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let named = env(paths::DATA_DIR_ENV).filter(|dir| !dir.is_empty());
+    named.map(PathBuf::from).or_else(|| platform.os_data_dir())
+}
+
+/// [`PlatformServices::keep_awake`] of [`native_platform_services`].
+///
+/// # Errors
+/// The OS has no keep-awake service here, or it could not be started.
+pub fn keep_awake() -> ContractResult<Box<dyn KeepAwakeGuard>> {
+    native_platform_services().keep_awake()
+}
+
+impl ProcessTree for ProcessTreeGuard {
+    fn kill(&self) -> ContractResult<()> {
+        self.end_group();
+        Ok(())
+    }
+}
+
+/// [`PlatformServices::isolate`] of every backend: its own process group on Unix; on Windows
+/// the child joins a Job Object in [`adopt_tree`].
+fn isolate_command(command: &mut std::process::Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(windows)]
+    let _ = command;
+}
+
+/// [`PlatformServices::adopt`] of every backend. A pid of 1 or less is refused: on Unix its
+/// group would be every process of the user (`kill(-1)`), and 0 is the caller's own group.
+fn adopt_tree(child_pid: u32) -> ContractResult<Box<dyn ProcessTree>> {
+    if child_pid <= 1 {
+        return Err(ContractError::InvalidInput(format!(
+            "pid {child_pid} is not a started child"
+        )));
+    }
+    Ok(Box::new(ProcessTreeGuard::attach_pid(Some(child_pid))?))
+}
+
+fn other(message: impl std::fmt::Display) -> ContractError {
+    ContractError::Other(message.to_string())
+}
+
+/// How long an opener or a notifier may take before it is left to finish on its own.
+const HOST_TOOL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Runs a host tool with closed input and output; one still running after the wait is reaped later.
+fn run_host_tool(mut command: std::process::Command, check_exit: bool) -> ContractResult<()> {
+    use std::process::Stdio;
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    let mut child = command.stderr(Stdio::null()).spawn()?;
+    let deadline = std::time::Instant::now() + HOST_TOOL_WAIT;
+    while std::time::Instant::now() < deadline {
+        match child.try_wait()? {
+            Some(status) if check_exit && !status.success() => {
+                let tool = command.get_program();
+                return Err(other(format!("{tool:?} ended with {status}")));
+            }
+            Some(_) => return Ok(()),
+            None => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    }
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// What an opener is given: a full path or an http(s) address, so it can never be read as one
+/// of the opener's own options.
+fn open_target(request: &OpenRequest) -> Result<std::ffi::OsString, String> {
+    match request {
+        OpenRequest::Path { path } if path.is_absolute() => Ok(path.clone().into_os_string()),
+        OpenRequest::Path { .. } => Err("only a full path can be opened".into()),
+        OpenRequest::Url { url } if url.starts_with("https://") || url.starts_with("http://") => {
+            Ok(url.into())
+        }
+        OpenRequest::Url { .. } => Err("only an http or https address can be opened".into()),
+    }
+}
+
+/// [`PlatformServices::open`] through `opener`; without one the user is shown the target itself.
+fn open_with(opener: Option<PathBuf>, request: &OpenRequest, check_exit: bool) -> OpenOutcome {
+    let target = match open_target(request) {
+        Ok(target) => target,
+        Err(reason) => return OpenOutcome::Failed { reason },
+    };
+    let Some(opener) = opener else {
+        let target = target.to_string_lossy();
+        let manual_guidance = format!("This computer has no opener. Open it by hand: {target}");
+        return OpenOutcome::Unsupported { manual_guidance };
+    };
+    let mut command = std::process::Command::new(opener);
+    command.arg(target);
+    match run_host_tool(command, check_exit) {
+        Ok(()) => OpenOutcome::Opened,
+        Err(err) => OpenOutcome::Failed {
+            reason: err.to_string(),
+        },
+    }
+}
+
+/// [`OpenOutcome`] as the result of [`PlatformServices::open_path`] or `open_url`.
+fn opened(outcome: OpenOutcome) -> ContractResult<()> {
+    match outcome {
+        OpenOutcome::Opened => Ok(()),
+        OpenOutcome::Failed { reason } => Err(other(reason)),
+        OpenOutcome::Unsupported { manual_guidance } => Err(other(manual_guidance)),
+    }
+}
+
+/// Where a backend looks for the optional host tools it uses: `PATH`, or a folder a test gives.
+#[derive(Clone, Debug, Default)]
+struct ToolPath(Option<std::ffi::OsString>);
+
+impl ToolPath {
+    fn find(&self, name: &str) -> Option<PathBuf> {
+        let path = self.0.clone().or_else(|| std::env::var_os("PATH"));
+        paths::find_on_path(name, path.as_deref())
+    }
+
+    /// The tool `name` of `tools`, or the user's guidance as the error when it is missing.
+    #[cfg(unix)]
+    fn require(&self, tools: &[ToolUse], name: &str) -> ContractResult<PathBuf> {
+        let tool = tools.iter().find(|tool| tool.name == name);
+        self.find(name)
+            .ok_or_else(|| other(tool.map_or(name, |tool| tool.guidance)))
+    }
+}
+
+/// An optional host tool (never installed) and the guidance shown when it is missing.
+#[cfg_attr(windows, allow(dead_code))] // The Windows backend uses no host tool.
+struct ToolUse {
+    name: &'static str,
+    serves: &'static [PlatformCapability],
+    fallback: bool,
+    guidance: &'static str,
+}
+
+/// What a backend provides: the process tree, the data folder, `fixed`, and `tools` as found.
+fn host_capabilities(
+    fixed: Vec<(PlatformCapability, CapabilityAvailability)>,
+    tools: &[ToolUse],
+    path: &ToolPath,
+) -> PlatformCapabilities {
+    use CapabilityAvailability::{Fallback, Supported, Unsupported};
+    let data_dir = match paths::os_data_dir() {
+        Some(_) => Supported,
+        None => Unsupported {
+            manual_guidance: "Start Prometheon with --data-dir <folder> or set FLOW_DATA_DIR."
+                .into(),
+        },
+    };
+    let mut served = vec![
+        (PlatformCapability::ProcessTree, Supported),
+        (PlatformCapability::DataDir, data_dir),
+    ];
+    served.extend(fixed);
+    let mut host_tools = Vec::new();
+    for tool in tools {
+        let found = path.find(tool.name).is_some();
+        let availability = match (found, tool.fallback) {
+            (true, _) => Supported,
+            (false, true) => Fallback {
+                note: tool.guidance.into(),
+            },
+            (false, false) => Unsupported {
+                manual_guidance: tool.guidance.into(),
+            },
+        };
+        for &capability in tool.serves {
+            served.push((capability, availability.clone()));
+            let name = tool.name.into();
+            host_tools.push(HostTool {
+                name,
+                capability,
+                found,
+            });
+        }
+    }
+    let capabilities = served.into_iter();
+    PlatformCapabilities {
+        os: flow_contracts::OsKind::current(),
+        capabilities: capabilities
+            .map(|(capability, availability)| PlatformCapabilityReport {
+                capability,
+                availability,
+            })
+            .collect(),
+        host_tools,
+    }
+}
+
 /// Keeps the computer awake while it lives (`caffeinate` on macOS, `systemd-inhibit` on Linux),
 /// in its own process group. Both end by themselves when the daemon ends.
 #[cfg(unix)]
 struct HostKeepAwake(std::process::Child);
 
 #[cfg(unix)]
-impl flow_contracts::KeepAwakeGuard for HostKeepAwake {}
+impl KeepAwakeGuard for HostKeepAwake {}
 
 #[cfg(unix)]
 impl Drop for HostKeepAwake {
@@ -1384,40 +1656,14 @@ impl Drop for HostKeepAwake {
     }
 }
 
-/// [`flow_contracts::PlatformServices::keep_awake`] on this computer: the computer may sleep
-/// again once the guard is dropped.
-///
-/// # Errors
-/// The OS has no keep-awake command here, or it could not be started.
-pub fn keep_awake() -> flow_contracts::ContractResult<Box<dyn flow_contracts::KeepAwakeGuard>> {
-    let unsupported = || flow_contracts::ContractError::Other("keep-awake is not supported".into());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        let pid = std::process::id().to_string();
-        let mut cmd = if cfg!(target_os = "macos") {
-            let mut cmd = std::process::Command::new("caffeinate");
-            cmd.args(["-i", "-w", &pid]);
-            cmd
-        } else if cfg!(target_os = "linux") {
-            let mut cmd = std::process::Command::new("systemd-inhibit");
-            let why = "--why=A Prometheon session is running";
-            cmd.args(["--what=idle:sleep", "--who=Prometheon", why, "tail"]);
-            cmd.args([format!("--pid={pid}").as_str(), "-f", "/dev/null"]);
-            cmd
-        } else {
-            return Err(unsupported());
-        };
-        cmd.process_group(0).stdin(std::process::Stdio::null());
-        cmd.stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        let child = cmd
-            .spawn()
-            .map_err(|err| flow_contracts::ContractError::Other(err.to_string()))?;
-        Ok(Box::new(HostKeepAwake(child)))
-    }
-    #[cfg(not(unix))]
-    Err(unsupported())
+/// Starts a keep-awake command in its own process group, with closed input and output.
+#[cfg(unix)]
+fn hold_awake(mut command: std::process::Command) -> ContractResult<Box<dyn KeepAwakeGuard>> {
+    use std::process::Stdio;
+    isolate_command(&mut command);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    let child = command.stderr(Stdio::null()).spawn()?;
+    Ok(Box::new(HostKeepAwake(child)))
 }
 
 #[cfg(test)]
@@ -2338,5 +2584,39 @@ mod tests {
             assert_eq!(parse_guarded(&mut bytes), parsed);
             assert!(bytes.iter().all(|&b| b == 0), "argc {argc}: not zeroed");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_native_backend_ends_an_adopted_tree_and_reports_every_service()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::process::ExitStatusExt;
+        let platform = native_platform_services();
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "sleep 30 & wait"]);
+        command.stdin(std::process::Stdio::null());
+        platform.isolate(&mut command);
+        let mut child = command.spawn()?;
+        let tree = platform.adopt(child.id())?;
+        tree.kill()?;
+        assert_eq!(child.wait()?.signal(), Some(libc::SIGKILL));
+        let pgid = format!("-{}", child.id());
+        let mut settled = false;
+        for _ in 0..50 {
+            let mut probe = std::process::Command::new("kill");
+            probe
+                .args(["-0", "--", &pgid])
+                .stderr(std::process::Stdio::null());
+            settled = !probe.status()?.success();
+            if settled {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(settled, "the grandchild left the group alive");
+        let report = platform.capabilities();
+        let served: BTreeSet<_> = report.capabilities.iter().map(|r| r.capability).collect();
+        assert_eq!(served.len(), 6);
+        Ok(())
     }
 }

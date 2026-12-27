@@ -644,6 +644,13 @@ pub fn run() {
             serving_static_ui = has_static_dir,
             "Prometheon desktop shell ready"
         );
+        // `prometheon stop` (POST /api/daemon/stop) quits the app, which shuts the daemon down.
+        let stop = daemon.stop_requested_owned();
+        let handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            stop.await;
+            handle.exit(0);
+        });
         app.manage(ManagedDaemon(Mutex::new(Some(daemon))));
         Ok(())
     });

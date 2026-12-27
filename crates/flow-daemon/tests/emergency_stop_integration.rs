@@ -7,9 +7,9 @@
 #![cfg(unix)]
 
 //! The emergency stop over three sessions whose fake CLIs sleep in child processes:
-//! `flow-daemon stop` reaches the daemon of its data folder and every session is paused for
-//! the emergency stop within five seconds, the children gone; the banner lists them with
-//! triggers held back until they are turned on again.
+//! `flow-daemon stop --agents` reaches the daemon of its data folder and every session is
+//! paused for the emergency stop within five seconds, the children gone; the banner lists them
+//! with triggers held back until they are turned on again.
 
 mod support;
 
@@ -71,13 +71,13 @@ async fn call(d: &RunningDaemon, method: Method, uri: &str, body: Value) -> Test
     Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
-/// `flow-daemon stop --data-dir <dir>`: its exit status and what it printed.
+/// `flow-daemon stop --agents --data-dir <dir>`: its exit status and what it printed.
 async fn stop_cli(dir: &std::path::Path) -> TestResult<(bool, String)> {
     let dir = dir.to_path_buf();
     let out = tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_flow-daemon"))
             .env_remove("FLOW_DATA_DIR")
-            .arg("stop")
+            .args(["stop", "--agents"])
             .arg("--data-dir")
             .arg(dir)
             .output()

@@ -55,11 +55,11 @@ cargo check --workspace
 `flow-daemon` never relies on hardcoded global directories or ports. Always isolate concurrent dev or agent instances with distinct `--data-dir` (or `FLOW_DATA_DIR`) and `--port` values:
 
 ```bash
-# Instance A (default port 3000)
+# Instance A (default port 8421)
 cargo run -p flow-daemon -- \
   --data-dir /tmp/prometheon-dev-a \
   --host 127.0.0.1 \
-  --port 3000
+  --port 8421
 
 # Instance B (isolated port 4100 and separate SQLite/CAS/worktree root)
 FLOW_DATA_DIR=/tmp/prometheon-dev-b \
@@ -84,19 +84,19 @@ INFO flow_daemon: Prometheon flow-daemon ready url=http://127.0.0.1:54321
 
 ### 2.2 Running the Vite Dev Server (`packages/canvas`)
 
-`packages/canvas/vite.config.ts` serves the Flow Workbench on `http://127.0.0.1:5173` and proxies all `/api` HTTP requests and WebSocket upgrades (`ws: true`) to `process.env.FLOW_DAEMON_ORIGIN ?? 'http://127.0.0.1:3000'`.
+`packages/canvas/vite.config.ts` serves the Flow Workbench on `http://127.0.0.1:5421` and proxies all `/api` HTTP requests and WebSocket upgrades (`ws: true`) to `process.env.FLOW_DAEMON_ORIGIN ?? 'http://127.0.0.1:8421'`.
 
 ```bash
-# Default: proxies /api -> http://127.0.0.1:3000
+# Default: proxies /api -> http://127.0.0.1:8421
 pnpm run dev
 
 # Targeting an isolated daemon running on port 4100
 FLOW_DAEMON_ORIGIN=http://127.0.0.1:4100 pnpm run dev
 ```
 
-`flow-daemon` enforces a local Origin check, so when running Vite separately from `make dev`, pass `--allowed-origin http://127.0.0.1:5173,http://localhost:5173` (or `FLOW_ALLOWED_ORIGINS`) to `flow-daemon` so browser POST and WebSocket requests through the proxy are accepted.
+`flow-daemon` enforces a local Origin check, so when running Vite separately from `make dev`, pass `--allowed-origin http://127.0.0.1:5421,http://localhost:5421` (or `FLOW_ALLOWED_ORIGINS`) to `flow-daemon` so browser POST and WebSocket requests through the proxy are accepted.
 The same flag also allows direct cross-origin API calls via `VITE_API_BASE_URL` (evaluated by `resolveApiBaseUrl()` in `packages/canvas/src/origin.ts`):
-`FLOW_ALLOWED_ORIGINS=http://127.0.0.1:5173,http://localhost:5173 cargo run -p flow-daemon -- --port 4100`
+`FLOW_ALLOWED_ORIGINS=http://127.0.0.1:5421,http://localhost:5421 cargo run -p flow-daemon -- --port 4100`
 
 ```bash
 VITE_API_BASE_URL=http://127.0.0.1:4100 pnpm run dev
@@ -117,11 +117,11 @@ Then serve both the SPA and `/api/*` from a single `flow-daemon` process:
 ```bash
 cargo run -p flow-daemon -- \
   --data-dir /tmp/prometheon-prod-local \
-  --port 3000 \
+  --port 8421 \
   --static-dir packages/canvas/dist
 ```
 
-Open `http://127.0.0.1:3000` in any desktop browser. Because `resolveApiBaseUrl()` uses `window.location.origin` for `http:`/`https:`, API and WebSocket traffic automatically targets the serving daemon origin.
+Open `http://127.0.0.1:8421` in any desktop browser. Because `resolveApiBaseUrl()` uses `window.location.origin` for `http:`/`https:`, API and WebSocket traffic automatically targets the serving daemon origin.
 
 ---
 
@@ -138,7 +138,7 @@ FLOW_DATA_DIR=/tmp/prometheon-tauri-dev cargo run -p flow-tauri
 ```
 
 - If `FLOW_DATA_DIR` is omitted, `flow-tauri` uses the OS application data directory (`dev.prometheon.flow`), falling back to `{temp_dir}/prometheon-data`.
-- If `packages/canvas/dist/index.html` has not been built yet, `flow-tauri` loads `WebviewUrl::App("index.html")`, which resolves to `devUrl` (`http://127.0.0.1:5173`) under Tauri dev workflows or the bundled fallback page `crates/flow-tauri/web-shell/index.html` (which verifies embedded daemon health via `window.__PROMETHEON_DAEMON_ORIGIN__`).
+- If `packages/canvas/dist/index.html` has not been built yet, `flow-tauri` loads `WebviewUrl::App("index.html")`, which resolves to `devUrl` (`http://127.0.0.1:5421`) under Tauri dev workflows or the bundled fallback page `crates/flow-tauri/web-shell/index.html` (which verifies embedded daemon health via `window.__PROMETHEON_DAEMON_ORIGIN__`).
 
 ---
 

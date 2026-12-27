@@ -44,6 +44,7 @@ impl CheckPhase {
 
 /// Something that happened to a turn's check.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)] // FlowValue is larger on Windows; one event at a time, never stored in bulk
 pub enum CheckEvent {
     /// Every writer of the step finished (the engine would complete the turn).
     WritersFinished,
