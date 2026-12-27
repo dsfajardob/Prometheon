@@ -13,7 +13,7 @@ import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { FoldersTab } from '../workspace/FoldersTab';
 import { UsageView } from '../session/UsageView';
 import { SessionInvocationContext } from '../session/SessionWorkspace';
-import { DashboardClientContext, ProjectConsumptionNumbers } from './dashboardLinks';
+import { DashboardClientContext, FolderUsageLine, ProjectConsumptionNumbers, RecentMoneyTiles } from './dashboardLinks';
 
 const recent: RecentConsumptionSummary = {
   days: 30, tokens: 4_200, sessions: 6, runs: 17,
@@ -41,6 +41,7 @@ function client(): DashboardApiClient & { readonly reads: DashboardQueryParams[]
     dashboard: (p) => { reads.push(p); return Promise.resolve(projectAnswer); },
     dashboardCsv: () => Promise.resolve(new Blob([])),
     recent: (scope) => { recentReads.push(scope); return Promise.resolve(recent); },
+    forgetProject: () => Promise.resolve(),
   };
 }
 
@@ -68,7 +69,7 @@ describe('Dashboard entry points (1440x900)', () => {
     expect(within(row).getByTestId('recent-billed').textContent).toBe('$1.25');
     expect(within(row).getByTestId('recent-api-equivalent').textContent).toBe('$9.50');
     expect(within(row).getByTestId('recent-runs').textContent).toBe('17');
-    expect(row.textContent).toContain('2 not priced');
+    expect(row.textContent).toContain('2 runs not priced');
     expect(c.recentReads).toEqual([{ days: 30 }]);
     fireEvent.click(screen.getByTestId('home-open-dashboard'));
     expect(useNavigationStore.getState().activePage).toBe('dashboard');
@@ -103,6 +104,24 @@ describe('Dashboard entry points (1440x900)', () => {
     expect(c.reads).toHaveLength(1);
     fireEvent.click(screen.getByTestId('folder-open-dashboard-fld_web'));
     expect(opened()).toMatchObject({ level: 'folder', project_id: 'prj_shop', folder_id: 'fld_web' });
+  });
+
+  it('Home and a folder read runs that reported nothing as not reported and not priced, never 0', () => {
+    const none = { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 11 };
+    const silent: DashboardRow = { ...folderRow, runs: 11, input_tokens: 0, output_tokens: 0, tokens_not_reported: 11, money: none };
+    render(<div>
+      <RecentMoneyTiles summary={{ ...recent, runs: 11, tokens: 0, tokens_not_reported: 11, money: none }} />
+      <FolderUsageLine projectId="prj_shop" folderId="fld_web" row={silent} />
+    </div>);
+    expect(screen.getByTestId('recent-billed').textContent).toBe('not priced');
+    expect(screen.getByTestId('recent-api-equivalent').textContent).toBe('not priced');
+    expect(screen.getByTestId('folder-usage-fld_web').textContent).toContain('tokens not reported · not priced billed · not priced API-equivalent');
+  });
+
+  it('a period where nothing ran reads $0.00, not "not priced"', () => {
+    render(<RecentMoneyTiles summary={{ ...recent, runs: 0, sessions: 0, tokens: 0, money: { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 0 } }} />);
+    expect(screen.getByTestId('recent-billed').textContent).toBe('$0.00');
+    expect(screen.getByTestId('recent-api-equivalent').textContent).toBe('$0.00');
   });
 
   it("a session's usage opens the dashboard at that session and counts its runs' sub-agents", async () => {

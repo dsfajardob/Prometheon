@@ -93,10 +93,10 @@ async fn a_hundred_thousand_runs_answer_in_a_second_and_reconcile_with_sql_and_c
     .execute(&pool)
     .await?;
     sqlx::query(
-        "INSERT INTO usage_kept (local_day, entity_kind, entity_id, entity_label, deleted_at_utc_ms,
+        "INSERT INTO usage_kept (local_day, entity_kind, entity_id,
             harness_id, model, agent_id, flow_id, runs, input_tokens, output_tokens,
             billed_usd, billed_priced_runs)
-         VALUES (date(?1 / 1000 - 3 * 86400, 'unixepoch'), 'session', 'ses_gone', 'Gone', ?1,
+         VALUES (date(?1 / 1000 - 3 * 86400, 'unixepoch'), 'session', 'ses_gone',
             'Codex', 'gpt-x', 'agt_0', 'flw_1', 7, 1000, 100, 0.5, 7)",
     )
     .bind(now)
@@ -192,8 +192,9 @@ async fn a_hundred_thousand_runs_answer_in_a_second_and_reconcile_with_sql_and_c
         (Some("project"), Some(want_runs.to_string().as_str()))
     );
 
-    // Project level: its folders, Shared work, test runs and deleted sessions add up to the
-    // whole, the sessions are listed beside them, and pins and custom numbers appear.
+    // Project level: its folders, Shared work (with its deleted session's kept totals) and the
+    // runs of no session add up to the whole, the sessions are listed beside them (never a
+    // deleted one), and pins and custom numbers appear.
     let project = json(&d, &format!("/api/dashboard?level=project&project_id={pid}&preset=last30_days&sort=runs&ascending=true")).await?;
     let rows = project["rows"].as_array().ok_or("rows")?;
     let scope: Vec<&Value> = rows.iter().filter(|r| r["kind"] != "session").collect();
@@ -205,10 +206,11 @@ async fn a_hundred_thousand_runs_answer_in_a_second_and_reconcile_with_sql_and_c
     let kinds: Vec<&str> = scope.iter().filter_map(|r| r["kind"].as_str()).collect();
     assert!(
         kinds.contains(&"shared_work")
-            && kinds.contains(&"deleted")
+            && kinds.contains(&"outside_sessions")
             && kinds.iter().filter(|k| **k == "folder").count() == 2,
         "{kinds:?}"
     );
+    assert!(rows.iter().all(|r| r["key"] != "ses_gone"));
     let ordered: Vec<f64> = rows
         .iter()
         .take_while(|r| r["kind"] != "session")
@@ -252,5 +254,168 @@ async fn a_hundred_thousand_runs_answer_in_a_second_and_reconcile_with_sql_and_c
         (n(&recent, "/tokens"), n(&recent, "/runs")),
         (want_tokens as f64, want_runs as f64)
     );
+    Ok(())
+}
+
+/// The review's items over a small store of 600 sessions: the table's cap at Project and
+/// Folder level (14), the chart's largest eight and Other (7), distinct runs left unpriced (8),
+/// the runs of no session by source (10), no period before All time (11), the runs going now
+/// by level and filter (13), and a cached count nobody reported (4).
+#[tokio::test]
+async fn six_hundred_sessions_cap_the_rows_and_series_and_scope_the_running_runs() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let now = now_utc_ms();
+    let store = WorkspaceStores::new().open(ws.path()).await?;
+    let pool = store.db().pool().clone();
+    // One priced run per session in fld_a, the first five with no cached count.
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 599)
+         INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, harness_id, session_id,
+             folder_id, input_tokens, output_tokens, cached_tokens, started_at_utc_ms,
+             finished_at_utc_ms, billing_class, cost_usd)
+         SELECT 'inv_' || i, 'run_s' || i, 'n', 'agt_0', 'Codex', 'ses_' || i, 'fld_a', 10 + i, 2,
+             CASE WHEN i < 5 THEN NULL ELSE 0 END, ?1 - 3600000 - i, ?1 - 3000000, 'billed', 0.001
+         FROM n",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await?;
+    // Twelve unpriced invocations of three runs, and a flow run and a test run of no session.
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 11)
+         INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, harness_id, session_id,
+             folder_id, input_tokens, output_tokens, cached_tokens, started_at_utc_ms,
+             finished_at_utc_ms, billing_class)
+         SELECT 'inv_u' || i, 'run_u' || (i % 3), 'n', 'agt_0', 'Codex', 'ses_0', 'fld_a', 1, 1, 0,
+             ?1 - 3600000, ?1 - 3000000, 'billed' FROM n",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await?;
+    for (inv, source) in [("inv_flow", "run"), ("inv_trial", "trial")] {
+        sqlx::query(
+            "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, harness_id,
+                input_tokens, output_tokens, cached_tokens, started_at_utc_ms, finished_at_utc_ms,
+                billing_class, cost_usd, source)
+             VALUES (?1, 'run_' || ?1, 'n', 'agt_0', 'Codex', 5, 1, 0, ?2, ?2 + 1000, 'billed', 0.001, ?3)",
+        )
+        .bind(inv)
+        .bind(now - 3_600_000)
+        .bind(source)
+        .execute(&pool)
+        .await?;
+    }
+    drop(store);
+    drop(pool);
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon(support::accepted(config)).await?;
+    let project = json!({"name": "Many", "description": "", "root_path": ws.path()});
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/projects")
+        .header(header::HOST, d.addr().to_string())
+        .header(header::ORIGIN, d.origin())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&project)?))?;
+    let created: Value = serde_json::from_slice(
+        &to_bytes(d.router().oneshot(req).await?.into_body(), 1 << 20).await?,
+    )?;
+    let pid = created["id"].as_str().ok_or("no project id")?.to_owned();
+    let side = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        WorkspacePaths::of(ws.path()).store_db.display()
+    ))
+    .await?;
+    // Runs going now, written beside the daemon's own connection after its start-up pass: one of ses_1 whose first agent has ended, one of ses_1 with only its run
+    // events (its one agent still running), and one of ses_2 in another flow.
+    for (run, flow) in [("run_a", "flw_1"), ("run_c", "flw_1"), ("run_x", "flw_2")] {
+        sqlx::query("INSERT INTO runs (id, flow_id, flow_snapshot_json, status, started_at_ms) VALUES (?1, ?2, '{}', 'Running', ?3)")
+            .bind(run)
+            .bind(flow)
+            .bind(now)
+            .execute(&side)
+            .await?;
+    }
+    for (inv, run, session) in [("inv_ra", "run_a", "ses_1"), ("inv_rx", "run_x", "ses_2")] {
+        sqlx::query("INSERT INTO invocations (id, run_id, node_id, agent_id, started_at_utc_ms, session_id) VALUES (?1, ?2, 'n', 'agt_0', ?3, ?4)")
+            .bind(inv)
+            .bind(run)
+            .bind(now)
+            .bind(session)
+            .execute(&side)
+            .await?;
+    }
+    sqlx::query("INSERT INTO events (ts_utc_ms, session_id, run_id, kind, payload_json) VALUES (?1, 'ses_1', 'run_c', 'RunStarted', '{}')")
+        .bind(now)
+        .execute(&side)
+        .await?;
+    side.close().await;
+    let at = |level: &str, more: &str| {
+        format!("/api/dashboard?level={level}&project_id={pid}&preset=last7_days{more}")
+    };
+
+    // 14: at most 500 rows, said, at Project and Folder level.
+    for uri in [at("project", ""), at("folder", "&folder_id=fld_a")] {
+        let v = json(&d, &uri).await?;
+        assert_eq!(
+            (v["rows"].as_array().map(Vec::len), v["truncated"].as_bool()),
+            (Some(500), Some(true)),
+            "{uri}"
+        );
+    }
+    // 7: a folder of 600 sessions stacks eight series and one Other.
+    let folder = json(&d, &at("folder", "&folder_id=fld_a")).await?;
+    let series: std::collections::BTreeSet<&str> = (folder["chart"].as_array().ok_or("chart")?)
+        .iter()
+        .flat_map(|b| b["parts"].as_array().into_iter().flatten())
+        .filter_map(|p| p["key"].as_str())
+        .collect();
+    assert!(
+        series.len() <= 9 && series.contains("__other"),
+        "{series:?}"
+    );
+    // 8: twelve unpriced invocations of three runs are three runs.
+    let all = json(&d, "/api/dashboard?preset=last7_days").await?;
+    let not_priced = (all["omitted"].as_array().ok_or("omitted")?.iter())
+        .find(|o| o["reason"] == "not_priced")
+        .ok_or("not priced")?;
+    assert_eq!(n(not_priced, "/runs"), 3.0);
+    // 4: the five runs with no cached count say so.
+    assert_eq!(n(&all, "/rows/0/cached_not_reported"), 5.0);
+    // 10: runs of no session are named by where they started.
+    let project = json(&d, &at("project", "&sort=label&ascending=true")).await?;
+    let labels: Vec<&str> = (project["rows"].as_array().ok_or("rows")?.iter())
+        .filter(|r| r["kind"] == "outside_sessions")
+        .filter_map(|r| r["label"].as_str())
+        .collect();
+    assert_eq!(labels, ["Agent test runs", "Flow runs"]);
+    // 11: All time has no period before.
+    let ever = json(&d, "/api/dashboard?preset=all_time").await?;
+    assert!(
+        ever["tokens"].get("previous").is_none(),
+        "{}",
+        ever["tokens"]
+    );
+    // 13: a session's runs, its first agent still running included; none at Folder level or
+    // under a filter the runs cannot answer; a flow filter is the run's flow.
+    let running = |v: &Value| n(v, "/active_run_count");
+    assert_eq!(
+        running(&json(&d, &at("session", "&session_id=ses_1")).await?),
+        2.0
+    );
+    assert_eq!(running(&folder), 0.0);
+    assert_eq!(
+        running(&json(&d, &at("project", "&harness_id=Codex")).await?),
+        0.0
+    );
+    assert_eq!(
+        running(&json(&d, &at("project", "&flow_id=flw_2")).await?),
+        1.0
+    );
+    assert_eq!(running(&json(&d, &at("project", "")).await?), 3.0);
     Ok(())
 }

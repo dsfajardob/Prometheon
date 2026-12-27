@@ -64,11 +64,3 @@ export function writeDashboardState(state: DashboardQueryParams): void {
     // An address that cannot change keeps the view in the page only.
   }
 }
-
-/** Calls `onChange` with the address's state when the browser goes back or forward; returns the unsubscribe. */
-export function watchDashboardState(onChange: (state: DashboardQueryParams) => void): () => void {
-  if (typeof window === 'undefined') return () => undefined;
-  const listener = (): void => { onChange(readDashboardState(window.location.search)); };
-  window.addEventListener('popstate', listener);
-  return () => { window.removeEventListener('popstate', listener); };
-}

@@ -1,17 +1,20 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DashboardCut, DashboardLevel, DashboardRow } from '@prometheon/contracts';
-import { formatDollars } from '@prometheon/domain';
+import { moneyFigures, tokensShown } from '@prometheon/domain';
 import { Badge, Button, NativeSelect, ToggleGroup, ToggleGroupItem } from '@prometheon/ui';
 
-/** The columns, each sortable by the daemon under its key; "tokens" (input plus output) is the default. */
+/**
+ * The columns, each sortable by the daemon under its key; "tokens" (input plus output) is the default. A count no run
+ * of the row reported reads "not reported" and money no run priced "not priced", never 0; a part reads "at least".
+ */
 const COLUMNS: readonly { readonly key: string; readonly label: string; readonly cell: (r: DashboardRow) => string }[] = [
   { key: 'runs', label: 'Runs', cell: (r) => r.runs.toLocaleString() },
   { key: 'sessions', label: 'Sessions', cell: (r) => r.sessions.toLocaleString() },
-  { key: 'tokens', label: 'Tokens', cell: (r) => (r.input_tokens + r.output_tokens).toLocaleString() },
-  { key: 'cached_tokens', label: 'Cached', cell: (r) => r.cached_tokens.toLocaleString() },
-  { key: 'billed_usd', label: 'Billed', cell: (r) => formatDollars(r.money.billed_usd) },
-  { key: 'api_equivalent_usd', label: 'API-equivalent', cell: (r) => formatDollars(r.money.plan_api_equivalent_usd) },
+  { key: 'tokens', label: 'Tokens', cell: (r) => tokensShown(r.input_tokens + r.output_tokens, r.runs, r.tokens_not_reported) },
+  { key: 'cached_tokens', label: 'Cached', cell: (r) => tokensShown(r.cached_tokens, r.runs, Math.max(r.cached_not_reported ?? 0, r.tokens_not_reported ?? 0)) },
+  { key: 'billed_usd', label: 'Billed', cell: (r) => moneyFigures(r.money, r.runs).billed },
+  { key: 'api_equivalent_usd', label: 'API-equivalent', cell: (r) => moneyFigures(r.money, r.runs).apiEquivalent },
   {
     key: 'last_run_at_utc_ms', label: 'Last run',
     cell: (r) => (r.last_run_at_utc_ms == null ? '—' : new Date(r.last_run_at_utc_ms).toLocaleDateString()),
@@ -40,6 +43,8 @@ export interface DashboardTableProps {
   readonly onCut: (cut: DashboardCut | null) => void;
   readonly onOpen: (row: DashboardRow) => void;
   readonly onCsv: () => void;
+  /** Asks to forget a removed project for good (its row's secondary action). */
+  readonly onForget?: ((row: DashboardRow) => void) | undefined;
 }
 
 /** The level's rows: sortable by any column, recut by agent, model, CLI or flow, and saved as CSV. */
@@ -85,6 +90,9 @@ export function DashboardTable(props: DashboardTableProps): ReactElement {
                   <button type="button" className="text-left text-foreground underline-offset-2 hover:underline" onClick={() => { props.onOpen(r); }}>{r.label}</button>
                 )}
                 {r.removed === true && r.kind !== 'deleted' ? <Badge className="ml-2" variant="outline">Removed</Badge> : null}
+                {r.removed === true && r.kind === 'project' && props.onForget !== undefined ? (
+                  <Button size="xs" variant="ghost" className="ml-1" onClick={() => { props.onForget?.(r); }}>Forget for good</Button>
+                ) : null}
               </td>
               {COLUMNS.map((c) => <td key={c.key} className="text-right">{c.cell(r)}</td>)}
             </tr>
@@ -92,7 +100,11 @@ export function DashboardTable(props: DashboardTableProps): ReactElement {
         </tbody>
       </table>
       {shown.length === 0 ? <p className="text-sm text-muted-foreground">No runs in this period.</p> : null}
-      {props.truncated ? <p className="text-xs text-muted-foreground">Showing this session's first 500 runs.</p> : null}
+      {props.truncated ? (
+        <p className="text-xs text-muted-foreground">
+          {level === 'session' ? 'Showing this session\'s newest 500 runs.' : 'Showing the first 500 rows in this order; the CSV has them all.'}
+        </p>
+      ) : null}
     </section>
   );
 }

@@ -7,22 +7,18 @@
 ALTER TABLE usage_records ADD COLUMN folder_id TEXT;
 ALTER TABLE usage_records ADD COLUMN trigger_id TEXT;
 
--- The dashboard's period scans: by time with its filters read from the index alone.
-CREATE INDEX IF NOT EXISTS idx_usage_records_dashboard
-    ON usage_records(started_at_utc_ms, harness_id, model, agent_id, flow_id, session_id, folder_id, is_demo);
+-- The dashboard's folder and trigger filters.
 CREATE INDEX IF NOT EXISTS idx_usage_records_folder ON usage_records(folder_id, started_at_utc_ms);
 CREATE INDEX IF NOT EXISTS idx_usage_records_trigger ON usage_records(trigger_id, started_at_utc_ms);
 
 -- The day totals of a deleted session, written in the same transaction that removes its
 -- records, at day, CLI, model, agent and flow grain. No run rows. The day is the daemon's
--- local calendar day when the runs started. A row is removed again when its session is
--- restored.
+-- local calendar day when the runs started. Nothing restores a deleted session, so a row is
+-- removed only with its workspace's store.
 CREATE TABLE IF NOT EXISTS usage_kept (
     local_day TEXT NOT NULL,
     entity_kind TEXT NOT NULL CHECK (entity_kind IN ('session')),
     entity_id TEXT NOT NULL,
-    entity_label TEXT NOT NULL,
-    deleted_at_utc_ms INTEGER NOT NULL,
     folder_id TEXT NOT NULL DEFAULT '',
     trigger_id TEXT NOT NULL DEFAULT '',
     harness_id TEXT NOT NULL DEFAULT '',
@@ -36,6 +32,8 @@ CREATE TABLE IF NOT EXISTS usage_kept (
     -- Runs that reported no tokens, and the money as on the records (NULL costs left out and
     -- counted in the unpriced counts, never a 0).
     tokens_not_reported_runs INTEGER NOT NULL DEFAULT 0,
+    -- Runs that reported no cached count (a sum of the others, never a 0 for them).
+    cached_not_reported_runs INTEGER NOT NULL DEFAULT 0,
     billed_usd REAL NOT NULL DEFAULT 0,
     plan_api_equivalent_usd REAL NOT NULL DEFAULT 0,
     billed_priced_runs INTEGER NOT NULL DEFAULT 0,
@@ -44,4 +42,3 @@ CREATE TABLE IF NOT EXISTS usage_kept (
     plan_unpriced_runs INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (local_day, entity_kind, entity_id, folder_id, trigger_id, harness_id, model, agent_id, flow_id)
 );
-CREATE INDEX IF NOT EXISTS idx_usage_kept_entity ON usage_kept(entity_kind, entity_id);

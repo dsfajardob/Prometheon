@@ -3159,10 +3159,19 @@ export type DashboardResponse = {
 	chart: DashboardBucketPoint[],
 	rows: DashboardRow[],
 	omitted: OmittedRunSummary[],
-	/**  Runs going now, left out of every figure (the Watch link). */
+	/**
+	 *  Runs going now, left out of every figure (the Watch link). Counted at All, Project and
+	 *  Session level (with a flow filter, that flow's); 0 at Folder level and with a filter the
+	 *  runs cannot answer (CLI, model, agent or trigger).
+	 */
 	active_run_count: number,
-	/**  The Session level lists at most 500 runs. */
+	/**  `rows` holds at most 500 rows (the Session level: its newest 500 runs). */
 	truncated?: boolean,
+	/**  The period's money as summed (to say "at least" or "not priced" under the tiles). */
+	money?: MoneyBreakdown | null,
+	/**  The period's runs, and those whose CLI reported no tokens. */
+	runs?: number | null,
+	tokens_not_reported?: number | null,
 };
 
 /**  One row of the table, the CSV and the chart's backing table. */
@@ -3177,6 +3186,10 @@ export type DashboardRow = {
 	input_tokens: number,
 	output_tokens: number,
 	cached_tokens: number,
+	/**  Runs (of `runs`) whose CLI reported no tokens: the token sums leave them out. */
+	tokens_not_reported?: number | null,
+	/**  Runs (of `runs`) whose CLI reported no cached count: `cached_tokens` leaves them out. */
+	cached_not_reported?: number | null,
 	money: MoneyBreakdown,
 	last_run_at_utc_ms?: number | null,
 	/**  A removed project, a deleted session or kept totals. */
@@ -3187,8 +3200,11 @@ export type DashboardRow = {
 export type DashboardRowKind = "project" | "folder" | 
 /**  Session runs in the project folder itself (no worktree): never split across folders. */
 "shared_work" | 
-/**  Runs of no project. */
-"outside_projects" | "session" | "run" | 
+/**
+ *  Runs of no session, by where they started (`key` `source:run`: flow runs from the
+ *  canvas; `source:trial`: agent test runs).
+ */
+"outside_sessions" | "session" | "run" | 
 /**  Deleted sessions' kept day totals (per workspace). */
 "deleted" | 
 /**  A row of the chosen cut (agent, model, CLI or flow). */
@@ -6910,14 +6926,15 @@ export type OmittedRunReason =
 /**  A removed project whose folder or store is no longer on disk. */
 "store_missing" | 
 /**
- *  A live project whose store could not be read (unreadable, locked past the read timeout,
- *  or of a version this daemon cannot read): never left out without saying so.
+ *  A project whose store could not be read (unreadable, locked past the read timeout, a
+ *  failing query, or of a version this daemon cannot read): never left out without saying so.
  */
 "store_unavailable";
 
 /**
- *  A disclosure under the big numbers: how many runs a figure leaves out, and why. `run_ids`
- *  holds at most the first 50, to open them.
+ *  A disclosure under the big numbers: how many runs a figure leaves out, and why. `runs`
+ *  counts distinct runs (and, for deleted sessions, their kept run counts); `run_ids` holds at
+ *  most the first 50, to open them. For the store reasons `runs` counts projects.
  */
 export type OmittedRunSummary = {
 	reason: OmittedRunReason,
@@ -8719,6 +8736,8 @@ export type RecentConsumptionSummary = {
 	money: MoneyBreakdown,
 	sessions: number,
 	runs: number,
+	/**  Runs (of `runs`) whose CLI reported no tokens: `tokens` leaves them out. */
+	tokens_not_reported?: number | null,
 };
 
 /**  A definition that was deleted and can still be put back. */

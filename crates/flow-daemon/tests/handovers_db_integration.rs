@@ -215,14 +215,8 @@ async fn deleting_a_top_session_takes_its_tree_handovers_and_folders() -> TestRe
     let linked = record("ses_l1", "ses_linked", "ses_linked", 1);
     assert!(db.insert_handover_with_event(&linked, None).await?);
 
-    assert!(
-        db.delete_session(&SessionId::new("ses_top"), (0, 0))
-            .await?
-    );
-    assert!(
-        !db.delete_session(&SessionId::new("ses_linked"), (0, 0))
-            .await?
-    );
+    assert!(db.delete_session(&SessionId::new("ses_top"), 0).await?);
+    assert!(!db.delete_session(&SessionId::new("ses_linked"), 0).await?);
     let left = "SELECT COUNT(*) FROM handovers WHERE top_session_id <> 'ses_other'";
     assert_eq!(count(&db, left).await?, 0);
     let other = db.list_handovers(&SessionId::new("ses_other")).await?;

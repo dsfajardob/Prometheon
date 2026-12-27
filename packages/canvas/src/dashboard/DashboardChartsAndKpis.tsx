@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type {
   BigNumberDelta, DashboardChartMetric, DashboardKpi, DashboardResponse, OmittedRunSummary,
 } from '@prometheon/contracts';
-import { formatDollars } from '@prometheon/domain';
+import { formatDollars, moneyFigures, tokensShown } from '@prometheon/domain';
 import { Button, ToggleGroup, ToggleGroupItem } from '@prometheon/ui';
 
 /** What the chart can plot, one at a time: tokens, one money figure (never both together) or sessions. */
@@ -22,13 +22,25 @@ export const formatMetric = (metric: DashboardChartMetric, n: number): string =>
 
 function change(delta: BigNumberDelta): string {
   if (delta.previous == null) return 'Nothing in the period before';
-  const pct = Math.round(delta.change_percent ?? NaN);
-  if (Number.isNaN(pct)) return 'Up from none in the period before';
+  if (delta.previous === 0) return delta.current === 0 ? 'Same as the period before' : 'Up from none in the period before';
+  const pct = Math.round(delta.change_percent ?? 0);
   return pct === 0 ? 'Same as the period before' : `${pct > 0 ? '+' : '−'}${String(Math.abs(pct))}% on the period before`;
 }
 
-/** The four big numbers, each with how it moved on the period of the same length before. */
-export function BigNumbers(props: { readonly response: DashboardResponse }): ReactElement {
+/** A big number as the tile reads it: a count no run reported "not reported", money no run priced "not priced", a part "at least". */
+function tileValue(r: DashboardResponse, metric: DashboardChartMetric, current: number): string {
+  const runs = r.runs ?? 0;
+  switch (metric) {
+    case 'tokens': return r.runs == null ? formatMetric(metric, current) : tokensShown(Math.round(current), runs, r.tokens_not_reported);
+    case 'billed_usd': return r.money == null ? formatMetric(metric, current) : moneyFigures(r.money, runs).billed;
+    case 'api_equivalent_usd': return r.money == null ? formatMetric(metric, current) : moneyFigures(r.money, runs).apiEquivalent;
+    case 'sessions': return formatMetric(metric, current);
+    default: return metric satisfies never;
+  }
+}
+
+/** The four big numbers, each with how it moved on the period of the same length before (none for all time, which has no period before). */
+export function BigNumbers(props: { readonly response: DashboardResponse; readonly allTime?: boolean | undefined }): ReactElement {
   const { response: r } = props;
   const tiles: readonly [DashboardChartMetric, BigNumberDelta][] = [['tokens', r.tokens], ['billed_usd', r.billed_usd], ['api_equivalent_usd', r.api_equivalent_usd], ['sessions', r.sessions]];
   return (
@@ -36,8 +48,8 @@ export function BigNumbers(props: { readonly response: DashboardResponse }): Rea
       {tiles.map(([metric, delta]) => (
         <div key={metric} className="rounded-lg border border-border bg-card p-4" data-testid={`big-${metric}`}>
           <dt className="text-xs text-muted-foreground">{METRIC_LABEL[metric]}</dt>
-          <dd className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMetric(metric, delta.current)}</dd>
-          <dd className="mt-1 text-xs tabular-nums text-muted-foreground">{change(delta)}</dd>
+          <dd className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{tileValue(r, metric, delta.current)}</dd>
+          {props.allTime === true ? null : <dd className="mt-1 text-xs tabular-nums text-muted-foreground">{change(delta)}</dd>}
         </div>
       ))}
     </dl>
