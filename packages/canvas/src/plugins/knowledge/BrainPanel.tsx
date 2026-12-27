@@ -4,7 +4,7 @@ import type { PluginSurfaceProps } from '@prometheon/contracts';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
   Badge, Button, Empty, EmptyDescription, EmptyHeader, EmptyTitle, ErrorBanner, Field, FieldDescription, FieldLabel,
-  Input, Panel, ToggleGroup, ToggleGroupItem,
+  Input, Panel, ToggleGroup, ToggleGroupItem, formatNumber, getLocale, translate, useI18n,
 } from '@prometheon/ui';
 import { History, RotateCcw, Search, Trash2 } from 'lucide-react';
 import {
@@ -36,6 +36,7 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
   const [clearScopeInput, setClearScopeInput] = useState<string>('');
   const [clearing, setClearing] = useState<boolean>(false);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const { locale, t } = useI18n();
 
   useEffect(() => {
     let active = true;
@@ -48,7 +49,7 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
         setSnapshot(parseBrainSnapshot(rawState));
         setHistory(parseBrainHistory(rawHistory));
       })
-      .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : 'Failed to load Brain state.'); })
+      .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : translate(getLocale(), 'brain.loadFailed')); })
       .finally(() => { if (active) setLoading(false); });
     return (): void => { active = false; };
   }, [loadJson, refreshTick, reloadNonce]);
@@ -78,7 +79,7 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
       const errMsg = extractActionError(await host.runAction('brain_undo', { name, seq }));
       if (errMsg !== null) { setError(errMsg); return; }
       setReloadNonce((n) => n + 1);
-    } catch (err: unknown) { setError(err instanceof Error ? err.message : 'Failed to undo Brain write.'); }
+    } catch (err: unknown) { setError(err instanceof Error ? err.message : translate(getLocale(), 'brain.undoFailed')); }
     finally { setBusySeq(null); }
   }, [host]);
 
@@ -96,27 +97,27 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
       setClearOpen(false);
       setClearScopeInput('');
       setReloadNonce((n) => n + 1);
-    } catch (err: unknown) { setError(err instanceof Error ? err.message : 'Failed to clear Brain state.'); }
+    } catch (err: unknown) { setError(err instanceof Error ? err.message : translate(getLocale(), 'brain.clearFailed')); }
     finally { setClearing(false); }
   }, [clearMode, clearScopeValid, host, trimmedClearScope]);
 
-  const displayError = error ?? (loadJson === undefined ? 'Brain state storage is unavailable in this host.' : null);
+  const displayError = error ?? (loadJson === undefined ? t('brain.unavailable') : null);
   const totalCount = snapshot !== null ? Object.keys(snapshot.values).length : 0;
 
   return (
     <Panel testId="brain-panel" className="flex flex-col gap-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <h3 className="text-sm font-semibold tracking-tight text-card-foreground">Brain</h3>
+          <h3 className="text-sm font-semibold tracking-tight text-card-foreground">{t('brain.title')}</h3>
           <Badge tone="neutral" className="tabular-nums" testId="brain-state-count">
-            {rows.length}
-            {prefixFilter.trim().length > 0 ? ` / ${String(totalCount)}` : ''}
+            {formatNumber(rows.length, locale)}
+            {prefixFilter.trim().length > 0 ? ` / ${formatNumber(totalCount, locale)}` : ''}
           </Badge>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative w-56">
             <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
-            <Input type="search" value={prefixFilter} onChange={(e): void => { setPrefixFilter(e.target.value); }} placeholder="Filter by prefix (e.g. market)" ariaLabel="Filter Brain state by prefix" testId="brain-prefix-filter" className="pl-8" />
+            <Input type="search" value={prefixFilter} onChange={(e): void => { setPrefixFilter(e.target.value); }} placeholder={t('brain.filterPlaceholder')} ariaLabel={t('brain.filterLabel')} testId="brain-prefix-filter" className="pl-8" />
           </div>
           <Button variant="outline" size="sm" testId="brain-clear-open" onClick={(): void => {
             const trimmed = prefixFilter.trim();
@@ -125,7 +126,7 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
             setClearOpen(true);
           }}>
             <Trash2 aria-hidden="true" />
-            Clear
+            {t('brain.clear')}
           </Button>
         </div>
       </div>
@@ -133,15 +134,13 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
       {displayError !== null ? <ErrorBanner messages={[displayError]} /> : null}
 
       {loading && snapshot === null ? (
-        <p className="py-6 text-center text-xs text-muted-foreground">Loading Brain state…</p>
+        <p className="py-6 text-center text-xs text-muted-foreground">{t('brain.loading')}</p>
       ) : rows.length === 0 ? (
         <Empty testId="brain-empty">
           <EmptyHeader>
-            <EmptyTitle>{totalCount === 0 ? 'No Brain state recorded yet' : 'No Brain entries match this prefix'}</EmptyTitle>
+            <EmptyTitle>{t(totalCount === 0 ? 'brain.emptyTitle' : 'brain.noMatchTitle')}</EmptyTitle>
             <EmptyDescription>
-              {totalCount === 0
-                ? 'Agents with the brain_write grant can persist structured state here.'
-                : 'Try another dot-separated prefix or clear the filter.'}
+              {t(totalCount === 0 ? 'brain.emptyBody' : 'brain.noMatchBody')}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -150,11 +149,11 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
           <table className="w-full border-collapse text-left text-xs" data-testid="brain-state-table">
             <thead>
               <tr className="border-b border-border bg-muted/50 text-[11px] font-medium text-muted-foreground">
-                <th className="px-3 py-2">Name</th>
-                <th className="px-3 py-2">Value</th>
-                <th className="px-3 py-2">Writer</th>
-                <th className="px-3 py-2">Updated</th>
-                <th className="px-3 py-2 text-right">Actions</th>
+                <th className="px-3 py-2">{t('brain.col.name')}</th>
+                <th className="px-3 py-2">{t('brain.col.value')}</th>
+                <th className="px-3 py-2">{t('brain.col.writer')}</th>
+                <th className="px-3 py-2">{t('brain.col.updated')}</th>
+                <th className="px-3 py-2 text-right">{t('brain.col.actions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border bg-card">
@@ -173,14 +172,14 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
                   <td className="px-3 py-2 align-top text-muted-foreground tabular-nums whitespace-nowrap">{formatBrainTimestamp(row.snapshot.written_at_utc_ms)}</td>
                   <td className="px-3 py-2 align-top text-right whitespace-nowrap" onClick={(event): void => { event.stopPropagation(); }}>
                     <div className="inline-flex items-center gap-1">
-                      <Button variant="ghost" size="xs" ariaLabel={`History for ${row.name}`} testId={`brain-row-history-${row.name}`} onClick={(): void => { setSelectedName(row.name); }}>
+                      <Button variant="ghost" size="xs" ariaLabel={t('brain.historyFor', { name: row.name })} testId={`brain-row-history-${row.name}`} onClick={(): void => { setSelectedName(row.name); }}>
                         <History aria-hidden="true" />
-                        History
+                        {t('brain.historyShort')}
                       </Button>
                       {row.canUndo ? (
                         <Button variant="outline" size="xs" disabled={busySeq !== null} testId={`brain-row-undo-${row.name}`} onClick={(): void => { void handleUndo(row.name, row.snapshot.seq); }}>
                           <RotateCcw aria-hidden="true" />
-                          Undo
+                          {t('brain.undo')}
                         </Button>
                       ) : null}
                     </div>
@@ -205,37 +204,35 @@ export function BrainPanel(props: PluginSurfaceProps): ReactElement {
       <AlertDialog open={clearOpen} onOpenChange={setClearOpen}>
         <AlertDialogContent testId="brain-clear-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>Clear Brain state</AlertDialogTitle>
+            <AlertDialogTitle>{t('brain.clearTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
-              Clear one exact state name or one non-empty dot-separated prefix. Clearing all Brain state at once is not allowed.
+              {t('brain.clearBody')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="flex flex-col gap-3 px-5 py-4">
-            <ToggleGroup value={clearMode} onValueChange={(next): void => { if (next === 'name' || next === 'prefix') setClearMode(next); }} ariaLabel="Clear scope mode" testId="brain-clear-mode">
-              <ToggleGroupItem value="name" testId="brain-clear-mode-name">Exact name</ToggleGroupItem>
-              <ToggleGroupItem value="prefix" testId="brain-clear-mode-prefix">Prefix</ToggleGroupItem>
+            <ToggleGroup value={clearMode} onValueChange={(next): void => { if (next === 'name' || next === 'prefix') setClearMode(next); }} ariaLabel={t('brain.clearMode')} testId="brain-clear-mode">
+              <ToggleGroupItem value="name" testId="brain-clear-mode-name">{t('brain.exactName')}</ToggleGroupItem>
+              <ToggleGroupItem value="prefix" testId="brain-clear-mode-prefix">{t('brain.prefix')}</ToggleGroupItem>
             </ToggleGroup>
             <Field>
-              <FieldLabel htmlFor="brain-clear-scope-input">{clearMode === 'name' ? 'Exact state name' : 'State prefix'}</FieldLabel>
+              <FieldLabel htmlFor="brain-clear-scope-input">{t(clearMode === 'name' ? 'brain.exactStateName' : 'brain.statePrefix')}</FieldLabel>
               <Input
                 id="brain-clear-scope-input"
                 value={clearScopeInput}
                 onChange={(event): void => { setClearScopeInput(event.target.value); }}
-                placeholder={clearMode === 'name' ? 'e.g. market.latest' : 'e.g. market'}
-                ariaLabel={clearMode === 'name' ? 'Exact state name' : 'State prefix'}
+                placeholder={t(clearMode === 'name' ? 'brain.exampleName' : 'brain.examplePrefix')}
+                ariaLabel={t(clearMode === 'name' ? 'brain.exactStateName' : 'brain.statePrefix')}
                 testId="brain-clear-scope-input"
               />
               <FieldDescription>
-                {clearMode === 'name'
-                  ? 'Removes only this exact state key.'
-                  : 'Removes this prefix and all dotted descendants (e.g. market and market.latest).'}
+                {t(clearMode === 'name' ? 'brain.removesName' : 'brain.removesPrefix')}
               </FieldDescription>
             </Field>
           </div>
           <AlertDialogFooter>
-            <Button variant="outline" size="sm" disabled={clearing} testId="brain-clear-cancel" onClick={(): void => { setClearOpen(false); }}>Cancel</Button>
+            <Button variant="outline" size="sm" disabled={clearing} testId="brain-clear-cancel" onClick={(): void => { setClearOpen(false); }}>{t('ui.common.cancel')}</Button>
             <Button variant="destructive" size="sm" disabled={!clearScopeValid || clearing} testId="brain-clear-confirm" onClick={(): void => { void handleConfirmClear(); }}>
-              Clear {clearMode === 'name' ? 'name' : 'prefix'}
+              {t(clearMode === 'name' ? 'brain.clearName' : 'brain.clearPrefix')}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

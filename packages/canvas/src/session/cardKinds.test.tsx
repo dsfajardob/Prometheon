@@ -5,6 +5,8 @@ import { useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
 import { BoardView } from './BoardView';
 import { CardDiffPage } from './CardDiffPage';
+import { setLocale } from '@prometheon/ui';
+import { formatCardKindLabel, formatDeliveryNotice, formatRefusal } from './sessionFormatters';
 
 const SESSION_ID = 'ses_kinds';
 const FORBIDDEN_STYLE = /(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{6}\b|transition-all/;
@@ -107,5 +109,32 @@ describe('CardDiffPage card kind and related cards', () => {
     render(<CardDiffPage session={session} card={work} folders={[]} client={null} expanded />);
     expect(screen.queryByTestId('card-diff-kind')).toBeNull();
     expect(screen.queryByTestId('card-diff-related')).toBeNull();
+  });
+});
+
+describe('session panels in Spanish (LANGUAGE-SWEEP11B)', () => {
+  afterEach(() => { setLocale(null); });
+
+  it('words the card kinds, delivery notices and refusals, keeping the daemon words as sent', () => {
+    setLocale('es');
+    expect([
+      formatCardKindLabel('conflict_fix'),
+      formatCardKindLabel('work'),
+      formatDeliveryNotice({ kind: 'delivered', delivered: 2, conflicts: 1, reasons: ['Main was refused.'] }),
+      formatDeliveryNotice({ kind: 'target_conflict', files: 1 }),
+      formatRefusal({ code: 'session_busy', said: '', detail: null }),
+      formatRefusal({ code: null, said: 'daemon text', detail: null }),
+    ]).toEqual([
+      'Arreglo de conflicto',
+      null,
+      'Se entregaron 2 carpetas. 1 carpeta entró en conflicto con el destino. Main was refused.',
+      'El destino entra en conflicto en 1 archivo: se añadió una tarjeta para resolverlo.',
+      'Un paso de la sesión está en marcha. Retírala cuando termine.',
+      'daemon text',
+    ]);
+    const c1 = card('C-1');
+    render(<CardDiffPage session={makeSession({ id: SESSION_ID, cards: [c1, card('C-2', { kind: 'follow_up', related_card_ids: [c1.id] })] })} card={card('C-2', { kind: 'follow_up', related_card_ids: [c1.id] })} folders={[]} client={null} expanded />);
+    expect([screen.getByTestId('card-diff-kind').textContent, screen.getByTestId('card-diff-related').textContent, screen.getByTestId('card-diff-collapse').textContent])
+      .toEqual(['Seguimiento posterior', 'Relacionadas: C-1', 'Contraer']);
   });
 });

@@ -1,23 +1,4 @@
-import type { CardKind, SessionCard } from '@prometheon/contracts';
-
-/** Display word for a non-work card kind; work cards and absent kinds show nothing. */
-export function cardKindLabel(kind: CardKind | null | undefined): string | null {
-  if (kind === null || kind === undefined) return null;
-  switch (kind) {
-    case 'work':
-      return null;
-    case 'integration':
-      return 'Integration';
-    case 'regression':
-      return 'Regression';
-    case 'conflict_fix':
-      return 'Conflict fix';
-    case 'follow_up':
-      return 'Follow-up';
-    default:
-      return kind satisfies never;
-  }
-}
+import type { SessionCard } from '@prometheon/contracts';
 
 /** Session cards named by `card.related_card_ids`, in the order named, skipping ids no longer present. */
 export function relatedCards(

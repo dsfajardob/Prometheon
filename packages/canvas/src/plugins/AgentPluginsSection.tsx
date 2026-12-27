@@ -5,9 +5,11 @@ import type {
   PluginHostApi, PluginListEntry, PluginOverride, PluginScopeEntry, PluginSettingField, PluginSettingScope, PluginSlot,
   PluginSurfaceScope, PluginSurfaceSource, ProjectId, Value,
 } from '@prometheon/contracts';
-import { PluginsApiError, createPluginsApiClient, pluginErrorSentence, usePluginsStore, useProjectStore, useRunTelemetryStore } from '@prometheon/domain';
+import { PluginsApiError, createPluginsApiClient, usePluginsStore, useProjectStore, useRunTelemetryStore } from '@prometheon/domain';
+import { pluginErrorSentence } from '../settings/pluginErrorWords';
 import type { PluginsApiClient } from '@prometheon/domain';
-import { Button, NativeSelect, Panel, PluginSettingsForm } from '@prometheon/ui';
+import { Button, NativeSelect, Panel, PluginSettingsForm, formatNumber, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { PluginSlotHost, createPluginHostApi } from './PluginSlotHost';
 
@@ -60,14 +62,18 @@ export const pluginFields = (entry: PluginListEntry, where: PluginSettingScope):
 export function decidingLayerWord(s: PluginScopeEntry): string | null {
   const layer = s.effective.deciding_layer;
   if (layer == null) return null;
+  return translate(getLocale(), decidingLayerKey(s, layer));
+}
+
+function decidingLayerKey(s: PluginScopeEntry, layer: NonNullable<PluginScopeEntry['effective']['deciding_layer']>): MessageKey {
   switch (layer) {
-    case 'app': return 'App';
-    case 'project': return 'Project';
+    case 'app': return 'pluginScope.layer.app';
+    case 'project': return 'pluginScope.layer.project';
     // The resolver merges the project's change to every agent and to this agent into one layer.
-    case 'agent': return s.agent?.enabled != null ? 'This agent'
-      : s.project_all_agents?.enabled == null && s.agent_file?.enabled != null ? 'Agent file' : 'Every agent';
-    case 'flow_node': return 'Flow step';
-    case 'session': return 'Session';
+    case 'agent': return s.agent?.enabled != null ? 'pluginScope.layer.thisAgent'
+      : s.project_all_agents?.enabled == null && s.agent_file?.enabled != null ? 'pluginScope.layer.agentFile' : 'pluginScope.layer.everyAgent';
+    case 'flow_node': return 'pluginScope.layer.flowStep';
+    case 'session': return 'pluginScope.layer.session';
     default: return layer satisfies never;
   }
 }
@@ -75,8 +81,9 @@ export function decidingLayerWord(s: PluginScopeEntry): string | null {
 /** The narrowest layer that sets one setting, in plain words. */
 export function settingLayerWord(s: PluginScopeEntry, key: string): string {
   const sets = (o: PluginOverride | null | undefined): boolean => o?.settings?.[key] !== undefined;
-  return sets(s.agent) ? 'This agent' : sets(s.project_all_agents) ? 'Every agent' : sets(s.agent_file) ? 'Agent file'
-    : sets(s.project) ? 'Project' : sets(s.app) ? 'App' : 'Default';
+  const layerKey: MessageKey = sets(s.agent) ? 'pluginScope.layer.thisAgent' : sets(s.project_all_agents) ? 'pluginScope.layer.everyAgent'
+    : sets(s.agent_file) ? 'pluginScope.layer.agentFile' : sets(s.project) ? 'pluginScope.layer.project' : sets(s.app) ? 'pluginScope.layer.app' : 'pluginScope.layer.default';
+  return translate(getLocale(), layerKey);
 }
 
 /** The surfaces of one slot from plugins on in this scope; nothing at all when there is none. */
@@ -136,6 +143,7 @@ export function PluginScopeRow(props: PluginScopeRowProps): ReactElement {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Readonly<Record<string, Value>>>({});
+  const { t } = useI18n();
   const run = async (write: () => Promise<unknown>, after?: () => void): Promise<void> => {
     if (busy.current) return;
     busy.current = true;
@@ -153,7 +161,7 @@ export function PluginScopeRow(props: PluginScopeRowProps): ReactElement {
     }
   };
   const word = decidingLayerWord(scope);
-  const state = word === null ? 'Off here: nothing turns it on.' : `${scope.effective.enabled ? 'On' : 'Off'} here, from ${word}.`;
+  const state = word === null ? t('pluginScope.offNothing') : t(scope.effective.enabled ? 'pluginScope.onFrom' : 'pluginScope.offFrom', { layer: word });
   return (
     <div data-testid={testId} className="space-y-3 border-t border-border pt-3 first:border-t-0 first:pt-0">
       <NativeSelect
@@ -165,22 +173,22 @@ export function PluginScopeRow(props: PluginScopeRowProps): ReactElement {
         <div key={f.key} className="space-y-1">
           <PluginSettingsForm schema={[f]} values={{ ...scope.effective.settings, ...draft }} onChange={(k, v): void => { setDraft((d) => ({ ...d, [k]: v })); }} />
           <p className="text-[11px] text-muted-foreground" data-testid={`${testId}-from-${f.key}`}>
-            {draft[f.key] !== undefined ? 'Not saved yet.' : `From ${settingLayerWord(scope, f.key)}.`}
+            {draft[f.key] !== undefined ? t('pluginScope.notSaved') : t('pluginScope.from', { layer: settingLayerWord(scope, f.key) })}
           </p>
         </div>
       ))}
       {Object.keys(draft).length > 0 ? (
         <Button size="sm" variant="secondary" disabled={pending} testId={`${testId}-save`} onClick={(): void => { void run(() => onSaveSettings({ ...ownSettings, ...draft }), () => { setDraft({}); }); }}>
-          {pending ? 'Saving...' : 'Save settings'}
+          {t(pending ? 'pluginScope.saving' : 'pluginScope.saveSettings')}
         </Button>
       ) : null}
     </div>
   );
 }
 
-const AGENT_CHOICES = [{ value: 'inherit', label: 'As the project says' }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }];
-const PROVIDER_CHOICES = [
-  { value: 'inherit', label: 'As the project says' }, { value: 'off', label: 'Off' }, { value: 'tools', label: 'Tools' }, { value: 'pinned', label: 'Pinned context' },
+const AGENT_CHOICES: readonly (readonly [string, MessageKey])[] = [['inherit', 'pluginScope.asProject'], ['on', 'pluginScope.on'], ['off', 'pluginScope.off']];
+const PROVIDER_CHOICES: readonly (readonly [string, MessageKey])[] = [
+  ['inherit', 'pluginScope.asProject'], ['off', 'pluginScope.off'], ['tools', 'pluginScope.tools'], ['pinned', 'pluginScope.pinned'],
 ];
 
 type RawEntry = Readonly<Record<string, unknown>>;
@@ -207,7 +215,6 @@ export function settingsUpdate(settings: Readonly<Record<string, Value>>): (raw:
   };
 }
 
-const CONFLICT = 'This agent was changed elsewhere; the latest is shown, choose again.';
 
 export interface AgentPluginsSectionProps {
   readonly projectId: ProjectId;
@@ -228,9 +235,10 @@ export function AgentPluginsSection(props: AgentPluginsSectionProps): ReactEleme
   const { entries, reload } = usePluginScopes(client, projectId, agentId);
   const slotScope = useMemo<PluginSurfaceScope>(() => ({ kind: 'agent', workspace, agentId }), [workspace, agentId]);
   const rows = pluginRows(installed, entries);
+  const { locale, t } = useI18n();
   if (rows.length === 0) return null;
   return (
-    <Panel title="Plugins" className="mt-6" testId="agent-plugins-section">
+    <Panel title={t('pluginScope.title')} className="mt-6" testId="agent-plugins-section">
       <div className="space-y-3">
         {rows.map(({ entry, scope }) => {
           const id = entry.manifest.plugin_id;
@@ -245,19 +253,19 @@ export function AgentPluginsSection(props: AgentPluginsSectionProps): ReactEleme
             } catch (err: unknown) {
               if (!(err instanceof PluginsApiError && err.status === 409)) throw err;
               reload();
-              throw new Error(CONFLICT, { cause: err });
+              throw new Error(translate(getLocale(), 'pluginScope.conflict'), { cause: err });
             }
           };
           return (
             <PluginScopeRow
-              key={id} entry={entry} scope={scope} options={providers.length === 0 ? AGENT_CHOICES : PROVIDER_CHOICES} choice={choice}
+              key={id} entry={entry} scope={scope} options={(providers.length === 0 ? AGENT_CHOICES : PROVIDER_CHOICES).map(([value, key]) => ({ value, label: t(key) }))} choice={choice}
               onChoose={(v) => write(choiceUpdate(v, providers.map((p) => p.id)))}
               fields={pluginFields(entry, 'agent')} ownSettings={{}}
               onSaveSettings={(settings) => write(settingsUpdate(settings))}
               onDone={reload} testId={`agent-plugin-${id}`}
               note={providers.length === 0 ? null : (
                 <p className="text-xs text-muted-foreground tabular-nums" data-testid={`agent-plugin-${id}-budget`}>
-                  {providers.map((p) => `${p.label}: up to ${p.max_tokens != null ? `${String(p.max_tokens)} tokens` : 'the default token budget'}`).join(' · ')}
+                  {providers.map((p) => (p.max_tokens != null ? t('pluginScope.upTo', { label: p.label, n: formatNumber(p.max_tokens, locale) }) : t('pluginScope.upToDefault', { label: p.label }))).join(' · ')}
                 </p>
               )}
             />

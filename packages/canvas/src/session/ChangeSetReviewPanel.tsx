@@ -6,13 +6,18 @@ import type {
 import { createChangeSetsApiClient, singleKeyShortcutsEnabled, useProjectStore } from '@prometheon/domain';
 import type { ChangeSetsApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
-import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { AlertTriangle, ChevronDown, ChevronRight, GitCommitHorizontal } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+
 const CardDiffViewer = lazy(loadCardDiffViewer);
 
-const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
+/** `{n} …` with the key's `.one` or `.other` form. */
+const count = (n: number, key: 'settings.storage.count.file' | 'deleteImpact.count.commit' | 'changeSets.secrets' | 'changeSets.earlier', params?: MessageParams): string =>
+  tr(n === 1 ? `${key}.one` : `${key}.other`, { ...params, n });
 const short = (sha: string): string => sha.slice(0, 8);
 const quiet = 'text-xs text-muted-foreground';
 
@@ -53,25 +58,25 @@ function ChangeSetDiff(props: ChangeSetDiffProps): ReactElement {
     let live = true;
     client.getChangeSetDiff(session.id, record.id).then(
       (read) => { if (live) setDiff(read); },
-      (err: unknown) => { if (live) setError(err instanceof Error ? err.message : 'The diff could not be read.'); },
+      (err: unknown) => { if (live) setError(err instanceof Error ? err.message : translate(getLocale(), 'cardDiff.unread')); },
     );
     return (): void => { live = false; };
   }, [client, session.id, record.id]);
   return (
     <DialogContent className="h-[85vh] max-w-6xl" testId="change-set-diff">
       <DialogHeader>
-        <DialogTitle>{`Changes of ${turn.title}`}</DialogTitle>
+        <DialogTitle>{tr('cardDiff.changesOf', { code: turn.title })}</DialogTitle>
         <DialogDescription className="font-mono tabular-nums">
           {`${folder} · ${short(record.review_base_sha)}..${short(record.head_sha)}`}
         </DialogDescription>
       </DialogHeader>
       <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
         {error !== null ? <p role="alert" data-testid="change-set-diff-error" className="text-xs text-status-error">{error}</p> : null}
-        {diff === null ? (error === null ? <p className={quiet}>Loading the changes…</p> : null) : (
+        {diff === null ? (error === null ? <p className={quiet}>{tr('cardDiff.loading')}</p> : null) : (
           <>
             {record.diff_note != null ? <p data-testid="change-set-diff-note" className={quiet}>{record.diff_note}</p> : null}
             <div className="min-h-0 flex-1">
-              <Suspense fallback={<p className={quiet}>Loading the changes…</p>}>
+              <Suspense fallback={<p className={quiet}>{tr('cardDiff.loading')}</p>}>
                 <CardDiffViewer
                   diff={diff}
                   comments={comments}
@@ -103,6 +108,7 @@ export interface ChangeSetReviewPanelProps {
  */
 export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactElement | null {
   const { session, turn, client: clientProp, onDraftsChange } = props;
+  useI18n();
   const client = useMemo(() => clientProp ?? createChangeSetsApiClient(resolveApiBaseUrl()), [clientProp]);
   const folders = useProjectStore((s) => s.projects.find((p) => p.id === session.project_id)?.linked_folders);
   const [records, setRecords] = useState<readonly ChangeSetRecord[]>([]);
@@ -154,20 +160,20 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
         <div className={`flex min-w-0 items-center gap-2 ${quiet}`}>
           <GitCommitHorizontal className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="min-w-0 truncate font-medium text-foreground">{labelOf(record.folder_id)}</span>
-          <span className="tabular-nums">{plural(files, 'file')}</span>
+          <span className="tabular-nums">{count(files, 'settings.storage.count.file')}</span>
           <span className="tabular-nums">
             <span className="text-status-success">{`+${String(record.summary.insertions)}`}</span>{' '}
             <span className="text-status-error">{`-${String(record.summary.deletions)}`}</span>
           </span>
-          <span className="tabular-nums">{plural(record.commit_count, 'commit')}</span>
+          <span className="tabular-nums">{count(record.commit_count, 'deleteImpact.count.commit')}</span>
           <Button variant="ghost" size="xs" className="ml-auto" testId={`change-set-review-${record.id}`} onClick={() => { setOpen(record); }}>
-            Review changes
+            {tr('changeSets.review')}
           </Button>
         </div>
         {secrets > 0 ? (
           <p data-testid={`change-set-secrets-${record.id}`} className="flex items-center gap-1.5 pl-5 text-xs text-status-warning">
             <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-            {`${plural(secrets, 'secret')} hidden here. The commits on ${record.branch} still hold ${secrets === 1 ? 'it' : 'them'}.`}
+            {count(secrets, 'changeSets.secrets', { branch: record.branch })}
           </p>
         ) : null}
       </li>
@@ -175,7 +181,7 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
   };
 
   return (
-    <section data-testid="turn-change-sets" aria-label="Changes" className="space-y-1">
+    <section data-testid="turn-change-sets" aria-label={tr('cardDetail.changes')} className="space-y-1">
       <ul className="space-y-1">
         {chains.map((chain) => {
           const newest = chain[chain.length - 1];
@@ -197,7 +203,7 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
                   className="flex items-center gap-1 rounded-sm px-1 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   {shown ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}
-                  <span className="tabular-nums">{plural(earlier.length, 'earlier change')}</span>
+                  <span className="tabular-nums">{count(earlier.length, 'changeSets.earlier')}</span>
                 </button>
                 {shown ? <ul className="space-y-1">{earlier.map(line)}</ul> : null}
               </li>

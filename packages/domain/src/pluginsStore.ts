@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type { PluginCopyFailure, PluginListEntry } from '@prometheon/contracts';
-import { PluginsApiError } from './pluginsApiClient';
 import type { PluginsApiClient } from './pluginsApiClient';
 
 /** The projects where a change could not prepare a Git plugin's copy, with the plugin's name. */
@@ -23,20 +22,8 @@ export interface PluginsStoreState {
   readonly apply: (client: PluginsApiClient, name: string, change: () => Promise<readonly PluginCopyFailure[]>) => Promise<void>;
 }
 
-const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** One sentence for a refused plugin change: the 409 codes in words, else the daemon's detail. */
-export function pluginErrorSentence(err: unknown): string {
-  const refusal = err instanceof PluginsApiError ? err.refusal : null;
-  if (refusal?.code === 'run_in_progress') return 'A run is using it; try again when it ends.';
-  if (refusal?.code === 'plugin_uninstalling') return 'The plugin is being uninstalled.';
-  if (refusal?.code === 'in_use') {
-    const templates = (refusal.session_templates ?? []).map((t) => `session template ${t}`);
-    const users = [...refusal.agents.map((a) => `agent ${a}`), ...refusal.flows.map((f) => `flow ${f}`), ...templates];
-    if (users.length > 0) return `It is in use by ${users.join(', ')}; remove it there first.`;
-  }
-  return messageOf(err);
-}
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 let latestRefresh = 0;
 

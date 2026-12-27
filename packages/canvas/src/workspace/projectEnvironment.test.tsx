@@ -6,6 +6,7 @@ import type {
 import { Spec002ApiError, createEnvironmentApiClient, parseInvocationDetailResponse, useAgentRosterStore } from '@prometheon/domain';
 import type { EnvironmentApiClient } from '@prometheon/domain';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
+import { setLocale } from '@prometheon/ui';
 import { EnvironmentStartLine, ProjectEnvironmentPanel, StartupWarningStrip, sessionHarnessIds } from './ProjectEnvironmentPanel';
 
 const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
@@ -161,6 +162,21 @@ describe('Project run environment (1440x900)', () => {
     fireEvent.click(screen.getByTestId('env-save'));
     await waitFor(() => { expect(putEnvironment.mock.calls[0]?.[1].billing_opt_in).toEqual(['OPENAI_API_KEY']); });
     expect(document.body.innerHTML).not.toContain('CLAUDE_CODE_OAUTH_TOKEN');
+  });
+
+  it('speaks Spanish around the names, which stay as typed', async () => {
+    setLocale('es');
+    try {
+      const { client } = fakeClient(respond({ strict_mode: true, pass: ['JAVA_HOME'], hold_back: [] }));
+      render(<ProjectEnvironmentPanel projectId="p1" client={client} />);
+      expect((await screen.findByTestId('env-panel')).textContent).toContain('Entorno de ejecución');
+      expect(screen.getByTestId('env-list-pass-remove-JAVA_HOME').getAttribute('aria-label')).toBe('Quitar JAVA_HOME de pasadas');
+      addName('pass', '*');
+      expect(screen.getByTestId('env-list-pass-error').textContent).toBe('* solo coincidiría con todas las variables: nombra las variables.');
+      expect(screen.getByTestId('env-more').textContent).toBe('Nombres para un agente, comprobaciones y vistas previas');
+    } finally {
+      setLocale(null);
+    }
   });
 
   it('says in one start line how many variables are held back and which a CLI is held to, and nothing when the read fails', async () => {
