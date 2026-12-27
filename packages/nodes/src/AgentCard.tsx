@@ -90,6 +90,9 @@ export interface AgentCardProps {
   /** A shipped version newer than this agent: one quiet badge and one menu item. */
   readonly updateOffer?: DefinitionUpdate | undefined;
   readonly onInstallUpdate?: ((agent: AgentProfile) => void) | undefined;
+  /** Menu items: rename in place, archive or bring back (`archived` is the new state). */
+  readonly onRename?: ((agent: AgentProfile) => void) | undefined;
+  readonly onArchive?: ((agent: AgentProfile, archived: boolean) => void) | undefined;
 }
 
 /** Borderless pill: the helper styles carry a border color we deliberately drop. */
@@ -310,6 +313,8 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     fileMissing = false,
     updateOffer,
     onInstallUpdate,
+    onRename,
+    onArchive,
   } = props;
   const installOffer = onInstallUpdate !== undefined ? updateOffer : undefined;
   const updateLabel = installOffer !== undefined
@@ -361,6 +366,8 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       onDelete !== undefined);
   const hasMenuActions =
     installOffer !== undefined ||
+    onRename !== undefined ||
+    onArchive !== undefined ||
     onTest !== undefined ||
     onDuplicate !== undefined ||
     onDelete !== undefined;
@@ -675,6 +682,14 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             <DropdownMenuItem testId={`agent-install-update-${agent.id}`} onSelect={(): void => { onInstallUpdate(agent); }}>
               <span>Install updated version</span>
               <Download aria-hidden="true" />
+            </DropdownMenuItem>
+          ) : null}
+          {onRename !== undefined ? (
+            <DropdownMenuItem testId={`agent-rename-${agent.id}`} onSelect={(): void => { onRename(agent); }}>Rename</DropdownMenuItem>
+          ) : null}
+          {onArchive !== undefined ? (
+            <DropdownMenuItem testId={`agent-archive-${agent.id}`} onSelect={(): void => { onArchive(agent, !isArchived); }}>
+              {isArchived ? 'Unarchive' : 'Archive'}
             </DropdownMenuItem>
           ) : null}
           {onTest !== undefined ? (

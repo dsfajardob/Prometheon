@@ -1821,6 +1821,8 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     fireEvent.click(screen.getByTestId('workspace-project-menu'));
     expect(screen.getByTestId('workspace-remove-project').textContent).toContain('Files stay on disk');
     fireEvent.click(screen.getByTestId('workspace-remove-project'));
+    expect(onRemoveProject).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('delete-impact-confirm'));
     await waitFor(() => { expect(onRemoveProject).toHaveBeenCalledTimes(1); });
   });
 

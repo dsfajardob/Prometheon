@@ -665,6 +665,7 @@ describe('VERSIONS-05 & VERSIONS-07: Concurrency conflict, Undo, and Recently de
     fireEvent.click(screen.getByLabelText('Close drawer'));
     fireEvent.click(screen.getByTestId(`agent-actions-menu-${activeAgent.id}`));
     fireEvent.click(screen.getByTestId(`agent-delete-${activeAgent.id}`));
+    fireEvent.click(screen.getByTestId('delete-impact-confirm'));
 
     await waitFor(() => {
       expect(screen.queryByTestId(`agent-card-${activeAgent.id}`)).toBeNull();
@@ -783,7 +784,7 @@ describe('VERSIONS-05 & VERSIONS-07: Concurrency conflict, Undo, and Recently de
     await screen.findByTestId(`created-flow-card-${flow.id}`);
     fireEvent.click(screen.getByTestId(`created-flow-menu-${flow.id}`));
     fireEvent.click(screen.getByTestId(`delete-created-flow-${flow.id}`));
-    fireEvent.click(await screen.findByTestId('flow-confirm-accept'));
+    fireEvent.click(await screen.findByTestId('delete-impact-confirm'));
 
     await waitFor(() => {
       expect(screen.queryByTestId(`created-flow-card-${flow.id}`)).toBeNull();

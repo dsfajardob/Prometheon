@@ -91,7 +91,7 @@ describe('Ask before: undoable actions may skip their confirmation (1440x900)', 
     const fns = renderOverview(flow, findBuiltInFlowGraphTemplate('tpl_parallel_fanout'), saved ? [summaryOf(flow)] : []);
     fireEvent.click(screen.getByTestId('created-flow-menu-flow-a'));
     fireEvent.click(screen.getByTestId('delete-created-flow-flow-a'));
-    expect(screen.getByTestId('flow-confirm-modal').textContent).toContain('Delete');
+    expect(screen.getByTestId('delete-impact-dialog').textContent).toContain('Delete');
     expect(fns.onDeleteFlow).not.toHaveBeenCalled();
   });
 

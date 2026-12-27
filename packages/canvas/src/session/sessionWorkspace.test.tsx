@@ -1286,7 +1286,11 @@ describe('Session-wide pause banner and header controls', () => {
     useSessionStore.getState().setSessions([makeSession({ id: 'ses_pause', status, turns })]);
     render(<Harness initialSessionId="ses_pause" />);
     expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
-    expect(screen.queryByTestId('session-controls-trigger')).toBeNull();
+    // The menu stays for Rename, Archive and Delete; Finish and Cancel leave it.
+    fireEvent.click(screen.getByTestId('session-controls-trigger'));
+    expect(screen.queryByTestId('session-control-finish')).toBeNull();
+    expect(screen.queryByTestId('session-control-cancel')).toBeNull();
+    expect(screen.getByTestId('session-delete')).not.toBeNull();
   });
 });
 

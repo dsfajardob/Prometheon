@@ -72,6 +72,7 @@ import {
   withYoloFlips,
   createPlansApiClient,
   createAssetCatalogApiClient,
+  createRetentionApiClient,
 } from '@prometheon/domain';
 import type {
   ChatApiClient,
@@ -80,6 +81,7 @@ import type {
   GitDeliveryApiClient,
   PictureRequestApiClient,
   QuestionApiClient,
+  RetentionApiClient,
   SessionControlAction,
   Spec002ApiClient,
   Spec003ApiClient,
@@ -87,7 +89,7 @@ import type {
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { ActionMenu, AttachmentHostContext, Button, DropdownMenuItem, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, toast } from '@prometheon/ui';
+import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, toast } from '@prometheon/ui';
 import { projectPictureHost } from '../pictureHost';
 import {
   AlertTriangle,
@@ -114,6 +116,7 @@ import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseB
 import { SessionRoundsBar } from './SessionRoundsBar';
 import { sessionRepeat } from './sessionFormatters';
 import { SessionTurnLine } from './SessionTurnLine';
+import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { IdentityChangedNotice } from '../home/CommitIdentityChip';
 import { DeliveryTimingSelect } from '../workspace/TargetBranchPicker';
@@ -209,6 +212,8 @@ export interface SessionWorkspaceProps {
   readonly eventStreamClient?: EventStreamClient | null | undefined;
   /** The question routes; without one, the daemon's at the API base URL. */
   readonly questionClient?: QuestionApiClient | undefined;
+  /** Archive and the delete preview; by default the daemon's. */
+  readonly retentionClient?: RetentionApiClient | undefined;
 }
 
 const lazySessionViewCache = new WeakMap<
@@ -330,6 +335,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     chatClient,
     eventStreamClient,
     questionClient,
+    retentionClient,
   } = props;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -489,6 +495,23 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const closeChat = useCallback((): void => { setChatOpen(false); }, []);
   const [chatDrafts] = useState<ChatDrafts>(() => new Map());
   const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
+  const retention = useMemo<RetentionApiClient>(() => retentionClient ?? createRetentionApiClient(resolvedApiBaseUrl), [retentionClient, resolvedApiBaseUrl]);
+  const [deleting, setDeleting] = useState<boolean>(false);
+  const [archivedFlip, setArchivedFlip] = useState<{ readonly id: SessionId; readonly archived: boolean } | null>(null);
+  const archived = archivedFlip?.id === session.id ? archivedFlip.archived : session.archived_at_utc_ms != null;
+  const toggleArchived = (): void => {
+    setControlError(null);
+    retention.setArchived('session', session.id, !archived).then(
+      () => { setArchivedFlip({ id: session.id, archived: !archived }); },
+      (err: unknown) => { setControlError(err instanceof Error ? err.message : String(err)); },
+    );
+  };
+  const deleteSession = async (): Promise<void> => {
+    const store = useSessionStore.getState();
+    if (!(await store.deleteSession(session.id, spec003Client))) throw new Error(useSessionStore.getState().errorMessage ?? 'The session was not deleted.');
+    setDeleting(false);
+    onBackToHome();
+  };
   const promptPartsClient = useMemo(() => createPromptPartsClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   // Pictures pasted in the chat, an answer or a review comment go to the session's project.
   const pictureHost = useMemo(() => projectPictureHost(session.project_id, createAssetCatalogApiClient(resolvedApiBaseUrl)), [session.project_id, resolvedApiBaseUrl]);
@@ -1028,29 +1051,42 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           </Popover>
           )}
 
-          {(sessionEnded || repeats) && !canMakeTrigger ? null : (
-            <ActionMenu ariaLabel="Session options" testId="session-controls-trigger" contentTestId="session-controls-menu" align="end">
-              {canMakeTrigger ? (
-                <DropdownMenuItem testId="session-make-trigger" onSelect={handleMakeTrigger}>
-                  <Zap className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  Make a trigger from this session
+          {archived ? <Badge tone="warning" testId="session-archived">Archived</Badge> : null}
+          <ActionMenu ariaLabel="Session options" testId="session-controls-trigger" contentTestId="session-controls-menu" align="end">
+            <DropdownMenuItem testId="session-rename" onSelect={() => { setTitleDraft(session.title); setEditingTitle(true); }}>Rename</DropdownMenuItem>
+            <DropdownMenuItem testId="session-archive" onSelect={toggleArchived}>{archived ? 'Unarchive' : 'Archive'}</DropdownMenuItem>
+            {canMakeTrigger ? (
+              <DropdownMenuItem testId="session-make-trigger" onSelect={handleMakeTrigger}>
+                <Zap className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                Make a trigger from this session
+              </DropdownMenuItem>
+            ) : null}
+            {sessionEnded || repeats ? null : (
+              <>
+                <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { setConfirmControl('finish'); }}>
+                  <span className="flex flex-col">
+                    <span>Finish session</span>
+                    <span className="text-[11px] text-muted-foreground">Steps not done yet are skipped.</span>
+                  </span>
                 </DropdownMenuItem>
-              ) : null}
-              {sessionEnded || repeats ? null : (
-                <>
-                  <DropdownMenuItem testId="session-control-finish" disabled={controlBusy} onSelect={() => { setConfirmControl('finish'); }}>
-                    <span className="flex flex-col">
-                      <span>Finish session</span>
-                      <span className="text-[11px] text-muted-foreground">Steps not done yet are skipped.</span>
-                    </span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem testId="session-control-cancel" destructive disabled={controlBusy} onSelect={() => { setConfirmControl('cancel'); }}>
-                    Cancel session
-                  </DropdownMenuItem>
-                </>
-              )}
-            </ActionMenu>
-          )}
+                <DropdownMenuItem testId="session-control-cancel" destructive disabled={controlBusy} onSelect={() => { setConfirmControl('cancel'); }}>
+                  Cancel session
+                </DropdownMenuItem>
+              </>
+            )}
+            {isChildSession ? null : (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem testId="session-delete" destructive onSelect={() => { setDeleting(true); }}>Delete</DropdownMenuItem>
+              </>
+            )}
+          </ActionMenu>
+          <DeleteImpactDialog
+            target={deleting ? { kind: 'session', id: session.id, name: session.title } : null}
+            client={retention}
+            onCancel={() => { setDeleting(false); }}
+            onConfirm={deleteSession}
+          />
 
           {chatClient === undefined ? null : <SessionChatToggle open={chatOpen} onToggle={toggleChat} />}
 
