@@ -159,7 +159,13 @@ async fn use_counts_guard_delete_and_archive_names_who_runs_a_flow() -> TestResu
             .find(|f| f["id"] == "flw_leaf")
             .map(|f| f["archived_at_utc_ms"].clone())
     };
-    let (_, list) = send(&d, Method::GET, "/api/flows", Value::Null).await?;
+    let (_, list) = send(
+        &d,
+        Method::GET,
+        "/api/flows?include_archived=true",
+        Value::Null,
+    )
+    .await?;
     assert_eq!(
         listed_at(&list),
         Some(archived["archived_at_utc_ms"].clone())
@@ -172,7 +178,13 @@ async fn use_counts_guard_delete_and_archive_names_who_runs_a_flow() -> TestResu
         ..DaemonConfig::default()
     };
     let d = support::start_daemon_without_clis(support::accepted(config)).await?;
-    let (_, list) = send(&d, Method::GET, "/api/flows", Value::Null).await?;
+    let (_, list) = send(
+        &d,
+        Method::GET,
+        "/api/flows?include_archived=true",
+        Value::Null,
+    )
+    .await?;
     assert_eq!(
         listed_at(&list),
         Some(archived["archived_at_utc_ms"].clone())

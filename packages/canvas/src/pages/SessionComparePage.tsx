@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import type { Blake3Hash, CompareTurnSide, ComparedTurn, Session, SessionCompareResponse, SessionId } from '@prometheon/contracts';
 import type { AssetCatalogApiClient, Spec003ApiClient } from '@prometheon/domain';
-import { NativeSelect, SectionHeading } from '@prometheon/ui';
+import { NativeSelect, PageHeader, SectionHeading } from '@prometheon/ui';
 import { AssetComparisonStrip } from '../session/AssetComparisonStrip';
 
 export type SessionCompareClient = Pick<Spec003ApiClient, 'compareSessions' | 'getInvocationDetail'>;
@@ -89,7 +89,7 @@ export function SessionComparePage(props: SessionComparePageProps): ReactElement
 
   return (
     <div data-testid="page-compare" className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-6 text-foreground">
-      <SectionHeading title="Compare sessions" />
+      <PageHeader title="Compare sessions" />
       <div className="grid grid-cols-2 gap-4">
         <NativeSelect id="compare-left" label="Session" testId="compare-left" value={leftId} placeholder="Pick a session" options={leftOptions} onChange={pickLeft} />
         <NativeSelect id="compare-right" label="With" testId="compare-right" value={rightId} placeholder="Pick one of the same flow" options={rightOptions}

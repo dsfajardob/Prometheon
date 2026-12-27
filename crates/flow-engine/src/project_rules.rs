@@ -6,14 +6,14 @@ use std::{
 
 use flow_contracts::{
     AgentId, AgentNotRunnableReason, AgentOverride, AgentProfile, AgentRuntimeConfig,
-    AvailableRoutesResponse, ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt,
-    EdgeInteraction, EdgeKind, EffortId, FallbackList, FieldValidationError, FlowAgentBindingDef,
-    FlowConfigFile, FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot, FlowSlotEdge,
-    FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessDetection,
-    HarnessId, HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId, NodeKind, OutputContract,
-    OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettings, PromptPartOrigin,
-    PromptPartRecord, RagStrategyInfo, SlotReadiness, StepId, ValidationError,
-    documents_of_record_paths, ports,
+    AvailableRoutesResponse, Blake3Hash, ComposedPromptBundle, ComposedPromptPart,
+    ComposedSystemPrompt, EdgeInteraction, EdgeKind, EffortId, FallbackList, FieldValidationError,
+    FlowAgentBindingDef, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot,
+    FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode,
+    HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId,
+    NodeKind, OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding,
+    ProjectSettings, PromptPartOrigin, PromptPartRecord, RagStrategyInfo, SlotReadiness, StepId,
+    ValidationError, documents_of_record_paths, ports,
 };
 
 use crate::{
@@ -407,6 +407,85 @@ fn render_project_folders_summary(project: &Project) -> String {
     }
 
     out
+}
+
+/// A file the person attached at launch, as an agent's brief names it. `picture` is its
+/// workspace CAS address when it is a picture stored there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BriefAttachment {
+    pub name: String,
+    pub picture: Option<Blake3Hash>,
+}
+
+/// The brief with the launch's attached files: an agent whose CLI reads pictures is handed each
+/// stored picture as its picture line `![name](cas:<hash>)`, which points at its read-only copy
+/// when the node starts (one way for every picture, [`crate::cas_pictures`]); every other file,
+/// and every file for an agent that cannot, is named by its file name. No attachment leaves the
+/// brief as it is.
+#[must_use]
+fn brief_with_attachments(brief: &str, files: &[BriefAttachment], reads_images: bool) -> String {
+    if files.is_empty() {
+        return brief.to_owned();
+    }
+    let (pictures, named): (Vec<&BriefAttachment>, Vec<&BriefAttachment>) =
+        (files.iter()).partition(|f| reads_images && f.picture.is_some());
+    let mut out = brief.trim_end().to_owned();
+    let mut section = |heading: &str, items: Vec<String>| {
+        if items.is_empty() {
+            return;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(heading);
+        for item in items {
+            out.push_str("\n- ");
+            out.push_str(&item);
+        }
+    };
+    let lines = (pictures.iter())
+        .filter_map(|f| {
+            Some(crate::cas_pictures::cas_picture_line(
+                &f.name,
+                f.picture.as_ref()?,
+            ))
+        })
+        .collect();
+    section("## Attached pictures (open each file to see it)", lines);
+    section(
+        "## Attached files",
+        named.iter().map(|f| f.name.clone()).collect(),
+    );
+    out
+}
+
+/// Names the launch's attached files in the brief of each agent node in `reads_images` (the
+/// planned ones): pictures by their picture line where the value is `true`, every file by its
+/// name otherwise. A node with no brief is left alone.
+pub fn attach_files_to_briefs(
+    flow: &mut FlowGraph,
+    files: &[BriefAttachment],
+    reads_images: &BTreeMap<NodeId, bool>,
+) {
+    if files.is_empty() {
+        return;
+    }
+    for node in &mut flow.nodes {
+        let (
+            NodeKind::Harness {
+                static_vars: Some(vars),
+                ..
+            },
+            Some(&reads),
+        ) = (&mut node.kind, reads_images.get(&node.id))
+        else {
+            continue;
+        };
+        let Some(brief) = vars.get_mut("brief") else {
+            continue;
+        };
+        *brief = brief_with_attachments(brief, files, reads);
+    }
 }
 
 // ─── 3. PROMPT TEMPLATE RENDERER ────────────────────────────────────────────
@@ -1664,6 +1743,100 @@ mod tests {
     use super::*;
     use crate::validate_flow;
 
+    /// Stored pictures go by their CAS path to an agent that reads pictures; every other file,
+    /// and every file for one that cannot, goes by its name; an agent not planned, or with no
+    /// brief, and a launch with no file change nothing.
+    #[test]
+    fn attached_files_go_into_each_brief_by_path_or_by_name() {
+        let agent = |id: &str, brief: Option<&str>| {
+            let statics = brief
+                .map(|b| ("brief".to_owned(), b.to_owned()))
+                .into_iter();
+            let kind = NodeKind::Harness {
+                cli_bin: "fake-cli".to_owned(),
+                args_template: Vec::new(),
+                prompt_template: "{{brief}}".to_owned(),
+                output_globs: Vec::new(),
+                agent_id: None,
+                harness_id: None,
+                env: None,
+                scratch_files: None,
+                stdin: None,
+                static_vars: Some(statics.collect()),
+            };
+            let (inputs, outputs) = flow_contracts::default_ports_for_kind(&kind);
+            FlowNode {
+                id: NodeId::from(id),
+                label: id.to_owned(),
+                position: flow_contracts::NodePosition::default(),
+                kind,
+                inputs,
+                outputs,
+                ui_meta: None,
+            }
+        };
+        let ids = ["sees", "blind", "unplanned", "no_brief"];
+        let mut flow = FlowGraph {
+            nodes: ids
+                .map(|id| agent(id, (id != "no_brief").then_some("Fix it\n")))
+                .to_vec(),
+            id: flow_contracts::FlowId::from("flw_attach"),
+            name: String::new(),
+            description: String::new(),
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        let reads = [("sees", true), ("blind", false), ("no_brief", true)]
+            .map(|(id, reads)| (NodeId::from(id), reads));
+        let files = [
+            BriefAttachment {
+                name: "shot.png".to_owned(),
+                picture: Some(Blake3Hash::new("ab".repeat(32))),
+            },
+            BriefAttachment {
+                name: "notes.md".to_owned(),
+                picture: None,
+            },
+        ];
+        let reads = BTreeMap::from(reads);
+        attach_files_to_briefs(&mut flow, &files, &reads);
+        let pictures = format!(
+            "## Attached pictures (open each file to see it)\n- ![shot.png](cas:{})",
+            "ab".repeat(32)
+        );
+        let brief_of = |flow: &FlowGraph, id: &str| match &flow
+            .nodes
+            .iter()
+            .find(|n| n.id.as_str() == id)
+            .map(|n| &n.kind)
+        {
+            Some(NodeKind::Harness { static_vars, .. }) => {
+                static_vars.as_ref().and_then(|v| v.get("brief").cloned())
+            }
+            _ => None,
+        };
+        let expected = [
+            (
+                "sees",
+                Some(format!(
+                    "Fix it\n\n{pictures}\n\n## Attached files\n- notes.md"
+                )),
+            ),
+            (
+                "blind",
+                Some("Fix it\n\n## Attached files\n- shot.png\n- notes.md".to_owned()),
+            ),
+            ("unplanned", Some("Fix it\n".to_owned())),
+            ("no_brief", None),
+        ];
+        for (id, brief) in expected {
+            assert_eq!(brief_of(&flow, id), brief, "{id}");
+        }
+        let before = flow.clone();
+        attach_files_to_briefs(&mut flow, &[], &reads);
+        assert_eq!(flow, before);
+    }
+
     fn sample_project(core_instruction: &str) -> Project {
         Project {
             id: ProjectId::from("prj_01TESTPROJECT00000000000000"),
@@ -1726,6 +1899,8 @@ mod tests {
             updated_at_utc_ms: 1_700_000_000_000,
             available: None,
             settings: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         }
     }
 
@@ -1888,6 +2063,8 @@ mod tests {
             created_at_utc_ms: 1_700_000_000_000,
             updated_at_utc_ms: 1_700_000_000_000,
             loop_guard: None,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         }
     }
 

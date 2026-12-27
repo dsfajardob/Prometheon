@@ -238,7 +238,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
             </div>
           ) : null}
           <div className="flex items-center justify-between gap-2">
-            {commentSaved ? <span role="status" data-testid={`${testIdPrefix}-comment-saved`} className="text-[11px] text-status-success">Preview note added</span> : <span className="text-[11px] text-muted-foreground">Paste an image to attach a CAS screenshot reference.</span>}
+            {commentSaved ? <span role="status" data-testid={`${testIdPrefix}-comment-saved`} className="text-[11px] text-status-success">Preview note added</span> : <span className="text-[11px] text-muted-foreground">Paste a picture to attach it.</span>}
             <Button type="submit" variant="secondary" size="xs" testId={`${testIdPrefix}-comment-submit`} disabled={commentBusy || (commentDraft.trim().length === 0 && attachments.length === 0)}>Add preview note</Button>
           </div>
         </form>

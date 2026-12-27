@@ -373,6 +373,8 @@ pub fn agent_profile_from_config_file(
             created_at_utc_ms: ts_ms,
             updated_at_utc_ms: ts_ms,
             loop_guard: cfg.loop_guard,
+            archived_at_utc_ms: None,
+            deleted_at_utc_ms: None,
         });
     }
 
@@ -479,6 +481,8 @@ pub fn agent_profile_from_config_file(
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
         loop_guard: cfg.loop_guard,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     })
 }
 

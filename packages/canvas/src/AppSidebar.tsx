@@ -1,19 +1,26 @@
-import { useMemo, useState } from 'react';
-import type { FormEvent, ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactElement } from 'react';
 import type {
-  BrowseDirectoryResponse,
   FlowId,
   FlowSummary,
   Project,
   PluginSurfaceScope,
   ProjectId,
+  Session,
+  SessionStatus,
+  TriggerConfig,
 } from '@prometheon/contracts';
 import { selectPluginSurfaces } from '@prometheon/contracts';
 import {
   APP_PAGES,
+  SIDEBAR_WIDTH_MAX_PX,
+  SIDEBAR_WIDTH_MIN_PX,
+  anySidebarItemArchived,
   createPlanMeterClient,
   createSpec002ApiClient,
   createSpec003ApiClient,
+  projectRowSessions,
+  sidebarListItems,
   useAgentRosterStore,
   useNavigationStore,
   usePluginsStore,
@@ -23,9 +30,12 @@ import {
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { AppPage, PlanMeterClient, PluginsApiClient, RecoveryClient, Spec002ApiClient } from '@prometheon/domain';
-import { Button, Dialog, DialogContent, FolderPickerModal, ThemeToggle, Tooltip, TooltipContent, TooltipTrigger } from '@prometheon/ui';
+import type { AppPage, PlanMeterClient, PluginsApiClient, RecoveryClient, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import { Button, Dialog, DialogContent, StatusIndicator, Tooltip, TooltipContent, TooltipTrigger } from '@prometheon/ui';
+import type { StatusShape } from '@prometheon/ui';
 import {
+  Archive,
+  BookA,
   BookOpen,
   Bot,
   ChevronDown,
@@ -33,7 +43,6 @@ import {
   Eye,
   Folder,
   FolderGit2,
-  FolderOpen,
   FolderPlus,
   GitBranch,
   HardDrive,
@@ -43,20 +52,20 @@ import {
   OctagonX,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
+  Pin,
   Puzzle,
   Search,
   Settings,
   Sparkles,
-  Trash2,
   Workflow,
-  X,
+  Zap,
   Gauge,
 } from 'lucide-react';
 import { resolveApiBaseUrl } from './origin';
 import { PlanMeterStrip } from './plans/PlanMeterStrip';
 import { defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { PluginSurfaceView, createPluginHostApi } from './plugins/PluginSlotHost';
+import { SidebarFooter } from './SidebarFooter';
 import { FolderUnavailableNote } from './workspace/FolderUnavailableNote';
 import { getPrimaryFolder, sortProjectsByRecency } from './workspace/shared';
 
@@ -64,8 +73,6 @@ export interface AppSidebarProps {
   readonly savedFlows: readonly FlowSummary[];
   readonly activeFlowId: FlowId;
   readonly onSelectFlow: (flowId: FlowId) => void;
-  readonly onCreateNewFlowForProject: (project: Project) => void;
-  readonly onApplyProjectRepo: (project: Project) => void;
   readonly onSelectWorkspaceProject?: (projectId: ProjectId | null) => void;
   readonly onOpenAgentLibrary?: () => void;
   readonly spec002Client?: Spec002ApiClient | undefined;
@@ -75,15 +82,94 @@ export interface AppSidebarProps {
   readonly pluginsClient?: PluginsApiClient | undefined;
   /** The plan windows of the meter strip; by default the daemon here when a daemon client is given. */
   readonly planMeterClient?: PlanMeterClient | null | undefined;
-  readonly onBrowseDirectory?:
-    | ((
-        path?: string,
-        includeHidden?: boolean,
-      ) => Promise<BrowseDirectoryResponse>)
-    | undefined;
-  readonly onCreateDirectory?:
-    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
-    | undefined;
+  /** Reads an expanded project's triggers; by default the session store's client. */
+  readonly triggersClient?: Pick<Spec003ApiClient, 'listProjectTriggers'> | undefined;
+}
+
+/** Below this many projects and flows together, the list is short enough to need no search. */
+const SEARCH_FROM_ITEMS = 5;
+/** Sessions an expanded project row shows before "Show all". */
+const ROW_SESSIONS = 3;
+const RESIZE_STEP_PX = 16;
+
+const SESSION_SHAPE: Readonly<Record<SessionStatus, StatusShape>> = {
+  Running: 'running',
+  Pausing: 'idle',
+  BetweenRounds: 'waiting',
+  NeedsYou: 'blocked',
+  BlockedNeedsYou: 'blocked',
+  Paused: 'idle',
+  Completed: 'done',
+  Failed: 'failed',
+  Stopped: 'skipped',
+  StoppedAtLimit: 'stuck',
+  Cancelled: 'skipped',
+};
+
+function PinToggle(props: { readonly pinned: boolean; readonly name: string; readonly testId: string; readonly onToggle: () => void }): ReactElement {
+  const label = `${props.pinned ? 'Unpin' : 'Pin'} ${props.name}`;
+  return (
+    <button
+      type="button" data-testid={props.testId} aria-pressed={props.pinned} aria-label={label} title={label} onClick={props.onToggle}
+      className={props.pinned
+        ? 'mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center self-start rounded text-foreground transition-colors hover:bg-sidebar-accent'
+        : 'mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center self-start rounded text-muted-foreground opacity-0 transition-[opacity,color] group-hover:opacity-100 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:opacity-100'}
+    >
+      <Pin className="h-3 w-3" aria-hidden="true" />
+    </button>
+  );
+}
+
+const ROW_LINK = 'flex h-6 w-full cursor-pointer items-center gap-2 rounded px-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground';
+
+/** An expanded project row: its sessions (those still going on first) and its triggers. */
+function ProjectRowDetail(props: {
+  readonly project: Project;
+  readonly sessions: readonly Session[];
+  readonly triggers: readonly TriggerConfig[];
+  readonly onOpenProject: (projectId: ProjectId) => void;
+}): ReactElement {
+  const { project, triggers, onOpenProject } = props;
+  const { shown, total } = projectRowSessions(props.sessions, project.id, ROW_SESSIONS);
+  return (
+    <div data-testid={`sidebar-project-detail-${project.id}`} className="space-y-px pb-1 pl-6">
+      {shown.map((session) => {
+        const done = session.cards.filter((card) => card.column === 'Done').length;
+        return (
+          <button
+            key={session.id} type="button" data-testid={`sidebar-session-${session.id}`}
+            onClick={(): void => { useNavigationStore.getState().openSession(session.id); }} className={ROW_LINK}
+          >
+            <StatusIndicator shape={SESSION_SHAPE[session.status]} testId={`sidebar-session-status-${session.id}`} />
+            <span className="min-w-0 flex-1 truncate">{session.title}</span>
+            {session.cards.length > 0 ? (
+              <span data-testid={`sidebar-session-cards-${session.id}`} aria-label={`${String(done)} of ${String(session.cards.length)} cards done`} className="shrink-0 tabular-nums text-muted-foreground/70">
+                {`${String(done)}/${String(session.cards.length)}`}
+              </span>
+            ) : null}
+          </button>
+        );
+      })}
+      {total > shown.length ? (
+        <button
+          type="button" data-testid={`sidebar-project-show-all-${project.id}`} className={`${ROW_LINK} text-primary`}
+          onClick={(): void => { useProjectStore.getState().setActiveTab('sessions'); onOpenProject(project.id); }}
+        >
+          {`Show all ${String(total)}`}
+        </button>
+      ) : null}
+      {triggers.map((trigger) => (
+        <button
+          key={trigger.id} type="button" data-testid={`sidebar-trigger-${trigger.id}`} data-enabled={trigger.enabled ? 'true' : 'false'}
+          onClick={(): void => { useProjectStore.getState().focusTrigger(trigger.id); onOpenProject(project.id); }} className={ROW_LINK}
+        >
+          <Zap className={trigger.enabled ? 'h-3 w-3 shrink-0 text-status-accent' : 'h-3 w-3 shrink-0'} aria-hidden="true" />
+          <span className="truncate">{trigger.name}</span>
+        </button>
+      ))}
+      {total === 0 && triggers.length === 0 ? <p className="px-1.5 py-1 text-[11px] text-muted-foreground/70">No sessions yet</p> : null}
+    </div>
+  );
 }
 
 const APP_SCOPE: PluginSurfaceScope = { kind: 'app' };
@@ -152,6 +238,12 @@ function getNavPageMeta(page: AppPage): NavPageMeta {
         testId: 'nav-item-settings',
         icon: <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
+    case 'glossary':
+      return {
+        label: 'Glossary',
+        testId: 'nav-item-glossary',
+        icon: <BookA className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
     case 'plans':
       return {
         label: 'Plans',
@@ -192,20 +284,25 @@ function WatchLiveIndicator(props: {
   );
 }
 
+/** The sidebar's fold button: `[` folds the sidebar and leaves the focus here, as a click does. */
+export const SIDEBAR_TOGGLE_ID = 'app-sidebar-toggle';
+
+/** `[`: folds or opens the sidebar and puts the focus on its fold button. */
+export function toggleSidebarFromKeyboard(): void {
+  useNavigationStore.getState().toggleSidebar();
+  document.getElementById(SIDEBAR_TOGGLE_ID)?.focus();
+}
+
 export function AppSidebar(props: AppSidebarProps): ReactElement {
   const {
     savedFlows,
     activeFlowId,
     onSelectFlow,
-    onCreateNewFlowForProject,
-    onApplyProjectRepo,
     onSelectWorkspaceProject,
     onOpenAgentLibrary,
     spec002Client,
     recoveryClient,
     pluginsClient,
-    onBrowseDirectory,
-    onCreateDirectory,
   } = props;
 
   const activePage = useNavigationStore((state) => state.activePage);
@@ -277,7 +374,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       setStopError(error);
     });
   };
-  const stopHint = stopError !== null ? `Could not stop everything: ${stopError}` : 'Pause every session, cut its runs and hold triggers back';
+  const stopHint = stopError !== null ? `Could not stop everything: ${stopError}` : 'pause every session, cut its runs and hold triggers back';
 
   const attentionCount = useAttentionStore(selectAttentionCount);
 
@@ -314,98 +411,44 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   };
 
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [isAddingProject, setIsAddingProject] = useState<boolean>(false);
-  const [isFolderPickerOpen, setIsFolderPickerOpen] = useState<boolean>(false);
-  const [projectName, setProjectName] = useState<string>('');
-  const [projectRepoPath, setProjectRepoPath] = useState<string>('');
-  const [projectDescription, setProjectDescription] = useState<string>('');
-  const [formError, setFormError] = useState<string | null>(null);
+  const sidebarWidthPx = useNavigationStore((state) => state.sidebarWidthPx);
+  const pinnedProjectIds = useNavigationStore((state) => state.pinnedProjectIds);
+  const pinnedFlowIds = useNavigationStore((state) => state.pinnedFlowIds);
+  const expandedProjectIds = useNavigationStore((state) => state.expandedProjectIds);
+  const showArchived = useNavigationStore((state) => state.showArchived);
+  const sessions = useSessionStore((state) => state.sessions);
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const shownProjects = sidebarListItems(sortedWorkspaceProjects, {
+    query: normalizedQuery, showArchived, pinnedIds: pinnedProjectIds,
+    searchText: (project) => `${project.root_path} ${project.description}`,
+  });
+  const shownFlows = sidebarListItems(savedFlows, { query: normalizedQuery, showArchived, pinnedIds: pinnedFlowIds });
+  // No dead control: Show archived appears only once something listed is archived.
+  const archivedListed = anySidebarItemArchived(projects) || anySidebarItemArchived(savedFlows);
 
-  const normalizedQuery =
-    projects.length > 1 ? searchQuery.trim().toLowerCase() : '';
-  const filteredProjects =
-    normalizedQuery.length === 0
-      ? projects
-      : projects.filter(
-          (project) =>
-            project.name.toLowerCase().includes(normalizedQuery) ||
-            project.root_path.toLowerCase().includes(normalizedQuery) ||
-            project.description.toLowerCase().includes(normalizedQuery),
-        );
-
-  const handleToggleAddProject = (): void => {
-    setIsAddingProject((prev) => !prev);
-    setFormError(null);
-  };
-
-  const handleCancelAddProject = (): void => {
-    setIsAddingProject(false);
-    setProjectName('');
-    setProjectRepoPath('');
-    setProjectDescription('');
-    setFormError(null);
-  };
-
-  const handleAddProjectSubmit = async (
-    event: FormEvent<HTMLFormElement>,
-  ): Promise<void> => {
-    event.preventDefault();
-    const trimmedName = projectName.trim();
-    const trimmedPath = projectRepoPath.trim();
-    const trimmedDesc = projectDescription.trim();
-
-    if (trimmedName.length === 0) {
-      setFormError('Project name is required.');
-      return;
+  // A project's triggers are read once, when its row is first expanded (or was left expanded).
+  const triggersClient = props.triggersClient ?? sessionClient;
+  const [projectTriggers, setProjectTriggers] = useState<Readonly<Record<string, readonly TriggerConfig[]>>>({});
+  const requestedTriggers = useRef<Set<string>>(new Set());
+  useEffect((): void => {
+    const client = triggersClient;
+    if (client?.listProjectTriggers === undefined) return;
+    for (const projectId of expandedProjectIds) {
+      if (requestedTriggers.current.has(projectId)) continue;
+      requestedTriggers.current.add(projectId);
+      client.listProjectTriggers(projectId).then((triggers): void => {
+        setProjectTriggers((prev) => ({ ...prev, [projectId]: triggers }));
+      }, (): void => undefined);
     }
-    if (trimmedPath.length === 0) {
-      setFormError('Local Git repository path is required.');
-      return;
-    }
+  }, [expandedProjectIds, triggersClient]);
 
-    const created = await useProjectStore
-      .getState()
-      .createProject(resolvedSpec002Client, {
-        name: trimmedName,
-        description: trimmedDesc,
-        root_path: trimmedPath,
-      });
-    if (created === null) {
-      setFormError(
-        useProjectStore.getState().errorMessage ?? 'Failed to add project.',
-      );
-      return;
-    }
-    setProjectName('');
-    setProjectRepoPath('');
-    setProjectDescription('');
-    setFormError(null);
-    setIsAddingProject(false);
+  const drag = useRef<{ readonly startX: number; readonly startWidth: number } | null>(null);
+  // A drag saves the width once, when it ends, not at every pointer move.
+  const endDrag = (): void => {
+    if (drag.current === null) return;
+    drag.current = null;
+    useNavigationStore.getState().setSidebarWidth(useNavigationStore.getState().sidebarWidthPx);
   };
-
-  const browseHandler = useMemo(
-    () =>
-      onBrowseDirectory ??
-      ((): Promise<BrowseDirectoryResponse> =>
-        Promise.reject(
-          new Error(
-            'Unable to reach the local daemon to browse folders. Start the daemon or enter a folder path directly.',
-          ),
-        )),
-    [onBrowseDirectory],
-  );
-
-  const createFolderHandler = useMemo(
-    () =>
-      onCreateDirectory !== undefined
-        ? (
-            parentPath: string,
-            folderName: string,
-          ): Promise<BrowseDirectoryResponse> =>
-            onCreateDirectory(parentPath, folderName)
-        : undefined,
-    [onCreateDirectory],
-  );
 
   return (
     <aside
@@ -414,9 +457,33 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       className={
         sidebarCollapsed
           ? 'flex h-full w-14 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground select-none transition-[width] duration-150'
-          : 'flex h-full w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground select-none transition-[width] duration-150'
+          : 'relative flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground select-none'
       }
+      {...(sidebarCollapsed ? {} : { style: { width: `${String(sidebarWidthPx)}px` } })}
     >
+      {sidebarCollapsed ? null : (
+        <div
+          role="separator" aria-orientation="vertical" aria-label="Sidebar width" tabIndex={0} data-testid="sidebar-resize-handle"
+          aria-valuemin={SIDEBAR_WIDTH_MIN_PX} aria-valuemax={SIDEBAR_WIDTH_MAX_PX} aria-valuenow={sidebarWidthPx}
+          onPointerDown={(event): void => {
+            drag.current = { startX: event.clientX, startWidth: sidebarWidthPx };
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+          }}
+          onPointerMove={(event): void => {
+            const start = drag.current;
+            if (start !== null) useNavigationStore.getState().setSidebarWidth(start.startWidth + event.clientX - start.startX, false);
+          }}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onKeyDown={(event): void => {
+            const step = event.key === 'ArrowRight' ? RESIZE_STEP_PX : event.key === 'ArrowLeft' ? -RESIZE_STEP_PX : 0;
+            if (step === 0) return;
+            event.preventDefault();
+            useNavigationStore.getState().setSidebarWidth(sidebarWidthPx + step);
+          }}
+          className="absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize transition-colors hover:bg-ring/20 focus-visible:bg-ring/40 focus-visible:outline-none"
+        />
+      )}
       {/* Top Header */}
       <div
         className={
@@ -441,6 +508,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
 
         <button
           type="button"
+          id={SIDEBAR_TOGGLE_ID}
           data-testid="sidebar-toggle"
           aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
@@ -537,22 +605,31 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
         ))}
       </nav>
 
-      {/* Folder-Backed Project Switcher & Global Agent Library Shortcut */}
+      {/* One project list: each row opens its project, and expands to its sessions and triggers; flows below. */}
       <section
         data-testid="workspace-project-switcher"
-        aria-label="Folder-backed project switcher"
-        className={
-          sidebarCollapsed
-            ? 'hidden'
-            : 'shrink-0 space-y-1 px-2 pt-3 pb-2'
-        }
+        aria-label="Projects and flows"
+        className="flex min-h-0 flex-1 flex-col"
       >
-        {sidebarCollapsed ? null : (
-          <>
+        {sidebarCollapsed ? (
+          <div className="flex flex-col items-center px-2">
+            <button
+              type="button"
+              data-testid="projects-expand-button"
+              aria-label="Expand sidebar to browse projects"
+              title="Projects"
+              onClick={(): void => {
+                useNavigationStore.getState().setSidebarCollapsed(false);
+              }}
+              className="flex h-8 w-full cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+            >
+              <Folder className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        ) : (
+          <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-px overflow-y-auto px-2 pt-3 pb-3">
             <div className="flex h-6 items-center justify-between pr-0.5 pl-2.5">
-              <span className="text-[11px] font-medium text-muted-foreground/80">
-                Workspaces
-              </span>
+              <span className="text-[11px] font-medium text-muted-foreground/80">Projects</span>
               <button
                 type="button"
                 data-testid="sidebar-all-workspaces-button"
@@ -567,7 +644,24 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               </button>
             </div>
 
-            {sortedWorkspaceProjects.length === 0 ? (
+            {projects.length + savedFlows.length > SEARCH_FROM_ITEMS ? (
+              <div className="relative flex items-center px-0.5 pb-1">
+                <Search className="pointer-events-none absolute left-2.5 h-3 w-3 text-muted-foreground" aria-hidden="true" />
+                <input
+                  type="text"
+                  data-testid="sidebar-search-input"
+                  aria-label="Search projects and flows"
+                  value={searchQuery}
+                  onChange={(event): void => {
+                    setSearchQuery(event.target.value);
+                  }}
+                  placeholder="Search projects and flows"
+                  className="h-7 w-full rounded-md border border-input bg-field pr-2 pl-6 text-[11px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
+                />
+              </div>
+            ) : null}
+
+            {projects.length === 0 ? (
               <button
                 type="button"
                 data-testid="sidebar-open-folder-button"
@@ -579,20 +673,33 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                 <FolderPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span className="truncate">Open a folder…</span>
               </button>
-            ) : (
-              <div className="prometheon-sidebar-scroll max-h-44 space-y-px overflow-y-auto">
-                {sortedWorkspaceProjects.map((workspaceProject) => {
-                  const primaryFolder = getPrimaryFolder(workspaceProject);
-                  const gitBranch = primaryFolder?.git_branch ?? null;
-                  const hasGitBranch =
-                    gitBranch !== null && gitBranch.trim().length > 0;
-                  const isWorkspaceActive =
-                    activePage === 'home' &&
-                    activeProjectId === workspaceProject.id;
+            ) : null}
+            {shownProjects.map((workspaceProject) => {
+              const primaryFolder = getPrimaryFolder(workspaceProject);
+              const gitBranch = primaryFolder?.git_branch ?? null;
+              const hasGitBranch =
+                gitBranch !== null && gitBranch.trim().length > 0;
+              const isWorkspaceActive =
+                activePage === 'home' &&
+                activeProjectId === workspaceProject.id;
+              const expanded = expandedProjectIds.includes(workspaceProject.id);
 
-                  return (
+              return (
+                <div key={workspaceProject.id} data-archived={workspaceProject.archived_at_utc_ms != null ? 'true' : 'false'}>
+                  <div className="group flex items-start gap-0.5">
                     <button
-                      key={workspaceProject.id}
+                      type="button"
+                      data-testid={`sidebar-project-expand-${workspaceProject.id}`}
+                      aria-expanded={expanded}
+                      aria-label={`${expanded ? 'Hide' : 'Show'} the sessions of ${workspaceProject.name}`}
+                      onClick={(): void => {
+                        useNavigationStore.getState().toggleExpandedProject(workspaceProject.id);
+                      }}
+                      className="mt-1.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                    >
+                      {expanded ? <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
+                    </button>
+                    <button
                       type="button"
                       data-testid={`workspace-switcher-item-${workspaceProject.id}`}
                       data-active={isWorkspaceActive ? 'true' : 'false'}
@@ -604,12 +711,12 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       }}
                       className={
                         isWorkspaceActive
-                          ? 'flex w-full cursor-pointer flex-col gap-0.5 rounded-md bg-primary/14 px-2.5 py-1.5 text-left transition-colors'
-                          : 'flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-sidebar-accent'
+                          ? 'flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-md bg-primary/14 px-1.5 py-1.5 text-left transition-colors'
+                          : 'flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-md px-1.5 py-1.5 text-left transition-colors hover:bg-sidebar-accent'
                       }
                     >
                       <div className="flex min-w-0 items-center justify-between gap-1.5">
-                        <span className="inline-flex min-w-0 items-center gap-2.5">
+                        <span className="inline-flex min-w-0 items-center gap-2">
                           <FolderGit2
                             className={
                               isWorkspaceActive
@@ -618,7 +725,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                             }
                             aria-hidden="true"
                           />
-                          <span className="truncate text-[13px] font-medium text-sidebar-foreground">
+                          <span className={workspaceProject.archived_at_utc_ms != null ? 'truncate text-[13px] font-medium text-muted-foreground' : 'truncate text-[13px] font-medium text-sidebar-foreground'}>
                             {workspaceProject.name}
                           </span>
                         </span>
@@ -656,21 +763,37 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       <span
                         data-testid={`workspace-switcher-root-${workspaceProject.id}`}
                         title={workspaceProject.root_path}
-                        className="block max-w-full truncate pl-[26px] font-mono text-[10px] text-muted-foreground/70"
+                        className="block max-w-full truncate pl-6 font-mono text-[10px] text-muted-foreground/70"
                       >
                         {workspaceProject.root_path}
                       </span>
                       {workspaceProject.available === false ? (
                         <FolderUnavailableNote
                           testId={`workspace-switcher-unavailable-${workspaceProject.id}`}
-                          className="block truncate pl-[26px]"
+                          className="block truncate pl-6"
                         />
                       ) : null}
                     </button>
-                  );
-                })}
-              </div>
-            )}
+                    <PinToggle
+                      pinned={pinnedProjectIds.includes(workspaceProject.id)} name={workspaceProject.name}
+                      testId={`sidebar-pin-project-${workspaceProject.id}`}
+                      onToggle={(): void => { useNavigationStore.getState().togglePinnedProject(workspaceProject.id); }}
+                    />
+                  </div>
+                  {expanded ? (
+                    <ProjectRowDetail
+                      project={workspaceProject}
+                      sessions={sessions}
+                      triggers={projectTriggers[workspaceProject.id] ?? []}
+                      onOpenProject={handleOpenWorkspaceProject}
+                    />
+                  ) : null}
+                </div>
+              );
+            })}
+            {projects.length > 0 && shownProjects.length === 0 && normalizedQuery.length > 0 ? (
+              <p className="px-2.5 py-1.5 text-[11px] text-muted-foreground">No projects match "{searchQuery.trim()}"</p>
+            ) : null}
 
             <button
               type="button"
@@ -691,364 +814,53 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                 {String(globalAgentCount)}
               </span>
             </button>
-          </>
-        )}
-      </section>
 
-      {/* Projects Browser */}
-      <section
-        data-testid="projects-browser"
-        aria-label="Projects browser"
-        className="flex min-h-0 flex-1 flex-col"
-      >
-        {sidebarCollapsed ? (
-          <div className="flex flex-col items-center px-2">
-            <button
-              type="button"
-              data-testid="projects-expand-button"
-              aria-label="Expand sidebar to browse projects"
-              title="Projects"
-              onClick={(): void => {
-                useNavigationStore.getState().setSidebarCollapsed(false);
-              }}
-              className="flex h-8 w-full cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-            >
-              <Folder className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="flex h-6 shrink-0 items-center justify-between pr-2.5 pl-[18px] mt-3 mb-1">
-              <span className="text-[11px] font-medium text-muted-foreground/80">
-                Projects
-              </span>
+            {shownFlows.length > 0 ? (
+              <div className="flex h-6 items-center pt-3 pl-2.5 text-[11px] font-medium text-muted-foreground/80">Flows</div>
+            ) : null}
+            {shownFlows.map((flow) => (
+              <div key={flow.id} data-archived={flow.archived_at_utc_ms != null ? 'true' : 'false'} className="group flex items-center gap-0.5">
+                <button
+                  type="button"
+                  data-testid={`sidebar-flow-${flow.id}`}
+                  onClick={(): void => {
+                    onSelectFlow(flow.id);
+                  }}
+                  className={
+                    activePage === 'flows' && flow.id === activeFlowId
+                      ? 'flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md bg-primary/14 px-2.5 text-left text-[12px] font-medium text-foreground'
+                      : 'flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-[12px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+                  }
+                >
+                  <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{flow.name}</span>
+                </button>
+                <PinToggle
+                  pinned={pinnedFlowIds.includes(flow.id)} name={flow.name} testId={`sidebar-pin-flow-${flow.id}`}
+                  onToggle={(): void => { useNavigationStore.getState().togglePinnedFlow(flow.id); }}
+                />
+              </div>
+            ))}
+
+            {archivedListed ? (
               <button
                 type="button"
-                data-testid="projects-add-toggle"
-                title="Add local Git project"
-                aria-label="Add local Git project"
-                onClick={handleToggleAddProject}
-                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                data-testid="sidebar-show-archived"
+                aria-pressed={showArchived}
+                onClick={(): void => { useNavigationStore.getState().setShowArchived(!showArchived); }}
+                className="mt-2 flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
               >
-                {isAddingProject ? (
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
+                <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                {showArchived ? 'Hide archived' : 'Show archived'}
               </button>
-            </div>
-
-            {projects.length > 1 ? (
-              <div className="shrink-0 px-2.5 pb-2">
-                <div className="relative flex items-center">
-                  <Search
-                    className="pointer-events-none absolute left-2 h-3 w-3 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="text"
-                    data-testid="projects-search-input"
-                    aria-label="Filter projects"
-                    value={searchQuery}
-                    onChange={(event): void => {
-                      setSearchQuery(event.target.value);
-                    }}
-                    placeholder="Filter projects..."
-                    className="h-7 w-full rounded-md border border-input bg-field pr-2 pl-6 text-[11px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
-                  />
-                </div>
-              </div>
             ) : null}
-
-            {isAddingProject ? (
-              <form
-                data-testid="project-add-form"
-                onSubmit={(event): void => {
-                  void handleAddProjectSubmit(event);
-                }}
-                className="mx-2 mb-2 shrink-0 space-y-2 rounded-lg bg-card p-2.5 shadow-card"
-              >
-                <div className="space-y-1">
-                  <label
-                    htmlFor="sidebar-project-name"
-                    className="block text-[11px] font-medium text-muted-foreground"
-                  >
-                    Project Name
-                  </label>
-                  <input
-                    id="sidebar-project-name"
-                    type="text"
-                    data-testid="project-name-input"
-                    value={projectName}
-                    onChange={(event): void => {
-                      setProjectName(event.target.value);
-                      if (formError !== null) {
-                        setFormError(null);
-                      }
-                    }}
-                    placeholder="e.g. Prometheon Core"
-                    className="h-7 w-full rounded-md border border-input bg-field px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor="sidebar-project-path"
-                    className="block text-[11px] font-medium text-muted-foreground"
-                  >
-                    Local Git Repo Path
-                  </label>
-                  <div className="flex items-center gap-1">
-                    <input
-                      id="sidebar-project-path"
-                      type="text"
-                      data-testid="project-path-input"
-                      value={projectRepoPath}
-                      onChange={(event): void => {
-                        setProjectRepoPath(event.target.value);
-                        if (formError !== null) {
-                          setFormError(null);
-                        }
-                      }}
-                      placeholder="/path/to/local/repo"
-                      className="h-7 min-w-0 flex-1 rounded-md border border-input bg-field px-2 font-mono text-[11px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
-                    />
-                    <button
-                      type="button"
-                      data-testid="sidebar-project-browse-button"
-                      aria-label="Browse folder"
-                      title="Browse folder"
-                      onClick={(): void => {
-                        setIsFolderPickerOpen(true);
-                      }}
-                      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md bg-secondary text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor="sidebar-project-desc"
-                    className="block text-[11px] font-medium text-muted-foreground"
-                  >
-                    Description (optional)
-                  </label>
-                  <input
-                    id="sidebar-project-desc"
-                    type="text"
-                    data-testid="project-description-input"
-                    value={projectDescription}
-                    onChange={(event): void => {
-                      setProjectDescription(event.target.value);
-                    }}
-                    placeholder="Local workspace notes"
-                    className="h-7 w-full rounded-md border border-input bg-field px-2 text-[11px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
-                  />
-                </div>
-
-                {formError !== null ? (
-                  <p
-                    role="alert"
-                    data-testid="project-add-error"
-                    className="text-[11px] text-status-error"
-                  >
-                    {formError}
-                  </p>
-                ) : null}
-
-                <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                  <button
-                    type="button"
-                    data-testid="project-add-cancel"
-                    onClick={handleCancelAddProject}
-                    className="h-6 cursor-pointer rounded-md bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    data-testid="project-add-submit"
-                    className="h-6 cursor-pointer rounded-md bg-primary-solid px-2.5 text-[11px] font-medium text-primary-solid-foreground transition-opacity hover:opacity-90"
-                  >
-                    Save
-                  </button>
-                </div>
-              </form>
-            ) : null}
-
-            <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-px overflow-y-auto px-2 pb-3">
-              {projects.length === 0 ? (
-                <p
-                  data-testid="sidebar-projects-empty"
-                  className="px-2.5 py-1.5 text-[11px] text-muted-foreground"
-                >
-                  No projects yet.
-                </p>
-              ) : filteredProjects.length === 0 ? (
-                <p className="px-2 py-3 text-center text-[11px] text-muted-foreground">
-                  No projects match "{searchQuery.trim()}"
-                </p>
-              ) : (
-                filteredProjects.map((project) => {
-                  const isActive = project.id === activeProjectId;
-                  return (
-                    <div
-                      key={project.id}
-                      data-testid={`project-item-${project.id}`}
-                      data-active={isActive ? 'true' : 'false'}
-                      className={
-                        isActive
-                          ? 'rounded-md transition-colors'
-                          : 'rounded-md transition-colors hover:bg-sidebar-accent'
-                      }
-                    >
-                      <button
-                        type="button"
-                        onClick={(): void => {
-                          void useProjectStore
-                            .getState()
-                            .selectProject(resolvedSpec002Client, project.id);
-                        }}
-                        className="flex w-full cursor-pointer items-start gap-2 rounded-md px-2.5 py-1.5 text-left"
-                      >
-                        <span className="mt-0.5 shrink-0 text-muted-foreground">
-                          {isActive ? (
-                            <ChevronDown
-                              className="h-3.5 w-3.5 text-foreground"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <ChevronRight
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </span>
-                        <FolderGit2
-                          className={
-                            isActive
-                              ? 'mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground'
-                              : 'mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground'
-                          }
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-[13px] font-medium text-sidebar-foreground">
-                            {project.name}
-                          </div>
-                          {project.root_path.trim().length > 0 &&
-                          project.root_path.trim() !== '.' ? (
-                            <div
-                              title={project.root_path}
-                              className="truncate font-mono text-[10px] text-muted-foreground/70"
-                            >
-                              {project.root_path}
-                            </div>
-                          ) : null}
-                        </div>
-                      </button>
-
-                      {isActive ? (
-                        <div className="ml-[17px] space-y-1.5 border-l border-sidebar-border pt-0.5 pb-2 pl-3">
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              data-testid={`project-apply-repo-${project.id}`}
-                              onClick={(): void => {
-                                onApplyProjectRepo(project);
-                              }}
-                              className="cursor-pointer rounded-md bg-secondary px-2 py-1 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                            >
-                              Apply Repo
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`project-new-flow-${project.id}`}
-                              onClick={(): void => {
-                                onCreateNewFlowForProject(project);
-                              }}
-                              className="cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-                            >
-                              + Flow
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`project-remove-${project.id}`}
-                              aria-label={`Remove ${project.name}`}
-                              title={`Remove ${project.name}`}
-                              onClick={(): void => {
-                                void useProjectStore
-                                  .getState()
-                                  .deleteProject(
-                                    resolvedSpec002Client,
-                                    project.id,
-                                  );
-                              }}
-                              className="ml-auto inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-status-error/14 hover:text-status-error"
-                            >
-                              <Trash2
-                                className="h-3 w-3"
-                                aria-hidden="true"
-                              />
-                            </button>
-                          </div>
-
-                          <div className="space-y-1">
-                            <div className="text-[11px] text-muted-foreground/80">
-                              Saved flows
-                            </div>
-                            {savedFlows.length === 0 ? (
-                              <p className="text-[11px] text-muted-foreground/60">
-                                No saved flows yet
-                              </p>
-                            ) : (
-                              <ul className="space-y-0.5">
-                                {savedFlows.map((flow) => {
-                                  const isFlowActive = flow.id === activeFlowId;
-                                  return (
-                                    <li key={flow.id}>
-                                      <button
-                                        type="button"
-                                        data-testid={`project-flow-${flow.id}`}
-                                        onClick={(): void => {
-                                          onSelectFlow(flow.id);
-                                        }}
-                                        className={
-                                          isFlowActive
-                                            ? 'flex w-full cursor-pointer items-center gap-1.5 rounded bg-sidebar-accent px-1.5 py-1 text-left text-[11px] font-medium text-sidebar-accent-foreground'
-                                            : 'flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
-                                        }
-                                      >
-                                        <GitBranch
-                                          className="h-3 w-3 shrink-0 text-muted-foreground"
-                                          aria-hidden="true"
-                                        />
-                                        <span className="truncate">
-                                          {flow.name}
-                                        </span>
-                                      </button>
-                                    </li>
-                                  );
-                                })}
-                              </ul>
-                            )}
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </>
+          </div>
         )}
       </section>
 
       <PlanMeterStrip client={planMeterClient} compact={sidebarCollapsed} />
 
-      {/* Sidebar Footer: Stop everything, Theme & Settings */}
+      {/* Sidebar footer: Stop everything, the local server, Plans, Help, Theme and Settings */}
       {/* Always present, so a failed stop is announced with the sidebar collapsed too. */}
       <p
         role="alert" data-testid="sidebar-stop-everything-error"
@@ -1056,14 +868,11 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       >
         {stopError !== null ? stopHint : ''}
       </p>
-      <div
-        data-testid="sidebar-theme-footer"
-        className={sidebarCollapsed ? 'flex shrink-0 flex-col items-center justify-center gap-1 p-2' : 'flex shrink-0 items-center gap-1 px-2 py-2'}
-      >
+      <SidebarFooter compact={sidebarCollapsed}>
         <Tooltip>
           <TooltipTrigger>
             <Button
-              type="button" variant="ghost" size={sidebarCollapsed ? 'icon' : 'sm'} testId="sidebar-stop-everything"
+              type="button" variant="ghost" size="icon" testId="sidebar-stop-everything"
               ariaLabel="Stop everything" ariaBusy={stopping} disabled={stopping} onClick={handleStopEverything}
               className="relative text-status-error hover:bg-status-error/12 hover:text-status-error"
             >
@@ -1071,24 +880,11 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               {sidebarCollapsed && stopError !== null ? (
                 <span data-testid="sidebar-stop-everything-error-dot" aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-status-error" />
               ) : null}
-              {sidebarCollapsed ? null : stopping ? 'Stopping…' : 'Stop everything'}
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="top" className="left-0! translate-x-0!">{stopHint}</TooltipContent>
+          <TooltipContent side="top">{stopping ? 'Stopping…' : stopError !== null ? stopHint : `Stop everything: ${stopHint}`}</TooltipContent>
         </Tooltip>
-        {sidebarCollapsed ? null : <span className="flex-1" />}
-        <ThemeToggle compact />
-        <button
-          type="button" data-testid="nav-item-settings" aria-label="Settings" title="Settings"
-          {...(activePage === 'settings' ? { 'aria-current': 'page' as const } : {})}
-          onClick={(): void => { useNavigationStore.getState().setActivePage('settings'); }}
-          className={activePage === 'settings'
-            ? 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md bg-primary/14 text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'
-            : 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'}
-        >
-          <Settings className="h-4 w-4" aria-hidden="true" />
-        </button>
-      </div>
+      </SidebarFooter>
 
       <Dialog open={shownPluginPage !== undefined} onOpenChange={(open): void => { if (!open) setOpenPluginPage(null); }}>
         <DialogContent ariaLabel={shownPluginPage?.surface.title ?? 'Plugin page'} className="max-w-4xl overflow-y-auto p-6" testId="plugin-page">
@@ -1097,33 +893,6 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           ) : null}
         </DialogContent>
       </Dialog>
-
-      <FolderPickerModal
-        isOpen={isFolderPickerOpen}
-        title="Select Local Repository Folder"
-        initialPath={
-          projectRepoPath.trim().length > 0
-            ? projectRepoPath.trim()
-            : undefined
-        }
-        requireWritable={false}
-        onBrowse={browseHandler}
-        onCreateFolder={createFolderHandler}
-        onSelect={(selectedPath, suggestedName): void => {
-          setProjectRepoPath(selectedPath);
-          if (
-            projectName.trim().length === 0 &&
-            suggestedName.trim().length > 0
-          ) {
-            setProjectName(suggestedName);
-          }
-          setFormError(null);
-          setIsFolderPickerOpen(false);
-        }}
-        onClose={(): void => {
-          setIsFolderPickerOpen(false);
-        }}
-      />
     </aside>
   );
 }

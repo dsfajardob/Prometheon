@@ -21,7 +21,7 @@ use flow_contracts::{
     HarnessRegistry, RunId, WorkspacePaths, catalog::ModelCatalogOverridesFile,
 };
 use flow_engine::{
-    asset_probe::usual_extension,
+    asset_probe::{is_hand_in_picture, probe_file_type, usual_extension},
     catalog_rules::{merge_harness_catalog, model_supports_vision},
     media_review::is_passive_raster_image_mime,
 };
@@ -116,19 +116,19 @@ fn remove_media_dir_soon(root: PathBuf, dir: PathBuf) {
     }
 }
 
-/// Materialized read-only reviewer media files for one node execution.
+/// Materialized read-only media files for one node execution, by catalog id (reviewer media)
+/// or by CAS address (pictures named in a brief).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MaterializedMedia {
+pub struct MaterializedMedia<K = AssetCatalogId> {
     pub dir: PathBuf,
     pub read_only_dirs: Vec<PathBuf>,
-    pub paths_by_asset: BTreeMap<AssetCatalogId, PathBuf>,
+    pub paths_by_asset: BTreeMap<K, PathBuf>,
 }
 
-/// App-made filename for a materialized reviewer image: `<safe_asset_id>.<ext>`.
-fn media_file_name(asset_id: &AssetCatalogId, mime: &str) -> Option<String> {
+/// App-made filename for a materialized image: `<safe_id>.<ext>`.
+fn media_file_name(id: &str, mime: &str) -> Option<String> {
     let ext = usual_extension(mime)?;
-    let safe_id: String = asset_id
-        .as_str()
+    let safe_id: String = id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         .take(64)
@@ -212,31 +212,82 @@ pub async fn materialize_run_media(
                 record.file.size_bytes,
             )
             .await
-                && let Some(name) = media_file_name(&record.id, &record.file.mime)
+                && let Some(name) = media_file_name(record.id.as_str(), &record.file.mime)
             {
                 items.push((record.id.clone(), name, record.file.hash.clone()));
             }
         } else if let Some(preview) = &record.preview_file
             && is_passive_raster_image_mime(&preview.mime)
-            && let Some(name) = media_file_name(&record.id, &preview.mime)
+            && let Some(name) = media_file_name(record.id.as_str(), &preview.mime)
         {
             items.push((record.id.clone(), name, preview.hash.clone()));
         }
     }
+    copy_into_run_media(paths, assets, &dest, items).await
+}
+
+/// The pictures of this workspace's CAS among `hashes`, copied read-only into the run's media
+/// folder as `<hash>.<ext>`, by their address. The bytes decide: only a stored PNG, JPEG, GIF or
+/// WebP is copied, and any other address (no such blob, or not a picture) is left out.
+/// `Ok(None)` when none is.
+///
+/// # Errors
+/// As [`materialize_run_media`].
+pub async fn materialize_cas_pictures(
+    paths: &WorkspacePaths,
+    assets: &dyn AssetStore,
+    run: &RunId,
+    hashes: &[Blake3Hash],
+) -> Result<Option<MaterializedMedia<Blake3Hash>>, String> {
+    let dest = paths
+        .run_media_dir(run)
+        .ok_or_else(|| format!("Invalid run id '{run}'"))?;
+    refuse_links(&paths.workspace_root, &dest).await?;
+    let mut items = Vec::new();
+    for hash in hashes.iter().take(ASSETS_IN_BRIEF_MAX as usize) {
+        let picture = stored_picture_mime(assets, hash).await;
+        if let Some(name) = picture.and_then(|mime| media_file_name(hash.as_str(), mime)) {
+            items.push((hash.clone(), name, hash.clone()));
+        }
+    }
+    copy_into_run_media(paths, assets, &dest, items).await
+}
+
+/// The type of the stored blob `hash` when its bytes are a PNG, JPEG, GIF or WebP picture.
+pub async fn stored_picture_mime(
+    assets: &dyn AssetStore,
+    hash: &Blake3Hash,
+) -> Option<&'static str> {
+    let file = assets.open_read(hash).await.ok()?;
+    let mut head = Vec::with_capacity(16);
+    file.take(16).read_to_end(&mut head).await.ok()?;
+    probe_file_type(&head)
+        .filter(is_hand_in_picture)
+        .map(|p| p.mime)
+}
+
+/// Copies each `(key, file name, blob)` read-only into the run's media folder `dest`, made if
+/// needed; `Ok(None)` without touching the disk when there is nothing to copy.
+async fn copy_into_run_media<K: Ord>(
+    paths: &WorkspacePaths,
+    assets: &dyn AssetStore,
+    dest: &Path,
+    items: Vec<(K, String, Blake3Hash)>,
+) -> Result<Option<MaterializedMedia<K>>, String> {
     if items.is_empty() {
         return Ok(None);
     }
 
     // Nodes of one run that start together take turns: none finds the folder half made, or
     // made read-only again while it still copies.
-    let turn = media_dir_turn(&dest);
+    let turn = media_dir_turn(dest);
     let _turn = turn.lock().await;
-    match tokio::fs::symlink_metadata(&dest).await {
+    match tokio::fs::symlink_metadata(dest).await {
         Ok(meta) => {
             if !meta.file_type().is_dir() {
                 return Err(format!("{} is not a folder", dest.display()));
             }
-            make_dir_writable_no_links(&dest);
+            make_dir_writable_no_links(dest);
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             if let Some(parent) = dest.parent() {
@@ -245,18 +296,18 @@ pub async fn materialize_run_media(
                     .map_err(|e| e.to_string())?;
                 refuse_links(&paths.workspace_root, parent).await?;
             }
-            match tokio::fs::create_dir(&dest).await {
+            match tokio::fs::create_dir(dest).await {
                 Ok(()) => {}
                 // Made meanwhile by another process: a real folder is used as it is.
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    make_dir_writable_no_links(&dest);
+                    make_dir_writable_no_links(dest);
                 }
                 Err(err) => return Err(err.to_string()),
             }
         }
         Err(err) => return Err(err.to_string()),
     }
-    refuse_links(&paths.workspace_root, &dest).await?;
+    refuse_links(&paths.workspace_root, dest).await?;
 
     let mut paths_by_asset = BTreeMap::new();
     for (asset_id, file_name, hash) in items {
@@ -278,16 +329,16 @@ pub async fn materialize_run_media(
         }
         paths_by_asset.insert(asset_id, target);
     }
-    set_readonly_dir(&dest).await?;
+    set_readonly_dir(dest).await?;
 
-    let mut read_only_dirs = vec![dest.clone()];
-    if let Ok(canonical) = tokio::fs::canonicalize(&dest).await
+    let mut read_only_dirs = vec![dest.to_path_buf()];
+    if let Ok(canonical) = tokio::fs::canonicalize(dest).await
         && !read_only_dirs.contains(&canonical)
     {
         read_only_dirs.push(canonical);
     }
     Ok(Some(MaterializedMedia {
-        dir: dest,
+        dir: dest.to_path_buf(),
         read_only_dirs,
         paths_by_asset,
     }))

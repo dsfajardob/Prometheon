@@ -402,7 +402,6 @@ export interface FlowGraphStoreState {
     rosterAgents: readonly AgentProfile[],
     registry: PluginRegistry,
   ) => ConnectEdgeResult;
-  readonly applyProjectRepoPath: (repoPath: string) => number;
   readonly setValidationContext: (context: SemanticValidationContext | null) => void;
   readonly setValidationResponse: (response: ValidateFlowResponse) => void;
   readonly syncDraftValidation: (client: Pick<FlowApiClient, 'validateFlowDraft'>, flowIdOverride?: FlowId, graphSnapshot?: FlowGraph) => Promise<ValidateFlowResponse | null>;
@@ -3247,62 +3246,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         matched.replacementNode,
         matched.remappedEdges,
       );
-    },
-
-    applyProjectRepoPath(repoPath: string): number {
-      const trimmedPath = repoPath.trim();
-      if (trimmedPath.length === 0) {
-        return 0;
-      }
-
-      const state = get();
-      let updatedCount = 0;
-
-      const nextNodes = state.nodes.map((node) => {
-        if (!('Input' in node.kind)) {
-          return node;
-        }
-        const inputValue = node.kind.Input.value;
-        if (inputValue === 'Skip' || !('Workspace' in inputValue)) {
-          return node;
-        }
-        if (inputValue.Workspace.repo_root === trimmedPath) {
-          return node;
-        }
-        updatedCount += 1;
-        return {
-          ...node,
-          kind: {
-            Input: {
-              value: {
-                Workspace: {
-                  ...inputValue.Workspace,
-                  repo_root: trimmedPath,
-                },
-              },
-            },
-          },
-        };
-      });
-
-      if (updatedCount === 0) {
-        return 0;
-      }
-
-      const nextGraph = buildFlowGraph({
-        flowId: state.flowId,
-        name: state.name,
-        description: state.description,
-        nodes: nextNodes,
-        edges: state.edges,
-      });
-
-      set({
-        nodes: nextNodes,
-        validationErrors: validateFlowGraph(nextGraph),
-        isDirty: true,
-      });
-      return updatedCount;
     },
 
     setValidationContext(context: SemanticValidationContext | null): void {

@@ -77,6 +77,7 @@ import {
   PopoverContent,
   PopoverTrigger,
   SectionHeading,
+  TermHint,
   ToggleGroup,
   ToggleGroupItem,
 } from '@prometheon/ui';
@@ -1070,7 +1071,7 @@ function NewSessionModalBody(
 
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className={LABEL_CLASS}>Spec / Brief</span>
+                  <span className={LABEL_CLASS}>Spec / <TermHint term="brief" /></span>
                   <div role="group" aria-label="Session brief source" className="inline-flex rounded-md border border-border bg-muted p-0.5">
                     <button type="button" data-testid="new-session-brief-mode-typed" aria-pressed={briefSourceMode === 'brief'} onClick={() => setBriefSourceMode('brief')} className={briefSourceMode === 'brief' ? 'rounded-sm bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground'}>Typed brief</button>
                     <button type="button" data-testid="new-session-brief-mode-spec" aria-pressed={briefSourceMode === 'spec'} onClick={() => { setBriefSourceMode('spec'); if (selectedSpecId.length > 0) setSkipSpecTurn(true); }} className={briefSourceMode === 'spec' ? 'rounded-sm bg-card px-2 py-0.5 text-[11px] font-medium text-foreground shadow-xs' : 'cursor-pointer rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground'}>Link project spec</button>
@@ -1478,7 +1479,7 @@ function NewSessionModalBody(
                 {workOpen ? (
                   <div className="space-y-2 rounded-md bg-muted/50 p-3 text-xs">
                     <label className="flex items-center justify-between gap-3">
-                      <span className="text-muted-foreground">Deliver</span>
+                      <span className="text-muted-foreground"><TermHint term="delivery" /></span>
                       <DeliveryTimingSelect value={shownTiming} testId="new-session-delivery-timing" onChange={setTimingOverride} />
                     </label>
                     {chosenProject.linked_folders.filter((f) => checkedFolderIds.has(f.id)).map((folder) => (
@@ -1600,7 +1601,8 @@ function NewSessionModalBody(
                           }}
                           className="size-3 accent-primary"
                         />
-                        Human gate
+                        {/* Only the first row explains the word; the repeats below stay plain. */}
+                        Human {idx === 0 ? <TermHint term="gate">gate</TermHint> : 'gate'}
                       </label>
                       <div className="col-span-1 flex justify-end">
                         <Button

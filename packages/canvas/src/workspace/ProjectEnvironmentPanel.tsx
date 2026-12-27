@@ -208,7 +208,8 @@ export function ProjectEnvironmentPanel(props: ProjectEnvironmentPanelProps): Re
   // A tick for a name no CLI declares any more: shown, so it can be unticked (the daemon refuses it).
   const stale = ticked.filter((n) => !billingRows(env).some((b) => b.name.toUpperCase() === n.toUpperCase()));
   const agentIds = [...new Set([...Object.keys(policy.agents ?? {}), ...opened])];
-  const addable: readonly AgentProfile[] = roster.filter((a) => !agentIds.includes(a.id));
+  // An archived agent is not offered; one that already has names stays listed above.
+  const addable: readonly AgentProfile[] = roster.filter((a) => !agentIds.includes(a.id) && a.ui_meta?.archived !== true);
   const innerCount = [policy.check, policy.preview, ...Object.values(policy.agents ?? {})]
     .reduce((sum, r) => sum + (r?.pass?.length ?? 0) + (r?.hold_back?.length ?? 0), 0);
   const group = (key: string, title: string, at: RulesAt): ReactElement => (

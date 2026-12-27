@@ -79,6 +79,17 @@ describe('Project run environment (1440x900)', () => {
     expect(document.querySelectorAll('input[type="password"]')).toHaveLength(0);
   });
 
+  it('does not offer an archived agent for names of its own', async () => {
+    const archived: AgentProfile = { ...agent('a2', 'Old helper', 'Codex'), ui_meta: { category: 'Dev', archived: true, brain_write: false, stop_on_repeat: false, fallback_models: [], fallback_when_judging: false, quota_windows: [] } };
+    useAgentRosterStore.setState({ agents: [agent('a1', 'Reviewer', 'Codex'), archived] });
+    const { client } = fakeClient(respond({ strict_mode: false, pass: [], hold_back: [], agents: {}, check: null, preview: null, billing_opt_in: [] }));
+    render(<ProjectEnvironmentPanel projectId="p1" client={client} />);
+    await screen.findByTestId('env-panel');
+    fireEvent.click(screen.getByTestId('env-more'));
+    const options = within(screen.getByTestId('env-add-agent')).getAllByRole('option').map((o) => o.textContent);
+    expect(options).toEqual(['Add an agent…', 'Reviewer']);
+  });
+
   it('shows a refused save at the list it names and keeps every edit', async () => {
     const refusal = new Spec002ApiError(422, 'A name pattern has 1 to 128 characters.', [{ field: 'hold_back[0]', code: 'invalid_env_pattern', message: 'A name pattern has 1 to 128 characters.' }]);
     const putEnvironment = vi.fn(() => Promise.reject(refusal));

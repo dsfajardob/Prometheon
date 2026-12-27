@@ -103,7 +103,7 @@ describe('plugin slots (1440x900)', () => {
 
   it('lists a plugin page in the sidebar only while its plugin is on', async () => {
     useProjectStore.setState({ activeProjectId: null });
-    const sidebar = (): ReactElement => <AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} onCreateNewFlowForProject={vi.fn()} onApplyProjectRepo={vi.fn()} />;
+    const sidebar = (): ReactElement => <AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} />;
     const { rerender } = render(sidebar());
     expect(screen.queryAllByTestId(/^nav-item-plugin-/)).toHaveLength(0);
     for (const [state, count] of [['off', 0], ['on', 1]] as const) {
@@ -152,7 +152,7 @@ describe('plugin slots (1440x900)', () => {
     const scopes = vi.fn(() => Promise.resolve({ project_id: 'proj', plugins: [scope('a', false), scope('b', true)] }));
     const pluginsClient = { ...createPluginsApiClient('http://daemon.test'), scopes };
     usePluginsStore.setState({ installed: [entry('a', 'on'), entry('b', 'off')] });
-    render(<AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} onCreateNewFlowForProject={vi.fn()} onApplyProjectRepo={vi.fn()} pluginsClient={pluginsClient} />);
+    render(<AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} pluginsClient={pluginsClient} />);
     expect(await screen.findByTestId('nav-item-plugin-b-page')).toBeTruthy();
     expect(screen.queryByTestId('nav-item-plugin-a-page')).toBeNull();
     expect(scopes).toHaveBeenCalledWith('proj', undefined);

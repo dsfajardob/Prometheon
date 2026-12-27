@@ -24,6 +24,8 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   IdenticonAvatar,
+  agentAvatarSrc,
+  useAgentAvatarUrls,
   exportAgentPerformanceCardPicture,
   formatDataFieldsMark,
 } from '@prometheon/ui';
@@ -88,6 +90,9 @@ export interface AgentCardProps {
   /** A shipped version newer than this agent: one quiet badge and one menu item. */
   readonly updateOffer?: DefinitionUpdate | undefined;
   readonly onInstallUpdate?: ((agent: AgentProfile) => void) | undefined;
+  /** Menu items: rename in place, archive or bring back (`archived` is the new state). */
+  readonly onRename?: ((agent: AgentProfile) => void) | undefined;
+  readonly onArchive?: ((agent: AgentProfile, archived: boolean) => void) | undefined;
 }
 
 /** Borderless pill: the helper styles carry a border color we deliberately drop. */
@@ -276,6 +281,7 @@ function formatToolsSummary(runtime: AgentRuntimeConfig): string {
 }
 
 export function AgentCard(props: AgentCardProps): ReactElement {
+  const avatarUrls = useAgentAvatarUrls();
   const {
     agent,
     harnesses = [],
@@ -307,13 +313,14 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     fileMissing = false,
     updateOffer,
     onInstallUpdate,
+    onRename,
+    onArchive,
   } = props;
   const installOffer = onInstallUpdate !== undefined ? updateOffer : undefined;
   const updateLabel = installOffer !== undefined
     ? `Version ${String(installOffer.available_version)} is available (you have ${String(installOffer.installed_version)})`
     : '';
 
-  const [failedAvatarSrc, setFailedAvatarSrc] = useState<string | null>(null);
   const [isLibraryDragOver, setIsLibraryDragOver] = useState<boolean>(false);
   const [isFlipped, setIsFlipped] = useState<boolean>(false);
 
@@ -359,6 +366,8 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       onDelete !== undefined);
   const hasMenuActions =
     installOffer !== undefined ||
+    onRename !== undefined ||
+    onArchive !== undefined ||
     onTest !== undefined ||
     onDuplicate !== undefined ||
     onDelete !== undefined;
@@ -432,25 +441,27 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       onAttachLibraryItem(agent, itemId);
     }
   }
-  const avatarFile = uiMeta?.avatar_file?.trim() ?? '';
+  // An uploaded picture (a CAS hash or a stored file) shows through the
+  // identicon, which falls back to the agent's own pattern if it fails to load.
+  const hasUploadedAvatar =
+    (agent.avatar_cas_hash?.trim() ?? '').length > 0 ||
+    (uiMeta?.avatar_file?.trim() ?? '').length > 0;
+  // Without a given address, the app's own (a card drawn on a flow canvas).
+  const shownAvatarUrl = avatarUrl ?? (avatarUrls === null ? undefined : agentAvatarSrc(agent, avatarUrls));
   const resolvedAvatarUrl =
-    avatarFile.length > 0 && avatarUrl != null && avatarUrl.trim().length > 0
-      ? avatarUrl
+    hasUploadedAvatar && shownAvatarUrl != null && shownAvatarUrl.trim().length > 0
+      ? shownAvatarUrl
       : null;
 
   const avatarElement: ReactElement =
-    resolvedAvatarUrl !== null && failedAvatarSrc !== resolvedAvatarUrl ? (
-      <img
-        src={resolvedAvatarUrl}
-        alt={agent.name}
-        data-testid={`agent-avatar-${agent.id}`}
-        onError={(): void => {
-          setFailedAvatarSrc(resolvedAvatarUrl);
-        }}
-        className={joinClassNames(
-          'shrink-0 rounded-lg object-cover select-none',
-          compact ? 'h-8 w-8' : showPerformanceCard ? 'h-12 w-12' : 'h-10 w-10',
-        )}
+    resolvedAvatarUrl !== null ? (
+      <IdenticonAvatar
+        seed={agent.id}
+        name={agent.name}
+        avatarUrl={resolvedAvatarUrl}
+        size={compact ? 32 : showPerformanceCard ? 48 : 40}
+        testId={`agent-avatar-${agent.id}`}
+        className="rounded-lg"
       />
     ) : showPerformanceCard && performanceCard !== null ? (
       <AgentFigureArt
@@ -671,6 +682,14 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             <DropdownMenuItem testId={`agent-install-update-${agent.id}`} onSelect={(): void => { onInstallUpdate(agent); }}>
               <span>Install updated version</span>
               <Download aria-hidden="true" />
+            </DropdownMenuItem>
+          ) : null}
+          {onRename !== undefined ? (
+            <DropdownMenuItem testId={`agent-rename-${agent.id}`} onSelect={(): void => { onRename(agent); }}>Rename</DropdownMenuItem>
+          ) : null}
+          {onArchive !== undefined ? (
+            <DropdownMenuItem testId={`agent-archive-${agent.id}`} onSelect={(): void => { onArchive(agent, !isArchived); }}>
+              {isArchived ? 'Unarchive' : 'Archive'}
             </DropdownMenuItem>
           ) : null}
           {onTest !== undefined ? (

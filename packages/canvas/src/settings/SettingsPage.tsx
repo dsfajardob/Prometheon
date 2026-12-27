@@ -6,7 +6,7 @@ import type {
 } from '@prometheon/contracts';
 import { createEnvironmentApiClient, useNavigationStore, useProjectStore } from '@prometheon/domain';
 import type {
-  CatalogApiClient, EnvironmentApiClient, HarnessConfigApiClient, PlansApiClient, SettingsApiClient, Spec002ApiClient, Spec003ApiClient, StorageApiClient, WorkerApiClient,
+  CatalogApiClient, EnvironmentApiClient, HarnessConfigApiClient, PlansApiClient, RetentionApiClient, SettingsApiClient, Spec002ApiClient, Spec003ApiClient, StorageApiClient, WorkerApiClient,
 } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
@@ -33,6 +33,8 @@ export interface SettingsClients {
   readonly settingsApiClient?: SettingsApiClient | undefined;
   /** Plan prices, plan worth, model prices; with a worker client and none given, the daemon's. */
   readonly plansClient?: PlansApiClient | undefined;
+  /** Recently Deleted and the blob cleanup; with a storage client and none given, the daemon's. */
+  readonly retentionClient?: RetentionApiClient | undefined;
   readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
   readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
   readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
@@ -120,7 +122,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
   const Section = open === undefined ? null : getLazySection(open);
 
   return (
-    <main data-testid="page-settings" className="min-h-0 flex-1 overflow-y-auto text-foreground">
+    <div data-testid="page-settings" className="min-h-0 flex-1 overflow-y-auto text-foreground">
       <PageContainer width="default">
         <PageHeader title="Settings" titleTestId="settings-page-title" />
         <div className="grid grid-cols-[13rem_minmax(0,1fr)] items-start gap-10">
@@ -191,6 +193,6 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </main>
+    </div>
   );
 }

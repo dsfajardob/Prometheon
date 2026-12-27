@@ -31,6 +31,7 @@ import {
   parseStructuredCardsPayload,
   runningInvocationOf,
   selectSessionQuestions,
+  singleKeyShortcutsEnabled,
   useAppSettingsStore,
   useProjectStore,
   useQuestionStore,
@@ -39,9 +40,10 @@ import {
 import type { RunningInvocation } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isEditableElementFocused } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
+import { PersonAnswers, personAnswered } from './PersonAnswers';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
 import { ChangeSetReviewPanel } from './ChangeSetReviewPanel';
@@ -58,7 +60,6 @@ import {
   formatDateTimeStamp,
   formatDurationCompact,
   formatSessionStatusDotClass,
-  formatRelativeTime,
   formatTokensCompact,
   formatTurnOutputExpectation,
   formatTurnStatusLabel,
@@ -417,6 +418,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const activeReviewIndex = reviewQueue.length === 0 ? -1 : Math.min(selectedReviewIndex, reviewQueue.length - 1);
   const gateNotice = useSessionStore((state) => state.gateNotice);
   const sessionQuestions = useQuestionStore(selectSessionQuestions(session.id));
+  const turnQuestions = useMemo(() => sessionQuestions.filter((q) => q.turn_id === turn.id), [sessionQuestions, turn.id]);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
     return (): void => { useSessionStore.getState().clearGateNotice(); };
@@ -426,7 +428,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     const onKey = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableElementFocused(event.target)) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+      if (isDialogOpen()) return;
+      if ((event.key === 'j' || event.key === 'k') && !singleKeyShortcutsEnabled()) return;
       if (event.key === 'ArrowDown' || event.key === 'j') {
         event.preventDefault();
         setSelectedReviewIndex((i) => Math.min(Math.max(i, 0) + 1, reviewQueue.length - 1));
@@ -1140,7 +1143,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       {/* Conversation */}
       <section className="space-y-2">
         <SectionHeading title="Conversation" />
-        {turn.conversation.length === 0 ? (
+        <PersonAnswers questions={turnQuestions} testId="turn-person-answers" />
+        {turn.conversation.length === 0 && personAnswered(turnQuestions).length > 0 ? null : turn.conversation.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
             No question, answer or brief was exchanged.
           </p>

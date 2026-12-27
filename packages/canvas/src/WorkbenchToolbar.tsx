@@ -7,6 +7,7 @@ import type {
   NodeKindTag,
 } from '@prometheon/contracts';
 import { useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
+import { OfflineGuard } from './ConnectionStatusStrip';
 import {
   ActionMenu,
   Badge,
@@ -14,6 +15,7 @@ import {
   DropdownMenuItem,
   RunStatusBadge,
   TokenChip,
+  isDialogOpen,
   isEditableElementFocused,
 } from '@prometheon/ui';
 import {
@@ -161,21 +163,19 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
 
       {runFolderAction}
 
-      <Button
-        variant="primary"
-        size="md"
-        disabled={!canRun}
-        onClick={onRun}
-        title={
-          hasValidationErrors
-            ? 'Fix graph validation issues before running'
-            : 'Execute current flow'
-        }
-        testId="toolbar-run"
-      >
-        <Play aria-hidden="true" />
-        <span>{isStartingRun ? 'Starting...' : 'Run'}</span>
-      </Button>
+      <OfflineGuard control="run">{(offline) => (
+        <Button
+          variant="primary"
+          size="md"
+          disabled={!canRun || offline}
+          onClick={onRun}
+          title={hasValidationErrors ? 'Fix graph validation issues before running' : 'Execute current flow'}
+          testId="toolbar-run"
+        >
+          <Play aria-hidden="true" />
+          <span>{isStartingRun ? 'Starting...' : 'Run'}</span>
+        </Button>
+      )}</OfflineGuard>
     </div>
   );
 }
@@ -238,7 +238,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   useEffect(() => {
     function handleRedoKeyDown(event: globalThis.KeyboardEvent): void {
       if (event.defaultPrevented || isEditableElementFocused(event.target)) return;
-      if (typeof document !== 'undefined' && document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+      if (isDialogOpen()) return;
       const hasMod = (event.metaKey || event.ctrlKey) && !event.altKey;
       const key = event.key.toLowerCase();
       if ((hasMod && event.shiftKey && key === 'z') || (hasMod && !event.shiftKey && key === 'y')) {

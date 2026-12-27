@@ -57,12 +57,13 @@ import {
   FIELD_CLASS,
   toast,
 } from '@prometheon/ui';
-import { formatBoardColumnLabel, formatRelativeTime, formatTokensCompact } from './sessionFormatters';
+import { formatBoardColumnLabel, formatTokensCompact } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
 import { CardDetailContext } from './CardDetailDrawer';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { motionDuration } from '../settings/applySettings';
+import { OfflineGuard } from '../ConnectionStatusStrip';
 import { AnswerContext } from './AnswerGatePanel';
 import { AllBoardsView, BoardScopeToggle, CardChildHistory, useNestedBoards } from './ChildFlowsPanel';
 
@@ -339,8 +340,10 @@ function DeleteCardDialog(props: { readonly session: Session; readonly card: Ses
 
 /** How long a card has been in its column, from the Board's one clock: "5m", "2h", "under 1m". */
 function columnAge(enteredMs: number, nowMs: number): string {
-  const age = formatRelativeTime(enteredMs, Math.max(nowMs, enteredMs));
-  return age === 'just now' ? 'under 1m' : age.replace(' ago', '');
+  const minutes = Math.floor(Math.max(0, nowMs - enteredMs) / 60_000);
+  if (minutes < 1) return 'under 1m';
+  const hours = Math.floor(minutes / 60);
+  return minutes < 60 ? `${String(minutes)}m` : hours < 24 ? `${String(hours)}h` : `${String(Math.floor(hours / 24))}d`;
 }
 
 /** The acceptance criteria on a card's face: how many, one per non-empty line. */
@@ -1069,16 +1072,18 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           </Button>
                         ) : reviewGate !== null ? (
                           <div className="flex items-center gap-1">
-                            <Button
-                              variant="secondary"
-                              size="xs"
-                              testId={`board-approve-${card.code}`}
-                              disabled={reviewBusy}
-                              onClick={() => { void decideOnBoard(reviewGate, { decision: 'approve' }); }}
-                              className="bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
-                            >
-                              Approve
-                            </Button>
+                            <OfflineGuard control="card-approve">{(offline) => (
+                              <Button
+                                variant="secondary"
+                                size="xs"
+                                testId={`board-approve-${card.code}`}
+                                disabled={reviewBusy || offline}
+                                onClick={() => { void decideOnBoard(reviewGate, { decision: 'approve' }); }}
+                                className="bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
+                              >
+                                Approve
+                              </Button>
+                            )}</OfflineGuard>
                             {gateCanSendBack(reviewGate) ? (
                               <Button
                                 variant="ghost"

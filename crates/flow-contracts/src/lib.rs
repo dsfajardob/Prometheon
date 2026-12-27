@@ -268,13 +268,14 @@ pub use sessions_turns::{
 pub use settings::AppSettings;
 pub use storage::{
     AGENT_FILE_SCHEMA_VERSION, BACKUP_ARCHIVE_VERSION, BackupArchiveEntry, BackupArchiveManifest,
-    BackupContentCounts, CreateBackupRequest, CreateBackupResponse, DAILY_BACKUP_INTERVAL_MS,
-    DaemonSettingsFile, DailyBackupSchedule, FLOW_FILE_SCHEMA_VERSION,
-    PROJECT_SETTINGS_SCHEMA_VERSION, RestoreBackupRequest, RestoreBackupResponse, RestorePreview,
-    RestoreReplacementCounts, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION,
-    StorageSettingsResponse, StorageUsageBreakdown, StorageUsageCategory,
-    StorageUsageCategoryEntry, StorageUsageResponse, StorageVersionHeader, UnknownKeys,
-    UpdateStorageSettingsRequest,
+    BackupContentCounts, BlobSweepReport, ChosenBranch, CreateBackupRequest, CreateBackupResponse,
+    DAILY_BACKUP_INTERVAL_MS, DaemonSettingsFile, DailyBackupSchedule, DeleteImpactCounts,
+    DeleteImpactPreview, FLOW_FILE_SCHEMA_VERSION, PROJECT_SETTINGS_SCHEMA_VERSION,
+    RestoreBackupRequest, RestoreBackupResponse, RestorePreview, RestoreReplacementCounts,
+    RetentionDeletedItem, RetentionItemKind, SESSION_TEMPLATE_FILE_SCHEMA_VERSION,
+    SETTINGS_SCHEMA_VERSION, SoftDeleteRequest, StorageSettingsResponse, StorageUsageBreakdown,
+    StorageUsageCategory, StorageUsageCategoryEntry, StorageUsageResponse, StorageVersionHeader,
+    UndeliveredBranch, UnknownKeys, UpdateStorageSettingsRequest,
 };
 pub use studio::*;
 pub use tools::{
@@ -1177,6 +1178,11 @@ pub struct FlowGraphUiMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub archived_at_utc_ms: Option<i64>,
+    /// When the flow was deleted; missing means it is not. A deleted flow stays in Recently
+    /// Deleted for 7 days and can be restored until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub deleted_at_utc_ms: Option<i64>,
     /// The values the session running this graph was given (`given.<name>`); never saved with
     /// a flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1778,6 +1784,11 @@ pub struct FlowSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub archived_at_utc_ms: Option<i64>,
+    /// When the flow was deleted; missing means it is not. A deleted flow stays in Recently
+    /// Deleted for 7 days and can be restored until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub deleted_at_utc_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

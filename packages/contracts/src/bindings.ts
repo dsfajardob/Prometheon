@@ -507,6 +507,17 @@ export type AgentProfile = {
 	loop_guard?: LoopGuardConfig | null,
 	created_at_utc_ms: number,
 	updated_at_utc_ms: number,
+	/**
+	 *  When the agent was archived; missing means it is not. Archived agents leave the
+	 *  everyday lists and keep everything they hold (`ui_meta.archived` is the same fact as a
+	 *  flag).
+	 */
+	archived_at_utc_ms?: number | null,
+	/**
+	 *  When the agent was deleted; missing means it is not. A deleted agent stays in Recently
+	 *  Deleted for 7 days and can be restored until then.
+	 */
+	deleted_at_utc_ms?: number | null,
 };
 
 export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: HarnessId; model: string; effort?: EffortId | null; system_prompt: string; main_prompt: string; tools: ToolPermissions; 
@@ -1473,6 +1484,12 @@ export type BillingSignalDef = {
 
 export type Blake3Hash = string;
 
+/**  What a blob sweep removed (`POST /api/storage/gc`): the blobs no record names any more. */
+export type BlobSweepReport = {
+	blobs_removed: number,
+	bytes_removed: number,
+};
+
 export type BoardColumn = "Backlog" | "InProgress" | "ToTest" | "HumanReview" | "Done" | "Blocked";
 
 export type BreakReason = ({ DataConditionMet: {
@@ -2331,6 +2348,16 @@ export type ChildSessionLink = {
 };
 
 /**
+ *  One undelivered branch chosen at a soft delete: the branch `branch` in the Git folder
+ *  `folder` only, as the delete preview's `undelivered_branches` lists it. The same name in
+ *  another folder is a different choice.
+ */
+export type ChosenBranch = {
+	folder: string,
+	branch: string,
+};
+
+/**
  *  The clean-code check of one change. The daemon runs it before a card merge; the agent's
  *  one retry is told the exact paths to remove.
  */
@@ -3031,6 +3058,10 @@ export type CutRunRecord = {
 export type DaemonHealth = {
 	status: string,
 	startup_warnings?: StartupWarning[],
+	/**  The daemon's version: a page served by an older daemon offers to reload. */
+	version?: string | null,
+	/**  The daemon's clock when it answered, for relative times in the browser. */
+	server_time_utc_ms?: number | null,
 };
 
 /**
@@ -3325,6 +3356,45 @@ export type DefinitionUpdate = {
 export type DefinitionUpdates = {
 	flow_templates: DefinitionUpdate[],
 	agents: DefinitionUpdate[],
+};
+
+/**
+ *  The app's records a delete takes away, counted. They go to Recently Deleted first and can be
+ *  restored for 7 days.
+ */
+export type DeleteImpactCounts = {
+	sessions: number,
+	runs: number,
+	cards: number,
+	flows: number,
+	agents: number,
+	/**
+	 *  Assets the app holds in `<workspace>/.prometheon/`; files a flow put in the user's
+	 *  folders are never counted here.
+	 */
+	assets: number,
+};
+
+/**
+ *  What deleting a project, session, flow or agent would do, shown before the user confirms.
+ *  Filled by the daemon; it changes nothing.
+ */
+export type DeleteImpactPreview = {
+	/**  The app's records that go away. */
+	removed: DeleteImpactCounts,
+	/**  The user's folders, with every file in them, that stay exactly as they are. */
+	kept_folders: string[],
+	/**  Commits already delivered to the user's branches; they stay. */
+	kept_delivered_commits: number,
+	/**  Branches with undelivered work. Each is removed unless the user opts in to keep it. */
+	undelivered_branches: UndeliveredBranch[],
+	/**  Until when the delete can be undone from Recently Deleted. */
+	restorable_until_utc_ms: number,
+	/**
+	 *  A flow only: the names of the flows that run it. While any does, the daemon refuses the
+	 *  delete.
+	 */
+	used_by_flows?: string[] | null,
 };
 
 /**
@@ -4191,6 +4261,11 @@ export type FlowGraphUiMeta = {
 	/**  When the flow was archived (`FlowConfigFile::archived_at_utc_ms`), carried both ways. */
 	archived_at_utc_ms?: number | null,
 	/**
+	 *  When the flow was deleted; missing means it is not. A deleted flow stays in Recently
+	 *  Deleted for 7 days and can be restored until then.
+	 */
+	deleted_at_utc_ms?: number | null,
+	/**
 	 *  The values the session running this graph was given (`given.<name>`); never saved with
 	 *  a flow.
 	 */
@@ -4458,6 +4533,11 @@ export type FlowSummary = {
 	last_run_at_utc_ms?: number | null,
 	/**  `FlowConfigFile::archived_at_utc_ms`. */
 	archived_at_utc_ms?: number | null,
+	/**
+	 *  When the flow was deleted; missing means it is not. A deleted flow stays in Recently
+	 *  Deleted for 7 days and can be restored until then.
+	 */
+	deleted_at_utc_ms?: number | null,
 };
 
 /**  Declarative talk-line connection between two nodes: who may consult whom, and how often. */
@@ -8091,6 +8171,16 @@ export type Project = {
 	updated_at_utc_ms: number,
 	available?: boolean | null,
 	settings?: ProjectSettings | null,
+	/**
+	 *  When the project was archived; missing means it is not. Archived projects leave the
+	 *  everyday lists and keep everything they hold.
+	 */
+	archived_at_utc_ms?: number | null,
+	/**
+	 *  When the project was deleted; missing means it is not. A deleted project stays in Recently
+	 *  Deleted for 7 days and can be restored until then.
+	 */
+	deleted_at_utc_ms?: number | null,
 };
 
 /**  A project's change to one agent. */
@@ -9082,6 +9172,25 @@ export type RestoreReplacementCounts = {
 };
 
 /**
+ *  One thing in Recently Deleted (`GET /api/retention/recently-deleted`), restorable until
+ *  `restorable_until_utc_ms`; after that it is purged for good.
+ */
+export type RetentionDeletedItem = {
+	kind: RetentionItemKind,
+	id: string,
+	name: string,
+	/**  The project a deleted session belongs to. */
+	project_id?: ProjectId | null,
+	deleted_at_utc_ms: number,
+	restorable_until_utc_ms: number,
+	/**  The branches chosen at the delete that its purge deletes too, each in its folder only. */
+	delete_branches?: ChosenBranch[] | null,
+};
+
+/**  What Recently Deleted holds. */
+export type RetentionItemKind = "project" | "session" | "flow" | "agent";
+
+/**
  *  The body of a request to return a card to the Backlog (`SessionCommand::ReturnCard`), with
  *  an optional comment from the person who returned it.
  */
@@ -9583,6 +9692,11 @@ export type SearchHit = {
 	target: SearchTarget,
 	/**  When the thing last changed, in Unix milliseconds. */
 	updated_at_utc_ms: number,
+	/**
+	 *  When the thing was archived; missing when it is not. Lists hide archived things, a
+	 *  search finds them with this mark.
+	 */
+	archived_at_utc_ms?: number | null,
 };
 
 /**  How fresh the search index is. */
@@ -9759,6 +9873,16 @@ export type Session = {
 	assets: SessionAssetRecord[],
 	created_at_utc_ms: number,
 	updated_at_utc_ms: number,
+	/**
+	 *  When the session was archived; missing means it is not. Archived sessions leave the
+	 *  everyday lists and keep everything they hold.
+	 */
+	archived_at_utc_ms?: number | null,
+	/**
+	 *  When the session was deleted; missing means it is not. A deleted session stays in Recently
+	 *  Deleted for 7 days and can be restored until then.
+	 */
+	deleted_at_utc_ms?: number | null,
 };
 
 export type SessionAssetRecord = {
@@ -11151,6 +11275,16 @@ export type SnippetMatch = {
 	end: number,
 };
 
+/**
+ *  Optional body of `DELETE /api/sessions/{id}` and `DELETE /api/projects/{id}` (a soft delete):
+ *  the undelivered branches the purge deletes with it. Each must be a (`folder`, `branch`) pair
+ *  of the delete preview's `undelivered_branches`; another is refused (422). Kept with the
+ *  deleted item and deleted only when it is purged; a restore forgets them.
+ */
+export type SoftDeleteRequest = {
+	delete_branches?: ChosenBranch[] | null,
+};
+
 export type SpecCardColumnCounts = {
 	backlog: number,
 	in_progress: number,
@@ -12451,6 +12585,19 @@ export type TurnProgressFigure = {
 };
 
 export type TurnStatus = "Pending" | "Running" | "WaitingForYou" | "Done" | "Skipped" | "Failed";
+
+/**
+ *  A Git branch with work that never reached one of the user's branches. A delete removes it
+ *  unless the user chooses to keep it.
+ */
+export type UndeliveredBranch = {
+	/**  The Git folder that holds the branch. */
+	folder: string,
+	/**  The branch name, e.g. `prometheon/run-1a2b3c4d`. */
+	branch: string,
+	/**  Commits on the branch that the delivery target it was checked against does not reach. */
+	undelivered_commits: number,
+};
 
 /**
  *  The counts a usage report left out. They read 0 in its `usage` and are "not reported", never

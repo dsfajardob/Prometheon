@@ -7,7 +7,7 @@ import type {
   SessionChatsResponse, SessionViewTab,
 } from '@prometheon/contracts';
 import {
-  COORDINATOR_NODE_ID, createSpec003ApiClient, createStarterAgents, useAgentRosterStore, useChatStore, useNavigationStore, useSessionStore,
+  COORDINATOR_NODE_ID, KEYBOARD_PREFS_STORAGE_KEY, createSpec003ApiClient, createStarterAgents, useAgentRosterStore, useChatStore, useNavigationStore, useSessionStore,
 } from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, DurableEventFrame, EventStreamClient, EventStreamListener } from '@prometheon/domain';
 import { makeHarnessOverviewsFromDefinitions, makeSession, makeTurn } from '@prometheon/domain/testing';
@@ -58,7 +58,7 @@ const notDispatched = (request: PostChatMessageRequest): PostChatMessageResponse
 function artifact(id: string, name: string): ArtifactRecord {
   return {
     id, session_id: SESSION_ID, turn_id: '', chat_id: DEFAULT_ID, producer: 'user', iteration: 0, name, relative_path: name,
-    type: 'attachment', mime: 'text/plain', blake3_hash: 'h', size_bytes: 1, created_at_utc_ms: 1,
+    type: 'attachment', mime: name.endsWith('.png') ? 'image/png' : 'text/plain', blake3_hash: 'h', size_bytes: 1, created_at_utc_ms: 1,
   };
 }
 
@@ -251,11 +251,14 @@ describe('Session chat drawer (1440x900)', () => {
     const sent = client.postMessage.mock.calls[0]?.[1];
     expect(sent?.content).toBe('see the files');
     expect(sent?.attachments?.map((a) => [a.name, a.kind, a.path.startsWith('data:')])).toEqual([['shot.png', 'Image', true], ['a.txt', 'Text', true]]);
-    // The stored message names its files as the content store lists them, each a link to its bytes.
+    // The stored message names its files as the content store lists them, each a link to its bytes;
+    // a picture shows as its thumbnail (browser check 10).
     const links = await within(await screen.findByTestId('chat-message-cmg_sent')).findAllByRole('link');
     expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['shot.png', 'http://daemon.test/api/artifacts/art_0/content'], ['a.txt', 'http://daemon.test/api/artifacts/art_1/content'],
+      ['', 'http://daemon.test/api/artifacts/art_0/content'], ['a.txt', 'http://daemon.test/api/artifacts/art_1/content'],
     ]);
+    expect(screen.getByTestId('chat-picture-art_0').getAttribute('src')).toBe('http://daemon.test/api/artifacts/art_0/content');
+    expect(screen.getByTestId('chat-picture-art_0').getAttribute('alt')).toBe('shot.png');
     expect(links[0]?.title).toBe('shot.png');
     expect(links[0]?.className).toContain('focus-visible:ring-2');
   });
@@ -303,6 +306,10 @@ describe('Session chat drawer (1440x900)', () => {
     stream.emit(message('cmg_2', { role: 'agent', agent_node_id: 'agent-dev', content: 'On it.', in_reply_to: 'cmg_1' }));
     stream.emit(message('cmg_3', { role: 'orchestrator', content: 'Noted.' }));
     stream.emit(message('cmg_4', { role: 'system', content: 'Paused session' }));
+    stream.emit(message('cmg_5', { role: 'orchestrator', content: 'Done.' }));
+    // Only the first orchestrator message explains the word; its repeat stays plain.
+    expect(within(screen.getByTestId('chat-message-cmg_3')).getByTestId('term-hint-orchestrator').textContent).toBe('Orchestrator');
+    expect(screen.getAllByTestId('term-hint-orchestrator')).toHaveLength(1);
     const items = ['cmg_1', 'cmg_cmd', 'cmg_2', 'cmg_3', 'cmg_4'].map((id) => screen.getByTestId(`chat-message-${id}`));
     expect(items.map((el) => el.getAttribute('data-role'))).toEqual(['user', 'system', 'agent', 'orchestrator', 'system']);
     expect(items.map((el) => el.textContent?.split(/\d/)[0])).toEqual(['You', 'Note Added card C-', 'Developer', 'Orchestrator', 'Note Paused session']);
@@ -422,6 +429,17 @@ describe('Session chat drawer (1440x900)', () => {
     expect(screen.queryByTestId('chat-mention-list')).toBeNull();
     type('@dev');
     expect(screen.getByTestId('chat-mention-list')).toBeTruthy();
+  });
+
+  it('c does not toggle the chat while the Keyboard setting has single keys off', () => {
+    const onToggle = vi.fn();
+    render(<SessionChatToggle open={false} onToggle={onToggle} />);
+    window.localStorage.setItem(KEYBOARD_PREFS_STORAGE_KEY, JSON.stringify({ singleKeys: false }));
+    fireEvent.keyDown(document.body, { key: 'c' });
+    expect(onToggle).not.toHaveBeenCalled();
+    window.localStorage.removeItem(KEYBOARD_PREFS_STORAGE_KEY);
+    fireEvent.keyDown(document.body, { key: 'c' });
+    expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
   it('gives the focus back to the composer after New chat, attaching and removing a file; c on a drawer button is no shortcut', async () => {
@@ -606,7 +624,7 @@ describe('Session chat drawer (1440x900)', () => {
     fireEvent.click(screen.getByTestId('session-chat-toggle'));
     const slot = await screen.findByTestId('session-chat-slot');
     expect(slot.className).toContain('max-xl:fixed');
-    expect(slot.previousElementSibling?.tagName).toBe('MAIN');
+    expect(slot.previousElementSibling?.getAttribute('data-testid')).toBe('session-view-region');
     // Every view the session offers (Board only comes with cards).
     const tabs = within(screen.getByTestId('session-menu-tabs')).getAllByRole('button');
     expect(tabs.length).toBeGreaterThanOrEqual(8);

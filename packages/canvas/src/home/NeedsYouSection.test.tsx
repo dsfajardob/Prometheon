@@ -54,8 +54,8 @@ describe('Needs you on Home', () => {
     expect(screen.getByTestId('home-needs-you-count').textContent).toBe('3');
     const old = screen.getByTestId('attention-item-old');
     expect(old.textContent).toContain('The merge found 2 conflicts');
-    expect(old.textContent).toContain('calc · Calculator · 3h ago');
-    expect(within(old).getByText('3h ago').className).toContain('tabular-nums');
+    expect(old.textContent).toContain('calc · Calculator · 3 hours ago');
+    expect(within(old).getByText('3 hours ago').className).toContain('tabular-nums');
     expect(within(old).getAllByRole('button').map((b) => b.textContent)).toEqual(['Look']);
     // A kind this build does not know keeps its sentence and opens its session, or has no button.
     fireEvent.click(within(screen.getByTestId('attention-item-new')).getByText('Open'));
@@ -70,7 +70,8 @@ describe('Needs you on Home', () => {
     const page = screen.getByTestId('home-section-needs-you');
     const order = (a: Element, b: Element): boolean => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     expect(order(page, screen.getByTestId('home-section-what-happened'))).toBe(true);
-    expect(order(screen.getByTestId('home-section-what-happened'), screen.getByTestId('home-section-continue'))).toBe(true);
+    // What happened closes Home (HOME-03).
+    expect(order(screen.getByTestId('home-section-projects'), screen.getByTestId('home-section-what-happened'))).toBe(true);
     expect(document.body.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|bg-(zinc|gray|slate|neutral|black|white)|dark:|transition-all/i);
     expect(page.textContent).not.toMatch(/\b(gate|kind|hold|snapshot|frame|attention|derive|notice)\b/i);
   });
@@ -227,7 +228,7 @@ describe('What happened on Home', () => {
     const { onOpenSession } = renderHome();
     const section = screen.getByTestId('home-section-what-happened');
     expect(section.textContent).toContain('What happened');
-    expect(screen.getByTestId('activity-item-a').textContent).toBe("'a' endedcalcjust now");
+    expect(screen.getByTestId('activity-item-a').textContent).toBe("'a' endedcalcnow");
     fireEvent.click(within(screen.getByTestId('activity-item-a')).getByRole('button'));
     expect(onOpenSession).toHaveBeenCalledWith('ses_a');
     expect(within(screen.getByTestId('activity-item-b')).queryByRole('button')).toBeNull();

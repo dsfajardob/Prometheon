@@ -494,19 +494,19 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(
       screen.getByTestId('delete-created-flow-flow-parallel-fanout'),
     );
-    expect(screen.getByTestId('flow-confirm-modal').textContent).toContain(
-      'Delete flow?',
+    expect(screen.getByTestId('delete-impact-dialog').textContent).toContain(
+      'Recently Deleted',
     );
-    fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
+    fireEvent.click(screen.getByTestId('delete-impact-cancel'));
     expect(screen.getByTestId('flows-created-count').textContent).toBe('2');
 
     fireEvent.click(screen.getByTestId('created-flow-menu-flow-parallel-fanout'));
     fireEvent.click(
       screen.getByTestId('delete-created-flow-flow-parallel-fanout'),
     );
-    fireEvent.click(screen.getByTestId('flow-confirm-accept'));
+    fireEvent.click(screen.getByTestId('delete-impact-confirm'));
     await waitFor(() => {
-      expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
+      expect(screen.queryByTestId('delete-impact-dialog')).toBeNull();
       expect(
         screen.queryByTestId('created-flow-card-flow-parallel-fanout'),
       ).toBeNull();

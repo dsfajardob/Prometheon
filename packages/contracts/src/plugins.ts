@@ -141,6 +141,11 @@ export interface InspectorPanelProps {
   readonly projectFolders?: readonly LinkedFolder[] | undefined;
   /** Reads an invocation's prompt parts with their tokens by source; null fetches nothing. */
   readonly loadPromptParts?: ((invocationId: string) => Promise<InvocationPromptPartsResponse>) | null | undefined;
+  /**
+   * The panel covers the canvas (below 1280px). The host then holds the focus and keeps Tab inside
+   * itself, its mode tabs included, so the panel's own drawer stays docked and never traps.
+   */
+  readonly overlay?: boolean | undefined;
 }
 
 export interface InspectorPlugin {

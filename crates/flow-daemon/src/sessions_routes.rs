@@ -129,6 +129,9 @@ struct ListSessionsQuery {
     limit: Option<u32>,
     /// `true` lists only top sessions (no session inside another); omitted lists all.
     top: Option<bool>,
+    /// `true` lists archived sessions too; they are left out by default.
+    #[serde(default)]
+    include_archived: bool,
 }
 
 /// One page of a list across the workspaces: `project_id` holds it to one, `cursor` is the
@@ -233,6 +236,7 @@ async fn sessions_page(
     cursor: Option<&str>,
     limit: u32,
     top_only: bool,
+    include_archived: bool,
 ) -> Result<flow_contracts::PagedResponse<Session>, Spec002ApiError> {
     let after = keyset(cursor)?;
     let mut sessions = Vec::new();
@@ -240,7 +244,7 @@ async fn sessions_page(
         let named = Some((&entry.id, entry.name.as_str()));
         let read = store
             .db()
-            .list_sessions_page(named, after.clone(), limit + 1, top_only)
+            .list_sessions_page(named, after.clone(), limit + 1, top_only, include_archived)
             .await?;
         sessions.extend(read.into_iter().map(crate::card_git::present_card_git));
     }
@@ -1523,6 +1527,27 @@ async fn put_launch_blob(
         .map_err(|err| Spec002ApiError::internal(err.to_string()))
 }
 
+/// The name of the daemon's own stored copy of a finished-spec brief among the launch's files.
+const LAUNCH_SPEC_NAME: &str = "spec.md";
+
+/// The files the person attached at launch, without the daemon's own copy of a finished-spec
+/// brief: that copy is the brief itself, pushed last by [`store_launch_blobs`].
+pub(crate) fn attached_by_person(session: &Session) -> &[SessionAttachment] {
+    let Some(launch) = session.launch_snapshot.as_ref() else {
+        return &[];
+    };
+    let files = launch.attachments.as_deref().unwrap_or_default();
+    let spec_copy = launch.input_is_spec == Some(true)
+        && !session.brief.trim().is_empty()
+        && files
+            .last()
+            .is_some_and(|f| f.name == LAUNCH_SPEC_NAME && matches!(f.kind, AssetKind::Text));
+    match files.split_last() {
+        Some((_, before)) if spec_copy => before,
+        Some(_) | None => files,
+    }
+}
+
 /// Puts the launch's flow, project settings, attachments and (when the brief is a finished
 /// spec) the brief into the workspace CAS. Blobs are content-addressed and get no metadata
 /// row here, so a blob of a launch that fails later is harmless and reused by the next one.
@@ -1547,7 +1572,7 @@ async fn store_launch_blobs(
     let mut files = files;
     if req.input_is_spec == Some(true) && !brief.trim().is_empty() {
         let spec = SessionAttachment {
-            name: "spec.md".to_owned(),
+            name: LAUNCH_SPEC_NAME.to_owned(),
             path: String::new(),
             kind: AssetKind::Text,
             hash: None,
@@ -1789,13 +1814,22 @@ async fn list_sessions(
         .effective_limit();
         let top_only = query.top == Some(true);
         let cursor = query.cursor.as_deref();
-        let page = sessions_page(&state, project_id.as_ref(), cursor, limit, top_only).await?;
-        return Ok(Json(page).into_response());
+        let archived = query.include_archived;
+        let page = sessions_page(
+            &state,
+            project_id.as_ref(),
+            cursor,
+            limit,
+            top_only,
+            archived,
+        );
+        return Ok(Json(page.await?).into_response());
     }
 
     let sessions = list_sessions_across_workspaces(&state, project_id.as_ref()).await?;
     let top_only = query.top == Some(true);
     let sessions = (sessions.into_iter()).filter(|s| !top_only || s.child_of.is_none());
+    let sessions = sessions.filter(|s| query.include_archived || s.archived_at_utc_ms.is_none());
     // A gone card branch shows as no branch, as on every route answering a session.
     let sessions = sessions.map(crate::card_git::present_card_git);
     Ok(Json(sessions.collect::<Vec<_>>()).into_response())
@@ -2222,6 +2256,8 @@ pub(crate) async fn launch_session(
         protected_documents: None,
         spec_unchecked: None,
         active_nodes: None,
+        archived_at_utc_ms: None,
+        deleted_at_utc_ms: None,
     };
 
     let turns_to_skip = select_turns_to_skip_for_spec(
@@ -2729,9 +2765,12 @@ async fn update_session_yolo(
     Ok(Json(with_stopped_by(&store, saved?).await?))
 }
 
+/// A soft delete; the body may choose undelivered branches of the delete preview for the purge
+/// (`SoftDeleteRequest`), kept with the deleted session.
 async fn delete_session(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    body: axum::body::Bytes,
 ) -> Result<StatusCode, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
@@ -2741,6 +2780,12 @@ async fn delete_session(
         let title = top.map_or_else(|| link.top_session_id.to_string(), |top| top.title);
         let why = format!("A session inside is deleted with its top session '{title}', not alone.");
         return Err(Spec002ApiError::conflict(why, Vec::new()));
+    }
+    let chosen = crate::retention::parse_chosen(&body)?;
+    if !chosen.is_empty() {
+        let tree = db.session_tree(&session_id, None).await?;
+        let pid = session.project_id.as_ref();
+        crate::retention::check_chosen(&state, &store, pid, &tree, false, &chosen).await?;
     }
     // The whole tree stops first, the top, then a level at a time, each session cut under its
     // control lock before the sessions inside it are read: one that has ended starts none, so
@@ -2753,20 +2798,42 @@ async fn delete_session(
     for inside in tree.iter().skip(1) {
         Box::pin(cut_before_delete(&state, &store, inside)).await;
     }
+    // A soft delete (RETENTION-04): the tree waits in Recently Deleted for 7 days with all it
+    // holds; its usage is kept as day totals only when it is purged.
     let now = state.triggers.clock().now_utc_ms();
-    let offset = crate::triggers_service::utc_offset_minutes(&state, now).await;
-    if !db.delete_session(&session_id, offset).await? {
+    if !db.set_session_mark(&session_id, true, Some(now)).await? {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     }
-    // Their card checkouts go with them (their branches stay); one with changes is kept.
-    // Their stored diffs go too; the session branches stay.
+    // Their clean card checkouts go (their branches stay, so nothing is lost); one with
+    // changes is kept.
     for one in &tree {
         remove_session_card_worktrees(&store, &state.run_manager, one).await;
+    }
+    db.set_purge_branches(&session_id, &chosen).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Purges the deleted (or live) top session `session_id` with every session inside it for
+/// good: their finished runs are kept as day totals first, their stored diffs go. Their
+/// branches stay. `false` when there is no such session.
+pub(crate) async fn purge_session(
+    state: &AppState,
+    store: &WorkspaceStore,
+    session_id: &SessionId,
+) -> Result<bool, Spec002ApiError> {
+    let tree = store.db().session_tree_with_deleted(session_id).await?;
+    let now = state.triggers.clock().now_utc_ms();
+    let offset = crate::triggers_service::utc_offset_minutes(state, now).await;
+    if !store.db().delete_session(session_id, offset).await? {
+        return Ok(false);
+    }
+    for one in &tree {
+        remove_session_card_worktrees(store, &state.run_manager, one).await;
         crate::change_sets_routes::remove_session_changes(store.paths(), &one.id).await;
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(true)
 }
 
 /// Cuts what runs of `session` before it is deleted: one that has not ended is cancelled (its
@@ -4094,7 +4161,7 @@ pub(crate) async fn add_session_card(
             break saved;
         }
     };
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     if !is_chat_draft {
         wake_driver(state, &store, session_id).await;
     }
@@ -4301,7 +4368,7 @@ async fn change_card(
     }
     let saved = store.db().get_session(&session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
-    let saved = refreshed_session(store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(store, &state.run_manager, saved)).await;
     Ok(Json(with_stopped_by(store, saved).await?))
 }
 
@@ -5050,7 +5117,7 @@ async fn delete_session_card(
                 let saved = saved.ok_or_else(|| {
                     Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
                 })?;
-                let saved = refreshed_session(&store, &state.run_manager, saved).await;
+                let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
                 Ok(Json(with_stopped_by(&store, saved).await?))
             }
             Some(Answer::CardDeleted(Err((code, why)))) => {
@@ -5095,7 +5162,7 @@ async fn delete_session_card(
             break saved;
         }
     };
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -5221,8 +5288,12 @@ async fn return_card_to_backlog_inner(
                 }
             }
             if !live_work {
-                let refreshed =
-                    refreshed_session(&store, &state.run_manager, session.clone()).await;
+                let refreshed = Box::pin(refreshed_session(
+                    &store,
+                    &state.run_manager,
+                    session.clone(),
+                ))
+                .await;
                 if let Ok(filled) = with_stopped_by(&store, refreshed).await {
                     live_work = filled
                         .active_nodes
@@ -5307,7 +5378,7 @@ async fn return_card_to_backlog_inner(
     };
     let saved = store.db().get_session(session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     Ok((with_stopped_by(&store, saved).await?, outcome))
 }
 
@@ -5334,7 +5405,7 @@ async fn retry_card_merge(
     ask_card_change(&state, &store, &session_id, command).await?;
     let saved = store.db().get_session(&session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
@@ -5824,7 +5895,7 @@ pub(crate) async fn add_requested_card_drafts(
             let _ = emit(&store, &state.run_manager, sid, None, ev).await;
         }
     }
-    let _ = refreshed_session(&store, &state.run_manager, saved).await;
+    let _ = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     Ok(added.into_iter().map(|c| c.code).collect())
 }
 
@@ -5845,7 +5916,7 @@ async fn sync_turn_cards(
             break saved;
         }
     };
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -6696,7 +6767,7 @@ async fn revise_session_spec(
             break done;
         }
     };
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    let saved = Box::pin(refreshed_session(&store, &state.run_manager, saved)).await;
     // With the project's sync on, the driver commits the new documents onto the session's own
     // branch; a failure is said on the turn and never refuses the revision.
     if let Some(turn_id) = comment_turn_id.filter(|_| rewritten) {
