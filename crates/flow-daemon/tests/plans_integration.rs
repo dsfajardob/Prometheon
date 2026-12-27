@@ -435,11 +435,13 @@ async fn the_plans_page_serves_facts_and_never_asks_a_cli() -> TestResult {
     });
     plans_db::save_readings(pool, &readings, now).await?;
     // Two hits on the 5-hour window before its reading, then one that names no window, its
-    // reset an hour ahead: the CLI itself is at its limit until then.
+    // reset an hour ahead: the CLI itself is at its limit until then. An older one that names
+    // no window, read past since, holds nothing.
     let hour = 3_600_000;
     for (at, key, resets) in [
         (now - 3 * DAY_MS, Some("5h"), None),
         (now - DAY_MS, Some("5h"), None),
+        (now - 120_000, None, Some(now + 2 * hour)),
         (now - 60_000, None, Some(now + hour)),
     ] {
         let hit = ProviderLimitEvent {
@@ -501,7 +503,7 @@ async fn the_plans_page_serves_facts_and_never_asks_a_cli() -> TestResult {
     let before: Vec<_> = (body["limit_events"].as_array().ok_or("no hits")?.iter())
         .map(|h| h["tokens_before"].clone())
         .collect();
-    assert_eq!(before, [Value::Null, json!(302), json!(42)]);
+    assert_eq!(before, [Value::Null, json!(302), json!(42), json!(0)]);
     let cli = &body["clis"][0];
     assert_eq!(
         (

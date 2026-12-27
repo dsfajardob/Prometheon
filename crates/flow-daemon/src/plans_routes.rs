@@ -183,9 +183,15 @@ async fn get_plans(State(state): State<AppState>) -> ApiResult<Json<PlansOvervie
         active_agents.dedup();
         let login = (detected.iter().find(|d| d.harness_id == harness_id))
             .map_or(LoginState::Unknown, |d| d.login);
-        // A hit that named no window holds the CLI itself.
+        // A hit that named no window holds the CLI itself, until a reading of that CLI is newer
+        // than it (as a window's hit ends with a newer reading of that window).
+        let newest_read = (windows.iter())
+            .filter(|w| w.harness_id == harness_id)
+            .map(|w| w.read_at_utc_ms)
+            .max();
         let at_limit_until = (hits.iter())
             .filter(|h| h.harness_id == harness_id && h.window_key.is_none())
+            .filter(|h| newest_read.is_none_or(|read_at| h.hit_at_utc_ms >= read_at))
             .map(|h| limit_holds_until(h.hit_at_utc_ms, h.resets_at_utc_ms, None, h.hit_at_utc_ms))
             .max()
             .filter(|until| *until > now);
