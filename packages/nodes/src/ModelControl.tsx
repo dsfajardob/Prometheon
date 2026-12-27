@@ -2,7 +2,7 @@ import type { ChangeEvent, ReactElement } from 'react';
 import type {
   EffortId, FieldProvenance, HarnessId, HarnessOverview, OverrideLayer,
 } from '@prometheon/contracts';
-import { Badge, Button } from '@prometheon/ui';
+import { Badge, Button, getLocale, translate, useI18n } from '@prometheon/ui';
 import { RotateCcw } from 'lucide-react';
 import {
   formatEffortLabel, getAvailableEffortsForProvider, getCatalogModelsForProvider,
@@ -39,21 +39,9 @@ export interface ModelControlProps {
 const SELECT_BASE_CLASS =
   'h-8 min-w-0 rounded-md border border-input bg-field px-2.5 text-xs transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-default disabled:opacity-70';
 
+/** A settings layer's name in the language in force. */
 export function formatOverrideLayerLabel(layer: OverrideLayer): string {
-  switch (layer) {
-    case 'agent':
-      return 'Agent';
-    case 'flow_node':
-      return 'Flow node';
-    case 'project_all_agents':
-      return 'All agents';
-    case 'project':
-      return 'Project';
-    case 'session':
-      return 'Session';
-    default:
-      return layer satisfies never;
-  }
+  return translate(getLocale(), `modelControl.layer.${layer}`);
 }
 
 export function ModelControl(props: ModelControlProps): ReactElement {
@@ -63,6 +51,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
     providerTestId, modelTestId, effortTestId, resetTestId,
     onChange, onReset, className,
   } = props;
+  const { t } = useI18n();
 
   const currentModel = model ?? '';
   const catalogModels = getCatalogModelsForProvider(harnesses, provider);
@@ -91,11 +80,11 @@ export function ModelControl(props: ModelControlProps): ReactElement {
       : undefined;
 
   const effortTitle = effortUnsupported
-    ? (effortProvenance?.unsupported_reason ?? 'Effort is not supported by this model')
+    ? (effortProvenance?.unsupported_reason ?? t('modelControl.effortUnsupported'))
     : modelHasZeroEfforts
-      ? 'This model does not support effort levels'
+      ? t('modelControl.noEfforts')
       : undefined;
-  const targetName = agentLabel !== undefined && agentLabel.trim().length > 0 ? agentLabel : 'agent';
+  const targetName = agentLabel !== undefined && agentLabel.trim().length > 0 ? agentLabel : t('modelControl.agent');
   const hasProviderInCatalog = harnesses.some((item) => item.descriptor.harness_id === provider);
 
   function handleProviderChange(event: ChangeEvent<HTMLSelectElement>): void {
@@ -131,7 +120,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
         {allowProviderChange ? (
           <select
             {...(providerTestId !== undefined ? { 'data-testid': providerTestId } : {})}
-            aria-label={`Provider for ${targetName}`}
+            aria-label={t('modelControl.providerFor', { name: targetName })}
             value={provider}
             disabled={disabled}
             onChange={handleProviderChange}
@@ -152,7 +141,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
 
         <select
           {...(modelTestId !== undefined ? { 'data-testid': modelTestId } : {})}
-          aria-label={`Model for ${targetName}`}
+          aria-label={t('modelControl.modelFor', { name: targetName })}
           value={currentModel}
           disabled={disabled}
           onChange={handleModelChange}
@@ -163,7 +152,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
           )}
         >
           {catalogModels.length === 0 && currentModel.trim().length === 0 ? (
-            <option value="">Default model</option>
+            <option value="">{t('settings.entry.default-model')}</option>
           ) : null}
           {catalogModels.map((entry) => (
             <option key={entry.id} value={entry.id}>{entry.label}</option>
@@ -175,7 +164,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
 
         <select
           {...(effortTestId !== undefined ? { 'data-testid': effortTestId } : {})}
-          aria-label={`Effort for ${targetName}`}
+          aria-label={t('modelControl.effortFor', { name: targetName })}
           value={selectedEffortValue ?? ''}
           disabled={effortDisabled}
           title={effortTitle}
@@ -186,7 +175,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
             effortInherited ? 'text-muted-foreground' : 'text-foreground',
           )}
         >
-          <option value="">Default</option>
+          <option value="">{t('modelControl.default')}</option>
           {availableEfforts.map((level) => (
             <option key={level} value={level}>{formatEffortLabel(level)}</option>
           ))}
@@ -200,7 +189,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
               <Badge
                 variant="outline"
                 testId={modelTestId !== undefined ? `${modelTestId}-provenance` : undefined}
-                title={`Inherited from ${formatOverrideLayerLabel(inheritedProvenance.layer)}`}
+                title={t('modelControl.inheritedFrom', { layer: formatOverrideLayerLabel(inheritedProvenance.layer) })}
               >
                 {formatOverrideLayerLabel(inheritedProvenance.layer)}
               </Badge>
@@ -215,7 +204,7 @@ export function ModelControl(props: ModelControlProps): ReactElement {
               className="h-auto px-0 py-0 text-[11px]"
             >
               <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>Reset</span>
+              <span>{t('ui.setting.reset')}</span>
             </Button>
           ) : null}
         </div>

@@ -7,7 +7,7 @@ import type {
   HarnessOverview,
   SlotReadiness,
 } from '@prometheon/contracts';
-import { Badge } from '@prometheon/ui';
+import { Badge, getLocale, translate, useI18n } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
 import {
@@ -78,10 +78,10 @@ function formatAgentOptionLabel(
 
   const details: string[] = [outputKind];
   if (incompatible) {
-    details.push(`incompatible — requires ${requiredOutput}`);
+    details.push(translate(getLocale(), 'nodes.slot.incompatibleShort', { kind: requiredOutput }));
   }
   if (cliMissing) {
-    details.push('Not installed');
+    details.push(translate(getLocale(), 'agentsPage.notInstalled'));
   }
 
   return `${agent.name} (${details.join(' · ')})`;
@@ -91,6 +91,7 @@ export function BaseFlowSlotNode(
   props: NodeProps<BaseFlowSlotFlowNode>,
 ): ReactElement {
   const { id, data, selected } = props;
+  const { t } = useI18n();
   const {
     stepBadge,
     slot,
@@ -154,7 +155,7 @@ export function BaseFlowSlotNode(
     displayIssues.push({
       key: 'local-incompatible-output',
       severity: 'error',
-      message: `Incompatible output contract: produces ${assignedOutputKind}, but this slot requires ${requiredOutput}.`,
+      message: t('nodes.slot.incompatible', { produces: assignedOutputKind, kind: requiredOutput }),
     });
   }
 
@@ -280,7 +281,7 @@ export function BaseFlowSlotNode(
                 testId={`base-flow-loop-badge-${slot.slot_key}`}
               >
                 <Repeat className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                <span>Loop</span>
+                <span>{t('glossary.loop.label')}</span>
               </Badge>
             ) : null}
 
@@ -293,7 +294,7 @@ export function BaseFlowSlotNode(
                   className="h-2.5 w-2.5 shrink-0"
                   aria-hidden="true"
                 />
-                <span>Ready</span>
+                <span>{t('nodes.slot.ready')}</span>
               </Badge>
             ) : hasBlockingError ? (
               <Badge
@@ -304,7 +305,7 @@ export function BaseFlowSlotNode(
                   className="h-2.5 w-2.5 shrink-0"
                   aria-hidden="true"
                 />
-                <span>Invalid</span>
+                <span>{t('nodes.slot.invalid')}</span>
               </Badge>
             ) : hasWarning ? (
               <Badge
@@ -315,7 +316,7 @@ export function BaseFlowSlotNode(
                   className="h-2.5 w-2.5 shrink-0"
                   aria-hidden="true"
                 />
-                <span>Warning</span>
+                <span>{t('nodes.slot.warning')}</span>
               </Badge>
             ) : (
               <Badge
@@ -348,7 +349,7 @@ export function BaseFlowSlotNode(
               data-testid={`base-flow-required-output-${slot.slot_key}`}
               className="inline-flex items-center rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium leading-4 text-secondary-foreground"
             >
-              Any output
+              {t('nodes.slot.anyOutput')}
             </span>
           )}
         </div>
@@ -364,7 +365,7 @@ export function BaseFlowSlotNode(
             htmlFor={selectId}
             className="text-xs font-medium text-muted-foreground"
           >
-            Assigned agent
+            {t('nodes.slot.assigned')}
           </label>
           <select
             id={selectId}
@@ -377,7 +378,7 @@ export function BaseFlowSlotNode(
               'nodrag nopan h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50',
             )}
           >
-            <option value="">Unassigned — select an agent...</option>
+            <option value="">{t('nodes.slot.unassigned')}</option>
             {assignedMissingFromList && assignedAgent !== null ? (
               <option value={assignedAgent.id}>
                 {formatAgentOptionLabel(assignedAgent, slot, harnesses)}
@@ -403,7 +404,7 @@ export function BaseFlowSlotNode(
             data-testid={`base-flow-slot-empty-${slot.slot_key}`}
             className="text-[11px] leading-4 text-muted-foreground"
           >
-            Select an agent above to bind this role slot.
+            {t('nodes.slot.empty')}
           </p>
         ) : null}
 
@@ -448,6 +449,7 @@ export function BaseFlowTerminalNode(
   props: NodeProps<BaseFlowTerminalFlowNode>,
 ): ReactElement {
   const { id, data, selected } = props;
+  const { t } = useI18n();
   const { terminalKind, title, subtitle, detail } = data;
 
   let badgeLabel: string;
@@ -457,7 +459,7 @@ export function BaseFlowTerminalNode(
 
   switch (terminalKind) {
     case 'input':
-      badgeLabel = 'Input';
+      badgeLabel = t('nodes.slot.input');
       accentIconClass =
         'bg-status-running/14 text-status-running';
       accentBorderClass = selected
@@ -466,7 +468,7 @@ export function BaseFlowTerminalNode(
       icon = <FileText className="h-4 w-4" aria-hidden="true" />;
       break;
     case 'output':
-      badgeLabel = 'Output';
+      badgeLabel = t('outputEditor.title');
       accentIconClass =
         'bg-status-success/14 text-status-success';
       accentBorderClass = selected
