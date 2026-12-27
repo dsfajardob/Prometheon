@@ -1,0 +1,1 @@
+Synthetic: the quota envelope and HTTP 429 stderr line of docs/development-and-testing.md section 4.1; no recording has a quota exhaustion.

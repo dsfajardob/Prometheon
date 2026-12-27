@@ -1,0 +1,1 @@
+Synthetic: plain-text tool notices; Hermes prints no structured stream, so a tool shows as text.

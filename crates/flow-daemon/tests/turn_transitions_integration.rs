@@ -1254,10 +1254,16 @@ async fn new_sessions_take_cards_at_once_and_auto_decide_from_the_launch_default
         assert!(ok, "git {args:?} failed");
     }
     let (marks, counts) = (bin.path().join("marks"), bin.path().join("counts"));
+    let want = bin.path().join("want");
     std::fs::create_dir(&marks)?;
-    // Each card run counts the runs in flight while it works.
-    let (m, c) = (marks.display(), counts.display());
-    let others = format!("touch {m}/$$; sleep 1; ls {m} | wc -l >> {c}; rm {m}/$$;");
+    // Each card run counts the runs in flight while it works. It first waits (up to 20 s, a
+    // bound against a hang only) until as many runs as the launch allows are in flight, so a
+    // late start on a loaded machine cannot make the count smaller; then it holds its mark 1 s
+    // so a run beyond the limit would be counted.
+    let (m, c, w) = (marks.display(), counts.display(), want.display());
+    let others = format!(
+        "touch {m}/$$; i=0; while [ $(ls {m} | wc -l) -lt $(cat {w}) ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; sleep 1; ls {m} | wc -l >> {c}; rm {m}/$$;"
+    );
     let cards = r#"[{"code":"K-1","title":"One","brief":"1"},{"code":"K-2","title":"Two","brief":"2"},{"code":"K-3","title":"Three","brief":"3"}]"#;
     let cli = factory_cli(bin.path(), cards, "approved", &others)?;
     let flows = vec![flow(
@@ -1287,6 +1293,7 @@ async fn new_sessions_take_cards_at_once_and_auto_decide_from_the_launch_default
             );
         }
         std::fs::write(&counts, "")?;
+        std::fs::write(&want, want_cards.to_string())?;
         let opts = json!({"yolo_enabled": step == 1, "max_rounds": 1});
         let s = launch_with(&d, &project, "flw_defaults", opts).await?;
         let snap = s.launch_snapshot.as_ref().ok_or("no snapshot")?;

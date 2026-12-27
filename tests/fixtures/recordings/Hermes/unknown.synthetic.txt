@@ -1,0 +1,1 @@
+Synthetic: a structured line of a kind the class cannot know (CliHarnessBackend::parse_stream_line must answer Unknown).

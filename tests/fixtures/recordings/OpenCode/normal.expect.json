@@ -1,0 +1,8 @@
+{
+  "source": "tests/fixtures/subagents/opencode-first.stdout.jsonl lines 9-11 (the last step)",
+  "exit_code": 0,
+  "quota": "healthy",
+  "events": [
+    "text|result|final"
+  ]
+}

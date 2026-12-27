@@ -1,0 +1,1 @@
+Synthetic: the usage envelope of docs/architecture.md (parse_telemetry_line); Hermes was never recorded.

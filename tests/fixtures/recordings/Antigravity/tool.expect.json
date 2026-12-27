@@ -1,0 +1,10 @@
+{
+  "source": "tests/fixtures/subagents/agy-first.stdout.jsonl lines 1, 8, 9",
+  "exit_code": 0,
+  "quota": "healthy",
+  "events": [
+    "tool_call",
+    "tool_result"
+  ],
+  "known": "a step_update of step_type tool (ACTIVE, then DONE) yields no ToolCall, no ToolResult and no Unknown event"
+}
