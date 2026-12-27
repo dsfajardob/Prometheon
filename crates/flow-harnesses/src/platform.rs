@@ -36,6 +36,7 @@ macro_rules! shared_platform_methods {
     };
 }
 
+pub mod fake;
 #[cfg(any(all(unix, not(target_os = "macos")), all(test, unix)))]
 mod linux;
 #[cfg(any(target_os = "macos", all(test, unix)))]
@@ -1433,6 +1434,17 @@ type NativePlatform = windows::WindowsPlatform;
 #[must_use]
 pub fn native_platform_services() -> std::sync::Arc<dyn PlatformServices> {
     std::sync::Arc::new(NativePlatform::default())
+}
+
+/// The app's data folder when no `--data-dir` was given: [`paths::DATA_DIR_ENV`] (read through
+/// `env`) when it is set and not empty, else the OS folder of `platform`.
+#[must_use]
+pub fn platform_data_dir(
+    platform: &dyn PlatformServices,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let named = env(paths::DATA_DIR_ENV).filter(|dir| !dir.is_empty());
+    named.map(PathBuf::from).or_else(|| platform.os_data_dir())
 }
 
 /// [`PlatformServices::keep_awake`] of [`native_platform_services`].
