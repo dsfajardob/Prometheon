@@ -791,7 +791,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           <span
             data-testid="session-status-dot"
             className={`size-2 shrink-0 rounded-full ${unreachable ? 'bg-status-idle' : getSessionStatusDotClass(session.status)}`}
-            title={unreachable ? `Last known: ${session.status}` : session.status}
+            title={unreachable ? t('session.lastKnown', { status: session.status }) : session.status}
           />
 
           {editingTitle ? (
@@ -850,13 +850,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {session.current_estimate != null && session.current_estimate.duration_secs.max > 0 ? (
               <>
                 <span aria-hidden="true">·</span>
-                <span data-testid="session-estimate-left" className="tabular-nums" title="Time left, as a range">
+                <span data-testid="session-estimate-left" className="tabular-nums" title={t('session.timeLeftHint')}>
                   {t('session.timeLeft', { range: formatMinutesRange(session.current_estimate.duration_secs) })}
                 </span>
                 {isPartial(session.current_estimate) ? (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span title="Some cards have no estimate">{PARTIAL_LABEL}</span>
+                    <span title={t('session.partialHint')}>{PARTIAL_LABEL}</span>
                   </>
                 ) : null}
               </>
@@ -867,7 +867,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 <span
                   data-testid="session-needs-you"
                   className="tabular-nums text-status-warning"
-                  title="What Home lists for this session under Needs you"
+                  title={t('session.needsYouHint')}
                 >
                   {`${t('palette.needsYou')}: ${String(waitingItemsCount)}`}
                 </span>
@@ -880,7 +880,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {session.trigger_attribution != null ? (
               <>
                 <span aria-hidden="true">·</span>
-                <button type="button" data-testid="session-trigger-attribution" onClick={() => { if (session.trigger_attribution != null) openProjectTriggers(session.trigger_attribution.trigger_id); }} title="Open the trigger" className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                <button type="button" data-testid="session-trigger-attribution" onClick={() => { if (session.trigger_attribution != null) openProjectTriggers(session.trigger_attribution.trigger_id); }} title={t('session.openTrigger')} className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
                   <Zap className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="truncate">{t('session.startedBy', { name: session.trigger_attribution.trigger_name })}</span>
                   <span className="tabular-nums">{new Date(session.trigger_attribution.fired_at_utc_ms).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
@@ -975,7 +975,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                     {t('session.commitAuthor')}
                   </span>
                   <select
-                    aria-label="Commit author mode"
+                    aria-label={t('session.commitAuthorMode')}
                     value={session.commit_author_mode}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -1159,7 +1159,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
       {/* Row 3: Plugin-driven view tabs (NEVER includes Retrospective) */}
       <nav
-        aria-label="Session views"
+        aria-label={t('session.views')}
         data-testid="session-menu-tabs"
         className="flex shrink-0 items-center gap-0.5 overflow-x-auto px-4 pb-2"
       >

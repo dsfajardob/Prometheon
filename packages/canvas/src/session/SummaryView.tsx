@@ -90,7 +90,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
     setError(null);
     const store = useSessionStore.getState();
     const saved = await store.updateCard(session.id, card.id, { keep_unfinished_branch: true });
-    if (saved === null) setError(useSessionStore.getState().errorMessage ?? 'The choice could not be saved.');
+    if (saved === null) setError(useSessionStore.getState().errorMessage ?? tr('summary.saveFailed'));
   };
 
   const remove = async (card: SessionCard, confirmed: boolean): Promise<void> => {
@@ -112,7 +112,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
         setConfirming({ card, loss: code === 'card_has_commits' ? 'commits' : 'uncommitted' });
         return;
       }
-      setError(err instanceof Spec002ApiError ? formatCardDeleteRefusal(code, err.detail) : 'The card could not be deleted.');
+      setError(err instanceof Spec002ApiError ? formatCardDeleteRefusal(code, err.detail) : tr('session.cardDelete.failed'));
     }
   };
 
@@ -140,12 +140,11 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-foreground">{card.title}</p>
                   <p className="mt-0.5 truncate text-[11px] tabular-nums text-muted-foreground" title={branch}>
-                    {session.project_name}: branch <span className="font-mono">{branch}</span> with{' '}
-                    {String(card.commits_count)} commits
+                    {tr('summary.branchLine', { project: session.project_name, branch, count: card.commits_count })}
                   </p>
                   {inBacklog ? null : (
                     <p data-testid={`summary-return-first-${card.code}`} className="mt-0.5 text-[11px] text-muted-foreground">
-                      {kept ? 'To delete it, return it to the Backlog on the Board first.' : 'To keep its branch or delete it, return it to the Backlog on the Board first.'}
+                      {tr(kept ? 'summary.returnFirstToDelete' : 'summary.returnFirst', { backlog: tr('board.column.backlog') })}
                     </p>
                   )}
                 </div>
@@ -168,7 +167,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                   </Button>
                 ) : null}
                 {cardDeletable(card, session.cards) ? (
-                  <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`summary-card-menu-${card.code}`}>
+                  <ActionMenu ariaLabel={tr('board.moreActions', { code: card.code })} testId={`summary-card-menu-${card.code}`}>
                     <DropdownMenuItem
                       destructive
                       testId={`summary-delete-card-${card.code}`}
@@ -197,8 +196,8 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
             <AlertDialogTitle>{tr('summary.deleteCard', { code: confirming?.card.code ?? '' })}</AlertDialogTitle>
             <AlertDialogDescription>
               {confirming?.loss === 'uncommitted'
-                ? 'Its uncommitted changes will be lost, with its branch and folder.'
-                : `Its ${String(confirming?.card.commits_count ?? 0)} commits will be lost, with its branch and folder.`}
+                ? tr('summary.loseUncommitted')
+                : tr('summary.loseCommits', { count: confirming?.card.commits_count ?? 0 })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -600,7 +599,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     } catch {
       // Safe fallback in test DOM environments.
     }
-    setFeedback(`Saved summary file (${session.id}-summary.md).`);
+    setFeedback(tr('summary.savedFile', { name: `${session.id}-summary.md` }));
   };
 
   const exportSession = client?.exportSession;
@@ -618,16 +617,16 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
           anchor.click();
           URL.revokeObjectURL(url);
         }
-        setFeedback(`Exported ${filename}: home folders, environment values and keys removed.`);
+        setFeedback(tr('summary.exported', { name: filename }));
       })
       .catch((err: unknown) => {
-        setExportError(err instanceof Error ? err.message : 'The session could not be exported.');
+        setExportError(err instanceof Error ? err.message : tr('summary.exportFailed'));
       });
   };
 
   const handleWriteAsText = (): void => {
     setShowPlainText((prev) => !prev);
-    setFeedback('Generated deterministic plain-text summary.');
+    setFeedback(tr('summary.wroteText'));
   };
 
   const [reportOpen, setReportOpen] = useState<boolean>(false);
@@ -650,7 +649,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
           {uncheckedTurns.length > 0 || session.spec_unchecked === true ? (
             <p data-testid="summary-spec-unchecked" className="flex items-center gap-1.5 text-[13px] text-status-warning">
               <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-              {`Went on without a passing spec check${uncheckedTurns.length > 0 ? `: ${uncheckedTurns.join(', ')}` : ''}.`}
+              {`${tr('summary.specUnchecked')}${uncheckedTurns.length > 0 ? `: ${uncheckedTurns.join(', ')}` : ''}.`}
             </p>
           ) : null}
           <p>{tr('summary.madeByApp')}</p>
@@ -674,7 +673,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
             {tr('summary.copyMarkdown')}
           </Button>
           <ActionMenu
-            ariaLabel="More export options"
+            ariaLabel={tr('summary.moreExport')}
             testId="summary-export-menu"
           >
             <DropdownMenuItem
@@ -722,7 +721,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
           preview={previewReport}
           write={writeReport}
           onClose={() => { setReportOpen(false); }}
-          onSaved={(filename) => { setReportOpen(false); setFeedback(`Saved ${filename}: one file that opens offline, also kept in the project.`); }}
+          onSaved={(filename) => { setReportOpen(false); setFeedback(tr('summary.savedReport', { name: filename })); }}
         />
       ) : null}
       {exportError !== null ? (

@@ -7,6 +7,7 @@ import type {
   AssetSource,
   AssetWay,
   BoardColumn,
+  BreakReason,
   HarnessOverview,
   FlowRepeat,
   RepeatMode,
@@ -22,7 +23,7 @@ import type {
   UserQuestion,
 } from '@prometheon/contracts';
 import { resolveRepeat } from '@prometheon/contracts';
-import { getModelsForProvider } from '@prometheon/domain';
+import { getModelsForProvider, sessionStandParts } from '@prometheon/domain';
 import { formatDate as formatLocaleDate, formatNumber, getLocale, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
@@ -314,6 +315,20 @@ export function formatSessionStop(session: Session): string | null {
   }
   const step = stop.turn_id == null ? undefined : session.turns.find((t) => t.id === stop.turn_id)?.title;
   return [lead, tr('session.round', { round: stop.round }), ...(step === undefined ? [] : [step])].join(' · ');
+}
+
+/** Where a session stands ("Round 2 · 3 of 5 cards done"), in the language in force. */
+export function formatSessionStand(session: Session): string {
+  return sessionStandParts(session).map((p) => tr(`session.stand.${p.code}`, p.params)).join(' · ');
+}
+
+/** Why a loop stopped, in words; a CLI's own quota message is shown as it wrote it. */
+export function formatBreakReasonText(reason: BreakReason): string {
+  if (typeof reason === 'string') return tr(`session.break.${reason}`);
+  if ('DataConditionMet' in reason) return tr('session.break.dataCondition', { n: reason.DataConditionMet.predicate_index });
+  const status = reason.QuotaTriggered.status;
+  if (status === 'Healthy') return tr('session.break.quotaHealthy');
+  return 'Warning' in status ? tr('session.break.quotaWarning', { message: status.Warning.message }) : tr('session.break.quotaExhausted', { provider: status.Exhausted.provider });
 }
 
 /**

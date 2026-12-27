@@ -55,7 +55,9 @@ import {
   DialogTitle,
   DropdownMenuItem,
   FIELD_CLASS,
+  getLocale,
   toast,
+  translate,
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
@@ -76,21 +78,22 @@ const PILL_CLASS = 'rounded-sm px-1.5 py-0.5 text-[11px] leading-4 tabular-nums'
 
 /** Why a card moved, in the words a person uses; a new reason fails the build until it has words. */
 export function moveReasonWords(reason: CardMoveReason): string {
+  const tr = (key: MessageKey): string => translate(getLocale(), key, { backlog: translate(getLocale(), 'board.column.backlog') });
   switch (reason) {
-    case 'finished': return 'Done';
-    case 'requeued': return 'Back on the Backlog after a take-back';
-    case 'sent_back_to_fix': return 'Sent back to fix';
-    case 'merge_blocked': return 'Could not be merged';
-    case 'returned': return 'Returned to the Backlog';
-    case 'started': return 'Started';
-    case 'checking': return 'Being checked';
-    case 'findings_returned': return 'QA sent it back';
-    case 'passed_checks': return 'Passed its checks';
-    case 'checks_not_passed': return 'QA not passed';
-    case 'next_round': return 'Runs again next round';
-    case 'failed': return 'Its run failed';
-    case 'sent_back': return 'Sent back';
-    case 'prerequisite_blocked': return 'Waits for a card that will not finish this round';
+    case 'finished': return tr('session.done');
+    case 'requeued': return tr('board.move.requeued');
+    case 'sent_back_to_fix': return tr('board.move.sentBackToFix');
+    case 'merge_blocked': return tr('board.move.mergeBlocked');
+    case 'returned': return tr('board.move.returned');
+    case 'started': return tr('board.move.started');
+    case 'checking': return tr('board.light.checked');
+    case 'findings_returned': return tr('board.move.findingsReturned');
+    case 'passed_checks': return tr('board.move.passedChecks');
+    case 'checks_not_passed': return tr('board.light.qaNotPassed');
+    case 'next_round': return tr('board.move.nextRound');
+    case 'failed': return tr('board.move.failed');
+    case 'sent_back': return tr('board.sendBack.done');
+    case 'prerequisite_blocked': return tr('board.move.prerequisiteBlocked');
     default: return reason satisfies never;
   }
 }
@@ -209,6 +212,8 @@ function ReturnDialog(props: {
   const [comment, setComment] = useState(initialComment ?? '');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { t } = useI18n();
+  const backlog = t('board.column.backlog');
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent testId="board-return-dialog">
@@ -227,32 +232,28 @@ function ReturnDialog(props: {
         >
           <DialogHeader>
             <DialogTitle>
-              {takingOut
-                ? <>Take <span className="font-mono tabular-nums">{card.code}</span> out of this round</>
-                : <>Return <span className="font-mono tabular-nums">{card.code}</span> to the Backlog</>}
+              {t(takingOut ? 'board.takeOut.title' : 'board.return.title', { code: card.code, backlog })}
             </DialogTitle>
             <DialogDescription>
-              {takingOut
-                ? 'It stays on the Backlog, and the round goes on without it.'
-                : 'Any work under way on it stops, and the round goes on without it.'}
+              {t(takingOut ? 'board.takeOut.description' : 'board.return.description', { backlog })}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2 px-5 py-4">
             <textarea
-              aria-label="Comment"
+              aria-label={t('board.comment')}
               data-testid="board-return-comment"
               rows={3}
               autoFocus
               value={comment}
               onChange={(e) => { setComment(e.target.value); }}
-              placeholder={takingOut ? 'Why it leaves this round (optional)' : 'Why it goes back (optional)'}
+              placeholder={t(takingOut ? 'board.takeOut.why' : 'board.return.why')}
               className={`${FIELD_CLASS} min-h-16 w-full py-1.5`}
             />
             {error !== null ? <p role="alert" data-testid="board-return-error" className="text-xs text-status-error">{error}</p> : null}
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={onClose}>Cancel</Button>
-            <Button type="submit" variant="primary" disabled={busy} testId="board-return-submit">{takingOut ? 'Take out' : 'Return'}</Button>
+            <Button variant="ghost" onClick={onClose}>{t('ui.common.cancel')}</Button>
+            <Button type="submit" variant="primary" disabled={busy} testId="board-return-submit">{t(takingOut ? 'board.takeOut' : 'board.return')}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -267,6 +268,7 @@ function DeleteCardDialog(props: { readonly session: Session; readonly card: Ses
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const footerRef = useRef<HTMLDivElement>(null);
+  const { t } = useI18n();
 
   useEffect(() => {
     if (!busy && (confirmCommits || error !== null)) {
@@ -306,7 +308,7 @@ function DeleteCardDialog(props: { readonly session: Session; readonly card: Ses
         return;
       }
       const first = err instanceof Spec002ApiError ? err.fields[0]?.message : undefined;
-      const sentence = first !== undefined && first.trim() !== '' ? first : err instanceof Spec002ApiError ? err.detail : 'The card could not be deleted.';
+      const sentence = first !== undefined && first.trim() !== '' ? first : err instanceof Spec002ApiError ? err.detail : t('session.cardDelete.failed');
       setError(sentence);
     }
   };
@@ -315,11 +317,9 @@ function DeleteCardDialog(props: { readonly session: Session; readonly card: Ses
     <AlertDialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <AlertDialogContent testId="board-delete-dialog">
         <AlertDialogHeader>
-          <AlertDialogTitle>Delete <span className="font-mono tabular-nums">{card.code}</span>?</AlertDialogTitle>
+          <AlertDialogTitle>{t('summary.deleteCard', { code: card.code })}</AlertDialogTitle>
           <AlertDialogDescription>
-            {confirmCommits
-              ? "This card's commits and uncommitted work will be lost for good."
-              : 'The card leaves the Backlog for good.'}
+            {confirmCommits ? t('board.delete.withWork') : t('board.delete.description', { backlog: t('board.column.backlog') })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {error !== null ? (
@@ -329,9 +329,9 @@ function DeleteCardDialog(props: { readonly session: Session; readonly card: Ses
         ) : null}
         <div ref={footerRef}>
           <AlertDialogFooter>
-            <Button variant="ghost" testId="board-delete-cancel" onClick={onClose}>Cancel</Button>
+            <Button variant="ghost" testId="board-delete-cancel" onClick={onClose}>{t('ui.common.cancel')}</Button>
             <Button variant="destructive" disabled={busy} testId="board-delete-confirm" onClick={() => { void confirm(); }}>
-              {confirmCommits ? 'Delete card and work' : 'Delete'}
+              {confirmCommits ? t('board.delete.cardAndWork') : t('summary.delete')}
             </Button>
           </AlertDialogFooter>
         </div>
@@ -351,7 +351,7 @@ function columnAge(enteredMs: number, nowMs: number): string {
 /** The acceptance criteria on a card's face: how many, one per non-empty line. */
 function acceptanceCount(text: string): string {
   const n = text.split('\n').filter((line) => line.trim().length > 0).length;
-  return n === 1 ? '1 acceptance criterion' : `${String(n)} acceptance criteria`;
+  return translate(getLocale(), n === 1 ? 'board.criteria.one' : 'board.criteria.other', { count: n });
 }
 
 /** The move each card element last slid in for, so that a render never slides it twice. */
@@ -505,7 +505,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
     const holders = session.cards.filter((d) => d.code === code);
     return holders.length > 0 && !holders.some((d) => d.column === 'Done') && !holders.some((d) => chosenCardIds.includes(d.id));
   };
-  const unchosenPrereqs = picked.flatMap((c) => c.depends_on_codes.filter(unchosen).map((code) => `Card ${c.code} waits for the card ${code}, which is not done: choose ${code} too`));
+  const unchosenPrereqs = picked.flatMap((c) => c.depends_on_codes.filter(unchosen).map((code) => t('board.prereq', { card: c.code, code })));
   const workedNow = session.active_nodes == null ? null : new Set(session.active_nodes.flatMap((n) => n.card_ids));
   const running = useRunningInvocations(session.id);
   // The boards of the sessions inside, and the card the Board and the graph's card strips share.
@@ -631,7 +631,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           </div>
 
           <select
-            aria-label="Filter by agent"
+            aria-label={t('board.filterAgent')}
             value={agentFilter}
             onChange={(e) => {
               setAgentFilter(e.target.value);
@@ -647,7 +647,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           </select>
 
           <select
-            aria-label="Filter by tag"
+            aria-label={t('board.filterTag')}
             value={tagFilter}
             onChange={(e) => {
               setTagFilter(e.target.value);
@@ -663,7 +663,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           </select>
 
           <select
-            aria-label="Filter by round"
+            aria-label={t('board.filterRound')}
             value={roundFilter}
             onChange={(e) => {
               setRoundFilter(e.target.value);
@@ -680,13 +680,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
 
           {takenBackCards.length > 0 || takenBackOnly ? (
             <Button variant="ghost" size="sm" testId="board-filter-taken-back" ariaPressed={takenBackOnly} onClick={() => { setTakenBackOnly((on) => !on); }} className={takenBackOnly ? 'bg-primary/14' : undefined}>
-              Taken back <span className="tabular-nums text-muted-foreground">{String(takenBackCards.length)}</span>
+              {t('board.takenBack')} <span className="tabular-nums text-muted-foreground">{String(takenBackCards.length)}</span>
             </Button>
           ) : null}
           {canRedo && takenBackCards.length > 1 ? (
             <Button variant="ghost" size="sm" testId="board-backlog-all" disabled={backlogBusy !== null} onClick={() => { sendToBacklog('all'); }}>
               <RotateCcw />
-              Send all taken-back to Backlog
+              {t('board.allTakenBackToBacklog', { backlog: t('board.column.backlog') })}
             </Button>
           ) : null}
         </div>
@@ -716,7 +716,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
             }}
             className="shrink-0 text-[11px] font-medium text-status-error underline hover:opacity-80"
           >
-            Dismiss
+            {t('ui.common.dismiss')}
           </button>
         </div>
       ) : null}
@@ -729,7 +729,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
         <div data-testid="board-select-gate" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
           <p className="min-w-0 flex-1 text-foreground">
             {selectGate.prompt}{' '}
-            <span className="tabular-nums text-muted-foreground">{String(chosenCardIds.length)} chosen</span>
+            <span className="tabular-nums text-muted-foreground">{t('board.chosen', { count: chosenCardIds.length })}</span>
           </p>
           <Button
             variant="primary"
@@ -819,9 +819,9 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const entered = card.column_entered_at_utc_ms ?? null;
                   // The column is the heading already: the line shows the loop and the time alone; the
                   // sentence is its name, and the title adds the tokens, shown nowhere else.
-                  const loop = ran && card.max_iterations > 1 ? `Loop ${String(card.iteration)}/${String(card.max_iterations)}` : null;
+                  const loop = ran && card.max_iterations > 1 ? t('board.loop', { n: card.iteration, max: card.max_iterations }) : null;
                   const age = entered === null ? null : columnAge(entered, nowMs);
-                  const ageSentence = age === null ? null : `${formatBoardColumnLabel(card.column)} for ${age}`;
+                  const ageSentence = age === null ? null : t('board.columnFor', { column: formatBoardColumnLabel(card.column), age });
                   const tokens = card.total_tokens > 0 ? `${formatTokensCompact(card.total_tokens)} tok` : null;
                   const lineTitle = [ageSentence, tokens].filter((part) => part !== null).join(' · ');
                   const kindLabel = cardKindLabel(card.kind);
@@ -855,7 +855,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           {selectGate !== null && card.column === 'Backlog' && card.chat_draft !== true ? (
                             <input
                               type="checkbox"
-                              aria-label={`Choose ${card.code}`}
+                              aria-label={t('board.choose', { code: card.code })}
                               data-testid={`board-choose-${card.code}`}
                               checked={isChosen}
                               onChange={() => {
@@ -891,7 +891,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         <div data-testid={`board-card-move-${card.code}`} className="mt-2 rounded-md bg-muted/50 px-2 py-1.5 text-[11px] leading-snug">
                           <p className={card.column === 'Blocked' ? 'font-medium text-status-error' : 'font-medium text-foreground'}>{moveReasonWords(reason)}</p>
                           {move?.comment != null ? <p className="text-muted-foreground">{move.comment}</p> : null}
-                          {reason === 'merge_blocked' ? <p className="text-muted-foreground">The merge is tried again when the session goes on.</p> : null}
+                          {reason === 'merge_blocked' ? <p className="text-muted-foreground">{t('board.mergeRetried')}</p> : null}
                         </div>
                       ) : reason !== null && lastMoveAddsSomething(reason, move?.comment ?? null) ? (
                         <p data-testid={`board-card-last-move-${card.code}`} className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
@@ -907,29 +907,29 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             onClick={() => { openQuestions(card); }}
                             className={`${PILL_CLASS} cursor-pointer bg-status-warning/14 font-medium text-status-warning transition-colors hover:bg-status-warning/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50`}
                           >
-                            Waits for your answer
+                            {t('board.waitsForAnswer')}
                           </button>
                         ) : null}
                         {kindLabel !== null ? <Badge tone="neutral" testId={`board-card-kind-${card.code}`}>{kindLabel}</Badge> : null}
-                        {card.qa_not_passed_flag === true ? <Badge tone="danger" testId={`board-card-qa-${card.code}`}>QA not passed</Badge> : null}
+                        {card.qa_not_passed_flag === true ? <Badge tone="danger" testId={`board-card-qa-${card.code}`}>{t('board.light.qaNotPassed')}</Badge> : null}
                         {card.sent_back_count > 0 ? (
-                          <Badge tone="warning" testId={`board-card-sent-back-${card.code}`}>Sent back <span className="tabular-nums">{String(card.sent_back_count)}</span></Badge>
+                          <Badge tone="warning" testId={`board-card-sent-back-${card.code}`}>{t('board.sendBack.done')} <span className="tabular-nums">{String(card.sent_back_count)}</span></Badge>
                         ) : null}
                         {card.auto_approved === true ? (
-                          <Badge tone="warning" variant="outline" testId={`board-card-auto-approved-${card.code}`} title="YOLO approved this card; review it later" className="gap-1">
+                          <Badge tone="warning" variant="outline" testId={`board-card-auto-approved-${card.code}`} title={t('board.autoApprovedHint')} className="gap-1">
                             <Zap className="size-2.5" aria-hidden="true" />
-                            Auto-approved
+                            {t('board.autoApproved')}
                           </Badge>
                         ) : null}
                         {card.column === 'Done' && card.taken_back_delivery_id != null ? (
-                          <Badge tone="warning" testId={`board-card-taken-back-${card.code}`} title="Its delivery was taken back">Taken back</Badge>
+                          <Badge tone="warning" testId={`board-card-taken-back-${card.code}`} title={t('board.takenBackHint')}>{t('board.takenBackOne')}</Badge>
                         ) : null}
                         {isWaitingToResume(session, card) ? (
                           <span
                             data-testid={`board-card-waiting-${card.code}`}
                             className={`${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}
                           >
-                            Waiting to resume
+                            {t('board.waitingToResume')}
                           </span>
                         ) : null}
                         {card.column === 'Backlog' && card.chat_draft === true ? (
@@ -937,14 +937,14 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             data-testid={`board-card-chat-draft-${card.code}`}
                             className={`${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}
                           >
-                            Draft from chat
+                            {t('board.chatDraft')}
                           </span>
                         ) : card.column === 'Backlog' ? (
                           <span
                             data-testid={`board-card-wave-${card.code}`}
                             className={`${PILL_CLASS} bg-status-running/14 font-medium text-status-running`}
                           >
-                            Wave {String(wave)}
+                            {t('board.wave', { n: wave })}
                           </span>
                         ) : null}
                         {card.tags.map((tag) => (
@@ -972,7 +972,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           data-testid={`board-card-blocked-deps-${card.code}`}
                           className={`mt-1.5 inline-flex items-center gap-1 ${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}
                         >
-                          Waiting on {unmetDeps.join(', ')}
+                          {t('session.stand.waitingOn', { name: unmetDeps.join(', ') })}
                         </div>
                       ) : null}
 
@@ -1007,15 +1007,15 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           }}
                         >
                           <input
-                            aria-label={`What should change in ${card.code}`}
+                            aria-label={t('board.whatChangesIn', { code: card.code })}
                             data-testid={`board-send-back-note-${card.code}`}
                             value={sendBack.note}
                             autoFocus
                             onChange={(e) => { setSendBack({ cardId: card.id, note: e.target.value }); }}
-                            placeholder="What should change?"
+                            placeholder={t('board.whatChanges')}
                             className={`${FIELD_CLASS} h-7 min-w-0 flex-1 text-xs`}
                           />
-                          <Button type="submit" variant="secondary" size="xs" testId={`board-send-back-submit-${card.code}`} disabled={reviewBusy}>Send</Button>
+                          <Button type="submit" variant="secondary" size="xs" testId={`board-send-back-submit-${card.code}`} disabled={reviewBusy}>{t('turn.send')}</Button>
                         </form>
                       ) : null}
                       {card.pending_chat_return != null && card.column !== 'Backlog' && card.column !== 'Done' ? (
@@ -1024,7 +1024,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           className="mt-2 space-y-1.5 rounded-md border border-status-warning/30 bg-status-warning/10 px-2.5 py-2 text-[11px] leading-snug"
                         >
                           <p className="font-medium text-foreground">
-                            Chat asked to return this running card to the Backlog
+                            {t('board.chatReturn', { backlog: t('board.column.backlog') })}
                           </p>
                           {card.pending_chat_return.trim().length > 0 ? (
                             <p className="text-muted-foreground">{card.pending_chat_return}</p>
@@ -1037,7 +1037,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                               disabled={chatCardBusyId === card.id}
                               onClick={() => { setReturning({ card, initialComment: card.pending_chat_return ?? '' }); }}
                             >
-                              Return…
+                              {`${t('board.return')}…`}
                             </Button>
                             <Button
                               variant="ghost"
@@ -1046,7 +1046,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                               disabled={chatCardBusyId === card.id}
                               onClick={() => { dismissChatReturn(card); }}
                             >
-                              Keep running
+                              {t('board.keepRunning')}
                             </Button>
                           </div>
                         </div>
@@ -1101,27 +1101,27 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         ) : canRedo && card.column === 'Done' && card.taken_back_delivery_id != null ? (
                           <Button variant="ghost" size="xs" testId={`board-backlog-${card.code}`} disabled={backlogBusy !== null} onClick={() => { sendToBacklog(card.id, [card.id]); }}>
                             <RotateCcw />
-                            Back to Backlog
+                            {t('board.backTo', { backlog: t('board.column.backlog') })}
                           </Button>
                         ) : card.column === 'Blocked' && reason === 'merge_blocked' ? (
                           <Button variant="ghost" size="xs" testId={`board-retry-merge-${card.code}`} disabled={mergeBusy === card.id} onClick={() => { retryMerge(card); }}>
                             <RotateCcw />
-                            Try the merge again
+                            {t('board.retryMerge')}
                           </Button>
                         ) : (
                           <span />
                         )}
 
                         {showMenu ? (
-                          <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>
+                          <ActionMenu ariaLabel={t('board.moreActions', { code: card.code })} testId={`board-card-menu-${card.code}`}>
                             {heldForRound ? (
-                              <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning({ card, initialComment: card.pending_chat_return ?? '' }); }}>Take out of this round</DropdownMenuItem>
+                              <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning({ card, initialComment: card.pending_chat_return ?? '' }); }}>{t('board.takeOutOfRound')}</DropdownMenuItem>
                             ) : (
                               <>
                                 {cardHasDiff(card) ? <DropdownMenuItem testId={`board-view-changes-${card.code}`} onSelect={() => { useSessionStore.getState().openCardDiff(session.id, card.id); }}>{t('board.viewChanges')}</DropdownMenuItem> : null}
                                 {card.column === 'Backlog' ? <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>{t('board.edit')}</DropdownMenuItem> : null}
                                 {card.column === 'Backlog' && cardDeletable(card, session.cards) ? <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>{t('summary.delete')}</DropdownMenuItem> : null}
-                                {card.column !== 'Backlog' && card.column !== 'Done' && !isIntegration ? <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning({ card, initialComment: card.pending_chat_return ?? '' }); }}>Return to the Backlog</DropdownMenuItem> : null}
+                                {card.column !== 'Backlog' && card.column !== 'Done' && !isIntegration ? <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning({ card, initialComment: card.pending_chat_return ?? '' }); }}>{t('board.returnTo', { backlog: t('board.column.backlog') })}</DropdownMenuItem> : null}
                               </>
                             )}
                           </ActionMenu>
