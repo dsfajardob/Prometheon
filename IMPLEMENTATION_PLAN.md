@@ -3435,7 +3435,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - QUALITY: [ ]QUALITY-01 [ ]QUALITY-02 [ ]QUALITY-03
 
 **EPC-020**
-- PLATFORM: [x]PLATFORM-01 [x]PLATFORM-02 [ ]PLATFORM-03 [ ]PLATFORM-04 [ ]PLATFORM-05
+- PLATFORM: [x]PLATFORM-01 [x]PLATFORM-02 [x]PLATFORM-03 [ ]PLATFORM-04 [ ]PLATFORM-05
 
 **EPC-021**
 - SEEN: [x]SEEN-01 [x]SEEN-02 [x]SEEN-03
