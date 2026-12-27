@@ -291,7 +291,7 @@ pub use session_engine::gates::{
 };
 pub use session_engine::launch::{
     PreflightFacts, build_turns_from_flow, compute_launch_defaults, derive_session_title,
-    effective_disabled_nodes, evaluate_session_preflight, skipped_step_ids,
+    effective_disabled_nodes, evaluate_session_preflight, off_by_flow_design, skipped_step_ids,
 };
 pub use session_engine::resolve_agent::{resolve_agent_with_snapshot, snapshot_from_agent_config};
 pub use session_summary::{SummarySources, render_summary_markdown, summarize_session};

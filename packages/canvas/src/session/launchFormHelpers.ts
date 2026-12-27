@@ -154,12 +154,15 @@ export function formatLaunchSummary(
 
 /**
  * Turns one node on or off for this launch. A node turned back on is recorded as enabled
- * in `node_overrides`, so a node the flow or the project turns off runs in this session.
+ * in `node_overrides`, so a node the flow or the project turns off runs in this session. A
+ * node turned off that is off in its flow file (`offInFile`) is back at its default: named
+ * nowhere, so the launch counts it as untouched.
  */
 export function setNodeEnabled(
   req: CreateSessionRequest,
   nodeId: NodeId,
   enabled: boolean,
+  offInFile = false,
 ): CreateSessionRequest {
   const disabled = (req.disabled_node_ids ?? []).filter((id) => id !== nodeId);
   const others: SessionNodeOverride[] = [];
@@ -176,7 +179,7 @@ export function setNodeEnabled(
   const overrides = Object.keys(next).length > 0 ? [...others, { node_id: nodeId, changes: next }] : others;
   return {
     ...req,
-    disabled_node_ids: enabled ? disabled : [...disabled, nodeId],
+    disabled_node_ids: enabled || offInFile ? disabled : [...disabled, nodeId],
     node_overrides: overrides,
   };
 }
