@@ -731,8 +731,8 @@ async fn sync_cards_skips_a_card_that_is_in_progress() -> TestResult {
 }
 
 /// A card chosen by this round's selection gate that has not started refuses edits naming the
-/// return; returning it leaves it in Backlog with no `CardMoved`, makes it editable, and drops
-/// it from the round.
+/// return; returning it leaves it in Backlog with one `CardMoved` that says so (Backlog to
+/// Backlog, returned), makes it editable, and drops it from the round, also after a restart.
 #[tokio::test]
 async fn a_chosen_card_that_has_not_started_is_returned_out_of_the_round_and_then_edited()
 -> TestResult {
@@ -784,7 +784,7 @@ async fn a_chosen_card_that_has_not_started_is_returned_out_of_the_round_and_the
         body["detail"],
         "Return the card to the Backlog first; it is planned for this round."
     );
-    // Return takes it out of the round with no column change and no `CardMoved`.
+    // Return takes it out of the round with no column change, logged as a return.
     let ret_uri = format!("{c2_uri}/return");
     let (st, body) = send(&d, Method::POST, &ret_uri, json!({})).await?;
     assert_eq!(st, StatusCode::OK, "{body}");
@@ -798,22 +798,27 @@ async fn a_chosen_card_that_has_not_started_is_returned_out_of_the_round_and_the
         Some(BoardColumn::Backlog)
     );
     let c2_moves = |events: Vec<flow_contracts::StoredEvent>| {
-        events
-            .into_iter()
-            .filter(|e| {
-                matches!(
-                    &e.payload,
-                    EventPayload::Session(SessionEvent::CardMoved { card_id, .. }) if *card_id == c2
-                )
+        (events.into_iter())
+            .filter_map(|e| match e.payload {
+                EventPayload::Session(SessionEvent::CardMoved {
+                    card_id,
+                    from,
+                    to,
+                    reason,
+                    ..
+                }) if card_id == c2 => Some((from, to, reason)),
+                EventPayload::Session(_) | EventPayload::Run(_) => None,
             })
-            .count()
+            .collect::<Vec<_>>()
     };
+    let backlog = BoardColumn::Backlog;
+    let returned = vec![(backlog, backlog, Some(CardMoveReason::Returned))];
     let filter = EventFilter {
         session_id: Some(s.id.clone()),
         run_id: None,
     };
     let events = store.db().event_store().replay(&filter, 0, 10_000).await?;
-    assert_eq!(c2_moves(events), 0, "no CardMoved logged for C-2");
+    assert_eq!(c2_moves(events), returned, "C-2's return is logged");
     // A second return is refused as already in the Backlog.
     let (st, body) = send(&d, Method::POST, &ret_uri, json!({})).await?;
     assert_eq!(st, StatusCode::CONFLICT, "{body}");
@@ -821,7 +826,31 @@ async fn a_chosen_card_that_has_not_started_is_returned_out_of_the_round_and_the
     // After the return, editing C-2 succeeds.
     let (st, body) = send(&d, Method::PATCH, &c2_uri, json!({"title": "Renamed"})).await?;
     assert_eq!(st, StatusCode::OK, "{body}");
+    // A restart keeps the return: C-2 is not chosen again, and the round goes on without it.
+    d.shutdown().await;
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let hermes = Arc::new(FakeHermes(data.path().join("hermes")));
+    let d = start_daemon_with_detector(support::accepted(config), hermes).await?;
+    let (_, body) = send(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{}", s.id),
+        Value::Null,
+    )
+    .await?;
+    let read: Session = serde_json::from_value(body)?;
+    let c2_read = read.cards.iter().find(|c| c.id == c2).ok_or("C-2")?;
+    assert_eq!(c2_read.chosen_for_round, None, "C-2 chosen again");
     std::fs::remove_file(&hold)?;
+    let resume = format!("/api/sessions/{}/resume", s.id);
+    let (st, body) = send(&d, Method::POST, &resume, json!({})).await?;
+    assert!(st.is_success(), "{body}");
+    let store = d.state().workspaces.open(ws.path()).await?;
     let ended = wait_for(&d, &s, |r| {
         matches!(
             r.status,
@@ -837,7 +866,11 @@ async fn a_chosen_card_that_has_not_started_is_returned_out_of_the_round_and_the
         (BoardColumn::Backlog, "Renamed")
     );
     let events = store.db().event_store().replay(&filter, 0, 10_000).await?;
-    assert_eq!(c2_moves(events), 0, "C-2 never moved during the round");
+    assert_eq!(
+        c2_moves(events),
+        returned,
+        "C-2 never moved during the round"
+    );
     let cps = store.db().list_checkpoints(&s.id).await?;
     assert!(
         !cps.iter().any(|cp| cp.card_id.as_ref() == Some(&c2)),

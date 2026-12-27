@@ -138,9 +138,6 @@ use crate::{
 
 type RunResult = Result<RunDetailsResponse, String>;
 
-/// Chosen cards taken out of a round before they started (no `CardMoved` logged), per session.
-type Unselected = Mutex<HashMap<SessionId, (u32, BTreeSet<CardId>)>>;
-
 /// The sessions whose driver task is alive. The flag asks a live driver to go over its
 /// session once more before it stops, so a wake-up is never lost.
 #[derive(Clone, Default)]
@@ -153,8 +150,6 @@ pub struct SessionDrivers {
     pub held: Arc<HeldBreakpoints>,
     /// The delivery work routes asked of each session's driver.
     asks: Arc<Mutex<HashMap<SessionId, Arc<AskQueue>>>>,
-    /// Chosen-not-started cards returned out of the active round, kept across driver passes.
-    unselected: Arc<Unselected>,
     /// The wait of each session between two rounds: when its next round is due, and the task
     /// that wakes its driver then ([`Self::wake_at`]).
     waits: Arc<Mutex<HashMap<SessionId, (i64, tokio::task::AbortHandle)>>>,
@@ -283,10 +278,9 @@ impl SessionDrivers {
                     false
                 } else {
                     let held = &drivers.held;
-                    let unselected = &drivers.unselected;
                     match Box::pin(drive(
                         &store,
-                        (&runs, held, asks, unselected),
+                        (&runs, held, asks),
                         &sid,
                         &control,
                         &mut ready,
@@ -429,18 +423,6 @@ impl SessionDrivers {
     /// Whether a driver task is alive for `sid`: it settles a pause or a finish itself.
     pub fn driving(&self, sid: &SessionId) -> bool {
         self.lock().contains_key(sid)
-    }
-
-    /// Chosen-not-started cards taken out of `round` without a `CardMoved` event. Read-only.
-    pub(crate) fn unselected_in_round(&self, sid: &SessionId, round: u32) -> BTreeSet<CardId> {
-        let map = self
-            .unselected
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        map.get(sid)
-            .filter(|(r, _)| *r == round)
-            .map(|(_, cards)| cards.clone())
-            .unwrap_or_default()
     }
 
     /// The lock under which a route records a pause or an end and a driver starts a run: no
@@ -686,8 +668,6 @@ struct Driver {
     /// The per-card units whose run just started: their card's move is written by the pass,
     /// on a shallow stack, before any event of their run is read.
     starts: Vec<CardStart>,
-    /// Chosen-not-started cards returned out of the active round, kept across driver passes.
-    unselected: Arc<Unselected>,
     turn_progress: BTreeMap<TurnId, (u32, u32)>,
     /// When the next round is due, while the session waits between two rounds.
     wake_at: Option<i64>,
@@ -794,23 +774,12 @@ const PREREQUISITE_CUT: &str = "Stopped: a prerequisite of the card can no longe
 /// whether YOLO stopped on a plan limit, and when the next round is due if the session waits.
 async fn drive(
     store: &Arc<WorkspaceStore>,
-    (runs, held, asks, unselected): (
-        &Arc<RunManager>,
-        &Arc<HeldBreakpoints>,
-        &Arc<AskQueue>,
-        &Arc<Unselected>,
-    ),
+    (runs, held, asks): (&Arc<RunManager>, &Arc<HeldBreakpoints>, &Arc<AskQueue>),
     sid: &SessionId,
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
 ) -> Result<(bool, Option<i64>), DaemonError> {
-    let Some(mut d) = Box::pin(Driver::rebuild(
-        store,
-        (runs, held, asks, unselected),
-        sid,
-        control,
-    ))
-    .await?
+    let Some(mut d) = Box::pin(Driver::rebuild(store, (runs, held, asks), sid, control)).await?
     else {
         asks.refuse("this session has no flow to drive");
         return Ok((false, None));
@@ -1958,12 +1927,7 @@ impl Driver {
     /// counts as failed; a `pending` one is a retry asked for.
     async fn rebuild(
         store: &Arc<WorkspaceStore>,
-        (runs, held, asks, unselected): (
-            &Arc<RunManager>,
-            &Arc<HeldBreakpoints>,
-            &Arc<AskQueue>,
-            &Arc<Unselected>,
-        ),
+        (runs, held, asks): (&Arc<RunManager>, &Arc<HeldBreakpoints>, &Arc<AskQueue>),
         sid: &SessionId,
         control: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<Option<Self>, DaemonError> {
@@ -2398,7 +2362,6 @@ impl Driver {
             card_runs: BTreeMap::new(),
             rounds: None,
             starts: Vec::new(),
-            unselected: Arc::clone(unselected),
             turn_progress,
             wake_at: None,
             rules,
@@ -2448,8 +2411,8 @@ impl Driver {
         {
             card.column = BoardColumn::Done;
         }
-        // Cards a person returned to the Backlog in this round stay out of it, as they do
-        // while the driver lives.
+        // Cards a person returned to the Backlog in this round (also one chosen that had not
+        // started, which stayed there) stay out of it, as they do while the driver lives.
         let mut returned = BTreeSet::new();
         for event in &log {
             if let SessionEvent::CardMoved {
@@ -2461,19 +2424,6 @@ impl Driver {
                 returned.insert(card_id.clone());
             } else if let SessionEvent::RoundStarted { .. } = event {
                 returned.clear();
-            }
-        }
-        {
-            let mut map = driver
-                .unselected
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some((round, cards)) = map.get(sid) {
-                if *round == driver.state.round {
-                    returned.extend(cards.iter().cloned());
-                } else if *round < driver.state.round {
-                    map.remove(sid);
-                }
             }
         }
         for card_id in returned {
@@ -3652,21 +3602,20 @@ impl Driver {
             }
         }
         if check_edit(card, run) == Err(CardLocked::Chosen) {
-            let card_id = card_id.clone();
-            self.apply(EngineEvent::CardReturned {
+            // Logged as a return that leaves the card where it is: a restarted driver and the
+            // session's read leave it out of the round from the log.
+            let returned = SessionEvent::CardMoved {
                 card_id: card_id.clone(),
-            })?;
-            let mut map = self
-                .unselected
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let entry = map
-                .entry(self.sid.clone())
-                .or_insert_with(|| (self.state.round, BTreeSet::new()));
-            if entry.0 != self.state.round {
-                *entry = (self.state.round, BTreeSet::new());
-            }
-            entry.1.insert(card_id);
+                from: card.column,
+                to: card.column,
+                by: Actor::User,
+                previous_branch_head: None,
+                reason: Some(CardMoveReason::Returned),
+                comment,
+            };
+            self.event(returned, None).await?;
+            let card_id = card_id.clone();
+            self.apply(EngineEvent::CardReturned { card_id })?;
             return Ok(Ok(ReturnCardOutcome::Returned));
         }
         let returned = CardMoveReason::Returned;
