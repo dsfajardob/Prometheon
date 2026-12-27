@@ -1,20 +1,20 @@
 import type { ReactElement, ReactNode } from 'react';
 import { useConnectionStore, useDisclaimerStore, useNavigationStore } from '@prometheon/domain';
 import type { ConnectionReach } from '@prometheon/domain';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, StatusIndicator, ThemeToggle } from '@prometheon/ui';
-import type { StatusShape } from '@prometheon/ui';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, StatusIndicator, ThemeToggle, useI18n } from '@prometheon/ui';
+import type { MessageKey, StatusShape } from '@prometheon/ui';
 import { CircleQuestionMark, Gauge, Settings } from 'lucide-react';
 import { openKeyboardShortcuts } from './search/KeyboardShortcutsModal';
 
-const REACH: Readonly<Record<ConnectionReach, { readonly shape: StatusShape; readonly label: string }>> = {
-  online: { shape: 'done', label: 'Local server: connected' },
-  connecting: { shape: 'waiting', label: 'Local server: connecting' },
-  offline: { shape: 'failed', label: 'Local server: not reachable' },
+const REACH: Readonly<Record<ConnectionReach, { readonly shape: StatusShape; readonly label: MessageKey }>> = {
+  online: { shape: 'done', label: 'shell.server.online' },
+  connecting: { shape: 'waiting', label: 'shell.server.connecting' },
+  offline: { shape: 'failed', label: 'shell.server.offline' },
 };
 
-const PLANS_LINK = { page: 'plans', label: 'Plans', testId: 'nav-item-plans', icon: <Gauge className="h-4 w-4" aria-hidden="true" /> } as const;
+const PLANS_LINK = { page: 'plans', label: 'shell.page.plans', testId: 'nav-item-plans', icon: <Gauge className="h-4 w-4" aria-hidden="true" /> } as const;
 
-const SETTINGS_LINK = { page: 'settings', label: 'Settings', testId: 'nav-item-settings', icon: <Settings className="h-4 w-4" aria-hidden="true" /> } as const;
+const SETTINGS_LINK = { page: 'settings', label: 'shell.page.settings', testId: 'nav-item-settings', icon: <Settings className="h-4 w-4" aria-hidden="true" /> } as const;
 
 export interface SidebarFooterProps {
   readonly compact: boolean;
@@ -27,9 +27,10 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
   const { compact, children } = props;
   const activePage = useNavigationStore((state) => state.activePage);
   const reach = useConnectionStore((state) => state.reach);
+  const { t } = useI18n();
   const link = (item: typeof PLANS_LINK | typeof SETTINGS_LINK): ReactElement => (
     <button
-      key={item.page} type="button" data-testid={item.testId} aria-label={item.label} title={item.label}
+      key={item.page} type="button" data-testid={item.testId} aria-label={t(item.label)} title={t(item.label)}
       {...(activePage === item.page ? { 'aria-current': 'page' as const } : {})}
       onClick={(): void => { useNavigationStore.getState().setActivePage(item.page); }}
       className={activePage === item.page
@@ -46,7 +47,7 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
     >
       {children}
       <span
-        role="img" data-testid="sidebar-server-status" data-reach={reach} aria-label={REACH[reach].label} title={REACH[reach].label}
+        role="img" data-testid="sidebar-server-status" data-reach={reach} aria-label={t(REACH[reach].label)} title={t(REACH[reach].label)}
         className="inline-flex size-5 shrink-0 items-center justify-center"
       >
         <StatusIndicator shape={REACH[reach].shape} />
@@ -56,16 +57,16 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
       {/* Help: the Glossary, the execution disclaimer and the keyboard shortcuts. */}
       <DropdownMenu>
         <DropdownMenuTrigger
-          variant="ghost" ariaLabel="Help" testId="nav-help-menu"
+          variant="ghost" ariaLabel={t('shell.help')} testId="nav-help-menu"
           className={`size-8! justify-center px-0! ${activePage === 'glossary' ? 'bg-primary/14 text-primary' : 'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'}`}
         >
           <CircleQuestionMark className="h-4 w-4" aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent testId="nav-help-menu-content" className="top-auto! bottom-full mt-0! mb-1.5">
-          <div role="menu" aria-label="Help" className="flex flex-col gap-0.5">
-            <DropdownMenuItem testId="help-menu-glossary" onSelect={(): void => { useNavigationStore.getState().openGlossary(null); }}>Glossary</DropdownMenuItem>
-            <DropdownMenuItem testId="help-menu-disclaimer" onSelect={(): void => { useDisclaimerStore.getState().openPrompt(); }}>Execution disclaimer</DropdownMenuItem>
-            <DropdownMenuItem testId="help-menu-shortcuts" onSelect={openKeyboardShortcuts}>Keyboard shortcuts</DropdownMenuItem>
+          <div role="menu" aria-label={t('shell.help')} className="flex flex-col gap-0.5">
+            <DropdownMenuItem testId="help-menu-glossary" onSelect={(): void => { useNavigationStore.getState().openGlossary(null); }}>{t('shell.page.glossary')}</DropdownMenuItem>
+            <DropdownMenuItem testId="help-menu-disclaimer" onSelect={(): void => { useDisclaimerStore.getState().openPrompt(); }}>{t('shell.help.disclaimer')}</DropdownMenuItem>
+            <DropdownMenuItem testId="help-menu-shortcuts" onSelect={openKeyboardShortcuts}>{t('shell.help.shortcuts')}</DropdownMenuItem>
           </div>
         </DropdownMenuContent>
       </DropdownMenu>
