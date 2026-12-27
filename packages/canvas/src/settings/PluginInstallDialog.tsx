@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { BrowseDirectoryResponse, PluginCopyFailure, PluginPreview, PluginSourceRequest } from '@prometheon/contracts';
 import { pluginErrorSentence } from '@prometheon/domain';
 import type { PluginsApiClient } from '@prometheon/domain';
-import { Button, DialogFooter, FolderPickerModal, Input } from '@prometheon/ui';
+import { Button, DialogFooter, FolderPickerModal, Input, useI18n } from '@prometheon/ui';
 import { PluginTrustReview, incompatibleSentence } from './PluginTrustReview';
 
 export interface PluginInstallBodyProps {
@@ -20,6 +20,7 @@ export interface PluginInstallBodyProps {
 export function PluginInstallBody(props: PluginInstallBodyProps): ReactElement {
   const { client, busy, act, onDone, onError, onBrowseDirectory } = props;
   const [looking, setLooking] = useState<boolean>(false);
+  const { t } = useI18n();
   const [picking, setPicking] = useState<boolean>(false);
   const [location, setLocation] = useState<string>('');
   const [preview, setPreview] = useState<{ readonly source: PluginSourceRequest; readonly result: PluginPreview } | null>(null);
@@ -64,9 +65,9 @@ export function PluginInstallBody(props: PluginInstallBodyProps): ReactElement {
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2">
-        <Input value={location} placeholder="Git URL or folder path" ariaLabel="Git URL or folder path" testId="plugin-install-location" onChange={(e): void => { setLocation(e.currentTarget.value); forget(); }} />
+        <Input value={location} placeholder={t('pluginInstall.location')} ariaLabel={t('pluginInstall.location')} testId="plugin-install-location" onChange={(e): void => { setLocation(e.currentTarget.value); forget(); }} />
         {onBrowseDirectory !== undefined
-          ? <Button variant="secondary" size="sm" testId="plugin-install-choose-folder" disabled={looking} onClick={(): void => { setPicking(true); }}>Choose folder</Button> : null}
+          ? <Button variant="secondary" size="sm" testId="plugin-install-choose-folder" disabled={looking} onClick={(): void => { setPicking(true); }}>{t('pluginInstall.chooseFolder')}</Button> : null}
       </div>
       {preview !== null ? (
         <div className="space-y-2" data-testid="plugin-install-preview">
@@ -78,12 +79,12 @@ export function PluginInstallBody(props: PluginInstallBodyProps): ReactElement {
       ) : null}
       <DialogFooter>
         {preview === null
-          ? <Button variant="primary" size="sm" testId="plugin-install-preview-button" disabled={looking || location.trim().length === 0} onClick={(): void => { void look(typed()); }}>Look at it</Button>
-          : ok ? <Button variant="primary" size="sm" testId="plugin-install-confirm" disabled={busy} onClick={(): void => { void install(); }}>Install</Button> : null}
+          ? <Button variant="primary" size="sm" testId="plugin-install-preview-button" disabled={looking || location.trim().length === 0} onClick={(): void => { void look(typed()); }}>{t('pluginInstall.look')}</Button>
+          : ok ? <Button variant="primary" size="sm" testId="plugin-install-confirm" disabled={busy} onClick={(): void => { void install(); }}>{t('pluginInstall.install')}</Button> : null}
       </DialogFooter>
       {onBrowseDirectory !== undefined ? (
         <FolderPickerModal
-          isOpen={picking} title="Choose the plugin's folder" onBrowse={onBrowseDirectory} onClose={(): void => { setPicking(false); }}
+          isOpen={picking} title={t('pluginInstall.pickTitle')} onBrowse={onBrowseDirectory} onClose={(): void => { setPicking(false); }}
           onSelect={(path): void => { setPicking(false); setLocation(path); void look({ kind: 'local_folder', path }); }}
         />
       ) : null}

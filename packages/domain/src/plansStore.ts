@@ -174,30 +174,51 @@ export interface MoneyFigures {
   readonly priced: boolean;
 }
 
+/** One figure before it is put in words: an amount, a floor ("at least"), or none at all. */
+export type FigureParts =
+  | { readonly kind: 'value'; readonly amount: number }
+  | { readonly kind: 'at_least'; readonly amount: number }
+  | { readonly kind: 'not_priced' }
+  | { readonly kind: 'not_reported' };
+
+/** A note under the money figures, before it is put in words: what kind of runs, and how many. */
+export interface MoneyNoteParts {
+  readonly kind: 'billed_not_fully_priced' | 'plan_not_fully_priced' | 'not_priced';
+  readonly runs: number;
+}
+
+/** What `moneyFigures` says, as codes and amounts, so a screen can say it in its own language. */
+export interface MoneyFigureParts {
+  readonly billed: FigureParts;
+  readonly apiEquivalent: FigureParts;
+  readonly notes: readonly MoneyNoteParts[];
+  readonly priced: boolean;
+}
+
 /**
  * Money as every screen shows it: $0.00 when nothing ran, "not priced" when runs ran and none has a figure (never $0),
  * "at least" when some runs have none.
  */
-export function moneyFigures(money: MoneyBreakdown | null | undefined, counted: number): MoneyFigures {
-  if (money != null && counted === 0) return { billed: formatDollars(0), apiEquivalent: formatDollars(0), notes: [], priced: true };
+export function moneyFigureParts(money: MoneyBreakdown | null | undefined, counted: number): MoneyFigureParts {
+  const zero: FigureParts = { kind: 'value', amount: 0 };
+  if (money != null && counted === 0) return { billed: zero, apiEquivalent: zero, notes: [], priced: true };
   const noFigure = money != null && money.unpriced_runs >= counted && money.billed_usd <= 0 && money.plan_api_equivalent_usd <= 0;
   if (money == null || counted === 0 || noFigure) {
-    return { billed: NOT_PRICED, apiEquivalent: NOT_PRICED, notes: [], priced: false };
+    return { billed: { kind: 'not_priced' }, apiEquivalent: { kind: 'not_priced' }, notes: [], priced: false };
   }
   const billedUnpriced = money.billed_unpriced_runs ?? 0;
   const planUnpriced = money.plan_unpriced_runs ?? 0;
   // No figure at all: no sum to show. Some runs left out (or only a floor): "at least". An older
   // daemon gives no counts.
-  const figure = (usd: number, priced: number | undefined, unpriced: number): string => {
-    if ((priced ?? 0) === 0 && unpriced > 0 && usd <= 0) return NOT_PRICED;
-    return unpriced > 0 ? `at least ${formatDollars(usd)}` : formatDollars(usd);
+  const figure = (usd: number, priced: number | undefined, unpriced: number): FigureParts => {
+    if ((priced ?? 0) === 0 && unpriced > 0 && usd <= 0) return { kind: 'not_priced' };
+    return unpriced > 0 ? { kind: 'at_least', amount: usd } : { kind: 'value', amount: usd };
   };
   const split = money.billed_unpriced_runs != null || money.plan_unpriced_runs != null;
-  const notes = [
-    split && billedUnpriced > 0 ? `${runs(billedUnpriced)} billed, not fully priced` : null,
-    split && planUnpriced > 0 ? `${runs(planUnpriced)} on the plan, not fully priced` : null,
-    !split && money.unpriced_runs > 0 ? `${runs(money.unpriced_runs)} not priced` : null,
-  ].filter((n): n is string => n !== null);
+  const notes: MoneyNoteParts[] = [];
+  if (split && billedUnpriced > 0) notes.push({ kind: 'billed_not_fully_priced', runs: billedUnpriced });
+  if (split && planUnpriced > 0) notes.push({ kind: 'plan_not_fully_priced', runs: planUnpriced });
+  if (!split && money.unpriced_runs > 0) notes.push({ kind: 'not_priced', runs: money.unpriced_runs });
   return {
     billed: figure(money.billed_usd, money.billed_priced_runs, billedUnpriced),
     apiEquivalent: figure(money.plan_api_equivalent_usd, money.plan_priced_runs, planUnpriced),
@@ -206,11 +227,42 @@ export function moneyFigures(money: MoneyBreakdown | null | undefined, counted: 
   };
 }
 
+/** A figure in English, the words of the daemon-facing screens: an amount through `format`. */
+function figureInEnglish(figure: FigureParts, format: (amount: number) => string): string {
+  switch (figure.kind) {
+    case 'value': return format(figure.amount);
+    case 'at_least': return `at least ${format(figure.amount)}`;
+    case 'not_priced': return NOT_PRICED;
+    case 'not_reported': return 'not reported';
+    default: return figure satisfies never;
+  }
+}
+
+const NOTE_ENGLISH: Readonly<Record<MoneyNoteParts['kind'], string>> = {
+  billed_not_fully_priced: 'billed, not fully priced', plan_not_fully_priced: 'on the plan, not fully priced', not_priced: 'not priced',
+};
+
+/** `moneyFigureParts` in English. */
+export function moneyFigures(money: MoneyBreakdown | null | undefined, counted: number): MoneyFigures {
+  const parts = moneyFigureParts(money, counted);
+  return {
+    billed: figureInEnglish(parts.billed, formatDollars),
+    apiEquivalent: figureInEnglish(parts.apiEquivalent, formatDollars),
+    notes: parts.notes.map((note) => `${runs(note.runs)} ${NOTE_ENGLISH[note.kind]}`),
+    priced: parts.priced,
+  };
+}
+
 /** A token count over `counted` runs, `notReported` of which gave none: "not reported" when none did, never 0; "at least" when some did not. */
-export function tokensShown(tokens: number, counted: number, notReported: number | null | undefined): string {
+export function tokensShownParts(tokens: number, counted: number, notReported: number | null | undefined): FigureParts {
   const silent = notReported ?? 0;
-  if (counted > 0 && silent >= counted) return 'not reported';
-  return silent > 0 ? `at least ${tokens.toLocaleString()}` : tokens.toLocaleString();
+  if (counted > 0 && silent >= counted) return { kind: 'not_reported' };
+  return silent > 0 ? { kind: 'at_least', amount: tokens } : { kind: 'value', amount: tokens };
+}
+
+/** `tokensShownParts` in English. */
+export function tokensShown(tokens: number, counted: number, notReported: number | null | undefined): string {
+  return figureInEnglish(tokensShownParts(tokens, counted, notReported), (n) => n.toLocaleString());
 }
 
 export function moneyShown(totals: UsageTotals | null | undefined): MoneyShown {
