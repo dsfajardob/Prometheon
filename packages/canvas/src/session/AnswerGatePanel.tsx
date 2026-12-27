@@ -3,10 +3,13 @@ import type { Context, KeyboardEvent, ReactElement } from 'react';
 import type { AnswerQuestionsRequest, CardId, QuestionAnswerInput, SessionId, TurnId, UserQuestion } from '@prometheon/contracts';
 import { isQuestionPending, selectCardQuestions, selectTurnQuestions, useQuestionStore } from '@prometheon/domain';
 import type { QuestionApiClient } from '@prometheon/domain';
-import { AttachmentPasteZone, Button, Textarea, useAttachmentHost, withAttachmentLinks } from '@prometheon/ui';
+import { AttachmentPasteZone, Button, Textarea, getLocale, translate, useAttachmentHost, useI18n, withAttachmentLinks } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import type { PastedAttachment } from '@prometheon/ui';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 import { MessageCircleQuestionMark } from 'lucide-react';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 /** The contract's `QUESTION_TEXT_MAX_CHARS`, counted in code points as the daemon counts. */
 const ANSWER_MAX_CHARS = 2_000;
@@ -39,8 +42,8 @@ const CHOICE = 'choice:';
 /** What a question offers, in order. The daemon takes free text for every question, one with choices too. */
 function optionsOf(question: UserQuestion): readonly { readonly value: string; readonly label: string; readonly isDefault: boolean }[] {
   const choices = question.choices.map((choice, index) => ({ value: `${CHOICE}${String(index)}`, label: choice, isDefault: choice === question.default_answer }));
-  const ownDefault = question.choices.includes(question.default_answer) ? [] : [{ value: 'default', label: `Default: ${question.default_answer}`, isDefault: false }];
-  return [...choices, ...ownDefault, { value: 'free_text', label: 'Something else', isDefault: false }, { value: 'you_decide', label: 'You decide', isDefault: false }];
+  const ownDefault = question.choices.includes(question.default_answer) ? [] : [{ value: 'default', label: tr('answer.defaultIs', { answer: question.default_answer }), isDefault: false }];
+  return [...choices, ...ownDefault, { value: 'free_text', label: tr('answer.somethingElse'), isDefault: false }, { value: 'you_decide', label: tr('answer.youDecide'), isDefault: false }];
 }
 
 /** The answer a draft makes; null while it makes none (nothing chosen, or a text that is empty or too long). */
@@ -82,6 +85,7 @@ export interface AnswerGatePanelProps {
 /** The pending questions of a turn or of a card, each with its reason, and the person's answers to them. */
 export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | null {
   const { sessionId, scope } = props;
+  useI18n();
   const context = useContext(AnswerContext);
   const pictureHost = useAttachmentHost();
   const cardId = scope.kind === 'card' ? scope.cardId : null;
@@ -159,8 +163,8 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
     <section ref={rootRef} aria-labelledby={`${baseId}-heading`} data-testid="answer-panel" className="space-y-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2.5 text-xs">
       <p ref={headingRef} id={`${baseId}-heading`} tabIndex={-1} className="flex items-center gap-2 rounded-sm font-medium text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
         <MessageCircleQuestionMark className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
-        {pending.length === 0 ? 'Nothing waits for your answer.' : (
-          <span><span className="tabular-nums">{String(pending.length)}</span>{pending.length === 1 ? ' question waits for your answer' : ' questions wait for your answer'}</span>
+        {pending.length === 0 ? tr('answer.nothingWaits') : (
+          <span className="tabular-nums">{tr(pending.length === 1 ? 'answer.waits.one' : 'answer.waits.other', { n: pending.length })}</span>
         )}
       </p>
       {pending.length === 0 ? null : (
@@ -174,7 +178,7 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
                 <div key={question.id} data-testid={`answer-question-${question.id}`} className="space-y-1.5">
                   <p id={`${id}-text`} className="whitespace-pre-wrap break-words font-medium text-foreground">{question.prompt_text}</p>
                   <p id={`${id}-why`} className="whitespace-pre-wrap break-words text-muted-foreground">
-                    <span className="font-medium">Why it asks: </span>{question.rationale}
+                    <span className="font-medium">{tr('answer.why')}</span>{question.rationale}
                   </p>
                   <div role="radiogroup" aria-labelledby={`${id}-text`} aria-describedby={`${id}-why`} onKeyDown={moveInGroup} className="space-y-1">
                     {optionsOf(question).map((option) => (
@@ -189,14 +193,14 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
                           className={`mt-0.5 ${BOX_CLASS}`}
                         />
                         <span className="min-w-0 whitespace-pre-wrap break-words">{option.label}</span>
-                        {option.isDefault ? <span className="shrink-0 text-[11px] text-muted-foreground">Default</span> : null}
+                        {option.isDefault ? <span className="shrink-0 text-[11px] text-muted-foreground">{tr('answer.default')}</span> : null}
                       </label>
                     ))}
                   </div>
                   {draft.pick === 'free_text' ? (
                     <AttachmentPasteZone upload={pictureHost?.upload ?? null} attachments={draft.pictures} disabled={busy} testId={`answer-pictures-${question.id}`} onAttachmentsChange={(pictures) => { setDraft(question.id, { pictures }); }}>
                     <Textarea
-                      ariaLabel="Your answer"
+                      ariaLabel={tr('answer.yours')}
                       ariaDescribedBy={`${id}-text`}
                       ariaInvalid={tooLong}
                       rows={2}
@@ -212,7 +216,7 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
                     />
                     </AttachmentPasteZone>
                   ) : null}
-                  {tooLong ? <p className="text-muted-foreground">An answer holds at most 2000 characters.</p> : null}
+                  {tooLong ? <p className="text-muted-foreground">{tr('answer.tooLong', { n: ANSWER_MAX_CHARS })}</p> : null}
                   {own !== null && refusedId === question.id ? <p role="alert" className="whitespace-pre-wrap break-words text-status-error">{own.detail}</p> : null}
                 </div>
               );
@@ -221,22 +225,22 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
           <div className="flex flex-wrap items-center gap-2">
             <OfflineGuard control="answer-submit">{(offline) => (
               <Button variant="primary" size="sm" testId="answer-send" disabled={busy || offline || answers.length === 0} onClick={() => { send(false); }}>
-                Send answers
+                {tr('answer.send')}
               </Button>
             )}</OfflineGuard>
             <OfflineGuard control="answer-submit">{(offline) => (
               <Button variant="ghost" size="sm" testId="answer-you-decide-rest" disabled={busy || offline} onClick={() => { send(true); }}>
-                You decide the rest
+                {tr('answer.rest')}
               </Button>
             )}</OfflineGuard>
             {cardId === null ? (
               <label className="ml-auto inline-flex cursor-pointer items-center gap-2 text-muted-foreground">
                 <input type="checkbox" checked={askMore} disabled={busy} onChange={(event) => { setAskMore(event.target.checked); }} className={BOX_CLASS} />
-                Ask me more if needed
+                {tr('answer.askMore')}
               </label>
             ) : null}
           </div>
-          {waitsForAll ? <p className="text-muted-foreground">The agent goes on once every question is answered.</p> : null}
+          {waitsForAll ? <p className="text-muted-foreground">{tr('answer.waitsForAll')}</p> : null}
         </>
       )}
       {footRefusal !== null ? <p role="alert" className="whitespace-pre-wrap break-words text-status-error">{footRefusal}</p> : null}

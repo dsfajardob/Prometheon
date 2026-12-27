@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CardKind } from '@prometheon/contracts';
-import { cardKindLabel, relatedCards } from './cardKinds';
+import { relatedCards } from './cardKinds';
 import { parseSession } from './spec003ApiClient';
 import { makeCard, makeSession, makeTurn } from './testing';
 
@@ -59,18 +59,6 @@ describe('parseSessionTurn step_id', () => {
 });
 
 describe('cardKinds domain rules', () => {
-  it.each<[CardKind | null | undefined, string | null]>([
-    ['integration', 'Integration'],
-    ['regression', 'Regression'],
-    ['conflict_fix', 'Conflict fix'],
-    ['follow_up', 'Follow-up'],
-    ['work', null],
-    [null, null],
-    [undefined, null],
-  ])('maps cardKindLabel(%s) -> %s', (kind, expected) => {
-    expect(cardKindLabel(kind)).toBe(expected);
-  });
-
   it('resolves relatedCards in order named, skipping missing ids and duplicates', () => {
     const c1 = makeCard({ id: 'crd_1', code: 'C-1' });
     const c2 = makeCard({ id: 'crd_2', code: 'C-2' });

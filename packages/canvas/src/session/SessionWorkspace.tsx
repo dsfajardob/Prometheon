@@ -116,7 +116,7 @@ import { OfflineGuard } from '../ConnectionStatusStrip';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseBanner';
 import { SessionRoundsBar } from './SessionRoundsBar';
-import { sessionRepeat } from './sessionFormatters';
+import { formatDeliveryNotice, sessionRepeat } from './sessionFormatters';
 import { SessionTurnLine } from './SessionTurnLine';
 import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesPopover';
@@ -647,7 +647,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     setDeliveryNotice(null);
     // The outcome shows here, where the person clicked, as well as on the status bar.
     void useSessionStore.getState().deliverSession(session.id, spec003Client).then((done) => {
-      setDeliveryNotice(done.text === null ? null : { text: done.text, error: done.error });
+      setDeliveryNotice(done.error !== null ? { text: done.error, error: true } : done.notice === null ? null : { text: formatDeliveryNotice(done.notice), error: false });
     });
   };
 

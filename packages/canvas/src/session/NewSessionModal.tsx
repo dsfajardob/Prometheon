@@ -551,7 +551,7 @@ function NewSessionModalBody(
         setImportTemplateError(
           err instanceof Error && err.message.trim().length > 0
             ? err.message
-            : 'Failed to import session template.',
+            : tr('newSession.importFailed'),
         );
         return;
       } finally {

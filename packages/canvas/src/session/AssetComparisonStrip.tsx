@@ -13,7 +13,8 @@ import type {
 import { alignComparedSessionAssets, compareAsset, isPassiveRasterImageMime, latestAssetVersions, soleAgentWay } from '@prometheon/contracts';
 import { useAgentRosterStore } from '@prometheon/domain';
 import type { AssetCatalogApiClient } from '@prometheon/domain';
-import { Badge } from '@prometheon/ui';
+import { Badge, getLocale, translate, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import {
   formatAssetKindLabel,
   formatAssetMeasures,
@@ -24,6 +25,7 @@ import {
   formatUsd,
 } from './sessionFormatters';
 
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface ComparedSessionRef {
   readonly id: SessionId;
@@ -81,8 +83,8 @@ function figuresOf(asset: ComparedAsset): string {
   return [
     formatByteSize(record.file.size_bytes),
     formatAssetMeasures(record.measures),
-    asset.duration_ms !== null ? `Made in ${formatDurationCompact(asset.duration_ms)}` : null,
-    asset.tokens !== null ? `${formatTokensCompact(asset.tokens)} tokens` : null,
+    asset.duration_ms !== null ? tr('assetCompare.madeIn', { duration: formatDurationCompact(asset.duration_ms) }) : null,
+    asset.tokens !== null ? tr('output.tokens', { n: formatTokensCompact(asset.tokens) }) : null,
     asset.cost_usd != null ? formatUsd(asset.cost_usd) : null,
   ].filter((part): part is string => part !== null).join(' · ');
 }
@@ -98,7 +100,7 @@ function SideCell(props: {
   if (asset === null) {
     return (
       <div data-testid={testId} className="flex min-h-24 items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground">
-        Not in this session
+        {tr('assetCompare.notHere')}
       </div>
     );
   }
@@ -118,7 +120,7 @@ function SideCell(props: {
           <>
             <span className="text-[11px]">{formatAssetKindLabel(record.file.kind)}</span>
             <a href={contentUrl} download={record.file.filename} data-testid={`${testId}-download`}>
-              <Badge>Download</Badge>
+              <Badge>{tr('handover.download')}</Badge>
             </a>
           </>
         )}
@@ -126,9 +128,9 @@ function SideCell(props: {
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="truncate font-mono font-medium text-card-foreground" title={record.relative_path}>{record.relative_path}</span>
         <span data-testid={`${testId}-way`} className="text-muted-foreground">
-          {asset.way !== null ? formatAssetWay(asset.way) : 'Way not reported'}
+          {asset.way !== null ? formatAssetWay(asset.way) : tr('assetCompare.noWay')}
         </span>
-        <span data-testid={`${testId}-figures`} className="text-[11px] tabular-nums text-muted-foreground" title="Tokens and cost are those of the run that made it">
+        <span data-testid={`${testId}-figures`} className="text-[11px] tabular-nums text-muted-foreground" title={tr('assetCompare.figuresHint')}>
           {figuresOf(asset)}
         </span>
       </div>
@@ -139,6 +141,7 @@ function SideCell(props: {
 /** The collected assets of two sessions of one flow side by side, each place on one row. */
 export function AssetComparisonStrip(props: AssetComparisonStripProps): ReactElement {
   const { left, right, client, loadInvocation, blobUrl } = props;
+  useI18n();
   const rosterAgents = useAgentRosterStore((s) => s.agents);
   const agents = props.agents ?? rosterAgents;
   const agentWays = useMemo<AgentWays>(() => new Map(agents.flatMap((agent): [string, AssetWay][] => {
@@ -170,15 +173,15 @@ export function AssetComparisonStrip(props: AssetComparisonStripProps): ReactEle
         <span className="truncate">{right.title}</span>
       </div>
       {shown === null ? (
-        <p className="text-xs text-muted-foreground">Reading the assets of both sessions…</p>
+        <p className="text-xs text-muted-foreground">{tr('assetCompare.reading')}</p>
       ) : shown.kind === 'error' ? (
-        <p role="alert" className="text-xs text-status-error">The assets of these sessions could not be read.</p>
+        <p role="alert" className="text-xs text-status-error">{tr('assetCompare.unread')}</p>
       ) : pairs.length === 0 ? (
-        <p className="text-xs text-muted-foreground">Neither session kept any assets.</p>
+        <p className="text-xs text-muted-foreground">{tr('assetCompare.none')}</p>
       ) : (
         <>
           <p data-testid="asset-comparison-counts" className="text-[11px] tabular-nums text-muted-foreground">
-            {String(both)} in both · {String(onlyLeft)} only in {left.title} · {String(onlyRight)} only in {right.title}
+            {tr('assetCompare.counts', { both, onlyLeft, left: left.title, onlyRight, right: right.title })}
           </p>
           {pairs.map((pair, i) => (
             <div key={pair.key} data-testid={`asset-pair-${String(i)}`} data-paired={pair.left !== null && pair.right !== null} className="grid grid-cols-2 gap-3">
