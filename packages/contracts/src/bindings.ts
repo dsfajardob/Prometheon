@@ -1427,6 +1427,15 @@ export type BackupContentCounts = {
 	assets: number,
 };
 
+/**  A big number of the period beside the same-length period before it. */
+export type BigNumberDelta = {
+	current: number,
+	/**  `None` when the period before has nothing in it (or comes before the first record). */
+	previous?: number | null,
+	/**  `None` when there is no `previous`, or it was 0. */
+	change_percent?: number | null,
+};
+
 /**  How one run was paid. */
 export type BillingClass = 
 /**  On the user's plan: its dollar figure is what the same tokens would cost on the API. */
@@ -3067,11 +3076,42 @@ export type DailyBackupSchedule = {
 /**  How long one time bucket of the Dashboard is. */
 export type DashboardBucket = "day" | "week";
 
+/**  One bar: every bucket of the period is listed, an empty one with no parts (a gap, not 0). */
+export type DashboardBucketPoint = {
+	start_day: string,
+	parts: DashboardSeriesValue[],
+};
+
+/**
+ *  The one series the chart stacks. Billed dollars and API-equivalent dollars are never drawn
+ *  together: they are different money.
+ */
+export type DashboardChartMetric = "tokens" | "billed_usd" | "api_equivalent_usd" | "sessions";
+
+/**  What the rows are cut by, besides the level's own children. */
+export type DashboardCut = "agent" | "model" | "cli" | "flow";
+
 /**  A flow or trigger the filters can choose. */
 export type DashboardFilterOption = {
 	id: string,
 	label: string,
 };
+
+/**
+ *  One KPI tile: built in (success rate, time to first output, ...) or, from Project level
+ *  down, a project pin or a custom agent's own number. Never summed at All.
+ */
+export type DashboardKpi = {
+	key: string,
+	label: string,
+	value: KpiValue,
+};
+
+/**
+ *  How far down the dashboard looks: every project, one project (its folders and sessions),
+ *  one folder, or one session (its runs).
+ */
+export type DashboardLevel = "all" | "project" | "folder" | "session";
 
 /**  Where a declarative flow pin reads its value each round. */
 export type DashboardPinSource = 
@@ -3094,6 +3134,93 @@ export type DashboardPointRecord = {
 	recorded_at_utc_ms: number,
 };
 
+/**  `GET /api/dashboard` (and `/api/dashboard.csv`, the same rows): the query string. */
+export type DashboardQueryParams = {
+	level?: DashboardLevel,
+	project_id?: ProjectId | null,
+	folder_id?: string | null,
+	session_id?: SessionId | null,
+	preset?: DashboardTimePreset,
+	from_day?: string | null,
+	to_day?: string | null,
+	harness_id?: HarnessId | null,
+	model?: string | null,
+	flow_id?: FlowId | null,
+	agent_id?: AgentId | null,
+	trigger_id?: TriggerId | null,
+	cut?: DashboardCut | null,
+	metric?: DashboardChartMetric,
+	/**  A column of [`DashboardRow`] by its wire name; the default is the most tokens first. */
+	sort?: string | null,
+	ascending?: boolean,
+};
+
+/**  `GET /api/dashboard`. */
+export type DashboardResponse = {
+	level: DashboardLevel,
+	from_day: string,
+	to_day: string,
+	/**  A bar is a day up to 90 days, a week beyond (the project dashboard's bucket). */
+	bucket: DashboardBucket,
+	tokens: BigNumberDelta,
+	billed_usd: BigNumberDelta,
+	api_equivalent_usd: BigNumberDelta,
+	sessions: BigNumberDelta,
+	kpis: DashboardKpi[],
+	chart: DashboardBucketPoint[],
+	rows: DashboardRow[],
+	omitted: OmittedRunSummary[],
+	/**
+	 *  Runs going now, left out of every figure (the Watch link). Counted at All, Project and
+	 *  Session level (with a flow filter, that flow's); 0 at Folder level and with a filter the
+	 *  runs cannot answer (CLI, model, agent or trigger).
+	 */
+	active_run_count: number,
+	/**  `rows` holds at most 500 rows (the Session level: its newest 500 runs). */
+	truncated?: boolean,
+	/**  The period's money as summed (to say "at least" or "not priced" under the tiles). */
+	money?: MoneyBreakdown | null,
+	/**  The period's runs, and those whose CLI reported no tokens. */
+	runs?: number | null,
+	tokens_not_reported?: number | null,
+};
+
+/**  One row of the table, the CSV and the chart's backing table. */
+export type DashboardRow = {
+	key: string,
+	label: string,
+	kind: DashboardRowKind,
+	/**  The level a click on the row opens, with `key` as its id; `None` for a leaf. */
+	opens?: DashboardLevel | null,
+	runs: number,
+	sessions: number,
+	input_tokens: number,
+	output_tokens: number,
+	cached_tokens: number,
+	/**  Runs (of `runs`) whose CLI reported no tokens: the token sums leave them out. */
+	tokens_not_reported?: number | null,
+	/**  Runs (of `runs`) whose CLI reported no cached count: `cached_tokens` leaves them out. */
+	cached_not_reported?: number | null,
+	money: MoneyBreakdown,
+	last_run_at_utc_ms?: number | null,
+	/**  A removed project, a deleted session or kept totals. */
+	removed?: boolean,
+};
+
+/**  What a row is. */
+export type DashboardRowKind = "project" | "folder" | 
+/**  Session runs in the project folder itself (no worktree): never split across folders. */
+"shared_work" | 
+/**
+ *  Runs of no session, by where they started (`key` `source:run`: flow runs from the
+ *  canvas; `source:trial`: agent test runs).
+ */
+"outside_sessions" | "session" | "run" | 
+/**  Deleted sessions' kept day totals (per workspace). */
+"deleted" | 
+/**  A row of the chosen cut (agent, model, CLI or flow). */
+"cut";
+
 /**
  *  One line of a tile. Points with the same name are split into separate series when their
  *  value kind, unit or flow version differ.
@@ -3113,6 +3240,16 @@ export type DashboardSeriesPoint = {
 	value?: number | null,
 	sessions: number,
 };
+
+/**  One part of a stacked bar. */
+export type DashboardSeriesValue = {
+	key: string,
+	label: string,
+	value: number,
+};
+
+/**  The period, on the local clock. `Custom` takes `from_day` and `to_day` (both included). */
+export type DashboardTimePreset = "today" | "last7_days" | "last30_days" | "last90_days" | "this_month" | "last_month" | "all_time" | "custom";
 
 /**  Kind of value stored in a round dashboard point. */
 export type DashboardValueKind = "number" | "list" | "text" | "boolean" | "json";
@@ -5900,6 +6037,9 @@ export type JudgeVerdict = {
 	summary: string,
 };
 
+/**  A rate over runs: said only from five runs (or sessions) up. */
+export type KpiValue = { kind: "value"; value: number; unit?: string | null; items: number } | { kind: "too_few_to_say"; items: number };
+
 /**
  *  The answer to `POST .../experiments/{id}/variants/{variant_id}/adopt`: the definition the
  *  experiment's target belongs to, as saved, with the revision before the write and after it
@@ -6828,6 +6968,33 @@ export type NotificationPreferences = {
 	enabled?: boolean | null,
 	kinds?: NotificationKind[] | null,
 	sound?: boolean | null,
+};
+
+/**  Why runs of the period are not in a figure. */
+export type OmittedRunReason = 
+/**  Still running: counted once it finishes. */
+"running" | 
+/**  Its model has no price: in the tokens, not in the dollars. */
+"not_priced" | 
+/**  The CLI reported no tokens: in the run count only. */
+"tokens_not_reported" | 
+/**  A removed project whose folder or store is no longer on disk. */
+"store_missing" | 
+/**
+ *  A project whose store could not be read (unreadable, locked past the read timeout, a
+ *  failing query, or of a version this daemon cannot read): never left out without saying so.
+ */
+"store_unavailable";
+
+/**
+ *  A disclosure under the big numbers: how many runs a figure leaves out, and why. `runs`
+ *  counts distinct runs (and, for deleted sessions, their kept run counts); `run_ids` holds at
+ *  most the first 50, to open them. For the store reasons `runs` counts projects.
+ */
+export type OmittedRunSummary = {
+	reason: OmittedRunReason,
+	runs: number,
+	run_ids?: RunId[],
 };
 
 /**  What a session that repeats does when a step of a round fails. */
@@ -8625,6 +8792,17 @@ export type RagStrategyInfo = {
 	description: string,
 	available: boolean,
 	unavailable_reason?: string | null,
+};
+
+/**  `GET /api/dashboard/recent`: the last days' totals for Home, a project or a folder. */
+export type RecentConsumptionSummary = {
+	days: number,
+	tokens: number,
+	money: MoneyBreakdown,
+	sessions: number,
+	runs: number,
+	/**  Runs (of `runs`) whose CLI reported no tokens: `tokens` leaves them out. */
+	tokens_not_reported?: number | null,
 };
 
 /**  A definition that was deleted and can still be put back. */
@@ -10806,6 +10984,8 @@ export type SessionUsageReport = {
 	consults: ConsultCell[],
 	column_durations: ColumnDuration[],
 	gate_waits: GateWaitTime[],
+	/**  Its runs' sub-agents ("of which sub-agents"); `None` when no run started one. */
+	sub_agents?: SubAgentShare | null,
 };
 
 /**
@@ -11273,6 +11453,23 @@ export type SubAgentEnd = {
 	/**  Its whole usage as the CLI states it at its end. It replaces what its activity summed. */
 	tokens?: SubRunTokens | null,
 	model?: string | null,
+};
+
+/**
+ *  The sub-agents of a session's runs together, for "of which sub-agents" on its usage: each
+ *  run's tokens as its own standing reads them. A figure no run reported is `None`, never 0.
+ */
+export type SubAgentShare = {
+	/**  The runs that started sub-agents. */
+	runs: number,
+	/**  Their sub-agents, at every depth. */
+	sub_agents: number,
+	/**  Tokens of sub-agents already in their runs' totals (a part of the session's tokens). */
+	included_tokens?: number | null,
+	/**  Tokens of sub-agents added to their runs' totals once (also in the session's tokens). */
+	added_tokens?: number | null,
+	/**  Runs whose sub-agents' tokens are not reported, in part or at all. */
+	not_reported_runs: number,
 };
 
 /**

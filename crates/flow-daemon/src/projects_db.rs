@@ -600,17 +600,80 @@ async fn delete_agent_in_pool(
 impl DaemonDb {
     // ─── WORKSPACE LIST (`{FLOW_DATA_DIR}/state.db`) ────────────────────────
 
-    /// Lists all registered workspaces ordered by `updated_at_utc_ms DESC, id ASC`.
+    /// Lists the registered workspaces that are not removed, ordered by
+    /// `updated_at_utc_ms DESC, id ASC`.
     pub async fn list_workspaces(&self) -> Result<Vec<WorkspaceListEntry>, ProjectsDbError> {
         let rows = sqlx::query(
             "SELECT id, name, root_path, created_at_utc_ms, updated_at_utc_ms
-             FROM workspaces
+             FROM workspaces WHERE removed_at_utc_ms IS NULL
              ORDER BY updated_at_utc_ms DESC, id ASC",
         )
         .fetch_all(self.pool())
         .await?;
 
         rows.iter().map(row_to_workspace_entry).collect()
+    }
+
+    /// The removed workspaces (their entries kept until forgotten for good), for the
+    /// consumption dashboard, which still sums their stores.
+    pub async fn list_removed_workspaces(
+        &self,
+    ) -> Result<Vec<WorkspaceListEntry>, ProjectsDbError> {
+        let rows = sqlx::query(
+            "SELECT id, name, root_path, created_at_utc_ms, updated_at_utc_ms
+             FROM workspaces WHERE removed_at_utc_ms IS NOT NULL ORDER BY name, id",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter().map(row_to_workspace_entry).collect()
+    }
+
+    /// Marks a workspace removed (`Ok(false)` if there is none, or it is removed already).
+    pub async fn mark_workspace_removed(
+        &self,
+        id: &ProjectId,
+        now_utc_ms: i64,
+    ) -> Result<bool, ProjectsDbError> {
+        let done = sqlx::query(
+            "UPDATE workspaces SET removed_at_utc_ms = ?2
+             WHERE id = ?1 AND removed_at_utc_ms IS NULL",
+        )
+        .bind(id.as_str())
+        .bind(now_utc_ms)
+        .execute(self.pool())
+        .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// Takes the removed mark off the workspace at `root_path` (its folder added again), keeping
+    /// its id; returns that entry under `name`, or `None` if no removed one is there.
+    pub async fn unremove_workspace_at(
+        &self,
+        root_path: &Path,
+        name: &str,
+        now_utc_ms: i64,
+    ) -> Result<Option<WorkspaceListEntry>, ProjectsDbError> {
+        let row = sqlx::query(
+            "UPDATE workspaces SET removed_at_utc_ms = NULL, name = ?2, updated_at_utc_ms = ?3
+             WHERE root_path = ?1 AND removed_at_utc_ms IS NOT NULL
+             RETURNING id, name, root_path, created_at_utc_ms, updated_at_utc_ms",
+        )
+        .bind(root_path.to_string_lossy().as_ref())
+        .bind(name)
+        .bind(now_utc_ms)
+        .fetch_optional(self.pool())
+        .await?;
+        row.as_ref().map(row_to_workspace_entry).transpose()
+    }
+
+    /// Deletes a removed workspace's entry for good (`Ok(false)` if there is no removed one).
+    pub async fn forget_removed_workspace(&self, id: &ProjectId) -> Result<bool, ProjectsDbError> {
+        let done =
+            sqlx::query("DELETE FROM workspaces WHERE id = ?1 AND removed_at_utc_ms IS NOT NULL")
+                .bind(id.as_str())
+                .execute(self.pool())
+                .await?;
+        Ok(done.rows_affected() > 0)
     }
 
     /// Loads a single [`WorkspaceListEntry`] by [`ProjectId`], or `None` if absent.
@@ -621,7 +684,7 @@ impl DaemonDb {
         let row = sqlx::query(
             "SELECT id, name, root_path, created_at_utc_ms, updated_at_utc_ms
              FROM workspaces
-             WHERE id = ?1",
+             WHERE id = ?1 AND removed_at_utc_ms IS NULL",
         )
         .bind(id.as_str())
         .fetch_optional(self.pool())
@@ -688,8 +751,9 @@ impl DaemonDb {
         Ok(Some(updated))
     }
 
-    /// Ensures `canonical_root` is recorded in the known-workspaces list (`INSERT OR IGNORE`,
-    /// using the folder's name when newly inserted).
+    /// Ensures `canonical_root` is recorded in the known-workspaces list, using the folder's name
+    /// when newly inserted. A removed entry of that folder is in use again: its mark is cleared,
+    /// keeping its id and name (and so its totals), the same as adding the folder again.
     pub async fn ensure_workspace_registered(
         &self,
         canonical_root: &Path,
@@ -703,8 +767,10 @@ impl DaemonDb {
         let now = now_utc_ms();
         let id = ProjectId::generate();
         sqlx::query(
-            "INSERT OR IGNORE INTO workspaces (id, name, root_path, created_at_utc_ms, updated_at_utc_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO workspaces (id, name, root_path, created_at_utc_ms, updated_at_utc_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(root_path) DO UPDATE SET removed_at_utc_ms = NULL, updated_at_utc_ms = ?5
+                WHERE removed_at_utc_ms IS NOT NULL",
         )
         .bind(id.as_str())
         .bind(&name)

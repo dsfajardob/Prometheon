@@ -2766,7 +2766,9 @@ async fn delete_session(
     for inside in tree.iter().skip(1) {
         Box::pin(cut_before_delete(&state, &store, inside)).await;
     }
-    if !db.delete_session(&session_id).await? {
+    let now = state.triggers.clock().now_utc_ms();
+    let offset = crate::triggers_service::utc_offset_minutes(&state, now).await;
+    if !db.delete_session(&session_id, offset).await? {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));

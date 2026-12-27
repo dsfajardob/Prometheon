@@ -47,6 +47,8 @@ pub mod code_executor;
 pub mod code_routes;
 pub mod concurrency_pool;
 pub mod consultations;
+pub mod consumption_db;
+pub mod consumption_routes;
 pub mod context_files;
 pub mod conversations_db;
 pub mod conversations_routes;
@@ -162,6 +164,7 @@ pub mod trial_runs;
 pub mod triggers_routes;
 pub mod triggers_service;
 pub mod usage_db;
+pub mod usage_kept;
 pub mod usage_routes;
 pub mod workspace_stores;
 pub mod ws_routes;
@@ -682,11 +685,28 @@ async fn start_daemon_inner(
 
     // A store older than this Prometheon reads as unavailable until a write upgrades it, so the
     // workspaces known at start are upgraded in the background, one at a time (a GET never
-    // writes). Workspaces added later upgrade at their first write.
-    let known = state.db.list_workspaces().await.unwrap_or_else(|err| {
+    // writes). Workspaces added later upgrade at their first write. A removed project whose
+    // folder is still there is upgraded too: the dashboard still sums its store.
+    let mut known = state.db.list_workspaces().await.unwrap_or_else(|err| {
         tracing::warn!(error = %err, "could not list workspaces to upgrade at start");
         Vec::new()
     });
+    for entry in state
+        .db
+        .list_removed_workspaces()
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "could not list removed workspaces to upgrade at start");
+            Vec::new()
+        })
+    {
+        if tokio::fs::try_exists(&entry.root_path)
+            .await
+            .unwrap_or(false)
+        {
+            known.push(entry);
+        }
+    }
     let (store_upgrade_stop, store_upgrade_done) =
         (CancellationToken::new(), CancellationToken::new());
     let store_upgrade_boot = {

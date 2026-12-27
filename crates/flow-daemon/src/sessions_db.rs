@@ -1317,9 +1317,15 @@ impl WorkspaceDb {
     /// Deletes a [`Session`], every session inside it (whose `top_session_id` it is), their
     /// `session_folders` bindings, the files they collected with their tries and picture
     /// requests, and the handovers of its tree with their folders (HANDOVER-03), in one
-    /// transaction. Returns `true` if the session's own row was removed.
-    pub async fn delete_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
+    /// transaction. Its finished runs are kept as day totals first (`usage_kept`, the local day
+    /// at `offset_minutes`). Returns `true` if the session's own row was removed.
+    pub async fn delete_session(
+        &self,
+        id: &SessionId,
+        offset_minutes: i32,
+    ) -> Result<bool, DaemonError> {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        crate::usage_kept::keep_tree_usage(&mut tx, id, offset_minutes).await?;
         let handed: Vec<(String, String)> = sqlx::query_as(
             "DELETE FROM handovers
              WHERE ?1 IN (top_session_id, parent_session_id, child_session_id)
@@ -2475,7 +2481,7 @@ mod tests {
             assert!(!raw.contains(key), "{key} in {raw}");
         }
 
-        assert!(db.delete_session(&sid).await?);
+        assert!(db.delete_session(&sid, 0).await?);
         let sf_after: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM session_folders WHERE session_id = ?1")
                 .bind(sid.as_str())
@@ -2656,7 +2662,7 @@ mod tests {
         assert_eq!(ro.count_open_review_comments(&sid, &card_a).await?, 0);
 
         // Deleting the session deletes all of its comments across cards.
-        assert!(db.delete_session(&sid).await?);
+        assert!(db.delete_session(&sid, 0).await?);
         assert!(ro.list_review_comments(&sid, &card_a).await?.is_empty());
         assert!(ro.list_review_comments(&sid, &card_b).await?.is_empty());
         Ok(())
