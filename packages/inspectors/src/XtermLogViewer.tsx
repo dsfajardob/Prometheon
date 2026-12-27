@@ -5,7 +5,7 @@ import { ArrowDown, Check, Copy } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement, UIEvent } from 'react';
 import type { LogLineEntry, LogStream, NodeId } from '@prometheon/contracts';
-import { Badge, Button, toast, useTheme } from '@prometheon/ui';
+import { Badge, Button, toast, useI18n, useTheme } from '@prometheon/ui';
 import type { ResolvedTheme } from '@prometheon/ui';
 
 export interface XtermLogViewerProps {
@@ -135,6 +135,7 @@ export function terminalTakesKey(event: Pick<KeyboardEvent, 'key'>): boolean {
 export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
   const { nodeId, logs, testId } = props;
   const { resolvedTheme } = useTheme();
+  const { t } = useI18n();
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fallbackPreRef = useRef<HTMLPreElement | null>(null);
@@ -482,7 +483,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
       navigator.clipboard === undefined ||
       typeof navigator.clipboard.writeText !== 'function'
     ) {
-      toast.error('Clipboard is unavailable in this environment');
+      toast.error(t('xterm.noClipboard'));
       return;
     }
 
@@ -500,12 +501,12 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
         }, 1800);
       },
       (): void => {
-        toast.error('Unable to copy terminal logs to clipboard');
+        toast.error(t('xterm.copyFailed'));
       },
     );
   };
 
-  const lineCountLabel = `${String(logs.length)} ${logs.length === 1 ? 'line' : 'lines'}`;
+  const lineCountLabel = t(logs.length === 1 ? 'xterm.lines.one' : 'xterm.lines.other', { count: logs.length });
 
   return (
     <section
@@ -529,11 +530,11 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
             <path d="M8.25 11.75H13.5" />
           </svg>
           <span className="text-xs font-medium text-foreground">
-            Live terminal
+            {t('xterm.live')}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          {xtermFallback ? <Badge tone="neutral">Plain-text view</Badge> : null}
+          {xtermFallback ? <Badge tone="neutral">{t('xterm.plain')}</Badge> : null}
           <Badge
             tone={logs.length > 0 ? 'info' : 'neutral'}
             className="tabular-nums"
@@ -545,7 +546,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
             size="xs"
             disabled={logs.length === 0}
             onClick={handleCopyLogs}
-            ariaLabel="Copy terminal logs"
+            ariaLabel={t('xterm.copyAria')}
             testId="xterm-copy-logs"
           >
             {copied ? (
@@ -556,7 +557,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
             ) : (
               <Copy className="h-3 w-3" aria-hidden="true" />
             )}
-            <span>{copied ? 'Copied' : 'Copy'}</span>
+            <span>{t(copied ? 'xterm.copied' : 'xterm.copy')}</span>
           </Button>
         </div>
       </header>
@@ -567,13 +568,13 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
             ref={fallbackPreRef}
             role="log"
             aria-live="polite"
-            aria-label={`Live log output for ${nodeId}`}
+            aria-label={t('xterm.outputFor', { node: nodeId })}
             data-testid="xterm-fallback-log"
             onScroll={handleFallbackScroll}
             className="h-72 w-full overflow-auto bg-muted p-3 font-mono text-xs leading-5 text-foreground whitespace-pre-wrap break-words"
           >
             {logs.length === 0 ? (
-              <span className="text-muted-foreground">No log output yet.</span>
+              <span className="text-muted-foreground">{t('xterm.empty')}</span>
             ) : (
               logs.map((entry, index) => (
                 <span
@@ -597,19 +598,19 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
             {logs.length === 0 ? (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <span className="font-mono text-xs text-muted-foreground">
-                  No log output yet.
+                  {t('xterm.empty')}
                 </span>
               </div>
             ) : null}
             <div
               role="log"
               aria-live="polite"
-              aria-label={`Live log output for ${nodeId}`}
+              aria-label={t('xterm.outputFor', { node: nodeId })}
               data-testid="xterm-accessible-log"
               className="sr-only"
             >
               {logs.length === 0
-                ? 'No log output yet.'
+                ? t('xterm.empty')
                 : logs.map((entry, index) => (
                     <div
                       key={buildLogLineKey(entry, index)}
@@ -631,7 +632,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
               className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-popover px-3 py-1 text-xs font-medium shadow-pop text-popover-foreground shadow-md transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
             >
               <ArrowDown className="h-3 w-3 text-primary" aria-hidden="true" />
-              <span>Jump to live tail</span>
+              <span>{t('xterm.jump')}</span>
             </button>
           </div>
         ) : null}

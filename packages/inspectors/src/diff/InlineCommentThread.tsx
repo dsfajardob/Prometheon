@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import { mediaAnchorChip } from '@prometheon/contracts';
 import type { AssetMeasures, ReviewComment, ReviewCommentId, ReviewCommentPatch } from '@prometheon/contracts';
 import { AttachmentPasteZone, Badge, Button, TextWithPictures, Textarea, formatNumber, getLocale, translate, useAttachmentHost, useI18n, withAttachmentLinks } from '@prometheon/ui';
 import type { PastedAttachment } from '@prometheon/ui';
+import { mediaAnchorChipText } from './mediaAnchorText';
 
 const MAX_COMMENT_BODY_CHARS = 4_000;
 const COUNT_SHOW_THRESHOLD = 3_600;
@@ -183,7 +183,7 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
   };
 
   const lineChanged = comment.anchor_status === 'LineChanged';
-  const anchorChip = comment.media_anchor != null ? mediaAnchorChip(comment.media_anchor, measures) : null;
+  const anchorChip = comment.media_anchor != null ? mediaAnchorChipText(comment.media_anchor, measures) : null;
   const canResolve = comment.state === 'Open';
   const canReopen = comment.state === 'Resolved';
   const answer = comment.developer_answer != null && comment.developer_answer.trim().length > 0 ? comment.developer_answer : null;
