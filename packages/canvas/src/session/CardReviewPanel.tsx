@@ -14,7 +14,11 @@ import {
   AlertDialogTitle,
   Button,
   Textarea,
+  getLocale,
+  translate,
+  useI18n,
 } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { ChevronDown } from 'lucide-react';
 import { CardDiffPage } from './CardDiffPage';
 import { PreviewControlsPanel } from './PreviewControlsPanel';
@@ -72,20 +76,22 @@ function resolveFolderIdentityName(overview: IdentityOverview, folderId: string 
   return name.length > 0 ? name : null;
 }
 
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+
 function formatReviewDecision(decision: GateDecision): string {
   switch (decision.decision) {
-    case 'approve': return 'Approved';
-    case 'send_back': return `Sent back: ${decision.note}`;
-    case 'select': return 'Selected';
-    case 'stop': return 'Stopped';
+    case 'approve': return tr('cardReview.approved');
+    case 'send_back': return tr('cardReview.sentBack', { note: decision.note });
+    case 'select': return tr('cardReview.selected');
+    case 'stop': return tr('cardReview.stopped');
     default: { const unreachable: never = decision; return unreachable; }
   }
 }
 
 function formatActor(by: Actor): string {
   switch (by.kind) {
-    case 'user': return 'You';
-    case 'system': return 'System';
+    case 'user': return tr('cardReview.you');
+    case 'system': return tr('cardReview.system');
     case 'agent': return by.agent_id;
     default: { const unreachable: never = by; return unreachable; }
   }
@@ -98,26 +104,23 @@ interface MergeCommentsDialog {
 }
 
 function formatMergeDialogTitle(dialog: MergeCommentsDialog): string {
-  const openPart = dialog.open > 0 ? `${String(dialog.open)} open ${dialog.open === 1 ? 'comment' : 'comments'}` : null;
-  const draftPart = dialog.drafts > 0 ? `${String(dialog.drafts)} ${dialog.drafts === 1 ? 'draft comment' : 'draft comments'}` : null;
-  if (openPart !== null && draftPart !== null) return `Merge with ${openPart} and ${draftPart}?`;
-  return `Merge with ${openPart ?? draftPart ?? '0 open comments'}?`;
+  const openPart = tr(dialog.open === 1 ? 'cardReview.open.one' : 'cardReview.open.other', { n: dialog.open });
+  const draftPart = tr(dialog.drafts === 1 ? 'cardReview.drafts.one' : 'cardReview.drafts.other', { n: dialog.drafts });
+  if (dialog.open > 0 && dialog.drafts > 0) return tr('cardReview.mergeWithBoth', { open: openPart, drafts: draftPart });
+  return tr('cardReview.mergeWith', { what: dialog.open === 0 && dialog.drafts > 0 ? draftPart : openPart });
 }
 
 function formatMergeDialogDescription(dialog: MergeCommentsDialog): string {
   const openNote = dialog.message
-    ?? (dialog.open > 0 ? `This card still has ${String(dialog.open)} open ${dialog.open === 1 ? 'comment' : 'comments'}.` : null);
-  const draftNote = dialog.drafts === 0
-    ? null
-    : dialog.drafts === 1
-      ? '1 draft comment was never sent and stays as a draft.'
-      : `${String(dialog.drafts)} draft comments were never sent and stay as drafts.`;
+    ?? (dialog.open > 0 ? tr('cardReview.stillOpen', { open: tr(dialog.open === 1 ? 'cardReview.open.one' : 'cardReview.open.other', { n: dialog.open }) }) : null);
+  const draftNote = dialog.drafts === 0 ? null : tr(dialog.drafts === 1 ? 'cardReview.draftsUnsent.one' : 'cardReview.draftsUnsent.other', { n: dialog.drafts });
   return [openNote, draftNote].filter((part): part is string => part !== null).join(' ');
 }
 
 /** Review mode of the card diff drawer and full page: Merge/Send back at an open ApproveCard gate, quiet notices, waiting sentence, and history above CardDiffPage. */
 export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
   const { session, card, folders, client, apiBaseUrl, assetCatalogClient: assetCatalogClientProp } = props;
+  useI18n();
   const openGate = useSessionStore((s) =>
     s.gates?.find((g) => g.session_id === session.id && g.kind === 'approve_card' && g.card_id === card.id && (g.closed_note ?? null) === null) ?? null,
   );
@@ -264,28 +267,28 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
       }
       const st = useSessionStore.getState();
       if (decision.decision === 'approve' && options?.confirmOpenComments !== true && st.lastGateConflictReason === 'open_comments') {
-        const message = st.lastGateError ?? 'This card still has open review comments.';
+        const message = st.lastGateError ?? tr('cardReview.openCommentsFallback');
         const match = /\b(\d+)\s+open\b/i.exec(message);
         const parsed = match?.[1] !== undefined ? Number.parseInt(match[1], 10) : 0;
         setOpenCommentsDialog({ open: openCount > 0 ? openCount : parsed, drafts: draftCount, message });
         return;
       }
       setOpenCommentsDialog(null);
-      setRefusal(st.lastGateError ?? st.errorMessage ?? 'The decision could not be saved.');
+      setRefusal(st.lastGateError ?? st.errorMessage ?? tr('cardReview.notSaved'));
     }).finally(() => { setBusy(false); });
   };
 
   const notices: { readonly id: string; readonly dotClass: string; readonly text: string }[] = [];
-  if (card.qa_not_passed_flag === true || card.qa_passed === false) notices.push({ id: 'qa', dotClass: 'bg-status-error', text: 'QA not passed' });
-  if (card.conflict_retry_used === true) notices.push({ id: 'conflict', dotClass: 'bg-status-warning', text: 'A refused merge was already sent back once' });
+  if (card.qa_not_passed_flag === true || card.qa_passed === false) notices.push({ id: 'qa', dotClass: 'bg-status-error', text: tr('cardReview.qaNotPassed') });
+  if (card.conflict_retry_used === true) notices.push({ id: 'conflict', dotClass: 'bg-status-warning', text: tr('cardReview.refusedOnce') });
   if (card.column === 'Blocked') {
     const comment = lastMove?.to === 'Blocked' && lastMove.comment != null && lastMove.comment.trim().length > 0 ? lastMove.comment.trim() : null;
-    notices.push({ id: 'blocked', dotClass: 'bg-status-error', text: comment !== null ? `Blocked: ${comment}` : 'Blocked' });
+    notices.push({ id: 'blocked', dotClass: 'bg-status-error', text: comment !== null ? tr('cardReview.blockedWhy', { comment }) : tr('cardReview.blocked') });
   }
 
   const waitingSentence = openGate !== null ? null
-    : card.column === 'HumanReview' ? 'Waiting for the review step to finish.'
-      : card.column === 'InProgress' && card.conflict_retry_used === true ? 'Being reworked after a refused merge.'
+    : card.column === 'HumanReview' ? tr('cardReview.waitingReview')
+      : card.column === 'InProgress' && card.conflict_retry_used === true ? tr('cardReview.reworked')
         : null;
 
   const effectivePreviewClient = props.previewClient ?? client;
@@ -316,37 +319,37 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
   const showHistory = historyExpanded ?? reviews.length <= 3;
 
   const topBar = hasBar ? (
-    <section role="region" aria-label={`Review ${card.code}`} data-testid="card-review-bar" className="space-y-2 rounded-lg border border-border bg-card px-3 py-2.5 text-xs">
+    <section role="region" aria-label={tr('cardReview.region', { code: card.code })} data-testid="card-review-bar" className="space-y-2 rounded-lg border border-border bg-card px-3 py-2.5 text-xs">
       {openGate !== null ? (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <OfflineGuard control="card-approve">{(offline) => (
               <Button variant="primary" size="sm" testId="card-review-merge" disabled={busy || offline} onClick={() => { decide({ decision: 'approve' }); }}>
-                {identityName !== null ? `Merge as ${identityName}` : 'Merge'}
+                {identityName !== null ? tr('cardReview.mergeAs', { name: identityName }) : tr('cardReview.merge')}
               </Button>
             )}</OfflineGuard>
             {gateCanSendBack(openGate) && !sendBackOpen ? (
               <Button variant="secondary" size="sm" testId="card-review-send-back" disabled={busy} onClick={() => { setSendBackOpen(true); }}>
                 {draftCount > 0 ? (
-                  <span>Send back (<span className="tabular-nums">{String(draftCount)}</span> {draftCount === 1 ? 'draft' : 'drafts'})</span>
-                ) : 'Send back'}
+                  <span className="tabular-nums">{tr(draftCount === 1 ? 'cardReview.sendBackDrafts.one' : 'cardReview.sendBackDrafts.other', { n: draftCount })}</span>
+                ) : tr('board.sendBack')}
               </Button>
             ) : null}
             {identityLoaded && identityName === null ? (
-              <span data-testid="card-review-no-identity" className="text-muted-foreground">The merge will ask for a Git identity.</span>
+              <span data-testid="card-review-no-identity" className="text-muted-foreground">{tr('cardReview.noIdentity')}</span>
             ) : null}
           </div>
           {sendBackOpen ? (
             <form onSubmit={(e: FormEvent<HTMLFormElement>) => { e.preventDefault(); const t = note.trim(); if (t.length > 0 || draftCount > 0) decide({ decision: 'send_back', note: t }); }} className="space-y-2">
-              <Textarea ariaLabel="What should change" testId="card-review-send-back-note" rows={2} required={draftCount === 0} disabled={busy} value={note} onChange={(e) => { setNote(e.target.value); }} placeholder={draftCount > 0 ? 'Optional note' : 'What should change?'} />
+              <Textarea ariaLabel={tr('board.whatChanges')} testId="card-review-send-back-note" rows={2} required={draftCount === 0} disabled={busy} value={note} onChange={(e) => { setNote(e.target.value); }} placeholder={draftCount > 0 ? tr('cardReview.optionalNote') : tr('board.whatChanges')} />
               {draftCount > 0 ? (
-                <p data-testid="card-review-draft-count" className="text-muted-foreground">
-                  <span className="tabular-nums">{String(draftCount)}</span> {draftCount === 1 ? 'draft comment' : 'draft comments'} will go with this send back.
+                <p data-testid="card-review-draft-count" className="tabular-nums text-muted-foreground">
+                  {tr(draftCount === 1 ? 'cardReview.draftsGo.one' : 'cardReview.draftsGo.other', { n: draftCount })}
                 </p>
               ) : null}
               <div className="flex items-center gap-2">
-                <Button type="submit" variant="secondary" size="sm" testId="card-review-send-back-submit" disabled={busy || (note.trim().length === 0 && draftCount === 0)}>Send back</Button>
-                <Button type="button" variant="ghost" size="sm" testId="card-review-send-back-cancel" disabled={busy} onClick={() => { setSendBackOpen(false); setNote(''); }}>Cancel</Button>
+                <Button type="submit" variant="secondary" size="sm" testId="card-review-send-back-submit" disabled={busy || (note.trim().length === 0 && draftCount === 0)}>{tr('board.sendBack')}</Button>
+                <Button type="button" variant="ghost" size="sm" testId="card-review-send-back-cancel" disabled={busy} onClick={() => { setSendBackOpen(false); setNote(''); }}>{tr('ui.common.cancel')}</Button>
               </div>
             </form>
           ) : null}
@@ -389,7 +392,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
             onClick={() => { setHistoryExpanded(!showHistory); }}
             className="flex w-full cursor-pointer items-center justify-between text-left font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
-            <span>Review history (<span className="tabular-nums">{String(reviews.length)}</span>)</span>
+            <span className="tabular-nums">{tr('cardReview.history', { n: reviews.length })}</span>
             <ChevronDown className={`size-3.5 transition-transform ${showHistory ? 'rotate-180' : ''}`} aria-hidden="true" />
           </button>
           {showHistory ? (
@@ -438,7 +441,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <Button variant="ghost" size="sm" autoFocus testId="card-review-open-comments-cancel" disabled={busy} onClick={() => { setOpenCommentsDialog(null); }}>
-              Cancel
+              {tr('ui.common.cancel')}
             </Button>
             <OfflineGuard control="card-approve">{(offline) => (
               <Button
@@ -456,7 +459,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
                   );
                 }}
               >
-                Merge anyway
+                {tr('cardReview.mergeAnyway')}
               </Button>
             )}</OfflineGuard>
           </AlertDialogFooter>

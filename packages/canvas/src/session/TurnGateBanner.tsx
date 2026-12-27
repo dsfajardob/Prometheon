@@ -15,6 +15,7 @@ import {
   Button,
   DropdownMenuItem,
   FIELD_CLASS,
+  useI18n,
 } from '@prometheon/ui';
 
 export interface TurnGateBannerProps {
@@ -29,6 +30,8 @@ export interface TurnGateBannerProps {
 export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
   const { gate, onOpenBoard } = props;
   const drafts = props.drafts ?? 0;
+  const { t } = useI18n();
+  const goOn = t(gateGoOnLabel(gate.kind) === 'Continue' ? 'gateBanner.continue' : 'board.approve');
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -52,24 +55,24 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
     });
   };
   return (
-    <div role="region" aria-label="Decision needed" data-testid="turn-gate-banner" className="space-y-2 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2.5 text-xs">
+    <div role="region" aria-label={t('gateBanner.region')} data-testid="turn-gate-banner" className="space-y-2 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2.5 text-xs">
       <div className="flex items-center gap-3">
         <Hand className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
         <p className="min-w-0 flex-1 text-foreground">{gate.prompt}</p>
         {choosesCards ? (
           <Button variant="primary" size="sm" testId="turn-gate-choose-cards" onClick={onOpenBoard}>
-            Choose cards
+            {t('gateBanner.chooseCards')}
           </Button>
         ) : (
           <Button variant="primary" size="sm" testId="turn-gate-go-on" disabled={busy} onClick={() => { decide({ decision: 'approve' }); }}>
-            {gateGoOnLabel(gate.kind)}
+            {goOn}
           </Button>
         )}
-        <ActionMenu ariaLabel="More gate actions" testId="turn-gate-menu">
+        <ActionMenu ariaLabel={t('gateBanner.more')} testId="turn-gate-menu">
           {gateCanSendBack(gate) ? (
-            <DropdownMenuItem testId="turn-gate-send-back" disabled={busy} onSelect={() => { setNote(''); }}>Send back</DropdownMenuItem>
+            <DropdownMenuItem testId="turn-gate-send-back" disabled={busy} onSelect={() => { setNote(''); }}>{t('board.sendBack')}</DropdownMenuItem>
           ) : null}
-          <DropdownMenuItem destructive testId="turn-gate-stop" disabled={busy} onSelect={() => { setConfirmStop(true); }}>Stop here</DropdownMenuItem>
+          <DropdownMenuItem destructive testId="turn-gate-stop" disabled={busy} onSelect={() => { setConfirmStop(true); }}>{t('gateBanner.stopHere')}</DropdownMenuItem>
         </ActionMenu>
       </div>
       {note !== null ? (
@@ -81,18 +84,18 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
           }}
         >
           <input
-            aria-label="What should change"
+            aria-label={t('board.whatChanges')}
             data-testid="turn-gate-send-back-note"
             value={note}
             autoFocus
             onChange={(e) => { setNote(e.target.value); }}
-            placeholder={drafts > 0 ? 'What should change? (optional)' : 'What should change?'}
+            placeholder={drafts > 0 ? t('gateBanner.whatChangesOptional') : t('board.whatChanges')}
             className={`${FIELD_CLASS} flex-1`}
           />
-          <Button type="submit" variant="secondary" size="sm" disabled={busy || !canSendBack}>Send back</Button>
+          <Button type="submit" variant="secondary" size="sm" disabled={busy || !canSendBack}>{t('board.sendBack')}</Button>
           {drafts > 0 ? (
             <p data-testid="turn-gate-send-back-drafts" className="w-full tabular-nums text-muted-foreground">
-              {`${String(drafts)} draft comment${drafts === 1 ? ' goes' : 's go'} with it.`}
+              {t(drafts === 1 ? 'gateBanner.drafts.one' : 'gateBanner.drafts.other', { n: drafts })}
             </p>
           ) : null}
         </form>
@@ -103,11 +106,11 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
       <AlertDialog open={openComments !== null} onOpenChange={(open) => { if (!open) setOpenComments(null); }}>
         <AlertDialogContent testId="turn-gate-open-comments">
           <AlertDialogHeader>
-            <AlertDialogTitle>Approve with open comments?</AlertDialogTitle>
+            <AlertDialogTitle>{t('gateBanner.openCommentsTitle')}</AlertDialogTitle>
             <AlertDialogDescription>{openComments}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" autoFocus testId="turn-gate-open-comments-cancel" onClick={() => { setOpenComments(null); }}>Cancel</Button>
+            <Button variant="secondary" size="sm" autoFocus testId="turn-gate-open-comments-cancel" onClick={() => { setOpenComments(null); }}>{t('ui.common.cancel')}</Button>
             <Button
               variant="primary"
               size="sm"
@@ -118,7 +121,7 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
                 decide({ decision: 'approve' }, true);
               }}
             >
-              {`${gateGoOnLabel(gate.kind)} anyway`}
+              {t('gateBanner.anyway', { action: goOn })}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -126,11 +129,11 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
       <AlertDialog open={confirmStop} onOpenChange={(open) => { if (!open) setConfirmStop(false); }}>
         <AlertDialogContent testId="turn-gate-stop-confirm">
           <AlertDialogHeader>
-            <AlertDialogTitle>Stop the session here?</AlertDialogTitle>
-            <AlertDialogDescription>It will not go on after this turn.</AlertDialogDescription>
+            <AlertDialogTitle>{t('gateBanner.stopTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('gateBanner.stopBody')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" size="sm" autoFocus testId="turn-gate-stop-cancel" onClick={() => { setConfirmStop(false); }}>Cancel</Button>
+            <Button variant="secondary" size="sm" autoFocus testId="turn-gate-stop-cancel" onClick={() => { setConfirmStop(false); }}>{t('ui.common.cancel')}</Button>
             <Button
               variant="danger"
               size="sm"
@@ -141,7 +144,7 @@ export function TurnGateBanner(props: TurnGateBannerProps): ReactElement {
                 decide({ decision: 'stop' });
               }}
             >
-              Stop here
+              {t('gateBanner.stopHere')}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -8,6 +8,9 @@ import { BoardView } from './BoardView';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { buildSessionGraphTopology } from './SessionGraphView';
 import { TurnView } from './TurnView';
+import { TurnGateBanner } from './TurnGateBanner';
+import { SessionControlConfirm } from './SessionPauseBanner';
+import { setLocale } from '@prometheon/ui';
 
 const TURN: SessionTurn = {
   id: 'trn_build', session_id: 'ses_g', order_index: 0, round: 1, title: 'Build', requires: 'Spec',
@@ -275,5 +278,20 @@ describe('human gates in the session views', () => {
     const needs = (t: typeof closed): boolean => t.nodes.some((n) => n.type === 'graph-turn' && n.data.needsYou);
     expect(needs(closed)).toBe(false);
     expect(needs(buildSessionGraphTopology({ ...base, gates: [gate('pre_turn_wait_for_me', 1)] }))).toBe(true);
+  });
+
+  it('says the gate banner and the stop confirmation in Spanish, keeping the gate prompt as written', () => {
+    setLocale('es');
+    try {
+      render(<TurnGateBanner gate={gate('limit_decision', 1)} onOpenBoard={vi.fn()} drafts={2} />);
+      render(<SessionControlConfirm action="finish" onConfirm={vi.fn()} onClose={vi.fn()} />);
+      const texts = [
+        screen.getByTestId('turn-gate-go-on').textContent, screen.getByRole('region', { name: 'Hace falta una decisión' }).textContent?.includes('Decide limit_decision'),
+        screen.getByTestId('session-control-confirm-keep').textContent, screen.getByTestId('session-control-confirm-go').textContent,
+      ];
+      expect(texts).toEqual(['Continuar', true, 'Seguir', 'Terminar la sesión']);
+    } finally {
+      setLocale(null);
+    }
   });
 });
