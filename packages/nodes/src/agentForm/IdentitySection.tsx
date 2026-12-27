@@ -1,6 +1,6 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
 import type { AgentId, AgentKind } from '@prometheon/contracts';
-import { FieldErrorText } from '@prometheon/ui';
+import { FieldErrorText, useI18n } from '@prometheon/ui';
 import {
   AGENT_CATEGORIES_META,
   getAgentCategoryMeta,
@@ -11,10 +11,10 @@ import { withAgentKind } from './helpers';
 import { INPUT_BASE_CLASS } from './shared';
 import type { AgentFormValues } from './shared';
 
-const AGENT_KINDS: readonly { readonly kind: AgentKind; readonly label: string; readonly testId: string; readonly clears: readonly string[] }[] = [
-  { kind: 'cli_harness', label: 'CLI agent', testId: 'agent-kind-cli-harness', clears: ['runtime.source_path'] },
-  { kind: 'custom_program', label: 'Custom program', testId: 'agent-kind-custom-program', clears: ['runtime.provider', 'runtime.model', 'runtime.effort'] },
-  { kind: 'asset_worker', label: 'Asset worker', testId: 'agent-kind-asset-worker', clears: ['runtime.source_path'] },
+const AGENT_KINDS: readonly { readonly kind: AgentKind; readonly testId: string; readonly clears: readonly string[] }[] = [
+  { kind: 'cli_harness', testId: 'agent-kind-cli-harness', clears: ['runtime.source_path'] },
+  { kind: 'custom_program', testId: 'agent-kind-custom-program', clears: ['runtime.provider', 'runtime.model', 'runtime.effort'] },
+  { kind: 'asset_worker', testId: 'agent-kind-asset-worker', clears: ['runtime.source_path'] },
 ];
 
 export interface IdentitySectionProps {
@@ -55,10 +55,11 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
   } = props;
 
   const selectedCategoryMeta = getAgentCategoryMeta(values.category);
+  const { t } = useI18n();
 
   return (
     <section className="space-y-4">
-      <h2 className="text-sm font-semibold tracking-tight text-foreground">Identity</h2>
+      <h2 className="text-sm font-semibold tracking-tight text-foreground">{t('agentForm.identity')}</h2>
 
       <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
         <div className="shrink-0">
@@ -90,7 +91,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
               htmlFor="agent-name"
               className="flex items-center gap-1 text-xs font-medium text-foreground"
             >
-              <span>Name</span>
+              <span>{t('agentForm.name')}</span>
               <span aria-hidden="true" className="text-destructive">
                 *
               </span>
@@ -102,7 +103,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
               required
               disabled={submitting}
               value={values.name}
-              placeholder="Agent name"
+              placeholder={t('agentForm.namePlaceholder')}
               aria-invalid={nameError !== undefined}
               {...(nameError !== undefined
                 ? { 'aria-describedby': 'agent-name-error' }
@@ -123,8 +124,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
               id="agent-name-hint"
               className="text-[11px] leading-4 text-muted-foreground"
             >
-              Unique in the library. Other agents address this agent by this
-              name.
+              {t('agentForm.nameHint')}
             </p>
             <FieldErrorText id="agent-name-error" message={nameError} />
           </div>
@@ -134,7 +134,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
               htmlFor="agent-role"
               className="flex items-center gap-1 text-xs font-medium text-foreground"
             >
-              <span>Role description</span>
+              <span>{t('agentForm.role')}</span>
               <span aria-hidden="true" className="text-destructive">
                 *
               </span>
@@ -146,7 +146,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
               required
               disabled={submitting}
               value={values.role}
-              placeholder="Describe this agent's role"
+              placeholder={t('agentForm.rolePlaceholder')}
               aria-invalid={roleError !== undefined}
               {...(roleError !== undefined
                 ? { 'aria-describedby': 'agent-role-error' }
@@ -164,14 +164,14 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
               )}
             />
             <p className="text-[11px] leading-4 text-muted-foreground">
-              Shown on the node and in the team roster given to other agents.
+              {t('agentForm.roleHint')}
             </p>
             <FieldErrorText id="agent-role-error" message={roleError} />
           </div>
 
           <div className="flex flex-col gap-1.5">
             <span id="agent-kind-label" className="text-xs font-medium text-foreground">
-              Agent kind
+              {t('agentForm.kind')}
             </span>
             <div role="radiogroup" aria-labelledby="agent-kind-label" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
               {AGENT_KINDS.map((entry) => {
@@ -195,14 +195,14 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
                       !active && !kindFixed ? 'hover:text-foreground' : '',
                     )}
                   >
-                    {entry.label}
+                    {t(`agentForm.kind.${entry.kind}`)}
                   </button>
                 );
               })}
             </div>
             {kindFixed ? (
               <p data-testid="agent-kind-fixed-hint" className="text-[11px] leading-4 text-muted-foreground">
-                Fixed once the agent is saved. Make a new agent to get another kind.
+                {t('agentForm.kindFixed')}
               </p>
             ) : null}
           </div>
@@ -210,7 +210,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
           {/* Category Pill Bar */}
           <div className="flex flex-col gap-2">
             <span className="text-xs font-medium text-foreground">
-              Category
+              {t('agentForm.category')}
             </span>
             <div className="flex flex-wrap gap-1.5">
               {AGENT_CATEGORIES_META.map((meta) => {
@@ -239,7 +239,7 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
             </div>
             <div className="space-y-0.5 text-[11px] leading-4 text-muted-foreground">
               <p>{selectedCategoryMeta.description}</p>
-              <p>Groups the agent in the library and the flow editor palette.</p>
+              <p>{t('agentForm.categoryHint')}</p>
             </div>
           </div>
         </div>

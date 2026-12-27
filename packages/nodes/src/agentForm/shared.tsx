@@ -13,7 +13,7 @@ import type {
   ToolPermissions,
   Value,
 } from '@prometheon/contracts';
-import { Badge, Button } from '@prometheon/ui';
+import { Badge, Button, useI18n } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
 
 export type AgentScopeChoice = 'global' | 'project';
@@ -91,15 +91,16 @@ export function ScopeSection(props: ScopeSectionProps): ReactElement {
     setValues,
     clearLocalErrors,
   } = props;
+  const { t } = useI18n();
 
   return !isEditing && hasProjectContext ? (
     <fieldset className="flex flex-col gap-1.5">
       <legend className="text-xs font-medium text-foreground">
-        Agent scope
+        {t('agentForm.scope')}
       </legend>
       <div
         role="radiogroup"
-        aria-label="Agent scope"
+        aria-label={t('agentForm.scope')}
         className="grid grid-cols-2 gap-2"
       >
         <label
@@ -122,7 +123,7 @@ export function ScopeSection(props: ScopeSectionProps): ReactElement {
             }}
             className="accent-primary"
           />
-          <span>Global Library</span>
+          <span>{t('agentForm.global')}</span>
         </label>
 
         <label
@@ -145,15 +146,15 @@ export function ScopeSection(props: ScopeSectionProps): ReactElement {
             }}
             className="accent-primary"
           />
-          <span>This Project</span>
+          <span>{t('agentForm.thisProject')}</span>
         </label>
       </div>
     </fieldset>
   ) : (
     <div className="flex items-center gap-2">
-      <span className="text-xs text-muted-foreground">Scope</span>
+      <span className="text-xs text-muted-foreground">{t('agentForm.scopeShort')}</span>
       <Badge tone={effectiveProjectId !== null ? 'info' : 'neutral'}>
-        {effectiveProjectId !== null ? 'This Project' : 'Global Library'}
+        {t(effectiveProjectId !== null ? 'agentForm.thisProject' : 'agentForm.global')}
       </Badge>
     </div>
   );

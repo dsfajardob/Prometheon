@@ -7,6 +7,7 @@ import {
   Button,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  useI18n,
 } from '@prometheon/ui';
 import { Archive, FlaskConical, History, Sparkles, Trash2 } from 'lucide-react';
 import type { AgentFormValues } from './shared';
@@ -108,12 +109,13 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
     clearLocalErrors(['name', 'role']);
   }
 
+  const { t } = useI18n();
   const displayHeading =
     values.name.trim().length > 0
       ? values.name.trim()
       : isEditing
         ? initialAgent.name
-        : 'New Agent';
+        : t('agentForm.newAgent');
 
   return (
     <header className="flex flex-col gap-3">
@@ -124,7 +126,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
           </h1>
           {values.archived ? (
             <Badge tone="neutral" testId="agent-archived-badge">
-              Archived
+              {t('agentForm.archived')}
             </Badge>
           ) : null}
         </div>
@@ -133,14 +135,14 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
           {onOpenBuilder !== undefined ? (
             <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-ask-builder-btn" onClick={onOpenBuilder}>
               <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Ask Builder</span>
+              <span>{t('agentForm.askBuilder')}</span>
             </Button>
           ) : null}
 
           {isEditing && onTestAgent !== undefined ? (
             <Button type="button" variant="secondary" size="sm" disabled={submitting} testId="agent-editor-test-btn" onClick={(): void => { onTestAgent(initialAgent); }}>
               <FlaskConical className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Test</span>
+              <span>{t('agentForm.test')}</span>
             </Button>
           ) : null}
 
@@ -152,7 +154,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
             onClick={onCancel}
             testId="agent-form-cancel"
           >
-            Cancel
+            {t('ui.common.cancel')}
           </Button>
 
           <Button
@@ -162,11 +164,11 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
             disabled={submitting || saveDisabled}
             testId="agent-form-submit"
           >
-            {submitting ? 'Saving...' : 'Save'}
+            {t(submitting ? 'agentForm.saving' : 'plans.save')}
           </Button>
 
           <ActionMenu
-            ariaLabel="More agent actions"
+            ariaLabel={t('agentForm.moreActions')}
             testId="agent-editor-more-actions"
           >
             {isEditing && onOpenVersions !== undefined ? (
@@ -177,7 +179,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
                   onOpenVersions(initialAgent);
                 }}
               >
-                <span>Version history</span>
+                <span>{t('agentForm.versions')}</span>
                 <History aria-hidden="true" />
               </DropdownMenuItem>
             ) : null}
@@ -187,7 +189,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
                 setIsPromptLabOpen((prev) => !prev);
               }}
             >
-              <span>{isPromptLabOpen ? 'Hide prompt lab' : 'Prompt lab'}</span>
+              <span>{t(isPromptLabOpen ? 'agentForm.hideLab' : 'agentForm.lab')}</span>
               <FlaskConical aria-hidden="true" />
             </DropdownMenuItem>
             <DropdownMenuItem
@@ -196,7 +198,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
                 setIsBuilderOpen((prev) => !prev);
               }}
             >
-              <span>Role templates</span>
+              <span>{t('agentForm.roleTemplates')}</span>
               <Sparkles aria-hidden="true" />
             </DropdownMenuItem>
             <DropdownMenuSeparator />
@@ -206,7 +208,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
                 setValues((prev) => ({ ...prev, archived: !prev.archived }));
               }}
             >
-              <span>{values.archived ? 'Unarchive agent' : 'Archive agent'}</span>
+              <span>{t(values.archived ? 'agentForm.unarchive' : 'agentForm.archive')}</span>
               <Archive aria-hidden="true" />
             </DropdownMenuItem>
             {isEditing && onDelete !== undefined ? (
@@ -217,7 +219,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
                   onDelete(initialAgent);
                 }}
               >
-                <span>Delete agent</span>
+                <span>{t('agentForm.delete')}</span>
                 <Trash2 aria-hidden="true" />
               </DropdownMenuItem>
             ) : null}
@@ -233,7 +235,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
         >
           <div className="mb-2 flex items-center justify-between">
             <span className="text-xs font-medium text-foreground">
-              Role templates
+              {t('agentForm.roleTemplates')}
             </span>
             <button
               type="button"
@@ -242,7 +244,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               }}
               className="text-xs text-muted-foreground transition-colors hover:text-foreground"
             >
-              Close
+              {t('ui.common.close')}
             </button>
           </div>
           {roleTemplates.length > 0 ? (
@@ -270,7 +272,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
             </div>
           ) : (
             <p className="text-xs text-muted-foreground">
-              No agent definitions available.
+              {t('agentForm.noTemplates')}
             </p>
           )}
         </div>
@@ -284,7 +286,7 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
         >
           <div className="flex items-center justify-between">
             <span className="font-medium text-foreground">
-              Prompt lab · live preview with sample variables
+              {t('agentForm.labTitle')}
             </span>
             <button
               type="button"
@@ -293,28 +295,28 @@ export function PageHeaderSection(props: PageHeaderSectionProps): ReactElement {
               }}
               className="text-muted-foreground transition-colors hover:text-foreground"
             >
-              Close
+              {t('ui.common.close')}
             </button>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="min-w-0">
               <p className="mb-1 text-[11px] font-medium text-muted-foreground">
-                System prompt
+                {t('agentForm.systemPrompt')}
               </p>
               <pre className="whitespace-pre-wrap font-mono text-[11px] text-foreground">
                 {values.systemPrompt.trim().length > 0
                   ? renderSamplePrompt(values.systemPrompt)
-                  : '(CLI built-in default)'}
+                  : t('agentForm.cliDefault')}
               </pre>
             </div>
             <div className="min-w-0">
               <p className="mb-1 text-[11px] font-medium text-muted-foreground">
-                Main prompt
+                {t('agentForm.mainPrompt')}
               </p>
               <pre className="whitespace-pre-wrap font-mono text-[11px] text-foreground">
                 {values.mainPrompt.trim().length > 0
                   ? renderSamplePrompt(values.mainPrompt)
-                  : '(Task brief passed directly to CLI)'}
+                  : t('agentForm.briefDirect')}
               </pre>
             </div>
           </div>
