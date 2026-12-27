@@ -54,7 +54,7 @@ impl BlobSweepReport {
 /// that only happens to hold such a run keeps a blob, never loses one. Pure.
 pub fn text_hashes(text: &str, out: &mut BTreeSet<String>) {
     let mut start = 0_usize;
-    for (i, byte) in text.bytes().chain([b' ']).enumerate() {
+    for (i, byte) in text.bytes().chain(*b" ").enumerate() {
         if byte.is_ascii_hexdigit() {
             continue;
         }
