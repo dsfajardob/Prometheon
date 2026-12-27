@@ -1626,7 +1626,7 @@ export function parseFlowGraph(value: unknown, field: string): FlowGraph {
   return base;
 }
 
-function parseFlowSummary(value: unknown, field: string): FlowSummary {
+export function parseFlowSummary(value: unknown, field: string): FlowSummary {
   const rec = expectRecord(value, field);
   return {
     id: expectString(rec.id, `${field}.id`),

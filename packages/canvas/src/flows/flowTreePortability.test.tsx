@@ -101,6 +101,9 @@ describe('Flows directory: flows that run flows, exported and imported together 
     await waitFor(() => { expect(screen.getByTestId('flow-tree-notice').textContent).toContain('Child is archived'); });
     expect(archiveFlow).toHaveBeenCalledWith('flw_child', true);
     expect(screen.getByTestId('flow-tree-notice').textContent).toContain(warning);
+    // Archived flows leave the list until Show archived is on.
+    expect(screen.queryByTestId('created-flow-card-flw_child')).toBeNull();
+    fireEvent.click(screen.getByTestId('flows-show-archived'));
     expect(screen.getByTestId('created-flow-archived-flw_child')).toBeTruthy();
   });
 

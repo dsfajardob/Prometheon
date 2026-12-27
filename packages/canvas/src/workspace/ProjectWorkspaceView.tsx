@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentProfile,
@@ -13,7 +13,7 @@ import type {
   SessionViewTab,
   UpdateProjectRequest,
 } from '@prometheon/contracts';
-import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
+import { PROJECT_WORKSPACE_TABS, createRetentionApiClient, useProjectStore } from '@prometheon/domain';
 import { ProjectDashboardTab } from './ProjectDashboardTab';
 import { ProjectConsumptionNumbers } from '../dashboard/dashboardLinks';
 import type {
@@ -27,8 +27,12 @@ import type {
   Spec002ApiClient,
   ContextFilesApiClient,
   Spec003ApiClient,
+  RetentionApiClient,
 } from '@prometheon/domain';
-import { ActionMenu, Button, DropdownMenuItem } from '@prometheon/ui';
+import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator } from '@prometheon/ui';
+import { resolveApiBaseUrl } from '../origin';
+import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
+import { RenameField } from '../settings/RenameField';
 import {
   ArrowLeft,
   Bot,
@@ -128,6 +132,8 @@ export interface ProjectWorkspaceViewProps {
   readonly libraryClient?: LibraryApiClient | undefined;
   readonly overridesClient?: OverridesApiClient | undefined;
   readonly artDirectionClient?: ArtDirectionApiClient | undefined;
+  /** Archive and the delete preview; by default the daemon's. */
+  readonly retentionClient?: RetentionApiClient | undefined;
 }
 
 interface WorkspaceTabMeta {
@@ -255,11 +261,31 @@ export function ProjectWorkspaceView(
     libraryClient,
     overridesClient,
     artDirectionClient,
+    retentionClient,
   } = props;
 
   const [uncontrolledTab, setUncontrolledTab] =
     useState<ProjectWorkspaceTab>('flows');
-  const [removing, setRemoving] = useState<boolean>(false);
+  const [renaming, setRenaming] = useState<boolean>(false);
+  const [deleting, setDeleting] = useState<boolean>(false);
+  const [archivedFlip, setArchivedFlip] = useState<boolean | null>(null);
+  const [menuError, setMenuError] = useState<string | null>(null);
+  const retention = useMemo<RetentionApiClient>(() => retentionClient ?? createRetentionApiClient(resolveApiBaseUrl()), [retentionClient]);
+  const archived = archivedFlip ?? project.archived_at_utc_ms != null;
+
+  const renameProject = async (name: string): Promise<string | null> => {
+    if (onUpdateProject === undefined) return null;
+    if ((await onUpdateProject({ name })) !== null) return null;
+    const { fieldErrors, errorMessage } = useProjectStore.getState();
+    return fieldErrors['name'] ?? errorMessage ?? 'The name was not saved.';
+  };
+  const toggleArchived = (): void => {
+    setMenuError(null);
+    retention.setArchived('project', project.id, !archived).then(
+      () => { setArchivedFlip(!archived); },
+      (err: unknown) => { setMenuError(err instanceof Error ? err.message : String(err)); },
+    );
+  };
 
   const activeTab: ProjectWorkspaceTab = controlledTab ?? uncontrolledTab;
 
@@ -463,12 +489,17 @@ export function ProjectWorkspaceView(
               <span>Back to Home</span>
             </Button>
 
-            <h1
-              data-testid="workspace-project-name"
-              className="truncate text-xl font-semibold tracking-tight text-foreground"
-            >
-              {project.name}
-            </h1>
+            {renaming ? (
+              <RenameField value={project.name} label="Project name" testId="workspace-project-rename-input" onSave={renameProject} onDone={(): void => { setRenaming(false); }} />
+            ) : (
+              <h1
+                data-testid="workspace-project-name"
+                className="truncate text-xl font-semibold tracking-tight text-foreground"
+              >
+                {project.name}
+              </h1>
+            )}
+            {archived ? <Badge tone="warning" testId="workspace-project-archived">Archived</Badge> : null}
 
             <span
               data-testid="workspace-root-path-badge"
@@ -500,22 +531,28 @@ export function ProjectWorkspaceView(
               )}
             </span>
 
-            {onRemoveProject !== undefined ? (
-              <ActionMenu ariaLabel={`More actions for ${project.name}`} testId="workspace-project-menu" className="ml-auto">
-                <DropdownMenuItem
-                  destructive
-                  disabled={removing}
-                  testId="workspace-remove-project"
-                  onSelect={(): void => {
-                    setRemoving(true);
-                    void onRemoveProject().finally(() => { setRemoving(false); });
-                  }}
-                >
-                  <span>{removing ? 'Removing…' : 'Remove'}</span>
-                  <span className="text-[11px] text-muted-foreground">Files stay on disk</span>
-                </DropdownMenuItem>
-              </ActionMenu>
-            ) : null}
+            <ActionMenu ariaLabel={`More actions for ${project.name}`} testId="workspace-project-menu" className="ml-auto">
+              {onUpdateProject !== undefined ? (
+                <DropdownMenuItem testId="workspace-rename-project" onSelect={(): void => { setRenaming(true); }}>Rename</DropdownMenuItem>
+              ) : null}
+              <DropdownMenuItem testId="workspace-archive-project" onSelect={toggleArchived}>{archived ? 'Unarchive' : 'Archive'}</DropdownMenuItem>
+              {onRemoveProject !== undefined ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem destructive testId="workspace-remove-project" onSelect={(): void => { setDeleting(true); }}>
+                    <span>Delete</span>
+                    <span className="text-[11px] text-muted-foreground">Files stay on disk</span>
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+            </ActionMenu>
+            {menuError !== null ? <p role="alert" className="w-full text-xs text-status-error">{menuError}</p> : null}
+            <DeleteImpactDialog
+              target={deleting ? { kind: 'project', id: project.id, name: project.name } : null}
+              client={retention}
+              onCancel={(): void => { setDeleting(false); }}
+              onConfirm={async (): Promise<void> => { await onRemoveProject?.(); setDeleting(false); }}
+            />
           </div>
 
           {/* Focused Workspace Tabs */}

@@ -69,6 +69,7 @@ export * from './plansStore';
 export * from './connectionStore';
 export * from './labApiClient';
 export * from './storageApiClient';
+export * from './retentionApiClient';
 export * from './cardKinds';
 export * from './pictureRequestApiClient';
 export * from './pictureRequestStore';
