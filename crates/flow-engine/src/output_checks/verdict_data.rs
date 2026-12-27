@@ -80,6 +80,11 @@ fn json_approval(json: &Value) -> Option<bool> {
     }
 }
 
+/// How an agent is asked to state a verdict in words, in a repair and in a step's prompt: the
+/// rule [`verdict_approval`] reads, in one sentence.
+pub const VERDICT_RULE: &str =
+    "Answer with the verdict word first, e.g. `Approved` or `Rejected: <reason>`";
+
 /// A verdict in words: the first line, with its markdown emphasis and a leading `#`, `>` or `-`
 /// removed and its case ignored, starts with an approval or rejection word or phrase that is
 /// alone or followed by `.`, `!`, `:`, ` -` or ` —` and then anything ("Approved: all good").
