@@ -11,7 +11,7 @@ use std::{path::PathBuf, process::ExitCode, sync::Arc};
 use clap::{Parser, Subcommand};
 use flow_contracts::RunTriggerRequest;
 use flow_daemon::{
-    DaemonConfig, cli,
+    DaemonConfig, cli, install,
     plugin_check::{CheckFailure, run_plugin_check},
     start_daemon_with_platform,
     triggers_routes::request_trigger_run,
@@ -55,7 +55,8 @@ struct Cli {
     #[arg(
         long = "allowed-origin",
         env = "FLOW_ALLOWED_ORIGINS",
-        value_delimiter = ','
+        value_delimiter = ',',
+        global = true
     )]
     allowed_origins: Vec<String>,
 }
@@ -178,9 +179,6 @@ async fn main() -> ExitCode {
     if let Some(Command::Plugin { command }) = &cli.command {
         return plugin_check(command).await;
     }
-    if let Some(Command::Update { archive }) = &cli.command {
-        return finish(cli::update(archive));
-    }
     // This computer's services, chosen once: the data folder, the daemon and the browser.
     let platform = native_platform_services();
     let os_data_dir = || platform_data_dir(platform.as_ref(), |name| std::env::var_os(name));
@@ -191,16 +189,17 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let request = match cli.command {
+        Some(Command::Update { archive }) => Some(install::update(&archive, &data_dir).await),
         Some(Command::Stop { agents }) => Some(cli::stop(&data_dir, agents).await),
         Some(Command::Backup { workspace, out }) => {
             Some(cli::backup(&data_dir, workspace, out).await)
         }
         Some(Command::Where) => Some(Ok(cli::where_report(&data_dir, cli.static_dir.clone()))),
         Some(Command::Uninstall { yes, remove_data }) => {
-            Some(cli::uninstall(&data_dir, remove_data, yes))
+            Some(install::uninstall(&data_dir, remove_data, yes))
         }
         Some(Command::Doctor { json }) => {
-            let (report, healthy) = cli::doctor(&data_dir, cli.port, json).await;
+            let (report, healthy) = cli::doctor(&data_dir, &cli.host, cli.port, json).await;
             println!("{report}");
             return if healthy {
                 ExitCode::SUCCESS
@@ -215,7 +214,7 @@ async fn main() -> ExitCode {
             };
             Some(request_trigger_run(&data_dir, &id, &req).await)
         }
-        Some(Command::Plugin { .. } | Command::Update { .. } | Command::Start) | None => None,
+        Some(Command::Plugin { .. } | Command::Start) | None => None,
     };
     if let Some(answer) = request {
         return finish(answer);
@@ -230,7 +229,10 @@ async fn main() -> ExitCode {
         .init();
 
     let static_dir = cli::resolve_static_dir(cli.static_dir);
-    let serves_ui = static_dir.is_some();
+    // A `--static-dir` without an `index.html` serves no UI, so no browser opens on it.
+    let serves_ui = static_dir
+        .as_ref()
+        .is_some_and(|dir| dir.join("index.html").is_file());
     let config = DaemonConfig {
         data_dir,
         host: cli.host,
@@ -251,6 +253,8 @@ async fn main() -> ExitCode {
     };
 
     tracing::info!(url = %daemon.origin(), "Prometheon flow-daemon ready");
+    // Taken before the browser opens, so a `stop` from then on is never refused.
+    let stop = daemon.stop_requested();
     let opened = serves_ui && cli::open_browser(platform.as_ref(), &daemon.origin(), cli.no_open);
     if !opened {
         println!("Prometheon is running at {}", daemon.origin());
@@ -261,7 +265,7 @@ async fn main() -> ExitCode {
             Ok(()) => tracing::info!("received Ctrl-C signal, shutting down flow-daemon"),
             Err(err) => tracing::error!(error = %err, "failed to listen for Ctrl-C signal"),
         },
-        () = daemon.stop_requested() => tracing::info!("asked to stop, shutting down flow-daemon"),
+        () = stop => tracing::info!("asked to stop, shutting down flow-daemon"),
     }
 
     daemon.shutdown().await;

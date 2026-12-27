@@ -21,10 +21,13 @@ const BACKUP_MARKER: &str = ".pre-migration.";
 const PRIVATE_DIR_MODE: u32 = 0o700;
 const PRIVATE_FILE_MODE: u32 = 0o600;
 
-/// The data folder used when neither `--data-dir` nor `FLOW_DATA_DIR` is given.
+/// The data folder used when neither `--data-dir` nor `FLOW_DATA_DIR` is given: this computer's
+/// [`flow_harnesses::platform_data_dir`], `FLOW_DATA_DIR` left to the caller.
 #[must_use]
 pub fn default_data_dir() -> Option<PathBuf> {
-    flow_harnesses::platform::paths::os_data_dir()
+    flow_harnesses::platform_data_dir(flow_harnesses::native_platform_services().as_ref(), |_| {
+        None
+    })
 }
 
 /// Sets `mode` on `path` itself, never through a symlink: a symlink is left alone.
