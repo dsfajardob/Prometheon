@@ -38,6 +38,7 @@ import {
   detectLoopExecutionGroups,
   findBuiltInFlowGraphTemplate,
   getLoopParentMap,
+  isFlowNodeDisabled,
   listBuiltInFlowGraphTemplates,
   parseFlowConfigFile,
   parseFlowConfigFileDocument,
@@ -3181,6 +3182,46 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(canvas.getAttribute('data-focused-turn-id')).toBe('turn_1_spec');
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(canvas.getAttribute('data-focused-turn-id')).toBe('');
+  });
+
+  it('14b) the off-by-default Breaker renders dimmed in the standard team and the Step drawer turns it on (1440x900)', async () => {
+    expect(window.innerWidth).toBe(1440);
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockHarness = createMockHarnessClient(starterAgents);
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={createMockFlowClient()}
+        harnessClient={mockHarness.client}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents.length).toBeGreaterThan(0);
+    });
+    fireEvent.click(screen.getByTestId('use-flow-template-tpl_software_factory'));
+    const canvas = screen.getByTestId('flow-canvas');
+    const card = (): HTMLElement => within(canvas).getByTestId('node-card-agent-breaker');
+    expect(card().getAttribute('data-disabled')).toBe('true');
+    expect(card().className).toContain('opacity-60');
+    expect(within(canvas).getByTestId('node-card-disabled-badge-agent-breaker')).toBeTruthy();
+    expect(within(canvas).getByTestId('node-card-agent-qa').getAttribute('data-disabled')).toBe('false');
+    const tokenViolation = /#[0-9a-f]{3,6}|-(zinc|slate|gray|neutral)-|-(black|white)\b|dark:|transition-all/;
+    for (const el of [card(), ...card().querySelectorAll('*')]) {
+      expect(el.getAttribute('class') ?? '').not.toMatch(tokenViolation);
+    }
+
+    // The standard Enable control of the Step drawer turns it on at once; the card is no longer dimmed.
+    fireEvent.click(screen.getByTestId('timeline-turn-turn_3_impl'));
+    const drawer = screen.getByTestId('step-inspector-drawer');
+    expect(within(drawer).getByTestId('step-node-disabled-badge-agent-breaker').textContent).toBe('Disabled');
+    const toggle = within(drawer).getByTestId('step-node-toggle-enabled-agent-breaker');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(toggle);
+    const breaker = useFlowGraphStore.getState().nodes.find((n) => n.id === 'agent-breaker');
+    expect(breaker !== undefined && isFlowNodeDisabled(breaker)).toBe(false);
+    expect(card().getAttribute('data-disabled')).toBe('false');
+    expect(within(drawer).queryByTestId('step-node-disabled-badge-agent-breaker')).toBeNull();
   });
 
   it('15) FlowConfigModal displays pre-export secret warnings with location and gates copy/download until acknowledged (1440x900)', async () => {
