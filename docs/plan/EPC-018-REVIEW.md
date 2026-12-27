@@ -296,3 +296,6 @@ One last fix task, FIX-018-E, on fix/018-review. Take all six:
 - **4:** archived agents are hidden in every picker, as the feature branch did: the four the check names, including "Add agent" in the new-session form.
 - **5:** the 7-day purge of a removed project deletes its ticked branches too, not only "Delete now".
 - **6:** the daemon's purge honours the body's `delete_branches` only for names stored at delete. Otherwise the client stops sending it. Choose one, and keep the comment true.
+
+## Last fix (2026-12-27)
+FIX-018-E a34d3cdd: branch choices are (folder, branch) pairs end to end (ChosenBranch), a stored kept_rounds of 1 reads as 2, DAEMON_SCHEMA_VERSION 3 for the app step, archived agents hidden in the four pickers, the 7-day purge (and Forget for good) deletes a removed project's ticked branches, the client purge sends no body. Fast gate exit 0 (vitest 2610). Accepted by the orchestrator: the blocking item has its two-folders test.
