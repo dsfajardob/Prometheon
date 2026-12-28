@@ -400,6 +400,10 @@ export function ResizableHandle(props: ResizableHandleProps): ReactElement {
     <div
       role="separator"
       aria-orientation={orientation}
+      {...part('resize-handle', {
+        variant: orientation,
+        state: dragging ? 'dragging' : undefined,
+      })}
       onMouseDown={handleMouseDown}
       className={cn(
         'shrink-0 bg-border transition-colors hover:bg-primary/45',

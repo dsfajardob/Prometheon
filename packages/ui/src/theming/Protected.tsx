@@ -222,12 +222,17 @@ function isOtherKey(value: unknown): boolean {
  * `true` tells only shown from hidden, so a new subject would find the control armed. The control
  * never takes the first focus: the surface starts on Cancel (`autoFocus`).
  *
+ * Note on `oxlint` `react(refs)`: passing `onClick={guard(fn)}` directly in JSX trips the rule
+ * when `fn` reads or writes a ref, because the linter treats passing `fn` to a call during render
+ * as ref access during render. When `fn` touches refs, apply the guard inside the event handler
+ * instead: `onClick={(event) => { guard(fn)(event); }}`.
+ *
  * ```tsx
  * const { guard } = useArmedConfirm(open && preview !== null ? preview.hash : null);
  * <Button autoFocus onClick={cancel}>Cancel</Button>
  * {preview === null
  *   ? <Button onClick={look}>Preview</Button>
- *   : <Button variant="primary" onClick={guard(install)}>Install</Button>}
+ *   : <Button variant="primary" onClick={(event) => { guard(install)(event); }}>Install</Button>}
  * ```
  */
 export function useArmedConfirm(onScreen: ConfirmOnScreen): ArmedConfirm {

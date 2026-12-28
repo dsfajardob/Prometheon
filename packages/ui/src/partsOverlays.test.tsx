@@ -14,18 +14,24 @@ import {
   AlertDialog,
   AlertDialogContent,
   AlertDialogFooter,
+  AlertDialogHeader,
   AlertDialogTitle,
+  Command,
   CommandDialog,
+  CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
   CommandSeparator,
+  CommandShortcut,
   Dialog,
   DialogContent,
+  DialogHeader,
   DialogTitle,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   Popover,
@@ -109,7 +115,9 @@ function DialogHarness(props: { readonly alert: boolean }): ReactElement {
       <Root open={open} onOpenChange={setOpen}>
         {props.alert ? (
           <AlertDialogContent testId="surface">
-            <AlertDialogTitle>Delete Deploy check?</AlertDialogTitle>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete Deploy check?</AlertDialogTitle>
+            </AlertDialogHeader>
             <AlertDialogFooter>
               <Button autoFocus testId="cancel" onClick={(): void => setOpen(false)}>
                 Cancel
@@ -121,7 +129,9 @@ function DialogHarness(props: { readonly alert: boolean }): ReactElement {
           </AlertDialogContent>
         ) : (
           <DialogContent testId="surface">
-            <DialogTitle>Rename</DialogTitle>
+            <DialogHeader>
+              <DialogTitle>Rename</DialogTitle>
+            </DialogHeader>
             <Button testId="cancel">Cancel</Button>
             <Button testId="confirm">Save</Button>
           </DialogContent>
@@ -139,6 +149,7 @@ describe('dialogs', () => {
     fireEvent.click(opener);
     const panel = screen.getByRole('dialog');
     expect(partOf(panel)).toEqual({ ...PART, part: 'dialog', state: 'open' });
+    expect(partOf(screen.getByText('Rename').parentElement)).toEqual({ ...PART, part: 'dialog-header' });
     const scrim = panel.parentElement;
     expect(partOf(scrim)).toEqual({ ...PART, part: 'scrim' });
     expect(document.querySelector('[data-protected]')).toBeNull();
@@ -162,6 +173,10 @@ describe('dialogs', () => {
     fireEvent.click(opener);
     const panel = screen.getByRole('alertdialog');
     expect(partOf(panel)).toEqual({ ...PART, part: 'dialog', state: 'open' });
+    expect(partOf(screen.getByText('Delete Deploy check?').parentElement)).toEqual({
+      ...PART,
+      part: 'dialog-header',
+    });
     const scrim = panel.parentElement;
     if (scrim === null) throw new Error('no scrim');
     expect(partOf(scrim)).toEqual({ ...PART, part: 'scrim' });
@@ -200,18 +215,21 @@ describe('dialogs', () => {
     expect(screen.getByRole('alertdialog').parentElement?.getAttribute('data-protected')).toBe('locked');
   });
 
-  it('the command dialog is a dialog on a scrim; its items are menu items and still filter', () => {
+  it('the command dialog tags command, command-input focus state, menu-label, kbd shortcut, and still filters', () => {
     render(
       <CommandDialog open onOpenChange={noop} title="Search" testId="palette">
         <CommandInput placeholder="Search" testId="query" />
         <CommandList>
-          <CommandItem keywords={['home']} onSelect={noop} testId="home">
-            Home
-          </CommandItem>
-          <CommandSeparator />
-          <CommandItem keywords={['flows']} onSelect={noop} testId="flows">
-            Flows
-          </CommandItem>
+          <CommandGroup heading="Navigate">
+            <CommandItem keywords={['home']} onSelect={noop} testId="home">
+              Home
+              <CommandShortcut>⌘H</CommandShortcut>
+            </CommandItem>
+            <CommandSeparator />
+            <CommandItem keywords={['flows']} onSelect={noop} testId="flows">
+              Flows
+            </CommandItem>
+          </CommandGroup>
         </CommandList>
       </CommandDialog>,
     );
@@ -219,12 +237,33 @@ describe('dialogs', () => {
     expect(partOf(panel)).toEqual({ ...PART, part: 'dialog', state: 'open' });
     expect(partOf(panel.parentElement)).toEqual({ ...PART, part: 'scrim' });
     expect(panel.closest('[data-protected]')).toBeNull();
+    expect(panel.querySelector('[data-part="command"]')).not.toBeNull();
+    const input = screen.getByTestId('query');
+    expect(document.activeElement).toBe(input);
+    expect(partOf(input.parentElement)).toEqual({ ...PART, part: 'command-input', state: 'focus' });
+    fireEvent.blur(input);
+    expect(partOf(input.parentElement)).toEqual({ ...PART, part: 'command-input' });
+    fireEvent.focus(input);
+    expect(partOf(input.parentElement)).toEqual({ ...PART, part: 'command-input', state: 'focus' });
+    expect(partOf(screen.getByText('Navigate'))).toEqual({ ...PART, part: 'menu-label' });
+    const shortcut = screen.getByText('⌘H');
+    expect(shortcut.tagName).toBe('KBD');
+    expect(partOf(shortcut)).toEqual({ ...PART, part: 'kbd' });
     expect(partOf(screen.getByTestId('home'))).toEqual({ ...PART, part: 'menu-item', tone: 'neutral' });
     expect(partOf(screen.getByRole('separator'))).toEqual({ ...PART, part: 'separator', variant: 'horizontal' });
-    expect(document.activeElement).toBe(screen.getByTestId('query'));
-    fireEvent.change(screen.getByTestId('query'), { target: { value: 'flo' } });
+    fireEvent.change(input, { target: { value: 'flo' } });
     expect(screen.queryByTestId('home')).toBeNull();
     expect(screen.getByTestId('flows')).toBeDefined();
+  });
+
+  it('a standalone Command carries the command part and its input starts unfocused when autoFocus is false', () => {
+    render(
+      <Command testId="cmd">
+        <CommandInput autoFocus={false} testId="cmd-input" />
+      </Command>,
+    );
+    expect(partOf(screen.getByTestId('cmd'))).toEqual({ ...PART, part: 'command' });
+    expect(partOf(screen.getByTestId('cmd-input').parentElement)).toEqual({ ...PART, part: 'command-input' });
   });
 });
 
@@ -265,6 +304,7 @@ describe('popover and menus', () => {
       <DropdownMenu>
         <DropdownMenuTrigger testId="trigger">Actions</DropdownMenuTrigger>
         <DropdownMenuContent testId="menu">
+          <DropdownMenuLabel>Flow</DropdownMenuLabel>
           <DropdownMenuItem testId="rename">Rename</DropdownMenuItem>
           <DropdownMenuItem testId="export" disabled>
             Export
@@ -280,6 +320,7 @@ describe('popover and menus', () => {
     fireEvent.click(trigger);
     const menu = screen.getByTestId('menu');
     expect(partOf(menu)).toEqual({ ...PART, part: 'menu', state: 'open' });
+    expect(partOf(within(menu).getByText('Flow'))).toEqual({ ...PART, part: 'menu-label' });
     expect(partOf(screen.getByTestId('rename'))).toEqual({ ...PART, part: 'menu-item', tone: 'neutral' });
     expect(partOf(screen.getByTestId('delete'))).toEqual({ ...PART, part: 'menu-item', tone: 'danger' });
     expect(screen.getByTestId('export').hasAttribute('disabled')).toBe(true);

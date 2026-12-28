@@ -21,3 +21,36 @@ export { Icon } from './Icon';
 export type { IconProps } from './Icon';
 
 export { BUILTIN_THEME_RUNTIME } from './builtinRuntime.generated';
+
+export {
+  ACTIVE_THEME_STYLE_ID,
+  ThemePreviewProvider,
+  clearActiveThemePack,
+  detectSystemReducedEffects,
+  getActiveThemePack,
+  getEffectsLevel,
+  getThemeRuntime,
+  getThemeRuntimeSnapshot,
+  resolveEffectsLevel,
+  resolveThemeRuntime,
+  setActiveThemePack,
+  setEffectsLevel,
+  setThemeAssetResolver,
+  subscribeThemeRuntime,
+  syncEffectsLevelFromDocument,
+  useEffectsLevel,
+  useThemeAssetUrl,
+  useThemeRuntime,
+  useThemeSlot,
+  useThemeVoice,
+} from './runtime';
+export type {
+  ResolvedThemeAsset,
+  SetActiveThemePackOptions,
+  ThemeAssetResolver,
+  ThemeEffectsLevel,
+  ThemePreviewProviderProps,
+  ThemeRuntime,
+  ThemeRuntimeSnapshot,
+  ThemeVoice,
+} from './runtime';

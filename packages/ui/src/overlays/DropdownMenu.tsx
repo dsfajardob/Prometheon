@@ -34,6 +34,7 @@ export function DropdownMenuGroup(props: DialogSectionProps): ReactElement {
 export function DropdownMenuLabel(props: DialogSectionProps): ReactElement {
   return (
     <div
+      {...part('menu-label')}
       className={cn(
         'px-2 py-1 text-2xs font-semibold text-muted-foreground',
         props.className,
