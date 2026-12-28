@@ -1,17 +1,23 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { Context, KeyboardEvent, ReactElement } from 'react';
+import type { Context, ReactElement } from 'react';
 import type { AnswerQuestionsRequest, CardId, QuestionAnswerInput, SessionId, TurnId, UserQuestion } from '@prometheon/contracts';
 import { isQuestionPending, selectCardQuestions, selectTurnQuestions, useQuestionStore } from '@prometheon/domain';
 import type { QuestionApiClient } from '@prometheon/domain';
-import { AttachmentPasteZone, Button, Icon, Protected, Textarea, getLocale, translate, useAttachmentHost, useI18n, withAttachmentLinks } from '@prometheon/ui';
+import { AttachmentPasteZone, Button, Icon, Protected, Textarea, getLocale, translate, useAttachmentHost, useI18n, useThemeSlot, withAttachmentLinks } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import type { PastedAttachment } from '@prometheon/ui';
 import { OfflineGuard } from '../ConnectionStatusStrip';
+import {
+  NO_QUESTION_DRAFT,
+  QUESTION_ANSWER_MAX_CHARS,
+  QUESTION_CHOICE_PREFIX,
+  QuestionSpotlight,
+  moveInRadioGroup,
+  questionOptionsOf,
+} from './QuestionSpotlight';
+import type { QuestionDraft, QuestionViewProps } from './QuestionSpotlight';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
-/** The contract's `QUESTION_TEXT_MAX_CHARS`, counted in code points as the daemon counts. */
-const ANSWER_MAX_CHARS = 2_000;
 const BOX_CLASS = 'size-3.5 shrink-0 cursor-pointer accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default';
 
 export interface AnswerContextValue {
@@ -33,47 +39,136 @@ export function invocationAsked(questions: readonly UserQuestion[], invocationId
 /** A turn's own questions (those of no card), answered on the session's route, or one card's, answered on its route. */
 export type AnswerScope = { readonly kind: 'turn'; readonly turnId: TurnId } | { readonly kind: 'card'; readonly cardId: CardId };
 
-/** `pictures`: pasted into a free-text answer, sent as Markdown picture lines after its text. */
-interface Draft { readonly pick: string; readonly text: string; readonly pictures: readonly PastedAttachment[] }
-const NO_DRAFT: Draft = { pick: '', text: '', pictures: [] };
-const CHOICE = 'choice:';
-
-/** What a question offers, in order. The daemon takes free text for every question, one with choices too. */
-function optionsOf(question: UserQuestion): readonly { readonly value: string; readonly label: string; readonly isDefault: boolean }[] {
-  const choices = question.choices.map((choice, index) => ({ value: `${CHOICE}${String(index)}`, label: choice, isDefault: choice === question.default_answer }));
-  const ownDefault = question.choices.includes(question.default_answer) ? [] : [{ value: 'default', label: tr('answer.defaultIs', { answer: question.default_answer }), isDefault: false }];
-  return [...choices, ...ownDefault, { value: 'free_text', label: tr('answer.somethingElse'), isDefault: false }, { value: 'you_decide', label: tr('answer.youDecide'), isDefault: false }];
-}
-
 /** The answer a draft makes; null while it makes none (nothing chosen, or a text that is empty or too long). */
-function answerOf(question: UserQuestion, draft: Draft): QuestionAnswerInput | null {
+function answerOf(question: UserQuestion, draft: QuestionDraft): QuestionAnswerInput | null {
   const { pick } = draft;
   const text = withAttachmentLinks(draft.text.trim(), draft.pictures);
   switch (pick) {
     case '':
       return null;
     case 'free_text':
-      return text !== '' && Array.from(text).length <= ANSWER_MAX_CHARS ? { question_id: question.id, mode: 'free_text', answer: text } : null;
+      return text !== '' && Array.from(text).length <= QUESTION_ANSWER_MAX_CHARS ? { question_id: question.id, mode: 'free_text', answer: text } : null;
     case 'default':
     case 'you_decide':
       return { question_id: question.id, mode: pick };
     default: {
-      const choice = pick.startsWith(CHOICE) ? question.choices[Number(pick.slice(CHOICE.length))] : undefined;
+      const choice = pick.startsWith(QUESTION_CHOICE_PREFIX) ? question.choices[Number(pick.slice(QUESTION_CHOICE_PREFIX.length))] : undefined;
       return choice === undefined ? null : { question_id: question.id, mode: 'choice', answer: choice };
     }
   }
 }
 
-/** Arrow keys move the choice inside a question's group, as they do in a radio group. */
-function moveInGroup(event: KeyboardEvent<HTMLDivElement>): void {
-  const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0;
-  const radios = Array.from(event.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
-  const at = radios.findIndex((radio) => radio === event.target);
-  const next = radios[(at + step + radios.length) % radios.length];
-  if (step === 0 || at < 0 || next === undefined) return;
-  event.preventDefault();
-  next.focus();
-  next.click();
+/** Must render inside `<Protected level="guarded">` so `useThemeSlot` honours `THEME_GUARDED_SLOTS`. */
+function QuestionLayoutSwitch(props: QuestionViewProps): ReactElement {
+  const layout = useThemeSlot('question.layout');
+  if (layout === 'spotlight') {
+    return <QuestionSpotlight {...props} />;
+  }
+  const {
+    baseId,
+    headingRef,
+    pending,
+    drafts,
+    busy,
+    askMore,
+    cardId,
+    answerCount,
+    waitsForAll,
+    refusal,
+    refusedId,
+    footRefusal,
+    pictureHost,
+    onDraftChange,
+    onAskMoreChange,
+    onSend,
+  } = props;
+  return (
+    <>
+      <p ref={headingRef} id={`${baseId}-heading`} tabIndex={-1} className="flex items-center gap-2 rounded-sm font-medium text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+        <Icon name="message-circle-question-mark" className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
+        {pending.length === 0 ? tr('answer.nothingWaits') : (
+          <span className="tabular-nums">{tr(pending.length === 1 ? 'answer.waits.one' : 'answer.waits.other', { n: pending.length })}</span>
+        )}
+      </p>
+      {pending.length === 0 ? null : (
+        <>
+          <div className="max-h-[28rem] space-y-4 overflow-y-auto pr-1">
+            {pending.map((question, at) => {
+              const id = `${baseId}-${String(at)}`;
+              const draft = drafts[question.id] ?? NO_QUESTION_DRAFT;
+              const tooLong = draft.pick === 'free_text' && Array.from(withAttachmentLinks(draft.text.trim(), draft.pictures)).length > QUESTION_ANSWER_MAX_CHARS;
+              return (
+                <div key={question.id} data-testid={`answer-question-${question.id}`} className="space-y-1.5">
+                  <p id={`${id}-text`} className="whitespace-pre-wrap break-words font-medium text-foreground">{question.prompt_text}</p>
+                  <p id={`${id}-why`} className="whitespace-pre-wrap break-words text-muted-foreground">
+                    <span className="font-medium">{tr('answer.why')}</span>{question.rationale}
+                  </p>
+                  <div role="radiogroup" aria-labelledby={`${id}-text`} aria-describedby={`${id}-why`} onKeyDown={moveInRadioGroup} className="space-y-1">
+                    {questionOptionsOf(question).map((option) => (
+                      <label key={option.value} className="flex cursor-pointer items-start gap-2 text-foreground">
+                        <input
+                          type="radio"
+                          name={`${id}-answer`}
+                          value={option.value}
+                          checked={draft.pick === option.value}
+                          disabled={busy}
+                          onChange={() => { onDraftChange(question.id, { pick: option.value }); }}
+                          className={`mt-0.5 ${BOX_CLASS}`}
+                        />
+                        <span className="min-w-0 whitespace-pre-wrap break-words">{option.label}</span>
+                        {option.isDefault ? <span className="shrink-0 text-2xs text-muted-foreground">{tr('answer.default')}</span> : null}
+                      </label>
+                    ))}
+                  </div>
+                  {draft.pick === 'free_text' ? (
+                    <AttachmentPasteZone upload={pictureHost?.upload ?? null} attachments={draft.pictures} disabled={busy} testId={`answer-pictures-${question.id}`} onAttachmentsChange={(pictures) => { onDraftChange(question.id, { pictures }); }}>
+                    <Textarea
+                      ariaLabel={tr('answer.yours')}
+                      ariaDescribedBy={`${id}-text`}
+                      ariaInvalid={tooLong}
+                      rows={2}
+                      value={draft.text}
+                      disabled={busy}
+                      testId={`answer-text-${question.id}`}
+                      onChange={(event) => { onDraftChange(question.id, { text: event.target.value }); }}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
+                        event.preventDefault();
+                        onSend(false);
+                      }}
+                    />
+                    </AttachmentPasteZone>
+                  ) : null}
+                  {tooLong ? <p className="text-muted-foreground">{tr('answer.tooLong', { n: QUESTION_ANSWER_MAX_CHARS })}</p> : null}
+                  {refusal !== null && refusedId === question.id ? <p role="alert" className="whitespace-pre-wrap break-words text-status-error">{refusal.detail}</p> : null}
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <OfflineGuard control="answer-submit">{(offline) => (
+              <Button variant="primary" size="sm" testId="answer-send" disabled={busy || offline || answerCount === 0} onClick={() => { onSend(false); }}>
+                {tr('answer.send')}
+              </Button>
+            )}</OfflineGuard>
+            <OfflineGuard control="answer-submit">{(offline) => (
+              <Button variant="ghost" size="sm" testId="answer-you-decide-rest" disabled={busy || offline} onClick={() => { onSend(true); }}>
+                {tr('answer.rest')}
+              </Button>
+            )}</OfflineGuard>
+            {cardId === null ? (
+              <label className="ml-auto inline-flex cursor-pointer items-center gap-2 text-muted-foreground">
+                <input type="checkbox" checked={askMore} disabled={busy} onChange={(event) => { onAskMoreChange(event.target.checked); }} className={BOX_CLASS} />
+                {tr('answer.askMore')}
+              </label>
+            ) : null}
+          </div>
+          {waitsForAll ? <p className="text-muted-foreground">{tr('answer.waitsForAll')}</p> : null}
+        </>
+      )}
+      {footRefusal !== null ? <p role="alert" className="whitespace-pre-wrap break-words text-status-error">{footRefusal}</p> : null}
+    </>
+  );
 }
 
 export interface AnswerGatePanelProps {
@@ -91,7 +186,7 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
   const questions = useQuestionStore(scope.kind === 'card' ? selectCardQuestions(sessionId, scope.cardId) : selectTurnQuestions(sessionId, scope.turnId));
   const refusal = useQuestionStore((state) => state.sessions[sessionId]?.refusal ?? null);
   const pending = useMemo(() => questions.filter(isQuestionPending), [questions]);
-  const [drafts, setDrafts] = useState<Readonly<Record<string, Draft>>>({});
+  const [drafts, setDrafts] = useState<Readonly<Record<string, QuestionDraft>>>({});
   const [askMore, setAskMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
@@ -118,7 +213,7 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
   if (context === null || (pending.length === 0 && sends === 0 && own === null)) return null;
 
   const answers = pending.flatMap((question) => {
-    const answer = answerOf(question, drafts[question.id] ?? NO_DRAFT);
+    const answer = answerOf(question, drafts[question.id] ?? NO_QUESTION_DRAFT);
     return answer === null ? [] : [answer];
   });
   const index = /^answers\[(\d+)\]/.exec(own?.field ?? '')?.[1];
@@ -128,8 +223,8 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
   const waitsForAll = answers.length < pending.length
     && (answers.length > 0 || questions.some((question) => !isQuestionPending(question) && asks.has(question.invocation_id)));
 
-  const setDraft = (questionId: string, change: Partial<Draft>): void => {
-    setDrafts((all) => ({ ...all, [questionId]: { ...(all[questionId] ?? NO_DRAFT), ...change } }));
+  const setDraft = (questionId: string, change: Partial<QuestionDraft>): void => {
+    setDrafts((all) => ({ ...all, [questionId]: { ...(all[questionId] ?? NO_QUESTION_DRAFT), ...change } }));
   };
   const send = (rest: boolean): void => {
     if (sending.current || (answers.length === 0 && !rest)) return;
@@ -160,91 +255,26 @@ export function AnswerGatePanel(props: AnswerGatePanelProps): ReactElement | nul
 
   return (
     <Protected level="guarded">
-    <section ref={rootRef} aria-labelledby={`${baseId}-heading`} data-testid="answer-panel" className="space-y-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2.5 text-xs">
-      <p ref={headingRef} id={`${baseId}-heading`} tabIndex={-1} className="flex items-center gap-2 rounded-sm font-medium text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-        <Icon name="message-circle-question-mark" className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
-        {pending.length === 0 ? tr('answer.nothingWaits') : (
-          <span className="tabular-nums">{tr(pending.length === 1 ? 'answer.waits.one' : 'answer.waits.other', { n: pending.length })}</span>
-        )}
-      </p>
-      {pending.length === 0 ? null : (
-        <>
-          <div className="max-h-[28rem] space-y-4 overflow-y-auto pr-1">
-            {pending.map((question, at) => {
-              const id = `${baseId}-${String(at)}`;
-              const draft = drafts[question.id] ?? NO_DRAFT;
-              const tooLong = draft.pick === 'free_text' && Array.from(withAttachmentLinks(draft.text.trim(), draft.pictures)).length > ANSWER_MAX_CHARS;
-              return (
-                <div key={question.id} data-testid={`answer-question-${question.id}`} className="space-y-1.5">
-                  <p id={`${id}-text`} className="whitespace-pre-wrap break-words font-medium text-foreground">{question.prompt_text}</p>
-                  <p id={`${id}-why`} className="whitespace-pre-wrap break-words text-muted-foreground">
-                    <span className="font-medium">{tr('answer.why')}</span>{question.rationale}
-                  </p>
-                  <div role="radiogroup" aria-labelledby={`${id}-text`} aria-describedby={`${id}-why`} onKeyDown={moveInGroup} className="space-y-1">
-                    {optionsOf(question).map((option) => (
-                      <label key={option.value} className="flex cursor-pointer items-start gap-2 text-foreground">
-                        <input
-                          type="radio"
-                          name={`${id}-answer`}
-                          value={option.value}
-                          checked={draft.pick === option.value}
-                          disabled={busy}
-                          onChange={() => { setDraft(question.id, { pick: option.value }); }}
-                          className={`mt-0.5 ${BOX_CLASS}`}
-                        />
-                        <span className="min-w-0 whitespace-pre-wrap break-words">{option.label}</span>
-                        {option.isDefault ? <span className="shrink-0 text-2xs text-muted-foreground">{tr('answer.default')}</span> : null}
-                      </label>
-                    ))}
-                  </div>
-                  {draft.pick === 'free_text' ? (
-                    <AttachmentPasteZone upload={pictureHost?.upload ?? null} attachments={draft.pictures} disabled={busy} testId={`answer-pictures-${question.id}`} onAttachmentsChange={(pictures) => { setDraft(question.id, { pictures }); }}>
-                    <Textarea
-                      ariaLabel={tr('answer.yours')}
-                      ariaDescribedBy={`${id}-text`}
-                      ariaInvalid={tooLong}
-                      rows={2}
-                      value={draft.text}
-                      disabled={busy}
-                      testId={`answer-text-${question.id}`}
-                      onChange={(event) => { setDraft(question.id, { text: event.target.value }); }}
-                      onKeyDown={(event) => {
-                        if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
-                        event.preventDefault();
-                        send(false);
-                      }}
-                    />
-                    </AttachmentPasteZone>
-                  ) : null}
-                  {tooLong ? <p className="text-muted-foreground">{tr('answer.tooLong', { n: ANSWER_MAX_CHARS })}</p> : null}
-                  {own !== null && refusedId === question.id ? <p role="alert" className="whitespace-pre-wrap break-words text-status-error">{own.detail}</p> : null}
-                </div>
-              );
-            })}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <OfflineGuard control="answer-submit">{(offline) => (
-              <Button variant="primary" size="sm" testId="answer-send" disabled={busy || offline || answers.length === 0} onClick={() => { send(false); }}>
-                {tr('answer.send')}
-              </Button>
-            )}</OfflineGuard>
-            <OfflineGuard control="answer-submit">{(offline) => (
-              <Button variant="ghost" size="sm" testId="answer-you-decide-rest" disabled={busy || offline} onClick={() => { send(true); }}>
-                {tr('answer.rest')}
-              </Button>
-            )}</OfflineGuard>
-            {cardId === null ? (
-              <label className="ml-auto inline-flex cursor-pointer items-center gap-2 text-muted-foreground">
-                <input type="checkbox" checked={askMore} disabled={busy} onChange={(event) => { setAskMore(event.target.checked); }} className={BOX_CLASS} />
-                {tr('answer.askMore')}
-              </label>
-            ) : null}
-          </div>
-          {waitsForAll ? <p className="text-muted-foreground">{tr('answer.waitsForAll')}</p> : null}
-        </>
-      )}
-      {footRefusal !== null ? <p role="alert" className="whitespace-pre-wrap break-words text-status-error">{footRefusal}</p> : null}
-    </section>
+      <section ref={rootRef} aria-labelledby={`${baseId}-heading`} data-testid="answer-panel" className="space-y-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2.5 text-xs">
+        <QuestionLayoutSwitch
+          baseId={baseId}
+          headingRef={headingRef}
+          pending={pending}
+          drafts={drafts}
+          busy={busy}
+          askMore={askMore}
+          cardId={cardId}
+          answerCount={answers.length}
+          waitsForAll={waitsForAll}
+          refusal={own}
+          refusedId={refusedId}
+          footRefusal={footRefusal}
+          pictureHost={pictureHost}
+          onDraftChange={setDraft}
+          onAskMoreChange={setAskMore}
+          onSend={send}
+        />
+      </section>
     </Protected>
   );
 }
