@@ -410,7 +410,7 @@ void test('against an isolated flow-daemon: installs fixture themes once, skips 
       log: (l) => logs1.push(l),
       error: (l) => errs1.push(l),
     });
-    assert.deepEqual(run1.installed.map((x) => x.id).sort(), ['extreme', 'raw-fixture', 'sentinel']);
+    assert.deepEqual(run1.installed.map((x) => x.id).sort((a, b) => a.localeCompare(b)), ['extreme', 'raw-fixture', 'sentinel']);
     assert.equal(run1.replaced.length, 0);
     assert.equal(run1.unchanged.length, 0);
     assert.equal(run1.refused.length, 1);
@@ -422,7 +422,7 @@ void test('against an isolated flow-daemon: installs fixture themes once, skips 
     const listRes = await fetch(`${daemon.origin}/api/themes`);
     assert.equal(listRes.status, 200);
     const list = await listRes.json();
-    assert.deepEqual(list.installed.map((x) => x.manifest.id).sort(), ['extreme', 'raw-fixture', 'sentinel']);
+    assert.deepEqual(list.installed.map((x) => x.manifest.id).sort((a, b) => a.localeCompare(b)), ['extreme', 'raw-fixture', 'sentinel']);
     for (const pack of list.installed) {
       assert.equal(pack.record.origin, 'dev');
       assert.equal(pack.record.confirmed_raw_css_notice_hash, undefined);
@@ -445,7 +445,7 @@ void test('against an isolated flow-daemon: installs fixture themes once, skips 
     });
     assert.equal(run2.installed.length, 0);
     assert.equal(run2.replaced.length, 0);
-    assert.deepEqual(run2.unchanged.map((x) => x.id).sort(), ['extreme', 'raw-fixture', 'sentinel']);
+    assert.deepEqual(run2.unchanged.map((x) => x.id).sort((a, b) => a.localeCompare(b)), ['extreme', 'raw-fixture', 'sentinel']);
     assert.equal(run2.refused.length, 1);
     assert.equal(run2.refused[0].code, 'builtin_theme');
 
@@ -465,7 +465,7 @@ void test('against an isolated flow-daemon: installs fixture themes once, skips 
     assert.equal(run3.replaced[0].id, 'raw-fixture');
     assert.equal(run3.replaced[0].previousVersion, '1.0.0');
     assert.equal(run3.replaced[0].version, '1.0.1');
-    assert.deepEqual(run3.unchanged.map((x) => x.id).sort(), ['extreme', 'sentinel']);
+    assert.deepEqual(run3.unchanged.map((x) => x.id).sort((a, b) => a.localeCompare(b)), ['extreme', 'sentinel']);
   } finally {
     await daemon.stop();
     rmSync(root, { recursive: true, force: true });
