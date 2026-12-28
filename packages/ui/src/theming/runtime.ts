@@ -1,5 +1,5 @@
 import {
-  createContext, createElement, useContext, useLayoutEffect, useMemo, useSyncExternalStore,
+  createContext, createElement, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore,
 } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import {
@@ -14,10 +14,13 @@ import { cn } from '../classNames';
 import { setThemeForcedMode, useTheme } from '../theme';
 import type { ResolvedTheme } from '../theme';
 import { BUILTIN_THEME_RUNTIME } from './builtinRuntime.generated';
-import { slotFollowsTheme, useProtectedLevel } from './Protected';
+import { ResetProtectedLevel, slotFollowsTheme, useProtectedLevel } from './Protected';
 
 /** The `<style>` id in `<head>` holding the active theme pack's compiled stylesheet. */
 export const ACTIVE_THEME_STYLE_ID: string = 'prometheon-theme-pack-style';
+
+/** The `<style>` id in `<head>` importing the active pack's raw CSS into `layer(pm-raw)` (§4.6). */
+export const ACTIVE_THEME_RAW_STYLE_ID: string = 'prometheon-theme-raw-style';
 
 /** Whether full visual effects (blur, glow, drift, sprites, animations) run on screen. */
 export type ThemeEffectsLevel = 'full' | 'reduced';
@@ -62,6 +65,8 @@ export interface ThemeRuntimeSnapshot {
   readonly pack: CompiledThemePack | null;
   readonly runtime: ThemeRuntime;
   readonly effectsLevel: ThemeEffectsLevel;
+  readonly rawCssUrl: string | null;
+  readonly rawCssSuspended: boolean;
 }
 
 export interface SetActiveThemePackOptions {
@@ -321,12 +326,104 @@ const runtimeListeners = new Set<RuntimeListener>();
 let activePack: CompiledThemePack | null = null;
 let activeAssetResolver: ThemeAssetResolver = defaultAssetResolver;
 let activeEffectsLevel: ThemeEffectsLevel = readDocumentEffectsLevel();
+let activeRawCssUrl: string | null = null;
+let rawCssSuspendCount = 0;
 let currentSnapshot: ThemeRuntimeSnapshot = {
-  pack: null, runtime: BUILTIN_RESOLVED_RUNTIME, effectsLevel: activeEffectsLevel,
+  pack: null,
+  runtime: BUILTIN_RESOLVED_RUNTIME,
+  effectsLevel: activeEffectsLevel,
+  rawCssUrl: null,
+  rawCssSuspended: false,
 };
 
 const emitRuntimeChange = (): void => { for (const listener of runtimeListeners) listener(); };
 const getActiveAssetResolver = (): ThemeAssetResolver => activeAssetResolver;
+
+function isSafeThemeSearch(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    const search = window.location.search;
+    return search.length > 0 && new URLSearchParams(search).get('theme') === 'safe';
+  } catch {
+    return false;
+  }
+}
+
+/** Resolves a pack's raw CSS path via the host resolver; never loads in safe theme or from `data:` URLs (§4.6). */
+function resolveRawCssUrl(pack: CompiledThemePack | null, resolveAsset: ThemeAssetResolver): string | null {
+  if (pack === null || isSafeThemeSearch()) return null;
+  const path = pack.raw_css_path;
+  if (typeof path !== 'string' || path.length === 0 || !path.startsWith('/')) return null;
+  const url = resolveAsset(path);
+  if (url === null || url.length === 0 || UNSAFE_CSS_URL_CHAR.test(url)) return null;
+  if (!url.startsWith('/') && !/^https?:\/\//u.test(url)) return null;
+  return url;
+}
+
+function setRawStyleDisabled(style: HTMLStyleElement, disabled: boolean): void {
+  if (disabled) {
+    style.media = 'not all';
+    style.disabled = true;
+    if (style.sheet !== null) style.sheet.disabled = true;
+    style.dataset['rawCssSuspended'] = 'true';
+  } else {
+    style.removeAttribute('media');
+    style.disabled = false;
+    if (style.sheet !== null) style.sheet.disabled = false;
+    delete style.dataset['rawCssSuspended'];
+  }
+}
+
+function syncRawCssStyleElement(
+  pack: CompiledThemePack | null,
+  rawCssUrl: string | null,
+  suspended: boolean,
+): void {
+  if (typeof document === 'undefined') return;
+  const existing = document.getElementById(ACTIVE_THEME_RAW_STYLE_ID);
+  if (pack === null || rawCssUrl === null) {
+    existing?.remove();
+    return;
+  }
+  const nextCss = `@import url("${rawCssUrl}") layer(pm-raw);`;
+  if (existing instanceof HTMLStyleElement) {
+    existing.dataset['themePack'] = pack.id;
+    if (existing.textContent !== nextCss) {
+      if (suspended) setRawStyleDisabled(existing, true);
+      existing.textContent = nextCss;
+    }
+    const compiled = document.getElementById(ACTIVE_THEME_STYLE_ID);
+    if (
+      compiled !== null &&
+      compiled.parentNode === document.head &&
+      (existing.compareDocumentPosition(compiled) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    ) {
+      if (suspended) setRawStyleDisabled(existing, true);
+      document.head.append(existing);
+    }
+    setRawStyleDisabled(existing, suspended);
+    return;
+  }
+  existing?.remove();
+  const style = document.createElement('style');
+  style.id = ACTIVE_THEME_RAW_STYLE_ID;
+  style.dataset['themePack'] = pack.id;
+  style.textContent = nextCss;
+  if (suspended) setRawStyleDisabled(style, true);
+  document.head.append(style);
+  // Synchronize `style.sheet.disabled` once CSSOM attaches the sheet on append.
+  setRawStyleDisabled(style, suspended);
+}
+
+function updateSnapshot(runtime: ThemeRuntime): void {
+  currentSnapshot = {
+    pack: activePack,
+    runtime,
+    effectsLevel: activeEffectsLevel,
+    rawCssUrl: activeRawCssUrl,
+    rawCssSuspended: rawCssSuspendCount > 0,
+  };
+}
 
 function applyActivePackToDocument(pack: CompiledThemePack | null, resolveAsset: ThemeAssetResolver): void {
   if (typeof document === 'undefined') return;
@@ -357,10 +454,10 @@ export function setActiveThemePack(pack: CompiledThemePack | null, options?: Set
   if (options?.resolveAsset !== undefined) activeAssetResolver = options.resolveAsset;
   activePack = pack;
   applyActivePackToDocument(pack, activeAssetResolver);
+  activeRawCssUrl = resolveRawCssUrl(pack, activeAssetResolver);
+  syncRawCssStyleElement(pack, activeRawCssUrl, rawCssSuspendCount > 0);
   setThemeForcedMode(pack === null ? null : forcedModeOf(pack.modes));
-  currentSnapshot = {
-    pack, runtime: resolveThemeRuntime(pack, activeAssetResolver), effectsLevel: activeEffectsLevel,
-  };
+  updateSnapshot(resolveThemeRuntime(pack, activeAssetResolver));
   emitRuntimeChange();
 }
 
@@ -374,9 +471,9 @@ export function setThemeAssetResolver(resolver: ThemeAssetResolver | null): void
   activeAssetResolver = next;
   if (activePack !== null) {
     applyActivePackToDocument(activePack, activeAssetResolver);
-    currentSnapshot = {
-      pack: activePack, runtime: resolveThemeRuntime(activePack, activeAssetResolver), effectsLevel: activeEffectsLevel,
-    };
+    activeRawCssUrl = resolveRawCssUrl(activePack, activeAssetResolver);
+    syncRawCssStyleElement(activePack, activeRawCssUrl, rawCssSuspendCount > 0);
+    updateSnapshot(resolveThemeRuntime(activePack, activeAssetResolver));
   }
   emitRuntimeChange();
 }
@@ -386,7 +483,7 @@ export function setEffectsLevel(level: ThemeEffectsLevel): void {
   if (typeof document !== 'undefined') document.documentElement.dataset['effects'] = level;
   if (activeEffectsLevel === level) return;
   activeEffectsLevel = level;
-  currentSnapshot = { pack: activePack, runtime: currentSnapshot.runtime, effectsLevel: level };
+  updateSnapshot(currentSnapshot.runtime);
   emitRuntimeChange();
 }
 
@@ -395,10 +492,85 @@ export function syncEffectsLevelFromDocument(): ThemeEffectsLevel {
   const next = readDocumentEffectsLevel();
   if (activeEffectsLevel !== next) {
     activeEffectsLevel = next;
-    currentSnapshot = { pack: activePack, runtime: currentSnapshot.runtime, effectsLevel: next };
+    updateSnapshot(currentSnapshot.runtime);
     emitRuntimeChange();
   }
   return next;
+}
+
+/** Whether the active theme pack currently uses raw CSS (even while suspended by a trust surface). */
+export function isRawCssActive(): boolean { return activeRawCssUrl !== null; }
+
+/** Whether one or more locked surfaces or alert dialogs are currently suspending raw CSS. */
+export function isRawCssSuspended(): boolean { return rawCssSuspendCount > 0; }
+
+/** Whether the raw CSS stylesheet is currently active and enabled in the page. */
+export function isRawCssEnabled(): boolean { return activeRawCssUrl !== null && rawCssSuspendCount === 0; }
+
+/**
+ * Suspends the raw CSS stylesheet until the returned idempotent release function is called (§4.6).
+ * Nested and overlapping callers are reference-counted; the stylesheet re-enables only when the
+ * last caller releases.
+ */
+export function acquireRawCssSuspension(): () => void {
+  let released = false;
+  rawCssSuspendCount += 1;
+  if (rawCssSuspendCount === 1) {
+    syncRawCssStyleElement(activePack, activeRawCssUrl, true);
+    updateSnapshot(currentSnapshot.runtime);
+    emitRuntimeChange();
+  }
+  return (): void => {
+    if (released) return;
+    released = true;
+    rawCssSuspendCount = Math.max(0, rawCssSuspendCount - 1);
+    if (rawCssSuspendCount === 0) {
+      syncRawCssStyleElement(activePack, activeRawCssUrl, false);
+      updateSnapshot(currentSnapshot.runtime);
+      emitRuntimeChange();
+    }
+  };
+}
+
+/**
+ * Suspends raw CSS for `<Protected level="locked">` and `AlertDialogContent` (§4.6).
+ * Returns `false` on the initial render when raw CSS is currently enabled so the caller withholds
+ * its DOM until `useLayoutEffect` disables the raw stylesheet synchronously before paint. A second
+ * passive-effect token keeps the stylesheet disabled through DOM removal on unmount.
+ */
+export function useSuspendRawCss(suspend: boolean): boolean {
+  const snapshot = useSyncExternalStore(subscribeThemeRuntime, getThemeRuntimeSnapshot, getThemeRuntimeSnapshot);
+  const rawCssEnabled = snapshot.rawCssUrl !== null && !snapshot.rawCssSuspended;
+
+  useLayoutEffect(() => {
+    if (!suspend) return undefined;
+    const release = acquireRawCssSuspension();
+    return (): void => {
+      release();
+    };
+  }, [suspend]);
+
+  useEffect(() => {
+    if (!suspend) return undefined;
+    const release = acquireRawCssSuspension();
+    return (): void => {
+      release();
+    };
+  }, [suspend]);
+
+  return !suspend || !rawCssEnabled;
+}
+
+/** React hook reporting whether the active pack currently uses raw CSS (including while suspended). */
+export function useRawCssActive(): boolean {
+  const snapshot = useSyncExternalStore(subscribeThemeRuntime, getThemeRuntimeSnapshot, getThemeRuntimeSnapshot);
+  return snapshot.rawCssUrl !== null;
+}
+
+/** React hook reporting whether raw CSS is currently suspended by a locked surface or alert dialog. */
+export function useRawCssSuspended(): boolean {
+  const snapshot = useSyncExternalStore(subscribeThemeRuntime, getThemeRuntimeSnapshot, getThemeRuntimeSnapshot);
+  return snapshot.rawCssSuspended;
 }
 
 export function getActiveThemePack(): CompiledThemePack | null { return activePack; }
@@ -470,7 +642,11 @@ export function ThemePreviewProvider(props: ThemePreviewProviderProps): ReactEle
     ...(testId !== undefined ? { 'data-testid': testId } : {}),
   };
 
-  return createElement(ThemePreviewContext.Provider, { value: contextValue }, createElement('div', containerProps, children));
+  return createElement(
+    ResetProtectedLevel,
+    null,
+    createElement(ThemePreviewContext.Provider, { value: contextValue }, createElement('div', containerProps, children)),
+  );
 }
 
 /** Reads the active (or previewed) runtime; locked surfaces always receive the built-in runtime. */
