@@ -1,3 +1,15 @@
-// The meter primitives (`Meter`, `Segments`) are exported here by later EPC-025 tasks, so none of
-// them edits `packages/ui/src/index.ts`. Empty until then.
-export {};
+export { Meter, splitPercentParts } from './Meter';
+export type {
+  MeterDirection,
+  MeterPercentChunk,
+  MeterProps,
+  MeterTone,
+  MeterVariant,
+} from './Meter';
+
+export { MAX_SEGMENTS, Segments } from './Segments';
+export type {
+  SegmentState,
+  SegmentsProps,
+  SegmentsVariant,
+} from './Segments';

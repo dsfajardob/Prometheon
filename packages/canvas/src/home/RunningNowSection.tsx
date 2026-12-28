@@ -2,8 +2,8 @@ import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { AgentId, AgentProfile, ProjectId, Session, SessionId, SessionViewTab, TurnStatus } from '@prometheon/contracts';
 import { computeRunningNowStrips, useAgentRosterStore } from '@prometheon/domain';
-import { IdenticonAvatar, SectionHeading, StatusIndicator, agentAvatarSrc, useAgentAvatarUrls, useI18n } from '@prometheon/ui';
-import type { StatusShape } from '@prometheon/ui';
+import { IdenticonAvatar, SectionHeading, Segments, StatusIndicator, agentAvatarSrc, useAgentAvatarUrls, useI18n } from '@prometheon/ui';
+import type { SegmentState, StatusShape } from '@prometheon/ui';
 import { daemonAgentAvatarUrls } from '../agentAvatarUrls';
 import { useMinuteNow } from './NeedsYouSection';
 import { isTopSession } from './SessionsInside';
@@ -71,6 +71,22 @@ function turnShape(status: TurnStatus): StatusShape {
   }
 }
 
+function turnSegmentState(status: TurnStatus): SegmentState {
+  switch (status) {
+    case 'Done':
+    case 'Skipped':
+      return 'ran';
+    case 'Running':
+    case 'WaitingForYou':
+      return 'current';
+    case 'Failed':
+    case 'Pending':
+      return 'pending';
+    default:
+      return status satisfies never;
+  }
+}
+
 export interface RunningNowSectionProps {
   readonly sessions: readonly Session[];
   readonly agents: readonly AgentProfile[];
@@ -116,17 +132,20 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
                 ))}
               </span>
               <AgentAvatarStack agentIds={strip.workingAgentIds} agents={agents} testId={`home-running-agents-${session.id}`} />
-              <span
-                role="progressbar"
-                aria-label={t('home.running.percent', { percent })}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={percent}
-                data-testid={`home-running-progress-${session.id}`}
-                className="h-1 w-16 shrink-0 overflow-hidden rounded-full bg-muted"
-              >
-                <span className="block h-full rounded-full bg-status-running" style={{ width: `${String(percent)}%` }} />
-              </span>
+              <Segments
+                as="span"
+                total={strip.turnDots.length}
+                completed={strip.turnDots.filter((dot) => dot.status === 'Done' || dot.status === 'Skipped').length}
+                cells={strip.turnDots.map((dot) => turnSegmentState(dot.status))}
+                valueNow={percent}
+                valueMax={100}
+                progressPercent={percent}
+                ariaLabel={t('home.running.percent', { percent })}
+                testId={`home-running-progress-${session.id}`}
+                className="h-1 w-16 shrink-0"
+                trackClassName="bg-muted"
+                fillClassName="bg-status-running"
+              />
               <span data-testid={`home-running-elapsed-${session.id}`} title={t('home.running.since')} className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
                 {strip.elapsedMs === null ? null : formatElapsed(strip.elapsedMs)}
               </span>

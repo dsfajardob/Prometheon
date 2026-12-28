@@ -8,21 +8,7 @@ import type {
   ReportMeter,
   ReportTone,
 } from '@prometheon/contracts';
-import { getLocale, useI18n } from '@prometheon/ui';
-
-const METER_FILL_CLASS: Readonly<Record<ReportTone, string>> = {
-  critical: 'bg-status-error',
-  warning: 'bg-status-warning',
-  good: 'bg-status-success',
-  neutral: 'bg-status-running',
-};
-
-const METER_TEXT_CLASS: Readonly<Record<ReportTone, string>> = {
-  critical: 'text-status-error',
-  warning: 'text-status-warning',
-  good: 'text-foreground',
-  neutral: 'text-foreground',
-};
+import { Meter, getLocale, useI18n } from '@prometheon/ui';
 
 const FACT_TONE_CLASS: Readonly<Record<ReportTone, string>> = {
   neutral: 'text-foreground',
@@ -57,34 +43,24 @@ export function ReportMeterItem(props: {
   const pctLabel = t('harnessMeter.remaining', { pct: remaining });
   const tone = resolveMeterTone(meter.used_percent, meter.tone);
   const note = meter.note?.trim() ?? '';
+  const noteText =
+    meter.resets_at_utc_ms !== undefined && meter.resets_at_utc_ms !== null
+      ? t('harnessMeter.resets', { when: formatResetTime(meter.resets_at_utc_ms) })
+      : note.length > 0
+        ? note
+        : undefined;
 
   return (
-    <div {...(testId !== undefined ? { 'data-testid': testId } : {})} className="space-y-1.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-        <span className="text-muted-foreground">{meter.label}</span>
-        <span className={`font-medium tabular-nums ${METER_TEXT_CLASS[tone]}`}>{pctLabel}</span>
-      </div>
-      <div
-        role="progressbar"
-        aria-label={meter.label}
-        aria-valuenow={remaining}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuetext={pctLabel}
-        className="h-1.5 w-full overflow-hidden rounded-full bg-muted-foreground/15"
-      >
-        <div
-          {...(fillTestId !== undefined ? { 'data-testid': fillTestId } : {})}
-          className={`h-full rounded-full transition-[width] duration-200 ${METER_FILL_CLASS[tone]}`}
-          style={{ width: `${String(remaining)}%` }}
-        />
-      </div>
-      {meter.resets_at_utc_ms !== undefined && meter.resets_at_utc_ms !== null ? (
-        <p className="text-xs tabular-nums text-muted-foreground">{t('harnessMeter.resets', { when: formatResetTime(meter.resets_at_utc_ms) })}</p>
-      ) : note.length > 0 ? (
-        <p className="text-xs text-muted-foreground">{note}</p>
-      ) : null}
-    </div>
+    <Meter
+      value={remaining}
+      direction="remaining"
+      label={meter.label}
+      valueText={pctLabel}
+      tone={tone}
+      note={noteText}
+      testId={testId}
+      fillTestId={fillTestId}
+    />
   );
 }
 
