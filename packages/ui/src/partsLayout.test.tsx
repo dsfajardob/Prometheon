@@ -209,12 +209,12 @@ describe('the status badges and the chips carry their parts', () => {
       const { unmount } = render(<StatusIndicator shape={shape} testId="glyph" />);
       const glyph = screen.getByTestId('glyph');
       expect(glyph.getAttribute('data-shape')).toBe(shape);
-      expect(facets(glyph)).toEqual({ part: 'status-glyph', status: folded.get(shape) });
+      expect(facets(glyph)).toEqual({ part: 'status-glyph', variant: 'dot', status: folded.get(shape) });
       unmount();
     }
   });
 
-  it('puts the glyph part inside the run, node and quota badges', () => {
+  it('puts the status part on run/node badges and the glyph part inside all three badges', () => {
     render(
       <>
         <RunStatusBadge status="Interrupted" testId="run" />
@@ -222,11 +222,14 @@ describe('the status badges and the chips carry their parts', () => {
         <QuotaStatusBadge kind="Warning" testId="quota" />
       </>,
     );
+    expect(facets(screen.getByTestId('run'))).toEqual({ part: 'status', status: 'blocked' });
+    expect(facets(screen.getByTestId('node'))).toEqual({ part: 'status', status: 'done' });
+    expect(facets(screen.getByTestId('quota'))).toEqual({ part: 'badge', tone: 'warning' });
     const glyph = (testId: string): Element => screen.getByTestId(testId).querySelector('[data-part="status-glyph"]') ?? screen.getByTestId(testId);
-    expect(facets(glyph('run'))).toEqual({ part: 'status-glyph', status: 'blocked' });
+    expect(facets(glyph('run'))).toEqual({ part: 'status-glyph', variant: 'dot', status: 'blocked' });
     expect(glyph('run').getAttribute('data-shape')).toBe('stuck');
-    expect(facets(glyph('node'))).toEqual({ part: 'status-glyph', status: 'done' });
-    expect(facets(glyph('quota'))).toEqual({ part: 'status-glyph', tone: 'warning' });
+    expect(facets(glyph('node'))).toEqual({ part: 'status-glyph', variant: 'dot', status: 'done' });
+    expect(facets(glyph('quota'))).toEqual({ part: 'status-glyph', variant: 'dot', tone: 'warning' });
   });
 
   it('tags the token chip, and the port pill with the kind of its data', () => {
