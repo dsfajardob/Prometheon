@@ -3,6 +3,7 @@ import type { ChangeEvent, MouseEvent, ReactElement } from 'react';
 import { cn } from './classNames';
 import { FieldErrorText } from './FieldErrorText';
 import { formatNumber, useI18n } from './i18n';
+import { part } from './theming/part';
 
 export interface PromptTextareaProps {
   readonly id: string;
@@ -198,6 +199,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
     >
       <div className="flex items-center justify-between gap-2">
         <label
+          {...part('field-label', { state: { disabled, invalid: hasError } })}
           htmlFor={id}
           className="flex items-center gap-1 text-xs font-medium text-foreground"
         >
@@ -220,6 +222,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
       </div>
 
       <textarea
+        {...part('field')}
         ref={textareaRef}
         id={id}
         value={value}
@@ -250,6 +253,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
           {keyedVariables.map((entry) => (
             <button
               key={entry.key}
+              {...part('chip', { tone: 'neutral' })}
               type="button"
               disabled={disabled}
               onMouseDown={handleChipMouseDown}
@@ -272,6 +276,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
 
       {showWarning ? (
         <div
+          {...part('alert', { tone: 'warning' })}
           id={warningId}
           role="status"
           className="mt-1 flex items-start gap-2 rounded-md border border-status-warning/40 bg-status-warning/12 px-2.5 py-2 text-xs leading-relaxed text-status-warning"
