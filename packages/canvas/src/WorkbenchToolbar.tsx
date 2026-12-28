@@ -20,6 +20,7 @@ import {
   formatNumber,
   isDialogOpen,
   isEditableElementFocused,
+  part,
   useI18n,
 } from '@prometheon/ui';
 
@@ -272,6 +273,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
 
           <input
             type="text"
+            {...part('field', { size: 'sm' })}
             aria-label={t('flowGraph.toolbar.name')}
             data-testid="toolbar-flow-name"
             value={name}
@@ -479,11 +481,13 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
             </span>
             <div
               role="group"
+              {...part('toggle-group', { size: 'xs' })}
               aria-label={t('flowGraph.toolbar.edgeMode')}
               className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
             >
               <button
                 type="button"
+                {...part('toggle-item', { size: 'xs', state: { pressed: edgeMode === 'Forward' && edgeInteraction === 'OutputHandoff' } })}
                 aria-pressed={
                   edgeMode === 'Forward' && edgeInteraction === 'OutputHandoff'
                 }
@@ -503,6 +507,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               </button>
               <button
                 type="button"
+                {...part('toggle-item', { size: 'xs', state: { pressed: edgeMode === 'Forward' && edgeInteraction === 'Conversation' } })}
                 aria-pressed={
                   edgeMode === 'Forward' && edgeInteraction === 'Conversation'
                 }
@@ -522,6 +527,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               </button>
               <button
                 type="button"
+                {...part('toggle-item', { size: 'xs', state: { pressed: edgeMode === 'LoopBack' } })}
                 aria-pressed={edgeMode === 'LoopBack'}
                 data-testid="edge-mode-loopback"
                 onClick={(): void => {

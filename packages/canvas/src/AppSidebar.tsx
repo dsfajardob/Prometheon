@@ -162,6 +162,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
         <button
           type="button"
           id={SIDEBAR_TOGGLE_ID}
+          {...part('button', { variant: 'ghost', size: 'icon-sm' })}
           data-testid="sidebar-toggle"
           aria-label={t(sidebarCollapsed ? 'shell.sidebar.expand' : 'shell.sidebar.collapse')}
           title={t(sidebarCollapsed ? 'shell.sidebar.expand' : 'shell.sidebar.collapse')}

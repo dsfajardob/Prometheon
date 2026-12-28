@@ -1,16 +1,4 @@
 {
   "area": "canvas-root",
-  "counts": {
-    "packages/canvas/src/AppSidebar.tsx": {"T2":1,"T3":1},
-    "packages/canvas/src/FlowCanvas.tsx": {"T2":35,"T3":22},
-    "packages/canvas/src/LazyInspectorHost.tsx": {"T2":4,"T3":6},
-    "packages/canvas/src/NotificationPrompt.tsx": {"T3":1},
-    "packages/canvas/src/RecoveryBannerStrip.tsx": {"T3":1},
-    "packages/canvas/src/SidebarFooter.tsx": {"T2":1},
-    "packages/canvas/src/WorkbenchToolbar.tsx": {"T2":4,"T3":2},
-    "packages/canvas/src/shell/nav/NavFlows.tsx": {"T2":3},
-    "packages/canvas/src/shell/nav/NavPluginPages.tsx": {"T2":1},
-    "packages/canvas/src/shell/nav/NavPrimaryItems.tsx": {"T2":1},
-    "packages/canvas/src/shell/nav/NavProjects.tsx": {"T2":10,"T3":1}
-  }
+  "counts": {}
 }
