@@ -1,7 +1,11 @@
 import { useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import type { FlowTurnDef } from '@prometheon/contracts';
-import { useI18n } from '@prometheon/ui';
+import type {
+  FlowTurnDef,
+  ThemePartStatus,
+  ThemePartVariant,
+} from '@prometheon/contracts';
+import { part, useI18n } from '@prometheon/ui';
 import { Pencil, Plus } from 'lucide-react';
 import { joinClassNames } from './classNames';
 
@@ -29,6 +33,8 @@ export interface TurnGroupContainerProps {
   readonly addAgentDisabled?: boolean | undefined;
   /** Renames the step and hands back the store's refusal, or `null` once the store keeps the name. */
   readonly onRenameTurn?: ((turnId: string, nextTitle: string) => string | null) | undefined;
+  /** Run status for the step frame and title (`data-status`); defaults to `done` when all members completed, else `idle`. */
+  readonly status?: ThemePartStatus<'step-frame'> | undefined;
 }
 
 interface ToneStyles {
@@ -147,6 +153,7 @@ export function TurnGroupContainer(
     onAddAgentToTurn,
     addAgentDisabled = false,
     onRenameTurn,
+    status,
   } = props;
   const { t } = useI18n();
 
@@ -161,6 +168,10 @@ export function TurnGroupContainer(
     completedCount !== undefined &&
     completedCount >= memberCount &&
     memberCount > 0;
+  const frameVariant: ThemePartVariant<'step-frame'> =
+    tone === 'violet' ? 'tinted' : 'plain';
+  const frameStatus: ThemePartStatus<'step-frame'> =
+    status ?? (isCompleted ? 'done' : 'idle');
   const secondaryLine =
     subtitle ??
     t(memberCount === 1 ? 'nodes.step.nodes.one' : 'nodes.step.nodes.other', { count: memberCount });
@@ -223,6 +234,14 @@ export function TurnGroupContainer(
 
   return (
     <div
+      {...part('step-frame', {
+        variant: frameVariant,
+        state: {
+          selected: active === true,
+          'drop-target': isDropTarget === true,
+        },
+        status: frameStatus,
+      })}
       data-testid={`turn-group-container-${turn.id}`}
       data-turn-tone={tone}
       data-turn-active={active === true ? 'true' : 'false'}
@@ -304,6 +323,7 @@ export function TurnGroupContainer(
           ) : (
             <>
               <span
+                {...part('step-title', { status: frameStatus })}
                 onDoubleClick={(event) => {
                   if (onRenameTurn !== undefined) {
                     event.stopPropagation();
