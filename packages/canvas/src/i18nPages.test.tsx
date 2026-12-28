@@ -20,13 +20,13 @@ const DAY: ActivityDay = {
 
 describe('settings, plans and Home pages in Spanish (LANGUAGE-05)', () => {
   it.each([
-    ['en', 'theme', 'Theme', 'Appearance'],
-    ['es', 'tema', 'Tema', 'Apariencia'],
-    ['es', 'copia diaria', 'Copia de seguridad diaria automática', 'Datos y almacenamiento'],
-    ['es', 'idioma', 'Idioma', 'Personal'],
-  ] as const)('the settings search in %s finds "%s"', (locale: Locale, query: string, label: string, section: string) => {
+    ['en', 'theme', [['Theme', 'Appearance'], ['Raw theme CSS (developer)', 'Appearance']]],
+    ['es', 'tema', [['Tema', 'Apariencia'], ['CSS en bruto de los temas (desarrollo)', 'Apariencia']]],
+    ['es', 'copia diaria', [['Copia de seguridad diaria automática', 'Datos y almacenamiento']]],
+    ['es', 'idioma', [['Idioma', 'Personal']]],
+  ] as const)('the settings search in %s finds "%s"', (locale: Locale, query: string, expected) => {
     setLocale(locale);
-    expect(searchSettings(BUILTIN_SETTINGS_SECTION_PLUGINS, query).map((hit) => [hit.label, hit.sectionLabel])).toEqual([[label, section]]);
+    expect(searchSettings(BUILTIN_SETTINGS_SECTION_PLUGINS, query).map((hit) => [hit.label, hit.sectionLabel])).toEqual(expected);
   });
 
   it('names every Settings section in Spanish', () => {

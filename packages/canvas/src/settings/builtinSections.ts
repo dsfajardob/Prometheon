@@ -108,6 +108,7 @@ export const APPEARANCE_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'effects', get label() { return L('settings.entry.effects'); }, keywords: ['blur', 'glow', 'backdrop', 'reduced', 'auto', 'full'] },
   { id: 'density', get label() { return L('settings.entry.density'); }, keywords: ['compact', 'comfortable', 'spacing'] },
   { id: 'motion', get label() { return L('settings.entry.motion'); }, keywords: ['animation', 'reduced motion', 'reduce'] },
+  { id: 'raw-theme-css', get label() { return L('settings.entry.raw-theme-css'); }, keywords: ['raw', 'css', 'stylesheet', 'developer', 'custom'] },
 ];
 
 export const appearanceSectionPlugin: SettingsSectionPlugin = {

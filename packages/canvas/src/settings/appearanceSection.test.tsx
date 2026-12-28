@@ -39,12 +39,14 @@ function mergeAppearance(
   const motion = next?.motion === undefined ? prev?.motion : next.motion;
   const themePack = next?.theme_pack === undefined ? prev?.theme_pack : next.theme_pack;
   const effects = next?.effects === undefined ? prev?.effects : next.effects;
+  const rawThemeCss = next?.raw_theme_css === undefined ? prev?.raw_theme_css : next.raw_theme_css;
   return {
     ...(theme != null ? { theme } : {}),
     ...(density != null ? { density } : {}),
     ...(motion != null ? { motion } : {}),
     ...(themePack != null ? { theme_pack: themePack } : {}),
     ...(effects != null ? { effects } : {}),
+    ...(rawThemeCss != null ? { raw_theme_css: rawThemeCss } : {}),
   };
 }
 
@@ -873,6 +875,7 @@ describe('Appearance section (1440x900)', () => {
       'effects',
       'density',
       'motion',
+      'raw-theme-css',
     ]);
   });
 });

@@ -2579,9 +2579,17 @@
         "level": "locked",
         "files": ["packages/canvas/src/settings/PackNotice.tsx", "packages/canvas/src/settings/ThemeInstallDialog.tsx"]
       },
-      { "surface": "raw-css-warning", "level": "locked", "files": [] },
-      { "surface": "raw-css-notice", "level": "locked", "files": [] },
-      { "surface": "raw-css-trial-end", "level": "locked", "files": [] },
+      {
+        "surface": "raw-css-warning",
+        "level": "locked",
+        "files": ["packages/canvas/src/settings/RawCssWarningDialog.tsx"]
+      },
+      { "surface": "raw-css-notice", "level": "locked", "files": ["packages/canvas/src/settings/RawCssUseDialog.tsx"] },
+      {
+        "surface": "raw-css-trial-end",
+        "level": "locked",
+        "files": ["packages/canvas/src/settings/RawCssTrialDialog.tsx"]
+      },
       { "surface": "plugin-grant-prompt", "level": "locked", "files": [] },
       { "surface": "definition-change-proposal", "level": "locked", "files": [] },
       {

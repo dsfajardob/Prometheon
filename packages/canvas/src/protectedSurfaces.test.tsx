@@ -21,12 +21,15 @@ import { TurnGateBanner } from './session/TurnGateBanner';
 import { NavStopAlert, NavStopButton } from './shell/nav/NavFooterActions';
 import type { StopEverything } from './shell/nav/useStopEverything';
 import { DeleteImpactDialog } from './settings/DeleteImpactDialog';
-import { PackNotice } from './settings/PackNotice';
+import { PackNotice, RawCssNoticeBlock } from './settings/PackNotice';
 import { PluginInstallBody } from './settings/PluginInstallDialog';
 import { PluginTrustReview } from './settings/PluginTrustReview';
 import { PluginUpdateBody } from './settings/PluginUpdateDialog';
 import { PluginsSectionView } from './settings/PluginsSection';
 import { RecordsChoice, RecordsGoneList } from './settings/ProjectRecordsChoice';
+import { RawCssTrialDialog } from './settings/RawCssTrialDialog';
+import { RawCssUseDialog } from './settings/RawCssUseDialog';
+import { RawCssWarningDialog } from './settings/RawCssWarningDialog';
 import { SafeThemeBanner } from './settings/SafeThemeBanner';
 import { ThemeInstallBody, ThemeInstallDialog } from './settings/ThemeInstallDialog';
 import { ThemeKeepBar, useThemeKeepStore } from './settings/ThemeKeepBar';
@@ -239,6 +242,32 @@ const SHOWINGS: Readonly<Record<string, readonly Showing[]>> = {
   ],
   'packages/canvas/src/settings/PackNotice.tsx': [
     { name: 'third-party pack notice', show: () => { render(<PackNotice title="Install Phosphor?" authorLine="Made by Alex." summaryLines={['Data only.']} />); return screen.getByTestId('pack-notice'); } },
+    { name: 'raw CSS notice block (on)', show: () => { render(<RawCssNoticeBlock switchOn packName="Phosphor" bytes={256} css=".a { color: red; }" consented={false} onConsentChange={vi.fn()} />); return screen.getByTestId('raw-css-notice'); } },
+  ],
+  'packages/canvas/src/settings/RawCssWarningDialog.tsx': [
+    { name: 'developer switch warning', marksItself: false, show: () => { render(<RawCssWarningDialog open onCancel={vi.fn()} onConfirm={vi.fn()} />); return screen.getByTestId('raw-css-warning-dialog'); } },
+  ],
+  'packages/canvas/src/settings/RawCssUseDialog.tsx': [
+    {
+      name: 'per-pack raw CSS notice dialog',
+      marksItself: false,
+      show: () => {
+        const pack = {
+          manifest: { ...THEME_PREVIEW.manifest, touches: ['tokens', 'raw_css'] as const },
+          compatibility: THEME_PREVIEW.compatibility,
+          report: { ...THEME_PREVIEW.report, raw_css: { bytes: 256, used: false } },
+          record: { installed_at_utc_ms: 1, confirmed_notice_hash: 'nh-1', content_hash: 'ch-1', origin: 'user' as const },
+          compiled_hash: 'h-theme',
+          raw_css: { bytes: 256, notice_hash: 'raw-nh-1', css: '.a { color: red; }' },
+        };
+        const client = fakeThemes({ get: vi.fn<ThemesApiClient['get']>(() => Promise.resolve({ ...pack, manifest: { ...pack.manifest, touches: [...pack.manifest.touches] } })) });
+        render(<RawCssUseDialog pack={{ ...pack, manifest: { ...pack.manifest, touches: [...pack.manifest.touches] } }} client={client} onCancel={vi.fn()} onConfirmed={vi.fn()} />);
+        return screen.getByTestId('raw-css-use-dialog');
+      },
+    },
+  ],
+  'packages/canvas/src/settings/RawCssTrialDialog.tsx': [
+    { name: 'trial-end locked decision dialog', marksItself: false, show: () => { render(<RawCssTrialDialog open packName="Phosphor" armKey="phosphor@1.0.0:raw-1" onKeep={vi.fn()} onWithoutRawCss={vi.fn()} onGoBack={vi.fn()} />); return screen.getByTestId('raw-css-trial-dialog'); } },
   ],
   'packages/canvas/src/settings/ThemeInstallDialog.tsx': [
     { name: 'install dialog choosing source', marksItself: false, show: () => { render(<ThemeInstallDialog open client={fakeThemes()} onOpenChange={vi.fn()} onInstalled={vi.fn()} />); return screen.getByTestId('theme-install-dialog'); } },

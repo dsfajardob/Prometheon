@@ -5,7 +5,7 @@ import type {
   AppSettings, CompiledThemePack, EffectivePreferences, ThemeCompiledAsset, ThemePackId,
   ThemePackMode, ThemePackRefusal, ThemePackRuntime, ThemeSizeUnit, Value,
 } from '@prometheon/contracts';
-import { getLocalStorage } from '@prometheon/domain';
+import { KEYBOARD_SHORTCUTS, getLocalStorage } from '@prometheon/domain';
 import type { ThemePackFailure } from '@prometheon/domain';
 import {
   announce, clearActiveThemePack, getLocale, isSafeThemeQuery, setEffectsLevel, translate,
@@ -235,6 +235,21 @@ export function exitSafeTheme(): void {
 }
 
 type TranslateFn = (key: MessageKey, params?: MessageParams) => string;
+
+/** Formats a byte count using the theme catalog's unit keys. */
+export function formatByteSize(bytes: number, t: TranslateFn): string {
+  if (bytes >= 1024 * 1024) return t('themes.unit.mb', { n: Number((bytes / (1024 * 1024)).toFixed(1)) });
+  if (bytes >= 1024) return t('themes.unit.kb', { n: Math.round(bytes / 1024) });
+  return t(bytes === 1 ? 'themes.unit.bytes.one' : 'themes.unit.bytes.other', { n: bytes });
+}
+
+/** Formats the safe-theme keyboard shortcut for locked notices and warnings (§4.5, §4.6). */
+export function formatSafeThemeKeys(): string {
+  const shortcut = KEYBOARD_SHORTCUTS.find((item) => item.id === 'safe-theme');
+  const keys = shortcut?.keys ?? ['Mod', 'Alt', '⇧', '0'];
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
+  return keys.map((key) => (key === 'Mod' ? (isMac ? '⌘' : 'Ctrl') : key)).join('+');
+}
 
 function formatLimitSize(value: number, unit: ThemeSizeUnit, t: TranslateFn): string {
   switch (unit) {
