@@ -258,7 +258,7 @@ async function main() {
   const checkPrivacy = async () => {
     const shown = await evaluate(`[document.title, document.body.innerText, ...[...document.querySelectorAll('input, textarea')].map((e) => e.value)].join('\\n')`);
     const hit = forbidden.find((f) => f.match.test(shown));
-    if (hit) throw new Stop(`the page shows ${hit.label}; no picture is kept`);
+    if (hit) throw new Stop(`the page shows ${String(hit.label)}; no picture is kept`);
   };
 
   const seedCtx = { api, work, seedRef, log };
