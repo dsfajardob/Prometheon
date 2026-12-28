@@ -305,7 +305,7 @@ export function LanguagePacksPanel(props: LanguagePacksPanelProps): ReactElement
       <PackNotice
         open={preview !== null} onCancel={(): void => { setPending(null); }} testId="language-notice"
         kind={t('language.notice.kind')} name={preview?.notice.name ?? ''} version={preview?.notice.version ?? ''}
-        author={preview?.notice.author ?? null} notReviewed={t('language.notice.notReviewed')}
+        identifier={preview?.notice.language} author={preview?.notice.author ?? null} notReviewed={t('language.notice.notReviewed')}
         report={preview !== null ? <NoticeReport preview={preview} /> : undefined}
         actions={(
           <>

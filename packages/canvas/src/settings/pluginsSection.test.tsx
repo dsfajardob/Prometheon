@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { PluginListEntry, PluginRefusal, PluginSettingField, PluginState, PrometheonPluginManifest } from '@prometheon/contracts';
+import type {
+  PluginGrantSetting, PluginGrantsView, PluginHostGrant, PluginListEntry, PluginRefusal,
+  PluginSettingField, PluginState, PluginThirdPartyNotice, ProjectId, PrometheonPluginManifest,
+} from '@prometheon/contracts';
 import { PluginsApiError, usePluginsStore } from '@prometheon/domain';
 import type { PluginsApiClient } from '@prometheon/domain';
 import { pluginsSearchEntries, pluginsSectionPlugin, startPluginsSearch } from './builtinSections';
@@ -22,18 +25,24 @@ function entry(id: string, state: PluginState, extra: Partial<PluginListEntry> =
   };
 }
 
+const EMPTY_GRANTS: PluginGrantsView = { requested: [], app: [], effective: [] };
+
 function fakeClient(installed: PluginListEntry[], available: PluginListEntry[] = [], overrides: Partial<PluginsApiClient> = {}): PluginsApiClient {
   return {
     list: vi.fn(() => Promise.resolve({ installed, available })), preview: vi.fn(), install: vi.fn(() => Promise.resolve()),
     uninstall: vi.fn(() => Promise.resolve()), previewUpdate: vi.fn(), applyUpdate: vi.fn(), rollback: vi.fn(),
     dataUsage: vi.fn(() => Promise.resolve([])), setEnablement: vi.fn(() => Promise.resolve({})), setSettings: vi.fn(() => Promise.resolve()),
+    getGrants: vi.fn(() => Promise.resolve(EMPTY_GRANTS)), setGrants: vi.fn(() => Promise.resolve(EMPTY_GRANTS)),
     scopes: vi.fn(), traces: vi.fn(), setAgentPlugin: vi.fn(),
     ...overrides,
   };
 }
 
-async function renderSection(client: PluginsApiClient): Promise<void> {
-  render(<PluginsSectionView client={client} onDirtyChange={vi.fn()} focusedEntryId={null} />);
+async function renderSection(
+  client: PluginsApiClient,
+  activeProject: { readonly id: ProjectId; readonly name: string } | null = null,
+): Promise<void> {
+  render(<PluginsSectionView client={client} onDirtyChange={vi.fn()} focusedEntryId={null} activeProject={activeProject} />);
   await waitFor(() => { expect(usePluginsStore.getState().loaded).toBe(true); });
 }
 
@@ -75,23 +84,35 @@ describe('Settings → Plugins (1440x900)', () => {
     expect(screen.getByTestId('plugins-install')).toBeTruthy();
   });
 
-  it('previews what the plugin asks for before installing it', async () => {
+  it('previews the third-party notice and what the plugin asks for before installing it', async () => {
+    const notice: PluginThirdPartyNotice = {
+      plugin_id: 'n', name: 'Plugin n', version: '1.2.0', author: 'Pat', runs_programs: ['node server.mjs'],
+      requested_grants: ['runs.start'], spends_quota: true, reviewed_by_prometheon: false, notice_hash: 'nh-n',
+    };
     const preview = vi.fn(() => Promise.resolve({
       manifest: manifest('n'), compatibility: { status: 'compatible' } as const, review_hash: 'rh', pin: { kind: 'commit', commit: 'abc' } as const,
-      trust_review: { ...REVIEW, reads_env: ['EMBED_URL'], network_hosts: ['example.test'], uses_grants: ['brain_write'] },
+      trust_review: { ...REVIEW, reads_env: ['EMBED_URL'], network_hosts: ['example.test'], uses_grants: ['brain_write', 'runs.start'] },
+      notice,
     }));
     const client = fakeClient([], [], { preview });
     await renderSection(client);
     fireEvent.click(screen.getByTestId('plugins-install'));
     fireEvent.change(screen.getByTestId('plugin-install-location'), { target: { value: 'https://example.test/p.git' } });
     fireEvent.click(screen.getByTestId('plugin-install-preview-button'));
-    const asks = await screen.findByTestId('plugin-asks');
+    const noticeEl = await screen.findByTestId('plugin-install-notice');
+    const asks = screen.getByTestId('plugin-asks');
+    expect(noticeEl.compareDocumentPosition(asks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(asks.textContent).toContain('EMBED_URL');
     expect(asks.textContent).toContain('example.test');
     expect(asks.textContent).toContain('brain_write');
     expect(client.install).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('plugin-install-confirm'));
-    await waitFor(() => { expect(client.install).toHaveBeenCalledWith({ source: { kind: 'git', url: 'https://example.test/p.git' }, approved_review_hash: 'rh', expected_pin: { kind: 'commit', commit: 'abc' } }); });
+    await waitFor(() => {
+      expect(client.install).toHaveBeenCalledWith({
+        source: { kind: 'git', url: 'https://example.test/p.git' }, approved_review_hash: 'rh',
+        expected_pin: { kind: 'commit', commit: 'abc' }, confirmed_notice_hash: 'nh-n',
+      });
+    });
   });
 
   it.each([
@@ -237,5 +258,82 @@ describe('Settings → Plugins (1440x900)', () => {
     expect(ids('note limit')).toEqual(['plugin:graph:limit']);
     expect(pluginsSearchEntries()[0]?.id).toBe('plugins-install');
     expect(screen.queryByTestId('settings-section-plugins')).toBeNull();
+  });
+
+  it('lists each requested grant with app and open-project answers, project wins either way, and revoking runs.start warns about open batches', async () => {
+    const requested: PluginHostGrant[] = ['runs.start', 'records.read', 'definitions.propose'];
+    let appGrants: PluginGrantSetting[] = [];
+    let projectGrants: PluginGrantSetting[] = [];
+    const compute = (withProject: boolean): PluginGrantsView => {
+      const effective = requested.filter((g) => {
+        const proj = withProject ? projectGrants.find((x) => x.grant === g)?.allowed : undefined;
+        if (proj !== undefined) return proj;
+        return appGrants.find((x) => x.grant === g)?.allowed ?? false;
+      });
+      return { requested, app: [...appGrants], ...(withProject ? { project: [...projectGrants] } : {}), effective };
+    };
+    const getGrants = vi.fn((_id: string, projectId?: string) => Promise.resolve(compute(projectId !== undefined)));
+    const setGrants = vi.fn((_id: string, req: { scope: { kind: 'app' } | { kind: 'project'; project_id: string }; grants: PluginGrantSetting[] }) => {
+      if (req.scope.kind === 'app') {
+        appGrants = [...req.grants];
+        return Promise.resolve(compute(false));
+      }
+      projectGrants = [...req.grants];
+      return Promise.resolve(compute(true));
+    });
+    const withGrants = entry('lab', 'on', { grants: compute(false) });
+    await renderSection(fakeClient([withGrants], [], { getGrants, setGrants }), { id: 'prj_alpha', name: 'Alpha' });
+
+    fireEvent.click(screen.getByTestId('plugin-grants-lab'));
+    await screen.findByTestId('plugin-grants-panel');
+    expect(getGrants).toHaveBeenCalledWith('lab', 'prj_alpha');
+    expect(FORBIDDEN_CLASSES.test(screen.getByTestId('plugins-dialog').outerHTML)).toBe(false);
+    for (const grant of requested) {
+      expect(screen.getByTestId(`plugin-grant-row-${grant}`)).toBeTruthy();
+      expect(screen.getByTestId(`plugin-grant-effective-${grant}`).textContent).toBe('Not allowed in Alpha');
+    }
+
+    // Allow runs.start for the whole app -> effective in Alpha becomes allowed.
+    fireEvent.change(screen.getByTestId('plugin-grant-app-runs.start'), { target: { value: 'allowed' } });
+    await waitFor(() => { expect(screen.getByTestId('plugin-grant-effective-runs.start').textContent).toBe('Allowed in Alpha'); });
+    expect(setGrants).toHaveBeenLastCalledWith('lab', { scope: { kind: 'app' }, grants: [{ grant: 'runs.start', allowed: true }] });
+    expect(screen.queryByTestId('plugin-grants-runs-revoked')).toBeNull();
+
+    // Project refuses what the app allows -> project wins, and revoking runs.start shows the open-batch stop notice.
+    fireEvent.change(screen.getByTestId('plugin-grant-project-runs.start'), { target: { value: 'deny' } });
+    await waitFor(() => { expect(screen.getByTestId('plugin-grant-effective-runs.start').textContent).toBe('Not allowed in Alpha'); });
+    expect(setGrants).toHaveBeenLastCalledWith('lab', {
+      scope: { kind: 'project', project_id: 'prj_alpha' },
+      grants: [{ grant: 'runs.start', allowed: false }],
+    });
+    expect(screen.getByTestId('plugin-grants-runs-revoked').textContent).toContain('Open batches stop after the run that is going.');
+
+    // Project allows what the app leaves unanswered -> project wins.
+    fireEvent.change(screen.getByTestId('plugin-grant-project-definitions.propose'), { target: { value: 'allow' } });
+    await waitFor(() => { expect(screen.getByTestId('plugin-grant-effective-definitions.propose').textContent).toBe('Allowed in Alpha'); });
+    expect(setGrants).toHaveBeenLastCalledWith('lab', {
+      scope: { kind: 'project', project_id: 'prj_alpha' },
+      grants: [{ grant: 'runs.start', allowed: false }, { grant: 'definitions.propose', allowed: true }],
+    });
+
+    // Taking runs.start back at app scope also shows the open-batch stop notice.
+    fireEvent.change(screen.getByTestId('plugin-grant-project-runs.start'), { target: { value: 'inherit' } });
+    await waitFor(() => { expect(screen.getByTestId('plugin-grant-effective-runs.start').textContent).toBe('Allowed in Alpha'); });
+    fireEvent.change(screen.getByTestId('plugin-grant-app-runs.start'), { target: { value: 'not_allowed' } });
+    await waitFor(() => { expect(screen.getByTestId('plugin-grant-effective-runs.start').textContent).toBe('Not allowed in Alpha'); });
+    expect(screen.getByTestId('plugin-grants-runs-revoked').textContent).toContain('Open batches stop after the run that is going.');
+  });
+
+  it('words grant_not_requested refusals and explains when no project is open', async () => {
+    const view: PluginGrantsView = { requested: ['runs.start'], app: [], effective: [] };
+    const setGrants = vi.fn(() => Promise.reject(new PluginsApiError(422, 'not requested', [], { code: 'grant_not_requested', grant: 'runs.start' })));
+    await renderSection(fakeClient([entry('lab', 'on', { grants: view })], [], { getGrants: vi.fn(() => Promise.resolve(view)), setGrants }), null);
+
+    fireEvent.click(screen.getByTestId('plugin-grants-lab'));
+    await screen.findByTestId('plugin-grants-panel');
+    expect(screen.getByTestId('plugin-grants-no-project').textContent).toBe('Open a project to set grants for one project alone.');
+    expect(screen.queryByTestId('plugin-grant-project-runs.start')).toBeNull();
+    fireEvent.change(screen.getByTestId('plugin-grant-app-runs.start'), { target: { value: 'allowed' } });
+    expect((await screen.findByTestId('plugins-error')).textContent).toBe('This plugin does not ask for the runs.start grant.');
   });
 });

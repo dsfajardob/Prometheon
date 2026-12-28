@@ -1,20 +1,33 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { BrowseDirectoryResponse, PluginListEntry, PluginPreview, PluginTrustReview, PluginUpdatePreview, PrometheonPluginManifest } from '@prometheon/contracts';
+import type {
+  BrowseDirectoryResponse, PluginGrantsView, PluginListEntry, PluginPreview, PluginThirdPartyNotice,
+  PluginTrustReview, PluginUpdatePreview, PrometheonPluginManifest,
+} from '@prometheon/contracts';
 import { PluginsApiError, createPluginsApiClient, usePluginsStore } from '@prometheon/domain';
 import type { PluginsApiClient } from '@prometheon/domain';
+import { pluginErrorSentence } from './pluginErrorWords';
 import { PluginsSectionView } from './PluginsSection';
 
 const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
 const EMPTY: PluginTrustReview = { runs: [], reads_env: [], writes: [], network_hosts: [], uses_grants: [], spends_quota: false, script_files: [] };
 const FULL: PluginTrustReview = {
   runs: ['node server.js'], script_files: ['bin/index.sh'], host_module: 'graph_index', ui_module: 'graph_view',
-  tools: ['action:sync->sync_notes'], definition_files: ['agents/note-taker.json'], reads_env: ['EMBED_URL'],
-  writes: ['.prometheon/plugins/notes'], network_hosts: ['embed.test'], uses_grants: ['brain_write'],
+  tools: ['action:sync->sync_notes', 'host_listener:->on_host_event'], definition_files: ['agents/note-taker.json'], reads_env: ['EMBED_URL'],
+  writes: ['.prometheon/plugins/notes'], network_hosts: ['embed.test'], uses_grants: ['brain_write', 'runs.start', 'records.read', 'definitions.propose'],
   permission_settings: [{ label: 'write_notes', value: 'false' }], spends_quota: true,
 };
-const manifest = (id: string): PrometheonPluginManifest => ({ schema_version: 2, plugin_id: id, name: `Plugin ${id}`, version: '1.0.0', description: 't', capabilities: [], env_names: [], settings_schema: [] });
-const preview = (extra: Partial<PluginPreview> = {}): PluginPreview => ({ manifest: manifest('n'), compatibility: { status: 'compatible' }, trust_review: FULL, review_hash: 'rh', pin: { kind: 'content_hash', hash: 'c1' }, ...extra });
+const manifest = (id: string, extra: Partial<PrometheonPluginManifest> = {}): PrometheonPluginManifest => ({ schema_version: 2, plugin_id: id, name: `Plugin ${id}`, version: '1.0.0', description: 't', capabilities: [], env_names: [], settings_schema: [], ...extra });
+const noticeOf = (id: string, extra: Partial<PluginThirdPartyNotice> = {}): PluginThirdPartyNotice => ({
+  plugin_id: id, name: `Plugin ${id}`, version: '1.0.0', author: 'Pat', runs_programs: ['node server.js'],
+  requested_grants: ['runs.start', 'records.read', 'definitions.propose'], spends_quota: true, reads_records: true,
+  reviewed_by_prometheon: false, notice_hash: 'nh1', ...extra,
+});
+const EMPTY_GRANTS: PluginGrantsView = { requested: [], app: [], effective: [] };
+const preview = (extra: Partial<PluginPreview> = {}): PluginPreview => ({
+  manifest: manifest('n'), compatibility: { status: 'compatible' }, trust_review: FULL, review_hash: 'rh',
+  pin: { kind: 'content_hash', hash: 'c1' }, notice: noticeOf('n'), ...extra,
+});
 const entry = (id: string, extra: Partial<PluginListEntry> = {}): PluginListEntry => ({
   manifest: manifest(id), state: 'on', compatibility: { status: 'compatible' }, trust_review: EMPTY, review_hash: 'h', env: [],
   record: { plugin_id: id, source_id: 's', version: '1.0.0', pin: { kind: 'commit', commit: 'a' }, previous_pin: { kind: 'commit', commit: 'z' }, approval: { status: 'pending' }, app_enabled: true },
@@ -27,6 +40,7 @@ function fakeClient(overrides: Partial<PluginsApiClient> = {}, installed: Plugin
     list: vi.fn(() => Promise.resolve({ installed, available: [] })), preview: vi.fn(() => Promise.resolve(preview())), install: vi.fn(() => Promise.resolve()),
     uninstall: vi.fn(() => Promise.resolve()), previewUpdate: vi.fn(), applyUpdate: vi.fn(() => Promise.resolve(entry('a'))), rollback: vi.fn(() => Promise.resolve(entry('a'))),
     dataUsage: vi.fn(() => Promise.resolve([])), setEnablement: vi.fn(() => Promise.resolve({})), setSettings: vi.fn(() => Promise.resolve()),
+    getGrants: vi.fn(() => Promise.resolve(EMPTY_GRANTS)), setGrants: vi.fn(() => Promise.resolve(EMPTY_GRANTS)),
     scopes: vi.fn(), traces: vi.fn(), setAgentPlugin: vi.fn(),
     ...overrides,
   };
@@ -62,17 +76,46 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
       await waitFor(() => { expect(within(picker).getByTestId('folder-picker-confirm').hasAttribute('disabled')).toBe(false); });
       fireEvent.click(within(picker).getByTestId('folder-picker-confirm'));
     }
-    const review = (await screen.findByTestId('plugin-asks')).textContent;
+    const noticeEl = await screen.findByTestId('plugin-install-notice');
+    const reviewEl = screen.getByTestId('plugin-asks');
+    // The third-party notice comes before the trust review.
+    expect(noticeEl.compareDocumentPosition(reviewEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId('plugin-install-notice-author').textContent).toBe('Made by Pat.');
+    expect(screen.getByTestId('plugin-install-notice-not-reviewed').textContent).toContain('Prometheon did not make this plugin, has not reviewed it');
+    expect(screen.getByTestId('plugin-install-notice-runs-as-user').textContent).toBe('It runs programs on this computer, as you.');
+    expect(screen.getByTestId('plugin-install-notice-programs').textContent).toContain('node server.js');
+    expect(screen.getByTestId('plugin-install-notice-grant-runs.start').textContent).toContain('Start agent runs, which spend your own CLI subscriptions');
+    expect(screen.getByTestId('plugin-install-notice-grant-records.read').textContent).toContain('Read this project’s sessions and past runs');
+    expect(screen.getByTestId('plugin-install-notice-grant-definitions.propose').textContent).toContain('Propose changes to your agents and flows');
+
+    const review = reviewEl.textContent;
     for (const s of ['It runs these commands:node server.js', 'scripts and programs:bin/index.sh', 'module built into the app:graph_index', 'screens built into the app from:graph_view',
-      'call these tools:action:sync->sync_notes', 'session templates:agents/note-taker.json', 'never their values):EMBED_URL', 'It writes to:.prometheon/plugins/notes',
+      'call these tools:action:sync->sync_notes', 'runs or proposals change:on_host_event', 'session templates:agents/note-taker.json', 'never their values):EMBED_URL', 'It writes to:.prometheon/plugins/notes',
       'contacts these hosts:embed.test', 'app grants:brain_write', 'safe value:write_notes = false', 'spend your CLI quota.']) expect(review).toContain(s);
     expect(client.preview).toHaveBeenCalledWith(source);
     expect(client.install).not.toHaveBeenCalled();
     expect(FORBIDDEN_CLASSES.test(screen.getByTestId('plugins-dialog').outerHTML)).toBe(false);
     fireEvent.click(screen.getByTestId('plugin-install-confirm'));
     fireEvent.click(screen.getByTestId('plugin-install-confirm'));
-    await waitFor(() => { expect(client.install).toHaveBeenCalledWith({ source, approved_review_hash: 'rh', expected_pin: { kind: 'content_hash', hash: 'c1' } }); });
+    await waitFor(() => {
+      expect(client.install).toHaveBeenCalledWith({
+        source, approved_review_hash: 'rh', expected_pin: { kind: 'content_hash', hash: 'c1' }, confirmed_notice_hash: 'nh1',
+      });
+    });
     expect(client.install).toHaveBeenCalledTimes(1);
+  });
+
+  it('installs a plugin with no stated author and says so in the notice', async () => {
+    const client = fakeClient({ preview: vi.fn(() => Promise.resolve(preview({ notice: noticeOf('n', { author: null, requested_grants: [], notice_hash: 'nh-no-author' }) }))) });
+    await renderSection(client);
+    fireEvent.click(screen.getByTestId('plugins-install'));
+    fireEvent.change(screen.getByTestId('plugin-install-location'), { target: { value: '/plugins/n' } });
+    fireEvent.click(screen.getByTestId('plugin-install-preview-button'));
+    expect((await screen.findByTestId('plugin-install-notice-author')).textContent).toBe('No stated author.');
+    fireEvent.click(screen.getByTestId('plugin-install-confirm'));
+    await waitFor(() => {
+      expect(client.install).toHaveBeenCalledWith(expect.objectContaining({ confirmed_notice_hash: 'nh-no-author' }));
+    });
   });
 
   it('a new location hides the old review and Install, and a late answer for an old source is ignored', async () => {
@@ -122,10 +165,91 @@ describe('Plugin install, update and uninstall (1440x900)', () => {
     expect(screen.queryByTestId('plugin-install-confirm')).toBeNull();
   });
 
-  it('reads every field of the trust review from the daemon', async () => {
-    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ ...preview(), trust_review: { ...FULL, capabilities: ['skill'], data_globs: ['out/*.json'], skill_file: 'SKILL.md' } })))));
-    const got = await createPluginsApiClient('http://127.0.0.1:1').preview({ kind: 'git', url: 'https://example.test/n.git' });
+  it('reads notice, grants, grant routes and new refusals from the daemon', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ...preview(), trust_review: { ...FULL, capabilities: ['skill'], data_globs: ['out/*.json'], skill_file: 'SKILL.md' } })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ requested: ['runs.start', 'records.read'], app: [{ grant: 'runs.start', allowed: true }], project: [{ grant: 'runs.start', allowed: false }], effective: [] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ requested: ['runs.start'], app: [{ grant: 'runs.start', allowed: true }], effective: ['runs.start'] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 409, detail: 'confirm notice', fields: [], plugin_refusal: { code: 'notice_not_confirmed' } }), { status: 409 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 422, detail: 'not requested', fields: [], plugin_refusal: { code: 'grant_not_requested', grant: 'records.read' } }), { status: 422 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createPluginsApiClient('http://127.0.0.1:1');
+    const got = await api.preview({ kind: 'git', url: 'https://example.test/n.git' });
     expect(got.trust_review).toEqual({ ...FULL, capabilities: ['skill'], data_globs: ['out/*.json'], skill_file: 'SKILL.md' });
+    expect(got.notice?.notice_hash).toBe('nh1');
+
+    const grants = await api.getGrants('n', 'prj_1');
+    expect(grants).toEqual({ requested: ['runs.start', 'records.read'], app: [{ grant: 'runs.start', allowed: true }], project: [{ grant: 'runs.start', allowed: false }], effective: [] });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, 'http://127.0.0.1:1/api/plugins/n/grants?project_id=prj_1', { method: 'GET' });
+
+    const setRes = await api.setGrants('n', { scope: { kind: 'app' }, grants: [{ grant: 'runs.start', allowed: true }] });
+    expect(setRes.effective).toEqual(['runs.start']);
+
+    await expect(api.install({ source: { kind: 'local_folder', path: '/p' }, approved_review_hash: 'h' }))
+      .rejects.toMatchObject({ refusal: { code: 'notice_not_confirmed' } });
+    await expect(api.setGrants('n', { scope: { kind: 'app' }, grants: [{ grant: 'records.read', allowed: true }] }))
+      .rejects.toMatchObject({ refusal: { code: 'grant_not_requested', grant: 'records.read' } });
+
+    expect(pluginErrorSentence(new PluginsApiError(409, 'raw', [], { code: 'notice_not_confirmed' })))
+      .toBe('Read and confirm the plugin’s third-party notice as it is now.');
+    expect(pluginErrorSentence(new PluginsApiError(422, 'raw', [], { code: 'grant_not_requested', grant: 'records.read' })))
+      .toBe('This plugin does not ask for the records.read grant.');
+  });
+
+  it('update with a new notice shows the notice before the trust review and sends confirmed_notice_hash', async () => {
+    const current = entry('a', {
+      record: {
+        plugin_id: 'a', source_id: 's', version: '1.0.0', pin: { kind: 'commit', commit: 'a' },
+        approval: { status: 'approved', review: { ...EMPTY, runs: ['node old.js'], uses_grants: ['runs.start'] }, review_hash: 'rh1', approved_at_utc_ms: 1 },
+        app_enabled: true, manifest: manifest('a', { author: 'Old Author' }), confirmed_notice_hash: 'nh-old',
+      },
+    });
+    const up: PluginUpdatePreview = {
+      from_version: '1.0.0', to_version: '2.0.0', from_pin: { kind: 'commit', commit: 'a' }, to_pin: { kind: 'commit', commit: 'b' },
+      review_hash: 'rh2', compatibility: { status: 'compatible' },
+      notice: noticeOf('a', { version: '2.0.0', author: 'New Author', runs_programs: ['node new.js'], requested_grants: ['runs.start', 'records.read'], notice_hash: 'nh2' }),
+      diff: { added: { ...EMPTY, tools: ['host_listener:->on_host_event'] }, removed: EMPTY, widens: true },
+    };
+    const client = fakeClient({ previewUpdate: vi.fn(() => Promise.resolve(up)) }, [current]);
+    await renderSection(client);
+    menu('a', 'update');
+    const noticeEl = await screen.findByTestId('plugin-update-notice');
+    const reviewEl = screen.getByTestId('plugin-asks');
+    expect(noticeEl.compareDocumentPosition(reviewEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId('plugin-update-notice-author').textContent).toBe('Made by New Author.');
+    expect(screen.getByTestId('plugin-update-notice-author-changed').textContent).toContain('Old Author');
+    expect(screen.getByTestId('plugin-update-notice-grant-records.read').textContent).toContain('(new)');
+    expect(reviewEl.textContent).toContain('on_host_event');
+    fireEvent.click(screen.getByTestId('plugin-update-confirm'));
+    await waitFor(() => {
+      expect(client.applyUpdate).toHaveBeenCalledWith('a', {
+        apply: true, approved_review_hash: 'rh2', expected_pin: { kind: 'commit', commit: 'b' }, confirmed_notice_hash: 'nh2',
+      });
+    });
+  });
+
+  it('a needs_approval plugin with same pin can confirm its third-party notice through Review', async () => {
+    const unconfirmed = entry('a', {
+      state: 'needs_approval',
+      state_reason: 'installed before the third-party notice; confirm it to turn it on',
+    });
+    const samePin: PluginUpdatePreview = {
+      from_version: '1.0.0', to_version: '1.0.0', from_pin: { kind: 'commit', commit: 'a' }, to_pin: { kind: 'commit', commit: 'a' },
+      review_hash: 'rh1', compatibility: { status: 'compatible' },
+      notice: noticeOf('a', { notice_hash: 'nh-confirm' }),
+      diff: { added: EMPTY, removed: EMPTY, widens: false },
+    };
+    const client = fakeClient({ previewUpdate: vi.fn(() => Promise.resolve(samePin)) }, [unconfirmed]);
+    await renderSection(client);
+    fireEvent.click(screen.getByTestId('plugin-review-a'));
+    await screen.findByTestId('plugin-update-notice');
+    expect(screen.getByTestId('plugin-update-confirm').textContent).toBe('Confirm notice');
+    fireEvent.click(screen.getByTestId('plugin-update-confirm'));
+    await waitFor(() => {
+      expect(client.applyUpdate).toHaveBeenCalledWith('a', {
+        apply: true, approved_review_hash: 'rh1', expected_pin: { kind: 'commit', commit: 'a' }, confirmed_notice_hash: 'nh-confirm',
+      });
+    });
   });
 
   it.each([
