@@ -211,6 +211,26 @@ pub(crate) fn installed_plugin_switches(
         .collect()
 }
 
+/// Deterministic sorted `(plugin_id, switch_id)` signature of installed plugins' declared
+/// `agent_switches`. Mixed into disk definition index hashes so legacy files indexed before a
+/// switch-declaring plugin was installed re-index and migrate automatically after install.
+pub(crate) fn installed_plugin_switches_signature(data_dir: &Path) -> String {
+    let mut pairs: Vec<(String, String)> = installed_plugin_switches(data_dir)
+        .into_iter()
+        .flat_map(|(pid, defs)| {
+            defs.into_iter()
+                .map(move |d| (pid.as_str().to_owned(), d.id))
+        })
+        .collect();
+    pairs.sort();
+    pairs.dedup();
+    pairs
+        .into_iter()
+        .map(|(p, s)| format!("{p}:{s}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// Migrates any legacy top-level boolean keys in `legacy` that match an installed plugin's
 /// declared `agent_switches` into `overrides[plugin_id].switches[id]`.
 pub(crate) fn migrate_legacy_for_installed(

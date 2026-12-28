@@ -555,6 +555,18 @@ pub(crate) fn agent_file_body(
     )
 }
 
+/// The hash stored in the SQLite agent index for `body`. Mixes in the installed plugins' declared
+/// `agent_switches` signature when non-empty so legacy agent files indexed before a switch plugin
+/// was installed are automatically re-indexed and migrated once the plugin is installed.
+pub(crate) fn agent_index_hash(data_dir: &Path, body: &str) -> String {
+    let sig = crate::plugin_context::installed_plugin_switches_signature(data_dir);
+    if sig.is_empty() {
+        content_hash(body)
+    } else {
+        content_hash(&format!("{body}\n#switches:{sig}"))
+    }
+}
+
 /// Validates and atomically writes `{data_dir}/agents/{id}.json` for `config` over the stored
 /// file (see [`agent_file_body`]), returning `(path, content_hash)`.
 pub(crate) async fn write_agent_config_struct(
@@ -570,7 +582,7 @@ pub(crate) async fn write_agent_config_struct(
     let path = agent_config_path(data_dir, &normalized.agent_id);
     let stored = tokio::fs::read_to_string(&path).await.ok();
     let body = agent_file_body(&normalized, stored.as_deref())?;
-    let hash = content_hash(&body);
+    let hash = agent_index_hash(data_dir, &body);
     atomic_write_file(&path, &body).await?;
     Ok((path, hash))
 }
@@ -1104,6 +1116,7 @@ pub async fn seed_preconfigured_agents_from_dir(
     };
     let mut sources: Vec<_> = sources.into_iter().collect();
     sources.sort_by_key(|(_, s)| from_plugin(s));
+    let switch_sig = crate::plugin_context::installed_plugin_switches_signature(data_dir);
     for (stem, source_opt) in sources {
         if skip_rebuild.contains(&stem) || (!can_prune && existing.contains_key(&stem)) {
             continue;
@@ -1111,7 +1124,11 @@ pub async fn seed_preconfigured_agents_from_dir(
         let Some((label, raw_json)) = source_opt else {
             continue;
         };
-        let hash = content_hash(&raw_json);
+        let hash = if switch_sig.is_empty() {
+            content_hash(&raw_json)
+        } else {
+            content_hash(&format!("{raw_json}\n#switches:{switch_sig}"))
+        };
         if existing.get(&stem).and_then(Option::as_deref) == Some(hash.as_str()) {
             continue;
         }

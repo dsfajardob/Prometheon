@@ -1155,6 +1155,13 @@ async fn install_plugin(
         let refusal = PluginRefusal::DuplicatePlugin;
         return Err(refused(StatusCode::UNPROCESSABLE_ENTITY, detail, refusal));
     }
+    if p.manifest
+        .contributes
+        .as_ref()
+        .is_some_and(|c| !c.agent_switches.is_empty())
+    {
+        reindex(&st).await?;
+    }
     Ok((StatusCode::CREATED, Json(entry(p, Some(record), false))))
 }
 

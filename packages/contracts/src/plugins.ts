@@ -647,6 +647,101 @@ export function activePluginSwitches(
   );
 }
 
+/** Valid legacy top-level switch key shape (`[a-z0-9_]{1,64}`). */
+export const LEGACY_SWITCH_KEY_RE: RegExp = /^[a-z0-9_]{1,64}$/;
+
+/** Known keys of `AgentConfigFile` (excluded when collecting legacy top-level boolean switches). */
+export const KNOWN_AGENT_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  'schema_version', 'agent_id', 'name', 'role', 'category', 'backing_kind', 'harness_class',
+  'provider', 'model', 'effort', 'system_prompt', 'main_prompt', 'output_contract', 'tools',
+  'fallback_models', 'fallback_when_judging', 'fallbacks', 'capabilities', 'budgets',
+  'icon_glyph', 'icon_color', 'context_mode', 'env_names', 'sort_index', 'runtime_kind',
+  'source_path', 'approved_hash', 'recognized_framework', 'custom_program_enabled',
+  'library_item_id', 'entry_rel_path', 'declared_env_names', 'declared_timeout_secs',
+  'model_hint', 'declaration_hash', 'declared_inputs', 'declared_outputs', 'loop_guard',
+  'definition_version', 'asset_worker', 'plugins', 'coordinator_commands',
+]);
+
+/** Known keys of `AgentOverride` (excluded when collecting legacy top-level boolean switches). */
+export const KNOWN_AGENT_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
+  'provider', 'model', 'temperature', 'sub_agents', 'items_added', 'items_removed', 'fallbacks',
+  'fallback_when_judging', 'plugins', 'effort', 'system_prompt', 'main_prompt', 'tools',
+  'budgets', 'fallback_models', 'context_mode', 'env_names', 'enabled', 'asset_output_path',
+]);
+
+/**
+ * True when `(pluginId, switchId)` may write or its declaring plugin/switch is not installed
+ * (fail closed). Known switches declared with `writes: false` return `false`.
+ */
+export function isPluginSwitchWritable(
+  installed: readonly PluginListEntry[] | undefined,
+  pluginId: PluginId,
+  switchId: string,
+): boolean {
+  if (installed === undefined) return true;
+  const plugin = installed.find((entry) => entry.manifest.plugin_id === pluginId);
+  const def = plugin?.manifest.contributes?.agent_switches?.find((s) => s.id === switchId);
+  return def !== undefined ? def.writes === true : true;
+}
+
+/**
+ * True when a legacy top-level boolean key `key` may write or no installed plugin declares a
+ * read-only switch with that id (fail closed).
+ */
+export function isLegacySwitchWritable(
+  installed: readonly PluginListEntry[] | undefined,
+  key: string,
+): boolean {
+  if (installed === undefined) return true;
+  let foundAny = false;
+  for (const entry of installed) {
+    for (const def of entry.manifest.contributes?.agent_switches ?? []) {
+      if (def.id === key) {
+        foundAny = true;
+        if (def.writes === true) return true;
+      }
+    }
+  }
+  return !foundAny;
+}
+
+/** Collects unknown top-level `[a-z0-9_]{1,64}` boolean keys from a parsed object. */
+export function extractLegacySwitchBooleans(
+  obj: object,
+  knownKeys: ReadonlySet<string>,
+): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const key of Object.keys(obj)) {
+    if (knownKeys.has(key) || !LEGACY_SWITCH_KEY_RE.test(key)) continue;
+    const val: unknown = Reflect.get(obj, key);
+    if (typeof val === 'boolean') {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+/**
+ * Migrates any legacy top-level boolean keys matching an installed plugin's declared
+ * `agent_switches` into `plugins[pluginId].switches[id]` without overwriting explicit values.
+ */
+export function migrateLegacySwitchBooleans(
+  legacy: Readonly<Record<string, boolean>>,
+  plugins: Readonly<Record<string, PluginOverride>> | null | undefined,
+  installed: readonly PluginListEntry[],
+): Record<string, PluginOverride> | undefined {
+  let next: Record<string, PluginOverride> | undefined = plugins != null ? { ...plugins } : undefined;
+  for (const entry of installed) {
+    for (const def of entry.manifest.contributes?.agent_switches ?? []) {
+      const val = legacy[def.id];
+      if (typeof val === 'boolean' && getPluginSwitchValue(next, entry.manifest.plugin_id, def.id) === undefined) {
+        next = setPluginSwitch(next, entry.manifest.plugin_id, def.id, val);
+      }
+    }
+  }
+  return next;
+}
+
 /** Reads one switch's explicit value from a `plugins` override map; `undefined` when inherited. */
 export function getPluginSwitchValue(
   plugins: Readonly<Record<string, PluginOverride>> | null | undefined,

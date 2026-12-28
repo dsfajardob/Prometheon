@@ -18,6 +18,7 @@ import type {
   LoopGuardConfig,
   SizeEstimateDefault,
   OutputContract,
+  PluginListEntry,
   PluginOverride,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
@@ -27,7 +28,15 @@ import type {
   TurnOutputSpec,
   Value,
 } from '@prometheon/contracts';
-import { isSafeRelativePath, MAX_CHILD_DEPTH, validateAssetWorker, validateDataFields } from '@prometheon/contracts';
+import {
+  KNOWN_AGENT_CONFIG_KEYS,
+  MAX_CHILD_DEPTH,
+  extractLegacySwitchBooleans,
+  isSafeRelativePath,
+  migrateLegacySwitchBooleans,
+  validateAssetWorker,
+  validateDataFields,
+} from '@prometheon/contracts';
 import { turnRoundFlowEngine } from './flowEngineClass';
 import {
   BUNDLED_AGENT_DEFINITION_FILES,
@@ -265,9 +274,19 @@ function cloneLoopGuard(loopGuard: LoopGuardConfig): LoopGuardConfig {
 export function agentConfigFileToProfile(
   config: AgentConfigFile,
   tsMs: number = Date.now(),
+  installedPlugins?: readonly PluginListEntry[],
 ): AgentProfile {
   const backingKind: AgentBackingKind = config.backing_kind ?? 'ConfigFile';
   const isRawCli = backingKind === 'CliHarnessClass';
+  const legacySwitches =
+    installedPlugins !== undefined && installedPlugins.length > 0
+      ? extractLegacySwitchBooleans(config, KNOWN_AGENT_CONFIG_KEYS)
+      : {};
+  const basePlugins = config.plugins != null ? clonePluginOverrides(config.plugins) : undefined;
+  const resolvedPlugins =
+    installedPlugins !== undefined && Object.keys(legacySwitches).length > 0
+      ? migrateLegacySwitchBooleans(legacySwitches, basePlugins, installedPlugins)
+      : basePlugins;
 
   return {
     id: config.agent_id,
@@ -318,7 +337,7 @@ export function agentConfigFileToProfile(
       ...(config.context_mode != null ? { context_mode: config.context_mode } : {}),
       ...(config.env_names != null ? { env_names: [...config.env_names] } : {}),
       ...(config.sort_index != null ? { sort_index: config.sort_index } : {}),
-      ...(config.plugins != null ? { plugins: clonePluginOverrides(config.plugins) } : {}),
+      ...(resolvedPlugins != null ? { plugins: resolvedPlugins } : {}),
       ...(config.coordinator_commands != null ? { coordinator_commands: [...config.coordinator_commands] } : {}),
     },
     ...(config.loop_guard != null ? { loop_guard: cloneLoopGuard(config.loop_guard) } : {}),
@@ -330,6 +349,7 @@ export function agentConfigFileToProfile(
 export function parseAndValidateAgentConfigJson(
   rawJson: string,
   tsMs: number = Date.now(),
+  installedPlugins?: readonly PluginListEntry[],
 ): ParseAgentConfigResult {
   const secretHits = scanDefinitionSecrets(rawJson);
   if (secretHits.length > 0) {
@@ -437,7 +457,7 @@ export function parseAndValidateAgentConfigJson(
   return {
     ok: true,
     config,
-    profile: agentConfigFileToProfile(config, tsMs),
+    profile: agentConfigFileToProfile(config, tsMs, installedPlugins),
   };
 }
 

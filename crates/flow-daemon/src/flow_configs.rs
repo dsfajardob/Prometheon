@@ -35,7 +35,7 @@ use flow_engine::subflow_validation::{flow_uses, subflow_given_warnings, validat
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
     conditions::{ConditionError, parse_condition},
-    plan_template_instantiation, prepare_flow_export, quarantine_imported_flow,
+    plan_template_instantiation, prepare_flow_export, quarantine_imported_flow_with_switches,
     session_engine::spec_check::protectable_documents,
     validate_authored_flow, validate_flow_diagnostics,
 };
@@ -764,6 +764,17 @@ pub(crate) fn flow_index_hash(body: &str) -> String {
     content_hash(&format!("{FLOW_INDEX_VERSION}\n{body}"))
 }
 
+/// [`flow_index_hash`] mixed with installed plugins' declared `agent_switches` signature so
+/// legacy flow files indexed before a switch plugin was installed re-index and migrate on install.
+pub(crate) fn flow_index_hash_for(data_dir: &Path, body: &str) -> String {
+    let sig = crate::plugin_context::installed_plugin_switches_signature(data_dir);
+    if sig.is_empty() {
+        flow_index_hash(body)
+    } else {
+        content_hash(&format!("{FLOW_INDEX_VERSION}\n{body}\n#switches:{sig}"))
+    }
+}
+
 /// Puts the YOLO switches of `settings` on `graph` (`FlowGraphUiMeta::default_yolo`), the way
 /// compiling a flow file with those settings does.
 pub(crate) fn set_graph_default_yolo(graph: &mut FlowGraph, settings: Option<&FlowSettings>) {
@@ -948,7 +959,7 @@ pub(crate) async fn persist_flow_file_with_settings(
     }
     let (config, body) = build_flow_config(graph, source, previous.as_deref())?;
     refuse_first(check_subflow_tree(db, data_dir, &config).await?)?;
-    let hash = flow_index_hash(&body);
+    let hash = flow_index_hash_for(data_dir, &body);
     atomic_write_file(&path, &body).await?;
     if let Err(err) = db.upsert_flow_with_hash(graph, &hash).await {
         rollback_file(&path, previous.as_deref()).await;
@@ -1555,6 +1566,7 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
         }
     }
 
+    let switch_sig = crate::plugin_context::installed_plugin_switches_signature(data_dir);
     for (stem, source_opt) in sources {
         if skip_rebuild.contains(&stem) {
             continue;
@@ -1562,15 +1574,22 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
         let Some((label, raw_json)) = source_opt else {
             continue;
         };
-        let hash = flow_index_hash(&raw_json);
+        let hash = if switch_sig.is_empty() {
+            flow_index_hash(&raw_json)
+        } else {
+            content_hash(&format!(
+                "{FLOW_INDEX_VERSION}\n{raw_json}\n#switches:{switch_sig}"
+            ))
+        };
         let stored_hash = existing.get(&stem).and_then(Option::as_deref);
         if stored_hash == Some(hash.as_str()) {
             continue;
         }
-        // A row indexed from this very text before the index version changed: the row is still
-        // the richer graph (custom ports, active round), so only the default YOLO switches the
-        // older index left off are added, from the file's settings.
-        if stored_hash == Some(content_hash(&raw_json).as_str()) {
+        // A row indexed from this very text before the index version changed (with no switch
+        // migration pending): the row is still the richer graph (custom ports, active round), so
+        // only the default YOLO switches the older index left off are added, from the file's
+        // settings.
+        if switch_sig.is_empty() && stored_hash == Some(content_hash(&raw_json).as_str()) {
             let flow_id = FlowId::new(stem.clone());
             if let Some(mut graph) = db.get_flow(&flow_id).await? {
                 set_graph_default_yolo(&mut graph, stored_flow_settings(Some(&raw_json)).as_ref());
@@ -1998,7 +2017,16 @@ pub(crate) async fn prepare_imported_flow(
     let unresolved = resolve_imported_agent_refs(&mut config, &raw_agent_names, &local_agents);
     validate_protected_documents_declared(&config, &local_agents)?;
     migrate_flow_config_legacy_switches(&state.data_dir, &mut config);
-    let (mut quarantined, mut report) = quarantine_imported_flow(&config);
+    let declared_switches = crate::plugin_context::installed_plugin_switches(&state.data_dir);
+    let declared_refs: Vec<(
+        &flow_contracts::PluginId,
+        &[flow_contracts::PluginAgentSwitchDef],
+    )> = declared_switches
+        .iter()
+        .map(|(id, defs)| (id, defs.as_slice()))
+        .collect();
+    let (mut quarantined, mut report) =
+        quarantine_imported_flow_with_switches(&config, &declared_refs);
     if !unresolved.is_empty() {
         report.unresolved_agent_names = Some(unresolved);
     }

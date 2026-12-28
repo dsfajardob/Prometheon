@@ -352,6 +352,42 @@ pub fn resolve_plugin_switches(
     out
 }
 
+/// True when `(plugin_id, switch_id)` may write or its declaring plugin/switch is not installed
+/// (fail closed). Known switches declared with `writes: false` return `false`.
+#[must_use]
+pub fn switch_may_write(
+    plugin_id: &PluginId,
+    switch_id: &str,
+    declared: &[(&PluginId, &[PluginAgentSwitchDef])],
+) -> bool {
+    declared
+        .iter()
+        .find(|(pid, _)| *pid == plugin_id)
+        .and_then(|(_, defs)| defs.iter().find(|d| d.id == switch_id))
+        .is_none_or(|d| d.writes)
+}
+
+/// True when a legacy top-level switch key `key` may write or no installed plugin declares a
+/// read-only switch with that id (fail closed).
+#[must_use]
+pub fn legacy_switch_may_write(
+    key: &str,
+    declared: &[(&PluginId, &[PluginAgentSwitchDef])],
+) -> bool {
+    let mut found_any = false;
+    for (_, defs) in declared {
+        for d in *defs {
+            if d.id == key {
+                found_any = true;
+                if d.writes {
+                    return true;
+                }
+            }
+        }
+    }
+    !found_any
+}
+
 /// Moves any top-level boolean in `legacy` matching a declared agent switch id of `plugins`
 /// into `overrides[plugin_id].switches[id]` (without overwriting an explicit switch value already
 /// set there), removing migrated keys from `legacy`. Returns `true` if any key moved.

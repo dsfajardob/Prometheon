@@ -1,3 +1,10 @@
+import {
+  KNOWN_AGENT_CONFIG_KEYS,
+  KNOWN_AGENT_OVERRIDE_KEYS,
+  extractLegacySwitchBooleans,
+  isLegacySwitchWritable,
+  isPluginSwitchWritable,
+} from '@prometheon/contracts';
 import type {
   AgentConfigFile,
   AgentConfigFileDocument,
@@ -44,6 +51,7 @@ import type {
   InvocationPreviewRequest,
   LoginState,
   NodeId,
+  PluginListEntry,
   ReportFact,
   ReportMeter,
   ReportTone,
@@ -495,7 +503,7 @@ export function parseAgentConfigFile(
     budgets: parseInvocationBudgets(rec['budgets'], `${field}.budgets`),
   };
 
-  return {
+  const out: AgentConfigFile = {
     ...base,
     ...(rec['backing_kind'] !== undefined
       ? {
@@ -564,6 +572,11 @@ export function parseAgentConfigFile(
     ...(rec['plugins'] !== undefined ? { plugins: parsePluginOverrides(rec['plugins'], `${field}.plugins`) } : {}),
     ...(rec['coordinator_commands'] !== undefined ? { coordinator_commands: parseCoordinatorCommands(rec['coordinator_commands'], `${field}.coordinator_commands`) } : {}),
   };
+  const legacySwitches = extractLegacySwitchBooleans(rec, KNOWN_AGENT_CONFIG_KEYS);
+  if (Object.keys(legacySwitches).length > 0) {
+    Object.assign(out, legacySwitches);
+  }
+  return out;
 }
 
 function orNull<T>(raw: unknown, at: string, read: (value: unknown, field: string) => T): T | null {
@@ -1185,6 +1198,7 @@ export function deriveQuarantineReportFromFlowConfig(
   config: FlowConfigFile,
   flow?: FlowGraph,
   knownAgents?: readonly AgentProfile[],
+  installedPlugins?: readonly PluginListEntry[],
 ): ImportQuarantineReport {
   const unreviewedCodeNodeIds: NodeId[] = [];
   const requestedWriteSwitchNodeIds: NodeId[] = [];
@@ -1195,11 +1209,22 @@ export function deriveQuarantineReportFromFlowConfig(
     const p = agentId != null ? agentById.get(agentId) : undefined;
     return p?.runtime.runtime_kind === 'custom_program' && (!p.runtime.enabled || p.runtime.approved_hash == null);
   };
-  const hasEnabledSwitch = (ov: AgentOverride | null | undefined): boolean =>
-    Object.values(ov?.plugins ?? {}).some((p) => Object.values(p.switches ?? {}).some(Boolean));
+  const hasEnabledWriteSwitch = (ov: AgentOverride | null | undefined): boolean => {
+    if (ov == null) return false;
+    const inPlugins = Object.entries(ov.plugins ?? {}).some(([pid, p]) =>
+      Object.entries(p.switches ?? {}).some(
+        ([sid, v]) => v && isPluginSwitchWritable(installedPlugins, pid, sid),
+      ),
+    );
+    if (inPlugins) return true;
+    const legacy = extractLegacySwitchBooleans(ov, KNOWN_AGENT_OVERRIDE_KEYS);
+    return Object.entries(legacy).some(
+      ([k, v]) => v && isLegacySwitchWritable(installedPlugins, k),
+    );
+  };
   for (const agent of config.agents) {
     if (isUnreviewedCustom(agent.agent_id)) unreviewedCodeNodeIds.push(agent.node_id);
-    if (hasEnabledSwitch(agent.overrides) || hasEnabledSwitch(agent.override_patch)) {
+    if (hasEnabledWriteSwitch(agent.overrides) || hasEnabledWriteSwitch(agent.override_patch)) {
       requestedWriteSwitchNodeIds.push(agent.node_id);
     }
     for (const rawName of [...(agent.overrides?.env_names ?? []), ...(agent.override_patch?.env_names ?? [])]) {

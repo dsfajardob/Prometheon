@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use flow_contracts::{
     AgentOverride, ExportSecretWarning, FlowConfigFile, FlowGraph, FlowValue,
-    ImportQuarantineReport, NodeId, NodeKind,
+    ImportQuarantineReport, NodeId, NodeKind, PluginAgentSwitchDef, PluginId,
 };
 use serde::Deserialize;
 
@@ -402,14 +402,15 @@ fn is_unsafe_cli_token(raw: &str) -> bool {
 fn sanitize_override_common(
     ov: &mut AgentOverride,
     force_switches_false: bool,
+    declared: &[(&PluginId, &[PluginAgentSwitchDef])],
     env_sink: Option<&mut BTreeSet<String>>,
 ) -> bool {
     let mut requested_switch = false;
     if let Some(ref mut plugins) = ov.plugins {
-        for p in plugins.values_mut() {
+        for (pid, p) in plugins.iter_mut() {
             if let Some(ref mut switches) = p.switches {
-                for val in switches.0.values_mut() {
-                    if *val {
+                for (sid, val) in switches.0.iter_mut() {
+                    if *val && crate::plugin_enablement::switch_may_write(pid, sid, declared) {
                         requested_switch = true;
                         if force_switches_false {
                             *val = false;
@@ -422,7 +423,10 @@ fn sanitize_override_common(
     let legacy_true_keys: Vec<String> = ov
         .legacy_fields
         .iter()
-        .filter(|(_, v)| v.as_bool() == Some(true))
+        .filter(|(k, v)| {
+            v.as_bool() == Some(true)
+                && crate::plugin_enablement::legacy_switch_may_write(k, declared)
+        })
         .map(|(k, _)| k.clone())
         .collect();
     if !legacy_true_keys.is_empty() {
@@ -499,7 +503,7 @@ pub fn prepare_flow_export(config: &FlowConfigFile) -> (FlowConfigFile, Vec<Expo
             ("override_patch", &mut agent.override_patch),
         ] {
             if let Some(ov) = ov_opt {
-                let _ = sanitize_override_common(ov, false, None);
+                let _ = sanitize_override_common(ov, false, &[], None);
                 if let Some(sys) = &ov.system_prompt {
                     push_warnings_for_text(
                         &format!("agents.{}.{layer}.system_prompt", agent.node_id),
@@ -557,11 +561,23 @@ fn push_unique_node_id(list: &mut Vec<NodeId>, node_id: &NodeId) {
 }
 
 /// Quarantines an imported [`FlowConfigFile`] by forcing all `code_nodes` to `reviewed = false`,
-/// forcing plugin write switches to `false`, stripping `=VALUE` from `env_names`, and
-/// reporting unreviewed code nodes, switch requests, and deduplicated required env names.
+/// forcing write-capable (or unknown-plugin) plugin switches to `false`, stripping `=VALUE` from
+/// `env_names`, and reporting unreviewed code nodes, write-switch requests, and deduplicated
+/// required env names.
 #[must_use]
 pub fn quarantine_imported_flow(
     config: &FlowConfigFile,
+) -> (FlowConfigFile, ImportQuarantineReport) {
+    quarantine_imported_flow_with_switches(config, &[])
+}
+
+/// [`quarantine_imported_flow`] using installed plugins' declared `agent_switches` so known
+/// read-only (`writes: false`) switches stay untouched and unquarantined while `writes: true`
+/// and unknown-plugin switches fail closed to `false`.
+#[must_use]
+pub fn quarantine_imported_flow_with_switches(
+    config: &FlowConfigFile,
+    declared: &[(&PluginId, &[PluginAgentSwitchDef])],
 ) -> (FlowConfigFile, ImportQuarantineReport) {
     let mut sanitized = config.clone();
     let mut unreviewed_code_node_ids = Vec::new();
@@ -583,7 +599,7 @@ pub fn quarantine_imported_flow(
             .into_iter()
             .flatten()
         {
-            requested |= sanitize_override_common(ov, true, Some(&mut required_env_set));
+            requested |= sanitize_override_common(ov, true, declared, Some(&mut required_env_set));
         }
         if requested {
             push_unique_node_id(&mut requested_write_switch_node_ids, &agent.node_id);
@@ -626,12 +642,14 @@ pub fn quarantine_imported_graph(graph: &FlowGraph) -> (FlowGraph, ImportQuarant
             NodeKind::Agent { overrides, .. } => {
                 let mut requested = false;
                 if let Some(ov) = overrides {
-                    requested |= sanitize_override_common(ov, true, Some(&mut required_env_set));
+                    requested |=
+                        sanitize_override_common(ov, true, &[], Some(&mut required_env_set));
                 }
                 if let Some(ref mut meta) = node.ui_meta
                     && let Some(ref mut patch) = meta.override_patch
                 {
-                    requested |= sanitize_override_common(patch, true, Some(&mut required_env_set));
+                    requested |=
+                        sanitize_override_common(patch, true, &[], Some(&mut required_env_set));
                 }
                 if requested {
                     push_unique_node_id(&mut requested_write_switch_node_ids, &node_id);
@@ -914,6 +932,134 @@ mod tests {
         assert_eq!(
             report.required_env_names,
             vec!["A_KEY".to_owned(), "M_TOKEN".to_owned(), "Z_KEY".to_owned()]
+        );
+    }
+
+    #[test]
+    fn quarantine_keeps_read_only_switches_and_quarantines_write_and_unknown_switches() {
+        use flow_contracts::{PluginAgentSwitchValues, PluginOverride};
+        let mut config = minimal_flow_config();
+        config.agents.push(FlowAgentBindingDef {
+            node_id: NodeId::from("agent-writer"),
+            label: "Writer".to_owned(),
+            agent_id: None,
+            output_kind: None,
+            turn_id: None,
+            round_id: None,
+            parent_loop_id: None,
+            gate_role: None,
+            consult_agent_names: None,
+            output_globs: None,
+            position: NodePosition { x: 100.0, y: 100.0 },
+            overrides: None,
+            override_patch: None,
+            enabled: None,
+            turn_tasks: None,
+            owned_paths: None,
+            stops_yolo: None,
+        });
+        let notes_pid = PluginId::new("notes");
+        let unknown_pid = PluginId::new("uninstalled");
+        let defs = vec![
+            PluginAgentSwitchDef {
+                id: "use_notes".to_owned(),
+                label: "Use notes".to_owned(),
+                description: None,
+                default_on: true,
+                writes: false,
+            },
+            PluginAgentSwitchDef {
+                id: "save_notes".to_owned(),
+                label: "Save notes".to_owned(),
+                description: None,
+                default_on: false,
+                writes: true,
+            },
+        ];
+        let declared = [(&notes_pid, defs.as_slice())];
+
+        // Read-only switch alone is NOT quarantined and stays true.
+        config.agents[0].overrides = Some(AgentOverride {
+            plugins: Some(std::collections::BTreeMap::from([(
+                notes_pid.clone(),
+                PluginOverride {
+                    switches: Some(PluginAgentSwitchValues(std::collections::BTreeMap::from([
+                        ("use_notes".to_owned(), true),
+                    ]))),
+                    ..PluginOverride::default()
+                },
+            )])),
+            ..AgentOverride::default()
+        });
+        let (q_ro, r_ro) = quarantine_imported_flow_with_switches(&config, &declared);
+        assert!(r_ro.requested_write_switch_node_ids.is_empty());
+        assert_eq!(
+            q_ro.agents[0]
+                .overrides
+                .as_ref()
+                .and_then(|o| o.plugins.as_ref())
+                .and_then(|p| p.get(&notes_pid))
+                .and_then(|p| p.switches.as_ref())
+                .and_then(|s| s.0.get("use_notes")),
+            Some(&true)
+        );
+
+        // Mixed read-only + write + unknown-plugin: only write & unknown flip to false.
+        config.agents[0].overrides = Some(AgentOverride {
+            plugins: Some(std::collections::BTreeMap::from([
+                (
+                    notes_pid.clone(),
+                    PluginOverride {
+                        switches: Some(PluginAgentSwitchValues(std::collections::BTreeMap::from(
+                            [
+                                ("use_notes".to_owned(), true),
+                                ("save_notes".to_owned(), true),
+                            ],
+                        ))),
+                        ..PluginOverride::default()
+                    },
+                ),
+                (
+                    unknown_pid.clone(),
+                    PluginOverride {
+                        switches: Some(PluginAgentSwitchValues(std::collections::BTreeMap::from(
+                            [("other".to_owned(), true)],
+                        ))),
+                        ..PluginOverride::default()
+                    },
+                ),
+            ])),
+            ..AgentOverride::default()
+        });
+        let (q_mix, r_mix) = quarantine_imported_flow_with_switches(&config, &declared);
+        assert_eq!(
+            r_mix.requested_write_switch_node_ids,
+            vec![NodeId::from("agent-writer")]
+        );
+        let plugins = q_mix.agents[0]
+            .overrides
+            .as_ref()
+            .and_then(|o| o.plugins.as_ref());
+        assert_eq!(
+            plugins
+                .and_then(|p| p.get(&notes_pid))
+                .and_then(|p| p.switches.as_ref())
+                .and_then(|s| s.0.get("use_notes")),
+            Some(&true)
+        );
+        assert_eq!(
+            plugins
+                .and_then(|p| p.get(&notes_pid))
+                .and_then(|p| p.switches.as_ref())
+                .and_then(|s| s.0.get("save_notes")),
+            Some(&false)
+        );
+        assert_eq!(
+            plugins
+                .and_then(|p| p.get(&unknown_pid))
+                .and_then(|p| p.switches.as_ref())
+                .and_then(|s| s.0.get("other")),
+            Some(&false)
         );
     }
 }

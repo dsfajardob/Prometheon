@@ -337,8 +337,12 @@ fn package_dir(cfg: &LibrarySourcesConfigFile, r: &InstalledPluginRecord) -> Opt
     .map(PathBuf::from)
 }
 
-/// `raw` with every host grant and YOLO switch at its safe value.
-fn safe_defaults(kind: DefKind, raw: &str) -> String {
+/// `raw` with every write-capable (or unknown-plugin) switch and YOLO switch at its safe value.
+fn safe_defaults(
+    kind: DefKind,
+    raw: &str,
+    declared: &[(&PluginId, &[flow_contracts::PluginAgentSwitchDef])],
+) -> String {
     let Ok(mut v) = serde_json::from_str::<Value>(raw) else {
         return raw.to_owned();
     };
@@ -346,12 +350,17 @@ fn safe_defaults(kind: DefKind, raw: &str) -> String {
         match kind {
             DefKind::Agents => {
                 if let Some(plugins) = o.get_mut("plugins").and_then(Value::as_object_mut) {
-                    for entry in plugins.values_mut() {
+                    for (pid, entry) in plugins.iter_mut() {
+                        let plugin_id = PluginId::new(pid.clone());
                         if let Some(switches) =
                             entry.get_mut("switches").and_then(Value::as_object_mut)
                         {
-                            for v in switches.values_mut() {
-                                if v.as_bool() == Some(true) {
+                            for (sid, v) in switches.iter_mut() {
+                                if v.as_bool() == Some(true)
+                                    && flow_engine::plugin_enablement::switch_may_write(
+                                        &plugin_id, sid, declared,
+                                    )
+                                {
                                     *v = Value::Bool(false);
                                 }
                             }
@@ -362,7 +371,9 @@ fn safe_defaults(kind: DefKind, raw: &str) -> String {
                     Value::Object(o.clone()),
                 ) {
                     for (k, v) in &parsed.extra {
-                        if v.as_bool() == Some(true) {
+                        if v.as_bool() == Some(true)
+                            && flow_engine::plugin_enablement::legacy_switch_may_write(k, declared)
+                        {
                             o.remove(k);
                         }
                     }
@@ -387,6 +398,11 @@ fn safe_defaults(kind: DefKind, raw: &str) -> String {
 /// approved for its files as they are now and on at app level whose package is on this machine
 /// (a local or bundled folder). Plugins that are off are not read at all.
 pub(crate) fn layer(data_dir: &Path, kind: DefKind) -> Vec<(String, String)> {
+    let declared = crate::plugin_context::installed_plugin_switches(data_dir);
+    let declared_refs: Vec<(&PluginId, &[flow_contracts::PluginAgentSwitchDef])> = declared
+        .iter()
+        .map(|(id, defs)| (id, defs.as_slice()))
+        .collect();
     let mut out = Vec::new();
     for (id, dir, manifest) in active(data_dir, kind) {
         let Ok(files) = read_contributed(&dir, &manifest) else {
@@ -394,7 +410,7 @@ pub(crate) fn layer(data_dir: &Path, kind: DefKind) -> Vec<(String, String)> {
         };
         for c in files.into_iter().filter(|c| c.kind == kind) {
             let label = format!("{LABEL_PREFIX}{id}/{}", c.rel);
-            out.push((label, safe_defaults(kind, &c.raw)));
+            out.push((label, safe_defaults(kind, &c.raw, &declared_refs)));
         }
     }
     out
@@ -482,11 +498,13 @@ pub(crate) fn source_plugin_id(label: &str) -> Option<PluginId> {
     Some(PluginId::new(rest.split_once('/')?.0))
 }
 
-/// Rebuilds the agent index, so the layer follows the plugins' state.
+/// Rebuilds the agent and disk-flow indexes so contributed definitions and legacy switch
+/// migrations follow the installed plugins' state.
 pub(crate) async fn reindex(st: &AppState) -> Result<(), DaemonError> {
     let _guard = crate::definition_history::lock_definition_writes().await;
     let registry = st.harness_registry.as_ref();
-    crate::agent_configs::seed_preconfigured_agents(&st.db, &st.data_dir, registry).await
+    crate::agent_configs::seed_preconfigured_agents(&st.db, &st.data_dir, registry).await?;
+    crate::flow_configs::sync_disk_flows_into_db(&st.db, &st.data_dir).await
 }
 
 fn contributed_ids(m: Option<&PrometheonPluginManifest>, kind: DefKind) -> Vec<String> {

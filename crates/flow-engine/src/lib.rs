@@ -196,7 +196,7 @@ pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
 pub use flow_overview::build_flow_overview;
 pub use flow_portability::{
     collect_secret_pattern_hits, has_secret_line_marker, prepare_flow_export,
-    quarantine_imported_flow, quarantine_imported_graph,
+    quarantine_imported_flow, quarantine_imported_flow_with_switches, quarantine_imported_graph,
 };
 pub use flow_tree_bundle::{
     BundledFlowImportPlan, PlannedBundledFlow, build_flow_tree_bundle, compute_flow_use_counts,

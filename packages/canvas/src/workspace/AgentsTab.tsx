@@ -1197,7 +1197,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     event: FormEvent<HTMLFormElement>,
   ): Promise<void> {
     event.preventDefault();
-    const parsed = parseAndValidateAgentConfigJson(importJsonText);
+    const parsed = parseAndValidateAgentConfigJson(importJsonText, Date.now(), installedPlugins);
     if (!parsed.ok) {
       setImportErrors(parsed.errors);
       return;

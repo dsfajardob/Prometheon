@@ -1,3 +1,7 @@
+import {
+  KNOWN_AGENT_OVERRIDE_KEYS,
+  extractLegacySwitchBooleans,
+} from '@prometheon/contracts';
 import type {
   AfterCadence,
   AgentNotRunnableReason,
@@ -696,6 +700,10 @@ export function parseAgentOverride(value: unknown, field: string): AgentOverride
   if (rec.env_names !== undefined) out.env_names = rec.env_names === null ? null : expectStringArray(rec.env_names, `${field}.env_names`);
   if (rec.enabled !== undefined) out.enabled = expectNullableBoolean(rec.enabled, `${field}.enabled`);
   if (rec.asset_output_path !== undefined) out.asset_output_path = expectNullableString(rec.asset_output_path, `${field}.asset_output_path`);
+  const legacySwitches = extractLegacySwitchBooleans(rec, KNOWN_AGENT_OVERRIDE_KEYS);
+  if (Object.keys(legacySwitches).length > 0) {
+    Object.assign(out, legacySwitches);
+  }
   return out;
 }
 

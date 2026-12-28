@@ -18,15 +18,17 @@ import {
 } from '@prometheon/contracts';
 import {
   agentConfigFileToProfile,
+  parseAndValidateAgentConfigJson,
   useOverridesStore,
   usePluginsStore,
 } from '@prometheon/domain';
-import type { OverridesApiClient } from '@prometheon/domain';
+import type { HarnessConfigApiClient, OverridesApiClient } from '@prometheon/domain';
 import { AgentProfileForm } from '@prometheon/nodes';
 import { createDefaultPluginRegistry } from '../registry';
 import { LazyInspectorHost } from '../LazyInspectorHost';
 import { FlowImportModal } from '../flows/FlowImportModal';
 import { NewSessionModal } from '../session/NewSessionModal';
+import { AgentsTab } from '../workspace/AgentsTab';
 import { ProjectAgentsOverridesView } from '../workspace/ProjectAgentsOverridesView';
 
 const HARNESS: HarnessOverview = {
@@ -555,5 +557,213 @@ describe('Plugin-declared agent switches (1440x900)', () => {
         ? openedNode.kind.Agent.overrides?.plugins?.['notes']?.switches?.['save_notes']
         : undefined,
     ).toBe(false);
+  });
+
+  it('keeps known read-only (writes: false) switches true and unquarantined in FlowImportModal while forcing writes: true off', async () => {
+    usePluginsStore.setState({ installed: [makePlugin('on')] });
+    const roOnlyFlow: FlowConfigFile = {
+      schema_version: 1,
+      flow_id: 'flw_ro_only',
+      name: 'Read-Only Switch Flow',
+      description: 'Only enables read-only use_notes',
+      engine_class: 'TurnRoundFlowEngine',
+      is_template: false,
+      start_node: { node_id: 'start_1', label: 'Start', position: { x: 0, y: 0 } },
+      end_node: { node_id: 'end_1', label: 'End', position: { x: 400, y: 0 } },
+      turns: [{ id: 'step_1', order_index: 1, title: 'Step 1', description: 'Step 1', output_name: 'out', output_kind: 'Text' }],
+      inputs: [],
+      loops: [],
+      agents: [
+        {
+          node_id: 'reader_1',
+          label: 'Note Reader',
+          turn_id: 'step_1',
+          position: { x: 200, y: 0 },
+          output_globs: [],
+          overrides: { plugins: { notes: { switches: { use_notes: true } } } },
+        },
+      ],
+      connections: [{ id: 'e1', from_node: 'start_1', from_port: 'out', to_node: 'reader_1', to_port: 'prompt', kind: 'Forward', interaction: 'OutputHandoff' }],
+    };
+    const onClose = vi.fn();
+    render(
+      <FlowImportModal
+        isOpen={true}
+        onClose={onClose}
+        onImportValidatedFlow={vi.fn()}
+        onOpenFlowInEditor={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByTestId('flow-import-json-textarea'), {
+      target: { value: JSON.stringify(roOnlyFlow) },
+    });
+    fireEvent.click(screen.getByTestId('flow-import-submit'));
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId('flow-import-quarantine-checklist')).toBeNull();
+    cleanup();
+
+    // Mixed read-only + write: leaving write unticked forces save_notes=false but preserves use_notes=true.
+    const mixedFlow: FlowConfigFile = {
+      ...roOnlyFlow,
+      flow_id: 'flw_mixed_switches',
+      agents: [
+        {
+          node_id: 'mixed_1',
+          label: 'Mixed',
+          turn_id: 'step_1',
+          position: { x: 200, y: 0 },
+          output_globs: [],
+          overrides: { plugins: { notes: { switches: { save_notes: true, use_notes: true } } } },
+        },
+      ],
+      connections: [{ id: 'e1', from_node: 'start_1', from_port: 'out', to_node: 'mixed_1', to_port: 'prompt', kind: 'Forward', interaction: 'OutputHandoff' }],
+    };
+    const onOpenMixed = vi.fn<(flow: FlowGraph) => void>();
+    render(
+      <FlowImportModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onImportValidatedFlow={vi.fn()}
+        onOpenFlowInEditor={onOpenMixed}
+      />,
+    );
+    fireEvent.change(screen.getByTestId('flow-import-json-textarea'), {
+      target: { value: JSON.stringify(mixedFlow) },
+    });
+    fireEvent.click(screen.getByTestId('flow-import-submit'));
+    const checkbox = await screen.findByTestId<HTMLInputElement>('quarantine-write-switch-checkbox-mixed_1');
+    expect(checkbox.checked).toBe(false);
+    fireEvent.click(screen.getByTestId('quarantine-review-in-flow'));
+    expect(onOpenMixed).toHaveBeenCalledTimes(1);
+    const openedNode = onOpenMixed.mock.calls[0]?.[0].nodes.find((n) => n.id === 'mixed_1');
+    const switches = openedNode !== undefined && 'Agent' in openedNode.kind
+      ? openedNode.kind.Agent.overrides?.plugins?.['notes']?.switches
+      : undefined;
+    expect(switches).toEqual({ save_notes: false, use_notes: true });
+  });
+
+  it('preserves legacy top-level boolean switch keys on AgentsTab and FlowImportModal JSON import', async () => {
+    const installed = [makePlugin('on')];
+    usePluginsStore.setState({ installed });
+
+    // 1. AgentsTab JSON import sends legacy top-level booleans intact to daemon AND migrates offline.
+    const legacyAgentJson = JSON.stringify({
+      schema_version: 1,
+      agent_id: 'agt_legacy_ui',
+      name: 'Legacy UI Agent',
+      role: 'Builder',
+      category: 'Dev',
+      harness_class: 'ClaudeCodeHarness',
+      provider: 'ClaudeCode',
+      model: 'claude-sonnet-4-6',
+      system_prompt: 'Sys',
+      main_prompt: 'Main',
+      output_contract: { kind: 'text', expected_files: [] },
+      tools: { read: true, edit: false, shell: false, web: false, library_item_ids: [] },
+      fallback_models: [],
+      fallback_when_judging: false,
+      capabilities: [],
+      budgets: { timeout_secs: 300, max_turns: null, max_consults: null },
+      save_notes: true,
+      use_notes: false,
+    });
+    const parsedAgent = parseAndValidateAgentConfigJson(legacyAgentJson, 100, installed);
+    expect(parsedAgent.ok).toBe(true);
+    if (parsedAgent.ok) {
+      expect(parsedAgent.profile.ui_meta?.plugins?.['notes']?.switches).toEqual({
+        save_notes: true,
+        use_notes: false,
+      });
+      expect(JSON.parse(JSON.stringify(parsedAgent.config))).toMatchObject({
+        save_notes: true,
+        use_notes: false,
+      });
+    }
+
+    const importAgentConfig = vi.fn<(cfg: AgentConfigFile) => Promise<AgentProfile>>(async (cfg) =>
+      agentConfigFileToProfile(cfg, 100, installed),
+    );
+    const harnessClient: HarnessConfigApiClient = {
+      listHarnesses: vi.fn(async () => [HARNESS]),
+      refreshHarnesses: vi.fn(async () => [HARNESS]),
+      seedDefaultAgents: vi.fn(async () => []),
+      getAgentConfigFile: vi.fn(),
+      runHarnessCommand: vi.fn(),
+      listFlowGraphTemplates: vi.fn(async () => []),
+      importAgentConfig,
+    };
+    render(
+      <AgentsTab
+        projectId={null}
+        agents={[]}
+        onRefreshHarnesses={vi.fn()}
+        onCreateAgent={vi.fn()}
+        onUpdateAgent={vi.fn()}
+        onDuplicateAgent={vi.fn()}
+        onDeleteAgent={vi.fn()}
+        harnessClient={harnessClient}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('agents-more-actions'));
+    fireEvent.click(screen.getByTestId('agents-import-json-button'));
+    fireEvent.change(screen.getByTestId('agent-import-json-textarea'), {
+      target: { value: legacyAgentJson },
+    });
+    fireEvent.click(screen.getByTestId('agent-import-submit'));
+    await waitFor(() => {
+      expect(importAgentConfig).toHaveBeenCalledTimes(1);
+    });
+    expect(JSON.parse(JSON.stringify(importAgentConfig.mock.calls[0]?.[0]))).toMatchObject({
+      save_notes: true,
+      use_notes: false,
+    });
+    cleanup();
+
+    // 2. FlowImportModal preserves legacy top-level booleans on node overrides and quarantines write switches.
+    const legacyFlowJson = JSON.stringify({
+      schema_version: 1,
+      flow_id: 'flw_legacy_ui',
+      name: 'Legacy UI Flow',
+      description: 'Legacy top-level booleans in node overrides',
+      engine_class: 'TurnRoundFlowEngine',
+      is_template: false,
+      start_node: { node_id: 'start_1', label: 'Start', position: { x: 0, y: 0 } },
+      end_node: { node_id: 'end_1', label: 'End', position: { x: 400, y: 0 } },
+      turns: [{ id: 'step_1', order_index: 1, title: 'Step 1', description: 'Step 1', output_name: 'out', output_kind: 'Text' }],
+      inputs: [],
+      loops: [],
+      agents: [
+        {
+          node_id: 'legacy_writer',
+          label: 'Legacy Writer',
+          turn_id: 'step_1',
+          position: { x: 200, y: 0 },
+          output_globs: [],
+          overrides: { save_notes: true, use_notes: false },
+        },
+      ],
+      connections: [{ id: 'e1', from_node: 'start_1', from_port: 'out', to_node: 'legacy_writer', to_port: 'prompt', kind: 'Forward', interaction: 'OutputHandoff' }],
+    });
+    const onImportFlow = vi.fn();
+    render(
+      <FlowImportModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onImportValidatedFlow={onImportFlow}
+        onOpenFlowInEditor={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByTestId('flow-import-json-textarea'), {
+      target: { value: legacyFlowJson },
+    });
+    fireEvent.click(screen.getByTestId('flow-import-submit'));
+    const legacyCheckbox = await screen.findByTestId<HTMLInputElement>('quarantine-write-switch-checkbox-legacy_writer');
+    expect(legacyCheckbox.checked).toBe(false);
+    expect(onImportFlow).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(JSON.stringify(onImportFlow.mock.calls[0]?.[0]))).toMatchObject({
+      agents: [{ overrides: { save_notes: true, use_notes: false } }],
+    });
   });
 });

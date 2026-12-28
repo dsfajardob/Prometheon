@@ -1,12 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
+import {
+  KNOWN_AGENT_OVERRIDE_KEYS,
+  extractLegacySwitchBooleans,
+  isLegacySwitchWritable,
+  isPluginSwitchWritable,
+  migrateLegacySwitchBooleans,
+} from '@prometheon/contracts';
 import type {
+  AgentOverride,
   BundledFlowImportResponse,
   FlowConfigFile,
   FlowGraph,
   FlowTreeBundle,
   ImportQuarantineReport,
   NodeId,
+  PluginListEntry,
 } from '@prometheon/contracts';
 import {
   FlowApiError,
@@ -16,6 +25,7 @@ import {
   parseAndValidateFlowConfigJson,
   parseAndValidateFlowTreeBundleJson,
   turnRoundFlowEngine,
+  usePluginsStore,
 } from '@prometheon/domain';
 import type { HarnessConfigApiClient, ImportFlowResult } from '@prometheon/domain';
 import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, formatNumber, useI18n } from '@prometheon/ui';
@@ -59,22 +69,46 @@ interface QuarantineReviewState {
 }
 
 function forcePluginSwitchesOff(
-  ov: import('@prometheon/contracts').AgentOverride | null | undefined,
-): import('@prometheon/contracts').AgentOverride | undefined {
+  ov: AgentOverride | null | undefined,
+  installedPlugins: readonly PluginListEntry[],
+): AgentOverride | undefined {
   if (ov == null) return undefined;
-  if (ov.plugins == null) return ov;
-  const plugins = Object.fromEntries(
-    Object.entries(ov.plugins).map(([pid, entry]) => [
-      pid,
-      entry.switches != null
-        ? { ...entry, switches: Object.fromEntries(Object.entries(entry.switches).map(([sid]) => [sid, false])) }
-        : entry,
-    ]),
-  );
-  return { ...ov, plugins };
+  const legacy = extractLegacySwitchBooleans(ov, KNOWN_AGENT_OVERRIDE_KEYS);
+  const migratedPlugins =
+    Object.keys(legacy).length > 0
+      ? migrateLegacySwitchBooleans(legacy, ov.plugins, installedPlugins)
+      : ov.plugins;
+  const plugins =
+    migratedPlugins != null
+      ? Object.fromEntries(
+          Object.entries(migratedPlugins).map(([pid, entry]) => [
+            pid,
+            entry.switches != null
+              ? {
+                  ...entry,
+                  switches: Object.fromEntries(
+                    Object.entries(entry.switches).map(([sid, val]) => [
+                      sid,
+                      val && isPluginSwitchWritable(installedPlugins, pid, sid) ? false : val,
+                    ]),
+                  ),
+                }
+              : entry,
+          ]),
+        )
+      : migratedPlugins;
+  const cleanedEntries = Object.entries(ov).filter(([k, v]) => {
+    if (KNOWN_AGENT_OVERRIDE_KEYS.has(k)) return true;
+    return !(v === true && isLegacySwitchWritable(installedPlugins, k));
+  });
+  const base: AgentOverride = Object.fromEntries(cleanedEntries);
+  return { ...base, ...(plugins != null ? { plugins } : {}) };
 }
 
-function applyWriteSwitchApprovals(review: QuarantineReviewState): { readonly flow: FlowGraph; readonly config: FlowConfigFile } {
+function applyWriteSwitchApprovals(
+  review: QuarantineReviewState,
+  installedPlugins: readonly PluginListEntry[],
+): { readonly flow: FlowGraph; readonly config: FlowConfigFile } {
   const grantIds = new Set(review.result.quarantine?.requested_write_switch_node_ids ?? []);
   if (grantIds.size === 0) return { flow: review.result.flow, config: review.config };
   const originalById = new Map(review.config.agents.map((a) => [a.node_id, a.overrides]));
@@ -92,7 +126,9 @@ function applyWriteSwitchApprovals(review: QuarantineReviewState): { readonly fl
     nodes: review.result.flow.nodes.map((node) => {
       if (!('Agent' in node.kind) || !grantIds.has(node.id)) return node;
       const approved = review.writeSwitchApprovals[node.id] === true;
-      const nextOv = approved ? (originalById.get(node.id) ?? node.kind.Agent.overrides) : forcePluginSwitchesOff(node.kind.Agent.overrides);
+      const nextOv = approved
+        ? (originalById.get(node.id) ?? node.kind.Agent.overrides)
+        : forcePluginSwitchesOff(node.kind.Agent.overrides, installedPlugins);
       return { ...node, kind: { Agent: { ...node.kind.Agent, ...(nextOv !== undefined ? { overrides: nextOv } : {}) } } };
     }),
   };
@@ -101,7 +137,7 @@ function applyWriteSwitchApprovals(review: QuarantineReviewState): { readonly fl
     agents: review.config.agents.map((agent) => {
       if (!grantIds.has(agent.node_id)) return agent;
       const approved = review.writeSwitchApprovals[agent.node_id] === true;
-      const nextOv = approved ? agent.overrides : forcePluginSwitchesOff(agent.overrides);
+      const nextOv = approved ? agent.overrides : forcePluginSwitchesOff(agent.overrides, installedPlugins);
       return { ...agent, ...(nextOv !== undefined ? { overrides: nextOv } : {}) };
     }),
   };
@@ -338,6 +374,7 @@ export function FlowImportModal(
   const [asTemplate, setAsTemplate] = useState<boolean>(false);
   const [errors, setErrors] = useState<readonly string[]>([]);
   const { t } = useI18n();
+  const installedPlugins = usePluginsStore((s) => s.installed);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [quarantineReview, setQuarantineReview] =
     useState<QuarantineReviewState | null>(null);
@@ -462,14 +499,14 @@ export function FlowImportModal(
       let importResult: ImportFlowResult;
       if (onImportValidatedFlow !== undefined) {
         const res = await onImportValidatedFlow(resolvedConfig, resolvedGraph, asTemplate);
-        importResult = res ?? { flow: resolvedGraph, quarantine: deriveQuarantineReportFromFlowConfig(resolvedConfig, resolvedGraph) };
+        importResult = res ?? { flow: resolvedGraph, quarantine: deriveQuarantineReportFromFlowConfig(resolvedConfig, resolvedGraph, undefined, installedPlugins) };
       } else if (harnessClient?.importFlowConfigWithReport !== undefined) {
         importResult = await harnessClient.importFlowConfigWithReport(resolvedConfig, asTemplate);
       } else if (harnessClient?.importFlowConfig !== undefined) {
         const flow = await harnessClient.importFlowConfig(resolvedConfig, asTemplate);
-        importResult = { flow, quarantine: deriveQuarantineReportFromFlowConfig(resolvedConfig, flow) };
+        importResult = { flow, quarantine: deriveQuarantineReportFromFlowConfig(resolvedConfig, flow, undefined, installedPlugins) };
       } else {
-        importResult = { flow: resolvedGraph, quarantine: deriveQuarantineReportFromFlowConfig(resolvedConfig, resolvedGraph) };
+        importResult = { flow: resolvedGraph, quarantine: deriveQuarantineReportFromFlowConfig(resolvedConfig, resolvedGraph, undefined, installedPlugins) };
       }
       const renamedFrom = importResult.renamed_from
         ?? (importResult.flow.name !== resolvedConfig.name ? resolvedConfig.name : undefined);
@@ -498,7 +535,7 @@ export function FlowImportModal(
     if (quarantineReview === null) {
       return;
     }
-    const { flow, config } = applyWriteSwitchApprovals(quarantineReview);
+    const { flow, config } = applyWriteSwitchApprovals(quarantineReview, installedPlugins);
     openFlow(flow, config, quarantineReview.asTemplate);
   };
 

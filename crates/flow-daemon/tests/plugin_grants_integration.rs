@@ -553,13 +553,15 @@ async fn switches_json_reflects_layers_safety_legacy_files_and_plugin_isolation(
     );
     assert_eq!(wired_plugin_trial, None);
 
-    // 4. Unapproved imported flow with legacy top-level boolean in overrides: migrated to
-    //    plugins["echo-switches"].switches, quarantined, and forced save_notes=false at run time.
+    // 4. Unapproved imported flow with BOTH a read-only (`use_notes: true`) and a write
+    //    (`save_notes: true`) legacy top-level boolean in overrides: both migrate to
+    //    `plugins["echo-switches"].switches`, only `save_notes` is quarantined & forced false,
+    //    while read-only `use_notes` stays true on the imported flow.
     let import_json = json!({
         "schema_version": 1,
         "flow_id": "flw_unapproved_import",
         "name": "Imported Flow",
-        "description": "Requests save_notes via legacy field",
+        "description": "Requests save_notes and use_notes via legacy fields",
         "is_template": false,
         "engine_class": "TurnRoundFlowEngine",
         "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
@@ -573,7 +575,7 @@ async fn switches_json_reflects_layers_safety_legacy_files_and_plugin_isolation(
             "agent_id": agent_id,
             "turn_id": "step_1",
             "position": { "x": 200.0, "y": 0.0 },
-            "overrides": { "save_notes": true }
+            "overrides": { "save_notes": true, "use_notes": true }
         }],
         "loops": [],
         "connections": [{
@@ -600,7 +602,8 @@ async fn switches_json_reflects_layers_safety_legacy_files_and_plugin_isolation(
         imported.quarantine.requested_write_switch_node_ids,
         vec![NodeId::from("imp_node")]
     );
-    // Persisted imported flow uses the new plugins[*].switches form (no legacy top-level key).
+    // Persisted imported flow uses the new plugins[*].switches form (no legacy top-level keys);
+    // write switch `save_notes` is quarantined to false while read-only `use_notes` stays true.
     let saved_flow_raw =
         std::fs::read_to_string(data_dir.join("flows/flw_unapproved_import.json"))?;
     let saved_flow_val: Value = serde_json::from_str(&saved_flow_raw)?;
@@ -609,9 +612,68 @@ async fn switches_json_reflects_layers_safety_legacy_files_and_plugin_isolation(
             .get("save_notes")
             .is_none()
     );
+    assert!(
+        saved_flow_val["agents"][0]["overrides"]
+            .get("use_notes")
+            .is_none()
+    );
     assert_eq!(
         saved_flow_val["agents"][0]["overrides"]["plugins"]["echo-switches"]["switches"]["save_notes"],
         json!(false)
+    );
+    assert_eq!(
+        saved_flow_val["agents"][0]["overrides"]["plugins"]["echo-switches"]["switches"]["use_notes"],
+        json!(true)
+    );
+
+    // 4a. Importing a flow with ONLY a read-only (`writes: false`) switch stays unquarantined.
+    let ro_import_json = json!({
+        "schema_version": 1,
+        "flow_id": "flw_readonly_import",
+        "name": "Read-Only Switch Flow",
+        "description": "Only sets use_notes (writes: false)",
+        "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+        "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 400.0, "y": 0.0 } },
+        "rounds": [],
+        "turns": [{ "id": "step_1", "order_index": 1, "title": "Step 1", "description": "Run" }],
+        "inputs": [],
+        "agents": [{
+            "node_id": "ro_node",
+            "label": "SwitchReader",
+            "agent_id": agent_id,
+            "turn_id": "step_1",
+            "position": { "x": 200.0, "y": 0.0 },
+            "overrides": { "plugins": { "echo-switches": { "switches": { "use_notes": true } } } }
+        }],
+        "loops": [],
+        "connections": [{
+            "id": "e_ro",
+            "from_node": "node-start",
+            "from_port": "out",
+            "to_node": "ro_node",
+            "to_port": "prompt",
+            "kind": "Forward",
+            "interaction": "OutputHandoff"
+        }]
+    });
+    let (st, ro_val) = call(
+        &d,
+        Method::POST,
+        "/api/flows/import?include_quarantine=true",
+        Some(ro_import_json),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED, "{ro_val}");
+    let ro_imported: ImportFlowResponse = serde_json::from_value(ro_val)?;
+    assert!(
+        ro_imported
+            .quarantine
+            .requested_write_switch_node_ids
+            .is_empty(),
+        "read-only switch must not trigger write-switch quarantine"
     );
 
     let imp_run = d
@@ -820,6 +882,145 @@ async fn switches_json_reflects_layers_safety_legacy_files_and_plugin_isolation(
         rewritten_legacy["plugins"]["echo-switches"]["switches"]["use_notes"],
         json!(false)
     );
+
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_agent_and_flow_files_indexed_before_plugin_install_migrate_after_install()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let plugins_dir = tmp.path().join("plugins");
+    std::fs::create_dir_all(data_dir.join("agents"))?;
+    std::fs::create_dir_all(data_dir.join("flows"))?;
+
+    // Write legacy agent + flow files on disk BEFORE any switch plugin is installed.
+    std::fs::write(
+        data_dir.join("agents/agt_pre_install.json"),
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1,
+            "agent_id": "agt_pre_install",
+            "name": "Pre-Install Legacy Agent",
+            "role": "Worker",
+            "category": "Dev",
+            "harness_class": "ClaudeCodeHarness",
+            "provider": "ClaudeCode",
+            "model": "claude-sonnet-4-6",
+            "system_prompt": "Sys",
+            "main_prompt": "Main",
+            "output_contract": { "kind": "text", "expected_files": [] },
+            "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] },
+            "fallback_models": [],
+            "fallback_when_judging": false,
+            "capabilities": [],
+            "budgets": { "timeout_secs": 300, "max_turns": null, "max_consults": null },
+            "save_notes": true,
+            "use_notes": false
+        }))?,
+    )?;
+    std::fs::write(
+        data_dir.join("flows/flw_pre_install.json"),
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1,
+            "flow_id": "flw_pre_install",
+            "name": "Pre-Install Legacy Flow",
+            "description": "Has legacy switch on node override",
+            "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+            "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 400.0, "y": 0.0 } },
+            "rounds": [],
+            "turns": [{ "id": "step_1", "order_index": 1, "title": "Step 1", "description": "Run" }],
+            "inputs": [],
+            "agents": [{
+                "node_id": "pre_node",
+                "label": "PreNode",
+                "agent_id": "agt_pre_install",
+                "turn_id": "step_1",
+                "position": { "x": 200.0, "y": 0.0 },
+                "overrides": { "save_notes": true, "use_notes": false }
+            }],
+            "loops": [],
+            "connections": [{
+                "id": "e_pre",
+                "from_node": "node-start",
+                "from_port": "out",
+                "to_node": "pre_node",
+                "to_port": "prompt",
+                "kind": "Forward",
+                "interaction": "OutputHandoff"
+            }]
+        }))?,
+    )?;
+
+    // Boot daemon before installing the plugin: both files are indexed without switches yet.
+    let d = support::start_daemon_without_clis(support::accepted(DaemonConfig {
+        data_dir: data_dir.clone(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    }))
+    .await?;
+    let pre_agent = d
+        .state()
+        .db
+        .get_agent(&AgentId::new("agt_pre_install"))
+        .await?
+        .ok_or("pre-install agent missing")?;
+    assert!(
+        pre_agent
+            .ui_meta
+            .as_ref()
+            .and_then(|m| m.plugins.as_ref())
+            .is_none()
+    );
+
+    // Install the switch-declaring plugin: reindex must re-hash and migrate BOTH agent and flow
+    // rows in SQLite from their legacy disk files!
+    let pkg_dir = plugins_dir.join("echo-switches");
+    write_echo_plugin(&pkg_dir, "echo-switches", Some(sample_switches()))?;
+    install_plugin(&d, &pkg_dir).await?;
+
+    let post_agent = d
+        .state()
+        .db
+        .get_agent(&AgentId::new("agt_pre_install"))
+        .await?
+        .ok_or("post-install agent missing")?;
+    let agent_sw = post_agent
+        .ui_meta
+        .as_ref()
+        .and_then(|m| m.plugins.as_ref())
+        .and_then(|p| p.get(&PluginId::new("echo-switches")))
+        .and_then(|ov| ov.switches.as_ref())
+        .ok_or("agent legacy switches did not migrate after plugin install")?;
+    assert_eq!(agent_sw.0.get("save_notes"), Some(&true));
+    assert_eq!(agent_sw.0.get("use_notes"), Some(&false));
+
+    let post_flow = d
+        .state()
+        .db
+        .get_flow(&FlowId::new("flw_pre_install"))
+        .await?
+        .ok_or("post-install flow missing")?;
+    let pre_node = post_flow
+        .nodes
+        .iter()
+        .find(|n| n.id.as_str() == "pre_node")
+        .ok_or("pre_node missing")?;
+    let NodeKind::Agent { overrides, .. } = &pre_node.kind else {
+        return Err(format!("expected Agent node, got {:?}", pre_node.kind).into());
+    };
+    let flow_sw = overrides
+        .as_ref()
+        .and_then(|o| o.plugins.as_ref())
+        .and_then(|p| p.get(&PluginId::new("echo-switches")))
+        .and_then(|ov| ov.switches.as_ref())
+        .ok_or("flow legacy switches did not migrate after plugin install")?;
+    assert_eq!(flow_sw.0.get("save_notes"), Some(&true));
+    assert_eq!(flow_sw.0.get("use_notes"), Some(&false));
 
     d.shutdown().await;
     Ok(())
