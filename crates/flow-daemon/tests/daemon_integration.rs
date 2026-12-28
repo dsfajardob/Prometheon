@@ -6201,3 +6201,188 @@ async fn agent_nodes_run_through_the_invocation_runner_and_their_records_are_rea
     daemon.shutdown().await;
     Ok(())
 }
+
+fn parse_csp_directives(policy: &str) -> std::collections::BTreeMap<&str, Vec<&str>> {
+    policy
+        .split(';')
+        .filter_map(|part| {
+            let mut tokens = part.split_whitespace();
+            let name = tokens.next()?;
+            Some((name, tokens.collect()))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn app_page_and_tauri_fallback_enforce_content_security_policy() -> TestResult {
+    let tmp = TempDir::new()?;
+    let static_dir = tmp.path().join("static-dist");
+    let assets_dir = static_dir.join("assets");
+    tokio::fs::create_dir_all(&assets_dir).await?;
+    tokio::fs::write(
+        static_dir.join("index.html"),
+        "<!doctype html><html><body>Prometheon SPA</body></html>",
+    )
+    .await?;
+    tokio::fs::write(assets_dir.join("app.css"), "body { margin: 0; }").await?;
+
+    let workspace_dir = tmp.path().join("workspace");
+    tokio::fs::create_dir_all(&workspace_dir).await?;
+
+    let daemon = start_test_daemon(&tmp.path().join("data"), Some(static_dir)).await?;
+    let host = daemon.addr().to_string();
+
+    // Index, SPA fallback, and static assets all carry the strict same-origin policy.
+    for path in ["/", "/flows/flow-alpha/runs", "/assets/app.css"] {
+        let (status, headers, _) = send_request(
+            &daemon,
+            Request::builder()
+                .method(Method::GET)
+                .uri(path)
+                .header(header::HOST, &host)
+                .body(Body::empty())?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "path {path}");
+        let csp = headers
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| format!("missing Content-Security-Policy on {path}"))?;
+        assert_eq!(
+            csp,
+            flow_daemon::routes::APP_CONTENT_SECURITY_POLICY,
+            "path {path}"
+        );
+    }
+
+    let app_csp = parse_csp_directives(flow_daemon::routes::APP_CONTENT_SECURITY_POLICY);
+    assert_eq!(app_csp.get("default-src"), Some(&vec!["'self'"]));
+    assert_eq!(
+        app_csp.get("style-src"),
+        Some(&vec!["'self'", "'unsafe-inline'"])
+    );
+    assert_eq!(
+        app_csp.get("img-src"),
+        Some(&vec!["'self'", "data:", "blob:"])
+    );
+    assert_eq!(app_csp.get("font-src"), Some(&vec!["'self'", "data:"]));
+    assert_eq!(app_csp.get("media-src"), Some(&vec!["'self'", "blob:"]));
+    assert_eq!(app_csp.get("connect-src"), Some(&vec!["'self'"]));
+    assert_eq!(app_csp.get("object-src"), Some(&vec!["'none'"]));
+    assert_eq!(app_csp.get("base-uri"), Some(&vec!["'self'"]));
+    assert_eq!(app_csp.get("form-action"), Some(&vec!["'self'"]));
+    assert_eq!(app_csp.get("frame-src"), Some(&vec!["'none'"]));
+    assert_eq!(app_csp.get("frame-ancestors"), Some(&vec!["'none'"]));
+    for (name, values) in &app_csp {
+        for value in values {
+            assert!(
+                !value.contains('*')
+                    && !value.starts_with("http:")
+                    && !value.starts_with("https:")
+                    && !value.starts_with("ws:")
+                    && !value.starts_with("wss:")
+                    && *value != "'unsafe-eval'",
+                "daemon CSP directive {name} must stay same-origin only, found {value}"
+            );
+        }
+    }
+
+    // Stored assets keep their stricter sandbox policy (not overwritten by the SPA policy).
+    let asset = daemon
+        .state()
+        .workspaces
+        .open(&workspace_dir)
+        .await?
+        .asset_store()
+        .put_bytes(
+            b"hello",
+            "hello.txt",
+            AssetKind::Text,
+            "text/plain",
+            &NodeId::from("producer_node"),
+        )
+        .await?;
+    let (asset_status, asset_headers, _) = send_request(
+        &daemon,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/assets/{}", asset.hash))
+            .header(header::HOST, &host)
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(asset_status, StatusCode::OK);
+    assert_eq!(
+        asset_headers
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some("sandbox")
+    );
+
+    // /api/* 404 stays an API response without the SPA policy.
+    let (api_status, api_headers, _) = send_request(
+        &daemon,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/unknown-route")
+            .header(header::HOST, &host)
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(api_status, StatusCode::NOT_FOUND);
+    assert!(api_headers.get(header::CONTENT_SECURITY_POLICY).is_none());
+
+    // Tauri fallback CSP is non-null, carries the same directives, and allows loopback only.
+    let tauri_conf: serde_json::Value =
+        serde_json::from_str(include_str!("../../flow-tauri/tauri.conf.json"))?;
+    let tauri_csp_str = tauri_conf["app"]["security"]["csp"]
+        .as_str()
+        .ok_or("crates/flow-tauri/tauri.conf.json app.security.csp must be a string")?;
+    let tauri_csp = parse_csp_directives(tauri_csp_str);
+    for (dir, required) in [
+        ("default-src", &["'self'"][..]),
+        ("style-src", &["'self'", "'unsafe-inline'"][..]),
+        ("img-src", &["'self'", "data:", "blob:"][..]),
+        ("font-src", &["'self'", "data:"][..]),
+        ("media-src", &["'self'", "blob:"][..]),
+        ("connect-src", &["'self'"][..]),
+        ("object-src", &["'none'"][..]),
+        ("base-uri", &["'self'"][..]),
+        ("form-action", &["'self'"][..]),
+        ("frame-src", &["'none'"][..]),
+    ] {
+        let actual = tauri_csp
+            .get(dir)
+            .ok_or_else(|| format!("tauri.conf.json CSP missing {dir}"))?;
+        for token in required {
+            assert!(
+                actual.contains(token),
+                "tauri.conf.json CSP {dir} missing {token}: {actual:?}"
+            );
+        }
+    }
+    for (name, values) in &tauri_csp {
+        for value in values {
+            assert_ne!(*value, "'unsafe-eval'", "tauri CSP {name}");
+            assert!(!value.starts_with("https:"), "tauri CSP {name}: {value}");
+            assert!(!value.starts_with("wss:"), "tauri CSP {name}: {value}");
+            if let Some(rest) = value
+                .strip_prefix("http://")
+                .or_else(|| value.strip_prefix("ws://"))
+            {
+                assert!(
+                    rest == "127.0.0.1:*" || rest == "localhost:*",
+                    "tauri CSP {name} allows non-loopback source {value}"
+                );
+            } else {
+                assert!(
+                    !value.contains('*'),
+                    "tauri CSP {name} contains wildcard {value}"
+                );
+            }
+        }
+    }
+
+    daemon.shutdown().await;
+    Ok(())
+}
