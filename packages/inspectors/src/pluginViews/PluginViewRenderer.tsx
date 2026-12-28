@@ -59,19 +59,19 @@ function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'grap
     return { labels: new Map(props.data.nodes.map((n) => [n.id, n.label])), outgoing: out };
   }, [props.data]);
   return (
-    <ol className="space-y-2 text-sm" data-testid="plugin-view-graph">
+    <ol className="min-w-0 space-y-2 text-sm" data-testid="plugin-view-graph">
       {props.data.nodes.map((node) => {
         const out = outgoing.get(node.id) ?? [];
         return (
-          <li key={node.id} id={domId(node.id)} tabIndex={-1} {...part('row')} className="rounded-md px-2 py-1 focus:bg-muted/50 focus:outline-none">
-            <span className="font-medium text-foreground">{node.label}</span>
+          <li key={node.id} id={domId(node.id)} tabIndex={-1} {...part('row')} className="min-w-0 break-words rounded-md px-2 py-1 focus:bg-muted/50 focus:outline-none">
+            <span className="break-words font-medium text-foreground">{node.label}</span>
             {out.length > 0 ? (
-              <span className="ml-2 text-muted-foreground">
+              <span className="ml-2 break-words text-muted-foreground">
                 {t('pluginView.leadsTo')}
                 {out.map((edge, i) => (
                   <span key={`${edge.to}-${String(i)}`}>
                     {i > 0 ? ', ' : null}
-                    <Button variant="link" size="xs" onClick={(): void => { document.getElementById(domId(edge.to))?.focus(); }}>
+                    <Button variant="link" size="xs" className="h-auto min-h-6 max-w-full whitespace-normal break-all text-left" onClick={(): void => { document.getElementById(domId(edge.to))?.focus(); }}>
                       {labels.get(edge.to) ?? edge.to}
                     </Button>
                     {edge.label != null ? ` (${edge.label})` : null}
@@ -93,7 +93,8 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
   switch (data.kind) {
     case 'table':
       return (
-        <div className="space-y-1">
+        <div className="min-w-0 space-y-1">
+        <div className="overflow-x-auto">
         <table {...part('table')} className="w-full text-left text-sm tabular-nums" data-testid="plugin-view-table">
           <thead className="text-muted-foreground"><tr {...part('table-row')}>{data.columns.map((c, i) => <th key={i} {...part('table-cell', { variant: 'head' })} className="px-2 py-1 font-medium">{c}</th>)}</tr></thead>
           <tbody>
@@ -102,6 +103,7 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
             ))}
           </tbody>
         </table>
+        </div>
         {data.rows.length > MAX_TABLE_ROWS ? (
           <p className="text-xs text-muted-foreground tabular-nums">{t('pluginView.showing', { shown: formatNumber(MAX_TABLE_ROWS, locale), total: formatNumber(data.rows.length, locale) })}</p>
         ) : null}
@@ -109,21 +111,21 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
       );
     case 'key_value':
       return (
-        <dl className="grid grid-cols-[minmax(0,12rem)_1fr] gap-x-4 gap-y-1 text-sm" data-testid="plugin-view-key-value">
+        <dl className="grid min-w-0 grid-cols-[minmax(0,12rem)_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm" data-testid="plugin-view-key-value">
           {data.entries.map((e, i) => [
-            <dt key={`k${String(i)}`} className="text-muted-foreground">{e.label}</dt>,
-            <dd key={`v${String(i)}`} className="text-foreground tabular-nums">{e.value}</dd>,
+            <dt key={`k${String(i)}`} className="min-w-0 break-words text-muted-foreground">{e.label}</dt>,
+            <dd key={`v${String(i)}`} className="min-w-0 break-words text-foreground tabular-nums">{e.value}</dd>,
           ])}
         </dl>
       );
     case 'cards':
       return (
-        <div className="grid grid-cols-2 gap-3" data-testid="plugin-view-cards">
+        <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-3" data-testid="plugin-view-cards">
           {data.cards.map((card, i) => (
-            <Card key={i}>
-              <CardHeader>
-                <CardTitle>{card.title}</CardTitle>
-                {card.body != null ? <CardDescription>{card.body}</CardDescription> : null}
+            <Card key={i} className="min-w-0">
+              <CardHeader className="min-w-0">
+                <CardTitle className="break-words">{card.title}</CardTitle>
+                {card.body != null ? <CardDescription className="break-words">{card.body}</CardDescription> : null}
                 {(card.badges ?? []).length > 0 ? (
                   <div className="flex flex-wrap gap-1">{(card.badges ?? []).map((b) => <Badge key={b}>{b}</Badge>)}</div>
                 ) : null}
@@ -133,12 +135,12 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
         </div>
       );
     case 'text':
-      return <p className="whitespace-pre-wrap text-sm text-foreground" data-testid="plugin-view-text">{data.text}</p>;
+      return <p className="min-w-0 break-words whitespace-pre-wrap text-sm text-foreground" data-testid="plugin-view-text">{data.text}</p>;
     case 'diff':
       return (
-        <div className="space-y-2" data-testid="plugin-view-diff">
-          {data.path != null ? <p className="font-mono text-xs text-muted-foreground">{data.path}</p> : null}
-          <div className="grid grid-cols-2 gap-3">
+        <div className="min-w-0 space-y-2" data-testid="plugin-view-diff">
+          {data.path != null ? <p className="min-w-0 break-all font-mono text-xs text-muted-foreground">{data.path}</p> : null}
+          <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-3">
             {([[t('mediaCompare.before'), data.before], [t('mediaCompare.after'), data.after]] as const).map(([label, text]) => (
               <div key={label} className="min-w-0 space-y-1">
                 <p className="text-xs text-muted-foreground">{label}</p>
@@ -150,15 +152,15 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
       );
     case 'trace':
       return (
-        <ol className="space-y-1 text-sm" data-testid="plugin-view-trace">
+        <ol className="min-w-0 space-y-1 text-sm" data-testid="plugin-view-trace">
           {data.steps.map((step, i) => (
-            <li key={i} {...part('row')} className="flex gap-3">
+            <li key={i} {...part('row')} className="flex min-w-0 gap-3">
               <span className="w-6 shrink-0 text-muted-foreground tabular-nums">{i + 1}</span>
-              <span className="min-w-0 flex-1">
-                <span className="text-foreground">{step.label}</span>
-                {step.detail != null ? <span className="block text-muted-foreground">{step.detail}</span> : null}
+              <span className="min-w-0 flex-1 break-words">
+                <span className="break-words text-foreground">{step.label}</span>
+                {step.detail != null ? <span className="block break-words text-muted-foreground">{step.detail}</span> : null}
               </span>
-              {step.at_utc_ms != null ? <span className="text-xs text-muted-foreground tabular-nums">{formatTime(step.at_utc_ms, locale)}</span> : null}
+              {step.at_utc_ms != null ? <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatTime(step.at_utc_ms, locale)}</span> : null}
             </li>
           ))}
         </ol>
@@ -246,16 +248,16 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   );
 
   return (
-    <section {...part('plugin-surface')} className="space-y-3" data-testid={`plugin-surface-${surface.id}`}>
+    <section {...part('plugin-surface')} className="min-w-0 space-y-3" data-testid={`plugin-surface-${surface.id}`}>
       <SectionHeading title={surface.title} actions={actionBar} />
       {actions.filter(needsForm).map((a) => (
-        <p key={a.id} className="text-xs text-muted-foreground" data-testid={`plugin-action-needs-form-${a.id}`}>{`${a.label}: ${t('pluginView.needsForm')}`}</p>
+        <p key={a.id} className="break-words text-xs text-muted-foreground" data-testid={`plugin-action-needs-form-${a.id}`}>{`${a.label}: ${t('pluginView.needsForm')}`}</p>
       ))}
-      {noticeText !== null ? <p role="status" className="text-sm text-muted-foreground">{noticeText}</p> : null}
+      {noticeText !== null ? <p role="status" className="break-words text-sm text-muted-foreground">{noticeText}</p> : null}
       {unavailable !== null ? (
-        <p className="text-sm text-muted-foreground">{unavailable}</p>
+        <p className="break-words text-sm text-muted-foreground">{unavailable}</p>
       ) : loadError !== null ? (
-        <p className="text-sm text-status-error">{loadError}</p>
+        <p className="break-words text-sm text-status-error">{loadError}</p>
       ) : data === null ? (
         <p className="text-sm text-muted-foreground">{t('ui.common.loading')}</p>
       ) : (
