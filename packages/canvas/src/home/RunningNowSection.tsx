@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { AgentId, AgentProfile, ProjectId, Session, SessionId, SessionViewTab, TurnStatus } from '@prometheon/contracts';
 import { computeRunningNowStrips, useAgentRosterStore } from '@prometheon/domain';
-import { IdenticonAvatar, SectionHeading, Segments, StatusIndicator, agentAvatarSrc, useAgentAvatarUrls, useI18n, useThemeSlot } from '@prometheon/ui';
+import { Annotation, IdenticonAvatar, SectionHeading, Segments, StatusIndicator, agentAvatarSrc, useAgentAvatarUrls, useI18n, useThemeSlot } from '@prometheon/ui';
 import type { SegmentState, StatusShape } from '@prometheon/ui';
 import { daemonAgentAvatarUrls } from '../agentAvatarUrls';
 import { useMinuteNow } from './NeedsYouSection';
@@ -109,13 +109,26 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
   );
   const agents = useWithProjectAgents(props.agents, projectIds, props.agentsClient);
   const { t } = useI18n();
+  const homeLayout = useThemeSlot('home.layout');
   const presentation = useThemeSlot('home.sessions');
   const tileColumns = useThemeSlot('tiles.columns');
   if (strips.length === 0) return null;
+  const liveNote = homeLayout === 'hero' ? null : (
+    <Annotation
+      anchor="home.live"
+      count={strips.length}
+      arrow="left"
+      repeatsVisibleText
+      testId="annotation-running-live"
+    />
+  );
   if (presentation === 'tiles' || presentation === 'table') {
     return (
       <section data-testid="home-section-running-now" data-sessions-presentation={presentation} aria-label={t('home.running')} className="space-y-1">
-        <SectionHeading title={t('home.running')} count={strips.length} />
+        <div className="flex flex-wrap items-center gap-2">
+          <SectionHeading title={t('home.running')} count={strips.length} />
+          {liveNote}
+        </div>
         {presentation === 'tiles' ? (
           <SessionTiles strips={strips} agents={agents} columns={tileColumns} onOpenSession={onOpenSession} />
         ) : (
@@ -126,7 +139,10 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
   }
   return (
     <section data-testid="home-section-running-now" data-sessions-presentation={presentation} aria-label={t('home.running')} className="space-y-1">
-      <SectionHeading title={t('home.running')} count={strips.length} />
+      <div className="flex flex-wrap items-center gap-2">
+        <SectionHeading title={t('home.running')} count={strips.length} />
+        {liveNote}
+      </div>
       <ul>
         {strips.map((strip) => {
           const { session } = strip;

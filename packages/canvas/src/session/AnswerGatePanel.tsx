@@ -3,7 +3,7 @@ import type { Context, ReactElement } from 'react';
 import type { AnswerQuestionsRequest, CardId, QuestionAnswerInput, SessionId, TurnId, UserQuestion } from '@prometheon/contracts';
 import { isQuestionPending, selectCardQuestions, selectTurnQuestions, singleKeyShortcutsEnabled, useQuestionStore } from '@prometheon/domain';
 import type { QuestionApiClient } from '@prometheon/domain';
-import { AttachmentPasteZone, Button, Icon, Protected, Textarea, getLocale, part, translate, useAttachmentHost, useI18n, useListHotkeys, useThemeSlot, withAttachmentLinks } from '@prometheon/ui';
+import { Annotation, AttachmentPasteZone, Button, Icon, Protected, Textarea, getLocale, part, translate, useAttachmentHost, useI18n, useListHotkeys, useThemeSlot, withAttachmentLinks } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 import {
@@ -146,7 +146,17 @@ function QuestionLayoutSwitch(props: QuestionViewProps): ReactElement {
                             </kbd>
                           ) : null}
                           <span className="min-w-0 whitespace-pre-wrap break-words">{option.label}</span>
-                          {option.isDefault ? <span className="shrink-0 text-2xs text-muted-foreground">{tr('answer.default')}</span> : null}
+                          {option.isDefault ? (
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              <span className="text-2xs text-muted-foreground">{tr('answer.default')}</span>
+                              <Annotation
+                                anchor="question.recommended"
+                                arrow="left"
+                                repeatsVisibleText
+                                testId={`annotation-question-recommended-${question.id}`}
+                              />
+                            </span>
+                          ) : null}
                         </label>
                       );
                     })}

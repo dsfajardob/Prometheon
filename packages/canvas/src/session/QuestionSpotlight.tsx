@@ -4,6 +4,7 @@ import type { CardId, UserQuestion } from '@prometheon/contracts';
 import { singleKeyShortcutsEnabled } from '@prometheon/domain';
 import type { QuestionRefusal } from '@prometheon/domain';
 import {
+  Annotation,
   AttachmentPasteZone,
   Button,
   Icon,
@@ -236,7 +237,15 @@ export function QuestionSpotlight(props: QuestionViewProps): ReactElement {
                             {option.label}
                           </span>
                           {option.isDefault ? (
-                            <span className="shrink-0 text-2xs text-muted-foreground">{tr('answer.default')}</span>
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              <span className="text-2xs text-muted-foreground">{tr('answer.default')}</span>
+                              <Annotation
+                                anchor="question.recommended"
+                                arrow="left"
+                                repeatsVisibleText
+                                testId={`annotation-question-recommended-${question.id}`}
+                              />
+                            </span>
                           ) : null}
                         </label>
                       );

@@ -2,7 +2,7 @@ import { useId, useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { Session } from '@prometheon/contracts';
 import { useAttentionStore } from '@prometheon/domain';
-import { SlotArt, cn, part, useI18n, useThemeSlot } from '@prometheon/ui';
+import { Annotation, SlotArt, cn, part, useI18n, useThemeSlot } from '@prometheon/ui';
 import { buildHeroCopy, countHeroSessions } from './heroWords';
 
 export interface HomeHeroProps {
@@ -40,30 +40,39 @@ export function HomeHero(props: HomeHeroProps): ReactElement {
       ) : null}
 
       <div className="min-w-0 flex-1 space-y-2">
-        <p
-          id={valueId}
-          {...part('hero-value')}
-          data-testid="home-hero-value"
-          className="font-display text-display-2 font-semibold leading-tight tracking-tight text-card-foreground text-balance"
-        >
-          {copy.firstSegments.map((segment, index) => {
-            if (segment.kind === 'numeral') {
-              return (
-                <span key={index} {...part('hero-numeral', { status: copy.firstStatus })} data-testid="home-hero-numeral" className="tabular-nums">
-                  {segment.text}
-                </span>
-              );
-            }
-            if (segment.kind === 'word') {
-              return (
-                <span key={index} {...part('hero-word', { status: copy.firstStatus })} data-testid="home-hero-word">
-                  {segment.text}
-                </span>
-              );
-            }
-            return <span key={index}>{segment.text}</span>;
-          })}
-        </p>
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <p
+            id={valueId}
+            {...part('hero-value')}
+            data-testid="home-hero-value"
+            className="font-display text-display-2 font-semibold leading-tight tracking-tight text-card-foreground text-balance"
+          >
+            {copy.firstSegments.map((segment, index) => {
+              if (segment.kind === 'numeral') {
+                return (
+                  <span key={index} {...part('hero-numeral', { status: copy.firstStatus })} data-testid="home-hero-numeral" className="tabular-nums">
+                    {segment.text}
+                  </span>
+                );
+              }
+              if (segment.kind === 'word') {
+                return (
+                  <span key={index} {...part('hero-word', { status: copy.firstStatus })} data-testid="home-hero-word">
+                    {segment.text}
+                  </span>
+                );
+              }
+              return <span key={index}>{segment.text}</span>;
+            })}
+          </p>
+          <Annotation
+            anchor="home.live"
+            count={counts.running}
+            arrow="left"
+            repeatsVisibleText
+            testId="annotation-home-live"
+          />
+        </div>
 
         <p
           {...part('hero-line', { status: copy.secondStatus })}

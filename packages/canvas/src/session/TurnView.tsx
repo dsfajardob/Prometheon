@@ -39,7 +39,7 @@ import {
 } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
 import { TestResultsPanel } from '@prometheon/inspectors';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, part, useI18n } from '@prometheon/ui';
+import { Annotation, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, part, turnProgressAnchor, useI18n } from '@prometheon/ui';
 import type { UseI18nResult } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
@@ -590,6 +590,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   };
 
   const flowSteps = (session.launch_snapshot?.flow.subflow_nodes ?? []).filter((step) => turn.step_id != null && step.turn_id === turn.step_id && step.enabled !== false);
+  const turnIndex = session.turns.findIndex((item) => item.id === turn.id);
+  const progressAnchor = turnProgressAnchor(turnIndex, session.turns.length);
 
   const hasStateAction =
     turn.status === 'Pending' ||
@@ -617,6 +619,14 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               <span className="size-1.5 rounded-full bg-current" />
               {formatTurnStatusLabel(shownStatus)}
             </span>
+            {progressAnchor !== null ? (
+              <Annotation
+                anchor={progressAnchor}
+                arrow="left"
+                repeatsVisibleText={false}
+                testId={`annotation-turn-${progressAnchor}`}
+              />
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
