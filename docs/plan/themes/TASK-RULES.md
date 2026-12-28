@@ -13,3 +13,4 @@
 - Privacy: some proposal pictures (`screens/03-harness-*.jpg` of kiln, bitfire, ink_2) show a local folder path of this machine. Never copy proposal pictures into a theme pack, a fixture or any repo; packs carry only their own assets.
 - More privacy: `05-live` pictures of ink and ink_2 show an account name, and all six proposals' `html/03-harness.html` hold a local path. Never copy proposal html or pictures anywhere; captures must show only the stand-in identity and stand-in paths.
 - Scratch: use only a folder named after your own task and role (e.g. `scratchpad/rev-PARTS-01/`, `scratchpad/PARTS-01/`); never `rm -rf` or write into a scratch folder you did not create.
+- Keep every `data-testid` the capture driver relies on (list in GAPS.md, KIT-01 fix row); renaming one breaks the screen captures.
