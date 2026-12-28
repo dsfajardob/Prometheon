@@ -1006,6 +1006,14 @@ impl WorkspaceEventStore {
         out
     }
 
+    /// Whether the invocation runs now in this store (memory only, as [`Self::running_invocations`]).
+    #[must_use]
+    pub fn is_running(&self, invocation_id: &str) -> bool {
+        (self.running.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(invocation_id)
+    }
+
     /// Every invocation that runs now in this store, whatever its session, with its last live
     /// frame counted on to now (`None` before its first frame). For the Watch wall.
     #[must_use]

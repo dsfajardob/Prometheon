@@ -7,13 +7,15 @@
 
 //! SEEN-02: a fake CLI's runs store each prompt part's tokens by source (counted by the model's
 //! registered tokenizer, else estimated), and the three read routes answer them with demo runs
-//! left out of the summary and no key value in any stored row.
+//! left out of the summary and no key value in any stored row. BUGFIX-01: they are kept when the
+//! invocation starts, so a live one answers them, and never 404.
 
 mod support;
 
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -38,7 +40,7 @@ use flow_daemon::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
@@ -100,6 +102,21 @@ impl HarnessAdapter for FakeCli {
             stdout_text: String::new(),
             captured_files: Vec::new(),
         })
+    }
+}
+
+/// A fake CLI that runs until the test lets it end, so its invocation is live meanwhile.
+struct HeldCli(Arc<Notify>);
+#[async_trait]
+impl HarnessAdapter for HeldCli {
+    async fn execute(
+        &self,
+        req: HarnessRequest,
+        log_tx: mpsc::Sender<RawLogChunk>,
+        cancel: CancellationToken,
+    ) -> flow_contracts::ContractResult<HarnessOutcome> {
+        self.0.notified().await;
+        FakeCli.execute(req, log_tx, cancel).await
     }
 }
 
@@ -252,59 +269,102 @@ async fn run(
     Ok(())
 }
 
+/// A daemon with the `words` tokenizer, a project on `ws` with one session, and its store.
+struct Seen {
+    _tmp: TempDir,
+    daemon: RunningDaemon,
+    router: Router,
+    registry: Arc<dyn HarnessRegistry>,
+    ws: PathBuf,
+    project: Value,
+    sid: SessionId,
+    store: Arc<WorkspaceStore>,
+}
+
+impl Seen {
+    async fn start() -> TestResult<Self> {
+        let tmp = TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let ws = root.join("ws");
+        std::fs::create_dir_all(ws.join(".scratch"))?;
+        let cfg = support::accepted(DaemonConfig {
+            data_dir: root.join("data"),
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        });
+        let daemon = support::start_daemon_without_clis(cfg).await?;
+        let mut state = daemon.state().clone();
+        let registry: Arc<dyn HarnessRegistry> =
+            Arc::new(WithTokenizer(Arc::clone(&state.harness_registry)));
+        state.harness_registry = Arc::clone(&registry);
+        let router = build_router(state.clone(), None, OriginPolicy::new(daemon.addr(), &[]));
+        let (status, raw) = send(
+            &router,
+            &daemon,
+            Method::POST,
+            "/api/projects",
+            Some(json!({"name": "Seen", "description": "", "root_path": ws})),
+        )
+        .await?;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "{}",
+            String::from_utf8_lossy(&raw)
+        );
+        let project: Value = serde_json::from_slice(&raw)?;
+        let body = json!({"project_id": project["id"], "title": "Seen", "brief": "", "yolo_enabled": false, "turns": []});
+        let (status, raw) =
+            send(&router, &daemon, Method::POST, "/api/sessions", Some(body)).await?;
+        assert!(status.is_success(), "{}", String::from_utf8_lossy(&raw));
+        let session: Value = serde_json::from_slice(&raw)?;
+        let sid = SessionId::new(session["id"].as_str().ok_or("no session id")?);
+        let store = state.workspaces.open(&ws).await?;
+        Ok(Self {
+            _tmp: tmp,
+            daemon,
+            router,
+            registry,
+            ws,
+            project,
+            sid,
+            store,
+        })
+    }
+
+    /// The runner of this daemon's registry, its processes from `adapter`.
+    fn runner(&self, adapter: Arc<dyn HarnessAdapter>) -> InvocationRunner {
+        InvocationRunner {
+            environment: Default::default(),
+            harnesses: Arc::clone(&self.registry),
+            adapter,
+            tools: AgentToolService::default(),
+            endpoint: ToolEndpoint {
+                base_url: "http://127.0.0.1:9".to_owned(),
+            },
+            helper: PathBuf::from("/nonexistent/prometheon-tool"),
+            data_dir: None,
+            holds: None,
+            detection: Some(support::nowhere_detection(&["ClaudeCode"])),
+        }
+    }
+}
+
 #[tokio::test]
 async fn runs_store_their_prompt_parts_by_source_and_the_routes_sum_them_without_demo_runs()
 -> TestResult {
-    let tmp = TempDir::new()?;
-    let root = std::fs::canonicalize(tmp.path())?;
-    let ws = root.join("ws");
-    std::fs::create_dir_all(ws.join(".scratch"))?;
-    let cfg = support::accepted(DaemonConfig {
-        data_dir: root.join("data"),
-        port: 0,
-        git_config_global: support::test_git_config(),
-        ..DaemonConfig::default()
-    });
-    let daemon = support::start_daemon_without_clis(cfg).await?;
-    let mut state = daemon.state().clone();
-    let registry: Arc<dyn HarnessRegistry> =
-        Arc::new(WithTokenizer(Arc::clone(&state.harness_registry)));
-    state.harness_registry = Arc::clone(&registry);
-    let router = build_router(state.clone(), None, OriginPolicy::new(daemon.addr(), &[]));
-    let (status, raw) = send(
-        &router,
-        &daemon,
-        Method::POST,
-        "/api/projects",
-        Some(json!({"name": "Seen", "description": "", "root_path": ws})),
-    )
-    .await?;
-    assert_eq!(
-        status,
-        StatusCode::CREATED,
-        "{}",
-        String::from_utf8_lossy(&raw)
-    );
-    let project: Value = serde_json::from_slice(&raw)?;
-    let body = json!({"project_id": project["id"], "title": "Seen", "brief": "", "yolo_enabled": false, "turns": []});
-    let (status, raw) = send(&router, &daemon, Method::POST, "/api/sessions", Some(body)).await?;
-    assert!(status.is_success(), "{}", String::from_utf8_lossy(&raw));
-    let session: Value = serde_json::from_slice(&raw)?;
-    let sid = SessionId::new(session["id"].as_str().ok_or("no session id")?);
-    let store = state.workspaces.open(&ws).await?;
-    let runner = InvocationRunner {
-        environment: Default::default(),
-        harnesses: registry,
-        adapter: Arc::new(FakeCli),
-        tools: AgentToolService::default(),
-        endpoint: ToolEndpoint {
-            base_url: "http://127.0.0.1:9".to_owned(),
-        },
-        helper: PathBuf::from("/nonexistent/prometheon-tool"),
-        data_dir: None,
-        holds: None,
-        detection: Some(support::nowhere_detection(&["ClaudeCode"])),
-    };
+    let seen = Seen::start().await?;
+    let runner = seen.runner(Arc::new(FakeCli));
+    let Seen {
+        daemon,
+        router,
+        ws,
+        project,
+        sid,
+        store,
+        ..
+    } = seen;
     run(
         &runner,
         &store,
@@ -462,5 +522,62 @@ async fn runs_store_their_prompt_parts_by_source_and_the_routes_sum_them_without
     .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
     daemon.shutdown().await;
+    Ok(())
+}
+
+/// BUGFIX-01: the parts are kept when the invocation starts, so a live one answers them (the
+/// agent inspector reads them while it runs); a live one whose parts were not kept answers
+/// `recorded: false`, never 404. Its end counts them again.
+#[tokio::test]
+async fn a_live_invocation_answers_its_prompt_parts_and_never_404() -> TestResult {
+    let seen = Seen::start().await?;
+    let release = Arc::new(Notify::new());
+    let runner = seen.runner(Arc::new(HeldCli(Arc::clone(&release))));
+    let req = InvocationRequest {
+        plan: plan(
+            &seen.ws,
+            ("inv_live", "dev", "counted-model"),
+            Some(&seen.sid),
+        )?,
+        owned_paths: None,
+        check_command: None,
+        publish_node_events: true,
+        cancel: CancellationToken::new(),
+        coordinator: None,
+    };
+    let store = Arc::clone(&seen.store);
+    let running = tokio::spawn(async move { runner.run(&store, req).await });
+    let events = seen.store.db().event_store();
+    let mut live = false;
+    for _ in 0..500 {
+        let now = events.running_invocations(&seen.sid);
+        if now.iter().any(|i| i.invocation_id == "inv_live") {
+            live = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(live, "the invocation never started");
+
+    let uri = "/api/invocations/inv_live/prompt-parts";
+    let parts: InvocationPromptPartsResponse = read(&seen.router, &seen.daemon, uri).await?;
+    assert!(parts.recorded);
+    assert_eq!(parts.tokenizer.as_deref(), Some("words"));
+    assert_eq!((parts.parts.len(), parts.total_tokens), (5, 27));
+
+    // Live, its parts not kept (a failed write): pending, not unknown.
+    sqlx::query("DELETE FROM prompt_parts WHERE invocation_id = 'inv_live'")
+        .execute(seen.store.db().pool())
+        .await?;
+    let pending: InvocationPromptPartsResponse = read(&seen.router, &seen.daemon, uri).await?;
+    assert!(!pending.recorded && pending.parts.is_empty());
+
+    release.notify_one();
+    let res = running.await?;
+    assert_eq!(res.error_class, None, "{:?}", res.error_message);
+    let done: InvocationPromptPartsResponse = read(&seen.router, &seen.daemon, uri).await?;
+    assert!(done.recorded);
+    assert_eq!(done.parts, parts.parts);
+    seen.daemon.shutdown().await;
     Ok(())
 }

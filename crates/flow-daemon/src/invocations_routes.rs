@@ -61,8 +61,9 @@ fn prompt_parts_response(stored: StoredPromptParts) -> InvocationPromptPartsResp
     }
 }
 
-/// `GET /api/invocations/{id}/prompt-parts`: its parts by source with their tokens. An
-/// invocation from before they were counted answers `recorded: false`; an unknown one 404.
+/// `GET /api/invocations/{id}/prompt-parts`: its parts by source with their tokens, kept when
+/// it starts. An invocation from before they were counted, or a live one whose parts were not
+/// kept, answers `recorded: false`; an unknown one 404.
 async fn get_invocation_prompt_parts(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -80,7 +81,7 @@ async fn get_invocation_prompt_parts(
             .bind(&id)
             .fetch_optional(store.db().pool())
             .await?;
-        if known.is_some() {
+        if known.is_some() || store.db().event_store().is_running(&id) {
             return Ok(Json(InvocationPromptPartsResponse {
                 invocation_id: id,
                 recorded: false,
