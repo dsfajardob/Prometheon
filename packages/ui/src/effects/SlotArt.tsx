@@ -98,9 +98,10 @@ export function SlotArt(props: SlotArtProps): ReactElement | null {
 
   if ('vector' in entry) {
     const vectorId = typeof entry['vector'] === 'string' && entry['vector'].length > 0 ? entry['vector'] : null;
-    // theme_compile/runtime.rs emits `{ vector: <id> }` without yet adding the SVG to `pack.assets`.
     const url = vectorId === null ? null : (
-      runtime.assetUrl(vectorId) ?? runtime.assetUrl(`${vectorId}_${activeMode}`) ?? runtime.assetUrl(`${vectorId}-${activeMode}`)
+      runtime.assetUrl(`${vectorId}_${activeMode}`)
+      ?? runtime.assetUrl(`${vectorId}-${activeMode}`)
+      ?? runtime.assetUrl(vectorId)
     );
     if (vectorId === null || url === null) return renderFallback();
     return (

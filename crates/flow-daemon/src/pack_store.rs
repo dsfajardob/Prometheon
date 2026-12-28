@@ -366,6 +366,25 @@ impl Folder {
         max_file_bytes: usize,
         max_total_bytes: usize,
     ) -> Result<Vec<FolderEntry>, ReadProblem> {
+        self.walk_skipping_root(max_entries, max_file_bytes, max_total_bytes, &|_, _| false)
+    }
+
+    /// Walks every file and symlink inside this already-opened folder handle without ever
+    /// following links, skipping root-level regular files or directories for which
+    /// `skip_root(name, is_dir)` returns `true`. Symlinks and non-file/non-dir entries are
+    /// never skipped, and entries inside subdirectories are never skipped.
+    ///
+    /// # Errors
+    /// [`ReadProblem::TooLarge`] when a file or the whole folder passes its byte cap;
+    /// [`ReadProblem::Unreadable`] on a non-file/non-dir entry (such as a FIFO), excessive
+    /// nesting, too many entries, or an I/O error.
+    pub fn walk_skipping_root(
+        &self,
+        max_entries: usize,
+        max_file_bytes: usize,
+        max_total_bytes: usize,
+        skip_root: &dyn Fn(&str, bool) -> bool,
+    ) -> Result<Vec<FolderEntry>, ReadProblem> {
         let mut out = Vec::new();
         let mut total_bytes: usize = 0;
         self.walk_into(
@@ -374,6 +393,7 @@ impl Folder {
             max_entries,
             max_file_bytes,
             max_total_bytes,
+            skip_root,
             &mut total_bytes,
             &mut out,
         )?;
@@ -389,6 +409,7 @@ impl Folder {
         max_entries: usize,
         max_file_bytes: usize,
         max_total_bytes: usize,
+        skip_root: &dyn Fn(&str, bool) -> bool,
         total_bytes: &mut usize,
         out: &mut Vec<FolderEntry>,
     ) -> Result<(), ReadProblem> {
@@ -415,6 +436,9 @@ impl Folder {
                     });
                 }
                 EntryKind::Dir => {
+                    if depth == 0 && skip_root(&name, true) {
+                        continue;
+                    }
                     match self.open_child(&name) {
                         Ok(child) => child.walk_into(
                             &rel,
@@ -422,6 +446,7 @@ impl Folder {
                             max_entries,
                             max_file_bytes,
                             max_total_bytes,
+                            skip_root,
                             total_bytes,
                             out,
                         )?,
@@ -440,6 +465,9 @@ impl Folder {
                     }
                 }
                 EntryKind::File => {
+                    if depth == 0 && skip_root(&name, false) {
+                        continue;
+                    }
                     if out.len() >= max_entries {
                         return Err(unreadable("the folder holds too many files"));
                     }
@@ -1203,6 +1231,70 @@ mod tests {
                 walked
                     .iter()
                     .any(|e| e.path == "assets/link.png" && e.link && e.bytes.is_empty())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn walk_skipping_root_skips_matching_root_entries_only_and_never_skips_links() -> io::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        fs::create_dir_all(dir.path().join(".git/objects"))?;
+        fs::create_dir_all(dir.path().join("tools"))?;
+        fs::create_dir_all(dir.path().join("assets/tools"))?;
+        fs::write(dir.path().join("prometheon-theme.json"), b"{}")?;
+        fs::write(dir.path().join("README.md"), b"root readme")?;
+        fs::write(dir.path().join(".git/objects/big"), vec![b'x'; 2048])?;
+        fs::write(dir.path().join("tools/gen.mjs"), b"console.log(1)")?;
+        // Same names inside a subfolder must NOT be skipped.
+        fs::write(dir.path().join("assets/README.md"), b"sub readme")?;
+        fs::write(dir.path().join("assets/tools/gen.mjs"), b"sub tool")?;
+
+        let folder =
+            open_source_folder(dir.path()).map_err(|p| io::Error::other(p.sentence("repo")))?;
+        // Tight byte cap (512 bytes) proves `.git/objects/big` (2048 bytes) is never read.
+        let walked = folder
+            .walk_skipping_root(16, 512, 512, &|name, is_dir| {
+                if is_dir {
+                    matches!(name, ".git" | "tools")
+                } else {
+                    name == "README.md"
+                }
+            })
+            .map_err(|p| io::Error::other(p.sentence("repo")))?;
+        let paths: Vec<&str> = walked.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "assets/README.md",
+                "assets/tools/gen.mjs",
+                "prometheon-theme.json",
+            ]
+        );
+
+        #[cfg(unix)]
+        {
+            // A symlink at repo root with a skipped name must STILL be reported as a link.
+            fs::remove_file(dir.path().join("README.md"))?;
+            std::os::unix::fs::symlink(
+                dir.path().join("prometheon-theme.json"),
+                dir.path().join("README.md"),
+            )?;
+            let walked = folder
+                .walk_skipping_root(16, 512, 512, &|name, is_dir| {
+                    if is_dir {
+                        matches!(name, ".git" | "tools")
+                    } else {
+                        name == "README.md"
+                    }
+                })
+                .map_err(|p| io::Error::other(p.sentence("repo")))?;
+            assert!(
+                walked
+                    .iter()
+                    .any(|e| e.path == "README.md" && e.link && e.bytes.is_empty()),
+                "{walked:?}"
             );
         }
         Ok(())

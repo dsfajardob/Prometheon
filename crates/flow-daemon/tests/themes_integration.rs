@@ -782,3 +782,82 @@ async fn bidi_notice_newer_core_links_tampering_and_duplicate_keys_are_enforced(
     d.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn compiled_vector_art_and_graph_background_svgs_are_served_with_safe_headers() -> TestResult
+{
+    let data = TempDir::new()?;
+    let scratch = TempDir::new()?;
+    let rich_dir = scratch.path().join("rich_pack");
+    write_rich_fixture(&rich_dir)?;
+    // Add repo metadata directly in the source folder to verify HTTP preview/install skip it too.
+    fs::create_dir_all(rich_dir.join(".git"))?;
+    fs::write(rich_dir.join(".git/HEAD"), b"ref: refs/heads/main\n")?;
+    fs::write(rich_dir.join("README.md"), b"# Rich\n")?;
+    fs::write(rich_dir.join("LICENSE"), b"MIT\n")?;
+
+    let d = boot(data.path()).await?;
+    let src = folder(&rich_dir);
+    let (status, installed, preview) = preview_and_install(&d, &src, false, true).await?;
+    assert_eq!(status, StatusCode::CREATED, "{installed}");
+
+    // Preview carries data: URLs for generated runtime vector SVGs.
+    let preview_assets = preview["compiled"]["assets"]
+        .as_array()
+        .ok_or("preview assets")?;
+    let prev_light = preview_assets
+        .iter()
+        .find(|a| a["id"] == "corner_light")
+        .ok_or("missing preview corner_light")?;
+    assert_eq!(prev_light["generated"], true);
+    assert_eq!(prev_light["media_type"], "image/svg+xml");
+    assert!(
+        prev_light["path"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("data:image/svg+xml;base64,"))
+    );
+
+    // Compiled endpoint exposes immutable asset paths for corner_light and corner_dark, and GET
+    // serves both SVGs with sandbox CSP + nosniff.
+    let (status, compiled) = get(&d, "/api/themes/rich_pack/compiled").await?;
+    assert_eq!(status, StatusCode::OK, "{compiled}");
+    assert_eq!(compiled["runtime"]["art"]["brand.mark"]["vector"], "corner");
+    assert_eq!(
+        compiled["runtime"]["graph"]["background"]["vector"],
+        "corner"
+    );
+    let assets = compiled["assets"].as_array().ok_or("compiled assets")?;
+    for id in ["corner_light", "corner_dark"] {
+        let asset = assets
+            .iter()
+            .find(|a| a["id"] == id)
+            .ok_or_else(|| format!("missing {id}"))?;
+        assert_eq!(asset["generated"], true);
+        let path = asset["path"].as_str().ok_or("asset path")?;
+        let (st, headers, bytes) = send_raw(&d, Method::GET, path, String::new()).await?;
+        assert_eq!(st, StatusCode::OK, "{id}: {path}");
+        assert_eq!(
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/svg+xml")
+        );
+        assert_eq!(
+            headers
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("sandbox")
+        );
+        assert_eq!(
+            headers
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        let svg = std::str::from_utf8(&bytes)?;
+        assert!(svg.starts_with("<svg ") && svg.contains("<path d=\"") && svg.ends_with("</svg>"));
+    }
+
+    d.shutdown().await;
+    Ok(())
+}

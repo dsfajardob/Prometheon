@@ -555,7 +555,17 @@ pub fn compile_theme(input: &CompileInput<'_>) -> C<CompiledTheme> {
     }
     check_output(&stylesheet, &cx.scope)?;
 
-    let runtime = runtime::runtime(&cx, tokens.terminal_font.clone())?;
+    let (runtime, runtime_pictures) = runtime::runtime(&cx, tokens.terminal_font.clone())?;
+    for picture in &runtime_pictures {
+        let compiled = compiled_asset(
+            &cx.scope,
+            &picture.id,
+            "image/svg+xml",
+            picture.svg.as_bytes(),
+            true,
+        )?;
+        generated.push((compiled, picture.svg.as_bytes().to_vec()));
+    }
     let contrast = crate::theme_contrast::contrast(&ContrastView {
         contract: c,
         modes: &cx.modes,

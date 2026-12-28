@@ -14,8 +14,8 @@ import type {
   ThemeCanvasPattern, ThemeChartFill, ThemeEdgeArrow, ThemeEdgeKind, ThemeEdgeState,
   ThemePortLit, ThemePortShape, Value,
 } from '@prometheon/contracts';
-import { BUILTIN_THEME_RUNTIME, useThemeRuntime, useThemeSlot } from '@prometheon/ui';
-import type { ThemeRuntime } from '@prometheon/ui';
+import { BUILTIN_THEME_RUNTIME, useTheme, useThemeRuntime, useThemeSlot } from '@prometheon/ui';
+import type { ResolvedTheme, ThemeRuntime } from '@prometheon/ui';
 
 export type GraphToken =
   | 'edge-default' | 'edge-internal' | 'edge-active'
@@ -353,12 +353,23 @@ function parseBackgroundMeta(rawGraph: Readonly<Record<string, Value>> | undefin
   return { pattern: parsePattern(bg?.['pattern']), gap: clampNum(bg?.['gap'], 8, 48, 20), size: clampNum(bg?.['size'], 0.5, 4, 1.2), ...(vector !== undefined ? { vector } : {}), ...(tile !== undefined ? { tile } : {}), ...(overlay !== undefined ? { overlay } : {}) };
 }
 
-function buildBackgroundProps(meta: GraphBackgroundMeta, portShape: ThemePortShape, assetUrl: (id: string) => string | null): BackgroundProps {
+function buildBackgroundProps(
+  meta: GraphBackgroundMeta,
+  portShape: ThemePortShape,
+  assetUrl: (id: string) => string | null,
+  mode?: ResolvedTheme,
+): BackgroundProps {
+  const vectorUrl = (id: string): string | null => safeCssUrl(
+    (mode !== undefined ? (assetUrl(`${id}_${mode}`) ?? assetUrl(`${id}-${mode}`)) : null)
+      ?? assetUrl(id)
+      ?? assetUrl(`${id}_dark`)
+      ?? assetUrl(`${id}_light`),
+  );
   const classes: string[] = portShape !== 'dot' ? [`prometheon-port-shape-${portShape}`] : [];
   const images: string[] = [], sizes: string[] = [], repeats: string[] = [];
   const pushLayer = (img: string, sz: string): void => { images.push(img); sizes.push(sz); repeats.push('repeat'); };
   if (meta.overlay !== undefined) {
-    const url = safeCssUrl(assetUrl(meta.overlay.vector));
+    const url = vectorUrl(meta.overlay.vector);
     if (url !== null) pushLayer(`url("${url}")`, `${String(meta.overlay.tile)}px ${String(meta.overlay.tile)}px`);
   }
   let variant: BackgroundVariant = BackgroundVariant.Dots, color = 'var(--canvas-dots)', size = meta.size;
@@ -375,7 +386,7 @@ function buildBackgroundProps(meta: GraphBackgroundMeta, portShape: ThemePortSha
     case 'transparent': color = 'transparent'; bgColor = 'transparent'; classes.push('prometheon-bg-transparent'); break;
     case 'vector': {
       color = 'transparent'; classes.push('prometheon-bg-vector');
-      const url = meta.vector !== undefined ? safeCssUrl(assetUrl(meta.vector)) : null;
+      const url = meta.vector !== undefined ? vectorUrl(meta.vector) : null;
       if (url !== null) pushLayer(`url("${url}")`, `${String(meta.tile ?? 48)}px ${String(meta.tile ?? 48)}px`);
       break;
     }
@@ -482,7 +493,11 @@ export const BASE_GRAPH_SKIN: GraphSkin = {
 };
 
 /** Pure builder turning a resolved `ThemeRuntime` into a `GraphSkin`. */
-export function resolveGraphSkin(runtime: ThemeRuntime, toolbarOverride?: GraphToolbar): GraphSkin {
+export function resolveGraphSkin(
+  runtime: ThemeRuntime,
+  toolbarOverride?: GraphToolbar,
+  mode?: ResolvedTheme,
+): GraphSkin {
   if (runtime.isBuiltin && toolbarOverride === undefined) return BASE_GRAPH_SKIN;
   const edgeKinds = resolveAllEdgeKinds(runtime.graph);
   const rawPorts = isRecord(runtime.graph['ports']) ? runtime.graph['ports'] : undefined;
@@ -519,7 +534,7 @@ export function resolveGraphSkin(runtime: ThemeRuntime, toolbarOverride?: GraphT
       spine: { borderRadius: spineRadius, offset: 20 },
       spineWrap: { borderRadius: spineRadius === 0 ? 0 : Math.min(16, Math.round(spineRadius * 1.5)), offset: 28 },
     },
-    background: buildBackgroundProps(backgroundMeta, ports.shape, runtime.assetUrl), backgroundMeta, ports,
+    background: buildBackgroundProps(backgroundMeta, ports.shape, runtime.assetUrl, mode), backgroundMeta, ports,
     charts: parseCharts(runtime.graph),
     toolbar: toolbarOverride ?? { position: runtime.slots['hud.position'], align: runtime.slots['hud.align'] },
     minimap: BASE_GRAPH_SKIN.minimap,
@@ -547,7 +562,9 @@ export function resolveGraphSkin(runtime: ThemeRuntime, toolbarOverride?: GraphT
 /** The skin the graph canvases paint with, derived from `useThemeRuntime()` and the `hud.*` slots. */
 export function useGraphSkin(): GraphSkin {
   const runtime = useThemeRuntime(), position = useThemeSlot('hud.position'), align = useThemeSlot('hud.align');
-  return useMemo((): GraphSkin => (runtime.isBuiltin ? BASE_GRAPH_SKIN : resolveGraphSkin(runtime, { position, align })), [runtime, position, align]);
+  const { resolvedTheme } = useTheme();
+  const activeMode: ResolvedTheme = runtime.modes.length === 1 ? (runtime.modes[0] ?? resolvedTheme) : resolvedTheme;
+  return useMemo((): GraphSkin => (runtime.isBuiltin ? BASE_GRAPH_SKIN : resolveGraphSkin(runtime, { position, align }, activeMode)), [runtime, position, align, activeMode]);
 }
 
 /** A stroke as SVG attributes or a style object (`stroke`, `strokeOpacity`, `strokeWidth`, `strokeDasharray`). */
