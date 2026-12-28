@@ -1014,6 +1014,7 @@ mod e2e_session_events {
             attention: Arc::default(),
             chat_dispatch: Arc::default(),
             install: Arc::default(),
+            plugin_host: Arc::default(),
             previews: Arc::new(flow_daemon::preview_manager::PreviewManager::new(Arc::new(
                 flow_daemon::preview_manager::RecordingPreviewOpener::default(),
             ))),

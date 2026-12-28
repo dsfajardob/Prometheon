@@ -118,8 +118,12 @@ pub mod platform_routes;
 pub mod plugin_check;
 pub mod plugin_context;
 pub mod plugin_definitions;
+pub mod plugin_host_api;
+pub mod plugin_host_db;
 pub mod plugin_host_routes;
 pub mod plugin_modules;
+pub mod plugin_proposals;
+pub mod plugin_run_batches;
 pub mod plugins_routes;
 pub mod preferences_routes;
 pub mod preview_manager;
@@ -369,6 +373,8 @@ impl RunningDaemon {
         self.preview_reaper_stop.cancel();
         let _ = self.preview_reaper_task.await;
         self.state.previews.stop_all().await;
+        // A plugin's running batch ends `app_stopped` before its run is cut.
+        plugin_run_batches::shutdown(&self.state.plugin_host).await;
         self.state.run_manager.cancel_all_active().await;
         // The chat replies in flight are cut and awaited, notes stored, before the stores close.
         self.state.run_manager.coordinator_runs().shutdown().await;
@@ -698,6 +704,7 @@ async fn start_daemon_inner(
         chat_dispatch: Arc::default(),
         // Git is probed once here, so `GET /api/diagnostics` starts no process.
         install: Arc::new(diagnostics::InstallState::probe().await),
+        plugin_host: Arc::default(),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state).await;
@@ -718,6 +725,13 @@ async fn start_daemon_inner(
             state: state.clone(),
         })
     });
+    state.emergency_stop.register(|state| {
+        Arc::new(plugin_run_batches::PluginBatchesStopHook {
+            state: state.clone(),
+        })
+    });
+    // A plugin's batch a stopped daemon left open ends `app_stopped`; no plugin starts here.
+    plugin_run_batches::end_left_open(&state).await;
     // The coordinator answers plain chat messages; an emergency stop cuts a reply's loose CLI.
     state.set_chat_dispatch_maker(Some(Arc::new(|state: &routes::AppState| {
         let responder: Arc<dyn flow_contracts::ChatDispatchHook> =

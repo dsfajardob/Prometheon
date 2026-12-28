@@ -72,6 +72,7 @@ pub mod output_checks;
 pub mod overrides;
 pub mod plan_meter;
 pub mod plugin_enablement;
+pub mod plugin_host_rules;
 pub mod plugin_manifest;
 pub mod plugin_notice;
 pub mod preferences;

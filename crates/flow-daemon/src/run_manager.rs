@@ -1808,7 +1808,38 @@ impl RunManager {
         launch: RunLaunch,
         from: PickUp,
         base: Option<String>,
+        external_talk: ExternalTalk,
+    ) -> Result<(StartRunResponse, Vec<NodeId>), StartRunError> {
+        Box::pin(self.start_launch(launch, from, base, external_talk, None)).await
+    }
+
+    /// Starts one run of a plugin's batch (D-093): a trial run of `launch` (a
+    /// [`RunLaunch::Trial`] without `lab` or `review`) that takes a place from the run pool like
+    /// any run, starts no sub-agents (the user confirmed its count, and a sub-agent would be a CLI
+    /// start nobody confirmed), and is marked with its plugin, batch and key
+    /// (`TrialRunSummary::plugin`).
+    pub async fn start_plugin_trial(
+        &self,
+        launch: RunLaunch,
+        plugin: flow_contracts::PluginRunRef,
+    ) -> Result<StartRunResponse, StartRunError> {
+        let started = self.start_launch(
+            launch,
+            PickUp::Start,
+            None,
+            ExternalTalk::default(),
+            Some(plugin),
+        );
+        Ok(Box::pin(started).await?.0)
+    }
+
+    async fn start_launch(
+        &self,
+        launch: RunLaunch,
+        from: PickUp,
+        base: Option<String>,
         mut external_talk: ExternalTalk,
+        plugin: Option<flow_contracts::PluginRunRef>,
     ) -> Result<(StartRunResponse, Vec<NodeId>), StartRunError> {
         const MULTI_WS_MSG: &str = "flow declares multiple distinct workspace folders; launch through a project to select the workspace root";
         const MISSING_WS_MSG: &str = "run requires an explicit workspace folder; none was provided";
@@ -1972,13 +2003,15 @@ impl RunManager {
             // A Prompt Lab run (a cell or the judge) starts no sub-agents: the person confirmed
             // its cost from an estimate of its prompt alone, and the judge only reads. The same
             // switch is set on the trial flow's own node below, which the binder reads.
-            RunLaunch::Trial { lab: Some(_), .. } => BTreeMap::from([(
-                NodeId::from(flow_engine::TRIAL_AGENT_NODE_ID),
-                AgentOverride {
-                    sub_agents: Some(false),
-                    ..AgentOverride::default()
-                },
-            )]),
+            RunLaunch::Trial { lab, .. } if lab.is_some() || plugin.is_some() => {
+                BTreeMap::from([(
+                    NodeId::from(flow_engine::TRIAL_AGENT_NODE_ID),
+                    AgentOverride {
+                        sub_agents: Some(false),
+                        ..AgentOverride::default()
+                    },
+                )])
+            }
             RunLaunch::Trial { .. } => BTreeMap::new(),
         };
 
@@ -2188,7 +2221,7 @@ impl RunManager {
                 let mut authored = trial_flow(&agent_id, &brief);
                 // A lab trial and a Coach review both run with sub-agents off: a review keeps to
                 // its tool limits, and a sub-agent would bring its own tools.
-                let no_sub_agents = lab.is_some() || review.is_some();
+                let no_sub_agents = lab.is_some() || review.is_some() || plugin.is_some();
                 for node in &mut authored.nodes {
                     if let (true, NodeKind::Agent { overrides, .. }) =
                         (no_sub_agents, &mut node.kind)
@@ -2789,7 +2822,7 @@ impl RunManager {
             pool: Arc::clone(&self.permits) as Arc<dyn ExecutionPermitPool>,
             session_id,
             top_session_id,
-            bypass: (is_trial && lab.is_none() && review.is_none())
+            bypass: (is_trial && lab.is_none() && review.is_none() && plugin.is_none())
                 .then_some(PermitBypassReason::Trial),
             nodes: permit_facts,
             waits: Arc::clone(&queue_waits),
@@ -2968,6 +3001,9 @@ impl RunManager {
                 }
                 if let Some(review) = &review {
                     db.set_trial_review(&run_id, review).await?;
+                }
+                if let Some(plugin) = &plugin {
+                    db.set_trial_plugin(&run_id, plugin).await?;
                 }
                 (ws, Some(ctx))
             }

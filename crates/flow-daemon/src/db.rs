@@ -150,7 +150,7 @@ const MIGRATION_EPC015_MEDIA_REVIEW: &str = include_str!("../migrations/epc015_m
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 66;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 67;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 3;
@@ -1139,7 +1139,7 @@ impl WorkspaceDb {
         &self,
         agent_id: &AgentId,
     ) -> Result<Vec<TrialRunSummary>, DaemonError> {
-        type Row7 = (
+        type Row8 = (
             String,
             String,
             i64,
@@ -1147,17 +1147,18 @@ impl WorkspaceDb {
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<String>,
         );
         let sql =
             "SELECT t.run_id, r.status, r.started_at_ms, r.finished_at_ms, t.output_check_json, t.lab_json,
-                   t.review_id FROM trial_runs t JOIN runs r ON r.id = t.run_id
+                   t.review_id, t.plugin_json FROM trial_runs t JOIN runs r ON r.id = t.run_id
                    WHERE t.agent_id = ?1 ORDER BY r.started_at_ms DESC, t.rowid DESC";
-        let rows: Vec<Row7> = sqlx::query_as(sql)
+        let rows: Vec<Row8> = sqlx::query_as(sql)
             .bind(agent_id.as_str())
             .fetch_all(&self.pool)
             .await?;
         rows.into_iter()
-            .map(|(rid, st, started, finished, raw, lab, review)| {
+            .map(|(rid, st, started, finished, raw, lab, review, plugin)| {
                 let chk = raw
                     .map(|s| serde_json::from_str::<OutputCheckResult>(&s))
                     .transpose()?;
@@ -1170,7 +1171,7 @@ impl WorkspaceDb {
                     passed: chk.as_ref().map(flow_engine::contract_met),
                     lab: lab.and_then(|s| serde_json::from_str(&s).ok()),
                     review: review.map(LabReviewId::new),
-                    plugin: None,
+                    plugin: plugin.and_then(|s| serde_json::from_str(&s).ok()),
                 })
             })
             .collect()
@@ -1567,6 +1568,9 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // The asking agent on a consult's own usage record (EPC-013 FTR-USAGE, step 66; 63 to 65
     // are other lines' steps). One column, read with a fallback to the asker's record.
     apply_additive_migration(pool, MIGRATION_EPC013_CONSULT_ASKER).await?;
+    // The plugin host API's own tables: run batches, their runs and proposals, the same for
+    // every plugin, and the plugin a trial run was started for (Line C C4, step 67).
+    apply_additive_migration(pool, crate::plugin_host_db::MIGRATION_C4_PLUGIN_HOST).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -3124,7 +3128,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -3200,7 +3204,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%question%' OR name LIKE '%agent_decision%'
              ORDER BY name",
@@ -3247,7 +3251,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
                 'idx_events_kind_seq', 'idx_sessions_waiting_updated',
@@ -3286,7 +3290,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%'",
         )
@@ -3351,7 +3355,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
 
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'project_linked_folders'",
@@ -3744,7 +3748,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
         let nullable: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('sessions') WHERE \"notnull\" = 0 \
              AND cid >= (SELECT cid FROM pragma_table_info('sessions') \
@@ -3821,7 +3825,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
         let key: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('handovers') WHERE pk > 0 ORDER BY pk",
         )
@@ -4017,7 +4021,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
         // The same shape as a new store, and a second pass changes nothing.
         assert_eq!(store_shape(pool).await?, want);
         run_workspace_migrations(pool).await?;
@@ -4178,7 +4182,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
         assert_eq!(store_shape(pool).await?, want);
         assert_eq!(rows_of_dev(pool).await?, rows);
         // Step 57: the usage row has no cost yet, and no session has a cost limit.
@@ -4263,7 +4267,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
         assert_eq!(store_shape(pool).await?, want);
         assert_eq!(rows_of_dev(pool).await?, rows);
         let made_up: i64 = sqlx::query_scalar(
@@ -4318,7 +4322,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
         assert_eq!(store_shape(pool).await?, want);
         assert_eq!(rows_of_dev(pool).await?, rows);
         let (folder, trigger, kept): (Option<String>, Option<String>, i64) = sqlx::query_as(
@@ -4383,7 +4387,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
         assert_eq!(store_shape(pool).await?, want);
         assert_eq!(rows_of_dev(pool).await?, rows);
         let after: (i64, i64) = sqlx::query_as(
@@ -4395,6 +4399,62 @@ mod tests {
         run_workspace_migrations(pool).await?;
         assert_eq!(store_shape(pool).await?, want);
         assert_eq!(rows_of_dev(pool).await?, rows);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_66_takes_the_plugin_host_step_and_keeps_its_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let migration = crate::plugin_host_db::MIGRATION_C4_PLUGIN_HOST;
+        assert!(!migration.contains("--"));
+        let (fresh_tmp, ws_tmp) = (TempDir::new()?, TempDir::new()?);
+        let fresh = WorkspaceDb::connect(&WorkspacePaths::of(fresh_tmp.path()).store_db).await?;
+        let want = store_shape(fresh.pool()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "DROP TABLE plugin_run_batches;
+             DROP TABLE plugin_batch_runs;
+             DROP TABLE plugin_proposals;
+             ALTER TABLE trial_runs DROP COLUMN plugin_json;
+             INSERT INTO trial_runs (run_id, agent_id, brief) VALUES ('run_1', 'agt_x', 'Hi.');
+             PRAGMA user_version = 66",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        let rows = rows_of_dev(ws_db.pool()).await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        let pool = upgraded.pool();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
+        assert_eq!(store_shape(pool).await?, want);
+        assert_eq!(rows_of_dev(pool).await?, rows);
+        let kept: (String, Option<String>) =
+            sqlx::query_as("SELECT brief, plugin_json FROM trial_runs WHERE run_id = 'run_1'")
+                .fetch_one(pool)
+                .await?;
+        assert_eq!(kept, ("Hi.".to_owned(), None));
+        // The host's tables are shared by every plugin: none is named after one.
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'plugin%' ORDER BY name",
+        )
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(
+            tables,
+            [
+                "plugin_batch_runs",
+                "plugin_proposals",
+                "plugin_run_batches"
+            ]
+        );
+        run_workspace_migrations(pool).await?;
+        assert_eq!(store_shape(pool).await?, want);
         Ok(())
     }
 
@@ -4437,7 +4497,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (66, 66));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (67, 67));
 
         let old: (Option<String>, Option<String>) = sqlx::query_as(
             "SELECT asset_id, media_anchor_json FROM review_comments WHERE id = 'cmt_old'",

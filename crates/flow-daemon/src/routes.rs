@@ -384,7 +384,8 @@ pub fn evaluate_origin_request(
             && !(*method == Method::POST
                 && (path == "/api/builder/mcp"
                     || path == crate::mcp_routes::MCP_PATH
-                    || path == crate::coordinator_tools::COORDINATOR_MCP_PATH))
+                    || path == crate::coordinator_tools::COORDINATOR_MCP_PATH
+                    || path == crate::plugin_host_api::PLUGIN_HOST_PATH))
         {
             return OriginDecision::Reject(
                 "State-changing requests require an allowed Origin header",
@@ -609,6 +610,8 @@ pub struct AppState {
     pub chat_dispatch: Arc<std::sync::RwLock<Option<ChatDispatchMaker>>>,
     /// The Git version read at start and the launcher's stop request (`diagnostics`).
     pub install: Arc<crate::diagnostics::InstallState>,
+    /// The plugin host API's memory: live tickets and open run batches (D-093).
+    pub plugin_host: Arc<crate::plugin_host_api::PluginHost>,
 }
 
 /// Builds the chat responder from the state it works on, at each use.
@@ -728,6 +731,7 @@ pub fn build_router(
         .merge(crate::library_routes::library_router())
         .merge(crate::plugins_routes::plugins_router())
         .merge(crate::plugin_host_routes::plugin_host_router())
+        .merge(crate::plugin_host_api::plugin_host_api_router())
         .merge(crate::plugin_modules::modules_router(&state))
         .merge(builder_mcp_router())
         .merge(builder_router())

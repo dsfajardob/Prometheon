@@ -9309,9 +9309,11 @@ export type PluginRunRef = {
  * 
  *  A reservation is what the user confirmed, so a follow-up run is held to it: `runs.add`
  *  takes a run only when it states the same `agent_id`, `model`, `tools` and `flow_node` as a
- *  reservation of its batch that has runs left, and takes one run off that reservation. Any
- *  other run is refused with `not_reserved`. A plugin that wants runs on another agent, model
- *  or set of tools asks for a new batch, which the user confirms.
+ *  reservation of its batch that has runs left, and takes one run off that reservation. A run
+ *  that names a record matches only a reservation that `reads_records`, and a follow-up run
+ *  carries no plugin changes (`PluginRunSpec::plugins`): the user confirmed neither. Any other
+ *  run is refused with `not_reserved`. A plugin that wants runs on another agent, model or set
+ *  of tools asks for a new batch, which the user confirms.
  */
 export type PluginRunReservation = {
 	agent_id: AgentId,
@@ -9326,6 +9328,11 @@ export type PluginRunReservation = {
 	flow_node?: PluginRunFlowNode | null,
 	/**  How many runs. In a batch's `follow_ups_left`: how many are left. */
 	runs: number,
+	/**
+	 *  These runs may name a record of the project in their input: counted in
+	 *  `runs_reading_records`, and the request needs `records.read`.
+	 */
+	reads_records?: boolean,
 	/**  What these runs are for, in the confirmation ("Judge runs"). */
 	label?: string | null,
 };

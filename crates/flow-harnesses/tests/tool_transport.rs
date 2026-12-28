@@ -333,3 +333,108 @@ fn the_plugin_form_sends_safe_ids_and_json_data_as_one_plugin_tool_call() {
     let _ = child.wait();
     assert_eq!(status.and_then(|s| s.code()), Some(2));
 }
+
+/// Answers one host API call (D-093) like `POST /api/plugin-host`: a `PluginHostAnswer` whatever
+/// the status, `batches` for the plugin's own ticket and `refused` otherwise. Returns the path,
+/// the bearer and the body it saw.
+fn fake_host() -> (String, thread::JoinHandle<(String, String, Value)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|err| panic!("{err}"));
+    let addr = listener.local_addr().unwrap_or_else(|e| panic!("{e}"));
+    let handle = thread::spawn(move || {
+        let Some(Ok(stream)) = listener.incoming().next() else {
+            return (String::new(), String::new(), Value::Null);
+        };
+        let mut reader = BufReader::new(stream);
+        let (mut len, mut bearer, mut line) = (0usize, String::new(), String::new());
+        let _ = reader.read_line(&mut line);
+        let path = line
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned();
+        line.clear();
+        while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+            let lower = line.to_ascii_lowercase();
+            if let Some(v) = lower.strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap_or(0);
+            }
+            if let Some(v) = line.trim().strip_prefix("Authorization: Bearer ") {
+                v.clone_into(&mut bearer);
+            }
+            line.clear();
+        }
+        let mut body = vec![0; len];
+        let _ = reader.read_exact(&mut body);
+        let (status, reply) = if bearer == "pht_test" {
+            ("200 OK", r#"{"answer":"batches","value":[]}"#)
+        } else {
+            (
+                "401 Unauthorized",
+                r#"{"answer":"refused","value":{"code":"ticket_refused"}}"#,
+            )
+        };
+        let _ = write!(
+            reader.get_mut(),
+            "HTTP/1.1 {status}\r\ncontent-length: {}\r\n\r\n{reply}",
+            reply.len()
+        );
+        let seen: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        (path, bearer, seen)
+    });
+    (format!("http://{addr}/api/plugin-host"), handle)
+}
+
+fn host_helper(url: &str, ticket: &str, stdin: &str) -> (i32, String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_prometheon-tool"))
+        .arg("host")
+        .env_remove(TICKET_VAR)
+        .env_remove(URL_VAR)
+        .env(flow_contracts::PLUGIN_HOST_TICKET_VAR, ticket)
+        .env(flow_contracts::PLUGIN_HOST_URL_VAR, url)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|err| panic!("{err}"));
+    if let Some(mut pipe) = child.stdin.take() {
+        let _ = pipe.write_all(stdin.as_bytes());
+    }
+    let out = child
+        .wait_with_output()
+        .unwrap_or_else(|err| panic!("{err}"));
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `prometheon-tool host` takes the call on stdin and the plugin's ticket and URL from its
+/// server's environment (no agent run's), posts it, and prints the host's answer, a refusal
+/// included (exit 1); a call that is not an object is a usage error read before anything is sent.
+#[test]
+fn host_helper_posts_the_call_from_stdin_with_the_plugin_ticket() {
+    let call = r#"{"method":"runs.list","params":{}}"#;
+    let (url, server) = fake_host();
+    let (code, out, _) = host_helper(&url, "pht_test", call);
+    let (path, bearer, seen) = server.join().unwrap_or_else(|_| panic!("server"));
+    assert_eq!(
+        (code, out.trim()),
+        (0, r#"{"answer":"batches","value":[]}"#)
+    );
+    assert_eq!(
+        (path.as_str(), bearer.as_str()),
+        ("/api/plugin-host", "pht_test")
+    );
+    assert_eq!(seen["method"], "runs.list");
+
+    let (url, server) = fake_host();
+    let (code, out, _) = host_helper(&url, "pht_other", call);
+    drop(server.join());
+    assert_eq!(code, 1);
+    assert!(out.contains("ticket_refused"), "{out}");
+
+    let (code, _, err) = host_helper("http://127.0.0.1:9/api/plugin-host", "pht_test", "[1]");
+    assert_eq!(code, 2);
+    assert!(err.contains("usage"), "{err}");
+}
