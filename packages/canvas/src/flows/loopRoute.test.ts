@@ -401,6 +401,21 @@ describe('loop node box collection & serialization (GRAPH-06)', () => {
       ['other', makeStoreNode('other', 900, 100, { width: 220, height: 100 })],
     ]);
     expect(collectLoopNodeBoxes(flatMap, 'slot-qa', 'slot-dev').map((b) => b.id)).toEqual(['slot-dev', 'slot-qa']);
+
+    // Unparented multi-step repeating flow (Screen 04 `flw_trading_desk`): includes middle steps & turn-group frames
+    const turnGroup2: StoreLoopNodeLike = {
+      id: '__turn_bg__t2', type: 'prometheon-turn-group', data: { layout: { width: 260, height: 210 } }, internals: { positionAbsolute: { x: 356, y: 128 } },
+    };
+    const tradingDeskMap = new Map<string, StoreLoopNodeLike>([
+      ['step-1', makeStoreNode('step-1', 100, 182, { width: 212, height: 96 })],
+      ['step-2', makeStoreNode('step-2', 380, 182, { width: 212, height: 150 })],
+      ['step-3', makeStoreNode('step-3', 660, 182, { width: 212, height: 96 })],
+      ['__turn_bg__t2', turnGroup2],
+      ['outside-end', makeStoreNode('outside-end', 1050, 200, { width: 120, height: 60 })],
+    ]);
+    const tdBoxes = collectLoopNodeBoxes(tradingDeskMap, 'step-3', 'step-1');
+    expect(tdBoxes.map((b) => b.id)).toEqual(['__turn_bg__t2', 'step-1', 'step-2', 'step-3']);
+    expect(tdBoxes[0]).toMatchObject({ width: 260, height: 210 });
     expect(parseLoopNodeBoxes('')).toEqual([]);
   });
 });
@@ -560,5 +575,44 @@ describe('LoopBackEdge & FLOW_EDGE_RENDERERS integration (GRAPH-06)', () => {
     ).container;
     expect(underReduced.querySelector('[data-edge-layer="glow"]')).toBeNull();
     expect(underReduced.querySelector('[data-part="edge-label"]')).toBeNull(); // no label prop -> no clutter
+  });
+
+  it('routes Screen 04 next-round repeating edges under middle steps + Step frames and keeps <title> inside <g>', () => {
+    const nodes: Node[] = [
+      { id: '__turn_bg__1', type: 'prometheon-turn-group', position: { x: 80, y: 120 }, data: { layout: { width: 252, height: 180 } } },
+      { id: '__turn_bg__2', type: 'prometheon-turn-group', position: { x: 360, y: 120 }, data: { layout: { width: 252, height: 240 } } },
+      { id: '__turn_bg__3', type: 'prometheon-turn-group', position: { x: 640, y: 120 }, data: { layout: { width: 252, height: 180 } } },
+      { id: 'n1', type: 'prometheon-node', position: { x: 100, y: 182 }, measured: { width: 212, height: 96 }, data: {} },
+      { id: 'n2', type: 'prometheon-node', position: { x: 380, y: 182 }, measured: { width: 212, height: 150 }, data: {} },
+      { id: 'n3', type: 'prometheon-node', position: { x: 660, y: 182 }, measured: { width: 212, height: 96 }, data: {} },
+    ];
+    const edges: Edge[] = [
+      { id: 'edge-next-round', type: 'smoothstep', source: 'n3', target: 'n1', data: { edgeKind: 'Forward', interaction: 'NextRound' } },
+    ];
+    const props = {
+      id: 'edge-next-round', source: 'n3', target: 'n1',
+      sourceX: 872, sourceY: 230, sourcePosition: Position.Right,
+      targetX: 100, targetY: 230, targetPosition: Position.Left,
+      label: 'next round', data: { edgeKind: 'Forward' as const, interaction: 'NextRound' as const },
+    };
+
+    // direct: stays on standard skinned smoothstep path
+    const direct = render(renderWithThemeAndFlow(null, 'full', nodes, edges, createElement('svg', null, createElement(SkinnedSmoothStepEdge, props)))).container;
+    expect(direct.querySelector('[data-loop-route]')).toBeNull();
+
+    // under: clears tallest middle Step frame (120 + 240 + 28 = 388), emits next-round edge-label, and keeps <title> inside <g>
+    cleanup();
+    const underPack = makePack({
+      slots: { 'graph.loop.route': 'under' },
+      graph: { edges: { 'next-round': { path: { kind: 'step', radius: 6 }, color: 'var(--status-warning)', width: 2, dash: [6, 4] } } },
+    });
+    const under = render(renderWithThemeAndFlow(underPack, 'full', nodes, edges, createElement('svg', null, createElement(SkinnedSmoothStepEdge, props)))).container;
+    expect(under.querySelector('g[data-loop-route="under"] > title')?.textContent).toBe('next round');
+    const pathD = under.querySelector<SVGPathElement>('path[id="edge-next-round"]')?.getAttribute('d') ?? '';
+    expect(pathD).toContain('388'); // clears __turn_bg__2 bottom (360) + default clearance (28)
+    const labelEl = under.querySelector<HTMLElement>('[data-testid="edge-loop-label-edge-next-round"]');
+    expect(labelEl?.getAttribute('data-part')).toBe('edge-label');
+    expect(labelEl?.getAttribute('data-kind')).toBe('next-round');
+    expect(labelEl?.textContent).toBe('next round');
   });
 });

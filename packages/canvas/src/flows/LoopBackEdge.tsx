@@ -28,7 +28,7 @@ import type { GraphResolvedEdgePaint, GraphSkin } from './graphSkin';
 import { directLoopBackPath, parseLoopNodeBoxes, routeLoopUnderNodes, serializeLoopNodeBoxes } from './loopRoute';
 
 type LoopEdgeStyle = CSSProperties & { '--pm-edge-march-repeat'?: string; '--pm-edge-march-period'?: string };
-type LoopEdgeKind = 'loop' | 'router-back';
+type LoopEdgeKind = 'loop' | 'router-back' | 'next-round';
 
 const VALID_STATES = new Map<string, ThemeEdgeState>(THEME_EDGE_STATE_ORDER.map((s) => [s, s]));
 
@@ -41,12 +41,14 @@ function readReturnRailY(data: unknown): number | undefined {
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
 }
 
-function readLoopEdgeKind(data: unknown, targetHandleId: string | null | undefined): LoopEdgeKind {
+function readLoopEdgeKind(edgeId: string, data: unknown, targetHandleId: string | null | undefined): LoopEdgeKind {
   if (isRecord(data)) {
     const raw = data['themeEdgeKind'];
-    if (raw === 'loop' || raw === 'router-back') return raw;
+    if (raw === 'loop' || raw === 'router-back' || raw === 'next-round') return raw;
   }
-  return targetHandleId === 'router-feedback' ? 'router-back' : 'loop';
+  if (targetHandleId === 'router-feedback') return 'router-back';
+  if ((isRecord(data) && data['interaction'] === 'NextRound') || edgeId === 'edge-loop-next-round') return 'next-round';
+  return 'loop';
 }
 
 function collectLoopStates(data: unknown, selected: boolean | undefined, isExecuting: boolean): readonly ThemeEdgeState[] {
@@ -116,6 +118,7 @@ function resolveLoopArrow(
 
 export interface LoopBackEdgeData extends Record<string, unknown> {
   readonly edgeKind?: string | undefined;
+  readonly interaction?: string | null | undefined;
   readonly themeEdgeKind?: string | undefined;
   readonly returnRailY?: number | undefined;
   readonly edgeStates?: readonly ThemeEdgeState[] | undefined;
@@ -133,7 +136,7 @@ export const LoopBackEdge: NamedExoticComponent<EdgeProps<Edge<LoopBackEdgeData>
   const nodeBoxesKey = useStore((s) => (route === 'under' ? serializeLoopNodeBoxes(s.nodeLookup, source, target) : ''));
 
   const returnRailY = readReturnRailY(data);
-  const kind = readLoopEdgeKind(data, targetHandleId);
+  const kind = readLoopEdgeKind(id, data, targetHandleId);
   const pathSpec = skin.edgeKinds[kind].path;
   const radius =
     route === 'direct' && skin.isBuiltin
@@ -183,8 +186,14 @@ export const LoopBackEdge: NamedExoticComponent<EdgeProps<Edge<LoopBackEdgeData>
   const baseInteractionProp = useCustomHitPath ? { interactionWidth: 0 } : interactionWidth !== undefined ? { interactionWidth } : {};
   const hasLabel = route === 'under' && routed !== null && label !== undefined && label !== null && label !== '';
 
+  const labelText = typeof label === 'string' || typeof label === 'number' ? String(label) : null;
+  const labelToneClass = kind === 'next-round'
+    ? (selected === true ? 'border-edge-active text-foreground' : 'border-border-strong text-muted-foreground')
+    : (selected === true ? 'border-status-warning text-status-warning' : 'border-status-warning/60 text-status-warning');
+
   return (
     <g data-loop-route={route}>
+      {hasLabel && labelText !== null ? <title>{labelText}</title> : null}
       {arrow.markerDef}
       {resolved.glow !== undefined ? (
         <EdgeGlowLayer path={visualPaths.visualPath} width={resolved.width} glow={resolved.glow} cap={resolved.cap} reduced={effectsLevel === 'reduced'} />
@@ -216,8 +225,8 @@ export const LoopBackEdge: NamedExoticComponent<EdgeProps<Edge<LoopBackEdgeData>
               data-testid={`edge-loop-label-${id}`}
               data-loop-route="under"
               className={cn(
-                'inline-flex items-center rounded-sm border bg-popover/95 px-1.5 py-0.5 font-mono text-2xs font-semibold leading-none whitespace-nowrap text-status-warning shadow-2xs backdrop-blur-sm',
-                selected === true ? 'border-status-warning' : 'border-status-warning/60',
+                'inline-flex items-center rounded-sm border bg-popover/95 px-1.5 py-0.5 font-mono text-2xs font-semibold leading-none whitespace-nowrap shadow-2xs backdrop-blur-sm',
+                labelToneClass,
               )}
             >
               {label}

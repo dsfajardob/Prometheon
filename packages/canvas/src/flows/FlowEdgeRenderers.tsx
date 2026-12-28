@@ -531,7 +531,7 @@ function isLoopBackEdgeProps(props: EdgeProps<Edge<FlowEdgeRenderData>>): boolea
     { id: props.id, data: props.data, sourceHandleId: props.sourceHandleId, targetHandleId: props.targetHandleId },
     'handoff',
   );
-  return kind === 'loop' || kind === 'router-back';
+  return kind === 'loop' || kind === 'router-back' || kind === 'next-round';
 }
 
 function SkinnedSmoothStepEdgeBody(props: EdgeProps<Edge<FlowEdgeRenderData>>): ReactElement {

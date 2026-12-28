@@ -59,6 +59,7 @@ export interface StoreLoopNodeLike {
   readonly width?: number | undefined;
   readonly height?: number | undefined;
   readonly measured?: { readonly width?: number | undefined; readonly height?: number | undefined } | undefined;
+  readonly data?: unknown;
   readonly internals: { readonly positionAbsolute: { readonly x: number; readonly y: number } };
 }
 
@@ -306,6 +307,18 @@ export function routeLoopUnderNodes(input: LoopRouteInput): LoopRouteResult {
   };
 }
 
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function turnGroupLayoutDim(data: unknown, key: 'width' | 'height'): number | undefined {
+  if (!isRecord(data)) return undefined;
+  const layout = data['layout'];
+  if (!isRecord(layout)) return undefined;
+  const value = layout[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
 function toLoopNodeBox(node: StoreLoopNodeLike): LoopNodeBox {
   const defaultW = node.type === VISUAL_ROUTER_TYPE ? VISUAL_ROUTER_FALLBACK_WIDTH : ESTIMATED_NODE_CARD_WIDTH;
   const defaultH = node.type === VISUAL_ROUTER_TYPE ? VISUAL_ROUTER_FALLBACK_HEIGHT : ESTIMATED_NODE_CARD_HEIGHT;
@@ -313,8 +326,8 @@ function toLoopNodeBox(node: StoreLoopNodeLike): LoopNodeBox {
     id: node.id,
     x: round2(node.internals.positionAbsolute.x),
     y: round2(node.internals.positionAbsolute.y),
-    width: round2(node.measured?.width ?? node.width ?? defaultW),
-    height: round2(node.measured?.height ?? node.height ?? defaultH),
+    width: round2(node.measured?.width ?? node.width ?? turnGroupLayoutDim(node.data, 'width') ?? defaultW),
+    height: round2(node.measured?.height ?? node.height ?? turnGroupLayoutDim(node.data, 'height') ?? defaultH),
   };
 }
 
@@ -339,6 +352,19 @@ export function collectLoopNodeBoxes(
   if (loopGroupId !== undefined) {
     for (const node of nodeLookup.values()) {
       if (node.parentId === loopGroupId) collected.push(toLoopNodeBox(node));
+    }
+  } else if (sourceNode !== undefined && targetNode !== undefined) {
+    const sourceBox = toLoopNodeBox(sourceNode);
+    const targetBox = toLoopNodeBox(targetNode);
+    const spanLeft = Math.min(sourceBox.x, targetBox.x);
+    const spanRight = Math.max(sourceBox.x + sourceBox.width, targetBox.x + targetBox.width);
+    const seen = new Set<string>([sourceBox.id ?? sourceNode.id, targetBox.id ?? targetNode.id]);
+    collected.push(sourceBox);
+    if (targetNode.id !== sourceNode.id) collected.push(targetBox);
+    for (const node of nodeLookup.values()) {
+      if (seen.has(node.id) || node.parentId !== undefined) continue;
+      const box = toLoopNodeBox(node);
+      if (box.x < spanRight && box.x + box.width > spanLeft) { collected.push(box); seen.add(node.id); }
     }
   } else {
     if (sourceNode !== undefined) collected.push(toLoopNodeBox(sourceNode));
